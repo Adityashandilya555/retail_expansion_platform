@@ -2017,6 +2017,17 @@ def test_validate_draft_and_next_steps_name_a_missing_list_page_and_its_tool(
     assert "1 of them stopping Publish" in steps["summary"]
 
 
+def test_validate_draft_warns_of_limits_no_value_fits(held: SimpleNamespace) -> None:
+    """0advia on #622."""
+    number = {"type": "number", "label": "N"}
+    held.doc["fields"] |= {
+        "least": number | {"validate": {"min": 200}},
+        "offer": number | {"validate": {"min": {"field": "least"}, "max": 100}},
+    }
+    warned = call(held, "validate_draft", {})["warnings"]
+    assert any("no value fits 'offer'" in w["message"] for w in warned)
+
+
 def test_validate_draft_and_next_steps_show_a_matrix_as_a_phase_4_warning(
     held: SimpleNamespace,
 ) -> None:

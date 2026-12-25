@@ -149,6 +149,33 @@ test("issue 475: a computed field reads an earlier step's value, and a locked fi
   await waitFor(() => expect(onSubmit.mock.calls[0]?.[0]).toEqual({ rent: 100, actual: 60 }));
 });
 
+test("issue 480: an answer is held to an earlier step's value and to what the form works out", async () => {
+  const number = { type: "number", "x-zm-type": "number" };
+  const schema = {
+    type: "object" as const,
+    properties: {
+      area: { ...number, title: "Area" },
+      due: { type: "number", readOnly: true, title: "Due", "x-zm-type": "computed", "x-zm-formula": "area * rate" },
+      paid: { ...number, title: "Paid", "x-zm-validate": { max: { field: "due" } } },
+      deposit: { ...number, title: "Deposit", "x-zm-validate": { min: { field: "least" } } },
+    },
+  };
+  const layout = [{ key: "s", title: "Pay", rows: Object.keys(schema.properties).map((field) => [{ field }]) }];
+  const { user, onSubmit } = render({ schema, layout, given: { rate: 2, least: 50 } });
+  await user.type(screen.getByLabelText("Area"), "10");
+  await user.type(screen.getByLabelText("Paid"), "21");
+  await user.type(screen.getByLabelText("Deposit"), "49");
+  await user.click(screen.getByRole("button", { name: "Submit" }));
+  expect(await screen.findByText("At most 20")).toBeTruthy();
+  expect(screen.getByText("At least 50")).toBeTruthy();
+  expect(onSubmit).not.toHaveBeenCalled();
+  await user.type(screen.getByLabelText("Paid"), "{Backspace}0");
+  await user.clear(screen.getByLabelText("Deposit"));
+  await user.type(screen.getByLabelText("Deposit"), "50");
+  await user.click(screen.getByRole("button", { name: "Submit" }));
+  await waitFor(() => expect(onSubmit.mock.calls[0]?.[0]).toEqual({ area: 10, paid: 20, deposit: 50 }));
+});
+
 const CHECKED: FormSchema = {
   type: "object",
   required: ["kyc"],

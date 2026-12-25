@@ -142,6 +142,24 @@ def starting(doc: dict[str, Any], source: dict[str, Any], **field: Any) -> dict[
     return errors(add(doc, mine={"label": "Mine", "default_from": start, **field}))
 
 
+def test_a_limit_shows_no_more_than_the_field_that_gives_it(minimal: dict[str, Any]) -> None:
+    """Issue 480: whoever is refused reads the limit."""
+    doc = add(minimal, most={"type": "currency", "label": "Most", "required": True})
+    doc["fields"]["offer"] = {
+        "type": "currency",
+        "label": "Offer",
+        "validate": {"max": {"field": "most"}},
+    }
+    [main] = doc["forms"]["qualify"]["sections"]
+    main["rows"].pop()
+    hidden = {"key": "money", "title": "Money", "rows": [[{"field": "most"}]]}
+    doc["forms"]["qualify"]["sections"].append(hidden)
+    main["rows"].append([{"field": "offer"}])
+    assert errors(doc) == {}
+    hidden["hidden_below_level"] = {"department": "bd", "level": 2}
+    assert "the limit of 'offer'" in errors(doc)["forms.qualify"]
+
+
 def test_a_field_starts_from_an_earlier_field_of_its_kind(minimal: dict[str, Any]) -> None:
     """Issue 475."""
     money = {"type": "currency"}

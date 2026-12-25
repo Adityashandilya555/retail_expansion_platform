@@ -17,7 +17,7 @@ from pydantic import TypeAdapter
 
 from zm_schema.conditions import evaluate
 from zm_schema.countries import INDIA
-from zm_schema.models import Condition
+from zm_schema.models import Condition, FieldRef
 
 _CONDITION: TypeAdapter[Any] = TypeAdapter(Condition)
 
@@ -27,7 +27,10 @@ def _pointer(parts: list[Any]) -> str:
 
 
 def submission_errors(
-    schema: dict[str, Any], values: Any, today: date | None = None
+    schema: dict[str, Any],
+    values: Any,
+    today: date | None = None,
+    given: Mapping[str, Any] | None = None,
 ) -> list[dict[str, str]]:
     """`[{path, message}]` sorted by JSON Pointer, one per path; `[]` when valid.
 
@@ -36,7 +39,8 @@ def submission_errors(
     field they hide; `today` for a date bound of `today` or an offset. Unset, the API can't know
     the sender's time zone: `today` is any date it is somewhere on earth now (UTC-12 to UTC+14),
     so a lower bound reads the earliest and an upper bound the latest, and no one is refused a
-    date that is today where they are.
+    date that is today where they are. `given`: the case's values that the form's limits read and
+    it doesn't ask for (`limits_from`, issue 480).
     """
     validator = Draft202012Validator(schema, format_checker=Draft202012Validator.FORMAT_CHECKER)
     out: dict[str, str] = {}
@@ -70,7 +74,7 @@ def submission_errors(
     for p in [p for p in out if p.split("/")[1:2] and _unpointer(p.split("/")[1]) in hidden]:
         del out[p]
     if isinstance(values, dict):
-        for path, message in rule_errors(schema, values, hidden, _todays(today)).items():
+        for path, message in rule_errors(schema, values, hidden, _todays(today), given).items():
             out.setdefault(path, message)
     return [{"path": p, "message": out[p]} for p in sorted(out)]
 
@@ -134,6 +138,24 @@ def visible_values(schema: Mapping[str, Any], values: Mapping[str, Any]) -> dict
 _OFFSET = re.compile(r"^([+-]?)P(\d+)([DWMY])$")
 
 
+def limits_from(checks: Any) -> dict[str, str]:
+    """A field's limits that another field gives (`{field}`): `{min: <field>, ...}`. `checks`: its
+    `validate`, a model or as compiled."""
+    get = checks.get if isinstance(checks, Mapping) else lambda name: getattr(checks, name, None)
+    found = ((name, get(name)) for name in ("min", "max", "min_date", "max_date"))
+    return {
+        name: bound["field"] if isinstance(bound, dict) else bound.field
+        for name, bound in found
+        if isinstance(bound, dict | FieldRef)
+    }
+
+
+def _amount(bound: Any, values: Mapping[str, Any]) -> float | None:
+    """A number's bound: the number, or a field's value; None while that field has none."""
+    n = values.get(bound.get("field", "")) if isinstance(bound, dict) else bound
+    return n if isinstance(n, int | float) and not isinstance(n, bool) else None
+
+
 def _bound(bound: Any, values: Mapping[str, Any], today: date) -> str | None:
     """A date bound as YYYY-MM-DD: `today`, an offset from it, or a date field's value."""
     if isinstance(bound, dict):
@@ -162,6 +184,7 @@ def rule_errors(
     values: Mapping[str, Any],
     hidden: set[str],
     today: date | tuple[date, date],
+    given: Mapping[str, Any] | None = None,
 ) -> dict[str, str]:
     """JSON Pointer → the first form rule the value there breaks: required_if (the field's or its
     section's), then its checks (`x-zm-validate`; a table's, in each row too), then a list of
@@ -169,6 +192,7 @@ def rule_errors(
     (`_todays`)."""
     days = today if isinstance(today, tuple) else (today, today)
     props = schema.get("properties", {})
+    known = {**(given or {}), **values}
     types = {k: p.get("x-zm-type", "") for k, p in props.items()}
     seen = {k: v for k, v in values.items() if k not in hidden}
     needed = {k for k, p in props.items() if "x-zm-required-if" in p}
@@ -188,7 +212,7 @@ def rule_errors(
         checks = p.get("x-zm-validate", {})
         if "must_be" in checks and not _accepted(checks["must_be"], v, p):
             out[k] = checks.get("message") or "Not an accepted answer"
-        elif problem := _check(checks, v, values, days):
+        elif problem := _check(checks, v, known, days):
             out[k] = problem
         if isinstance(v, list) and len(v) < checks.get("min_rows", 0):
             out[k] = f"Add at least {checks['min_rows']} rows"
@@ -235,10 +259,11 @@ def _check(
     rule: Mapping[str, Any], v: Any, values: Mapping[str, Any], days: tuple[date, date]
 ) -> str | None:
     number = isinstance(v, int | float) and not isinstance(v, bool)
-    if number and "min" in rule and v < rule["min"]:
-        return f"At least {_plain(rule['min'])}"
-    if number and "max" in rule and v > rule["max"]:
-        return f"At most {_plain(rule['max'])}"
+    least, most = _amount(rule.get("min"), values), _amount(rule.get("max"), values)
+    if number and least is not None and v < least:
+        return f"At least {_plain(least)}"
+    if number and most is not None and v > most:
+        return f"At most {_plain(most)}"
     if not isinstance(v, str):
         return None
     if "min_length" in rule and len(v) < rule["min_length"]:

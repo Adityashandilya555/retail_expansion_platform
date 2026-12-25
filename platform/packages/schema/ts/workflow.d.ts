@@ -2559,8 +2559,8 @@ export interface FieldValidate {
   /**
    * number, currency, percent: the least value.
    */
-  min?: number | null;
-  max?: number | null;
+  min?: number | FieldRef | null;
+  max?: number | FieldRef | null;
   /**
    * text, textarea: the fewest characters.
    */
@@ -2618,8 +2618,8 @@ export interface ValueChecks {
   /**
    * number, currency, percent: the least value.
    */
-  min?: number | null;
-  max?: number | null;
+  min?: number | FieldRef | null;
+  max?: number | FieldRef | null;
   /**
    * text, textarea: the fewest characters.
    */

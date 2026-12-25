@@ -2213,6 +2213,21 @@ test("issue 475: a missing detail locked to an earlier field opens filled and re
   expect([input.value, input.readOnly]).toEqual(["N-7", true]);
 });
 
+test("#622 review: a missing detail over an earlier field's limit is said before it is sent", async () => {
+  const limited = structuredClone(FIRE_NOC);
+  Object.assign(limited.form.schema.properties.fire_noc, { type: "number", "x-zm-type": "number", "x-zm-validate": { max: { field: "budget" } } });
+  const calls = signedInApi(sampleUi, {
+    "GET /app/missing-details/md-1": () => json({ ...limited, given: { budget: 10 } }),
+    "POST /app/missing-details/md-1": () => new Response(null, { status: 204 }),
+  });
+  renderAt("/app/missing-details/md-1");
+  const user = userEvent.setup();
+  await user.type(await screen.findByRole("textbox", { name: /Fire NOC number/ }), "11");
+  await user.click(screen.getByRole("button", { name: "Save details" }));
+  expect(await screen.findByText("At most 10")).toBeDefined();
+  expect(calls).not.toContain("POST /app/missing-details/md-1");
+});
+
 test("#424: Needs attention lists stuck missing details; Waive sends a reason", async () => {
   let listed = [{ request: FIRE_NOC, why: "nobody", working_days: 3 }];
   const seen = adminApi({

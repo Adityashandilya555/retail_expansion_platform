@@ -76,6 +76,7 @@ from zm_schema.blocks import (
     tasks_in,
 )
 from zm_schema.conditions import engine_value, rows_value, rows_vars
+from zm_schema.forms import limits_from
 from zm_schema.groups import region_group
 from zm_schema.uniques import Rule, rules_for
 
@@ -805,9 +806,10 @@ async def follow(
     fields of the form as the sender saw it. One left out of `values` was blank; when this step
     had answered it before and a formula reads it, that answer is cleared (null), so that no
     formula, here or on a later submit, reads what the form no longer shows.
-    ponytail: read before the submission is saved, with no lock: two steps of one case submitted
-    in the same instant each miss the other's value, until either is submitted or corrected again.
-    Compute under a lock on the case at commit if that is ever seen."""
+    Two steps of one case submitted in the same instant don't miss each other's value: a submission
+    holds the case's lock (`reassign.moving`) from here until it is saved, so what the engine gets
+    is what is saved. `_followed` works it out again at commit, for one the reconciler settles
+    later, and for an event's or a connector's value, which doesn't wait for that lock."""
     if release is None:
         release = (
             await conn.execute(
@@ -882,9 +884,11 @@ def with_locked(form: Mapping[str, Any], locked: Mapping[str, Any]) -> dict[str,
 
 
 def read_elsewhere(form: Mapping[str, Any]) -> set[str]:
-    """The fields the form's formulas read that it doesn't have: an earlier step's (issue 475)."""
+    """The fields the form's formulas (issue 475) and limits (issue 480) read that it doesn't
+    have: an earlier step's."""
     props = form["schema"].get("properties", {})
-    return {x for p in props.values() for x in _reads(p)} - props.keys()
+    limits = {x for p in props.values() for x in limits_from(p.get("x-zm-validate", {})).values()}
+    return ({x for p in props.values() for x in _reads(p)} | limits) - props.keys()
 
 
 def _validate(
@@ -895,14 +899,19 @@ def _validate(
     documents: Mapping[str, list[dict[str, Any]]] | None = None,
     people: Mapping[str, Container[str]] | None = None,
     only: Container[str] | None = None,
+    given: Mapping[str, Any] | None = None,
 ) -> None:
     """422 for what the schema refuses, an empty field that assigns a later step, a `user` field
     naming someone outside `people` (field → the ids it may hold, `people_for`), and a document
     value that isn't in `documents`: each document field's confirmed uploads for this slot (#51),
     as form values `{key, sha256, name}`, so a key of another case, task or field, or one never
     confirmed, is refused. `only` (issue 554): a partial answer's fields; what is wrong with any
-    other, or with a field left empty, is for whoever submits the step."""
-    errors = submission_errors(form["schema"], dict(values))
+    other, or with a field left empty, is for whoever submits the step. `given`: the case's
+    latest values, for the limits that read them (issue 480)."""
+    # a limit may read a field this form computes, which `values` never holds
+    known = {**(given or {}), **values}
+    known = with_computed(form, known, {*form["schema"].get("properties", {}), *known})
+    errors = submission_errors(form["schema"], dict(values), given=known)
     paths = {e["path"] for e in errors}
     for field in sorted(assignees):
         empty = values.get(field) in (None, "", [])
@@ -1205,10 +1214,13 @@ async def _insert_values(
 ) -> None:
     if not values:
         return
+    # `now()` is when the transaction began: one that waited for the case's lock would write its
+    # values as older than those it waited for. A start's are the case's first, made with it.
+    at = "now()" if submission_id is None else "clock_timestamp()"
     await conn.execute(
         text(
-            "insert into app.case_values (case_id, field, value, release_version, submission_id)"
-            " values (:c, :f, :v, :r, :s) on conflict (submission_id, field) do nothing"
+            "insert into app.case_values (case_id, field, value, release_version, submission_id,"
+            f" at) values (:c, :f, :v, :r, :s, {at}) on conflict (submission_id, field) do nothing"
         ).bindparams(bindparam("v", type_=JSONB)),
         [
             {"c": case_id, "f": f, "v": v, "r": release_version, "s": submission_id}
@@ -2474,6 +2486,38 @@ async def _decision(ctx: ClientContext, submission_id: UUID) -> dict[str, Any] |
     }
 
 
+async def _followed(conn: AsyncConnection, sub: Submission) -> dict[str, Any]:
+    """The submission's values, with the computed fields that follow them (`follow`) worked out
+    again from what the case has now, under its row lock: another step may have been saved since
+    `submit` read it, and the last one saved leaves the case's values right."""
+    release = (
+        await conn.execute(
+            text("select workflow, forms from app.releases where version = :v"),
+            {"v": sub.release_version},
+        )
+    ).one()
+    every = as_one_form(release.forms.values())["schema"]["properties"]
+    computed = {k for k, p in every.items() if p.get("x-zm-type") == "computed"}
+    if not any(_reads(every[k]) for k in computed):
+        return sub.values
+    row = await conn.execute(
+        text(f"select {_CASE_COLUMNS} from app.cases where id = :c for no key update"),
+        {"c": sub.case_id},
+    )
+    case = Case(**row.mappings().one())
+    member = await conn.execute(  # not `person`: they may have been deactivated since
+        text("select department, level from app.memberships where user_id = :u"),
+        {"u": sub.submitted_by},
+    )
+    form = release.forms[sub.form_key]
+    shown = visible_form(form, {m.department: m.level for m in member})["schema"]
+    asked = shown.get("properties", {})
+    # as `check` left them: those worked out from the sender's answers alone, or that a rule hides
+    settled = with_computed(form, {}, asked).keys() | form_rules.hidden_fields(shown, sub.values)
+    sent = {k: v for k, v in sub.values.items() if k not in computed or k in settled}
+    return await follow(conn, case, sub.form_key, sent, release, asked)
+
+
 async def commit(ctx: ClientContext, submission_id: UUID) -> Submission:
     """Write a completed submission's values to the case and mark it committed. Safe to repeat:
     values are unique per (submission, field). Within `reassign.moving`, so nobody who read the case
@@ -2485,7 +2529,8 @@ async def commit(ctx: ClientContext, submission_id: UUID) -> Submission:
         sub = await _submission(conn, "id = :v for update", submission_id)
         assert sub is not None
         if sub.status != "committed":
-            await _insert_values(conn, sub.case_id, sub.values, sub.release_version, sub.id)
+            values = await _followed(conn, sub) if sub.values else {}
+            await _insert_values(conn, sub.case_id, values, sub.release_version, sub.id)
             await _version_files(conn, sub.case_id, sub.values)
             await conn.execute(
                 text(
@@ -3084,11 +3129,14 @@ async def check(
     colleague's partial answer (issue 554), checked on those fields alone (`_validate`)."""
     key = view.form_key
     merged = without_computed(view.release.forms[key], values)
-    if only is None and (needs := starts_from(view.form)):  # issue 475: whatever was sent for it
+    unsure = view.hidden | each_filled(view.release.workflow, view.form_key)
+    reads = read_elsewhere(view.form) - unsure
+    starts = starts_from(view.form) if only is None else set()
+    found: dict[str, Any] = {}
+    if reads or starts:
         async with ctx.db.connect() as conn:
-            found = await latest_values(conn, view.case.id, sorted(needs))
-        unsure = view.hidden | each_filled(view.release.workflow, view.form_key)
-        merged |= starting(view.form, found, unsure)[1]
+            found = await latest_values(conn, view.case.id, sorted(reads | starts))
+        merged |= starting(view.form, found, unsure)[1] if starts else {}  # whatever was sent
     if outcome is not None:
         merged[f"{key}_outcome"] = outcome
     if comment is not None:
@@ -3111,6 +3159,7 @@ async def check(
         if flow
         else None,
         only=only,
+        given={k: v for k, v in found.items() if k in reads},
     )
     outcome = merged.pop(f"{key}_outcome", None)
     comment = merged.pop(f"{key}_comment", None)

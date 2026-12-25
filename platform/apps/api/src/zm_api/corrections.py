@@ -208,18 +208,23 @@ async def _validated(ctx: ClientContext, found: _Load, name: str, value: Any) ->
     the people it may pick, as a submit does); a failure is 422 at `value`. A lookup's pick, or a
     list-backed select's value, is checked against its source as at submit (S3-56 review): the
     value returned is the one to store, a pick's label set by the server. A correction changes
-    one field, so it copies no fills."""
+    one field, so it copies no fills. A limit another field gives (issue 480) is read from the case
+    as the correction leaves it, with the computed fields that follow the value."""
     form = {"schema": _schema_of(found, name)}
     flow = tasks._flow(found.workflow, found.case.flow) or {}
     try:
         value = (
             await lookups.apply(ctx, found.workflow, {name: {}}, {name: value}, found.case.id)
         )[name]
+        after = {**found.current, name: value, **_recomputed(found, name, value)}
+        # the latest value of a field a for-each fills may be another item's (issue 218)
+        each = tasks._items_fields(found.workflow)
         tasks._validate(
             form,
             tasks.without_computed(form, {name: value}),
             tasks.assignee_fields(flow),
             people=await tasks.people_for(ctx, flow, form, found.current),
+            given={k: v for k, v in after.items() if k not in each},
         )
     except FormInvalid as e:
         raise UnprocessableContent(
@@ -376,9 +381,9 @@ async def preview(
     ctx: ClientContext, actor: UUID, kind: Kind, code: str, name: str, value: Any
 ) -> CorrectionPreviewOut:
     """What correcting the field to `value` touches in the engine, and the stages that already went
-    by the old value. Changes nothing; 404/403/422 as `correct`, but a value is not validated
-    here."""
+    by the old value. Changes nothing; 404/403/422 as `correct`, for the value too."""
     found = await _load(ctx, actor, kind, code, name)
+    value = await _validated(ctx, found, name, value)
     changed = {name: value, **_recomputed(found, name, value)}
     counts = tasks.count_names(found.workflow)
     names = set(tasks.routing_values(_routing_names(found), changed, counts=counts))
@@ -466,13 +471,8 @@ async def _correct(
         raise UnprocessableContent(
             "No change", errors=[FieldError(path="/value", message="No change")]
         )
-    computed = _recomputed(found, name, value)
-    written = {name: value, **computed}
-    sent = tasks.routing_values(
-        _routing_names(found), written, counts=tasks.count_names(found.workflow)
-    )
     who = actor if kind == "client" else None
-    async with uniques.said(ctx, who, written, "/value"), ctx.db.begin() as conn:
+    async with uniques.said(ctx, who, {name}, "/value"), ctx.db.begin() as conn:
         # all that may refuse it, before the engine is touched: once a write fires an exit watch
         # (#392) the case has ended and can't be put back, so after that the correction is recorded
         archived = await conn.execute(
@@ -481,19 +481,17 @@ async def _correct(
         )
         if archived.scalar_one() is not None:
             raise Conflict(tasks.ARCHIVED)
-        await tasks.refuse_if_on_the_way(conn, found.case.id, written)
-        latest = (
-            await conn.execute(
-                text(
-                    "select value from app.case_values where case_id = :c and field = :f"
-                    " order by at desc, id desc limit 1"
-                ),
-                {"c": found.case.id, "f": name},
-            )
-        ).scalar_one_or_none()
-        if latest != old:  # an event or a connector, which don't wait for the lock
+        # the formulas read the case as it is now: an event or a connector, which don't wait for
+        # the case's lock, may have saved meanwhile
+        found.current = await uniques._current(conn, found.case.id)
+        if found.current.get(name) != old:
             raise Conflict("The value changed meanwhile; reload")
+        written = {name: value, **_recomputed(found, name, value)}
+        await tasks.refuse_if_on_the_way(conn, found.case.id, written)
         await uniques.claim(conn, found.case.id, written)
+    sent = tasks.routing_values(
+        _routing_names(found), written, counts=tasks.count_names(found.workflow)
+    )
     done = _Done()
     try:
         if sent:
@@ -520,7 +518,7 @@ async def _correct(
                 await conn.execute(
                     text(
                         "insert into app.case_values (case_id, field, value, release_version,"
-                        " correction_id) values (:c, :f, :v, :r, :x)"
+                        " correction_id, at) values (:c, :f, :v, :r, :x, clock_timestamp())"
                     ).bindparams(bindparam("v", type_=JSONB)),
                     {
                         "c": found.case.id,

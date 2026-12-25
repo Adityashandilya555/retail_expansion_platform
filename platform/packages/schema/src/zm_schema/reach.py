@@ -1391,8 +1391,9 @@ class _Trip:
         elif f.type == "rating":
             out = [v for v in out if v in (1, 2, 3, 4, 5)]
         elif f.type == "percent":  # 0 to 100 unless it says so
-            low = checks.min if checks and checks.min is not None else 0
-            high = checks.max if checks and checks.max is not None else 100
+            # a limit another field gives (issue 480) isn't known here
+            low = checks.min if checks and isinstance(checks.min, int | float) else 0
+            high = checks.max if checks and isinstance(checks.max, int | float) else 100
             out = [v for v in out if low <= v <= high]
         elif f.type in TEXT and checks:
             least, most = checks.min_length or 0, checks.max_length
@@ -1695,13 +1696,16 @@ def _samples(
     if f.type in NUMBER:
         points = [v for v in named if isinstance(v, int | float) and not isinstance(v, bool)]
         checks = [c for k in (mates if paired else [key]) if (c := fields[k].validate_)]
-        limits = {v for c in checks for v in (c.min, c.max) if v is not None}
+        limits = {v for c in checks for v in (c.min, c.max) if isinstance(v, int | float)}
         points = sorted({*points, *limits}) or [0]
         out = [*points, *(points[0] - n for n in range(1, room + 1))]
         out += [points[-1] + n for n in range(1, room + 1)]
         for a, b in itertools.pairwise(points):
             out += [a + n * (b - a) / (room + 1) for n in range(1, room + 1)]
-        low, high = (f.validate_.min, f.validate_.max) if f.validate_ else (None, None)
+        own = f.validate_
+        # one another field gives (issue 480) rules nothing out here: the rules may not read it
+        low = own.min if own and isinstance(own.min, int | float) else None
+        high = own.max if own and isinstance(own.max, int | float) else None
         return [v for v in out if (low is None or v >= low) and (high is None or v <= high)]
     if f.type == "date":
         days = [date.fromisoformat(v) for v in named if isinstance(v, str)] or [date(2026, 1, 1)]

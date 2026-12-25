@@ -1993,16 +1993,18 @@ class DocumentRule(_Model):
 
 
 DateBound = Annotated[str, StringConstraints(pattern=r"^(today|[+-]?P\d{1,4}[DWMY])$")] | FieldRef
-"""`today`, an offset from today (`P30D`, `-P1Y`: days, weeks, months or years) or `{field}`, a
-date field of the same form."""
+"""`today`, an offset from today (`P30D`, `-P1Y`: days, weeks, months or years) or `{field}`,
+another date field: of the same form, or one an earlier step surely fills."""
+NumberBound = Number | FieldRef
+"""A number or `{field}`, another number field (a computed one too), as for a date."""
 
 
 class ValueChecks(_Model):
     """Checks on one value: a field's, or a table column's in each row."""
 
-    min: Number | None = None
+    min: NumberBound | None = None
     """number, currency, percent: the least value."""
-    max: Number | None = None
+    max: NumberBound | None = None
     min_length: Annotated[int, Field(ge=0, le=10000)] | None = None
     """text, textarea: the fewest characters."""
     max_length: Annotated[int, Field(ge=1, le=10000)] | None = None

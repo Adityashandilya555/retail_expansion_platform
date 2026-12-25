@@ -28,9 +28,13 @@ def percent_checks(checks: dict[str, Any] | None) -> dict[str, Any]:
     bound it sets allows it: `{min: 150}` stays as it is, `{max: -5}` gets no `min: 0`, and
     `{min: -10}` (a rent cut) gets `max: 100` (S3-55)."""
     out = dict(checks or {})
-    if "min" not in out and out.get("max", PERCENT["min"]) >= PERCENT["min"]:
+    # one another field gives (issue 480) isn't known here: it leaves the other's default
+    low, high = (
+        x if isinstance(x := out.get(k), int | float) else PERCENT[k] for k in ("min", "max")
+    )
+    if "min" not in out and high >= PERCENT["min"]:
         out["min"] = PERCENT["min"]
-    if "max" not in out and out.get("min", PERCENT["max"]) <= PERCENT["max"]:
+    if "max" not in out and low <= PERCENT["max"]:
         out["max"] = PERCENT["max"]
     return out
 

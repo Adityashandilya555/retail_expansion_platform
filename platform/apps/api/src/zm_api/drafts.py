@@ -62,6 +62,7 @@ from zm_schema.models import Decision, FieldType, ForEachBlock, Parallel, RuleSt
 from zm_schema.reach import tight_targets
 from zm_schema.semantics import (
     Place,
+    limit_warnings,
     must_be_warnings,
     page_warnings,
     stage_items,
@@ -682,6 +683,7 @@ async def draft_warnings(ctx: ClientContext) -> list[FieldError]:
         + tight_targets(wf)
         + must_be_warnings(wf)
         + page_warnings(wf)
+        + limit_warnings(wf)
         + missing_values(wf)
         + shared_fields(wf)
         + gap_errors(wf)

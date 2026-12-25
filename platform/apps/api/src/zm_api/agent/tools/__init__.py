@@ -1609,13 +1609,15 @@ class NewField(_Edit):
     """Checks on the value, null = none: `min`, `max` (number, currency, percent), `min_length`,
     `max_length`, `pattern` with its `message` (text, e.g. `{"pattern":
     "[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]", "message": "Enter a 15-character GSTIN"}`),
-    `min_date`, `max_date` (date: `"today"`, an offset like `"-P7D"` or `{"field": <date
-    field>}`). `must_be`: the only answers accepted, on a field that is required (yes_no `["yes"]`,
-    select: option ids, checklist `["yes"]`: every item ticked, multi_select: the options that must
-    be ticked), with its own `message`; it holds for every decision button, Reject too. line_items:
-    `min_rows` (an optional table may still be left empty: make it `required` too when there must be
-    some), and `columns` with checks on each row, e.g. `{"columns": {"amount": {"min": 0}, "label":
-    {"min_length": 1}}}`."""
+    `min_date`, `max_date` (date: `"today"` or an offset like `"-P7D"`). `min`, `max` and the dates
+    also take `{"field": <field>}`, the value of another number (a computed one too) or date field
+    of the form, or of a step before it when every way there fills it. `must_be`: the only answers
+    accepted, on a field that is required (yes_no `["yes"]`, select: option ids, checklist
+    `["yes"]`: every item ticked, multi_select: the options that must be ticked), with its own
+    `message`; it holds for every decision button, Reject too. line_items: `min_rows` (an optional
+    table may still be left empty: make it `required` too when there must be some), and `columns`
+    with checks on each row, e.g. `{"columns": {"amount": {"min": 0}, "label": {"min_length":
+    1}}}`."""
     visible_if: dict[str, Any] | None = None
     """Shown only when this rule holds over fields of the same form, as a task's skip_if, e.g.
     `{"field": "msme_registered", "op": "is_true"}`; hidden, it is never required and its value
@@ -1692,13 +1694,15 @@ class FieldChanges(_Edit):
     """Checks on the value, null = none: `min`, `max` (number, currency, percent), `min_length`,
     `max_length`, `pattern` with its `message` (text, e.g. `{"pattern":
     "[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]", "message": "Enter a 15-character GSTIN"}`),
-    `min_date`, `max_date` (date: `"today"`, an offset like `"-P7D"` or `{"field": <date
-    field>}`). `must_be`: the only answers accepted, on a field that is required (yes_no `["yes"]`,
-    select: option ids, checklist `["yes"]`: every item ticked, multi_select: the options that must
-    be ticked), with its own `message`; it holds for every decision button, Reject too. line_items:
-    `min_rows` (an optional table may still be left empty: make it `required` too when there must be
-    some), and `columns` with checks on each row, e.g. `{"columns": {"amount": {"min": 0}, "label":
-    {"min_length": 1}}}`."""
+    `min_date`, `max_date` (date: `"today"` or an offset like `"-P7D"`). `min`, `max` and the dates
+    also take `{"field": <field>}`, the value of another number (a computed one too) or date field
+    of the form, or of a step before it when every way there fills it. `must_be`: the only answers
+    accepted, on a field that is required (yes_no `["yes"]`, select: option ids, checklist
+    `["yes"]`: every item ticked, multi_select: the options that must be ticked), with its own
+    `message`; it holds for every decision button, Reject too. line_items: `min_rows` (an optional
+    table may still be left empty: make it `required` too when there must be some), and `columns`
+    with checks on each row, e.g. `{"columns": {"amount": {"min": 0}, "label": {"min_length":
+    1}}}`."""
     visible_if: dict[str, Any] | None
     """Shown only when this rule holds over fields of the same form, as a task's skip_if, e.g.
     `{"field": "msme_registered", "op": "is_true"}`; hidden, it is never required and its value

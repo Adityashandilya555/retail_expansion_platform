@@ -35,6 +35,7 @@ from zm_schema.blocks import (
     waiting_steps,
 )
 from zm_schema.connectors import PLACEHOLDER, input_fields
+from zm_schema.forms import limits_from
 from zm_schema.models import after_keys
 
 Doc = dict[str, Any]
@@ -325,13 +326,13 @@ class _Needs:
             self.watch(w)
 
     def close_fields(self) -> None:
-        """Fields a copied field reads (`seed_from`, `default_from`, a `formula`), and the levels,
-        roles and region fields its `pick_from` names (issue 508)."""
+        """Fields a copied field reads (`seed_from`, `default_from`, a `formula`, its limits), and
+        the levels, roles and region fields its `pick_from` names (issue 508)."""
         for key in self.fields:  # grows while it runs
             f = self.src["fields"][key]
             self.field(f.get("seed_from"))
             self.field((f.get("default_from") or {}).get("field"))
-            for name in _idents(f.get("formula")):
+            for name in [*_idents(f.get("formula")), *limits_from(f.get("validate")).values()]:
                 self.field(name)
             for e in picks.entries(f.get("pick_from")):
                 self.level({"level": 1, **e})
@@ -823,6 +824,8 @@ def _rename_field(field: Doc, m: _Maps) -> Doc:
         start["field"] = m.fields.get(start["field"], start["field"])
     if out.get("formula") is not None:
         out["formula"] = _sub(out["formula"], m.fields)
+    for bound, name in limits_from(out.get("validate")).items():  # issue 480
+        out["validate"][bound]["field"] = m.fields.get(name, name)
     for e in picks.entries(out.get("pick_from")):
         if e.get("region_from") is not None:
             e["region_from"] = m.fields.get(e["region_from"], e["region_from"])

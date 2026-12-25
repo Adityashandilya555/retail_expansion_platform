@@ -1,5 +1,6 @@
-"""A field that starts from an earlier step's, and a computed field over two steps (issue 475), on
-the local stack: `pytest -m integration` after scripts/dev-up.sh.
+"""A field that starts from an earlier step's, a computed field over two steps (issue 475) and a
+limit an earlier form gives (issue 480), on the local stack: `pytest -m integration` after
+scripts/dev-up.sh.
 
 Design fills the LOI's rent, budget and terms; Budget the launch's rent (starts from the LOI's),
 the same terms (locked) and the actual cost, whose variance is worked out against the budget, and
@@ -62,16 +63,24 @@ def workflow() -> dict[str, Any]:
         "actual": {"type": "currency", "label": "Actual"},
         "variance": {"type": "computed", "label": "Variance", "formula": "actual - budget"},
         "why": {"type": "text", "label": "Why"},
+        "starts": {"type": "date", "label": "Start", "required": True},
+        "ends": {
+            "type": "date",
+            "label": "Completion",
+            "validate": {"min_date": {"field": "starts"}},
+        },
     }
     placed = {
         "loi": ["loi_rent", "budget", "terms"],
-        "launch": ["launch_rent", "agreed_terms", "actual", "variance"],
+        "launch": ["launch_rent", "agreed_terms", "actual", "variance", "ends"],
         "explain": ["why"],
     }
     doc["forms"] |= {
         form: {"sections": [{"key": form, "title": form, "rows": [[{"field": f}] for f in names]}]}
         for form, names in placed.items()
     }
+    first = doc["forms"][doc["flows"][0]["start"]["form"]]
+    first["sections"][0]["rows"].append([{"field": "starts"}])
     who = {"loi": "asha", "launch": "finn", "explain": "sup"}
     steps: list[dict[str, Any]] = [
         {
@@ -112,7 +121,7 @@ class World:
         return response.json()
 
     def start(self) -> str:
-        values = {"store_name": "Koramangala", "city": "Bengaluru"}
+        values = {"store_name": "Koramangala", "city": "Bengaluru", "starts": "2026-01-10"}
         started = self.http.post(
             "/app/cases", json={"flow": "store_launch", "values": values}, headers=self.auth("sup")
         )
@@ -209,13 +218,27 @@ def test_the_launch_rent_opens_filled_and_a_change_is_told_as_one(world: World) 
     assert opened["prefill"] == {"launch_rent": 100, "agreed_terms": "As per LOI"}
     props = opened["form"]["schema"]["properties"]
     assert props["agreed_terms"]["readOnly"] is True and "readOnly" not in props["launch_rent"]
-    assert opened["given"] == {"budget": 50}
+    assert opened["given"] == {"budget": 50, "starts": "2026-01-10"}
     # a locked value sent otherwise is not taken
     world.submit("finn", code, "done", launch_rent=120, agreed_terms="Mine", actual=60)
     assert world.changes(code, "launch_rent") == [(100, 120, "st_launch")]
     assert world.changes(code, "agreed_terms") == [(None, "As per LOI", "st_launch")]
     assert world.changes(code, "variance") == [(None, 10, "st_launch")]
     assert world.step("sup", code)["task"]["name"] == "Explain"  # the engine has the variance
+
+
+def test_a_completion_before_the_start_is_refused(world: World) -> None:
+    code = world.start()
+    world.submit("asha", code, loi_rent=100, budget=50, terms="T")
+    task = world.step("finn", code)["task"]["id"]
+    refused = world.http.post(
+        f"/app/tasks/{task}/submit",
+        json={"values": {"actual": 40, "ends": "2026-01-05"}, "outcome": "done"},
+        headers={**world.auth("finn"), "Idempotency-Key": str(uuid.uuid4())},
+    )
+    assert refused.status_code == 422
+    assert refused.json()["errors"] == [{"path": "/ends", "message": "On or after 2026-01-10"}]
+    world.submit("finn", code, "done", actual=40, ends="2026-01-10")
 
 
 def test_a_variance_over_two_steps_is_right_after_each_submit(world: World) -> None:
@@ -227,7 +250,7 @@ def test_a_variance_over_two_steps_is_right_after_each_submit(world: World) -> N
     assert world.changes(code, "variance") == [(None, 10, "st_launch"), (10, -20, "st_loi")]
     again = world.step("finn", code)
     assert again["prefill"]["launch_rent"] == 100  # their own answer, not the LOI's new one
-    assert again["given"] == {"budget": 80}
+    assert again["given"] == {"budget": 80, "starts": "2026-01-10"}
     world.submit("finn", code, "done", launch_rent=110, actual=80)
     assert world.changes(code, "variance")[-1] == (-20, 0, "st_launch")
     case = eventually(

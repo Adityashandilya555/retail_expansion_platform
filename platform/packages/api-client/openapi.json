@@ -8463,6 +8463,13 @@
             "$ref": "#/components/schemas/MissingForm",
             "description": "The step's live form with only these fields, every one required; one that is locked to an\nearlier field's value is `readOnly` (issue 475)."
           },
+          "given": {
+            "additionalProperties": true,
+            "default": {},
+            "description": "The case's values of the fields the form's limits read (issue 480) that it doesn't have, as\na task's `given`; none the person may not see. Empty in the client admin's list.",
+            "title": "Given",
+            "type": "object"
+          },
           "id": {
             "format": "uuid",
             "title": "Id",
@@ -14119,7 +14126,7 @@
           "given": {
             "additionalProperties": true,
             "default": {},
-            "description": "The latest values of the earlier steps' fields that the form's formulas read (issue 475),\nthose the user may see: the form computes with them as it is filled.",
+            "description": "The latest values of the earlier steps' fields that the form's formulas (issue 475) and\nlimits (issue 480) read, those the user may see: the form computes and checks with them.",
             "title": "Given",
             "type": "object"
           },

@@ -245,6 +245,7 @@ def test_a_percent_is_checked_0_to_100_unless_its_validate_says_otherwise() -> N
         ({"max": -5}, {"max": -5}, -10, 0),  # a cut only: no min: 0
         ({"min": -10}, {"min": -10, "max": 100}, -5, 101),  # a cut allowed, still at most 100
         ({"max": 50}, {"min": 0, "max": 50}, 50, -1),
+        ({"max": {"field": "y"}}, {"min": 0, "max": {"field": "y"}}, 500, -1),  # issue 480
     ],
 )
 def test_a_percent_s_default_bounds_never_contradict_its_validate(
@@ -257,7 +258,8 @@ def test_a_percent_s_default_bounds_never_contradict_its_validate(
     f = FieldDef.model_validate({"type": "percent", "label": "X", "validate": validate})
     prop = field_schema("x", f)
     assert prop is not None and prop["x-zm-validate"] == compiled
-    assert compiled.get("min", float("-inf")) <= compiled.get("max", float("inf"))
+    if not isinstance(compiled.get("max"), dict):
+        assert compiled.get("min", float("-inf")) <= compiled.get("max", float("inf"))
     form = {"type": "object", "properties": {"x": prop}}
     assert submission_errors(form, {"x": ok}) == []
     assert [e["path"] for e in submission_errors(form, {"x": refused})] == ["/x"]

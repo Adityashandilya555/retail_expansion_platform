@@ -154,8 +154,8 @@ class TaskDetail(_Model):
     back, its earlier answers (issue 474), and over those the ones saved since; a locked field
     (`readOnly` in the form) always has the other field's value."""
     given: dict[str, Any] = {}
-    """The latest values of the earlier steps' fields that the form's formulas read (issue 475),
-    those the user may see: the form computes with them as it is filled."""
+    """The latest values of the earlier steps' fields that the form's formulas (issue 475) and
+    limits (issue 480) read, those the user may see: the form computes and checks with them."""
     approval: ApprovalOut | None = None
     """Only on an approval step (#52)."""
     clashes: list[ClashOut] = []

@@ -214,8 +214,13 @@ def _label(f: Mapping[str, Any]) -> str:
     return str(f.get("label", "")).lower()
 
 
+def _limits(checks: Mapping[str, Any] | None) -> dict[str, Any]:
+    """The limits that are numbers; one another field gives (issue 480) isn't followed here."""
+    return {k: v for k, v in (checks or {}).items() if isinstance(v, int | float)}
+
+
 def _amount(f: Mapping[str, Any], ctx: Context, rng: random.Random) -> int:
-    label, checks = _label(f), f.get("validate") or {}
+    label, checks = _label(f), _limits(f.get("validate"))
     low, high, step = next(
         ((lo, hi, st) for words, lo, hi, st in AMOUNTS if _has(label, *words)), (1, 100, 1)
     )
@@ -260,7 +265,7 @@ def _date(f: Mapping[str, Any], ctx: Context, rng: random.Random) -> Any:
 
 def _percent(f: Mapping[str, Any], ctx: Context, rng: random.Random) -> int:
     """Within its bounds: its validate's, else 0-100 (S3-55)."""
-    b = percent_checks(f.get("validate"))
+    b = percent_checks(_limits(f.get("validate")))
     low = int(b.get("min", b.get("max", 0)))
     high = int(b.get("max", b.get("min", 100)))
     return rng.randint(low, high) if low <= high else low

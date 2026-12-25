@@ -334,7 +334,8 @@ async def handle_connector(ctx: ClientContext, task: Mapping[str, Any]) -> str:
                 else:
                     found = await connectors.CONNECTORS[it["connector"]](step)
                 keys = list(it.get("outputs", {}).values())
-                found = hooks.check_fields(step.workflow, keys, found, required=not rehearsal)
+                given = await hooks.limits(ctx, step.case, step.workflow)
+                found = hooks.check_fields(step.workflow, keys, found, not rehearsal, given)
                 run = connections.Run(found, connections.DONE, comment)
             except DataRefused as e:
                 if it.get("on_error") is None:

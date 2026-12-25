@@ -392,6 +392,9 @@ class MissingDetailsOut(BaseModel):
     prefill: dict[str, Any] = {}
     """Starting values for the form: the earlier field's value, for each field that starts from
     one (issue 475), as on the step's own form. Empty in the client admin's list."""
+    given: dict[str, Any] = {}
+    """The case's values of the fields the form's limits read (issue 480) that it doesn't have, as
+    a task's `given`; none the person may not see. Empty in the client admin's list."""
     reason: str | None
     """Why it was waived."""
     since: datetime
@@ -484,12 +487,14 @@ async def view(ctx: ClientContext, user_id: UUID, md_id: UUID) -> MissingDetails
         names = await _names(conn, found.who.users)
     opens, locked = found.starting()
     form = tasks.with_locked(found.form, locked)
+    reads = tasks.read_elsewhere(found.form) - found.unsure
     return _out(
         found.live.workflow,
         found.row,
         uniques.marked(form, rules_for(found.live.workflow, found.row.flow)),
         _label(found.live.workflow, found.who, names),
         opens | locked,
+        {k: found.values[k] for k in sorted(reads & found.values.keys())},
     )
 
 
@@ -499,6 +504,7 @@ def _out(
     form: Mapping[str, Any],
     label: str | None,
     prefill: Mapping[str, Any] | None = None,
+    given: Mapping[str, Any] | None = None,
 ) -> MissingDetailsOut:
     fields = workflow.get("fields", {})
     return MissingDetailsOut(
@@ -513,6 +519,7 @@ def _out(
         asked=label,
         form=MissingForm.model_validate(form),
         prefill=dict(prefill or {}),
+        given=dict(given or {}),
         reason=r.reason,
         since=r.created_at,
     )
@@ -552,28 +559,32 @@ async def submit(ctx: ClientContext, user_id: UUID, md_id: UUID, values: Mapping
         "case_id = :c and task_def_key = :t and (version is not null or uploaded_by = :u)",
         {"c": case.id, "t": r.step, "u": user_id},
     )
+    given = {}
+    if reads := tasks.read_elsewhere(form) - tasks._items_fields(workflow):  # issue 480
+        async with ctx.db.connect() as conn:
+            given = await tasks.latest_values(conn, case.id, sorted(reads))
     tasks._validate(
         form,
         merged,
         tasks.assignee_fields(flow) if flow else (),
         documents=documents,
         people=await tasks.people_for(ctx, flow, form, merged, case.id) if flow else None,
+        given=given,
     )
-    async with ctx.db.connect() as conn:  # issue 475
-        merged = await tasks.follow(conn, case, r.step, merged, mine)
     # the case runs its own release's definitions: its routing names, not the live release's
     case_flow = tasks._flow(mine.workflow, r.flow)
     names = tasks.flow_routing_names(mine.routing_vars, case_flow) if case_flow else set()
-    sent = tasks.routing_values(names, merged, counts=tasks.count_names(mine.workflow))
     # one change of the case at a time (issue 477): a step under way is saved first
     async with reassign.moving(ctx, case.id) as held, uniques.reserving(held, case.id):
         ctx = handovers.on(ctx, held)
         async with uniques.said(ctx, user_id, merged):
             async with ctx.db.begin() as conn:  # what may refuse it, before the engine is touched
                 await _still_open(conn, case.id, md_id)
+                merged = await tasks.follow(conn, case, r.step, merged, mine)  # issue 475
                 await tasks.refuse_if_on_the_way(conn, case.id, merged)
                 await tasks._hold(conn, uploads)
                 await uniques.claim(conn, case.id, merged)
+            sent = tasks.routing_values(names, merged, counts=tasks.count_names(mine.workflow))
             done = corrections._Done()
             try:
                 if sent:  # no transaction is open meanwhile
@@ -605,7 +616,7 @@ async def _save(
         await conn.execute(
             text(
                 "insert into app.case_values (case_id, field, value, release_version,"
-                " missing_details_id) values (:c, :f, :v, :r, :m)"
+                " missing_details_id, at) values (:c, :f, :v, :r, :m, clock_timestamp())"
             ).bindparams(bindparam("v", type_=JSONB)),
             {"c": case.id, "f": field, "v": value, "r": case.release_version, "m": md_id},
         )

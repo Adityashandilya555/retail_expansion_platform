@@ -219,21 +219,22 @@ def test_a_step_reads_nothing_of_a_trigger_it_may_start_without() -> None:
 
 
 def test_a_steps_form_takes_what_its_triggers_filled() -> None:
-    """Issue 475: a formula and a starting value read a step beside theirs only once they wait for
-    it."""
+    """Issues 475 and 480: a formula, a starting value and a limit read a step beside theirs only
+    once they wait for it."""
     b1, b2 = step("b1", form="first"), step("b2", form="second")
     doc = draft(stage("b", b1, b2))
     number = {"type": "number", "label": "N"}
     doc["fields"] |= {
-        "rent": number,
+        "rent": number | {"required": True},
         "rent_now": number | {"default_from": {"field": "rent"}},
         "twice": {"type": "computed", "label": "Twice", "formula": "rent * 2"},
+        "fee": number | {"validate": {"max": {"field": "rent"}}},
     }
-    for key, *fields in (("first", "rent"), ("second", "rent_now", "twice")):
+    for key, *fields in (("first", "rent"), ("second", "rent_now", "twice", "fee")):
         rows = [[{"field": f}] for f in fields]
         doc["forms"][key] = {"sections": [{"key": "s", "title": "S", "rows": rows}]}
     found = [e.message for e in validate(doc)]
-    assert len(found) == 2 and all("no earlier step fills" in m for m in found)
+    assert len(found) == 3 and all("no earlier step fills" in m for m in found)
     b2["after"] = [of("b", "b1")]
     assert validate(doc) == []
 

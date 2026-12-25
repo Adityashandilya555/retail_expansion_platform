@@ -45,7 +45,7 @@ from zm_schema.conditions import (
 from zm_schema.connectors import CONNECTORS, NO_TEXT, placeholders
 from zm_schema.correct import reached
 from zm_schema.errors import Error, join
-from zm_schema.forms import pattern_problem
+from zm_schema.forms import limits_from, pattern_problem
 from zm_schema.groups import group_id
 from zm_schema.models import (
     AllOf,
@@ -872,7 +872,7 @@ def semantic_errors(
                 err(join(path, name), f"a {ftype} field takes no {name}")
         for lo, hi in (("min", "max"), ("min_length", "max_length")):
             a, b = getattr(v, lo), getattr(v, hi)
-            if a is not None and b is not None and a > b:
+            if isinstance(a, int | float) and isinstance(b, int | float) and a > b:
                 err(join(path, lo), f"{lo} is more than {hi}")
         if v.pattern is not None and (problem := pattern_problem(v.pattern)):
             err(join(path, "pattern"), problem)
@@ -882,6 +882,8 @@ def semantic_errors(
         for name, kind in (("label", "text"), ("amount", "number")):  # issue 479
             if (checks := getattr(columns, name, None)) is not None:
                 check_validate(kind, checks, join(path, "columns", name))
+                for bound in limits_from(checks):  # issue 480: for a field's own limits only
+                    err(join(path, "columns", name, bound), "a column's limit is a plain value")
 
     def check_must_be(f: FieldDef, must: list[str], path: str) -> None:
         """Issue 479: the accepted answers are ones the field has, and it can't be left blank."""
@@ -1195,6 +1197,11 @@ def semantic_errors(
             err(join(p, "document.min_files"), "min_files is more than max_files")
         if f.validate_ is not None:
             check_validate(f.type, f.validate_, join(p, "validate"))
+            for bound, ref in limits_from(f.validate_).items():
+                kind, types = ("date", {"date"}) if "date" in bound else ("number", NUMBER_TYPES)
+                other = doc.fields.get(ref)
+                if other is None or ref == key or other.type not in types:
+                    err(join(p, "validate", bound, "field"), f"'{ref}' is not another {kind} field")
             if f.validate_.must_be is not None:
                 check_must_be(f, f.validate_.must_be, join(p, "validate.must_be"))
         if f.pick_from is not None:
@@ -1288,8 +1295,8 @@ def semantic_errors(
         form_fields[fid] = used
         placed_on[fid] = sections_of
 
-    # a value taken from another field (a computed one's, a starting one) mustn't show it to
-    # someone that field's section hides (#56): each section placing it is seen by no one an
+    # what is taken from another field (a computed value, a starting one, a limit) mustn't show it
+    # to someone that field's section hides (#56): each section placing it is seen by no one an
     # input's section, here or else on every other form (issue 475), hides it from
     for fid, sections_of in placed_on.items():
         for name in sorted(sections_of):
@@ -1735,13 +1742,6 @@ def semantic_errors(
                 if cond is not None:
                     path = join("fields", key, name)
                     check_form_rule(cond, path, used - {key}, f"form '{fid}' (or is the field)")
-            for bound in ("min_date", "max_date"):
-                ref = getattr(f.validate_, bound, None) if f.validate_ else None
-                if isinstance(ref, FieldRef):
-                    other = doc.fields.get(ref.field)
-                    if other is None or other.type != "date" or ref.field not in used - {key}:
-                        msg = f"'{ref.field}' is not another date field of form '{fid}'"
-                        err(join("fields", key, "validate", bound, "field"), msg)
 
     def _uses(flow: Flow, sub: str) -> Iterator[bool]:
         return (True for st in flow.stages if isinstance(st, SubflowUse) and st.use == sub)
@@ -2741,15 +2741,15 @@ def semantic_errors(
             here: Flow | Subflow = flow,
             here_key: str = str(ref),
         ) -> None:
-            """Issue 475: what the form's fields take from others (a formula's, a starting value)
-            is on it, or filled by an earlier step."""
+            """Issue 475: what the form's fields take from others (a formula's, a starting value, a
+            limit) is on it, or filled by an earlier step."""
             mine = form_fields.get(form or "", set())
             for name in sorted(mine):
                 fd = doc.fields.get(name)
                 for how, read in taken_from(fd) if fd is not None and not fd.hidden else []:
                     at = join("forms", form or "")
-                    if read not in doc.fields or (how == "computed" and read in mine):
-                        continue  # reported on the field, or computed from this form
+                    if read not in doc.fields or (how != STARTS and read in mine):
+                        continue  # reported on the field, or read from this form
                     if read in mine:
                         msg = (
                             f"'{name}' starts from '{read}', which is on this form too: it would"
@@ -3917,13 +3917,18 @@ def _restriction(section: Section) -> tuple[object, frozenset[str] | None]:
     return (None if floor is None else (floor.department, floor.level)), seen
 
 
+STARTS = "starting value"
+
+
 def taken_from(f: FieldDef | None) -> list[tuple[str, str]]:
-    """What the field's value is made from: `("computed", <field>)` for each its formula reads,
-    `("starting value", <field>)` for the one it starts from (issue 475)."""
+    """The fields the field's value, or what it may be, comes from: `("computed", <field>)` for each
+    its formula reads, `(STARTS, <field>)` for the one it starts from (issue 475), `("the limit of",
+    <field>)` for each that limits it (issue 480: a refused value is told the limit)."""
     if f is None:
         return []
     if f.type != "computed" or not f.formula:
-        return [("starting value", f.default_from.field)] if f.default_from else []
+        limits = [("the limit of", x) for x in limits_from(f.validate_).values()]
+        return ([(STARTS, f.default_from.field)] if f.default_from else []) + limits
     try:
         reads, sums = formula.references(formula.parse(f.formula))
     except formula.FormulaError:
@@ -4296,6 +4301,28 @@ def _reads(node: Any, doc: WorkflowV1) -> set[str]:
     elif isinstance(node, list):
         for v in node:
             out |= _reads(v, doc)
+    return out
+
+
+def limit_warnings(doc: WorkflowV1) -> list[Error]:
+    """Issue 480: a number's limits that leave no value, whatever the fields they name hold: the
+    least a field's own `min` lets it be is more than the greatest the other limit can be. Only
+    what is certain is said; two plain numbers are an error already. Advice, not an error."""
+
+    def edge(bound: object, name: str) -> float | None:
+        if isinstance(bound, FieldRef):
+            other = doc.fields.get(bound.field)
+            bound = getattr(other.validate_, name) if other and other.validate_ else None
+        return bound if isinstance(bound, int | float) else None
+
+    out: list[Error] = []
+    for key, f in doc.fields.items():
+        if f.validate_ is None or not {"min", "max"} & limits_from(f.validate_).keys():
+            continue
+        low, high = edge(f.validate_.min, "min"), edge(f.validate_.max, "max")
+        if low is not None and high is not None and low > high:
+            msg = f"no value fits '{key}': its min is at least {low:g}, its max at most {high:g}"
+            out.append(Error(join("fields", key, "validate.min"), msg))
     return out
 
 
