@@ -9,7 +9,7 @@ import re
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
-from typing import Any
+from typing import Any, Literal
 
 from jsonschema import Draft202012Validator
 
@@ -107,6 +107,7 @@ from zm_schema.models import (
     after_key,
     after_keys,
     after_places,
+    after_reopened,
     after_step,
     after_triggers,
     after_words,
@@ -212,18 +213,21 @@ def broadcast_message(flow_key: str, key: str, stage_key: str) -> str:
 WATCH_PREFIX = "watch__"
 """The start of a watch's BPMN node ids (issue 249), reserved in step ids and block keys."""
 RESERVED_KEY_PARTS = ("__appr_", "__split", "__join", "__lane", "__b", "__fe_", WATCH_PREFIX)
+STEP_GATE_ENDS = ("__after", "__met", "__unmet")
+"""Issue 548: the nodes of a step's own trigger: its gate, what the gate asks, its reject."""
 
 
 def clashes_with_node_ids(key: str, task_ids: Iterable[str]) -> bool:
     """True when a block key could equal a BPMN node id the compiler makes (#215): the start and
     end events, a task's gateway (`<task>_gw`) or skip gateway (`<task>_skip`), a start-case
     step's wait (`<step>_wait`, #223), a connector's refusal (`<step>__refused`, #245), the
-    `__appr_`, `__split`, `__join`, `__lane`, `__b` and `__fe_` ids of approvals and blocks, and a
-    watch's `watch__<key>` (issue 249)."""
+    `__appr_`, `__split`, `__join`, `__lane`, `__b` and `__fe_` ids of approvals and blocks, a
+    watch's `watch__<key>` (issue 249) and a waiting step's gate (`STEP_GATE_ENDS`)."""
     return (
         key in RESERVED_BLOCK_KEYS
         or key.endswith(RESERVED_KEY_ENDS)
         or any(part in key for part in RESERVED_KEY_PARTS)
+        or key.endswith(STEP_GATE_ENDS)
         or any(key in (f"{t}_gw", f"{t}_skip", f"{t}_wait", f"{t}__refused") for t in task_ids)
     )
 
@@ -250,6 +254,114 @@ def stage_items(
         elif isinstance(item, ForEachBlock):  # issue 218: its items run at once, as lanes
             sp = join(ip, "steps")
             yield from stage_items(item.steps, sp, Place((*place.seqs, sp), len(place.seqs)))
+
+
+def _inner(item: object) -> list[Sequence[Any]]:
+    """The sequences inside a block, as the compiler numbers its lanes."""
+    if isinstance(item, Parallel):
+        return list(item.lanes)
+    if isinstance(item, Decision):
+        return [*(b.steps for b in item.branches), item.otherwise]
+    return [item.steps] if isinstance(item, ForEachBlock) else []
+
+
+def step_order(
+    items: Sequence[Any], step: str, waiter: str
+) -> Literal["before", "later", "apart"] | tuple[str, int]:
+    """Where `step` is for `waiter`, another step of the same stage (issue 548): over once the case
+    gets to `waiter`, only after it, in another branch of a decision that takes one, or beside it:
+    the block whose lanes they are in, and the step's lane."""
+
+    def holds(seq: Sequence[Any], key: str) -> bool:
+        return any(
+            isinstance(x, Task) and x.id == key for x, _, _ in stage_items(seq, "", Place(()))
+        )
+
+    at, mine = (next(i for i, x in enumerate(items) if holds([x], k)) for k in (step, waiter))
+    if at != mine:
+        return "before" if at < mine else "later"
+    block = items[at]
+    seqs = _inner(block)
+    lane, own = (next(i for i, q in enumerate(seqs) if holds(q, k)) for k in (step, waiter))
+    if lane == own:
+        return step_order(seqs[lane], step, waiter)
+    if isinstance(block, Decision) and block.mode == "first":
+        return "apart"
+    return block.key, lane
+
+
+def trigger_loop(
+    stages: Sequence[Stage | SubflowUse],
+    misses: Callable[[str, StepRef], bool] | None = None,
+    fails: Callable[[Stage | SubflowUse | Task, Trigger], bool] | None = None,
+) -> list[str]:
+    """Issue 548: the steps and stages that wait for each other in a circle, a step's place in its
+    stage counted; empty when there is none, or no step has a trigger. `misses`: whether a stage
+    (by key) can be over without a step: its waiter learns that only when the stage ends, so it
+    waits for that end too. An `any` is over once enough of its triggers are: of those that can't
+    fail (`fails`), as it is, or else all of them."""
+    steps = [(s, t) for s in stages if isinstance(s, Stage) for t, _, _ in stage_tasks(s, "")]
+    if not any(t.after for _, t in steps):
+        return []
+    waits: dict[str, set[str]] = {}
+    enough: dict[str, tuple[set[str], int]] = {}
+    """By `any`: its triggers that can't fail, and how many of them it can do without."""
+
+    def link(first: str, then: str) -> None:
+        waits.setdefault(first, set())
+        waits.setdefault(then, set()).add(first)
+
+    def seq(items: Sequence[Any], start: str, end: str) -> None:
+        for item in items:
+            key = f"step {item.id}" if hasattr(item, "id") else f"block {item.key}"
+            link(start, key)
+            for inner in _inner(item):
+                seq(inner, key, f"{key} end")
+            start = f"{key} end"
+            link(key, start)
+        link(start, end)
+
+    def triggers(entry: Stage | SubflowUse | Task, at: str, own: str | None = None) -> None:
+        for n, a in enumerate(entry.after):
+            if not isinstance(a, AnyTrigger):
+                trigger(a, at, own)
+                continue
+            group = f"any {at} {n}"
+            link(group, at)
+            each = {f"{group} {i}": x for i, x in enumerate(a.any)}
+            for key, x in each.items():
+                link(key, group)
+                trigger(x, key, own)
+            sure = {key for key, x in each.items() if fails is None or not fails(entry, x)}
+            enough[group] = sure, len(sure) - a.at_least
+
+    def trigger(a: Trigger, at: str, own: str | None) -> None:
+        k = after_key(a)
+        if isinstance(a, StepRef):
+            link(f"step {a.step} end", at)
+            if k == own or misses is None or not misses(k, a):
+                return
+        link(f"stage {k} end", at)
+
+    def over(k: str, on: set[str]) -> bool:
+        sure, spare = enough.get(k, (set[str](), -1))
+        return not on or len(on & sure) <= spare
+
+    for s in stages:
+        link(f"stage {s.key}", f"stage {s.key} end")
+        triggers(s, f"stage {s.key}")
+        if isinstance(s, Stage):
+            seq(s.tasks, f"stage {s.key}", f"stage {s.key} end")
+    for s, t in steps:
+        triggers(t, f"step {t.id}", s.key)
+    while ready := {k for k, on in waits.items() if over(k, on)}:
+        waits = {k: on - ready for k, on in waits.items() if k not in ready}
+    # what only comes after the circle isn't in it
+    while late := set(waits) - set().union(*waits.values()):
+        waits = {k: on for k, on in waits.items() if k not in late}
+    return sorted(
+        k for k in waits if not k.endswith(" end") and not k.startswith(("block ", "any "))
+    )
 
 
 PERIOD = re.compile(r"^(-?)P([0-9]{1,4})([YMWD])$")
@@ -367,6 +479,10 @@ def cleanup_steps(stage: Stage, base: str) -> Iterator[tuple[Task, str, Place]]:
         yield t, join(root, i), Place((root,))
 
 
+def _walk_steps(items: Sequence[Any]) -> Iterator[Task]:
+    return (x for x, _, _ in stage_items(items, "", Place(())) if isinstance(x, Task))
+
+
 def is_cleanup(path: str) -> bool:
     """True for the path of a cleanup step (issue 247)."""
     return ".cleanup[" in path
@@ -441,13 +557,27 @@ def fill_graph(
     return graph
 
 
-def sure_steps(stage: Stage, *, run_if: bool = False) -> list[StepRef]:
+def waited_with(entry: Stage | Task, n: int) -> list[Trigger]:
+    """What is always waited for with entry `n` of an `after`, and the rest of its `any`."""
+    group = entry.after[n]
+    beside = [x for x in entry.after if not isinstance(x, AnyTrigger)]
+    return beside + (list(group.any) if isinstance(group, AnyTrigger) else [])
+
+
+def sure_steps(stage: Stage | Task, *, run_if: bool = False) -> list[StepRef]:
     """The steps that have surely gone on when the stage starts (issue 483): not one it only waits
     to be over, nor any if it may start without them. `run_if`: as its rule decides, which a stage
     that someone starts by hand doesn't ask."""
     if stage.if_not_met == "start" or (stage.if_not_met == "wait" and not run_if):
         return []
     return [a for a in stage.after if isinstance(a, StepRef) and a.needs != "ended"]
+
+
+def sure_stages(step: Task) -> list[str]:
+    """The whole stages that are surely over when a waiting step opens (issue 548)."""
+    if step.if_not_met in ("start", "wait"):
+        return []
+    return [after_key(a) for a in step.after if not isinstance(a, StepRef | AnyTrigger)]
 
 
 def skips_unruled(stage: Stage) -> bool:
@@ -1707,15 +1837,17 @@ def semantic_errors(
         at: str,
         own: Mapping[int, Stage],
         flow: Flow | Subflow,
+        entry: Stage | Task,
     ) -> None:
         """#409: a milestone names a task of another of the flow's own stages, and one of its
         outcomes that goes the normal way on (the marker sits on that way). `beside`: what is
-        always waited for with it, and the rest of its `any`."""
+        always waited for with it, and the rest of its `any`. `entry`: who waits, the stage or a
+        step of it (issue 548), which may name a step of its own stage."""
         if not isinstance(flow, Flow):
             err(at, "a sub-flow's stages wait for whole stages: name the stage, not a step")
             return
         target = next((st for st in own.values() if st.key == a.stage), None)
-        if a.stage == stage.key:
+        if a.stage == stage.key and entry is stage:
             err(join(at, "stage"), "a stage can't wait for a step of its own")
         elif target is None:
             err(join(at, "stage"), f"'{a.stage}' is not one of the flow's own stages")
@@ -1733,6 +1865,18 @@ def semantic_errors(
             )
             if task is None:
                 err(join(at, "step"), f"stage '{a.stage}' has no step '{a.step}'")
+            elif isinstance(entry, Task) and task is entry:
+                err(join(at, "step"), "a step can't wait for itself")
+            elif (
+                isinstance(entry, Task)
+                and target is stage
+                and step_order(stage.tasks, a.step, entry.id) == "apart"
+            ):
+                err(
+                    join(at, "step"),
+                    f"'{a.step}' is in another branch of the same decision: only one of the two"
+                    " ever runs",
+                )
             elif a.outcome is not None:
                 out = next((o for o in task.outcomes if o.id == a.outcome), None)
                 if out is None:
@@ -1744,8 +1888,38 @@ def semantic_errors(
                         " for the step it goes to, or for the stage",
                     )
 
+    def check_step_after(
+        stage: Stage, t: Task, tp: str, own: Mapping[int, Stage], flow: Flow | Subflow
+    ) -> None:
+        """Issue 548: a step's own triggers, only where its stage's process can hold the wait."""
+        at = join(tp, "after")
+        looped = [x for x, _, _ in stage_items(stage.tasks, "", Place(()))]
+        looped = [x for b in looped if isinstance(b, ForEachBlock) for x in _walk_steps(b.steps)]
+        if not isinstance(flow, Flow):
+            err(at, "a step of a sub-flow can't have a trigger of its own")
+        elif is_cleanup(tp) or tp.endswith("then.add_step"):
+            err(at, "a cleanup step or a watch's step can't have a trigger of its own")
+        elif any(x is t for x in looped):
+            err(at, "a step in a for-each can't have a trigger of its own: put it on a step"
+                    " outside the block")  # fmt: skip
+        else:
+            for n, a in after_places(t.after):
+                if after_reopened(a) not in (None, "keep_going"):  # issue 550
+                    err(join(at, *n, "if_reopened"), "a step with a trigger of its own keeps going"
+                        " when that is reopened: leave `if_reopened` out, or give the trigger to"
+                        " its stage")  # fmt: skip
+                if isinstance(a, StepRef):
+                    check_step_ref(stage, a, waited_with(t, n[0]), join(at, *n), own, flow, t)
+                elif after_key(a) == stage.key:
+                    err(join(at, *n), "a step can't wait for its own stage: the stage ends only"
+                                      " once the step is done")  # fmt: skip
+
     def check_after(
-        entry: Stage | SubflowUse, sp: str, keys: list[str], label: str, statuses: set[str] | None
+        entry: Stage | SubflowUse | Task,
+        sp: str,
+        keys: list[str],
+        label: str,
+        statuses: set[str] | None,
     ) -> None:
         """The whole stages an entry waits for, and the status its `if_not_met` sets."""
         for at, a in after_places(entry.after):
@@ -1903,8 +2077,8 @@ def semantic_errors(
             else:
                 check_performer(t.performer, join(tp, "performer"))
             check_form(t.form, join(tp, "form"))
-            for name in ("approval", "skip_if", "sla", "sets_status"):
-                if getattr(t, name) is not None:
+            for name in ("approval", "skip_if", "sla", "sets_status", "after"):
+                if getattr(t, name):
                     err(join(tp, name), f"a broadcast step takes no {name}")
             if t.route:
                 err(join(tp, "route"), "a broadcast step takes no route")
@@ -2039,11 +2213,14 @@ def semantic_errors(
                 err(join(sp, "department"), f"unknown department '{stage.department}'")
             for at, a in after_places(stage.after):
                 if isinstance(a, StepRef):
-                    group = stage.after[at[0]]
-                    beside = [x for x in stage.after if not isinstance(x, AnyTrigger)]
-                    beside += group.any if isinstance(group, AnyTrigger) else []
-                    check_step_ref(stage, a, beside, join(sp, "after", *at), dict(own), flow)
+                    beside = waited_with(stage, at[0])
+                    check_step_ref(stage, a, beside, join(sp, "after", *at), dict(own), flow, stage)
             check_after(stage, sp, keys, label, status_keys)
+            if not isinstance(flow, Flow):
+                for at, a in after_places(stage.after):
+                    if after_reopened(a):
+                        msg = "a repair can't move back inside a sub-flow: leave `if_reopened` out"
+                        err(join(sp, "after", *at, "if_reopened"), msg)
             if stage.sets_status is not None:
                 check_status(stage.sets_status.start, status_keys, join(sp, "sets_status.start"))
                 check_status(stage.sets_status.end, status_keys, join(sp, "sets_status.end"))
@@ -2138,6 +2315,9 @@ def semantic_errors(
             for t, tp, place in tasks:
                 check_text(t.name, join(tp, "name"))
                 check_status(t.sets_status, status_keys, join(tp, "sets_status"))
+                if t.after:
+                    check_step_after(stage, t, tp, dict(own), flow)
+                    check_after(t, tp, keys, label, status_keys)
                 for oi, o in enumerate(t.outcomes):
                     check_status(
                         o.sets_status, status_keys, join(tp, "outcomes", oi, "sets_status")
@@ -2292,6 +2472,8 @@ def semantic_errors(
                 del pending[k]
             for deps in pending.values():
                 deps.difference_update(ready)
+        if not pending and (loop := trigger_loop(flow.stages)):
+            err(join(fp, "stages"), f"these wait for each other in a loop: {', '.join(loop)}")
 
         # `show` and rules: only fields filled earlier (start form, ancestor stages, earlier tasks
         # here; a route runs after its task, so its own form too) and outcomes decided earlier
@@ -2446,6 +2628,24 @@ def semantic_errors(
                 msg = "it reads nothing the block's steps fill or decide, so it never changes"
                 err(path, msg)
 
+        # what is filled and decided before each stage
+        stage_before: dict[str, tuple[set[str], set[str]]] = {}
+        own_triggers = any(t.after for _, s in own for t, _, _ in stage_tasks(s, ""))
+
+        def by_triggers(
+            t: Task,
+            fills: Mapping[str, set[str]] = filled_by_stage,
+            does: Mapping[str, set[str]] = tasks_by_stage,
+            known_at: Mapping[str, tuple[set[str], set[str]]] = stage_before,
+        ) -> tuple[set[str], set[str]]:
+            """What is filled and decided once a step's own triggers are met (issue 548), as for a
+            stage; nothing of an `any`, as another of its triggers may have been enough."""
+            found = [passed.get(a.step) for a in sure_steps(t)]
+            for k in sure_stages(t):
+                found += [(fills.get(k, set()), does.get(k, set())), known_at.get(k)]
+            known_by = [x for x in found if x is not None]
+            return set().union(*(f for f, _ in known_by)), set().union(*(d for _, d in known_by))
+
         def walk(
             items: Iterable[object],
             base: str,
@@ -2512,6 +2712,8 @@ def semantic_errors(
                 elif isinstance(item, WaitStep) and item.wait.event in event_sets:
                     before |= event_sets[item.wait.event]  # issue 244: the event filled them
                 elif isinstance(item, Task):
+                    told_f, told_d = by_triggers(item)
+                    before, decided = before | told_f, decided | told_d
                     before |= check_task(item, ip, before, decided)
                     decided.add(item.id)
                     passed[item.id] = set(before), set(decided)
@@ -2525,45 +2727,56 @@ def semantic_errors(
             for item, _, _ in stage_items(s.tasks, "", Place(())):
                 if isinstance(item, WaitStep):
                     fillable.update(event_sets.get(item.wait.event or "", set()))
-        # what is filled and decided before each stage
-        stage_before: dict[str, tuple[set[str], set[str]]] = {}
-        # a stage after those it waits for: each of them waits for fewer
-        for si, stage in sorted(own, key=lambda x: len(ancestors(order, x[1].key))):
-            sp = join(fp, "stages", si)
-            before = set(start_fields)
-            decided: set[str] = set()
-            for a in ancestors(graph, stage.key):
-                before |= filled_by_stage.get(a, set())
-                decided |= tasks_by_stage.get(a, set())
-            told = [stage_before.get(a) for a in ancestors(graph, stage.key)]
-            told += [passed.get(a.step) for a in sure_steps(stage)]
-            for f, d in filter(None, told):
-                before |= f
-                decided |= d
-            stage_before[stage.key] = before, decided
-            if stage.run_if is not None:  # #216: at the gateway before the stage's call
-                runs_after = frozenset(ancestors(graph, stage.key)) & real_keys
-                met = [passed.get(a.step, (set(), set())) for a in sure_steps(stage, run_if=True)]
-                check_rule(
-                    stage.run_if,
-                    join(sp, "run_if"),
-                    before.union(*(f for f, _ in met)),
-                    decided.union(*(d for _, d in met)),
-                    runs_after,
-                )
-            done_f, done_d = walk(stage.tasks, join(sp, "tasks"), before, decided)
-            # issue 247: cleanup runs once the stage finished: it sees what the stage did
-            walk(stage.cleanup, join(sp, "cleanup"), done_f, done_d)
-            for wi, w in enumerate(stage.watch):
-                wp = join(sp, "watch", wi)
-                read = check_watch(w, wp)
-                step = w.then.add_step
-                if step is not None:  # opens mid-stage, once what it reads is written
-                    check_task(step, join(wp, "then.add_step"), before | read, decided)
-                    # a write of the same value fires a repeat again: its own submit would
-                    if w.repeat and read & form_fields.get(step.form or "", set()):
-                        msg = "its own step fills a field it reads: each submit would reopen it"
-                        err(join(wp, "repeat"), msg)
+        while True:
+            said, picked = len(errs), set(picks_said)
+            was = dict(passed), dict(stage_before)
+            # a stage after those it waits for: each of them waits for fewer
+            for si, stage in sorted(own, key=lambda x: len(ancestors(order, x[1].key))):
+                sp = join(fp, "stages", si)
+                before = set(start_fields)
+                decided: set[str] = set()
+                for a in ancestors(graph, stage.key):
+                    before |= filled_by_stage.get(a, set())
+                    decided |= tasks_by_stage.get(a, set())
+                told = [stage_before.get(a) for a in ancestors(graph, stage.key)]
+                told += [passed.get(a.step) for a in sure_steps(stage)]
+                for f, d in filter(None, told):
+                    before |= f
+                    decided |= d
+                stage_before[stage.key] = before, decided
+                if stage.run_if is not None:  # #216: at the gateway before the stage's call
+                    runs_after = frozenset(ancestors(graph, stage.key)) & real_keys
+                    met = [
+                        passed.get(a.step, (set(), set())) for a in sure_steps(stage, run_if=True)
+                    ]
+                    check_rule(
+                        stage.run_if,
+                        join(sp, "run_if"),
+                        before.union(*(f for f, _ in met)),
+                        decided.union(*(d for _, d in met)),
+                        runs_after,
+                    )
+                done_f, done_d = walk(stage.tasks, join(sp, "tasks"), before, decided)
+                # issue 247: cleanup runs once the stage finished: it sees what the stage did
+                walk(stage.cleanup, join(sp, "cleanup"), done_f, done_d)
+                for wi, w in enumerate(stage.watch):
+                    wp = join(sp, "watch", wi)
+                    read = check_watch(w, wp)
+                    step = w.then.add_step
+                    if step is not None:  # opens mid-stage, once what it reads is written
+                        check_task(step, join(wp, "then.add_step"), before | read, decided)
+                        # a write of the same value fires a repeat again: its own submit would
+                        if w.repeat and read & form_fields.get(step.form or "", set()):
+                            msg = "its own step fills a field it reads: each submit would reopen it"
+                            err(join(wp, "repeat"), msg)
+            # issue 548: a step may wait for one of a stage checked after its own: again, until
+            # nothing more is known before any step
+            if not own_triggers or was == (passed, stage_before):
+                break
+            del errs[said:]
+            picks_said.clear()
+            picks_said.update(picked)
+
         # a start-case step in a used sub-flow reads a field filled before the step in the
         # sub-flow, or before the use in the calling flow
         for _, u in uses:
@@ -3233,10 +3446,13 @@ def semantic_errors(
                 )
 
     if known is None and not errs:  # the ways through a stage are read from a sound document
-        from zm_schema.reach import failing
+        from zm_schema.reach import deadlocks, failing
 
         for path, entry, a in failing(doc):
             err(path, _unanswered(doc, entry, a))
+        for path, loop in deadlocks(doc):
+            why = "once a step they wait for is skipped or rejected (its stage's end shows it)"
+            err(path, f"these wait for each other in a loop {why}: {', '.join(loop)}")
 
     if rules:  # issue 488; not where an error already says the field isn't filled
         from zm_schema.missing import check
@@ -3264,11 +3480,17 @@ FILL_TARGETS: dict[str, set[str]] = {
 """What a lookup's source value (a list column's type or a flow field's) may fill (S3-56)."""
 
 
-def _unanswered(doc: WorkflowV1, entry: Stage | SubflowUse, a: Trigger | AnyTrigger) -> str:
-    """Issue 546: a trigger that can fail, on a stage that doesn't say what happens then."""
+def _unanswered(doc: WorkflowV1, entry: Stage | SubflowUse | Task, a: Trigger | AnyTrigger) -> str:
+    """Issue 546: a trigger that can fail, on a stage (or a step, issue 548) that doesn't say what
+    happens then."""
     units = [*(f.stages for f in doc.flows), *(s.stages for s in doc.subflows.values())]
-    unit = next(u for u in units if any(e is entry for e in u))
-    waits = f"stage '{entry.key}'"
+    unit = next(
+        u for u in units
+        if any(e is entry or (isinstance(e, Stage) and any(t is entry for t in
+               _walk_steps(e.tasks))) for e in u)
+    )  # fmt: skip
+    on = f"step '{entry.id}'" if isinstance(entry, Task) else f"stage '{entry.key}'"
+    waits = f"step '{entry.name}'" if isinstance(entry, Task) else on
     if isinstance(entry, Stage):
         first = next((t.name for t, _, _ in stage_tasks(entry, "")), None)
         waits = f"'{first}' (stage '{entry.key}')" if first else waits
@@ -3289,7 +3511,7 @@ def _unanswered(doc: WorkflowV1, entry: Stage | SubflowUse, a: Trigger | AnyTrig
         named, end = what(a), "its end"
         how = "which can end without success (skipped, rejected or ended another way)"
     return (
-        f"{waits} waits for {named}, {how}: set `if_not_met` on stage '{entry.key}' to say what"
+        f"{waits} waits for {named}, {how}: set `if_not_met` on {on} to say what"
         f" happens then: skip, start, wait, or reject the case (or wait only for {end}:"
         " `needs: ended`)"
     )

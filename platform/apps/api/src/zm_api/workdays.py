@@ -27,6 +27,8 @@ class WorkCalendar:
     tz: ZoneInfo = field(default_factory=lambda: ZoneInfo(DEFAULT_TIMEZONE))
     weekly_off: frozenset[int] = frozenset({6})
     holidays: frozenset[date] = frozenset()
+    day_end: time = time(23, 59)
+    date_on_day_off: str = "next"
 
     @classmethod
     def of(
@@ -40,6 +42,8 @@ class WorkCalendar:
             ZoneInfo(cal.timezone),
             frozenset(WEEKDAYS.index(d) for d in cal.weekly_off),
             frozenset(d for d, r in holidays if r is None or r == region),
+            time.fromisoformat(cal.day_end),
+            cal.date_on_day_off,
         )
 
     def working(self, day: date) -> bool:
@@ -79,6 +83,15 @@ def add(start: datetime, duration: str, cal: WorkCalendar) -> datetime:
     if not cal.working(end.date()):
         end = _at(_step(cal, end.date(), 1), end.timetz(), cal)
     return end.astimezone(UTC)
+
+
+def date_due(day: date, count: str, cal: WorkCalendar) -> datetime:
+    """When a step due on `day` is due (issue 515): at the day's end in the client's timezone, for
+    `count: working` on the working day `date_on_day_off` says. The engine's expression for it is
+    `zm_compiler.compile.day_end`."""
+    if count == "working" and cal.date_on_day_off != "keep" and not cal.working(day):
+        day = _step(cal, day, 1 if cal.date_on_day_off == "next" else -1)
+    return _at(day, cal.day_end, cal).astimezone(UTC)
 
 
 def subtract(end: datetime, duration: str, cal: WorkCalendar) -> datetime:

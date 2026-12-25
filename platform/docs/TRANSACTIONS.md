@@ -51,6 +51,13 @@ recover: a job retried after a lost lock keeps its retries, and the API complete
 - **Repair (#243) and sub-flows (#252).** A stage waiting to start (or stuck) counts as running for a repair: a move
   or skip cancels its transition instance (`transitionInstanceId`). A stage a repair starts, and a sub-flow's use and
   inner stages, start as jobs too.
+- **Reopening one step (#550).** One modification of the stage's own process instance starts the step and cancels the
+  token that went past it; the steps beside it keep their tasks. The marks other stages waited for are deleted first on
+  every running instance (a stage's process copies its variables back as it ends) and put back if the engine refuses.
+  Stages whose trigger says `restart` are cancelled in a second modification, of the main process, and wait at their gate;
+  if that fails three times they are paused instead. A pause is no engine state: it is `app.case_repairs.effects` read with
+  the marks as they are now, checked on every submit and approval. So a paused step's deadline and its automatic action
+  still run, unlike on a hold.
 - **Migration (#66).** A case parked at an async point has a transition instance, not a task. `migration.activities`
   already walks transition instances, so the parked stage needs an instruction like a running one. The case moves
   cleanly, or the impact lists it as not movable.

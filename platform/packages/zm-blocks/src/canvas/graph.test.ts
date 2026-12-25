@@ -232,6 +232,40 @@ it("issue 547: a stage says how many of its triggers are enough, and a change of
   expect(marks.get("site/fit")).toBe("changed");
 });
 
+it("issue 548: a step says what it waits for itself, and a change of that is a change", () => {
+  const draft = (more: object) =>
+    read({
+      schema_version: 9,
+      org: { departments: [{ key: "ops", name: "Operations", levels: [{ n: 1, name: "Executive" }] }] },
+      flows: [
+        {
+          key: "site",
+          name: "Sites",
+          case_label: "Site",
+          start: { performers: [by], form: "" },
+          stages: [
+            { key: "legal", name: "Legal", department: "ops", tasks: [{ id: "loi", name: "Sign LOI", performer: by }] },
+            { key: "fit", name: "Fit-out", department: "ops", tasks: [{ key: "all", lanes: [[{ id: "draw", name: "Draw", performer: by }], [{ id: "build", name: "Build", performer: by, ...more }]] }] },
+          ],
+        },
+      ],
+    });
+  const said = (more: object) => {
+    const wf = draft(more);
+    const flow = wf.flows[0];
+    const build = flow && steps(flow.stages[1]?.tasks ?? []).find((t) => t.id === "build");
+    if (!flow || !build) throw new Error("no step");
+    return describeStep(wf, flow, build).slice(0, 2);
+  };
+  const after = [{ stage: "legal", step: "loi" }, { any: [{ stage: "fit", step: "draw" }, "legal"] }];
+  expect(said({ after, if_not_met: "skip" })).toEqual([
+    ["Starts after", "Legal (Sign LOI), any of (Fit-out (Draw), Legal)"],
+    ["If that can't happen", "It is skipped"],
+  ]);
+  expect(said({})[0]?.[0]).toBe("Done by");
+  expect(diff(draft({}), draft({ after })).get("site/fit/build")).toBe("changed");
+});
+
 it("issue 547: a sub-flow among several triggers is one choice, however many stages it ends with", () => {
   const stage = (key: string, name: string, after: unknown[] = []) => ({ key, name, department: "ops", after, tasks: [] });
   const wf = read({
