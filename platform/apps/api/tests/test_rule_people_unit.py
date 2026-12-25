@@ -82,6 +82,23 @@ def test_the_ask_step_is_a_step_of_its_stage() -> None:
     assert {"approver_matrix__level", "owner_groups"} <= names
 
 
+def test_who_a_rule_step_asks_inside_a_for_each_answers_for_the_item() -> None:
+    doc = workflow()
+    stage = next(s for s in doc["flows"][0]["stages"] if any("rule" in t for t in s["tasks"]))
+    inside = [t for t in stage["tasks"] if "rule" in t]
+    inside += [{"id": "legal__ask", "name": "Ask Legal", "form": "request"}]  # its own id
+    stage["tasks"] = [
+        *(t for t in stage["tasks"] if "rule" not in t),
+        {"key": "each", "for_each": "shops", "steps": inside},
+    ]
+    filled = {c["field"] for s in doc["forms"]["request"]["sections"] for r in s["rows"] for c in r}
+    for key in (f"{inside[0]['id']}__ask", "legal__ask", "legal__ask__appr_legal_L2"):
+        assert tasks.for_each_field(doc, key) == "shops", key
+        assert tasks.each_filled(doc, key) == filled
+        assert (tasks.stage_of(doc, key) or {})["key"] == stage["key"]
+    assert tasks.for_each_field(workflow(), f"{inside[0]['id']}__ask") is None
+
+
 def test_a_script_names_a_person_by_their_place() -> None:
     doc = workflow()
     place = {"department": "finance", "level": 3, "region": "west"}
