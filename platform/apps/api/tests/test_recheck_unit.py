@@ -416,3 +416,31 @@ def test_only_the_chosen_buttons_routes_are_rechecked() -> None:
     assert found is not None and (found.was, found.now) == ("Costly", "Positive")
     assert said("negative", "legal_change_request", low, high) is None
     assert said(None, "legal_agreement", high, low) is None
+
+
+def test_a_table_that_collects_shows_every_row_that_matched() -> None:
+    """Issue 557: the engine's history lists one output per row, told apart by `ruleOrder`."""
+    recheck._EVALUATED.clear()
+
+    class Tables:
+        async def history_instances(self, code: str) -> list[dict[str, Any]]:
+            return [{"id": "a", "processDefinitionKey": "p__finance"}]
+
+        async def decision_history(self, instance: str) -> list[dict[str, Any]]:
+            out = [
+                {"ruleOrder": n, "variableName": k, "value": v}
+                for n, row in ((2, {"paper": "noc", ROW: 3}), (1, {"paper": "fssai", ROW: 1}))
+                for k, v in row.items()
+            ]
+            return [{"activityId": "t", "evaluationTime": "2026-12-01", "outputs": out}]
+
+        async def decision_id(self, deployment: str, key: str) -> str:
+            return "d1"
+
+        async def evaluate_decision(self, decision: str, values: Any) -> list[dict[str, Any]]:
+            return []
+
+    rule = recheck.Rule("rule_table", "t", "finance", {"inputs": ["ca_amount"]}, {"rule": "x"})
+    new = SimpleNamespace(process_keys={FLOW: f"p__{FLOW}"}, deployment_id="dep", workflow={})
+    got = asyncio.run(recheck.tables(Tables(), new, FLOW, "MX-1", [rule], {"ca_amount": 1}))  # type: ignore[arg-type]
+    assert got == {"t": ("paper: fssai; paper: noc", "No row")}

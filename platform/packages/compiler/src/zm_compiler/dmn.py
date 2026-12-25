@@ -21,6 +21,8 @@ from zm_schema.models import FieldDef, Org, PersonIs, RuleCell, RuleTable
 from zm_schema.rules import FEEL_UNSAFE, INITIATOR, ROW, input_type, person_groups, person_var
 
 HIT = {"first": "FIRST", "unique": "UNIQUE"}
+"""Any other `hit` collects (issue 557): `RULE ORDER` gives every row that matches in row order, and
+`zm_schema.rules.collected` adds them up. `COLLECT` with an aggregation would hide the rows."""
 
 
 def decision_key(client_slug: str, rule: str) -> str:
@@ -85,7 +87,7 @@ def dmn(decision: str, table: RuleTable, fields: dict[str, FieldDef], org: Org) 
     types = [input_type(key, fields) or "" for key in table.inputs]
     body = [
         f'<decision id="{d}" name={quoteattr(table.name)}>',
-        f'<decisionTable id="{d}_table" hitPolicy="{HIT[table.hit]}">',
+        f'<decisionTable id="{d}_table" hitPolicy="{HIT.get(table.hit, "RULE ORDER")}">',
     ]
     for i, (key, ftype) in enumerate(zip(table.inputs, types, strict=True)):
         label = quoteattr("Whoever started it" if key == INITIATOR else fields[key].label)

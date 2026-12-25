@@ -68,7 +68,7 @@ from zm_schema.blocks import (
 )
 from zm_schema.conditions import engine_value, rows_value, rows_vars
 from zm_schema.groups import REGION_SEP, region_group
-from zm_schema.rules import INITIATOR, person_inputs, person_var
+from zm_schema.rules import INITIATOR, collected, found_var, person_inputs, person_var
 from zm_schema.rules import var as rule_var
 from zm_schema.uniques import Rule, rules_for
 
@@ -315,7 +315,8 @@ def flow_routing_names(routing_vars: Mapping[str, list[str]], flow: Mapping[str,
         i["id"]
         for st in flow["stages"]
         for i in steps_in(st["tasks"])
-        if "start_case" in i or "integration" in i  # #245: a connector fills fields
+        # #245: a connector fills fields; issue 557: so does a rule table that collects
+        if "start_case" in i or "integration" in i or "rule" in i
     }
     # issue 244: a wait's event fills fields as a form would
     ids |= {
@@ -516,9 +517,9 @@ async def people_for(
 
 
 def step_id(task_def_key: str) -> str:
-    """The step a task the compiler adds belongs to: a wait's follow-up (issue 244) or who a rule
-    step asks (issue 498); any other key as it is."""
-    return task_def_key.removesuffix("__remind").removesuffix("__ask")
+    """The step a task the compiler adds belongs to: a wait's follow-up (issue 244), who a rule
+    step asks (issue 498) or what fills its field (issue 557); any other key as it is."""
+    return task_def_key.removesuffix("__remind").removesuffix("__ask").removesuffix("__fill")
 
 
 def stage_of(workflow: Mapping[str, Any], task_def_key: str) -> dict[str, Any] | None:
@@ -529,8 +530,11 @@ def stage_of(workflow: Mapping[str, Any], task_def_key: str) -> dict[str, Any] |
         for stage in flow["stages"]:
             if any(t["id"] == task_id for t in tasks_in(stage_steps(stage))):
                 return stage
-            if any(i.get("id") == task_id and "integration" in i for i in steps_in(stage["tasks"])):
-                return stage  # #245: a connector's submission
+            if any(
+                i.get("id") == task_id and ("integration" in i or "rule" in i)
+                for i in steps_in(stage["tasks"])
+            ):
+                return stage  # #245: a connector's submission; issue 557: a rule table's
             if wait != task_def_key and any(i.get("id") == wait for i in steps_in(stage["tasks"])):
                 return stage
         for b in flow.get("broadcasts") or []:  # issue 248: its step, in the first listed stage
@@ -610,6 +614,43 @@ def visible_form(
     schema["required"] = [k for k in schema.get("required", []) if k not in drop]
     schema["x-zm-layout"] = shown
     return {"schema": schema, "layout": shown}
+
+
+def with_documents(form: Mapping[str, Any], named: Any) -> dict[str, Any]:
+    """The form asking only for the documents `named`, the value of the field its step takes them
+    from (`documents_from`, issue 557): each of those is required. As drawn while that field was
+    never filled."""
+    schema = dict(form["schema"])
+    asks = schema.get("x-zm-documents-from")
+    if asks is None or named is None:
+        return dict(form)
+    drop = set(asks["of"]) - set(named)
+    if "properties" in schema:
+        schema["properties"] = {k: v for k, v in schema["properties"].items() if k not in drop}
+        kept = [k for k in schema.get("required", []) if k not in drop]
+        more = [k for k in named if k in schema["properties"] and k not in kept]
+        schema["required"] = kept + more
+    if "x-zm-show" in schema:
+        schema["x-zm-show"] = [k for k in schema["x-zm-show"] if k not in drop]
+    layout = []
+    for s in form["layout"]:
+        rows = [[c for c in row if c["field"] not in drop] for row in s["rows"]]
+        if any(rows):
+            layout.append({**s, "rows": [row for row in rows if row]})
+    schema["x-zm-layout"] = layout
+    return {**form, "schema": schema, "layout": layout}
+
+
+async def documents_asked(
+    ctx: ClientContext, form: Mapping[str, Any], case_id: UUID
+) -> dict[str, Any]:
+    """`with_documents` on what the case holds now."""
+    asks = form["schema"].get("x-zm-documents-from")
+    if asks is None:
+        return dict(form)
+    async with ctx.db.connect() as conn:
+        held = await latest_values(conn, case_id, [asks["field"]])
+    return with_documents(form, held.get(asks["field"]))
 
 
 async def hidden_now(
@@ -1126,6 +1167,22 @@ async def save_step(
     return saved
 
 
+def rule_result(workflow: Mapping[str, Any], task: Mapping[str, Any]) -> tuple[str, str, Any]:
+    """Of the external task after a rule step that collects (issue 557): the step's id, the field
+    its table fills and what the rows it matched give."""
+    step = step_id(str(task["activityId"]))
+    rule = next(
+        i["rule"]
+        for flow in flat_flows(workflow)
+        for stage in flow["stages"]
+        for i in steps_in(stage["tasks"])
+        if i.get("id") == step and "rule" in i
+    )
+    table = workflow["rules"][rule]
+    rows = json.loads(task["variables"][found_var(step)]["value"])
+    return step, table["into"], collected(table, rows)
+
+
 async def step_routing(
     conn: AsyncConnection, case: "Case", key: str, values: Mapping[str, Any]
 ) -> dict[str, Any]:
@@ -1150,7 +1207,8 @@ def _routing(
     values: Mapping[str, Any],
 ) -> dict[str, Any]:
     names = set(routing_vars.get(key, []))
-    return routing_values(names, values, encode=encodes_lists(workflow))
+    counts = count_names(workflow)
+    return routing_values(names, values, encode=encodes_lists(workflow), counts=counts)
 
 
 def event_routing(
@@ -1819,6 +1877,7 @@ async def open_task(ctx: ClientContext, user_id: UUID, task_id: str) -> TaskView
     # what its own release asks of them, or it could be submitted without a required value
     form = visible_form(release.forms[key], me.levels, () if editable else newly)
     form = binding(form, release.workflow.get("fields", {}), case.started_version)
+    form = await documents_asked(ctx, form, case.id)
     hidden = frozenset(newly | hidden_fields(release.workflow, me.levels))  # as `hidden_now`
     return TaskView(
         item,

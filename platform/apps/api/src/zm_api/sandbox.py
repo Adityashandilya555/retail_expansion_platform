@@ -32,6 +32,7 @@ from zm_api.operaton import OperatonClient, OperatonError
 from zm_api.words import approver_words, rule_words, who_words
 from zm_compiler import Release, event_message, withdraw_message
 from zm_compiler.compile import (
+    RULE_TOPIC,
     START_CASE_TOPIC,
     child_done_message,
     connector_error,
@@ -49,7 +50,7 @@ from zm_schema.groups import region_group
 from zm_schema.models import after_step, after_triggers, after_words
 from zm_schema.paths import Run
 from zm_schema.reach import trigger_id
-from zm_schema.rules import person_inputs, person_var
+from zm_schema.rules import collected, person_inputs, person_var
 from zm_schema.semantics import BROADCAST_PREFIX, broadcast_message
 
 _log = logging.getLogger(__name__)
@@ -519,6 +520,23 @@ class _Case:
                     out[f"m_{key}"] = "begun"
         return out
 
+    async def _fill(self) -> bool:
+        """What a collecting rule table found goes in its field, as the worker does it (issue 557);
+        False when there is nothing to do."""
+        if not any(t.get("into") for t in (self.workflow.get("rules") or {}).values()):
+            return False
+        found = await self.engine.fetch_and_lock(SOURCE, [RULE_TOPIC], 60_000, 50, self.key)
+        for task in found:
+            step, field, value = tasks.rule_result(self.workflow, task)
+            engine_values = tasks.routing_values(
+                self.release.routing_vars.get(step, []),
+                {field: value},
+                encode=tasks.encodes_lists(self.workflow),
+                counts=tasks.count_names(self.workflow),
+            )
+            await self.engine.complete_external(task["id"], SOURCE, engine_values)
+        return bool(found)
+
     async def _continue(self, definitions: Sequence[str]) -> None:
         for _ in range(50):
             found = [
@@ -533,7 +551,7 @@ class _Case:
                     }
                 )
             ]
-            if not found:
+            if not found and not await self._fill():
                 return
             for job in found:
                 with contextlib.suppress(ApiError):  # the job executor took it first
@@ -985,11 +1003,13 @@ async def test_rule(
     rule: str,
     values: Mapping[str, Any],
     people: Collection[str] = (),
+    table: Mapping[str, Any] | None = None,
 ) -> Json:
-    """Rule table `rule` of `release`, deployed to the sandbox and evaluated over REST on
-    `values` (its inputs by field key, as forms hold them; those in `people` as places in the org):
-    `{row, outputs}`, `row` counting from 1 and null when no row matched (`outputs` is then
-    empty)."""
+    """Rule table `rule` of `release` (`table` in the draft), deployed to the sandbox and evaluated
+    over REST on `values` (its inputs by field key, as forms hold them; those in `people` as places
+    in the org): `{row, outputs}`, `row` counting from 1 and null when no row matched (`outputs` is
+    then empty). A table that collects (issue 557): `{rows, result}`, every row that matched as
+    `{row, outputs}` and the value its field gets."""
     from zm_compiler.dmn import ROW, decision_key  # only this call needs the compiler's names
 
     plain = {
@@ -1002,10 +1022,11 @@ async def test_rule(
         found = await engine.evaluate_decision(
             await engine.decision_id(deployment["id"], decision_key(slug, rule)), plain
         )
-    if not found:
-        return {"row": None, "outputs": {}}
-    outputs = {k: v.get("value") for k, v in found[0].items()}
-    return {"row": outputs.pop(ROW, None), "outputs": outputs}
+    rows = [{k: v.get("value") for k, v in row.items()} for row in found]
+    matched = [{"row": outputs.pop(ROW, None), "outputs": outputs} for outputs in rows]
+    if table and table.get("into"):
+        return {"rows": matched, "result": collected(table, [m["row"] for m in matched])}
+    return matched[0] if matched else {"row": None, "outputs": {}}
 
 
 # --- explain -------------------------------------------------------------------------------------
@@ -1120,6 +1141,9 @@ def _task(
         how = t.get("if_not_met")
         fails = f" (if that can't happen: {_not_met(how, t['name'])})" if how else ""
         out.append(f"{pad}  waits for {', '.join(map(after_words, t['after']))}{fails}")
+    if key := t.get("documents_from"):  # issue 557
+        label = (fields.get(key) or {}).get("label") or key
+        out.append(f"{pad}  asks only for the documents named in {label}")
     if t.get("skip_if"):
         out.append(f"{pad}  skipped if {rule_words(t['skip_if'], fields, names, steps)}")
     for o in t.get("outcomes") or []:
@@ -1167,6 +1191,15 @@ def _task(
             self_ok += f"; a reject sends it back to {steps.get(on_reject['to'], on_reject['to'])}"
         out.append(f"{pad}  then approved by: {' → '.join(approvers)}{self_ok}")
     return out
+
+
+COLLECTS = {
+    "collect": "the list of what is given by",
+    "sum": "the sum of",
+    "highest": "the highest of",
+    "lowest": "the lowest of",
+    "count": "the number of",
+}
 
 
 def explain(workflow: Mapping[str, Any], flow_key: str) -> str:
@@ -1237,9 +1270,15 @@ def explain(workflow: Mapping[str, Any], flow_key: str) -> str:
         lines += _items(st["tasks"], fields, names, "  ", steps, version)
         for i in steps_in(st["tasks"]):  # issue 498
             table = workflow.get("rules", {}).get(i.get("rule")) or {}
+            into = table.get("into")
+            if into:  # issue 557
+                label = (fields.get(into) or {}).get("label") or into
+                what = COLLECTS.get(table["hit"], table["hit"])
+                lines.append(f"  {label} gets {what} every row of {i['rule']} that matches.")
             if ask := table.get("ask"):
                 who = who_words(ask, fields, names)
-                lines.append(f"  When no row of {i['rule']} matches, {who} gives its outputs.")
+                gives = "it" if into else "its outputs"
+                lines.append(f"  When no row of {i['rule']} matches, {who} gives {gives}.")
         for w in st.get("watch") or []:
             lines += _watch(w, fields, names, "  ", steps, version)
         if st.get("cleanup"):  # issue 247

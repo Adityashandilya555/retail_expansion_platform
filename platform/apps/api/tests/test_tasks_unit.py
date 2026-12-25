@@ -158,6 +158,10 @@ def test_stage_of_finds_tasks_parallel_tasks_and_approval_steps() -> None:
     assert tasks.stage_of(doc, parallel)["key"] == "nso"
     assert tasks.stage_of(doc, "fin_supervisor__appr_management_L1")["key"] == "finance"
     assert tasks.stage_of(doc, "nowhere") is None
+    # issue 557: a rule step's own submission, and the task that fills its field
+    doc["flows"][0]["stages"][0]["tasks"].append({"id": "find", "name": "Find", "rule": "x"})
+    for key in ("find", "find__fill"):
+        assert tasks.stage_of(doc, key)["key"] == doc["flows"][0]["stages"][0]["key"]
 
 
 def test_team_groups_cover_every_level_of_l2_departments() -> None:
@@ -1655,3 +1659,31 @@ def test_the_new_types_pass_and_an_address_stored_as_text_still_reads() -> None:
             "site_address": {"text": "12 SV Road, Andheri West, Mumbai"},  # before S3-55
         },
     )
+
+
+def test_a_form_asks_only_for_the_documents_its_list_names() -> None:
+    """Issue 557: the listed ones become required, in the list's order; the others go, with the
+    rows and sections they leave empty."""
+    cell = lambda f: [{"field": f, "span": 12}]  # noqa: E731
+    layout = [
+        {"key": "a", "title": "A", "rows": [cell("fssai"), cell("note")]},
+        {"key": "b", "title": "B", "rows": [cell("noc")]},
+    ]
+    schema = {
+        "properties": {"fssai": {}, "note": {}, "noc": {}},
+        "required": ["note", "noc"],
+        "x-zm-layout": layout,
+        "x-zm-show": ["noc", "area"],
+        "x-zm-documents-from": {"field": "papers", "of": ["fssai", "noc"]},
+    }
+    form = {"schema": schema, "layout": layout}
+    assert tasks.with_documents(form, None) == form  # never filled: as drawn
+    one = tasks.with_documents(form, ["fssai"])
+    assert list(one["schema"]["properties"]) == ["fssai", "note"]
+    assert one["schema"]["required"] == ["note", "fssai"]
+    assert one["schema"]["x-zm-show"] == ["area"]
+    assert one["layout"] == one["schema"]["x-zm-layout"] == layout[:1]
+    none = tasks.with_documents(form, [])
+    assert list(none["schema"]["properties"]) == none["schema"]["required"] == ["note"]
+    plain = {"schema": {"properties": {}}, "layout": []}
+    assert tasks.with_documents(plain, ["fssai"]) == plain

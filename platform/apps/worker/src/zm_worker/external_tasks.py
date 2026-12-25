@@ -32,13 +32,14 @@ import sentry_sdk
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
-from zm_api import connections, hooks, tasks
+from zm_api import connections, hooks, releases, tasks
 from zm_api.context import ClientContext, PlatformRegistry, Resolver
 from zm_api.errors import ApiError, ServiceUnavailable
 from zm_api.operaton import OperatonError
 from zm_api.registry import ready_clients
 from zm_api.uniques import UniqueRefused
 from zm_compiler.compile import (
+    RULE_TOPIC,
     START_CASE_TOPIC,
     child_done_message,
     connector_error,
@@ -320,8 +321,35 @@ async def handle_connector(ctx: ClientContext, task: Mapping[str, Any]) -> str:
         return await _failed(ctx, task, e, CONNECTOR_WAITS_MS)
 
 
+# --- what a rule table collected (issue 557) ---------------------------------------------------
+
+
+async def handle_rule_result(ctx: ClientContext, task: Mapping[str, Any]) -> str:
+    """Put what the rows a rule step matched give in its table's field, as the client's system
+    user, then complete the task with what a rule reads of it. Returns `filled`, `refused` (an
+    incident), `retry` or `away`, as `handle_connector`."""
+    try:
+        release = await releases.release_for_task(ctx, str(task["processDefinitionId"]))
+        step, field, value = tasks.rule_result(release.workflow, task)
+        code = str(task.get("businessKey") or "")
+        async with ctx.db.connect() as conn:
+            case = (await tasks._cases_by_code(conn, [code])).get(code)
+            system = await hooks._system_user(conn)
+        if case is None:
+            raise Refused("The case this step belongs to was not found")
+        engine = await connections.save_rule(ctx, case, step, task["id"], field, value, system)
+        await ctx.operaton.complete_external(task["id"], WORKER_ID, engine)
+        return "filled"
+    except connections.Away as e:
+        log.info("step %s: %s", task["activityId"], e, extra={"client": ctx.client.slug})
+        return "away"
+    except Exception as e:
+        return await _failed(ctx, task, e)
+
+
 TOPICS: dict[str, Callable[[ClientContext, Mapping[str, Any]], Awaitable[str]]] = {
     START_CASE_TOPIC: handle_start_case,
+    RULE_TOPIC: handle_rule_result,
     **{connector_topic(c): handle_connector for c in connectors.CONNECTORS},
 }
 
@@ -411,7 +439,7 @@ async def run_client(ctx: ClientContext) -> Counter[str]:
 
 
 async def run_all() -> dict[str, Counter[str]]:
-    """Client slug → counts (`started`, `ran`, `resumed`, `sent_back`, `refused`, `retry`,
+    """Client slug → counts (`started`, `ran`, `filled`, `resumed`, `sent_back`, `refused`, `retry`,
     `resulted`, `notified`, `unreceived`, or `error`). Clients run side by side; one failing is
     logged and doesn't stop the others."""
     registry = PlatformRegistry()

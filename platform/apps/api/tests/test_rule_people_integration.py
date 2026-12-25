@@ -151,8 +151,8 @@ class World:
         assert response.status_code == 200, response.text
 
 
-@pytest.fixture(scope="module")
-def world() -> Iterator[World]:
+def running(doc: dict[str, Any]) -> Iterator[World]:
+    """`doc` published on the pilot client, with `PEOPLE` in it."""
     with pytest.MonkeyPatch.context() as mp:
         for k, v in env_vars().items():
             mp.setenv(k, v)
@@ -186,7 +186,7 @@ def world() -> Iterator[World]:
                     "pilot",
                     "insert into app.drafts (id, workflow, template_key)"
                     " values (1, %s::jsonb, 'x')",
-                    json.dumps(workflow()),
+                    json.dumps(doc),
                 )
                 async with Stack() as stack:
                     ctx = await stack.ctx(slug)
@@ -212,6 +212,11 @@ def world() -> Iterator[World]:
             with engine_client("pilot") as op:
                 for d in op.get("deployment", params={"name": f"{slug}-release"}).json():
                     op.delete(f"deployment/{d['id']}", params={"cascade": "true"})
+
+
+@pytest.fixture(scope="module")
+def world() -> Iterator[World]:
+    yield from running(workflow())
 
 
 def deal(world: World, starter: str, owner: str | None, signed: str, **more: Any) -> str:

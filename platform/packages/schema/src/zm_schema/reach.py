@@ -56,7 +56,7 @@ from zm_schema.models import (
     after_key,
     after_triggers,
 )
-from zm_schema.rules import default_row
+from zm_schema.rules import default_row, rule_fills
 from zm_schema.semantics import (
     breaches,
     skips_unruled,
@@ -464,7 +464,7 @@ class _Sets:
             elif isinstance(it, IntegrationStep):
                 out |= set(it.integration.outputs.values())
             elif isinstance(it, RuleStep):
-                out.add(f"rule:{it.rule}")
+                out |= {f"rule:{it.rule}", *rule_fills(self.wf.rules, it.rule)}
             elif isinstance(it, WaitStep) and it.wait.event:
                 out |= set(self.events.get(it.wait.event, []))
         return frozenset(out)
@@ -542,6 +542,10 @@ class _Reach:
                 for i in _walk(st.tasks) if isinstance(st, Stage) else ():
                     if isinstance(i, IntegrationStep):
                         out -= set(i.integration.outputs.values())
+                    elif isinstance(i, RuleStep):  # no row may match
+                        out -= rule_fills(self.wf.rules, i.rule)
+                    elif isinstance(i, Task) and i.documents_from in self.wf.fields:
+                        out -= {o.id for o in self.wf.fields[i.documents_from].options or []}
         return out
 
     def _add(

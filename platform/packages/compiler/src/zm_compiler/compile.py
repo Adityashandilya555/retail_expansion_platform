@@ -77,7 +77,7 @@ from zm_schema.models import (
     after_triggers,
     gated,
 )
-from zm_schema.rules import default_row, input_type, person_var
+from zm_schema.rules import default_row, found_var, input_type, person_var
 from zm_schema.rules import var as rule_var
 from zm_schema.semantics import (
     BROADCAST_PREFIX,
@@ -146,6 +146,8 @@ APPROVAL_OUTCOMES = {
 
 
 START_CASE_TOPIC = "zm-start-case"
+RULE_TOPIC = "zm-rule-result"
+"""Issue 557: the worker writes what a collecting rule table found to its field."""
 
 
 def connector_topic(connector: str) -> str:
@@ -1365,7 +1367,7 @@ class _Compiler:
             elif isinstance(item, WaitStep):
                 self.wait(p, item, after, ways)
             elif isinstance(item, RuleStep):
-                self.rule_step(p, item, after)
+                self.rule_step(p, item, after, rule_fields)
             elif isinstance(item, IntegrationStep):
                 self.integration(p, item, after, rule_fields, ways)
             else:
@@ -1505,35 +1507,51 @@ class _Compiler:
             to = it.on_error.to
             p.flow(f"{sid}__refused", ways.get(to, to))
 
-    def rule_step(self, p: Proc, step: RuleStep, nxt: str) -> None:
+    def rule_step(self, p: Proc, step: RuleStep, nxt: str, rule_fields: list[str]) -> None:
         """A business rule task (#228): the release's decision for the table, each output into
         `<rule>__<output>` for routing and approvers. With `ask` (issue 498), a case no row
-        matches waits for a person, who gives the outputs instead."""
+        matches waits for a person, who gives the outputs instead. A collecting table (issue 557)
+        says which rows matched, and the worker puts what they give in its field."""
         table = self.wf.rules[step.rule]
-        outputs = [(rule_var(step.rule, o.key), o.key) for o in table.outputs]
+        outputs = [(v, o.key) for v, o in zip(self.outputs(step), table.outputs, strict=False)]
+        found = found_var(step.id) if table.into is not None else None
         p.node(
             step.id,
             "rule",
             step.name,
             decision=decision_key(self.slug, step.rule),
             outputs=outputs,
+            found=found,
             # #261: work after the user's step, so a decision that throws is a retried job (then
             # an incident on this step), never a rollback of the submit before it
             async_before=True,
         )
+        answers, given = [var for var, _ in outputs], nxt
+        if table.into is not None:
+            fill = p.node(f"{step.id}__fill", "external", step.name, topic=RULE_TOPIC)
+            p.flow(fill, nxt)
+            given = fill
+            answers = _read([table.into], rule_fields)
+            if table.into in self.for_each_fields or count_var(table.into) in rule_fields:
+                answers.append(count_var(table.into))
+            self.routing[step.id] = answers
         if table.ask is None:
-            p.flow(step.id, nxt)
+            p.flow(step.id, given)
             return
         gw = p.node(f"{step.id}_gw", "xor", "A row matches?")
         aid = f"{step.id}__ask"
         # every row gives every output: the first is null only when none matched
-        none = f"${{execution.getVariable('{outputs[0][0]}') == null}}"
+        none = (
+            f"${{{found} == '[]'}}"
+            if found
+            else f"${{execution.getVariable('{outputs[0][0]}') == null}}"
+        )
         p.flow(step.id, gw)
         p.flow(gw, aid, none, "No")
-        p.flow(gw, nxt, name="Yes", default=True)
+        p.flow(gw, given, name="Yes", default=True)
         p.node(aid, "task", step.name, form=form_key(aid), groups=self.asked(table))
         self.forms[aid] = self.ask_form(step.rule, table)
-        self.routing[aid] = [var for var, _ in outputs]
+        self.routing[aid] = answers
         p.flow(aid, nxt)
 
     def asked(self, table: RuleTable) -> str:
@@ -1543,7 +1561,8 @@ class _Compiler:
         return ",".join(self.groups_for(a.department, a.level, a.or_above))
 
     def ask_form(self, rule: str, table: RuleTable) -> FormSpec:
-        """What they fill in: the table's outputs, beside its inputs (issue 498). A person comes
+        """What they fill in: the table's outputs (or the field it fills, issue 557), beside its
+        inputs (issue 498). A person comes
         with the groups the table tested (`person_var`), which the API puts in words."""
         org = self.wf.org
         groups = {
@@ -1559,7 +1578,11 @@ class _Compiler:
                 else o.options,
             )
             for o in table.outputs
+            if table.into is None
         }
+        if table.into is not None:
+            asks = {"required": True, "hidden": False, "visible_if": None}
+            fields[table.into] = self.wf.fields[table.into].model_copy(update=asks)
         rows = [[Cell(field=k)] for k in fields]
         title = f"No row of {table.name} matches this case"
         form = Form(sections=[Section(key="answer", title=title[:200], rows=rows)])
@@ -1744,6 +1767,9 @@ class _Compiler:
             show=list(t.show),
             unfilled=t.show_unfilled,
         )
+        if (key := t.documents_from) is not None:  # issue 557: the API keeps what the case needs
+            of = [o.id for o in self.wf.fields[key].options or []]
+            self.forms[tid].schema["x-zm-documents-from"] = {"field": key, "of": of}
         routing = [f for f in self.form_fields(t.form) if f in rule_fields]
         routing += self.counts(t.form, rule_fields)
         if t.outcomes:
@@ -1793,8 +1819,9 @@ class _Compiler:
         ]
 
     def outputs(self, step: RuleStep) -> list[str]:
-        """The variables a rule step sets."""
-        return [rule_var(step.rule, o.key) for o in self.wf.rules[step.rule].outputs]
+        """The variables a rule step sets itself; a collecting table's worker fills its field."""
+        table = self.wf.rules[step.rule]
+        return [rule_var(step.rule, o.key) for o in table.outputs if table.into is None]
 
     def event_values(self, event: str | None) -> list[str]:
         """The variables an event sets (issue 244): as a form's (D5), those a rule reads,

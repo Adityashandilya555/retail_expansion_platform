@@ -216,7 +216,8 @@ def clashes_with_node_ids(key: str, task_ids: Iterable[str]) -> bool:
     """True when a block key could equal a BPMN node id the compiler makes (#215): the start and
     end events, a task's gateway (`<task>_gw`) or skip gateway (`<task>_skip`), a start-case
     step's wait (`<step>_wait`, #223), a connector's refusal (`<step>__refused`, #245), who a
-    rule step asks (`<step>__ask`, issue 498), the
+    rule step asks (`<step>__ask`, issue 498) and what fills its field (`<step>__fill`, issue 557),
+    the
     `__appr_`, `__split`, `__join`, `__lane`, `__b` and `__fe_` ids of approvals and blocks, a
     watch's `watch__<key>` (issue 249) and a waiting step's gate (`STEP_GATE_ENDS`)."""
     return (
@@ -225,7 +226,7 @@ def clashes_with_node_ids(key: str, task_ids: Iterable[str]) -> bool:
         or any(part in key for part in RESERVED_KEY_PARTS)
         or key.endswith(STEP_GATE_ENDS)
         or any(
-            key in (f"{t}_gw", f"{t}_skip", f"{t}_wait", f"{t}__refused", f"{t}__ask")
+            key in (f"{t}_gw", f"{t}_skip", f"{t}_wait", f"{t}__refused", f"{t}__ask", f"{t}__fill")
             for t in task_ids
         )
     )
@@ -927,6 +928,9 @@ def semantic_errors(
             out = next((o for o in table.outputs if o.key == a.output), None) if table else None
             if table is None:
                 err(join(path, "rule"), f"unknown rule table '{a.rule}'")
+            elif table.into is not None:
+                msg = f"'{a.rule}' gives a list, not one approver: make an approval for each"
+                err(join(path, "rule"), f"{msg}, its `when` the field '{table.into}' contains it")
             elif out is None or out.type != "group":
                 err(join(path, "output"), f"'{a.output}' is not a group output of '{a.rule}'")
             elif rule_tables.default_row(table) is None and table.ask is None:
@@ -1016,6 +1020,8 @@ def semantic_errors(
                 err(ip, "a step inside a for-each can't open a case")
             elif isinstance(inner, IntegrationStep):  # every item would fill the same fields
                 err(ip, "a step inside a for-each can't run a connector")
+            elif isinstance(inner, RuleStep) and rule_tables.rule_fills(doc.rules, inner.rule):
+                err(ip, "a rule table that fills a field can't run inside a for-each")
             elif isinstance(inner, Task) and inner.approval is not None:
                 if inner.approval.on_reject == "end_stage":
                     err(
@@ -1437,6 +1443,9 @@ def semantic_errors(
         out = next((o for o in table.outputs if o.key == c.output), None) if table else None
         if table is None:
             err(join(path, "rule"), f"unknown rule table '{c.rule}'")
+        elif table.into is not None:
+            msg = f"'{c.rule}' puts its result in the field '{table.into}': test that field"
+            err(join(path, "rule"), msg)
         elif out is None:
             err(join(path, "output"), f"'{c.output}' is not an output of rule table '{c.rule}'")
         elif bad := rule_tables.output_problem(
@@ -2251,8 +2260,11 @@ def semantic_errors(
                     tasks_by_stage.setdefault(stage.key, set()).add(f"rule:{item.rule}")
                     if item.rule not in doc.rules:
                         err(join(ip, "rule"), f"unknown rule table '{item.rule}'")
-                    elif doc.rules[item.rule].ask is not None:
-                        asking |= {f"{item.id}__ask": item.id, f"{item.id}_gw": item.id}
+                    else:
+                        if doc.rules[item.rule].ask is not None:
+                            asking |= {f"{item.id}__ask": item.id, f"{item.id}_gw": item.id}
+                        if doc.rules[item.rule].into is not None:
+                            asking[f"{item.id}__fill"] = item.id
                 if isinstance(item, WaitStep):  # issue 220: its id names its timer event
                     check_text(item.name, join(ip, "name"))
                     starts.add(item.id)
@@ -2524,6 +2536,22 @@ def semantic_errors(
         if isinstance(flow, Flow):
             check_pick_regions(flow.start.form, start_fields, start_fields)
 
+        def check_documents(key: str, t: Task, at: str, before: set[str]) -> None:
+            """Issue 557: the list that says which documents a step asks for."""
+            f = doc.fields.get(key)
+            if f is None or f.type != "multi_select" or f.options_from is not None:
+                err(at, f"'{key}' is not a multi_select field with its own options")
+                return
+            if key in each_filled:
+                err(at, f"'{key}' {EACH_WHY}")
+            elif key not in before:
+                err(at, f"field '{key}' is not filled by an earlier step")
+            asks = form_fields.get(t.form or "", set())
+            for o in f.options or []:
+                doc_field = doc.fields.get(o.id)
+                if o.id not in asks or doc_field is None or doc_field.type != "document":
+                    err(at, f"option '{o.id}' of '{key}' is not a document field on this form")
+
         def check_task(t: Task, tp: str, before: set[str], decided: set[str]) -> set[str]:
             """Checks one task's `show` and rules; returns the fields its form fills."""
             if known is not None:
@@ -2545,6 +2573,8 @@ def semantic_errors(
             for ui, key in enumerate(t.show_unfilled):
                 if key not in t.show:
                     err(join(tp, "show_unfilled", ui), f"'{key}' is not in `show`")
+            if (key := t.documents_from) is not None:
+                check_documents(key, t, join(tp, "documents_from"), before)
             assignees = [(join(tp, "performer"), t.performer)] + [
                 (join(tp, "approval.chain", ci, "approver"), step.approver)
                 for ci, step in enumerate(t.approval.chain if t.approval else [])
@@ -2713,6 +2743,7 @@ def semantic_errors(
                             msg = f"input '{key}' of '{item.rule}' is filled after this step"
                             err(join(ip, "rule"), msg)
                     decided.add(f"rule:{item.rule}")
+                    before |= rule_tables.rule_fills(doc.rules, item.rule)  # issue 557
                 elif isinstance(item, IntegrationStep):
                     check_integration(
                         item.integration, join(ip, "integration"), here, before, here_key
@@ -3140,6 +3171,8 @@ def semantic_errors(
                 got: set[str] = set()
                 if isinstance(item, IntegrationStep):
                     got = set(item.integration.outputs.values())
+                elif isinstance(item, RuleStep):
+                    got = rule_tables.rule_fills(doc.rules, item.rule)
                 elif isinstance(item, WaitStep) and item.wait.event is not None:
                     got = event_sets.get(item.wait.event, set())
                 elif isinstance(item, Task):
@@ -3564,12 +3597,14 @@ def watched_fields(w: Watch) -> set[str]:
 
 
 def stage_fills(doc: WorkflowV1, stage: Stage) -> set[str]:
-    """The fields the forms of a stage's steps hold (a watch's step's too), and its connectors'
-    outputs (#245)."""
+    """The fields the forms of a stage's steps hold (a watch's step's too), its connectors' outputs
+    (#245) and what its rule steps fill (issue 557)."""
     out: set[str] = set()
     for item, _, _ in stage_items(stage.tasks, "", Place(())):
         if isinstance(item, IntegrationStep):
             out |= set(item.integration.outputs.values())
+        elif isinstance(item, RuleStep):
+            out |= rule_tables.rule_fills(doc.rules, item.rule)
     for t, _, _ in stage_tasks(stage, ""):
         form = doc.forms.get(t.form) if t.form else None
         for section in form.sections if form else []:
@@ -3630,9 +3665,11 @@ def start_rule_warnings(doc: WorkflowV1) -> list[Error]:
     return out
 
 
-FIELD_REFS = ("field", "from_field", "people_from_field", "region_from", "for_each", "sum", "count")
+FIELD_REFS = ("field", "from_field", "people_from_field", "region_from", "for_each", "sum",
+              "count", "documents_from")  # fmt: skip
 """Keys whose string value names a field a stage reads (#394): a condition's, a performer's
-(`from_field`, `people_from_field`, a region-wise approver's `region_from`), a for-each's list."""
+(`from_field`, `people_from_field`, a region-wise approver's `region_from`), a for-each's list, a
+step's documents."""
 
 
 def _reads(node: Any, doc: WorkflowV1) -> set[str]:

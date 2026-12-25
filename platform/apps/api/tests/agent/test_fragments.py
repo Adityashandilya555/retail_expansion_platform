@@ -784,3 +784,27 @@ def test_a_stage_copied_alone_keeps_only_the_triggers_on_its_own_steps() -> None
         {"id": "b2", "after": [own], "if_not_met": "skip"},
         {"id": "b3", "after": [own]},
     ]
+
+
+def test_a_table_that_collects_brings_the_field_it_fills() -> None:
+    """Issue 557: `into` and `documents_from` come along, renamed with their field, and what the
+    table fills counts as filled for the steps after it."""
+    src = _capex()
+    table = src["rules"]["approver_matrix"]
+    table |= {
+        "outputs": [{"key": "n", "type": "number"}],
+        "hit": "sum",
+        "into": "score",
+        "rows": [{"when": r["when"], "then": {"n": 1}} for r in table["rows"]],
+    }
+    src["fields"]["score"] = {"type": "number", "label": "Score"}
+    needs = fragments._Needs(src)
+    needs.rule_table("approver_matrix")
+    assert "score" in needs.fields
+    maps = fragments._Maps({"score": "p_score", "papers": "p_papers"}, {}, {}, {}, {}, {}, {})
+    assert fragments._rename_table(table, maps)["into"] == "p_score"
+    task = {"id": "a", "performer": {"initiator": True}, "documents_from": "papers"}
+    fragments._rename_task(task, maps)
+    assert task["documents_from"] == "p_papers"
+    step = {"id": "r", "name": "R", "rule": "approver_matrix"}
+    assert fragments._filled_by(src, {"key": "s", "tasks": [step]}) == {"score"}

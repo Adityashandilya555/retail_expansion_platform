@@ -622,8 +622,8 @@ _GATEWAY = re.compile(r"(?:split|join|enter)(\d+)")
 def _position(items: list[Any], activity_id: str) -> int | None:
     """The position in a stage's `items` (a block counts as one) of the item an activity of its
     process belongs to: a step, its approval steps (`<task>__appr_…`) or a task of its
-    own (`__remind`, `__ask`), a block's own nodes (`<key>__…`) or a v3 group's gateways. None: no
-    item of the stage."""
+    own (`__remind`, `__ask`, `__fill`), a block's own nodes (`<key>__…`) or a v3 group's gateways.
+    None: no item of the stage."""
     node = activity_id.split("#", 1)[0]  # a multi-instance body: `<id>#multiInstanceBody`
     task = node.split("__appr_", 1)[0]
     step = {task, tasks.step_id(task)}

@@ -456,17 +456,24 @@ class RuleTableIn(_Edit):
     """The table's key (a letter, then letters, digits or _), as rule steps, conditions and
     approvers name it."""
     table: dict[str, Any] | None
-    """{name, inputs: [field key…], outputs: [{key, type, options}], hit, rows: [{when, then}]}.
+    """{name, inputs: [field key…], outputs: [{key, type, options}], hit, into, rows: [{when,
+    then}]}.
     `type`: text, number, yes_no, select (with options) or group (a candidate group such as
-    `finance__L3`, for an approver). `hit`: `first` (the first matching row wins) or `unique`
-    (rows may not overlap). `when`: one cell per input, `{op: "any"}` or a condition op with its
-    value (`eq`, `ne`, `in`, `not_in`, `gt`, `gte`, `lt`, `lte`, `between` [low, high],
+    `finance__L3`, for an approver). `hit`: `first` (the first matching row wins), `unique`
+    (rows may not overlap), or one that takes every matching row and puts one value in the field
+    `into`: `collect` (the list of what they give, in row order, into a multi_select with those
+    options), `sum`, `highest` or `lowest` (of a number output, into a number, currency or percent
+    field), `count` (how many matched, into a number field). Those have one output, and later steps
+    read the field, never the output. `when`: one cell per input, `{op: "any"}` or a condition op
+    with its value (`eq`, `ne`, `in`, `not_in`, `gt`, `gte`, `lt`, `lte`, `between` [low, high],
     `is_true`, `is_false`; on a date `before`, `after`, `on_or_before`, `on_or_after` or
     `between`, with `2027-03-31`); `then`: every output's value. An input may also be a person,
     `initiator` (whoever started the case) or a user field: its cells take `{op: "is", value:
     {department, level, or_above, region}}` with what matters of it, and only `hit: first` works.
     `ask` ({department, level, or_above}): who gives the outputs when no row matches; without it
-    or a default row (every cell `any`) such a case goes on with none. null removes the table."""
+    or a default row (every cell `any`) such a case goes on with none (an empty list or 0 where
+    rows are collected; there a row whose every cell is `any` always counts). null removes the
+    table."""
 
 
 class RuleTableRef(_Args):
@@ -1815,6 +1822,11 @@ class ShowIn(_Edit):
     show_unfilled: list[str] = []
     """Those of `show` that a step still open elsewhere may fill later: each reads "Not filled yet"
     until then. Only when the owner wants to see it before it is there."""
+    documents_from: str | None = None
+    """A multi_select filled before the task whose options are the keys of document fields on its
+    form: the task then asks for the documents it names, each required, and hides the others. A
+    rule table with `hit: collect` fills one ("which licences does this site need"). Null keeps
+    what it has; "" asks for every document again."""
 
 
 class PerformerIn(_Edit):
@@ -3695,7 +3707,10 @@ def _department_unused(_: Doc, after: Doc, a: DepartmentRef) -> None:
 
 def set_show(doc: Doc, a: ShowIn) -> Patch:
     at, task = _task(doc, a.task_id)
-    return _set(at, task, {"show": a.show, "show_unfilled": a.show_unfilled})
+    values: Doc = {"show": a.show, "show_unfilled": a.show_unfilled}
+    if a.documents_from is not None:
+        values["documents_from"] = a.documents_from or None
+    return _set(at, task, values)
 
 
 def set_performer(doc: Doc, a: PerformerIn) -> Patch:
@@ -4771,6 +4786,7 @@ def overview(doc: Doc) -> Doc:
                 "name": t["name"],
                 "inputs": t["inputs"],
                 "outputs": [o["key"] for o in t["outputs"]],
+                **({"hit": t["hit"], "into": t["into"]} if t.get("into") else {}),
                 "rows": len(t["rows"]),
                 "used_at": rule_tables.uses(doc, k),
             }
@@ -5331,19 +5347,27 @@ async def test_rule_table(ctx: ClientContext, a: RuleTableTry) -> Result:
         return {"ok": False, "summary": NO_SANDBOX}
     try:
         people = {rule_tables.INITIATOR, *rule_tables.person_inputs(doc)}
-        found = await sandbox.test_rule(engine, ctx.client.slug, release, a.key, a.values, people)
+        found = await sandbox.test_rule(
+            engine, ctx.client.slug, release, a.key, a.values, people, doc["rules"][a.key]
+        )
     finally:
         await engine.aclose()
     wf = migrate(doc, draft=True)
     left = rule_tables.gaps(wf.rules[a.key], wf.fields, wf.org)
-    took = [f"rule:{a.key}:{found['row']}"] if found["row"] else []
+    rows = [m["row"] for m in found["rows"]] if "rows" in found else [found["row"]]
+    rows = [n for n in rows if n]
+    took = [f"rule:{a.key}:{n}" for n in rows]
     script = {"key": a.key, "values": a.values}
     await _record(ctx, sha, "rule_test", None, script, took, True, release)
-    said = f"Row {found['row']} matched" if found["row"] else "No row matched"
-    if not found["row"] and (ask := wf.rules[a.key].ask):
+    said = f"Row {rows[0]} matched" if len(rows) == 1 else "No row matched"
+    if len(rows) > 1:
+        said = f"Rows {', '.join(map(str, rows))} matched"
+    if not rows and (ask := wf.rules[a.key].ask):
         above = " or above" if ask.or_above else ""
         said += f": the case waits for {ask.department} L{ask.level}{above}"
     said += f" in rule table '{a.key}'"
+    if "result" in found:  # issue 557
+        said += f": {wf.rules[a.key].into} gets {found['result']}"
     if left is None:  # `uncovered` is null: not known, rather than none
         said += f"; {rule_tables.UNCHECKED}"
     return _ok(said, {**found, "uncovered": left, "proved": took})
@@ -5830,7 +5854,10 @@ TOOLS: dict[str, Tool] = {
         " approver level, that would otherwise take many branches. A rule step"
         " ({id, name, rule: <key>}, add_step) looks a case up in it; then a condition"
         " {rule, output, is} reads an output, and an approval step can go to"
-        " {rule, output} (a group output). Its inputs must be filled before the rule step. Removing"
+        " {rule, output} (a group output). When several rows can hold at once (which documents a"
+        " site needs, a risk score), `hit` `collect`, `sum`, `highest`, `lowest` or `count` puts"
+        " one value from all of them in the field `into`. Its inputs must be filled before the rule"
+        " step. Removing"
         " a table a step, condition or approver uses is refused.",
         RuleTableIn,
         edit=set_rule_table,
@@ -6172,7 +6199,8 @@ TOOLS: dict[str, Tool] = {
     ),
     "set_show": Tool(
         "Set the fields a task shows read-only, replacing them; empty clears. A field a step still"
-        " open elsewhere fills later goes in `show_unfilled` too. Nothing else changes.",
+        " open elsewhere fills later goes in `show_unfilled` too. `documents_from` names the list"
+        " that says which documents the task asks for. Nothing else changes.",
         ShowIn,
         edit=set_show,
         summary=lambda a: f"Shown on {a.task_id}: {', '.join(a.show) or 'none'}",
@@ -6797,7 +6825,9 @@ TOOLS: dict[str, Tool] = {
     "test_rule_table": Tool(
         "Deploys the draft to the sandbox engine, evaluates one rule table there on the values"
         " you give (its inputs by field key, only those) and answers the row that matched (from 1,"
-        " null for none) and its outputs. The row it matched is proved on this draft (`proved`)."
+        " null for none) and its outputs; for a table that collects, every row that matched"
+        " (`rows`) and the value its field gets (`result`). The rows it matched are proved on this"
+        " draft (`proved`)."
         " Nothing reaches the client's own engine.",
         RuleTableTry,
         read=test_rule_table,

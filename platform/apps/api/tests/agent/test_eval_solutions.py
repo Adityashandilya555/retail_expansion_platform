@@ -204,6 +204,23 @@ CAPEX: Calls = from_blank(
     approve("confirm_request", {"approver": {"rule": "capex_approver", "output": "approver"}}),
 )
 
+
+def site_table(name: str, hit: str, into: str, type: str, *gives: Any) -> Doc:
+    """Case 87: food, a big store and a lift each give something, whichever hold."""
+    yes = {"op": "is_true"}
+    whens = ([yes, ANY, ANY], [ANY, cell("gt", 5000), ANY], [ANY, ANY, yes])
+    return {
+        "name": name,
+        "inputs": ["sells_food", "carpet_area", "has_lift"],
+        "outputs": [{"key": "gives", "type": type}],
+        "hit": hit,
+        "into": into,
+        "rows": [
+            {"when": when, "then": {"gives": x}} for when, x in zip(whens, gives, strict=True)
+        ],
+    }
+
+
 PLAIN_ROLE: dict[str, Any] = {"sees": None, "may": [], "read_only": False}
 SOLUTIONS: dict[str, Calls] = {
     "37-flow-skip-step": [("set_skip_if", {"task_id": "qsr_layout_review", "condition": SMALL})],
@@ -975,6 +992,75 @@ SOLUTIONS: dict[str, Calls] = {
             | {"send_back_to": ["qsr_licences"], "if_reopened": "keep"},
         ),
     ],
+    # issue 557: which licences a store needs is a list, how risky it is a sum
+    "87-flow-licences-a-store-needs": [
+        batch(
+            "Licences by what the store has",
+            field("sells_food", "yes_no", "Sells food"),
+            field("has_lift", "yes_no", "Has a lift"),
+            form("start", "store_name", "city", "drive_thru", "sells_food", "has_lift"),
+            slot("qsr_licences", "fssai_certificate", "FSSAI certificate"),
+            slot("qsr_licences", "lift_licence", "Lift licence"),
+            (
+                "add_field",
+                field("licences_needed", "multi_select", "Licences needed")[1]
+                | {
+                    "options": [
+                        {"id": "fssai_certificate", "label": "FSSAI certificate"},
+                        {"id": "fire_noc", "label": "Fire NOC"},
+                        {"id": "lift_licence", "label": "Lift licence"},
+                    ]
+                },
+            ),
+            field("risk_score", "number", "Risk score"),
+            (
+                "set_rule_table",
+                {
+                    "key": "licences",
+                    "table": site_table(
+                        "Licences needed",
+                        "collect",
+                        "licences_needed",
+                        "text",
+                        *("fssai_certificate", "fire_noc", "lift_licence"),
+                    ),
+                },
+            ),
+            (
+                "set_rule_table",
+                {
+                    "key": "risk",
+                    "table": site_table("Risk score", "sum", "risk_score", "number", 3, 8, 5),
+                },
+            ),
+            *(
+                (
+                    "add_step",
+                    {
+                        "flow": STORE,
+                        "stage": "statutory",
+                        "before": "qsr_licences",
+                        "step": {"id": f"find_{r}", "name": f"Find {r}", "rule": r},
+                    },
+                )
+                for r in ("licences", "risk")
+            ),
+            (
+                "set_show",
+                {
+                    "task_id": "qsr_licences",
+                    "show": ["store_name", "licences_needed"],
+                    "show_unfilled": [],
+                    "documents_from": "licences_needed",
+                },
+            ),
+            approve(
+                "qsr_licences",
+                by("legal", 2),
+                by("legal", 3, rule("risk_score", "gte", 15)),
+            ),
+        ),
+    ],  # fmt: skip
     "75-flow-deadline-actions": [
         (
             "set_sla",

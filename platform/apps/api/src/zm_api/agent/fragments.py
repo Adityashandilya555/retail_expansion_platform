@@ -241,6 +241,7 @@ class _Needs:
         if table is None or key in self.rules:
             return
         self.rules.append(key)
+        self.field(table.get("into"))  # issue 557
         for name in table["inputs"]:
             if name != INITIATOR:
                 self.field(name)
@@ -275,6 +276,7 @@ class _Needs:
             self.form(t.get("form"))
             for key in t.get("show", []):
                 self.field(key)
+            self.field(t.get("documents_from"))  # issue 557
             for r in [t.get("skip_if"), *(r["when"] for r in t.get("route", []))]:
                 self.rule(r)
             for step in (t.get("approval") or {}).get("chain", []):
@@ -431,6 +433,10 @@ def _rename_task(t: Doc, m: _Maps) -> None:
         t.pop("show")
     if t.get("show_unfilled"):
         t["show_unfilled"] = [m.fields.get(k, k) for k in t["show_unfilled"]]
+    # shortcut: a document renamed by the prefix keeps its old key among this list's options, so the
+    # draft's validation refuses the copy and names it; rename those too if owners meet it
+    if t.get("documents_from") is not None:
+        t["documents_from"] = m.fields.get(t["documents_from"], t["documents_from"])
     _rename_performer(t["performer"], m)
     if t.get("skip_if") is not None:
         t["skip_if"] = _sub(t["skip_if"], m.fields, m.tasks)
@@ -488,7 +494,7 @@ def _cells(doc: Doc, form: Any) -> set[str]:
 
 
 def _filled_by(doc: Doc, entry: Doc) -> set[str]:
-    """The fields the forms and connectors of a stage (or of a sub-flow use) fill."""
+    """The fields the forms, connectors and rule steps of a stage (or of a sub-flow use) fill."""
     stages = (
         doc.get("subflows", {}).get(entry["use"], {}).get("stages", [])
         if "use" in entry
@@ -498,7 +504,15 @@ def _filled_by(doc: Doc, entry: Doc) -> set[str]:
     for s in stages:
         for c in _connectors(s):
             found |= set((c["integration"].get("outputs") or {}).values())
+        found |= {f for i in steps_in(s.get("tasks")) if (f := _collected(doc, i))}
     return found
+
+
+def _collected(doc: Doc, item: Doc) -> str | None:
+    """The field a rule step's table fills (issue 557); None for any other step."""
+    if "performer" in item or "rule" not in item:
+        return None
+    return (doc.get("rules") or {}).get(item["rule"], {}).get("into")
 
 
 def _drop_show(doc: Doc, src: Doc, target: Doc, entry: Doc, after: list[str]) -> list[str]:
@@ -538,6 +552,8 @@ def _drop_show(doc: Doc, src: Doc, target: Doc, entry: Doc, after: list[str]) ->
                 before = set.intersection(*ends) if "branches" in item else before.union(*ends)
             elif "integration" in item:  # #245: it fills its outputs
                 before |= set((item["integration"].get("outputs") or {}).values())
+            elif "rule" in item:  # issue 557: a table that collects fills a field
+                before |= {f for f in [_collected(src, item)] if f}
             elif not is_step(item):
                 keep = [k for k in item.get("show", []) if k in before]
                 for k in item.get("show", []):
@@ -815,6 +831,8 @@ def _rename_field(field: Doc, m: _Maps) -> Doc:
 def _rename_table(table: Doc, m: _Maps) -> Doc:
     out = copy.deepcopy(table)
     out["inputs"] = [m.fields.get(k, k) for k in out["inputs"]]
+    if out.get("into") is not None:
+        out["into"] = m.fields.get(out["into"], out["into"])
     return out
 
 

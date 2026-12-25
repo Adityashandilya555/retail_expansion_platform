@@ -7,6 +7,10 @@ whose rows overlap is an error naming both; in a `first` table, a row an earlier
 every input is never reached: a warning (`table_problems`), as are the values no row covers
 (`gaps`, issue 498).
 
+A table of any other `hit` takes every row that matches (issue 557). The engine only says which
+rows those are, in row order; `collected` makes the one value they give, which the worker writes
+to the table's `into` field.
+
 A person is an input too: `initiator`, or a user field. The engine holds their groups (`person_var`,
 `,finance__L3,legal__L1,`), and an `is` cell tests them.
 """
@@ -15,6 +19,7 @@ import math
 from collections.abc import Iterable, Mapping, Sequence, Set
 from dataclasses import dataclass
 from datetime import date
+from decimal import Decimal
 from operator import eq
 from typing import Any
 
@@ -41,6 +46,14 @@ FEEL_WORDS = frozenset(
     " between return".split()
 )
 """FEEL keywords: an input field so named couldn't be read by the table."""
+COLLECT_INTO = {
+    "collect": ("multi_select",),
+    "sum": ("number", "currency", "percent"),
+    "highest": ("number", "currency", "percent"),
+    "lowest": ("number", "currency", "percent"),
+    "count": ("number",),
+}
+"""The `hit`s that take every row that matches (issue 557) -> the field types `into` can be."""
 ROW = "zm_row"
 """The DMN output holding the matched row's number, from 1: no table output may take it."""
 
@@ -48,6 +61,35 @@ ROW = "zm_row"
 def var(rule: str, output: str) -> str:
     """The case variable a `rule` step sets for one output of its table."""
     return f"{rule}__{output}"
+
+
+def found_var(step: str) -> str:
+    """The case variable holding the rows a step's collecting table matched, e.g. `[1, 3]`."""
+    return f"zm_found__{step}"
+
+
+def collected(table: Mapping[str, Any], rows: Iterable[int]) -> Any:
+    """What the matched rows (from 1, in row order) of a collecting table (plain JSON) give."""
+    given = [next(iter(table["rows"][n - 1]["then"].values())) for n in rows]
+    match table["hit"]:
+        case "collect":
+            return list(dict.fromkeys(given))
+        case "count":
+            return len(given)
+        case "sum":  # in decimals: 0.1 + 0.2 is 0.3
+            total = sum((Decimal(str(x)) for x in given), Decimal(0))
+            return int(total) if total == total.to_integral_value() else float(total)
+        case "highest":
+            return max(given, default=None)
+        case "lowest":
+            return min(given, default=None)
+    raise ValueError(f"hit {table['hit']!r} doesn't collect")
+
+
+def rule_fills(rules: Mapping[str, RuleTable], rule: str) -> set[str]:
+    """The field a rule step of table `rule` fills (issue 557); most fill none."""
+    table = rules.get(rule)
+    return {table.into} if table is not None and table.into is not None else set()
 
 
 def person_var(key: str) -> str:
@@ -180,6 +222,7 @@ def table_problems(
         elif key in table.inputs[:i]:
             out.append(Problem(f"inputs[{i}]", f"'{key}' is an input twice"))
         types.append(ftype if ftype in CELL_OPS else "")
+    out += _into_problems(table, fields)
     if table.hit == "unique" and "user" in types:
         msg = "someone in two departments can match two rows: use hit first"
         out.append(Problem("hit", msg))
@@ -224,6 +267,44 @@ def table_problems(
                 out.append(Problem("rows", f"{UNCHECKED}: {fix}", warning=True))
             for gap in found or []:
                 out.append(Problem("rows", f"no row covers {gap}: {fix}", warning=True))
+    return out
+
+
+def _into_problems(table: RuleTable, fields: Mapping[str, FieldDef]) -> list[Problem]:
+    """Issue 557: a collecting table has one output, and a field its result can fill."""
+    fits = COLLECT_INTO.get(table.hit)
+    if fits is None:
+        msg = f"hit {table.hit} gives its outputs: only {', '.join(COLLECT_INTO)} fill a field"
+        return [Problem("into", msg)] if table.into is not None else []
+    out = []
+    if len(table.outputs) != 1:
+        out.append(Problem("outputs", f"hit {table.hit} takes one output: use a table for each"))
+    given = table.outputs[0]
+    if table.hit in ("sum", "highest", "lowest") and given.type != "number":
+        out.append(Problem("outputs[0].type", f"hit {table.hit} needs a number output"))
+    if table.hit == "collect" and given.type not in ("text", "select", "group"):
+        out.append(Problem("outputs[0].type", "hit collect needs a text, select or group output"))
+    f = fields.get(table.into or "")
+    if table.into is None:
+        out.append(Problem("into", f"hit {table.hit} needs `into`: the field its result fills"))
+    elif f is None:
+        out.append(Problem("into", f"unknown field '{table.into}'"))
+    elif f.type not in fits:
+        msg = f"hit {table.hit} fills a {' or '.join(fits)} field, and '{table.into}' is {f.type}"
+        out.append(Problem("into", msg))
+    elif table.into in table.inputs:
+        out.append(Problem("into", f"'{table.into}' is an input of this table too"))
+    elif table.hit == "collect" and f.options_from is not None:
+        out.append(
+            Problem("into", f"'{table.into}' takes its options from a list: give it its own")
+        )
+    elif table.hit == "collect":
+        options = {o.id for o in f.options or []}
+        for ri, row in enumerate(table.rows):
+            x = row.then.get(given.key)
+            if x is not None and x not in options:
+                at = f"rows[{ri}].then.{given.key}"
+                out.append(Problem(at, f"'{x}' is not an option of '{table.into}'"))
     return out
 
 
@@ -421,8 +502,8 @@ def gaps(
     """The combinations of inputs no row of a sound `table` covers, in words (issue 498), e.g.
     "Region North, Amount above 5,000,000". An input left blank isn't listed: only `any`
     matches one. None: too large a table to say, so nothing is known of what it leaves."""
-    if default_row(table) is not None:
-        return []
+    if default_row(table) is not None or table.hit in ("collect", "sum", "count"):
+        return []  # an empty list, a sum of 0 and a count of 0 are answers too (issue 557)
     types = [input_type(k, fields) or "" for k in table.inputs]
     domains, rows = _row_shapes(table, types, fields, org)
     sound = [row for row in rows if row is not None]
