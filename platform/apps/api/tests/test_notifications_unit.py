@@ -2,6 +2,7 @@
 client's database (it answers the few statements the code issues); the rules are the real ones."""
 
 import asyncio
+import copy
 import uuid
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -90,6 +91,7 @@ class Db:
         self.events: dict[str, dict[str, Any]] = {}
         self.committed: set[uuid.UUID] = set()
         self.task_key = "lc_signature"
+        self.workflow = WORKFLOW
         self.notifications: list[dict[str, Any]] = []
         self.sql: list[str] = []
 
@@ -109,7 +111,7 @@ class Db:
         self.sql.append(sql)
         if "from app.submissions s join app.cases" in sql:
             row = SimpleNamespace(
-                flow_key="f", release_version=1, task_def_key=self.task_key, workflow=WORKFLOW
+                flow_key="f", release_version=1, task_def_key=self.task_key, workflow=self.workflow
             )
             return SimpleNamespace(one_or_none=lambda: row)
         if "update app.cases set status_key" in sql:
@@ -146,7 +148,12 @@ class Db:
 
 
 def commit_with(
-    monkeypatch: pytest.MonkeyPatch, db: Db, task_key: str, outcome: str | None, sub_id: Any = None
+    monkeypatch: pytest.MonkeyPatch,
+    db: Db,
+    task_key: str,
+    outcome: str | None,
+    sub_id: Any = None,
+    engine: Any = None,
 ) -> uuid.UUID:
     """`tasks.commit` of one decision on the fake database; the same submission id repeats it."""
     sub_id = sub_id or uuid.uuid4()
@@ -175,7 +182,7 @@ def commit_with(
     monkeypatch.setattr(tasks, "_submission", submission)
     monkeypatch.setattr(tasks, "_insert_values", nothing)
     monkeypatch.setattr(tasks, "_version_files", nothing)
-    asyncio.run(tasks.commit(SimpleNamespace(db=db), sub_id))
+    asyncio.run(tasks.commit(SimpleNamespace(db=db, operaton=engine), sub_id))
     return sub_id
 
 
@@ -216,6 +223,45 @@ def test_outcome_sets_status_shows_in_header_and_table(monkeypatch: pytest.Monke
     # without an outcome of its own, the task's status applies
     commit_with(monkeypatch, db, "lc_signature", "sign")
     assert db.case["status_key"] == "signed"
+
+
+@pytest.mark.parametrize(
+    ("passed", "status", "kinds"),
+    [
+        ("lc_signature__ends_1", "small", ["rejected", "status_changed:small"]),
+        ("lc_signature__ends_2", "vendor_changes", ["rejected", "status_changed:vendor_changes"]),
+        ("another_event", "vendor_changes", ["status_changed:vendor_changes"]),
+    ],
+)
+def test_a_route_that_ended_the_case_is_a_rejection(
+    monkeypatch: pytest.MonkeyPatch, passed: str, status: str, kinds: list[str]
+) -> None:
+    """Issue 495: as a button that ends the case, once the engine says the route was taken; its own
+    status wins over the button's."""
+    raw = copy.deepcopy(RAW)
+    raw["flows"][0]["statuses"].append({"key": "small", "label": "Too small"})
+    when = {"field": "site", "op": "is_set"}
+    raw["flows"][0]["stages"][0]["tasks"][0]["route"] = [
+        {"when": when, "to": "review", "label": "On", "outcome": "changes"},
+        {"when": when, "to": "@reject", "label": "Low", "outcome": "changes"}
+        | {"sets_status": "small"},
+        {"when": when, "to": "@close", "label": "Old", "outcome": "changes"},
+    ]
+    db = Db()
+    db.workflow = WorkflowV1.model_validate(raw).model_dump(mode="json")
+
+    class Engine:
+        async def history_task(self, task_id: str) -> list[dict[str, Any]]:
+            assert task_id == "t1"
+            return [{"processInstanceId": "p1-s"}]
+
+        async def history_activities(self, instance: str, kind: str) -> list[dict[str, Any]]:
+            assert (instance, kind) == ("p1-s", "intermediateNoneThrowEvent")
+            return [{"activityId": passed}]
+
+    commit_with(monkeypatch, db, "lc_signature", "changes", engine=Engine())
+    assert db.case["status_key"] == status
+    assert [e["kind"] for e in db.events.values()] == kinds
 
 
 def test_last_approval_emits_one_approved_event_and_earlier_steps_none(
