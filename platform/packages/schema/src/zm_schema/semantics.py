@@ -144,6 +144,7 @@ NUMBER_TYPES = {"number", "currency", "percent", "computed"}
 # Operaton group ids, widened by our image (S1-02, platform/infra/operaton/default.yml).
 GROUP_ID = re.compile(r"^[a-zA-Z0-9_-]+$")
 TERMINALS = {"@reject", "@close", "@end"}
+ENDS_CASE = ("@reject", "@close")
 CASE_RESULTS = ("completed", "rejected", "withdrawn")
 """How a case a waiting start-case step opened can end: what a rule may read of the step."""
 EXPRESSION = ("${", "#{")
@@ -221,7 +222,16 @@ def broadcast_message(flow_key: str, key: str, stage_key: str) -> str:
 
 WATCH_PREFIX = "watch__"
 """The start of a watch's BPMN node ids (issue 249), reserved in step ids and block keys."""
-RESERVED_KEY_PARTS = ("__appr_", "__split", "__join", "__lane", "__b", "__fe_", WATCH_PREFIX)
+RESERVED_KEY_PARTS = (
+    "__appr_",
+    "__split",
+    "__join",
+    "__lane",
+    "__b",
+    "__fe_",
+    "__ends_",
+    WATCH_PREFIX,
+)
 STEP_GATE_ENDS = ("__after", "__met", "__unmet")
 """Issue 548: the nodes of a step's own trigger: its gate, what the gate asks, its reject."""
 
@@ -231,6 +241,7 @@ def clashes_with_node_ids(key: str, task_ids: Iterable[str]) -> bool:
     end events, a task's gateway (`<task>_gw`) or skip gateway (`<task>_skip`), a start-case
     step's wait (`<step>_wait`, #223), a connector's refusal (`<step>__refused`, #245), the
     `__appr_`, `__split`, `__join`, `__lane`, `__b` and `__fe_` ids of approvals and blocks, a
+    route's end of the case (`<task>__ends_<n>`, issue 495), a
     watch's `watch__<key>` (issue 249) and a waiting step's gate (`STEP_GATE_ENDS`)."""
     return (
         key in RESERVED_BLOCK_KEYS
@@ -2359,7 +2370,13 @@ def semantic_errors(
                     (o.to, join(tp, "outcomes", oi, "to")) for oi, o in enumerate(t.outcomes)
                 ]
                 targets += [(r.to, join(tp, "route", ri, "to")) for ri, r in enumerate(t.route)]
+                may_end = {p for _, p in targets}  # what may go to an ending
                 for ri, r in enumerate(t.route):  # issue 496
+                    if r.sets_status is not None:  # issue 495
+                        at = join(tp, "route", ri, "sets_status")
+                        check_status(r.sets_status, status_keys, at)
+                        if r.to not in ENDS_CASE:
+                            err(at, "a route sets a status only with `to: @reject` or `@close`")
                     if r.outcome is not None:
                         if r.outcome not in outcome_ids:
                             err(
@@ -2445,13 +2462,13 @@ def semantic_errors(
                         "case closes",
                     )
                 for to, path in targets:
-                    if to == "@end" and "outcomes" in path and place.lane > 0:
+                    if to == "@end" and path in may_end and place.lane > 0:
                         err(
                             path,
                             "A step inside parallel lanes or a for-each can't end the stage: "
                             "its other lanes or items would wait forever",
                         )
-                    if to is None or (to in TERMINALS and "outcomes" in path):
+                    if to is None or (to in TERMINALS and path in may_end):
                         continue
                     if to not in in_stage:
                         err(path, f"'{to}' is not a task in stage '{stage.key}'")

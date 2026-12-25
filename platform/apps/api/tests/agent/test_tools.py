@@ -5198,6 +5198,18 @@ def test_a_route_on_a_task_with_decision_buttons_names_its_button(held: SimpleNa
     assert call(held, "set_outcomes", sent("set_outcomes", buttons))["ok"]
 
 
+def test_a_route_can_reject_the_case_with_a_status(held: SimpleNamespace) -> None:
+    """Issue 495: a route takes a button's endings; one that sets no status stores no key."""
+    held.doc["flows"][0]["statuses"] = [{"key": "small", "label": "Too small"}]
+    low = {"when": BIG, "to": "@reject", "label": "Too small", "sets_status": "small"}
+    over = {"when": BIG, "to": "@end", "label": "Enough"}
+    routes = {"task_id": "legal_licensing", "routes": [low, over]}
+    assert call(held, "set_routes", sent("set_routes", routes))["ok"]
+    assert task(held.doc, "legal_licensing")["route"] == [low, over]
+    said = tools.sandbox.explain(held.doc, "store_launch")
+    assert ": rejects the case" in said and ": ends the stage" in said
+
+
 def test_renumbering_and_uses_read_levels_in_any_rule(held: SimpleNamespace) -> None:
     """A skip rule over fields has no level (it was read as if each had), a nested one does."""
     at = {"initiator_at_least": {"department": "legal", "level": 1}}
