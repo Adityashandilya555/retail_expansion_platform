@@ -42,7 +42,7 @@ from zm_compiler.compile import (
 )
 from zm_schema import approvals as policy
 from zm_schema import flat_stages, group_id
-from zm_schema.blocks import stage_steps, steps_in, tasks_in
+from zm_schema.blocks import ASK, asked_field, stage_steps, steps_in, tasks_in
 from zm_schema.conditions import engine_value
 from zm_schema.connectors import input_fields
 from zm_schema.groups import region_group
@@ -235,7 +235,8 @@ def with_ways(release: Release, gateways: set[str]) -> tuple[Release, list[str]]
         count: dict[str, int] = {}
         for flow in root.iter(f"{bpmn}sequenceFlow"):
             gateway = flow.get("sourceRef", "")
-            if gateway not in here:
+            # a way to a step that asks for an empty field (issue 492) decides nothing
+            if gateway not in here or ASK.search(flow.get("targetRef", "")):
                 continue
             n = count[gateway] = count.get(gateway, -1) + 1
             name = f"{WAY}{gateway}__{n}"
@@ -338,6 +339,7 @@ class Traced(BaseModel):
 CASE_ENDS = ("completed", "rejected", "withdrawn")
 """How a case another one opened can end (#223)."""
 HELD_WHY = "the case is on hold"
+EMPTY_WHY = "a rule needs a value first. Fill it in earlier, or complete its step with it"
 CLOSING_WHY = "the case is closing: its cleanup is running"
 """Why a hold or withdraw is refused while a close's cleanup runs, as production refuses both."""
 
@@ -387,6 +389,7 @@ def run_of(flow: str, trace: Trace) -> Run:
         broadcasts=trace.broadcasts,
         ways=trace.ways,
         triggers=trace.triggers,
+        asking=[t.task for t in trace.open_tasks if asked_field(t.task)],
     )
 
 
@@ -820,6 +823,13 @@ async def simulate(
                         case.check_budget()
                         if held := bool(open_now[0].get("suspended")):
                             break
+                        # a step asking for an empty field (issue 492) would ask again and again
+                        ready = [t for t in open_now if not asked_field(t["taskDefinitionKey"])]
+                        if not ready:
+                            keys = ", ".join(t["taskDefinitionKey"] for t in open_now)
+                            refused.append(Refused(step=n, why=f"{EMPTY_WHY}: {keys}"))
+                            break
+                        open_now = ready
                         await case.complete(open_now[0], {}, None)
                         moves += 1
                         await case.settle(definitions)

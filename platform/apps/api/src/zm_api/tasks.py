@@ -68,6 +68,9 @@ from zm_schema import (
 )
 from zm_schema import forms as form_rules
 from zm_schema.blocks import (
+    ASK,
+    asked_field,
+    asked_in,
     blocks_in,
     count_var,
     for_each_items,
@@ -75,7 +78,7 @@ from zm_schema.blocks import (
     steps_in,
     tasks_in,
 )
-from zm_schema.conditions import engine_value, rows_value, rows_vars
+from zm_schema.conditions import MAX_ENGINE_TEXT, engine_value, rows_value, rows_vars
 from zm_schema.forms import limits_from
 from zm_schema.groups import REGION_SEP, region_group
 from zm_schema.rules import INITIATOR, person_inputs, person_var
@@ -84,8 +87,6 @@ from zm_schema.uniques import Rule, rules_for
 
 _log = logging.getLogger("zm_api.tasks")
 
-# Operaton keeps a String variable in TEXT_ varchar(4000) (activiti.postgres.create.engine.sql:222)
-MAX_ENGINE_TEXT = 4000
 _SEQ = re.compile(r"\{seq:([1-9])\}")
 UNFINISHED = ("pending", "completed")
 
@@ -526,22 +527,33 @@ async def people_for(
 
 
 def step_id(task_def_key: str) -> str:
-    """The step a task the compiler adds belongs to: a wait's follow-up (issue 244) or who a rule
-    step asks (issue 498); any other key as it is."""
-    return task_def_key.removesuffix("__remind").removesuffix("__ask")
+    """The step a task the compiler adds belongs to: a wait's follow-up (issue 244), who a rule
+    step asks (issue 498) or who fills an empty field first (issue 492: a step's, or a decision's
+    by its key); any other key as it is."""
+    return ASK.split(task_def_key.removesuffix("__remind"), maxsplit=1)[0]
 
 
 def stage_of(workflow: Mapping[str, Any], task_def_key: str) -> dict[str, Any] | None:
     """The stage holding a task (or one of its approval steps, `<task>__appr_<dept>_L<n>`)."""
     task_id = task_def_key.split("__appr_", 1)[0]
     wait = step_id(task_def_key)
+    if (named := asked_in(task_def_key)) is not None:  # issue 492: two stages have such a decision
+        for flow in workflow.get("flows", []):
+            subs = {e["key"]: f"sub__{e['use']}" for e in flow["stages"] if "use" in e}
+            for stage in flat_flow(workflow, flow)["stages"]:
+                if (subs.get(stage["via"], flow["key"]), stage["key"]) == named:
+                    return stage
+        return None
     for flow in flat_flows(workflow):
         for stage in flow["stages"]:
             if any(t["id"] == task_id for t in tasks_in(stage_steps(stage))):
                 return stage
             if any(i.get("id") == task_id and "integration" in i for i in steps_in(stage["tasks"])):
                 return stage  # #245: a connector's submission
-            if wait != task_def_key and any(i.get("id") == wait for i in steps_in(stage["tasks"])):
+            if wait != task_def_key and any(
+                wait in (i.get("id"), i.get("key"))
+                for i in (*steps_in(stage_steps(stage)), *blocks_in(stage["tasks"]))
+            ):
                 return stage
         for b in flow.get("broadcasts") or []:  # issue 248: its step, in the first listed stage
             if b["step"]["id"] == task_id:
@@ -550,15 +562,17 @@ def stage_of(workflow: Mapping[str, Any], task_def_key: str) -> dict[str, Any] |
 
 
 def _for_each_block(workflow: Mapping[str, Any], task_def_key: str) -> dict[str, Any] | None:
-    """The for-each block holding the task (or its approval step, or who its rule asks), issue 218;
-    None outside one."""
+    """The for-each block holding the task (or its approval step, or one the compiler adds to a
+    step or a decision), issue 218; None outside one."""
     task_id = task_def_key.split("__appr_", 1)[0]
     ids = {task_id, step_id(task_id)}  # a step's own id may end in `__ask`
-    for flow in flat_flows(workflow):
-        for stage in flow["stages"]:
-            for block in blocks_in(stage.get("tasks", [])):
-                if "for_each" in block and any(t["id"] in ids for t in steps_in(block["steps"])):
-                    return dict(block)
+    # its own stage's: a decision's key is unique only there
+    for block in blocks_in((stage_of(workflow, task_def_key) or {}).get("tasks", [])):
+        if "for_each" in block and any(
+            not ids.isdisjoint((i.get("id"), i.get("key")))
+            for i in (*steps_in(block["steps"]), *blocks_in(block["steps"]))
+        ):
+            return dict(block)
     return None
 
 
@@ -914,6 +928,33 @@ def read_elsewhere(form: Mapping[str, Any]) -> set[str]:
     props = form["schema"].get("properties", {})
     limits = {x for p in props.values() for x in limits_from(p.get("x-zm-validate", {})).values()}
     return ({x for p in props.values() for x in _reads(p)} | limits) - props.keys()
+
+
+UNSEEN_LIMIT = "Not allowed: a limit comes from a value you can't see"
+
+
+async def asked_limits(ctx: ClientContext, view: "TaskView") -> dict[str, Any]:
+    """The case's values that limit the field a rule asks for (issue 492): the step's form has only
+    that field. Those hidden from the user (`view.hidden`) too: they hold, but are never told.
+    Inside a for-each, not another item's answers (issue 218)."""
+    if asked_field(view.form_key) is None or not (reads := read_elsewhere(view.form)):
+        return {}
+    items = reads & each_filled(view.release.workflow, view.form_key)
+    async with ctx.db.connect() as conn:
+        found = await latest_values(conn, view.case.id, sorted(reads - items))
+        if items:
+            rows = await conn.execute(
+                text(
+                    "select distinct on (v.field) v.field, v.value from app.case_values v"
+                    " left join app.submissions s on s.id = v.submission_id"
+                    " where v.case_id = :c and v.field = any(:f)"
+                    " and (s.item is null or s.item = cast(:i as text))"
+                    " order by v.field, v.at desc, v.id desc"
+                ),
+                {"c": view.case.id, "f": sorted(items), "i": view.item.item_key},
+            )
+            found |= {r.field: r.value for r in rows}
+    return found
 
 
 def _validate(
@@ -2048,7 +2089,9 @@ async def open_task(ctx: ClientContext, user_id: UUID, task_id: str) -> TaskView
     # the active release's rules hide a field from readers; whoever must do the step still fills
     # what its own release asks of them, or it could be submitted without a required value
     form = visible_form(release.forms[key], me.levels, () if editable else newly)
-    form = binding(form, release.workflow.get("fields", {}), case.started_version)
+    # a rule needs what such a step asks for, whatever the case's age
+    if asked_field(task["taskDefinitionKey"]) is None:
+        form = binding(form, release.workflow.get("fields", {}), case.started_version)
     if own_work:
         form = barred.with_reason(form, key)
     hidden = frozenset(newly | hidden_fields(release.workflow, me.levels))  # as `hidden_now`
@@ -3254,6 +3297,8 @@ async def check(
     merged = _shown(view.form, merged)
     uploads = _document_keys(view.form, merged)
     documents = await step_documents(ctx, view, user_id, uploads)
+    limits = await asked_limits(ctx, view)
+    seen = {k: v for k, v in limits.items() if k not in view.hidden}
     _validate(
         view.form,
         merged,
@@ -3264,8 +3309,15 @@ async def check(
         if flow
         else None,
         only=only,
-        given={k: v for k, v in found.items() if k in reads},
+        given={k: v for k, v in found.items() if k in reads} | seen,
     )
+    if seen != limits:
+        try:
+            _validate(view.form, merged, only=only, given=limits)
+        except FormInvalid as e:
+            raise FormInvalid(
+                [FieldError(path=x.path, message=UNSEEN_LIMIT) for x in e.errors or []]
+            ) from None
     outcome = merged.pop(f"{key}_outcome", None)
     comment = merged.pop(f"{key}_comment", None)
     # a rejection with reasons needs one of them (#52); nothing else takes one

@@ -53,7 +53,7 @@ from zm_compiler import ESCALATION_TASK
 from zm_compiler.compile import cleanup_marks, route_end, step_unmet, unruled_node
 from zm_schema import approvals as policy
 from zm_schema import audience, flat_stages, group_id
-from zm_schema.blocks import stage_steps, steps_in, tasks_in
+from zm_schema.blocks import asked_in, blocks_in, stage_steps, steps_in, tasks_in
 from zm_schema.models import Calendar, after_keys
 from zm_schema.uniques import rules_for
 
@@ -499,6 +499,7 @@ def task_name(workflow: Mapping[str, Any], task_def_key: str) -> str:
         fields = tasks.field_labels(workflow, workflow.get("fields", {}))
         who = approvals.approver_name(link, names, fields, step.rules, step.roles)
         return f"{step.task['name']}: {who} approval"
+    named = tasks.stage_of(workflow, task_def_key) if asked_in(task_def_key) else None
     for flow in tasks.flat_flows(workflow):
         for t in tasks._flow_tasks(flow):
             if t["id"] == task_def_key:
@@ -506,9 +507,10 @@ def task_name(workflow: Mapping[str, Any], task_def_key: str) -> str:
         for b in flow.get("broadcasts") or []:  # issue 248
             if b["step"]["id"] == task_def_key:
                 return str(b["step"]["name"])
-        for stage in flow["stages"]:
-            for i in steps_in(stage["tasks"]):  # #245: a connector's step
-                if i.get("id") == tasks.step_id(task_def_key):
+        for stage in [named] if named else flow["stages"]:
+            # #245: a connector's step, or one the compiler adds to a step or a decision
+            for i in (*steps_in(stage_steps(stage)), *blocks_in(stage["tasks"])):
+                if tasks.step_id(task_def_key) in (i.get("id"), i.get("key")) and "name" in i:
                     return str(i["name"])
     for e in workflow.get("events") or []:  # issue 244
         if task_def_key == f"event:{e['key']}":

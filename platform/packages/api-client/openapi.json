@@ -666,6 +666,20 @@
         "title": "ArchivedState",
         "type": "object"
       },
+      "AskEmpty": {
+        "additionalProperties": false,
+        "properties": {
+          "ask": {
+            "$ref": "#/components/schemas/LevelPerformer",
+            "description": "The case stops at the rule until one of them fills the empty field."
+          }
+        },
+        "required": [
+          "ask"
+        ],
+        "title": "AskEmpty",
+        "type": "object"
+      },
       "AskIn": {
         "additionalProperties": false,
         "properties": {
@@ -5755,6 +5769,25 @@
             "title": "Field",
             "type": "string"
           },
+          "if_empty": {
+            "anyOf": [
+              {
+                "enum": [
+                  "no_match",
+                  "match"
+                ],
+                "type": "string"
+              },
+              {
+                "$ref": "#/components/schemas/AskEmpty"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What a comparison answers when a field it reads is empty (issue 492): `no_match` (null\ntoo, but then the draft warns when the field may be empty), `match`, or `{ask}`: a person\nfills it first, when the rule turns on it. `ask` only where a case can wait: a step's skip\nrule and routes, a decision's branches and an approval step's `when`.",
+            "title": "If Empty"
+          },
           "op": {
             "enum": [
               "eq",
@@ -7820,6 +7853,32 @@
           "name"
         ],
         "title": "Level",
+        "type": "object"
+      },
+      "LevelPerformer": {
+        "additionalProperties": false,
+        "properties": {
+          "department": {
+            "title": "Department",
+            "type": "string"
+          },
+          "level": {
+            "minimum": 1.0,
+            "title": "Level",
+            "type": "integer"
+          },
+          "or_above": {
+            "default": false,
+            "description": "Higher levels of the same department may also do the task.",
+            "title": "Or Above",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "department",
+          "level"
+        ],
+        "title": "LevelPerformer",
         "type": "object"
       },
       "LevelTarget": {
@@ -13807,6 +13866,22 @@
         "additionalProperties": false,
         "description": "The total of a line_items field's amounts, compared as a number: `{sum, op, value}`.",
         "properties": {
+          "if_empty": {
+            "anyOf": [
+              {
+                "enum": [
+                  "no_match",
+                  "match"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "As a field's; the total is empty until every row has an amount.",
+            "title": "If Empty"
+          },
           "op": {
             "enum": [
               "eq",
@@ -14126,7 +14201,7 @@
           "given": {
             "additionalProperties": true,
             "default": {},
-            "description": "The latest values of the earlier steps' fields that the form's formulas (issue 475) and\nlimits (issue 480) read, those the user may see: the form computes and checks with them.",
+            "description": "The latest values of the earlier steps' fields that the form's formulas (issue 475) and\nlimits (issue 480) read, those the user may see: the form computes and checks with them. On a\nstep that asks for a field a rule needs (issue 492), those that limit that field.",
             "title": "Given",
             "type": "object"
           },

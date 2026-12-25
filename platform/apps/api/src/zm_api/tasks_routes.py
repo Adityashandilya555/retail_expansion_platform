@@ -155,7 +155,8 @@ class TaskDetail(_Model):
     (`readOnly` in the form) always has the other field's value."""
     given: dict[str, Any] = {}
     """The latest values of the earlier steps' fields that the form's formulas (issue 475) and
-    limits (issue 480) read, those the user may see: the form computes and checks with them."""
+    limits (issue 480) read, those the user may see: the form computes and checks with them. On a
+    step that asks for a field a rule needs (issue 492), those that limit that field."""
     approval: ApprovalOut | None = None
     """Only on an approval step (#52)."""
     clashes: list[ClashOut] = []
@@ -468,6 +469,7 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
         prefill |= locked  # issue 475: over whatever was saved or answered before
         if not view.editable or (draft is not None and not draft.visible):  # read-only: by name
             prefill = await returned.named(ctx, view, prefill)
+    limits = await tasks.asked_limits(ctx, view) if made_up is None else {}
     # an answer the form opens with that isn't the case's newest (an earlier round's, a
     # colleague's, a saved draft's) was given before it, or the form would hide the newer one
     typed = {k: came.earlier.at for k in came.answers} if came.earlier else {}
@@ -536,7 +538,7 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
         show_types=tasks.field_types(view.release.workflow, fields),
         show_units=tasks.field_units(view.release.workflow, fields),
         prefill=prefill,
-        given=given,
+        given=given | {k: v for k, v in limits.items() if k not in hidden},
         approval=approval,
         clashes=clashes,
         seen=seen,

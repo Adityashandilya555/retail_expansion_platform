@@ -179,12 +179,33 @@ export interface FieldCondition {
    * `contains_all`: option ids) or `{field}`; absent for the `is_*` ops.
    */
   value?: number | string | number[] | string[] | FieldRef | null;
+  /**
+   * What a comparison answers when a field it reads is empty (issue 492): `no_match` (null
+   * too, but then the draft warns when the field may be empty), `match`, or `{ask}`: a person
+   * fills it first, when the rule turns on it. `ask` only where a case can wait: a step's skip
+   * rule and routes, a decision's branches and an approval step's `when`.
+   */
+  if_empty?: ("no_match" | "match") | AskEmpty | null;
 }
 export interface FieldRef {
   /**
    * Compare with another field's value instead of a literal.
    */
   field: string;
+}
+export interface AskEmpty {
+  ask: LevelPerformer;
+}
+/**
+ * The case stops at the rule until one of them fills the empty field.
+ */
+export interface LevelPerformer {
+  department: string;
+  level: number;
+  /**
+   * Higher levels of the same department may also do the task.
+   */
+  or_above?: boolean;
 }
 /**
  * The total of a line_items field's amounts, compared as a number: `{sum, op, value}`.
@@ -193,6 +214,10 @@ export interface SumCondition {
   sum: string;
   op: "eq" | "ne" | "gt" | "gte" | "lt" | "lte" | "between";
   value: number | number[] | FieldRef;
+  /**
+   * As a field's; the total is empty until every row has an amount.
+   */
+  if_empty?: ("no_match" | "match") | null;
 }
 /**
  * How many rows a line_items field has (0 until it is filled): `{count, op, value}`.
@@ -533,7 +558,7 @@ export interface Flow {
    * user in the department of a level entry at its level or above, or a role entry's holders
    * (#511). Unset: only platform owners, through the console; no department name is special.
    */
-  repair_by?: (LevelPerformer | RolePerformer)[] | null;
+  repair_by?: (LevelPerformer1 | RolePerformer)[] | null;
   /**
    * Who may see, take, reassign and release this flow's steps besides the people they are for
    * (#232, issue 501). Unset: `level_above`, and level 2 and above of the department see them.
@@ -618,12 +643,12 @@ export interface Start {
    * @minItems 1
    */
   performers: [
-    LevelPerformer | InitiatorPerformer | FieldAssignee | PeopleFromFieldPerformer | RolePerformer,
-    ...(LevelPerformer | InitiatorPerformer | FieldAssignee | PeopleFromFieldPerformer | RolePerformer)[]
+    LevelPerformer1 | InitiatorPerformer | FieldAssignee | PeopleFromFieldPerformer | RolePerformer,
+    ...(LevelPerformer1 | InitiatorPerformer | FieldAssignee | PeopleFromFieldPerformer | RolePerformer)[]
   ];
   form: string;
 }
-export interface LevelPerformer {
+export interface LevelPerformer1 {
   department: string;
   level: number;
   /**
@@ -939,7 +964,7 @@ export interface NotMetReject {
 export interface Task {
   id: string;
   name: string;
-  performer: LevelPerformer | InitiatorPerformer | FieldAssignee | PeopleFromFieldPerformer | RolePerformer;
+  performer: LevelPerformer1 | InitiatorPerformer | FieldAssignee | PeopleFromFieldPerformer | RolePerformer;
   form?: string | null;
   /**
    * Read-only fields from earlier steps shown on this task.
@@ -1684,7 +1709,7 @@ export interface WatchNotice {
 export interface CleanupTask {
   id: string;
   name: string;
-  performer: LevelPerformer | InitiatorPerformer | FieldAssignee | PeopleFromFieldPerformer | RolePerformer;
+  performer: LevelPerformer1 | InitiatorPerformer | FieldAssignee | PeopleFromFieldPerformer | RolePerformer;
   form?: string | null;
   /**
    * Read-only fields from earlier steps shown on this task.
@@ -2002,8 +2027,8 @@ export interface WithdrawControl {
    * @minItems 1
    */
   who: [
-    LevelPerformer | RolePerformer | InitiatorPerformer,
-    ...(LevelPerformer | RolePerformer | InitiatorPerformer)[]
+    LevelPerformer1 | RolePerformer | InitiatorPerformer,
+    ...(LevelPerformer1 | RolePerformer | InitiatorPerformer)[]
   ];
   reason_required?: boolean;
 }
@@ -2012,8 +2037,8 @@ export interface HoldControl {
    * @minItems 1
    */
   who: [
-    LevelPerformer | RolePerformer | InitiatorPerformer,
-    ...(LevelPerformer | RolePerformer | InitiatorPerformer)[]
+    LevelPerformer1 | RolePerformer | InitiatorPerformer,
+    ...(LevelPerformer1 | RolePerformer | InitiatorPerformer)[]
   ];
   /**
    * The case's deadlines while it is held (issue 521). `pause`: on resume its open due dates
@@ -2028,8 +2053,8 @@ export interface CloseControl {
    * @minItems 1
    */
   who: [
-    LevelPerformer | RolePerformer | InitiatorPerformer,
-    ...(LevelPerformer | RolePerformer | InitiatorPerformer)[]
+    LevelPerformer1 | RolePerformer | InitiatorPerformer,
+    ...(LevelPerformer1 | RolePerformer | InitiatorPerformer)[]
   ];
 }
 /**
@@ -2040,7 +2065,7 @@ export interface ArchiveControl {
   /**
    * A department level (that level or above), a role's holders, or the case's initiator.
    */
-  who?: (LevelPerformer | RolePerformer | InitiatorPerformer)[];
+  who?: (LevelPerformer1 | RolePerformer | InitiatorPerformer)[];
   /**
    * Client admins may too.
    */
@@ -2082,7 +2107,7 @@ export interface ArchiveControl {
  * Who may bring an archived case back (issue 555).
  */
 export interface RestoreControl {
-  who?: (LevelPerformer | RolePerformer | InitiatorPerformer)[];
+  who?: (LevelPerformer1 | RolePerformer | InitiatorPerformer)[];
   /**
    * Client admins may too.
    */
@@ -2108,7 +2133,7 @@ export interface RestoreControl {
  * Who may move an archived case to Junk (issue 556). Nothing is deleted by it.
  */
 export interface JunkControl {
-  who?: (LevelPerformer | RolePerformer | InitiatorPerformer)[];
+  who?: (LevelPerformer1 | RolePerformer | InitiatorPerformer)[];
   /**
    * Client admins may too.
    */
@@ -2125,7 +2150,7 @@ export interface DeleteControl {
    *
    * @minItems 1
    */
-  who: [LevelPerformer | RolePerformer, ...(LevelPerformer | RolePerformer)[]];
+  who: [LevelPerformer1 | RolePerformer, ...(LevelPerformer1 | RolePerformer)[]];
 }
 export interface NotifyRule {
   on: string;
@@ -2157,7 +2182,7 @@ export interface Broadcast {
 export interface Task1 {
   id: string;
   name: string;
-  performer: LevelPerformer | InitiatorPerformer | FieldAssignee | PeopleFromFieldPerformer | RolePerformer;
+  performer: LevelPerformer1 | InitiatorPerformer | FieldAssignee | PeopleFromFieldPerformer | RolePerformer;
   form?: string | null;
   /**
    * Read-only fields from earlier steps shown on this task.
@@ -2255,8 +2280,8 @@ export interface StartRule {
    * @minItems 1
    */
   who: [
-    LevelPerformer | RolePerformer | InitiatorPerformer,
-    ...(LevelPerformer | RolePerformer | InitiatorPerformer)[]
+    LevelPerformer1 | RolePerformer | InitiatorPerformer,
+    ...(LevelPerformer1 | RolePerformer | InitiatorPerformer)[]
   ];
   /**
    * Client admins may use it too.
@@ -3171,7 +3196,7 @@ export interface RuleTable {
    * Who is asked when no row matches (issue 498): the case stops at the rule step until one of
    * them gives the outputs. Null: it goes on with none, and every condition on them is false.
    */
-  ask?: LevelPerformer | null;
+  ask?: LevelPerformer1 | null;
 }
 export interface RuleOutput {
   key: string;

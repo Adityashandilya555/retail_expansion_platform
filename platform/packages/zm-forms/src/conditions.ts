@@ -4,7 +4,7 @@
 import { compute } from "./formula";
 
 type Json = Record<string, unknown>;
-/** A workflow.json rule: `{field, op, value?}`, `{sum, op, value}` or `{count, op, value}` of a line_items field, `{all}`, `{any}`, `{not}`, `{initiator_at_least}`, `{initiator_in}` or `{outcome}`. */
+/** A workflow.json rule: `{field, op, value?, if_empty?}`, `{sum, op, value}` or `{count, op, value}` of a line_items field, `{all}`, `{any}`, `{not}`, `{initiator_at_least}`, `{initiator_in}` or `{outcome}`. */
 export type Condition = Json;
 
 const LIST = new Set(["multi_select", "checklist"]);
@@ -18,7 +18,13 @@ function items(v: unknown): Set<string> | null {
   return new Set([String(v)]);
 }
 
-const filled = (v: unknown) => v !== null && v !== undefined && v !== "" && !(v instanceof Set && v.size === 0) && !(Array.isArray(v) && v.length === 0);
+/** Filled: a list with something in it, an object with a part that is filled (an address may be `{text: ""}`), else not null or "". */
+const filled = (v: unknown): boolean => {
+  if (v instanceof Set) return v.size > 0;
+  if (Array.isArray(v)) return v.length > 0;
+  if (v && typeof v === "object") return Object.values(v).some(filled);
+  return v !== null && v !== undefined && v !== "";
+};
 
 /** The groups of a department's level and every level above it (zm_schema.groups.level_groups). */
 const groupsFrom = (levels: Record<string, number[]>, department: string, level: number) =>
@@ -60,13 +66,15 @@ function leaf(c: Condition, v: unknown, values: Json, type: string): boolean {
   else if (v === "") v = null; // "" is unset (the JUEL guards `f != ''` too)
   if (op === "is_set" || op === "is_uploaded") return filled(v);
   if (op === "is_empty") return !filled(v);
-  if (op === "is_true" || op === "is_false") return v === (op === "is_true");
   let x: unknown = c.value;
   if (x && typeof x === "object" && !Array.isArray(x) && "field" in x) {
     x = values[(x as { field: string }).field];
     if (x === "") x = null;
   }
-  if (v === null || v === undefined || x === null || x === undefined) return false;
+  const truth = op === "is_true" || op === "is_false";
+  // an empty one is false, or true with `if_empty: match`; `{ask}` has a person fill it first (issue 492)
+  if (!filled(v) || (!truth && (x === null || x === undefined))) return c.if_empty === "match";
+  if (truth) return v === (op === "is_true");
   const a = v as number | string;
   const b = x as number | string;
   switch (op) {

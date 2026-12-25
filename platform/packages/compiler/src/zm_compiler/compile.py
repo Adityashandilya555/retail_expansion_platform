@@ -16,7 +16,9 @@ from zm_compiler.forms import build_form
 from zm_compiler.release import FormSpec, Group, Release
 from zm_schema import WorkflowV1, flat_stage_models, formula, group_id, role_group, validate
 from zm_schema.approvals import approver_levels, manager_var, step_ids, step_name, up_var
-from zm_schema.blocks import count_var, steps_in, sum_var
+from zm_schema.blocks import ask_id, blocks_in, count_var, stage_steps, steps_in, sum_var
+from zm_schema.conditions import MAX_ENGINE_TEXT, TEXT, asks_for, turns_on
+from zm_schema.formula import parse, references
 from zm_schema.groups import level_groups, region_group
 from zm_schema.models import (
     PRIORITY_VALUES,
@@ -34,6 +36,7 @@ from zm_schema.models import (
     FieldAssignee,
     FieldDef,
     FieldPerformer,
+    FieldValidate,
     Flow,
     ForEachBlock,
     Form,
@@ -555,6 +558,20 @@ def form_key(form_id: str) -> str:
     return key
 
 
+def first_stages(doc: Mapping[str, Any]) -> dict[str, str]:
+    """The first stage with each step id and block key, as `ask_id` names it, in the order the API
+    looks for one (`tasks.stage_of`)."""
+    out: dict[str, str] = {}
+    for flow in doc["flows"]:
+        for entry in flow["stages"]:
+            use = entry.get("use")
+            unit = f"sub__{use}" if use else flow["key"]
+            for s in doc["subflows"][use]["stages"] if use else [entry]:
+                for i in (*steps_in(stage_steps(s)), *blocks_in(s["tasks"])):
+                    out.setdefault(i.get("id") or i.get("key", ""), f"{unit}.{s['key']}")
+    return out
+
+
 class _Compiler:
     def __init__(self, wf: WorkflowV1, client_slug: str, doc: dict) -> None:
         self.wf = wf
@@ -577,6 +594,12 @@ class _Compiler:
         )
         """#216: stages set `<stage>_result`. Off when nothing reads or sets one, so such a
         draft compiles byte-identically to the compiler before it."""
+        self.askers: dict[tuple[str, str, int, str], list[LevelPerformer]] = {}
+        """Issue 492: who a gateway's rules ask for a field, by its process and `ask_id`'s first
+        three."""
+        self.where = ""
+        """The stage being compiled, as `ask_id` names it."""
+        self.first_in = first_stages(doc)
         self.stage_key = ""
         """The stage being compiled, whose result an `end_stage` reject sets."""
         self.stage_dept = ""
@@ -635,6 +658,71 @@ class _Compiler:
         return out
 
     # ── helpers ──
+
+    def ask(
+        self,
+        p: Proc,
+        gw: str,
+        owner: tuple[str, int],
+        name: str,
+        rule: Condition,
+        only: str = "",
+    ) -> bool:
+        """Issue 492: before the ways `rule` decides out of the gateway `gw`, one for each field it
+        has a person fill first: taken while the rule turns on it, to a step that asks for it and
+        comes back to the gateway. `owner`: `ask_id`'s first two; `only`: the JUEL of what else
+        must hold. Returns whether there is one."""
+        found = asks_for(rule)
+        for key, who in found.items():
+            asked = self.askers.setdefault((p.pid, *owner, key), [])
+            new = who not in asked
+            if new:  # a step for each person: two branches may name different ones
+                asked.append(who)
+            where = "" if self.first_in[owner[0]] == self.where else self.where
+            aid = ask_id(*owner, key, asked.index(who), where)
+            f = self.wf.fields[key]
+            # a checklist answered with nothing ticked is an answer, though the rule reads it empty
+            answered = f"{key} != ',,' && " if f.type == "checklist" else ""
+            p.flow(gw, aid, f"${{{only}{answered}{self.cond(turns_on(rule, key))}}}", "Empty")
+            if not new:  # another branch asks them for it too
+                continue
+            groups = ",".join(self.groups_for(who.department, who.level, who.or_above))
+            p.node(aid, "task", name, form=form_key(aid), groups=groups)
+            f = f.model_copy(update={"required": True, "visible_if": None, "required_if": None})
+            if f.type in TEXT:  # what the engine can't hold would read as empty again
+                checks = f.validate_ or FieldValidate()
+                most = min(checks.max_length or MAX_ENGINE_TEXT, MAX_ENGINE_TEXT)
+                f = f.model_copy(
+                    update={"validate_": checks.model_copy(update={"max_length": most})}
+                )
+            title = f"{f.label} is needed to go on"[:200]
+            form = Form(sections=[Section(key="answer", title=title, rows=[[Cell(field=key)]])])
+            wf = self.wf.model_copy(update={"fields": {**self.wf.fields, key: f}})
+            self.forms[aid] = build_form(wf, form)
+            schema = self.forms[aid].schema["properties"][key]
+            if schema.get("type") == "string":  # "" is no answer: the rule would ask again
+                schema["minLength"] = 1
+            # the answer changes the computed fields that read it (the API sends them too)
+            read = {x for fl in self.wf.flows for x in self.rule_fields(fl)}
+            self.routing[aid] = [
+                key,
+                *([count_var(key)] if key in self.for_each_fields else []),
+                *_read(self.computed_from(key), read),
+            ]
+            p.flow(aid, gw)
+        return bool(found)
+
+    def computed_from(self, key: str) -> list[str]:
+        """The computed fields that read field `key`, themselves or through another."""
+        reads = {
+            k: set().union(*references(parse(f.formula)))
+            for k, f in self.wf.fields.items()
+            if f.formula
+        }
+        found = {key}
+        while new := {k for k, r in reads.items() if k not in found and r & found}:
+            found |= new
+        return sorted(found - {key})
 
     def groups_for(self, department: str, level: int, or_above: bool) -> list[str]:
         return level_groups(self.levels, department, level, or_above)
@@ -1212,6 +1300,7 @@ class _Compiler:
         key = cleanup_process_key(process_key(self.slug, flow.key), stage.key)
         p = Proc(key, f"Clean up {stage.name}", startable=False)
         self.stage_key, self.milestones, self.wakes, self.lanes_read = stage.key, {}, {}, set()
+        self.where = f"{flow.key}.{stage.key}"
         self.here, self.undone = None, set()
         marks = _marks(stage)
         self.due = {c.id: _is(m, "true") for c, m in zip(stage.cleanup, marks, strict=False)}
@@ -1276,6 +1365,7 @@ class _Compiler:
             rule_fields = list(dict.fromkeys(x for f in users for x in self.rule_fields(f)))
         p = Proc(key, stage.name, startable=False)
         self.stage_key, self.stage_dept = stage.key, stage.department
+        self.where = f"{flow.key if isinstance(flow, Flow) else f'sub__{flow}'}.{stage.key}"
         self.here = stage
         self.milestones, self.wakes, self.lanes_read = {}, {}, lanes_read(stage)
         outside: set[str] = set()
@@ -1548,6 +1638,7 @@ class _Compiler:
         if b.mode == "first":
             p.node(k, "xor", b.name)
             for bi, (br, c) in enumerate(zip(b.branches, conds, strict=True)):
+                self.ask(p, k, (k, 0), b.name, br.when)
                 p.flow(k, self.entry(br.steps[0]), f"${{{c}}}", br.label, hint=f"{k}_b{bi}")
                 self.seq(p, br.steps, nxt, rule_fields, ways)
             p.flow(
@@ -1561,7 +1652,9 @@ class _Compiler:
         p.node(k, "xor", b.name, **self.lane_listeners(k))  # a merge, as before a parallel block
         p.node(f"{k}__split", "par")
         p.node(f"{k}__join", "par")
-        p.flow(k, f"{k}__split")
+        # asked before the split: two branches at once would ask for one field twice
+        asks = [self.ask(p, k, (k, 0), b.name, br.when) for br in b.branches]
+        p.flow(k, f"{k}__split", default=any(asks))
         lanes = [(br.label, c, br.steps) for br, c in zip(b.branches, conds, strict=True)]
         if b.otherwise:
             lanes.append(("Otherwise", " && ".join(f"!({c})" for c in conds), b.otherwise))
@@ -1823,6 +1916,8 @@ class _Compiler:
             why = [f"!({self.due[tid]})"] if tid in self.due else []
             c = " || ".join([*why, *([self.cond(t.skip_if)] if t.skip_if is not None else [])])
             p.node(tid + "_skip", "xor", "Skip?")
+            due = f"({self.due[tid]}) && " if tid in self.due else ""  # else it is skipped
+            self.ask(p, tid + "_skip", (tid, 0), t.name, t.skip_if, due)
             p.flow(tid + "_skip", tid, f"${{!({c})}}")
             p.flow(tid + "_skip", nxt, f"${{{c}}}", "Skip")
         perf = t.performer
@@ -2058,7 +2153,9 @@ class _Compiler:
             # holds, so the button's own is what is left
             for i, r in enumerate(routes):
                 if r.outcome == o.id:
-                    c = f"${{{tid}_outcome == '{o.id}' && ({self.cond(r.when)})}}"
+                    only = f"{tid}_outcome == '{o.id}' && "
+                    self.ask(p, tid + "_gw", (tid, 1), t.name, r.when, only)
+                    c = f"${{{only}({self.cond(r.when)})}}"
                     p.flow(tid + "_gw", way(i, r.to), c, r.label, hint=f"{tid}_r{i}")
             p.flow(
                 tid + "_gw",
@@ -2070,6 +2167,7 @@ class _Compiler:
         if routes and not outs:
             conds = [self.cond(r.when) for r in routes]
             for i, (r, c) in enumerate(zip(routes, conds, strict=True)):
+                self.ask(p, tid + "_gw", (tid, 1), t.name, r.when)
                 p.flow(tid + "_gw", way(i, r.to), f"${{{c}}}", r.label, hint=f"{tid}_r{i}")
             p.flow(tid + "_gw", after, name="Otherwise", default=True)
 
@@ -2190,6 +2288,7 @@ class _Compiler:
             if step.when is not None:  # a conditional step (#217): skipped when it doesn't hold
                 c = self.cond(step.when)
                 p.node(aid + "_when", "xor", "Needed?")
+                self.ask(p, aid + "_when", (t.id, i + 2), t.name, step.when)
                 p.flow(aid + "_when", aid, f"${{{c}}}")
                 p.flow(aid + "_when", approve_to, f"${{!({c})}}", "Not needed")
             name = step_name(self.doc, t.name, step.model_dump(mode="json", exclude_none=True))

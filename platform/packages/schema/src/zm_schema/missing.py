@@ -29,6 +29,7 @@ from zm_schema.models import (
     AllOf,
     AnyOf,
     AnyTrigger,
+    AskEmpty,
     Condition,
     CountCondition,
     Decision,
@@ -78,6 +79,7 @@ from zm_schema.semantics import (
 )
 
 MAY_BE_EMPTY = ", which may be empty"
+EMPTY_FIX = ". Say with `if_empty` what the rule answers then"
 SHOWN = 2
 """At most this many ways are named in a message."""
 CAME_WITHOUT = "the case came in without it"
@@ -125,7 +127,10 @@ class Fact:
         c = self.cond
         if self.parts is not None or isinstance(c, CountCondition):
             return frozenset()
-        filled = getattr(c, "op", None) != "is_empty"
+        empty = getattr(c, "if_empty", None)
+        if isinstance(empty, AskEmpty):  # issue 492: a person filled it before the rule was read
+            return frozenset(fields_of(c))
+        filled = getattr(c, "op", None) != "is_empty" and empty != "match"
         return frozenset(fields_of(c)) if self.holds == filled else frozenset()
 
     @cached_property
@@ -443,9 +448,13 @@ class _Check:
                 # two tests of one field don't vouch for each other, a test for empty does
                 here = self._learn(st, [f for f in theirs if not f.reads & mine or f.tests_empty])
                 self.rule(here, part, path, name)
-        elif not isinstance(cond, CountCondition) and not self.facts(cond, True)[0].tests_empty:
+        elif (
+            not isinstance(cond, CountCondition)
+            and not self.facts(cond, True)[0].tests_empty
+            and getattr(cond, "if_empty", None) is None  # issue 492: said what an empty one means
+        ):
             for key in fields_of(cond):
-                self._say(st, key, path, f"{name} reads", "", False)
+                self._say(st, key, path, f"{name} reads", EMPTY_FIX, False)
 
     # ── what fills one ──
 

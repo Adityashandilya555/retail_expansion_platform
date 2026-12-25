@@ -170,7 +170,8 @@ class World:
 
 
 @pytest.fixture(scope="module")
-def world() -> Iterator[World]:
+def world(request: pytest.FixtureRequest) -> Iterator[World]:
+    """A client that runs the test module's own `workflow()`."""
     with pytest.MonkeyPatch.context() as mp:
         for k, v in env_vars().items():
             mp.setenv(k, v)
@@ -204,7 +205,7 @@ def world() -> Iterator[World]:
                     "pilot",
                     "insert into app.drafts (id, workflow, template_key)"
                     " values (1, %s::jsonb, 'x')",
-                    json.dumps(workflow()),
+                    json.dumps(request.module.workflow()),
                 )
                 async with Stack() as stack:
                     ctx = await stack.ctx(slug)

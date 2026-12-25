@@ -4773,6 +4773,11 @@ export interface components {
             /** Reason */
             reason: string | null;
         };
+        /** AskEmpty */
+        AskEmpty: {
+            /** @description The case stops at the rule until one of them fills the empty field. */
+            ask: components["schemas"]["LevelPerformer"];
+        };
         /** AskIn */
         AskIn: {
             /**
@@ -6997,6 +7002,14 @@ export interface components {
             /** Field */
             field: string;
             /**
+             * If Empty
+             * @description What a comparison answers when a field it reads is empty (issue 492): `no_match` (null
+             *     too, but then the draft warns when the field may be empty), `match`, or `{ask}`: a person
+             *     fills it first, when the rule turns on it. `ask` only where a case can wait: a step's skip
+             *     rule and routes, a decision's branches and an approval step's `when`.
+             */
+            if_empty?: ("no_match" | "match") | components["schemas"]["AskEmpty"] | null;
+            /**
              * Op
              * @enum {string}
              */
@@ -7878,6 +7891,19 @@ export interface components {
              * @enum {string}
              */
             scope: "own" | "department" | "all";
+        };
+        /** LevelPerformer */
+        LevelPerformer: {
+            /** Department */
+            department: string;
+            /** Level */
+            level: number;
+            /**
+             * Or Above
+             * @description Higher levels of the same department may also do the task.
+             * @default false
+             */
+            or_above: boolean;
         };
         /** LevelTarget */
         LevelTarget: {
@@ -10444,6 +10470,11 @@ export interface components {
          */
         SumCondition: {
             /**
+             * If Empty
+             * @description As a field's; the total is empty until every row has an amount.
+             */
+            if_empty?: ("no_match" | "match") | null;
+            /**
              * Op
              * @enum {string}
              */
@@ -10558,7 +10589,8 @@ export interface components {
             /**
              * Given
              * @description The latest values of the earlier steps' fields that the form's formulas (issue 475) and
-             *     limits (issue 480) read, those the user may see: the form computes and checks with them.
+             *     limits (issue 480) read, those the user may see: the form computes and checks with them. On a
+             *     step that asks for a field a rule needs (issue 492), those that limit that field.
              * @default {}
              */
             given: {

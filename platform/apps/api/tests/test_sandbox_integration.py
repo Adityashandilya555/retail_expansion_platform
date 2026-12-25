@@ -3,7 +3,9 @@ meet, and none leaves a deployment behind."""
 
 import asyncio
 import dataclasses
+import json
 import os
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -19,6 +21,7 @@ from zm_schema import migrate
 from .test_publish_unit import matrix_retail
 
 pytestmark = pytest.mark.integration
+SCHEMA_VALID = Path(__file__).parents[3] / "packages" / "schema" / "tests" / "valid"
 
 
 @pytest.fixture(autouse=True)
@@ -699,3 +702,115 @@ def test_a_person_cleared_later_no_longer_matches_a_row() -> None:
     for changed, open_now in (({}, "after"), ({"owner": None}, "pick__ask")):
         trace, _ = walk(doc, named, {"task": "change", "values": changed})
         assert [t.task for t in trace.open_tasks] == [open_now]
+
+
+# ── a rule that asks for an empty field (issue 492, review of #624) ──
+
+
+def asking_workflow() -> dict[str, Any]:
+    """One stage that decides by an amount, the first branch asking Finance L2 for it and the
+    second Finance L3, then skips a step by a checklist it asks for, then one by the owner."""
+    doc = json.loads((SCHEMA_VALID / "rule_tables.json").read_text())
+    who = {"department": "finance", "level": 2}
+    lead = {"department": "finance", "level": 3}
+    papers = [{"id": "gst", "label": "GST"}, {"id": "pan", "label": "PAN"}]
+    doc["fields"] |= {
+        "early": {"type": "yes_no", "label": "Early"},
+        "cost": {"type": "currency", "label": "Cost"},
+        "papers": {"type": "checklist", "label": "Papers", "options": papers},
+    }
+    flow = doc["flows"][0]
+    rows = [[{"field": k}] for k in ("early", "cost", "papers")]
+    doc["forms"][flow["start"]["form"]]["sections"].append(
+        {"key": "more", "title": "More", "rows": rows}
+    )
+
+    def named(key: str, **more: Any) -> dict[str, Any]:
+        return {"id": key, "name": key.title(), "performer": who, **more}
+
+    def big(ask: dict[str, Any]) -> dict[str, Any]:
+        return {"field": "cost", "op": "gt", "value": 100, "if_empty": {"ask": ask}}
+
+    early = {"all": [{"field": "early", "op": "is_true"}, big(who)]}
+    has_gst = {"field": "papers", "op": "contains", "value": "gst", "if_empty": {"ask": who}}
+    branches = [
+        {"label": "Early", "when": early, "steps": [named("quick")]},
+        {"label": "Big", "when": big(lead), "steps": [named("cfo")]},
+    ]
+    flow["stages"][0]["tasks"] = [
+        named("intake"),
+        {"key": "size", "name": "Size", "branches": branches, "otherwise": [named("file")]},
+        named("chase", skip_if=has_gst),
+        named("wrap"),
+    ]
+    flow["stages"] = flow["stages"][:1]
+    return doc
+
+
+def asked(
+    start: dict[str, Any], *done: tuple[str, dict[str, Any]], doc: dict[str, Any] | None = None
+) -> sandbox.Trace:
+    doc = doc or asking_workflow()
+    steps = [
+        sandbox.ScriptStep(task=k, values=v, outcome=None, auto=False, advance=None)
+        for k, v in (("intake", {}), *done)
+    ]
+    script = sandbox.Script(start=start, initiator_groups=[], steps=steps)
+
+    async def run() -> sandbox.Trace:
+        engine = sandbox.client()
+        assert engine is not None
+        try:
+            release = compile(migrate(doc), "pilot")
+            return await sandbox.simulate(engine, "pilot", doc, release, "capex", script)
+        finally:
+            await engine.aclose()
+
+    return asyncio.run(run())
+
+
+def test_the_rule_that_needs_a_value_asks_whom_it_names() -> None:
+    early = asked({"early": True})
+    assert [(t.task, t.groups) for t in early.open_tasks] == [("size__ask0_cost", ["finance__L2"])]
+    # the first branch doesn't turn on the cost here: the second asks its own person
+    late = asked({"early": False})
+    assert [(t.task, t.groups) for t in late.open_tasks] == [("size__ask0_1_cost", ["finance__L3"])]
+    on = asked({"early": False}, ("size__ask0_1_cost", {"cost": 500}))
+    assert [t.task for t in on.open_tasks] == ["cfo"]
+
+
+def test_a_checklist_answered_with_nothing_ticked_isnt_asked_for_again() -> None:
+    start = {"early": False, "cost": 5}
+    # `{}`: a form nobody answered it on
+    for papers in ({}, {"papers": {}}):
+        found = asked(start | papers, ("file", {}))
+        assert [t.task for t in found.open_tasks] == ["chase__ask0_papers"]
+    answers = ("chase__ask0_papers", {"papers": {"gst": "no", "pan": "na"}})
+    on = asked(start, ("file", {}), answers)
+    assert [t.task for t in on.open_tasks] == ["chase"]  # no GST: it isn't skipped
+    ticked = asked(start | {"papers": {"gst": "yes"}}, ("file", {}))
+    assert [t.task for t in ticked.open_tasks] == ["wrap"]
+
+
+def test_a_second_stage_with_the_same_decision_key_asks_in_its_own_step() -> None:
+    """Review of #624: the release wouldn't compile. The step's id names its stage."""
+    doc = asking_workflow()
+    first = doc["flows"][0]["stages"][0]
+    size = first["tasks"][1]
+    first["tasks"] = [first["tasks"][0], size | {"branches": size["branches"][:1]}]
+    who = {"department": "finance", "level": 2}
+    big = [{"id": "cfo_2", "name": "CFO", "performer": who}]
+    branch = size["branches"][1] | {"steps": big}
+    again = size | {"branches": [branch], "otherwise": []}
+    doc["flows"][0]["stages"].append(
+        {"key": "second", "name": "Second", "department": "finance", "after": [first["key"]]}
+        | {"tasks": [again]}
+    )
+    key = "size__ask0_cost.capex.second"
+    found = asked({"early": False}, ("file", {}), doc=doc)
+    assert [(t.task, t.groups) for t in found.open_tasks] == [(key, ["finance__L3"])]
+    on = asked({"early": False}, ("file", {}), (key, {"cost": 500}), doc=doc)
+    assert [t.task for t in on.open_tasks] == ["cfo_2"]
+    # and in the first stage, under the name it always had
+    early = asked({"early": True}, doc=doc)
+    assert [t.task for t in early.open_tasks] == ["size__ask0_cost"]
