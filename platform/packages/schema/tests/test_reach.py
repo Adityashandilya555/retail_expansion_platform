@@ -777,6 +777,16 @@ def test_a_loop_behind_rules_on_many_fields_is_left_undecided() -> None:
     assert endless(d) == []
 
 
+def test_a_loop_that_reads_a_percent_another_field_limits() -> None:
+    """Issue 480 beside 487: the limit isn't known here, and the check goes on without it."""
+    d = doc(stage("s", task("a"), task("t", route=back(over(9) | {"field": "share"})), task("z")))
+    limit = {"max": {"field": "amount"}}
+    share = {"type": "percent", "label": "Share", "required": True, "validate": limit}
+    d["fields"]["share"] = share
+    d["forms"]["start"]["sections"][0]["rows"].append([{"field": "share"}])
+    assert endless(d) == [ROUTE.format(1, 0)]
+
+
 def test_another_way_out_of_the_loop_is_enough() -> None:
     """A button past the step that routes, or a branch or skip rule that reads a new answer. To
     close the case is no way out: it never gets on."""
