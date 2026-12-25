@@ -51,6 +51,14 @@ test("issue 247: a finished stage's cleanup reads as its own start and end", asy
   expect(titles(await items())).toEqual(["Site created", "Cleanup of Legal started", "Cleanup of Legal done"]);
 });
 
+test("issue 550: a reopened step is named with its stage and the reason", async () => {
+  const repaired = sampleCase({
+    events: [{ kind: "repaired", at: "2026-10-19T09:00:00Z", stage: "legal", action: "step", label: "Sign LOI", reason: "Wrong rent" }],
+  });
+  drawPage(activityPage, { path: PATH, routes: { "GET /app/cases/MX-0001": () => repaired } });
+  expect(titles(await items())).toEqual(["Reopened Sign LOI in Legal: Wrong rent"]);
+});
+
 test.each(["light", "dark"] as const)("axe passes in %s", async (scheme) => {
   drawPage(activityPage, { path: PATH, routes, scheme });
   await items();

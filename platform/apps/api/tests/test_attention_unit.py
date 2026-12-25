@@ -143,6 +143,7 @@ def ctx(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> Any:
         return []
 
     monkeypatch.setattr(attention, "waiting_items", none_waiting)  # issue 546: tested below
+    monkeypatch.setattr(attention, "waiting_step_items", none_waiting)  # issue 548: on the engine
 
     @asynccontextmanager
     async def connect() -> Any:
@@ -470,8 +471,8 @@ def waiting(
         async def process_instances(self, ids: list[str]) -> list[Any]:
             return [{"id": i, "suspended": self.held} for i in ids]
 
-        async def set_variables(self, instance: str, values: dict[str, Any]) -> None:
-            self.set.append((instance, values))
+        async def set_variable(self, instance: str, name: str, value: str) -> None:
+            self.set.append((instance, {name: value}))
 
     async def by_code(conn: Any, codes: Any) -> dict[str, tasks.Case]:
         return {"MX-0001": case("MX-0001", "main-1")} if "MX-0001" in codes else {}
@@ -542,3 +543,16 @@ def test_a_stage_that_waits_as_it_should_is_not_listed(
 ) -> None:
     c = waiting(monkeypatch, marks=marks, version=version)
     assert asyncio.run(attention.waiting_items(c)) == []
+
+
+def test_too_few_of_several_triggers_left_are_named_together() -> None:
+    """Issue 547."""
+    stages = {"a": {"name": "Legal", "tasks": [{"id": "sign", "name": "Sign LOI"}]}}
+    stages["c"] = {"name": "Design", "tasks": []}
+    entry = {"any": [{"stage": "a", "step": "sign"}, "c"], "at_least": 2}
+    assert attention._failed_words(entry, stages) == (
+        "at least 2 of (Sign LOI in Legal, Design to succeed)"
+    )
+    unit = {"stages": [{"key": "b", "after": [entry]}, {"key": "d", "after": [entry]}]}
+    unit["stages"][1]["if_not_met"] = "skip"
+    assert list(attention._gates({"schema_version": 9}, unit)) == ["after_b"]  # d decides by itself

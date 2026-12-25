@@ -230,10 +230,11 @@ class Line:
 
 
 def _sla(workflow: Mapping[str, Any], flow: Mapping[str, Any], key: str) -> Mapping[str, Any]:
-    """The step's SLA, an approval step's being its approval's; {} without one."""
+    """The step's SLA, an approval step's its own or its approval's; {} without one."""
     step = approvals.step_of(workflow, key)
-    found = step.approval if step is not None else reassign._step_def(flow, key)
-    return (found or {}).get("sla") or {}
+    if step is not None:
+        return policy.task_sla(workflow, step.task, step.ids.index(key))
+    return policy.task_sla(workflow, reassign._step_def(flow, key) or {})
 
 
 def line_of(

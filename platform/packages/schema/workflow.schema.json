@@ -108,6 +108,40 @@
       "title": "AnyOf",
       "type": "object"
     },
+    "AnyTrigger": {
+      "additionalProperties": false,
+      "description": "Several triggers in an `after`, of which some are enough (issue 547): `{any: [a, b]}`, any\none of them; `{any: [a, b, c], at_least: 2}`, two of them, whichever.",
+      "properties": {
+        "any": {
+          "items": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/$defs/StageRef"
+              },
+              {
+                "$ref": "#/$defs/StepRef"
+              }
+            ]
+          },
+          "maxItems": 10,
+          "minItems": 1,
+          "type": "array"
+        },
+        "at_least": {
+          "default": 1,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "any"
+      ],
+      "title": "AnyTrigger",
+      "type": "object"
+    },
     "Approval": {
       "additionalProperties": false,
       "properties": {
@@ -171,6 +205,15 @@
           "default": "reject_case",
           "description": "What a reject does (#216): `reject_case` (issue 552; the default since v8, `close_case`\nbefore) ends the whole case as rejected; `close_case` ends it as closed, a neutral stop;\n`end_stage` ends this stage with the result `rejected` (later stages decide with `run_if`);\n`{to: <task>}` sends it back to a task of the stage."
         },
+        "if_reopened": {
+          "default": "re_approve",
+          "description": "What happens to an approval already given when a repair reopens the step, or an earlier one\nit follows (issue 550): `re_approve` asks for it again; `keep` lets it stand. A repair of the\nwhole stage always asks again.",
+          "enum": [
+            "re_approve",
+            "keep"
+          ],
+          "type": "string"
+        },
         "sla": {
           "anyOf": [
             {
@@ -181,7 +224,7 @@
             }
           ],
           "default": null,
-          "description": "Applies to every approval step of the chain (#219)."
+          "description": "Applies to every approval step of the chain (#219) without an `sla` of its own."
         },
         "sets_status": {
           "anyOf": [
@@ -360,6 +403,18 @@
           ],
           "default": null,
           "description": "`at_least`: how many approvals are enough, at most `of`."
+        },
+        "sla": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Sla"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "This step's own deadline settings (issue 519), instead of all of the approval's `sla`; unset:\nthe approval's. An empty one: no deadline."
         }
       },
       "required": [
@@ -1071,6 +1126,22 @@
           ],
           "default": null,
           "description": "With regions set: a `select` field whose option ids are the region keys; a regional\nholiday then moves only the deadlines of cases in that region. None: company-wide only."
+        },
+        "day_end": {
+          "default": "23:59",
+          "description": "Issue 515: when a deadline read from a date field ends on its day, in `timezone`, e.g.\n\"18:00\".",
+          "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+          "type": "string"
+        },
+        "date_on_day_off": {
+          "default": "next",
+          "description": "Issue 515: with `count: working`, where a deadline's date that is a day off goes: the working\nday after it, the one before, or nowhere.",
+          "enum": [
+            "next",
+            "previous",
+            "keep"
+          ],
+          "type": "string"
         }
       },
       "title": "Calendar",
@@ -1497,7 +1568,7 @@
       "additionalProperties": false,
       "properties": {
         "field": {
-          "description": "A `date` field: the task is due on that date.",
+          "description": "A `date` field: the task is due on that date, when the day ends (`Calendar.day_end`).",
           "type": "string"
         }
       },
@@ -1574,6 +1645,29 @@
               "$ref": "#/$defs/FieldPerformer"
             }
           ]
+        },
+        "top_level_to": {
+          "anyOf": [
+            {
+              "oneOf": [
+                {
+                  "const": "holders_manager",
+                  "type": "string"
+                },
+                {
+                  "$ref": "#/$defs/DeptLevel"
+                },
+                {
+                  "$ref": "#/$defs/RolePerformer"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "With `next_level` (issue 519): who it goes to from a step at its department's top level,\nwhich has no level above: a role, a level, or the holder's manager. Needed there."
         },
         "action": {
           "default": "add",
@@ -5715,7 +5809,7 @@
         },
         "after": {
           "default": [],
-          "description": "What must happen first, all of it. A stage key: that stage of the same flow completed\n(`{stage, needs: ended}`: it is over, however it went). A `StepRef` (#409) waits only for one\nstep of that stage.",
+          "description": "What must happen first, all of it. A stage key: that stage of the same flow completed\n(`{stage, needs: ended}`: it is over, however it went). A `StepRef` (#409) waits only for one\nstep of that stage. An `AnyTrigger` (issue 547) takes some of several: the stage starts once\nenough of them are met, and only once; the others go on.",
           "items": {
             "anyOf": [
               {
@@ -5726,6 +5820,9 @@
               },
               {
                 "$ref": "#/$defs/StepRef"
+              },
+              {
+                "$ref": "#/$defs/AnyTrigger"
               }
             ]
           },
@@ -5749,7 +5846,7 @@
             }
           ],
           "default": null,
-          "description": "What happens when a trigger in `after` can no longer be met (issue 546), e.g. its step was\nskipped or its stage rejected. `skip`: this stage is skipped, once each stage it waits on is\nover or its trigger met; the stages after it follow their own triggers. `start`: it starts\nanyway. `wait`: it waits, on Needs attention, until someone starts it or the trigger is met\nafter all. `{reason, sets_status}`: the case is rejected. Required when a trigger can fail.\nA `run_if` that doesn't hold once the triggers are met counts as not met too (issue 483); only\nwith `start` it skips the stage, as without an `if_not_met`."
+          "description": "What happens when a trigger in `after` can no longer be met (issue 546), e.g. its step was\nskipped or its stage rejected. `skip`: this stage is skipped, once each stage it waits on is\nover or its trigger met (an `any`: as soon as it is met, or too few of it are left); the stages\nafter it follow their own triggers. `start`: it starts anyway. `wait`: it waits, on Needs\nattention, until someone starts it or the trigger is met after all. `{reason, sets_status}`: the\ncase is rejected. Required when a trigger can fail.\nA `run_if` that doesn't hold once the triggers are met counts as not met too (issue 483); only\nwith `start` it skips the stage, as without an `if_not_met`."
         },
         "tasks": {
           "description": "Its steps, in order. Empty only in a draft (issue 536): Publish refuses a stage with none.",
@@ -5898,6 +5995,23 @@
             "ended"
           ],
           "type": "string"
+        },
+        "if_reopened": {
+          "anyOf": [
+            {
+              "enum": [
+                "keep_going",
+                "pause",
+                "restart"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "What a repair back to that stage does to this one, once started (issue 550). Null: this\nstage is cancelled and runs again after it; one with a gate of its own (it waits for a step or\nan `any`, or has `if_not_met`) keeps going, as `keep_going`."
         }
       },
       "required": [
@@ -6246,6 +6360,23 @@
             "ended"
           ],
           "type": "string"
+        },
+        "if_reopened": {
+          "anyOf": [
+            {
+              "enum": [
+                "keep_going",
+                "pause",
+                "restart"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "What reopening that step does to this stage, once started (issue 550); null: `keep_going`."
         }
       },
       "required": [
@@ -6294,7 +6425,7 @@
         },
         "after": {
           "default": [],
-          "description": "The stages of the flow that must complete before the sub-flow starts; as a stage's.",
+          "description": "The stages of the flow that must complete before the sub-flow starts; as a stage's, but\nwhole stages only.",
           "items": {
             "anyOf": [
               {
@@ -6302,6 +6433,9 @@
               },
               {
                 "$ref": "#/$defs/StageRef"
+              },
+              {
+                "$ref": "#/$defs/AnyTrigger"
               }
             ]
           },
@@ -6590,6 +6724,47 @@
           ],
           "default": null,
           "description": "A key of the flow's `statuses`: the case shows it once the task completes (#231)."
+        },
+        "after": {
+          "default": [],
+          "description": "What this step waits for once the case gets to it (issue 548), as a stage's `after`: steps\nor whole stages of the flow, its own stage's other steps too. The step before it in its lane\nstill comes first: steps that wait only for their own triggers go in lanes of their own. Not in\na for-each or a sub-flow, nor on a watch's, a cleanup or a broadcast step.",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/$defs/StageRef"
+              },
+              {
+                "$ref": "#/$defs/StepRef"
+              },
+              {
+                "$ref": "#/$defs/AnyTrigger"
+              }
+            ]
+          },
+          "type": "array"
+        },
+        "if_not_met": {
+          "anyOf": [
+            {
+              "enum": [
+                "skip",
+                "start",
+                "wait"
+              ],
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/NotMetReject"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "What happens when a trigger in `after` can no longer be met, as a stage's: `skip` this step,\n`start` it anyway, `wait` for someone to start it, or reject the case."
         }
       },
       "required": [

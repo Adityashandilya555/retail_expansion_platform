@@ -260,7 +260,7 @@ def test_a_stage_showing_earlier_fields_drops_them_and_says_so(held: SimpleNames
     assert result["ok"], result
     (t,) = stage(held.doc["flows"][0] and {"flows": held.doc["flows"]}, "statutory")["tasks"]
     assert "show" not in t
-    assert result["summary"].endswith("dropped show: store_name")
+    assert result["summary"].endswith("dropped: store_name")
     assert "store_name" not in held.doc["fields"]
 
 
@@ -758,3 +758,29 @@ def test_a_copied_flows_step_policy_reads_the_renamed_fields_stages_and_steps() 
     fragments._rename_policy(flow, maps)  # type: ignore[arg-type]
     assert policy["by"][0]["when"]["field"] == "x_amount"
     assert [x.get("stage") or x.get("step") for x in policy["exceptions"]] == ["x_legal", "x_sign"]
+
+
+def test_the_triggers_of_an_any_are_renamed_too() -> None:
+    """Issue 547."""
+    maps = SimpleNamespace(stages={"a": "a_2"}, tasks={"sign": "sign_2"})
+    entry = {"any": ["a", {"stage": "a", "step": "sign"}, "b"], "at_least": 2}
+    assert fragments._rename_after(entry, maps) == {
+        "any": ["a_2", {"stage": "a_2", "step": "sign_2"}, "b"],
+        "at_least": 2,
+    }
+
+
+def test_a_stage_copied_alone_keeps_only_the_triggers_on_its_own_steps() -> None:
+    """Issue 548: what its steps waited for in other stages doesn't come along."""
+    own, other = {"stage": "b", "step": "b1"}, {"stage": "a", "step": "a1"}
+    stage = {"key": "b", "tasks": [
+        {"id": "b1", "after": [other], "if_not_met": "skip"},
+        {"id": "b2", "after": [own, "a"], "if_not_met": "skip"},
+        {"id": "b3", "after": [own]},
+    ]}  # fmt: skip
+    assert fragments._own_triggers(stage) == ["b1", "b2"]
+    assert stage["tasks"] == [
+        {"id": "b1"},
+        {"id": "b2", "after": [own], "if_not_met": "skip"},
+        {"id": "b3", "after": [own]},
+    ]

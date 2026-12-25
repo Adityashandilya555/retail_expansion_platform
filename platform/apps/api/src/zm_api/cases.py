@@ -39,14 +39,19 @@ from zm_api import (
     takeover,
     tasks,
     team,
+    triggers,
 )
 from zm_api.context import ClientContext
 from zm_api.errors import NotFound
 from zm_api.holders import Holder
 from zm_api.operaton import Json, time_of, time_or_none
+from zm_api.step_gates import waiting
+from zm_api.triggers import TriggerOut
 from zm_api.words import deadline_words
 from zm_compiler import ESCALATION_TASK
-from zm_schema import group_id
+from zm_compiler.compile import step_unmet, unruled_node
+from zm_schema import approvals as policy
+from zm_schema import flat_stages, group_id
 from zm_schema.blocks import stage_steps, steps_in, tasks_in
 from zm_schema.models import after_keys
 from zm_schema.uniques import rules_for
@@ -79,6 +84,8 @@ class Stage:
     """That sub-flow's name, the group label over its stages."""
     paused_seconds: int = 0
     """How long the case stood still since the stage started (`pauses`): not days in stage."""
+    triggers: list[TriggerOut] | None = None
+    """What it waits for and what of that is met (issue 549); only an open case's own page."""
 
 
 # --- derivation (pure) -----------------------------------------------------------------------
@@ -211,6 +218,74 @@ def stage_states(
             )
         )
     return out
+
+
+async def with_sub_flow_marks(
+    ctx: ClientContext,
+    variables: Mapping[str, Any],
+    activities: list[Json],
+    workflow: Mapping[str, Any],
+    flow: Mapping[str, Any],
+) -> dict[str, Any]:
+    """The main instance's `variables` with what its sub-flows hold (issue 549; `flow` as the
+    release stores it). A running one's marks are its own instance's: the engine copies them to the
+    case when it ends. The use itself has a mark only where a gate waits for it (`watched` in
+    compile.py) or it was skipped, so without one its finished call says it is done."""
+    out = dict(variables)
+    uses = {e["key"]: workflow["subflows"][e["use"]] for e in flow["stages"] if "use" in e}
+    calls = {str(a.get("activityId", "")).removeprefix("call_"): a for a in activities}
+    for use, sub in uses.items():  # the last run of each
+        a = calls.get(use, {})
+        if a.get("endTime"):
+            if not a.get("canceled"):
+                out.setdefault(f"m_{use}", "done")
+        elif called := a.get("calledProcessInstanceId"):
+            names = {f"{p}{s['key']}{x}" for s in sub["stages"] for p, x in STAGE_MARKS}
+            found = await ctx.operaton.history_variables([str(called)], sorted(names))
+            out |= {v["name"]: v.get("value") for v in found}
+    return out
+
+
+async def with_conditions(
+    ctx: ClientContext,
+    stages: list[Stage],
+    instances: list[str],
+    workflow: Mapping[str, Any],
+    flow: Mapping[str, Any],
+) -> list[Stage]:
+    """Each stage `with_triggers`, and its condition where the case waits for that (issue 483)."""
+    may = {
+        s["key"]
+        for s in flat_stages(workflow, flow)
+        if s.get("after") and s.get("run_if") and s.get("if_not_met") == "wait"
+    }
+    out = []
+    for s in stages:
+        met = all(t.state == "met" for t in s.triggers or [])
+        if s.key in may and s.state == "queued" and met:
+            at = {"activityIdIn": [unruled_node(s.key)], "processInstanceIds": instances}
+            if await ctx.operaton.find_instances(at):
+                s = replace(s, triggers=[*(s.triggers or []), triggers.CONDITION])
+        out.append(s)
+    return out
+
+
+def with_triggers(
+    stages: list[Stage],
+    variables: Mapping[str, Any],
+    workflow: Mapping[str, Any],
+    flow: Mapping[str, Any],
+) -> list[Stage]:
+    """Each stage with its triggers as the case stands (issue 549). `flow`: as the release stores
+    it, sub-flow uses not expanded. `variables`: `with_sub_flow_marks`. An imported site has no
+    marks of the sub-flow stages done before it came in: read from their states."""
+    inner: dict[str, str] = {}
+    for s in stages:
+        if s.via and s.state in ("done", "rejected", "skipped"):
+            inner[f"m_{s.key}"] = "skipped" if s.state == "skipped" else "done"
+            inner[f"{s.key}_result"] = s.state
+    found = triggers.of_flow(workflow, flow, {**inner, **variables})
+    return [replace(s, triggers=found[s.key]) for s in stages]
 
 
 def with_pauses(stages: list[Stage], still: Collection[pauses.Pause]) -> list[Stage]:
@@ -908,12 +983,11 @@ async def breach_events(
 ) -> "list[Event]":
     """The SLA breaches of a case (#219): each stage run's fired `<x>_breach` timer boundary,
     read only for flows with an `on_breach`. What it did comes from the release's workflow."""
-    slas: dict[str, tuple[Json, Json]] = {}
+    slas: dict[str, Mapping[str, Any]] = {}
     for t in tasks._flow_tasks(flow_def):
-        mine = t.get("sla") or {}
-        appr = (t.get("approval") or {}).get("sla") or {}
-        if mine.get("on_breach") or appr.get("on_breach"):
-            slas[t["id"]] = (mine, appr)
+        for key, i in ((t["id"], None), *((s, n) for n, s in enumerate(approvals.step_ids(t)))):
+            if (sla := policy.task_sla(workflow, t, i)).get("on_breach"):
+                slas[key] = sla
     if not slas:
         return []
     uses = uses_of(flow_def)
@@ -924,10 +998,9 @@ async def breach_events(
             continue
         for b in await ctx.operaton.history_activities(str(run), "boundaryTimer"):
             owner = str(b.get("activityId", "")).removesuffix("_breach")
-            task_id = owner.split("__appr_", 1)[0]
-            if not str(b.get("activityId", "")).endswith("_breach") or task_id not in slas:
+            if not str(b.get("activityId", "")).endswith("_breach") or owner not in slas:
                 continue
-            sla = slas[task_id][1 if "__appr_" in owner else 0]
+            sla = slas[owner]
             if b.get("endTime") and (late := sla.get("on_breach")):
                 outcome, button = late["do"], late.get("outcome")
                 found.append(
@@ -1206,7 +1279,8 @@ class Event:
     """`reassigned`: who holds it now. `help_asked`: the colleague asked; `help_answered`: who had
     asked (issue 500)."""
     action: str | None = None
-    """`repaired` (#243): `move`, `skip` or `reopen`; `stage` is its target. `reassigned`:
+    """`repaired` (#243): `move`, `skip`, `reopen` or `step`; `stage` is its target, and `label`
+    the step reopened (issue 550). `reassigned`:
     `later_steps` when its person field changed too (issue 499). `escalated` (issue 463):
     `handover` when a missed deadline, or a person (issue 506), gave the step to `to_name` alone."""
     reason: str | None = None
@@ -1232,7 +1306,8 @@ class Event:
     # `broadcast` names the broadcast in `label` and the stage it opened in
     # issue 552: `rejected`, a decision (or an approval's breach, with nobody in `by`) that
     # rejected the case: its step, the picked reason in `label`, the comment in `reason`; with no
-    # step, a stage's trigger that failed (issue 546), its `if_not_met`'s words in `reason`
+    # step, a stage's trigger that failed (issue 546), its `if_not_met`'s words in `reason`; those
+    # of a step's own trigger (issue 548) name that step, with nobody in `by`
     # #367: `settled`, the owner's choice for a case moved with changed decisions: `action` keep or
     # reopen, `label` the release it moved to, `stage` the one reopened, `reason` how that went
 
@@ -1322,6 +1397,39 @@ def trigger_rejection(
             if named == stage and isinstance(how, dict) and f"call_{x['key']}" not in ran:
                 at = max(time_of(a.get("endTime") or a["startTime"]) for a in activities)
                 return [Event("rejected", at, stage=stage, reason=how["reason"])]
+    return []
+
+
+async def step_rejection(
+    ctx: ClientContext,
+    workflow: Mapping[str, Any],
+    flow: Mapping[str, Any],
+    variables: Mapping[str, Any],
+    activities: list[Json],
+) -> list[Event]:
+    """`trigger_rejection` for a step's own trigger (issue 548): its stage ran, and its process
+    passed the step's `<step>__unmet`."""
+    ending, _, key = str(variables.get("case_status") or "").partition(":")
+    _, steps = waiting(workflow, flow["key"]).get(key, ({}, []))
+    how = {step_unmet(t["id"]): t for t in steps if isinstance(t.get("if_not_met"), dict)}
+    if ending not in ("rejected", "rejecting") or not how:
+        return []
+    runs = [a for a in activities if a.get("activityId") == f"call_{key}"]
+    run = runs[-1].get("calledProcessInstanceId") if runs else None
+    if not run:
+        return []
+    for a in await ctx.operaton.history_activities(str(run), "intermediateNoneThrowEvent"):
+        if (t := how.get(str(a["activityId"]))) and a.get("endTime") and not a.get("canceled"):
+            return [
+                Event(
+                    "rejected",
+                    time_of(a["endTime"]),
+                    stage=key,
+                    task=t["id"],
+                    task_name=t.get("name"),
+                    reason=t["if_not_met"]["reason"],
+                )
+            ]
     return []
 
 
@@ -1864,7 +1972,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
         repairs = (
             await conn.execute(
                 text(
-                    "select r.action, r.stage, r.reason, r.by_user, r.cancelled, r.at,"
+                    "select r.action, r.stage, r.step, r.reason, r.by_user, r.cancelled, r.at,"
                     " r.by_kind, b.name as by_name from app.case_repairs r"
                     " left join app.users b on b.id = r.by_user"
                     " where r.case_id = :c order by r.at, r.id"
@@ -1894,6 +2002,8 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
     if flow_def is None:
         raise NotFound("No such case")
     marks = [f"{p}{s['key']}{x}" for s in flow_def["stages"] for p, x in STAGE_MARKS]
+    stored = next(f for f in workflow["flows"] if f["key"] == case.flow)
+    marks = sorted({*marks, *triggers.marks(workflow, stored)})
     variables = _by_instance(
         await ctx.operaton.history_variables(
             [case.process_instance_id], ["case_status", ON_HOLD, *marks]
@@ -1901,6 +2011,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
     ).get(case.process_instance_id, {})
     activities = [a for i in ids for a in await ctx.operaton.history_activities(i)]
     if uses := uses_of(flow_def):
+        variables = await with_sub_flow_marks(ctx, variables, activities, workflow, stored)
         activities = await with_inner_activities(ctx, activities, uses)
     breaches = await breach_events(ctx, workflow, flow_def, activities)
     key = f"start:{case.flow}"
@@ -1930,6 +2041,12 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
         on_hold=_held(variables) and was_held,  # not the pause of its archive
         hidden=unseen,
     )
+    if row.status == "open":
+        row.stages = with_triggers(row.stages, variables, workflow, stored)
+        running = {str(a["calledProcessInstanceId"]) for a in activities
+                   if a.get("calledProcessInstanceId") and not a.get("endTime")}  # fmt: skip
+        at = sorted({case.process_instance_id, *running})
+        row.stages = await with_conditions(ctx, row.stages, at, workflow, stored)
 
     def controlled(kind: case_controls.Control, rules: Mapping[str, Any] = workflow) -> bool:
         return case_controls.may(
@@ -2093,6 +2210,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
             ]
             + breaches
             + trigger_rejection(workflow, case.flow, variables, activities)
+            + await step_rejection(ctx, workflow, flow_def, variables, activities)
             + [
                 # who held the step and who holds it is the person field's value: only for a
                 # user who may see that field (the timeline carries no hidden value)
@@ -2178,6 +2296,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
                     by=r.by_user,
                     by_name=r.by_name or ("Owner" if r.by_kind == "owner" else None),
                     action=r.action,
+                    label=task_name(workflow, r.step) if r.step else None,
                     reason=r.reason,
                 )
                 for r in repairs

@@ -1,0 +1,22 @@
+id: 77-flow-any-two-of-three
+area: flow
+mode: edit
+start:
+  template: qsr
+turns:
+- |-
+  Add a last stage, Launch plan, with one step, Plan the launch day, done by the BD Executive; it
+  needs no form. It should start as soon as any two of these three are done, whichever they are:
+  the statutory licences, the store design, the capex budget. Don't wait for the third. If two of
+  them can never be done, skip it.
+expect:
+# issue 547: enough of several triggers start a stage
+- path: flows[].stages[name~launch].after[at_least=2].any[]
+  count: 3
+- path: flows[].stages[name~launch].if_not_met
+  equals: skip
+- walk: {flow: launch, together: [^Plan, ^Capex estimate], steps: [^Plan], status: ^completed}
+- valid: true
+forbid:
+- remove_task
+keep_tasks: true

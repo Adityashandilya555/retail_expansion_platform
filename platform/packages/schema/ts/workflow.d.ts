@@ -394,6 +394,16 @@ export interface Calendar {
    * holiday then moves only the deadlines of cases in that region. None: company-wide only.
    */
   region_field?: string | null;
+  /**
+   * Issue 515: when a deadline read from a date field ends on its day, in `timezone`, e.g.
+   * "18:00".
+   */
+  day_end?: string;
+  /**
+   * Issue 515: with `count: working`, where a deadline's date that is a day off goes: the working
+   * day after it, the one before, or nowhere.
+   */
+  date_on_day_off?: "next" | "previous" | "keep";
 }
 /**
  * How the client writes money, numbers, dates and addresses: set by the agent (`set_locale`)
@@ -722,15 +732,17 @@ export interface Stage {
   /**
    * What must happen first, all of it. A stage key: that stage of the same flow completed
    * (`{stage, needs: ended}`: it is over, however it went). A `StepRef` (#409) waits only for one
-   * step of that stage.
+   * step of that stage. An `AnyTrigger` (issue 547) takes some of several: the stage starts once
+   * enough of them are met, and only once; the others go on.
    */
-  after?: (string | StageRef | StepRef)[];
+  after?: (string | StageRef | StepRef | AnyTrigger)[];
   /**
    * What happens when a trigger in `after` can no longer be met (issue 546), e.g. its step was
    * skipped or its stage rejected. `skip`: this stage is skipped, once each stage it waits on is
-   * over or its trigger met; the stages after it follow their own triggers. `start`: it starts
-   * anyway. `wait`: it waits, on Needs attention, until someone starts it or the trigger is met
-   * after all. `{reason, sets_status}`: the case is rejected. Required when a trigger can fail.
+   * over or its trigger met (an `any`: as soon as it is met, or too few of it are left); the stages
+   * after it follow their own triggers. `start`: it starts anyway. `wait`: it waits, on Needs
+   * attention, until someone starts it or the trigger is met after all. `{reason, sets_status}`: the
+   * case is rejected. Required when a trigger can fail.
    * A `run_if` that doesn't hold once the triggers are met counts as not met too (issue 483); only
    * with `start` it skips the stage, as without an `if_not_met`.
    */
@@ -790,6 +802,12 @@ export interface StageRef {
    * or skipped).
    */
   needs?: "success" | "ended";
+  /**
+   * What a repair back to that stage does to this one, once started (issue 550). Null: this
+   * stage is cancelled and runs again after it; one with a gate of its own (it waits for a step or
+   * an `any`, or has `if_not_met`) keeps going, as `keep_going`.
+   */
+  if_reopened?: ("keep_going" | "pause" | "restart") | null;
 }
 /**
  * A milestone (#409): a step of another stage of the flow, in a stage's `after`. The stage
@@ -806,6 +824,88 @@ export interface StepRef {
    * rejected step holds nothing up.
    */
   needs?: "success" | "ended";
+  /**
+   * What reopening that step does to this stage, once started (issue 550); null: `keep_going`.
+   */
+  if_reopened?: ("keep_going" | "pause" | "restart") | null;
+}
+/**
+ * Several triggers in an `after`, of which some are enough (issue 547): `{any: [a, b]}`, any
+ * one of them; `{any: [a, b, c], at_least: 2}`, two of them, whichever.
+ */
+export interface AnyTrigger {
+  /**
+   * @minItems 1
+   * @maxItems 10
+   */
+  any:
+    | [string | StageRef | StepRef]
+    | [string | StageRef | StepRef, string | StageRef | StepRef]
+    | [string | StageRef | StepRef, string | StageRef | StepRef, string | StageRef | StepRef]
+    | [
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef
+      ]
+    | [
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef
+      ]
+    | [
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef
+      ]
+    | [
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef
+      ]
+    | [
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef
+      ]
+    | [
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef
+      ]
+    | [
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef
+      ];
+  at_least?: number;
 }
 /**
  * Reject the case when a trigger can no longer be met (issue 546).
@@ -882,6 +982,18 @@ export interface Task {
    * A key of the flow's `statuses`: the case shows it once the task completes (#231).
    */
   sets_status?: string | null;
+  /**
+   * What this step waits for once the case gets to it (issue 548), as a stage's `after`: steps
+   * or whole stages of the flow, its own stage's other steps too. The step before it in its lane
+   * still comes first: steps that wait only for their own triggers go in lanes of their own. Not in
+   * a for-each or a sub-flow, nor on a watch's, a cleanup or a broadcast step.
+   */
+  after?: (string | StageRef | StepRef | AnyTrigger)[];
+  /**
+   * What happens when a trigger in `after` can no longer be met, as a stage's: `skip` this step,
+   * `start` it anyway, `wait` for someone to start it, or reject the case.
+   */
+  if_not_met?: ("skip" | "start" | "wait") | NotMetReject | null;
 }
 export interface Outcome {
   id: string;
@@ -937,7 +1049,13 @@ export interface Approval {
    */
   on_reject?: ("reject_case" | "close_case" | "end_stage") | RejectTo;
   /**
-   * Applies to every approval step of the chain (#219).
+   * What happens to an approval already given when a repair reopens the step, or an earlier one
+   * it follows (issue 550): `re_approve` asks for it again; `keep` lets it stand. A repair of the
+   * whole stage always asks again.
+   */
+  if_reopened?: "re_approve" | "keep";
+  /**
+   * Applies to every approval step of the chain (#219) without an `sla` of its own.
    */
   sla?: Sla | null;
   sets_status?: ApprovalStatuses | null;
@@ -978,6 +1096,11 @@ export interface ApprovalStep {
    * `at_least`: how many approvals are enough, at most `of`.
    */
   k?: number | null;
+  /**
+   * This step's own deadline settings (issue 519), instead of all of the approval's `sla`; unset:
+   * the approval's. An empty one: no deadline.
+   */
+  sla?: Sla | null;
 }
 export interface LevelApprover {
   department: string;
@@ -1040,12 +1163,6 @@ export interface RoleApprover {
    */
   role: string;
 }
-export interface RejectTo {
-  /**
-   * A task of the same stage: a reject sends the case back there to rework (#216).
-   */
-  to: string;
-}
 export interface Sla {
   /**
    * A duration from the task's creation, or a date field.
@@ -1065,7 +1182,7 @@ export interface Sla {
 }
 export interface DueField {
   /**
-   * A `date` field: the task is due on that date.
+   * A `date` field: the task is due on that date, when the day ends (`Calendar.day_end`).
    */
   field: string;
 }
@@ -1103,6 +1220,11 @@ export interface Escalation {
    * is offered to.
    */
   to: "next_level" | "initiator" | "holders_manager" | "performer" | DeptLevel | RolePerformer | FieldPerformer;
+  /**
+   * With `next_level` (issue 519): who it goes to from a step at its department's top level,
+   * which has no level above: a role, a level, or the holder's manager. Needed there.
+   */
+  top_level_to?: ("holders_manager" | DeptLevel | RolePerformer) | null;
   /**
    * `add`: the target may also do the task. `reassign`: only the target may. `notify` (issue
    * 516): the target is told, once, and the step stays as it is.
@@ -1158,6 +1280,12 @@ export interface Breach {
    * A key of the flow's `statuses`, set once this has happened; wins over the button's.
    */
   sets_status?: string | null;
+}
+export interface RejectTo {
+  /**
+   * A task of the same stage: a reject sends the case back there to rework (#216).
+   */
+  to: string;
 }
 /**
  * Each a key of the flow's `statuses` (#231).
@@ -1508,9 +1636,10 @@ export interface SubflowUse {
    */
   key: string;
   /**
-   * The stages of the flow that must complete before the sub-flow starts; as a stage's.
+   * The stages of the flow that must complete before the sub-flow starts; as a stage's, but
+   * whole stages only.
    */
-  after?: (string | StageRef)[];
+  after?: (string | StageRef | AnyTrigger)[];
   /**
    * As a stage's.
    */
@@ -1896,6 +2025,18 @@ export interface Task1 {
    * A key of the flow's `statuses`: the case shows it once the task completes (#231).
    */
   sets_status?: string | null;
+  /**
+   * What this step waits for once the case gets to it (issue 548), as a stage's `after`: steps
+   * or whole stages of the flow, its own stage's other steps too. The step before it in its lane
+   * still comes first: steps that wait only for their own triggers go in lanes of their own. Not in
+   * a for-each or a sub-flow, nor on a watch's, a cleanup or a broadcast step.
+   */
+  after?: (string | StageRef | StepRef | AnyTrigger)[];
+  /**
+   * What happens when a trigger in `after` can no longer be met, as a stage's: `skip` this step,
+   * `start` it anyway, `wait` for someone to start it, or reject the case.
+   */
+  if_not_met?: ("skip" | "start" | "wait") | NotMetReject | null;
 }
 /**
  * Who may start work out of the normal order on one case, and when (#394): an on-demand

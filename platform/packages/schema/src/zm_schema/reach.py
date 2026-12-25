@@ -21,6 +21,7 @@ from zm_schema.conditions import LIST, NUMBER, TEXT, evaluate, fields_of, leaves
 from zm_schema.errors import join
 from zm_schema.groups import group_id
 from zm_schema.models import (
+    AnyTrigger,
     Condition,
     CountCondition,
     Decision,
@@ -42,7 +43,6 @@ from zm_schema.models import (
     RuleOutputRule,
     RuleStep,
     Stage,
-    StageRef,
     StageRule,
     StartCaseStep,
     StepRef,
@@ -50,12 +50,21 @@ from zm_schema.models import (
     SumCondition,
     Task,
     TimeoutTo,
+    Trigger,
     WaitStep,
     WorkflowV1,
     after_key,
+    after_triggers,
 )
 from zm_schema.rules import default_row
-from zm_schema.semantics import breaches, skips_unruled, sure_steps
+from zm_schema.semantics import (
+    breaches,
+    skips_unruled,
+    stage_tasks,
+    step_order,
+    sure_steps,
+    trigger_loop,
+)
 
 TRIES = 4000
 """At most this many sets of sample values are tried for a rule; past it, it may hold."""
@@ -95,20 +104,66 @@ def dead(doc: Mapping[str, Any]) -> Dead:
         return Dead()
 
 
-def failing(wf: WorkflowV1) -> Iterator[tuple[str, Stage | SubflowUse, str | StageRef | StepRef]]:
+Entry = Stage | SubflowUse | Task
+"""What can have an `after`: a stage, a sub-flow's use, a step (issue 548)."""
+
+
+def _step_triggers(stage: Stage | SubflowUse, at: str) -> list[tuple[str, Task]]:
+    """The steps of a stage with a trigger of their own (issue 548), with their JSON paths."""
+    steps = stage_tasks(stage, at) if isinstance(stage, Stage) else ()
+    return [(tp, t) for t, tp, _ in steps if t.after]
+
+
+def failing(wf: WorkflowV1) -> Iterator[tuple[str, Entry, Trigger | AnyTrigger]]:
     """Issue 546: each trigger that can fail for good on an entry that doesn't say what happens
     then, with the trigger's JSON path. For a document with no other error."""
     units = [(join("flows", i, "stages"), f.stages) for i, f in enumerate(wf.flows)]
     units += [(f"subflows.{k}.stages", s.stages) for k, s in wf.subflows.items()]
-    if not any(s.after and s.if_not_met is None for _, stages in units for s in stages):
-        return
-    reach = _Reach(wf)
+    entries: list[tuple[str, Entry]] = []
     for at, stages in units:
         for si, s in enumerate(stages):
-            if s.if_not_met is None and id(s) in reach.own:
-                for ai, a in enumerate(s.after):
-                    if reach.fails(s, a):
-                        yield join(at, si, "after", ai), s, a
+            entries += [(join(at, si), s), *_step_triggers(s, join(at, si))]
+    entries = [(at, e) for at, e in entries if e.after and e.if_not_met is None]
+    if not entries:
+        return
+    reach = _Reach(wf)
+    for at, e in entries:
+        if id(e) in reach.own:
+            for ai, a in enumerate(e.after):
+                if reach.fails(e, a):
+                    yield join(at, "after", ai), e, a
+
+
+def deadlocks(wf: WorkflowV1) -> Iterator[tuple[str, list[str]]]:
+    """Issue 548: each flow whose steps would wait for each other once a step they wait for is
+    skipped or rejected, as `trigger_loop` names them. For a document with no other error."""
+    if not any(_step_triggers(s, "") for f in wf.flows for s in f.stages):
+        return
+    reach = _Reach(wf)
+    for fi, flow in enumerate(wf.flows):
+        own = {s.key: s for s in flow.stages if isinstance(s, Stage)}
+        loop = trigger_loop(
+            flow.stages, lambda k, ref, own=own: reach._misses(own[k], ref), reach.fails
+        )
+        if loop:
+            yield join("flows", fi, "stages"), loop
+
+
+def fallible(wf: WorkflowV1) -> Callable[[Stage | SubflowUse, Trigger], bool]:
+    """Whether a trigger of an entry can fail for good; for a document that may have errors, where
+    one that can't be read may."""
+    try:
+        reach = _Reach(wf)
+    except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        return lambda _entry, _a: True
+
+    def fails(entry: Stage | SubflowUse, a: Trigger) -> bool:
+        try:
+            return reach.fails(entry, a)
+        except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+            return True
+
+    return fails
 
 
 # --- a stage's steps as a graph -------------------------------------------------------------------
@@ -283,6 +338,10 @@ class _Graph:
 
     def _task(self, t: Task, nxt: Node, given: list[tuple[Holds, frozenset[str]]]) -> None:
         here, do, appr, ms = _entry(t), ("do", t.id), ("appr", t.id), ("ms", t.id)
+        if t.after and t.if_not_met == "skip":  # issue 548; counted even if no trigger can fail
+            self._edge(here, nxt)
+        elif t.after and isinstance(t.if_not_met, NotMetReject):
+            self._edge(here, CLOSE)
         if t.skip_if is None:
             self._edge(here, do)
         else:
@@ -323,9 +382,9 @@ class _Graph:
             on = t.approval.on_reject
             to = self._straight(on.to) if isinstance(on, RejectTo) else CLOSE
             self._edge(appr, END if on == "end_stage" else to, ("judged", t.id))
-        breach = t.approval.sla.on_breach if t.approval.sla else None
-        if breach is not None and breach.do in ("end_stage", "reject_case", "close_case"):
-            self._edge(appr, END if breach.do == "end_stage" else CLOSE)
+        for at, breach in breaches(t):
+            if at != "sla.on_breach" and breach.do in ("end_stage", "reject_case", "close_case"):
+                self._edge(appr, END if breach.do == "end_stage" else CLOSE)
 
     def reach(
         self,
@@ -452,6 +511,8 @@ class _Reach:
         """Per stage (by identity), whether it can run and whether it can be skipped."""
         self.own: dict[int, Mapping[str, Stage | SubflowUse]] = {}
         """Per entry (by identity), its flow's (or sub-flow's) entries by key."""
+        self.home: dict[int, Stage] = {}
+        """Per step with a trigger of its own (by identity), its stage (issue 548)."""
         self.units: list[_Unit] = []
         self.by_stage: dict[int, _Unit] = {}
         for fi, flow in enumerate(wf.flows):
@@ -496,6 +557,8 @@ class _Reach:
         for si, st in enumerate(entries):
             if not isinstance(st, Stage):
                 continue
+            for _, t in _step_triggers(st, ""):
+                self.own[id(t)], self.home[id(t)] = own, st
             ended = ancestors_ended(own, st.key, early) if st.key not in early else set()
             before = [s for k in ended if isinstance(s := own[k], Stage)]
             others = [s for k, s in own.items() if k != st.key and k not in ended]
@@ -682,16 +745,19 @@ class _Reach:
         """Whether a trigger that fails can skip the entry (issue 546)."""
         return entry.if_not_met == "skip" and any(self.fails(entry, a) for a in entry.after)
 
-    def fails(self, entry: Stage | SubflowUse, a: str | StageRef | StepRef) -> bool:
+    def fails(self, entry: Entry, a: Trigger | AnyTrigger) -> bool:
         """Whether trigger `a` of `entry` can be out of reach for good (issue 546): its step, or
-        its stage, can be skipped or rejected."""
+        its stage, can be skipped or rejected; of an `any`, so many that too few are left."""
+        if isinstance(a, AnyTrigger):
+            return sum(self.fails(entry, x) for x in a.any) > len(a.any) - a.at_least
         source = self.own[id(entry)].get(after_key(a))
         if source is None or (not isinstance(a, str) and a.needs == "ended"):
             return False
         if isinstance(source, SubflowUse):
             return self.left_out(source)
         if isinstance(a, StepRef):
-            return self._misses(source, a)
+            beside = isinstance(entry, Task) and self.home[id(entry)] is source
+            return self._misses(source, a, entry if beside else None)
         return self._skipped(source) or self.left_out(source) or self._ends(source)
 
     def _undone(self, u: _Unit) -> bool:
@@ -725,14 +791,18 @@ class _Reach:
         own = {s.key: s for s in flow.stages}
         early = _early(flow)
         out: set[str] = set()
+        waits: list[tuple[Stage | SubflowUse, str, Entry]] = []
         for st in flow.stages:
-            refs = [a for a in st.after if isinstance(a, StepRef)]
+            waits.append((st, st.key, st))
+            waits += [(st, f"{st.key}/{t.id}", t) for _, t in _step_triggers(st, "")]
+        for st, key, entry in waits:
+            refs = [a for a in after_triggers(entry.after) if isinstance(a, StepRef)]
             ended = ancestors_ended(own, st.key, early)
             for ref in refs:
                 source = own.get(ref.stage)
                 if not isinstance(source, Stage):
                     continue
-                tid = trigger_id(flow.key, st.key, ref.stage, ref.step, ref.outcome)
+                tid = trigger_id(flow.key, key, ref.stage, ref.step, ref.outcome)
                 if ref.stage in ended or not self._leaves_open(source, ref, flow):
                     out.add(f"{tid}:open")
                 if not self._misses(source, ref):
@@ -760,11 +830,13 @@ class _Reach:
             return True
         return any(u.graph.waits(n) for n in u.graph.reach(ms))
 
-    def _misses(self, stage: Stage, ref: StepRef) -> bool:
-        """Whether the stage can end (or be skipped) without the step going its normal way on."""
+    def _misses(self, stage: Stage, ref: StepRef, waiter: Task | None = None) -> bool:
+        """Whether the stage can end (or be skipped) without the step going its normal way on.
+        `waiter`: a step of the same stage that waits for it (issue 548): whether the case can get
+        to it, or the step's lane beside it can end, without."""
         u = self.by_stage[id(stage)]
         runs, _ = self._run(u)
-        if (
+        if waiter is None and (
             self._skipped(stage)
             or self.left_out(stage)
             or any(w.then.end_stage for w in stage.watch)
@@ -780,7 +852,11 @@ class _Reach:
         if ref.outcome is not None and ms in u.graph.reach():
             if any(o.to is None and o.id != ref.outcome for o in step.outcomes):
                 return True  # another button goes the same way
-        return END in u.graph.reach(None, {ms, *u.graph.beside[ref.step]})
+        over = END
+        if waiter is not None:
+            order = step_order(stage.tasks, ref.step, waiter.id)
+            over = ("lane", *order) if isinstance(order, tuple) else ("in", waiter.id)
+        return over in u.graph.reach(None, {ms, *u.graph.beside[ref.step]})
 
     # --- can a rule hold here? ---
 
@@ -842,7 +918,17 @@ class _Reach:
                 continue
             if any(does(s) and other.graph.surely(k, END) for k, s in other.graph.steps.items()):
                 return True
-        for ref in sure_steps(u.stage):  # issue 483: what came before a step it waits for
+        refs = sure_steps(u.stage)  # issue 483: what came before a step it waits for
+        if graph is not None:  # issue 548: and one a step here, or on the way here, waits for
+            refs = refs + [
+                r
+                for t in graph.steps.values()
+                if isinstance(t, Task) and t.after
+                if node == ("do", t.id) or graph.surely(t.id, node)
+                for r in sure_steps(t)
+                if r.stage != u.stage.key
+            ]
+        for ref in refs:
             source = self.own[id(u.stage)].get(ref.stage)
             if isinstance(source, Stage):
                 g = self.by_stage[id(source)].graph
@@ -936,7 +1022,8 @@ class _Reach:
 
 
 def trigger_id(flow: str, stage: str, source: str, step: str, outcome: str | None) -> str:
-    """The start of a step trigger's two path ids: `stage` starts after `step` of `source`."""
+    """The start of a step trigger's two path ids: `stage` starts after `step` of `source`; for a
+    step's own trigger (issue 548), `<stage>/<step>`."""
     return f"trigger:{flow}:{stage}:{source}:{step}" + (f":{outcome}" if outcome else "")
 
 
@@ -945,19 +1032,26 @@ def ancestors_ended(
 ) -> set[str]:
     """The stages that have surely ended (or were skipped) once `key`'s wait is over. A stage
     waiting for a step (#409) has that step's stage before it only as far as it started; one a
-    start rule may start early (#394) has none."""
-    out: set[str] = set()
-    todo, seen = [key], set()
-    while todo:
-        k = todo.pop()
-        if k in seen or k not in own or k in early:
-            continue
-        seen.add(k)
-        for a in own[k].after:
-            if not isinstance(a, StepRef) and after_key(a) in own:
-                out.add(after_key(a))
-            todo.append(after_key(a))
-    return out
+    start rule may start early (#394) has none. Of an `any` (issue 547) only what is behind so
+    many of its triggers that no way in (enough of them met, or too few left) goes without it."""
+    known: dict[str, set[str]] = {}
+    seen: set[str] = set()
+
+    def of(k: str) -> set[str]:
+        if k in own and k not in early and k not in seen:
+            seen.add(k)
+            known[k] = set().union(*map(behind, own[k].after))
+        return known.get(k, set())  # none yet: it is being worked out (a cycle in a broken draft)
+
+    def behind(a: Trigger | AnyTrigger) -> set[str]:
+        if isinstance(a, AnyTrigger):
+            each = [behind(x) for x in a.any]
+            need = max(a.at_least, len(each) - a.at_least + 1)
+            return {k for k in set().union(*each) if sum(k in e for e in each) >= need}
+        k = after_key(a)
+        return of(k) if isinstance(a, StepRef) or k not in own else {k, *of(k)}
+
+    return of(key)
 
 
 def _early(flow: Flow) -> set[str]:

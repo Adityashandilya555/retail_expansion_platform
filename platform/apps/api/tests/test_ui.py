@@ -108,7 +108,7 @@ def test_client_look_release_version_and_flows() -> None:
         "department": "bd",
         "sla_days": None,
         "after": [],
-        "milestones": None,
+        "triggers": None,
         "via": None,
         "via_name": None,
         "short": "Qualify",  # S3-43: the template names each stage's short name and icon
@@ -546,16 +546,47 @@ def test_a_stage_waiting_for_one_step_draws_an_arrow_named_for_it() -> None:
         ],
     }
     found = ui.ui_stages(workflow, workflow["flows"][0])
-    assert [(s.key, s.after, s.milestones) for s in found] == [
-        ("legal", [], None),
-        ("fit", ["legal"], {"legal": "Sign LOI"}),
+    assert [(s.key, s.after, [t.needs for t in s.triggers or []]) for s in found] == [
+        ("legal", [], []),
+        ("fit", ["legal"], ["Sign LOI done, or Legal over"]),  # a release before v9
     ]
-    # issue 546: two steps of one stage are one arrow, naming both
+    # issue 549: two steps of one stage are two arrows, each with what it needs
+    workflow["schema_version"] = 9
     legal, fit = workflow["flows"][0]["stages"]
-    legal["tasks"].append({"id": "title", "name": "Title check"})
+    legal["tasks"].append({"id": "title", "name": "Title check", "approval": {"chain": []}})
     fit["after"].append({"stage": "legal", "step": "title"})
     [_, both] = ui.ui_stages(workflow, workflow["flows"][0])
-    assert (both.after, both.milestones) == (["legal"], {"legal": "Sign LOI and Title check"})
+    assert both.after == ["legal"]
+    assert [(t.needs, t.waits_for, t.state) for t in both.triggers or []] == [
+        ("Sign LOI done", "Sign LOI in Legal", None),
+        ("Title check approved", "Title check in Legal", None),
+    ]
+    # issue 547: some of several are told apart from those that are all needed
+    fit["after"] = [fit["after"][0], {"any": ["bd", fit["after"][1]]}]
+    [_, some] = ui.ui_stages(workflow, workflow["flows"][0])
+    assert some.after == ["legal", "bd"]
+    [_, one] = some.triggers or []
+    assert one.needs == "any of 2"
+    assert one.waits_for == "any of (bd, Title check in Legal)"
+    assert [t.needs for t in one.any] == ["completed", "Title check approved"]
+
+
+def test_a_sub_flow_among_several_is_one_choice() -> None:
+    """Issue 547: its last stages count together, not one by one."""
+
+    def stage(key: str, *after: Any) -> dict[str, Any]:
+        return {"key": key, "name": key, "department": "bd", "after": list(after)}
+
+    kyc = {"name": "KYC", "stages": [stage("x"), stage("y")]}
+    fit = stage("fit", {"any": ["vendor", "a"]})
+    flow = {"key": "f", "stages": [stage("a"), {"use": "kyc", "key": "vendor"}, fit]}
+    drawn = ui.ui_stages({"subflows": {"kyc": kyc}, "flows": [flow]}, flow)[-1]
+    assert drawn.after == ["x", "y", "a"]
+    [some] = drawn.triggers or []
+    assert (some.waits_for, [t.stages for t in some.any]) == (
+        "any of (KYC, a)",
+        [["x", "y"], ["a"]],
+    )
 
 
 async def nobody(_conn: object, uid: uuid.UUID, me: tasks.Person) -> archives.Actor:

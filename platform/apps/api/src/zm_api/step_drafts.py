@@ -19,7 +19,8 @@ and may submit its files (`app.files.uploaded_by` stays who uploaded each).
 
 Nothing in a draft is a case value: rules, KPIs, `show` and the case page read `app.case_values`,
 which only a committed submission writes. An ended draft stays as a record; the table is keyed by
-the engine's task and indexed by (case, step), so a later round of the step can find it.
+the engine's task and indexed by (case, step), so a step a repair cancelled before it was sent opens
+with it when it comes again (`unsent`, issue 550).
 """
 
 import json
@@ -86,6 +87,35 @@ def _row(found: Any) -> Row:
         found.updated_at,
         found.updated_by,
     )
+
+
+async def unsent(
+    conn: AsyncConnection, user_id: UUID, view: tasks.TaskView, after: datetime | None
+) -> Any:
+    """The answers saved but never sent (issue 478) on this step's earlier task, which a repair
+    cancelled (issue 550): for whoever holds the step now, or saved them. Not inside a for-each:
+    a draft doesn't say which item it was for."""
+    if tasks.for_each_field(view.release.workflow, view.form_key) is not None:
+        return None
+    return (
+        await conn.execute(
+            text(
+                "select values, updated_at from app.step_drafts where case_id = :c"
+                " and task_def_key = :k and operaton_task_id <> :t"
+                " and (updated_by = :u or :holds)"
+                " and updated_at > coalesce(cast(:at as timestamptz), '-infinity')"
+                " order by updated_at desc limit 1"
+            ),
+            {
+                "c": view.case.id,
+                "k": view.form_key,
+                "t": view.task["id"],
+                "u": user_id,
+                "holds": view.task.get("assignee") == str(user_id),
+                "at": after,
+            },
+        )
+    ).first()
 
 
 def _merged(

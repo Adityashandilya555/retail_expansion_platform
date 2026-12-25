@@ -221,13 +221,15 @@ def test_a_changed_withdraw_control_and_a_moved_role_show(controlled: dict[str, 
 
 def test_the_calendar_and_deadlines_have_their_group() -> None:
     draft = template()
-    draft["org"]["calendar"] = {"weekly_off": ["fri", "sat"]}
+    draft["org"]["calendar"] = {"weekly_off": ["fri", "sat"], "date_on_day_off": "previous"}
     stage = draft["flows"][0]["stages"][0]
     stage["sla_days"] = 9
     stage["tasks"][0]["sla"] = {"due": "P3D"}
     assert said(template(), draft) == {
         "deadlines": [
             "Working calendar: weekly days off Sunday → Friday, Saturday",
+            "Working calendar: a deadline's date on a day off the next working day →"
+            " the working day before",
             "Stage “BD - Site qualification” in Matrix BD - Site lifecycle: days allowed: 9"
             " (was not set)",
             "Step “Review site draft” in BD - Site qualification: deadline: due 3 days"
@@ -424,3 +426,15 @@ def test_a_roles_reach_and_a_deadlines_start_read_as_words(controlled: dict[str,
     assert any("may do to a case they see" in x for x in lines["people"])
     [line] = lines["deadlines"]
     assert "counted from when it was created" in line
+
+
+def test_an_approval_steps_own_deadline_reads_as_words(controlled: dict[str, Any]) -> None:
+    """Issue 519."""
+    new = copy.deepcopy(controlled)
+    task = new["flows"][0]["stages"][0]["tasks"][0]
+    task["approval"] = {"chain": [{"approver": {"department": "management", "level": 1}}]}
+    live = copy.deepcopy(new)
+    up = {"after": "P1D", "to": "next_level", "top_level_to": "holders_manager"}
+    task["approval"]["chain"][0]["sla"] = {"due": "P2D", "escalate": [up]}
+    lines = str(said(live, new))
+    assert "its own deadline: due 2 days" in lines
