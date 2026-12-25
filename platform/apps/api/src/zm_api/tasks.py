@@ -2297,7 +2297,7 @@ async def _version_files(conn: AsyncConnection, case_id: UUID, values: Mapping[s
     )
 
 
-async def _decided(conn: AsyncConnection, sub: Submission) -> None:
+async def _decided(ctx: ClientContext, conn: AsyncConnection, sub: Submission) -> None:
     """#231: the status this decision sets and the events it emits, in the commit's transaction."""
     from zm_api import notifications  # it reads the workflow through this module
 
@@ -2323,6 +2323,9 @@ async def _decided(conn: AsyncConnection, sub: Submission) -> None:
         task_def_key=row.task_def_key,
         outcome=sub.outcome,
         actor=sub.submitted_by,
+        route=await notifications.route_that_ended(
+            ctx, row.workflow, row.flow_key, row.task_def_key, task_id=sub.operaton_task_id
+        ),
     )
 
 
@@ -2383,7 +2386,7 @@ async def commit(ctx: ClientContext, submission_id: UUID) -> Submission:
                 {"t": sub.operaton_task_id},
             )
             await uniques.settle(conn, sub.case_id)  # #481: no longer waiting, so as saved
-            await _decided(conn, sub)
+            await _decided(ctx, conn, sub)
         return await _submission(conn, "id = :v", submission_id)  # type: ignore[return-value]
 
 
