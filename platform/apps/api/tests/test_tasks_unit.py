@@ -19,7 +19,16 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import IntegrityError
 
-from zm_api import errors, handovers, missing_details, reassign, scope, tasks, team
+from zm_api import (
+    errors,
+    handovers,
+    missing_details,
+    reassign,
+    scope,
+    tasks,
+    team,
+    uniques,
+)
 from zm_api.context import Resolver
 from zm_api.errors import FieldError, FormInvalid, NotFound
 from zm_api.main import create_app
@@ -529,6 +538,58 @@ def test_reconcile_commits_a_pending_one_operaton_already_completed(ledger: list
     assert settle(engine, submission()) == "committed"
     # `completed` first (issue 446): until the values are written, the case's other steps wait
     assert "complete" not in engine.calls and ledger == [("status", "completed"), ("commit",)]
+
+
+@pytest.mark.parametrize(
+    ("ending", "names", "restored"),
+    [
+        ("completed", "second", "second"),  # the one the engine names, not the newest or oldest
+        ("completed", None, "first"),  # sent before completions named one
+        ("completed", "another", None),  # whoever had the step next did it
+        ("deleted", None, None),  # its stage was stopped
+        (None, None, "waits"),  # still open: any may land yet
+    ],
+)
+def test_the_cancelled_submission_the_engine_took_is_restored(
+    ending: str | None, names: str | None, restored: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ids = {k: uuid.uuid4() for k in ("first", "second", "third", "another")}
+    rows = [SimpleNamespace(id=ids[k], operaton_task_id="t") for k in ("first", "second", "third")]
+    done: list[tuple[str, Any]] = []
+
+    class Conn:
+        async def execute(self, query: Any, params: dict[str, Any]) -> Any:
+            sql = str(query)
+            if sql.startswith("select"):
+                return SimpleNamespace(all=lambda: rows)
+            if "'completed'" in sql:
+                done.append(("restored", params["id"]))
+                return None
+            done.append(("settled", params["t"]))
+            return SimpleNamespace(
+                scalars=lambda: SimpleNamespace(all=lambda: [r.id for r in rows])
+            )
+
+        async def rollback(self) -> None: ...
+
+        @asynccontextmanager
+        async def begin(self) -> Any:
+            yield self
+
+    async def release(conn: Any, submission: uuid.UUID) -> None:
+        done.append(("released", submission))
+
+    monkeypatch.setattr(uniques, "release", release)
+    ended = {"endTime": ending, "deleteReason": ending, "activityInstanceId": "audit:1"}
+    engine = FakeEngine(None, [ended])
+    engine.took = [str(ids[names])] if names else []
+    asyncio.run(handovers.landed(SimpleNamespace(operaton=engine), Conn(), uuid.uuid4()))  # type: ignore[arg-type]
+    if restored == "waits":
+        assert done == []
+    elif restored:
+        assert done == [("restored", ids[restored])]
+    else:
+        assert done == [("settled", "t"), *(("released", r.id) for r in rows)]
 
 
 def test_no_field_can_have_the_name_of_the_completions_mark() -> None:
