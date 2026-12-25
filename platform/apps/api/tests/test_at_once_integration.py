@@ -54,12 +54,15 @@ def workflow() -> dict[str, Any]:
         "remark": {"type": "text", "label": "Remark", "on_conflict": "last_wins"},
     }
     for dept in ("design", "budget"):
-        doc["fields"][f"cost_{dept}"] = {"type": "number", "label": f"Cost of {dept}"}
+        cost = {"type": "number", "label": f"Cost of {dept}", "on_conflict": "last_wins"}
+        doc["fields"][f"cost_{dept}"] = cost
         rows = [[{"field": f}] for f in ("area", "remark", f"cost_{dept}", "total")]
         doc["forms"][f"survey_{dept}"] = {
             "sections": [{"key": "survey", "title": "Survey", "rows": rows}]
         }
-    # issue 480: each fills one part of it, and a big one is explained
+    # issue 480: a first guess of both at the start, then each fills one, and a big sum is explained
+    start = doc["forms"][doc["flows"][0]["start"]["form"]]
+    start["sections"][0]["rows"] += [[{"field": "cost_design"}], [{"field": "cost_budget"}]]
     formula = "cost_design + cost_budget"
     doc["fields"]["total"] = {"type": "computed", "label": "Total", "formula": formula}
     lanes = [
@@ -108,6 +111,7 @@ class World:
 
     def start(self) -> str:
         values = {"store_name": "Koramangala", "city": "Bengaluru"}
+        values |= {"cost_design": 10, "cost_budget": 10}
         started = self.http.post(
             "/app/cases", json={"flow": "store_launch", "values": values}, headers=self.auth("sup")
         )
@@ -444,7 +448,8 @@ def test_two_steps_that_feed_one_total_at_once_route_by_both(
             return await asyncio.gather(one, other)
 
     assert [s.status for s in asyncio.run(race())] == ["committed"] * 2
-    assert sums == [None, 150] and total(code) == 150
+    # neither alone is above the 100 the route goes by
+    assert sums == [100 if first == "asha" else 70, 150] and total(code) == 150
     assert world.step("sup", code)["task"]["name"] == "Explain"
 
 
@@ -467,7 +472,7 @@ def test_a_total_waits_for_the_step_whose_save_failed(
     assert refused.status_code == 409 and refused.json()["detail"] == tasks.UNSAVED
     asyncio.run(reconcile_all(older_than=0))
     assert world.submit("finn", finn, {}, cost_budget=60).status_code == 200
-    assert sums == [None, 150] and total(code) == 150
+    assert sums == [100, 150] and total(code) == 150
     assert world.step("sup", code)["task"]["name"] == "Explain"
 
 
