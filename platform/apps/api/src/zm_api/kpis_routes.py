@@ -199,12 +199,15 @@ async def get_kpis(
     if not shown:
         return []
 
+    region = workdays.calendar_of(wf).region_field
+
     async def load() -> kpis.Facts:
         async with ctx.db.connect() as conn:
-            return await kpis.load_facts(conn, workdays.calendar_of(wf).region_field)
+            return await kpis.load_facts(conn, region)
 
     # the client's facts, unscoped, are all that is kept: each user's cut is made here
-    every = (await kpis.facts(ctx.client.slug, load)).kept(wf)
+    read = " ".join([ctx.client.slug, *([f"+region:{region}"] if region else [])])
+    every = (await kpis.facts(read, load)).kept(wf)
 
     async def live_mine() -> frozenset[str] | None:
         return await _mine(ctx, uid, me.levels)

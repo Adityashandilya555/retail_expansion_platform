@@ -323,6 +323,36 @@ def values(api: TestClient, query: str = "") -> dict[str, Any]:  # noqa: F811
     return {k["key"]: k["value"] for k in out.json()}
 
 
+def test_a_release_with_another_region_field_reads_the_regions_again(
+    api: TestClient,  # noqa: F811
+    vault: dict[str, Any],  # noqa: F811
+    loaded: list[int],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue 520: the KPIs would else count the old regions' holidays until the cache ran out,
+    while the case list counts the new ones'."""
+    asked_: list[str | None] = []
+
+    async def load(_conn: Any, region: str | None = None) -> Facts:
+        asked_.append(region)
+        return facts()
+
+    monkeypatch.setattr(kpis, "load_facts", load)
+    vault["levels"] = {"bd": 1}
+    for region in (None, "zone", "zone", "city"):
+        wf = matrix_retail()
+        calendar = wf["org"].get("calendar") or {}
+        wf["org"]["calendar"] = {k: v for k, v in calendar.items() if k != "region_field"}
+        if region:
+            wf["org"]["regions"] = [{"key": "south", "name": "South"}]
+            south = [{"id": "south", "label": "South"}]
+            wf["fields"][region] = {"type": "select", "label": "Region", "options": south}
+            wf["org"]["calendar"]["region_field"] = region
+        vault["release"] = release(workflow=wf)
+        values(api)
+    assert asked_ == [None, "zone", "city"]
+
+
 def test_a_legal_user_doesnt_get_a_management_kpi(
     api: TestClient,  # noqa: F811
     vault: dict[str, Any],  # noqa: F811

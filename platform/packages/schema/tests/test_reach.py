@@ -502,3 +502,32 @@ def test_only_the_longest_way_through_a_stage_counts_and_no_way_back() -> None:
     jump = stage("s", first, task("long", sla=due("P9D")), back, wait, sla_days=5)
     assert [m.split(",")[0] for _, m in tight(doc(jump))] == ["5.5 days"]
     assert tight(doc(jump | {"sla_days": 6})) == []
+
+
+def test_a_step_repeated_one_item_at_a_time_counts_for_each_option_of_its_list() -> None:
+    """0advia's case on #635: 3 options, 2 working days each, a 5-day target."""
+    options = [{"id": x, "label": x} for x in "abc"]
+    areas = {"type": "multi_select", "label": "Areas", "required": True, "options": options}
+
+    def each(target: int, order: str = "sequential", areas: dict[str, Any] = areas) -> Any:
+        steps = [task("check", sla=due("P2D"))]
+        block = {"key": "all", "for_each": "areas", "order": order, "steps": steps}
+        d = doc(stage("s", block, sla_days=target, sla_count="working"))
+        d["fields"]["areas"] = areas
+        d["forms"]["start"]["sections"][0]["rows"].append([{"field": "areas"}])
+        return d
+
+    assert [m.split(",")[0] for _, m in tight(each(5))] == ["6 working days"]
+    assert tight(each(6)) == []
+    assert tight(each(5, "parallel")) == []  # all at once
+
+    # rows people add themselves: how many isn't known, and a warning says so
+    rows = {"type": "line_items", "label": "Areas"}
+    from zm_schema.reach import tight_targets
+
+    assert tight(each(2, areas=rows)) == []
+    [found] = tight_targets(WorkflowV1.model_validate(each(1, areas=rows)))
+    assert "add up to 2 working days" in found.message
+    assert "for each of 'areas' are counted once" in found.message
+    [known] = tight_targets(WorkflowV1.model_validate(each(5)))
+    assert "counted once" not in known.message

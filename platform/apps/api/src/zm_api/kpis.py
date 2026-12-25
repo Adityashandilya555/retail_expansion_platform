@@ -537,8 +537,9 @@ _LOADING: dict[str, asyncio.Lock] = {}
 
 
 async def facts(client: str, load: Callable[[], Awaitable[Facts]]) -> Facts:
-    """The client's facts, loaded by `load` at most once per CACHE_SECONDS: requests that miss
-    together wait for one load. Every user's answer is computed from them per request, cut to
+    """The facts of `client` (its slug, and what else decides what is read: another release may take
+    the region from another field), loaded by `load` at most once per CACHE_SECONDS: requests that
+    miss together wait for one load. Every user's answer is computed from them per request, cut to
     their scope, so nothing user-specific is kept."""
     found = _CACHE.get(client)
     if found is not None and found[0] >= time.monotonic():

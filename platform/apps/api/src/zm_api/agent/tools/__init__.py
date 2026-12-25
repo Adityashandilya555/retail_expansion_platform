@@ -1710,7 +1710,8 @@ class StageChanges(_Edit):
     sla_days: int | None = None
     """Days a case may spend in the stage before it shows as overdue; 0 removes the target, null
     keeps it. Leave room for the deadlines of its steps: `validate_draft` warns when the longest way
-    through them takes longer."""
+    through them takes longer. It counts a step repeated one item at a time once per option of its
+    list, but only once when the list has no fixed options: allow for the items yourself."""
     sla_count: Literal["calendar", "working"] | None = None
     """What `sla_days` counts, as `count` of a step's SLA: `calendar` (default, every day) or
     `working` (the client's working days, `set_calendar`); null keeps it."""

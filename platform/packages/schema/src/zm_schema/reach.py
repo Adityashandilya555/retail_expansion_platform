@@ -176,7 +176,8 @@ DAY = 86_400
 def tight_targets(wf: WorkflowV1) -> list[Error]:
     """Issue 520: the stages whose steps' deadlines, on the longest way through, take longer than
     the stage's own target: a case shows as overdue there while every step is on time. Advice, not
-    an error."""
+    an error. A step repeated one item at a time counts for each item its list can have; once when
+    its list has no fixed options, which the message says."""
     week = 7 - len(set(wf.org.calendar.weekly_off if wf.org.calendar else Calendar().weekly_off))
     sets = _Sets(wf)
 
@@ -205,8 +206,15 @@ def tight_targets(wf: WorkflowV1) -> list[Error]:
             if not isinstance(s, Stage) or s.sla_days is None or not s.tasks:
                 continue
             graph = _Graph(s.tasks, [], sets)
+            times, unknown = _repeats(wf, s.tasks)
             one = 7 / week if s.sla_count == "working" else 1
-            longest = _longest(graph, lambda n, g=graph: takes(g, n)) / one
+            longest = (
+                _longest(
+                    graph,
+                    lambda n, g=graph, by=times: takes(g, n) * (by.get(n[1], 1) if n[1:] else 1),
+                )
+                / one
+            )
             if longest > s.sla_days + 1e-6:
                 kind = "working days" if s.sla_count == "working" else "days"
                 message = (
@@ -214,8 +222,41 @@ def tight_targets(wf: WorkflowV1) -> list[Error]:
                     f" {kind}, more than the {s.sla_days} the stage may take: a case shows as"
                     " overdue here while every step is on time (raise the target or shorten a step)"
                 )
+                if unknown:
+                    message += (
+                        "; steps repeated one at a time for each of"
+                        f" {', '.join(map(repr, unknown))} are counted once: how many there will be"
+                        " isn't known, so it can take longer still"
+                    )
                 out.append(Error(join(at, "stages", si, "sla_days"), message))
     return out
+
+
+def _repeats(wf: WorkflowV1, items: Iterable[Any], by: int = 1) -> tuple[dict[str, int], list[str]]:
+    """How often each step in a for-each that takes one item at a time can come in a row: its
+    list's fixed options; with the fields whose lists have none, which count once."""
+    times: dict[str, int] = {}
+    unknown: list[str] = []
+    for it in items:
+        n, inner = by, []
+        if isinstance(it, Parallel):
+            inner = [x for lane in it.lanes for x in lane]
+        elif isinstance(it, Decision):
+            inner = [*(x for b in it.branches for x in b.steps), *it.otherwise]
+        elif isinstance(it, ForEachBlock):
+            inner = it.steps
+            if it.order == "sequential":
+                f = wf.fields.get(it.for_each)
+                if f is not None and f.options and f.options_from is None:
+                    n *= len(f.options)
+                else:
+                    unknown.append(it.for_each)
+        else:
+            times[it.id] = by
+        more, missing = _repeats(wf, inner, n) if inner else ({}, [])
+        times |= more
+        unknown += missing
+    return times, list(dict.fromkeys(unknown))
 
 
 def _longest(graph: _Graph, takes: Callable[[Node], float]) -> float:
