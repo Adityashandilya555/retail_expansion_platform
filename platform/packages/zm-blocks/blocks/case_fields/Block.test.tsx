@@ -1,8 +1,9 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expectNoAxeViolations } from "@zm/ui/test";
 import { afterEach, expect, test, vi } from "vitest";
 import { problem, sampleCase } from "../../src/test";
+import type { CaseDetail } from "../../src/cases";
 import { casePage, drawPage } from "../../src/test/render";
 
 const PATH = "/app/cases/MX-0001";
@@ -17,15 +18,21 @@ const withDocuments = () =>
         key: "documents",
         title: "Documents",
         fields: [
-          { key: "loi_file", label: "Signed LOI", type: "file", value: { name: "loi-mx-0001.pdf" }, since: null },
-          { key: "dd_title_doc", label: "Title document clear", type: "yes_no", value: true, since: null },
-          { key: "frontage_ft", label: "Frontage (ft)", type: "number", value: null, since: null },
+          { key: "loi_file", label: "Signed LOI", type: "file", value: { name: "loi-mx-0001.pdf" }, since: null, can_correct: false },
+          { key: "dd_title_doc", label: "Title document clear", type: "yes_no", value: true, since: null, can_correct: false },
+          { key: "frontage_ft", label: "Frontage (ft)", type: "number", value: null, since: null, can_correct: false },
           // added by release 2, after this site started on release 1 (#35)
-          { key: "gst_certificate", label: "GST certificate", type: "document", value: null, since: 2 },
+          { key: "gst_certificate", label: "GST certificate", type: "document", value: null, since: 2, can_correct: false },
         ],
       },
     ],
   });
+
+/** The case with the Correct button on those of its fields, as the API decides for each. */
+const correctable = (c: CaseDetail, ...keys: string[]): CaseDetail => ({
+  ...c,
+  sections: c.sections.map((s) => ({ ...s, fields: s.fields.map((f) => ({ ...f, can_correct: keys.includes(f.key) })) })),
+});
 
 const value = (label: string) => screen.getByText(label).nextElementSibling?.textContent;
 
@@ -46,6 +53,26 @@ test("a field the site's release didn't have reads — with the release that add
   await screen.findByText("GST certificate");
   expect(value("GST certificate")).toBe("— added in v2");
   expect(value("Frontage (ft)")).toBe("—"); // empty, but the site's release had it: no hint
+});
+
+test("a value on no form shows only in a block that names Other details (issue 476)", async () => {
+  const other = (named_only: boolean) => () =>
+    sampleCase({
+      sections: [
+        ...sampleCase().sections,
+        { key: "_other", title: "Other details", fields: [{ key: "score", label: "Credit score", type: "number", value: 712, since: null, can_correct: false, named_only }] },
+      ],
+    });
+  const draw = async (props: Record<string, unknown>, named_only: boolean) => {
+    cleanup();
+    drawPage(overview(props), { path: PATH, routes: { "GET /app/cases/MX-0001": other(named_only) } });
+    await screen.findByText(props.sections ? "Credit score" : "Site name");
+    return screen.queryByText("Credit score") !== null;
+  };
+  expect(await draw({}, true)).toBe(false);
+  expect(screen.queryByText("Other details")).toBeNull();
+  expect(await draw({ sections: ["_other"] }, true)).toBe(true);
+  expect(await draw({}, false)).toBe(true); // a client admin
 });
 
 test("`sections` keeps only those sections; no values says so", async () => {
@@ -69,12 +96,12 @@ test("a multi-select as chips, a range with its length, a percent, a rating, an 
           key: "site",
           title: "Site",
           fields: [
-            { key: "facilities", label: "Facilities", type: "multi_select", value: ["parking", "signage"], since: null, property: facilities },
-            { key: "lock_in", label: "Lease lock-in", type: "date_range", value: { from: "2027-04-01", to: "2030-03-31" }, since: null },
-            { key: "escalation", label: "Rent escalation", type: "percent", value: 5, since: null },
-            { key: "footfall", label: "Footfall potential", type: "rating", value: 4, since: null },
-            { key: "addr", label: "Site address", type: "address", value: { text: "12 SV Road, Mumbai, Maharashtra 400058", pin: "400058" }, since: null },
-            { key: "old_addr", label: "Old address", type: "address", value: { text: "12th Main, Indiranagar" }, since: null },
+            { key: "facilities", label: "Facilities", type: "multi_select", value: ["parking", "signage"], since: null, can_correct: false, property: facilities },
+            { key: "lock_in", label: "Lease lock-in", type: "date_range", value: { from: "2027-04-01", to: "2030-03-31" }, since: null, can_correct: false },
+            { key: "escalation", label: "Rent escalation", type: "percent", value: 5, since: null, can_correct: false },
+            { key: "footfall", label: "Footfall potential", type: "rating", value: 4, since: null, can_correct: false },
+            { key: "addr", label: "Site address", type: "address", value: { text: "12 SV Road, Mumbai, Maharashtra 400058", pin: "400058" }, since: null, can_correct: false },
+            { key: "old_addr", label: "Old address", type: "address", value: { text: "12th Main, Indiranagar" }, since: null, can_correct: false },
           ],
         },
       ],
@@ -99,8 +126,8 @@ test("a currency reads ₹25,00,000", async () => {
           key: "site",
           title: "Site",
           fields: [
-            { key: "rent", label: "Monthly rent", type: "currency", value: 2500000, since: null, property: { type: "number", "x-zm-type": "currency" } },
-            { key: "capex", label: "Capex", type: "currency", value: 150000.5, since: null },
+            { key: "rent", label: "Monthly rent", type: "currency", value: 2500000, since: null, can_correct: false, property: { type: "number", "x-zm-type": "currency" } },
+            { key: "capex", label: "Capex", type: "currency", value: 150000.5, since: null, can_correct: false },
           ],
         },
       ],
@@ -119,9 +146,9 @@ test("a carpet area reads 1,200 sq ft and a computed lease 3 years", async () =>
           key: "site",
           title: "Site",
           fields: [
-            { key: "carpet_area", label: "Carpet area", type: "number", value: 1200, since: null, property: { type: "number", "x-zm-type": "number", "x-zm-unit": "sq_ft" } },
-            { key: "lease", label: "Lease", type: "computed", value: 3, since: null, property: null, unit: "years" },
-            { key: "floors", label: "Floors", type: "number", value: 1200, since: null },
+            { key: "carpet_area", label: "Carpet area", type: "number", value: 1200, since: null, can_correct: false, property: { type: "number", "x-zm-type": "number", "x-zm-unit": "sq_ft" } },
+            { key: "lease", label: "Lease", type: "computed", value: 3, since: null, can_correct: false, property: null, unit: "years" },
+            { key: "floors", label: "Floors", type: "number", value: 1200, since: null, can_correct: false },
           ],
         },
       ],
@@ -153,7 +180,7 @@ test("S3-53: the history icon opens the field's timeline, old → new", async ()
 });
 
 test("S3-55: a step-form date range's history reads by its type, not as JSON", async () => {
-  const lockIn = { key: "lock_in", label: "Lease lock-in", type: "date_range", value: { from: "2027-05-01", to: "2030-04-30" }, since: null };
+  const lockIn = { key: "lock_in", label: "Lease lock-in", type: "date_range", value: { from: "2027-05-01", to: "2030-04-30" }, since: null, can_correct: false };
   const history = {
     entries: [{ field: "lock_in", label: "Lease lock-in", at: "2026-10-21T09:00:00Z", old: { from: "2027-04-01", to: "2030-03-31" }, new: lockIn.value, by: "u-1", by_name: "Asha", step: "legal_lease", step_name: "Lease", source: "submission" }],
   };
@@ -191,10 +218,10 @@ test("S3-61: Correct value needs a reason and shows the routing warning", async 
   const calls = drawPage(overview(), {
     path: PATH,
     routes: {
-      "GET /app/cases/MX-0001": () => sampleCase({ can_correct: true }),
+      "GET /app/cases/MX-0001": () => correctable(sampleCase(), "city"),
       "GET /app/cases/MX-0001/fields/city/correct/preview": (req) => {
         asked.push(new URL(req.url).searchParams.get("value") ?? "");
-        return { routing: true, already_ran: ["Legal"], warning: "The case already went to Legal based on the old value. Use Repair to move it." };
+        return { routing: true, already_ran: ["Legal"], warning: "Rules in Legal already went by the old value. Use Repair to move the case." };
       },
       "POST /app/cases/MX-0001/fields/city/correct": (req) => {
         sent.push(req);
@@ -213,7 +240,7 @@ test("S3-61: Correct value needs a reason and shows the routing warning", async 
   expect(asked).toEqual([]);
   await user.type(within(dialog).getByRole("textbox", { name: /Reason/ }), "typo in LOI");
   await user.click(within(dialog).getByRole("button", { name: "Confirm" }));
-  expect(await within(dialog).findByText(/Use Repair to move it/)).toBeDefined(); // the warning waits for a second Confirm
+  expect(await within(dialog).findByText(/Use Repair to move the case/)).toBeDefined(); // the warning waits for a second Confirm
   expect(asked).toEqual(['"Pune"']);
   expect(sent).toHaveLength(0);
   await user.click(within(dialog).getByRole("button", { name: "Confirm" }));
@@ -222,18 +249,18 @@ test("S3-61: Correct value needs a reason and shows the routing warning", async 
   expect(await post?.clone().json()).toEqual({ value: "Pune", reason: "typo in LOI" });
 });
 
-test("a refused correction keeps the dialog open with the field's error; documents and users without can_correct have no menu", async () => {
+test("a refused correction keeps the dialog open with the field's error; a field the user may not correct has no menu", async () => {
   const user = userEvent.setup();
   drawPage(overview(), {
     path: PATH,
     routes: {
-      "GET /app/cases/MX-0001": () => ({ ...withDocuments(), can_correct: true }),
+      "GET /app/cases/MX-0001": () => correctable(withDocuments(), "city"),
       "GET /app/cases/MX-0001/fields/city/correct/preview": () => ({ routing: false, already_ran: [], warning: null }),
       "POST /app/cases/MX-0001/fields/city/correct": () => problem(422, [{ path: "/value", message: "No change" }]),
     },
   });
   await screen.findByText("Signed LOI");
-  expect(screen.queryByRole("button", { name: "Options for GST certificate" })).toBeNull(); // a document: replaced through its slot
+  expect(screen.getAllByRole("button", { name: /^Options for/ })).toHaveLength(1); // issue 476: City's, not its neighbours'
   await user.click(await screen.findByRole("button", { name: "Options for City" }));
   await user.click(await screen.findByRole("menuitem", { name: "Correct value" }));
   const dialog = await screen.findByRole("dialog", { name: "Correct value: City" });
@@ -249,22 +276,37 @@ test("without can_correct there is no menu", async () => {
   expect(screen.queryByRole("button", { name: /Options for/ })).toBeNull();
 });
 
-// monthly_rent is a currency field of a step form (site_details), so it sits in `_other`, not in the start form
+// monthly_rent is a currency field of a step form (site_details): the step's own section, after the start form's
 const withStepRent = () =>
-  sampleCase({
-    can_correct: true,
-    sections: [
-      ...sampleCase().sections,
-      {
-        key: "_other",
-        title: "Other details",
-        fields: [
-          { key: "monthly_rent", label: "Monthly rent", type: "currency", value: 120000, since: null },
-          { key: "rent_total", label: "Rent total", type: "computed", value: 1440000, since: null },
-        ],
-      },
-    ],
-  });
+  correctable(
+    sampleCase({
+      sections: [
+        ...sampleCase().sections,
+        {
+          key: "step.site_details",
+          title: "Fill site details",
+          fields: [
+            { key: "monthly_rent", label: "Monthly rent", type: "currency", value: 120000, since: null, can_correct: false },
+            { key: "rent_total", label: "Rent total", type: "computed", value: 1440000, since: null, can_correct: false },
+          ],
+        },
+      ],
+    }),
+    "monthly_rent",
+  );
+
+test("issue 476: what a step filled in shows under its name, with its history; `_steps` keeps only those", async () => {
+  const routes = { "GET /app/cases/MX-0001": withStepRent };
+  const headings = () => screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent);
+  drawPage(overview(), { path: PATH, routes });
+  await screen.findByText("Monthly rent");
+  expect(headings()).toEqual(["Site", "Fill site details"]);
+  expect(screen.getByRole("button", { name: "History of Monthly rent" })).toBeDefined();
+  cleanup();
+  drawPage(overview({ sections: ["_steps"] }), { path: PATH, routes });
+  await screen.findByText("Monthly rent");
+  expect(headings()).toEqual(["Fill site details"]);
+});
 
 test("S3-61: a step-form currency field is corrected as a number, and a computed one has no menu", async () => {
   const user = userEvent.setup();
@@ -297,7 +339,6 @@ test("S3-61: a step-form select is corrected from the options its property carri
     routes: {
       "GET /app/cases/MX-0001": () =>
         sampleCase({
-          can_correct: true,
           sections: [
             {
               key: "_other",
@@ -309,6 +350,7 @@ test("S3-61: a step-form select is corrected from the options its property carri
                   type: "select",
                   value: "high_street",
                   since: null,
+                  can_correct: true,
                   property: { type: "string", enum: ["high_street", "mall"], "x-zm-type": "select", "x-zm-options": [{ id: "high_street", label: "High street" }, { id: "mall", label: "Mall" }] },
                 },
               ],
@@ -332,7 +374,7 @@ test("S3-61: a step-form select is corrected from the options its property carri
 
 test("correcting a person offers the people that field may name on this case (issue 508)", async () => {
   const user = userEvent.setup();
-  const base = sampleCase({ can_correct: true });
+  const base = correctable(sampleCase(), "city");
   const sections = base.sections.map((s) => ({ ...s, fields: s.fields.map((f) => (f.key === "city" ? { ...f, type: "user", label: "Lead", value: null, property: { type: "string", "x-zm-type": "user", "x-zm-pick-from": [{ region_from: "zone" }] } } : f)) }));
   const calls = drawPage(overview(), {
     path: PATH,

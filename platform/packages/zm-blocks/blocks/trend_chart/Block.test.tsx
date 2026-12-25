@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { expectNoAxeViolations } from "@zm/ui/test";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { AppUi, UiPage } from "../../src";
-import type { CaseRow } from "../../src/cases";
+import type { CaseRow, KpiValue } from "../../src/cases";
 import { problem, sampleCases, sampleUi } from "../../src/test";
 import { drawPage } from "../../src/test/render";
 import { caseTrend, kpiTrend } from "./trend";
@@ -114,6 +114,16 @@ test("a KPI's monthly series, named by the KPI", async () => {
   await waitFor(() => expect(summary()).toBe("9 in the last 12 months"));
   expect(calls.every((r) => !r.url.includes("/app/cases"))).toBe(true);
   expect(kpiTrend(undefined, 3, NOW).points).toEqual([]);
+});
+
+test("a month a KPI has no figure for (an average of nothing) is a gap, not 0", async () => {
+  const series = [null, 40, null, 50].map((value, i) => ({ period: ymd(i - 3).slice(0, 8) + "01", value }));
+  const kpi = { key: "rent", label: "Average rent", type: "average", unit: "currency", value: 50, previous: null, series, stages: [], scope: "mine", scopes: ["mine"], departments: [] } as unknown as KpiValue;
+  expect(kpiTrend(kpi, 12, NOW).points.map((p) => p.done)).toEqual([null, 40, null, 50]);
+  const none = { ...kpi, value: null, series: series.map((p) => ({ ...p, value: null })) };
+  drawPage(page({ measure: { kpi: "rent" } }), { ui, routes: { "GET /app/kpis": () => [none] } });
+  expect(await screen.findByText("Nothing in the last 12 months yet", {}, { timeout: 10_000 })).toBeDefined();
+  expect(summary()).toBe("— in the last 12 months");
 });
 
 test("a KPI over more than the viewer's own cases says whose, in its caption and its summary (ADR-002)", async () => {
