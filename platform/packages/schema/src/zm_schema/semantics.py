@@ -1923,6 +1923,17 @@ def semantic_errors(
                         " for the step it goes to, or for the stage",
                     )
 
+    def check_undoes(stage: Stage, step: str, at: str) -> None:
+        """Issue 525: a clean-up step undoes a task of its own stage that can go its normal way on
+        (its mark sits there, as a milestone's)."""
+        items = (i for i, _, _ in stage_items(stage.tasks, "", Place(())))
+        task = next((i for i in items if isinstance(i, Task) and i.id == step), None)
+        if task is None:
+            err(at, f"stage '{stage.key}' has no step '{step}'")
+        elif task.outcomes and all(o.to is not None for o in task.outcomes):
+            to = ", ".join(dict.fromkeys(f"'{o.to}'" for o in task.outcomes))
+            err(at, f"every button of '{step}' leads elsewhere ({to}): name a step they lead to")
+
     def check_step_after(
         stage: Stage, t: Task, tp: str, own: Mapping[int, Stage], flow: Flow | Subflow
     ) -> None:
@@ -2336,6 +2347,9 @@ def semantic_errors(
                     err(join(tp, "id"), f"task id '{t.id}' already used at {task_seen[t.id]}")
                 else:
                     task_seen[t.id] = join(tp, "id")
+            for ci, c in enumerate(stage.cleanup):
+                if c.undoes is not None:
+                    check_undoes(stage, c.undoes, join(sp, "cleanup", ci, "undoes"))
             tasks = list(stage_tasks(stage, sp))
             in_stage = {t.id: place for t, _, place in tasks}
             step_ids = set(in_stage) | starts
@@ -2795,6 +2809,7 @@ def semantic_errors(
                     before, decided = before | told_f, decided | told_d
                     mine = check_task(item, ip, before, decided)
                     if not item.holds_stage:  # issue 507: the steps after it don't wait for it
+                        passed[item.id] = before | mine, decided | {item.id}
                         continue
                     before |= mine
                     decided.add(item.id)
@@ -2854,8 +2869,23 @@ def semantic_errors(
                         runs_after,
                     )
                 done_f, done_d = walk(stage.tasks, join(sp, "tasks"), before, decided)
-                # issue 247: cleanup runs once the stage finished: it sees what the stage did
-                walk(stage.cleanup, join(sp, "cleanup"), done_f, done_d)
+                # issue 247: cleanup runs once the stage finished: it sees what the stage did. A
+                # step that undoes one (issue 525) may run earlier: it sees what was there once that
+                # was done, and what the clean-up steps surely done before it filled
+                seen = {None: (done_f, done_d)}
+                fills: dict[str, set[str]] = {}
+                sure = None
+                if len({c.undoes for c in stage.cleanup}) > 1:
+                    from zm_schema.reach import surely_cleaned
+
+                    sure = surely_cleaned(doc, stage)
+                for ci, c in enumerate(stage.cleanup):
+                    f, d = seen.get(c.undoes) or passed.get(c.undoes or "", (done_f, done_d))
+                    for b in stage.cleanup[:ci]:
+                        if b.undoes != c.undoes and sure and sure(b, c):
+                            f, d = f | fills[b.id], d | {b.id}
+                    fills[c.id] = check_task(c, join(sp, "cleanup", ci), f, d)
+                    seen[c.undoes] = f | fills[c.id], d | {c.id}
                 for wi, w in enumerate(stage.watch):
                     wp = join(sp, "watch", wi)
                     read = check_watch(w, wp, unseen)

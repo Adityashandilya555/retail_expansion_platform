@@ -49,7 +49,7 @@ from zm_api.step_gates import waiting
 from zm_api.triggers import TriggerOut
 from zm_api.words import deadline_words
 from zm_compiler import ESCALATION_TASK
-from zm_compiler.compile import route_end, step_unmet, unruled_node
+from zm_compiler.compile import cleanup_marks, route_end, step_unmet, unruled_node
 from zm_schema import approvals as policy
 from zm_schema import flat_stages, group_id
 from zm_schema.blocks import stage_steps, steps_in, tasks_in
@@ -969,6 +969,23 @@ async def with_inner_activities(
         if called and str(a.get("activityId", "")).removeprefix("call_") in uses:
             inner += await ctx.operaton.history_activities(str(called))
     return [*activities, *inner]
+
+
+async def without_idle_cleanups(
+    ctx: ClientContext, activities: list[Json], stages: Iterable[Mapping[str, Any]]
+) -> list[Json]:
+    """`activities` without the ended clean-ups that opened no step: one that names the steps it
+    undoes (issue 525) runs at every close, and has nothing to do when none of them was done. By
+    what its process did, as the stage of an imported or moved case may never have run here."""
+    named = {f"cleanup-{s['key']}" for s in stages if cleanup_marks(s)}
+    out: list[Json] = []
+    for a in activities:
+        run = a.get("calledProcessInstanceId")
+        if a.get("activityId") in named and a.get("endTime") and run:
+            if not await ctx.operaton.history_activities(str(run), "userTask"):
+                continue
+        out.append(a)
+    return out
 
 
 SAME_MOMENT = timedelta(seconds=5)
@@ -2016,6 +2033,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
         )
     ).get(case.process_instance_id, {})
     activities = [a for i in ids for a in await ctx.operaton.history_activities(i)]
+    activities = await without_idle_cleanups(ctx, activities, stored["stages"])
     if uses := uses_of(flow_def):
         variables = await with_sub_flow_marks(ctx, variables, activities, workflow, stored)
         activities = await with_inner_activities(ctx, activities, uses)

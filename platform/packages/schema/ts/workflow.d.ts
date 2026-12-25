@@ -779,12 +779,13 @@ export interface Stage {
    * Steps that undo this stage's work if the case closes (or is rejected or withdrawn) after the
    * stage finished, e.g. refund a deposit (issue 247). Each stage's steps run in order; the cleanup
    * of every finished stage opens at the same time, and the case ends once all are done. A stage
-   * still running at the close gets none; a stage an `end_stage` reject ended did finish, so it
-   * gets its cleanup; a stage that ran twice (moved back) gets it twice. A flow's own stages
+   * still running at the close gets only the steps that name a step it did (`undoes`, issue 525);
+   * a stage an `end_stage` reject ended did finish, so it gets its cleanup; a stage that ran twice
+   * (moved back) gets it twice, or once where a step has `undoes`. A flow's own stages
    * only, and a cleanup step can't close the case or end a stage. It is a step like any other: a
    * `skip_if` leaves it out when there is nothing to undo, e.g. no token was paid (issue 524).
    */
-  cleanup?: Task[];
+  cleanup?: CleanupTask[];
 }
 /**
  * A whole stage in another's `after`, saying what it needs (issue 546); its bare key is the
@@ -1644,6 +1645,102 @@ export interface WatchThen {
 export interface WatchNotice {
   to: "performer" | "initiator" | "holders_manager" | DeptLevel | RolePerformer | FieldPerformer;
   channel: "email" | "in_app";
+}
+/**
+ * A step that undoes a stage's work once the case closes (issue 247).
+ */
+export interface CleanupTask {
+  id: string;
+  name: string;
+  performer: LevelPerformer | InitiatorPerformer | FieldAssignee | PeopleFromFieldPerformer | RolePerformer;
+  form?: string | null;
+  /**
+   * Read-only fields from earlier steps shown on this task.
+   */
+  show?: string[];
+  /**
+   * Those of `show` that may not be filled yet when this step opens, e.g. by a step of a stage
+   * still running beside (issue 483): each reads "Not filled yet" until it is. Without this,
+   * `show` takes only fields filled before.
+   */
+  show_unfilled?: string[];
+  outcomes?: Outcome[];
+  approval?: Approval | null;
+  skip_if?:
+    | (
+        | FieldCondition
+        | SumCondition
+        | CountCondition
+        | AllOf
+        | AnyOf
+        | NotOf
+        | InitiatorAtLeastRule
+        | InitiatorInRule
+        | OutcomeRule
+        | StageRule
+        | RuleOutputRule
+        | LegacyRule
+      )
+    | null;
+  route?: Route[];
+  /**
+   * Due date, reminders, escalation and breach of the performer's step (#219).
+   */
+  sla?: Sla | null;
+  /**
+   * None: Operaton's default, 50 (#250).
+   */
+  priority?: ("low" | "normal" | "high" | "urgent") | PriorityRule | null;
+  /**
+   * False: nobody may ask a colleague to help with this step (#232).
+   */
+  delegable?: boolean;
+  /**
+   * Who sees the answers saved but not submitted yet (issue 478): `holder` only whoever holds the
+   * step, `holder_and_supervisors` also those who may reassign it, `step_group` also the people the
+   * step is offered to.
+   */
+  draft_visible_to?: "holder" | "holder_and_supervisors" | "step_group";
+  /**
+   * What the form opens with when the step comes back to be done again (issue 474):
+   * `previous_answers` what was last submitted on it, `latest_values` what the case holds now for
+   * its fields, `empty` nothing.
+   */
+  on_return?: "previous_answers" | "latest_values" | "empty";
+  /**
+   * A key of the flow's `statuses`: the case shows it once the task completes (#231).
+   */
+  sets_status?: string | null;
+  /**
+   * What this step waits for once the case gets to it (issue 548), as a stage's `after`: steps
+   * or whole stages of the flow, its own stage's other steps too. The step before it in its lane
+   * still comes first: steps that wait only for their own triggers go in lanes of their own. Not in
+   * a for-each or a sub-flow, nor on a watch's, a cleanup or a broadcast step.
+   */
+  after?: (string | StageRef | StepRef | AnyTrigger)[];
+  /**
+   * What happens when a trigger in `after` can no longer be met, as a stage's: `skip` this step,
+   * `start` it anyway, `wait` for someone to start it, or reject the case.
+   */
+  if_not_met?: ("skip" | "start" | "wait") | NotMetReject | null;
+  /**
+   * False: a side step (issue 507). The case goes on past it as it opens, and its stage ends
+   * without it.
+   */
+  holds_stage?: boolean;
+  /**
+   * What happens to a side step still open when its stage ends: it may still be done until the
+   * case ends (`stay_open`), it is closed (`close`), or the case waits for it before it completes
+   * (`move_to_case`).
+   */
+  at_stage_end?: "stay_open" | "close" | "move_to_case";
+  /**
+   * The step of the stage it undoes, e.g. the payment its refund gives back (issue 525): it
+   * opens if that step was done, whether or not the stage had finished. Done: it went its normal
+   * way on (its approval passed); in a for-each, for any item. Null: it opens if the stage had
+   * finished.
+   */
+  undoes?: string | null;
 }
 export interface SubflowUse {
   /**

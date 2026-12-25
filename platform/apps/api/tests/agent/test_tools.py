@@ -5156,6 +5156,16 @@ def test_the_task_tools_find_a_cleanup_step(held: SimpleNamespace) -> None:
     uses = tools._department_uses(held.doc, "management")
     assert "task refund_deposit (performer)" in uses  # it names the step now, not only its stage
 
+    # issue 525: what a step undoes is `set_cleanup`'s to say, and to take back
+    done = stage(held.doc, "bd_loi")["tasks"][0]["id"]
+    now = {**REFUND_STEP, "form": "refund_deposit"}
+    ok("set_cleanup", {**at, "steps": [{**now, "undoes": done}, ledger]})
+    assert cleanup()[0] == {**step, "undoes": done}
+    no = call(held, "set_cleanup", sent("set_cleanup", {**at, "steps": [{**now, "undoes": "x"}]}))
+    assert no["ok"] is False and "has no step 'x'" in str(no)
+    ok("set_cleanup", {**at, "steps": [now, ledger]})
+    assert cleanup()[0] == step
+
     # `form: null` takes the form off, and only that
     bare = tools.CleanupIn(**at, steps=[REFUND_STEP, ledger], draft_sha256=READ)
     assert REFUND_STEP["form"] is None
