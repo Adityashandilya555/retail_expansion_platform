@@ -26,7 +26,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from zm_api import case_controls, cases, hooks, settings, tasks, triggers
+from zm_api import case_controls, cases, hooks, settings, step_gates, tasks, triggers
 from zm_api.errors import ApiError, BadRequest, EngineMessage, FormInvalid
 from zm_api.operaton import OperatonClient, OperatonError
 from zm_api.words import approver_words, rule_words, who_words
@@ -37,6 +37,7 @@ from zm_compiler.compile import (
     connector_error,
     connector_topic,
     milestone_flag,
+    step_gate,
     step_ref,
 )
 from zm_schema import approvals as policy
@@ -446,12 +447,20 @@ class _Case:
             for a in after_triggers(st.get("after") or [])
             if after_step(a)
         ]
-        """The step triggers (#409) whose stage hasn't started yet."""
-        self.skips = {
-            st["key"] for st in own["stages"] if st.get("if_not_met") in ("skip", "start")
-        }
-        """The stages a failed trigger skips or starts; another waits, or rejects the case (issue
-        546): it never starts."""
+        """The step triggers (#409) whose stage hasn't started yet, or whose step (issue 548:
+        `<stage>/<step>`), but for those of the step's own stage."""
+        steps_of = step_gates.waiting(workflow, flow_key).items()
+        inner = [(k, f"{k}/{t['id']}", t) for k, (_, ts) in steps_of for t in ts]
+        self.pending += [
+            (key, step_ref(a, workflow.get("schema_version")))
+            for k, key, t in inner
+            for a in after_triggers(t["after"])
+            if after_step(a) and a["stage"] != k
+        ]
+        entries = [*((st["key"], st) for st in own["stages"]), *((key, t) for _, key, t in inner)]
+        self.skips = {k for k, e in entries if e.get("if_not_met") in ("skip", "start")}
+        """The stages and steps a failed trigger skips or starts; another waits, or rejects the
+        case (issue 546): it never starts."""
         self.triggers: list[str] = []
 
     def check_budget(self) -> None:
@@ -474,6 +483,7 @@ class _Case:
                  for n in (f"m_{key}", f"m_{ref.stage}", milestone_flag(ref))}  # fmt: skip
         found = await self.engine.history_variables([self.main_id], sorted(names))
         held = {v["name"]: v.get("value") for v in found}
+        held |= await self._steps_begun({key for key, _ in self.pending if "/" in key})
         for key, ref in list(self.pending):
             over = held.get(f"m_{ref.stage}") in ("done", "skipped")
             if held.get(f"m_{key}") is None and (
@@ -488,6 +498,23 @@ class _Case:
             if end:
                 tid = trigger_id("", key, ref.stage, ref.step, ref.outcome)
                 self.triggers.append(f"{tid.removeprefix('trigger::')}:{end}")
+
+    async def _steps_begun(self, keys: set[str]) -> dict[str, str]:
+        """Issue 548: `m_<stage>/<step>` for each of these steps that is past its gate."""
+        if not keys:
+            return {}
+        out: dict[str, str] = {}
+        for call in await self.engine.history_activities(self.main_id):
+            stage = str(call["activityId"]).removeprefix("call_")
+            mine = {step_gate(k.split("/")[1]): k for k in keys if k.startswith(f"{stage}/")}
+            if not mine or not call.get("calledProcessInstanceId"):
+                continue
+            for a in await self.engine.history_activities(
+                call["calledProcessInstanceId"], "intermediateConditional"
+            ):
+                if (key := mine.get(a["activityId"])) and a.get("endTime"):
+                    out[f"m_{key}"] = "begun"
+        return out
 
     async def _continue(self, definitions: Sequence[str]) -> None:
         for _ in range(50):
@@ -1051,6 +1078,10 @@ def _task(
     version: int = policy.ALLOW_SELF_FROM,
 ) -> list[str]:
     out = [f"{pad}- {t['name']}: {who_words(t['performer'], fields, names)}"]
+    if t.get("after"):  # issue 548
+        how = t.get("if_not_met")
+        fails = f" (if that can't happen: {_not_met(how, t['name'])})" if how else ""
+        out.append(f"{pad}  waits for {', '.join(map(after_words, t['after']))}{fails}")
     if t.get("skip_if"):
         out.append(f"{pad}  skipped if {rule_words(t['skip_if'], fields, names, steps)}")
     for o in t.get("outcomes") or []:
@@ -1183,14 +1214,14 @@ def explain(workflow: Mapping[str, Any], flow_key: str) -> str:
     return "\n".join(lines)
 
 
-def _not_met(how: str | Mapping[str, Any], stage: str) -> str:
-    """A stage's `if_not_met` (issue 546) in words."""
+def _not_met(how: str | Mapping[str, Any], name: str) -> str:
+    """The `if_not_met` of the stage (issue 546) or step (issue 548) `name`, in words."""
     if isinstance(how, Mapping):
         return f'the case is rejected, "{how["reason"]}"'
     return {
-        "skip": f"{stage} is skipped",
-        "start": f"{stage} starts anyway",
-        "wait": f"{stage} waits until someone starts it",
+        "skip": f"{name} is skipped",
+        "start": f"{name} starts anyway",
+        "wait": f"{name} waits until someone starts it",
     }[how]
 
 

@@ -121,7 +121,7 @@ test("the comment's hint names a decision once, however many steps it can send b
 });
 
 test("issue 503: approving one's own work needs the reason, whatever the decision", async () => {
-  const why = { ...APPR.properties[COMMENT], title: "Reason", description: "Say why you may", minLength: 1 };
+  const why = { ...APPR.properties[COMMENT], title: "Reason", description: "Say why you may", minLength: 1, pattern: "\\S" };
   const schema = { ...APPR, properties: { ...APPR.properties, [COMMENT]: why }, required: [...(APPR.required ?? []), COMMENT] } as FormSchema;
   const { user, onSubmit, container } = render({ schema });
   const reason = screen.getByRole("textbox", { name: /^Reason/ });
@@ -131,6 +131,11 @@ test("issue 503: approving one's own work needs the reason, whatever the decisio
   await user.click(screen.getByRole("button", { name: "Approve" }));
   await waitFor(() => expect(document.activeElement).toBe(reason));
   expect(onSubmit).not.toHaveBeenCalled();
+  await user.type(reason, "   ");
+  await user.click(screen.getByRole("button", { name: "Approve" }));
+  expect(await screen.findByText("Required")).toBeDefined();
+  expect(onSubmit).not.toHaveBeenCalled();
+  await user.clear(reason);
   await user.type(reason, "I am the only one here");
   await user.click(screen.getByRole("button", { name: "Approve" }));
   await waitFor(() => expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ [OUTCOME]: "approve", [COMMENT]: "I am the only one here" })));

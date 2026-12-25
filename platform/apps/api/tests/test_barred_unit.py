@@ -266,7 +266,12 @@ def test_allow_with_a_reason_lets_them_approve_only_when_nobody_else_can(
     assert view.editable and view.read_only_reason is None and view.own_work
     comment = f"zm:{w.key}_comment"
     assert comment in view.form["schema"]["required"]  # the reason
-    assert view.form["schema"]["properties"][comment]["minLength"] == 1
+    for blank in ("", "   "):
+        with pytest.raises(errors.UnprocessableContent) as refused:
+            tasks._validate(view.form, {f"zm:{w.key}_outcome": "approve", comment: blank})
+        assert {"path": f"/{comment}", "message": "Required"} in [
+            {"path": e.path, "message": e.message} for e in refused.value.errors or []
+        ]
     assert w.pass_() == 0 and w.engine.groups == ["bd__L2"]
     monkeypatch.setattr(unreachable, "held", _held({"bd__L1", "bd__L2"}))
     assert asyncio.run(unreachable.causes(w.ctx)) == []  # someone can take it

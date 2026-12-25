@@ -250,3 +250,22 @@ def test_a_step_says_which_of_its_shown_fields_may_not_be_filled_yet() -> None:
     schema = compile(doc(data), "t").forms["b1"].schema
     assert schema["x-zm-show"] == ["score", "note"]
     assert schema["x-zm-show-unfilled"] == ["note"]
+
+
+def test_an_approval_that_stands_is_passed_only_when_a_repair_says_so() -> None:
+    """Issue 550: `if_reopened: keep` puts a way round the approval after the step, taken on the
+    flag a repair sets; without it the process is as it was."""
+    data = triggers("skip")
+    plain = compile(doc(data), "t").bpmn["zm_t__store_launch__a.bpmn"].decode()
+    assert "__kept" not in plain and "zm_keep_" not in plain
+    a2 = data["flows"][0]["stages"][0]["tasks"][0]["lanes"][1][0]
+    a2["approval"] = a2["approval"] | {"if_reopened": "keep"}
+    xml = unescape(compile(doc(data), "t").bpmn["zm_t__store_launch__a.bpmn"].decode())
+    assert 'id="a2__kept"' in xml and "zm_keep_a2" in xml and "a1__kept" not in xml
+
+
+def test_a_plain_trigger_with_if_reopened_waits_at_its_own_gate() -> None:
+    data = triggers("skip")
+    again = {"stage": "b", "needs": "ended", "if_reopened": "restart"}
+    data["flows"][0]["stages"][2]["after"] = [again]
+    assert 'id="after_c"' in main_of(data)

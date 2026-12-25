@@ -102,6 +102,7 @@ def with_reason(form: Mapping[str, Any], key: str) -> dict[str, Any]:
         "title": "Reason",
         "description": "You did this work and nobody else can approve it: say why you may",
         "minLength": 1,
+        "pattern": r"\S",  # not only spaces
     }
     return {
         **form,
