@@ -3,6 +3,7 @@ submit replaces what the first one saved, or is asked first (`FieldDef.on_confli
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from typing import Any
@@ -38,7 +39,7 @@ class _Pairs:
         self.found: dict[tuple[str, str], str] = {}
         """(where, field) → the warning."""
         self.ended: dict[int, set[tuple[str, str]]] = {}
-        """What `over` found for each stage, by its `id()`."""
+        """What `over` found for each stage, and `waited` for each step, by its `id()`."""
 
     def fills(self, step: Any) -> set[str]:
         """The fields a step saves an answer of that someone else's may differ from."""
@@ -70,17 +71,19 @@ class _Pairs:
                 " set the field's on_conflict to last_wins",
             )
 
-    def cross(self, groups: Sequence[Sequence[Step]]) -> None:
-        for i, group in enumerate(groups):
-            for b in group:
-                for a in (x for g in groups[:i] for x in g):
-                    self.clash(a, b)
-
-    def stage(self, st: Stage, p: str, sent: Sequence[Step] = ()) -> list[Step]:
-        """The stage's steps, those beside each other in it compared; `sent`, the
-        broadcasts that open in it, are beside everything there."""
+    def stage(
+        self, st: Stage, p: str, sent: Sequence[Step] = ()
+    ) -> tuple[list[Step], list[tuple[Step, Step]]]:
+        """The stage's steps, and those beside each other in it; `sent`, the broadcasts that open
+        in it, are beside everything there."""
         root = join(p, "tasks")
         items = list(stage_items(st.tasks, root, Place((root,))))
+        beside: list[tuple[Step, Step]] = []
+
+        def cross(groups: Sequence[Sequence[Step]]) -> None:
+            for i, group in enumerate(groups):
+                beside.extend((a, b) for b in group for g in groups[:i] for a in g)
+
         for item, path, _ in items:
             if isinstance(item, Parallel):
                 parts = [join(path, "lanes", i) for i in range(len(item.lanes))]
@@ -88,10 +91,10 @@ class _Pairs:
                 parts = [join(path, "branches", i) for i in range(len(item.branches))]
             else:
                 continue
-            self.cross([[s for s in items if s[1].startswith((f"{x}.", f"{x}["))] for x in parts])
+            cross([[s for s in items if s[1].startswith((f"{x}.", f"{x}["))] for x in parts])
         added = [[w] for w in (*watch_steps(st, p), *sent)]
-        self.cross([items, *added])
-        return [*items, *(w for one in added for w in one)]
+        cross([items, *added])
+        return [*items, *(w for one in added for w in one)], beside
 
     def stages(
         self,
@@ -107,22 +110,29 @@ class _Pairs:
         ]
         own = {s.key: s for s in entries}
         steps: dict[str, list[Step]] = {}
+        beside: list[tuple[str, Step, str, Step]] = []
         for i, s in enumerate(entries):
             if isinstance(s, Stage):
                 here = [step for b, step in sent if s.key in b.stages]
-                steps[s.key] = self.stage(s, join(p, "stages", i), here)
+                steps[s.key], pairs = self.stage(s, join(p, "stages", i), here)
+                beside += [(s.key, a, s.key, b) for a, b in pairs]
             else:
                 sub = self.doc.subflows.get(s.use)
                 steps[s.key] = (
                     self.stages(sub.stages, join("subflows", s.use), set()) if sub else []
                 )
-        over = {k: self.over(own, steps, k, early) for k in own}
         for i, one in enumerate(own):
             for two in list(own)[i + 1 :]:
-                for a in steps[one]:
-                    for b in steps[two]:
-                        if (one, a[1]) not in over[two] and (two, b[1]) not in over[one]:
-                            self.clash(a, b)
+                beside += [(one, a, two, b) for a in steps[one] for b in steps[two]]
+
+        def done(k: str, step: Step) -> set[tuple[str, str]]:
+            return self.over(own, steps, k, early) | self.waited(own, steps, k, step, early)
+
+        before = {(k, x[1]): done(k, x) for k, found in steps.items() for x in found}
+        for one, a, two, b in beside:
+            at, there = (one, a[1]), (two, b[1])
+            if at not in before[there] and there not in before[at]:
+                self.clash(a, b)
         return [x for one in steps.values() for x in one]
 
     def over(
@@ -137,9 +147,44 @@ class _Pairs:
         enough of its triggers share. A stage a start rule may open (#394) waits for none."""
         if key not in own or key in early:
             return set()
-        entry, found = own[key], set[tuple[str, str]]()
-        if id(entry) in self.ended:
-            return self.ended[id(entry)]
+        entry = own[key]
+        if id(entry) not in self.ended:
+            self.ended[id(entry)] = set()  # a draft whose stages wait for each other ends here
+            self.ended[id(entry)] = self.met(own, steps, entry, early)
+        return self.ended[id(entry)]
+
+    def waited(
+        self,
+        own: Mapping[str, Stage | SubflowUse],
+        steps: Mapping[str, list[Step]],
+        key: str,
+        step: Step,
+        early: set[str],
+    ) -> set[tuple[str, str]]:
+        """What is surely over once `step` of stage `key` opens, by its own `after` (issue 548) and
+        that of the steps it comes after. One of those in a branch may not have run."""
+        item, path, place = step
+        if id(item) in self.ended:
+            return self.ended[id(item)]
+        self.ended[id(item)] = set()
+        found = set[tuple[str, str]]()
+        for x, at, there in steps[key]:
+            if not getattr(x, "after", None):
+                continue
+            if x is item or (sure(at, path) and comes_after(path, place, at, there)):
+                found |= self.met(own, steps, x, early)
+        self.ended[id(item)] = found
+        return found
+
+    def met(
+        self,
+        own: Mapping[str, Stage | SubflowUse],
+        steps: Mapping[str, list[Step]],
+        entry: Stage | SubflowUse | Task,
+        early: set[str],
+    ) -> set[tuple[str, str]]:
+        """What is surely over once the triggers of `entry` let it start."""
+        found = set[tuple[str, str]]()
         for a in entry.after:
             if not isinstance(a, AnyTrigger):
                 found |= self.past(own, steps, a, early)
@@ -149,7 +194,6 @@ class _Pairs:
             if entry.if_not_met in ("start", "wait"):  # or it runs once too many have failed
                 spare = max(spare, a.at_least - 1)
             found |= {x for x, n in each.items() if n > spare}
-        self.ended[id(entry)] = found
         return found
 
     def past(
@@ -166,12 +210,20 @@ class _Pairs:
         if not isinstance(trigger, StepRef):
             return found | {(before, path) for _, path, _ in there}
         for ref in (s for s in there if getattr(s[0], "id", None) == trigger.step):
+            found |= self.waited(own, steps, before, ref, early)
             found |= {(before, ref[1])} | {
                 (before, path)
                 for _, path, place in there
                 if comes_after(ref[1], ref[2], path, place)
             }
         return found
+
+
+def sure(at: str, path: str) -> bool:
+    """Whether the step at `at` ran for sure if the one after it, at `path`, opens: it is in no
+    branch of a decision that the other isn't in."""
+    here = [at[: m.end()] for m in re.finditer(r"\.(?:branches\[\d+\]|otherwise)", at)]
+    return all(path.startswith(x) for x in here)
 
 
 def shared_fields(doc: WorkflowV1) -> list[Error]:

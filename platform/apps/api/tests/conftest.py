@@ -58,6 +58,26 @@ def no_pauses(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(pauses, "by_code", none)
 
 
+@pytest.fixture(autouse=True)
+def no_reworks(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The fake databases hold no case a repair paused a stage of (issue 550), and no answers saved
+    on a step it cancelled."""
+    if request.node.get_closest_marker("integration") or "real_reworks" in request.fixturenames:
+        return
+    from zm_api import rework, step_drafts
+
+    async def none(*_: object) -> None:
+        return None
+
+    monkeypatch.setattr(rework, "paused", none)
+    monkeypatch.setattr(step_drafts, "unsent", none)
+
+
+@pytest.fixture
+def real_reworks() -> None:
+    """Asks `no_reworks` to leave them as they are."""
+
+
 @pytest.fixture
 def real_uniques() -> None:
     """Asks `no_unique_rules` to leave `zm_api.uniques` as it is."""

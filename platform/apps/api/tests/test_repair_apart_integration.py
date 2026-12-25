@@ -97,6 +97,7 @@ def repair_move(
                 db=NoDb(), operaton=operaton, client=SimpleNamespace(slug="test")
             )
             found = await repair.plan(ctx, case, "move", "legal", branches)
+            await repair._take_back(ctx, case, found.redo.marks, {})  # as `repair` does, first
             await operaton.modify(found.instance_id, found.instructions, "test issue 410")
             return found
         finally:
@@ -144,7 +145,7 @@ def test_a_move_back_to_a_milestones_stage_keeps_the_gated_stage_running(
     eventually(lambda: open_keys(world.rest, key), lambda k: k == ["build", "register"])
     found = repair_move(world, world.new, key, None, monkeypatch)
     assert [c["stage"] for c in found.cancelled] == ["legal"]
-    assert "Fit-out has already started; moving Legal back won't stop it" in found.notes
+    assert "Fit-out has already started and keeps going" in found.notes
     two = eventually(lambda: open_keys(world.rest, key), lambda k: len(k) == 2)  # #261: async
     assert two == ["build", "sign_loi"]
     finish(world.rest, key, world.main)
@@ -160,7 +161,7 @@ def test_a_gated_stage_cancelled_by_name_starts_again_at_its_gate(
     assert found.starts == ["legal", "fitout"]
     assert {"type": "startBeforeActivity", "activityId": "after_fitout"} in found.instructions
     assert "Fit-out starts again from its beginning" in found.notes
-    # Sign LOI's mark is never unset, so the gate passes at once: Fit-out runs again
-    two = eventually(lambda: open_keys(world.rest, key), lambda k: len(k) == 2)  # #261: async
-    assert two == ["build", "sign_loi"]
+    # Sign LOI's mark is taken back (issue 550), so Fit-out waits for it to be signed again
+    one = eventually(lambda: open_keys(world.rest, key), lambda k: k == ["sign_loi"])
+    assert one == ["sign_loi"]
     finish(world.rest, key, world.main)

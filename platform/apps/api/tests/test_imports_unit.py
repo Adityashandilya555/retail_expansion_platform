@@ -89,6 +89,8 @@ def test_a_started_case_holds_the_marks_of_the_steps_behind_it() -> None:
     }
     stages[2]["after"] = [{"any": stages[2]["after"]}]  # issue 547
     assert imports.done_marks(workflow, "f", done)["zm_ok_sign_loi"] == "true"
+    stages[1]["tasks"] = [{"id": "draw", "after": stages[2].pop("after")}]  # issue 548: a step
+    assert imports.done_marks(workflow, "f", done)["zm_ok_sign_loi"] == "true"
 
 
 STATUSES = {

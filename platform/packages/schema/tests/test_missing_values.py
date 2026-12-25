@@ -589,6 +589,42 @@ def test_a_stage_after_some_of_several_runs_beside_the_others() -> None:
     assert told(1) == []
 
 
+def test_a_step_that_waits_for_another_is_not_open_with_it() -> None:
+    """Issue 548: a step's own `after`, in a stage beside or in a lane of the same one."""
+
+    def waits(sid: str, *after: Any, **more: Any) -> Doc:
+        triggers = [x if "any" in x else {"needs": "ended"} | x for x in after]
+        return step(sid, "amount", after=triggers, **more)
+
+    a, x, start = {"stage": "s1", "step": "a"}, {"stage": "s1", "step": "x"}, [step("w")]
+    first = {"tasks": [A, step("x", "note")], "after": ["s0"]}
+
+    def beside(*last: Any) -> list[str]:
+        return clashes(build(start, first, {"tasks": list(last), "after": ["s0"]}))
+
+    assert len(beside(B)) == 1
+    assert beside(waits("b", a)) == []
+    assert beside(waits("b", x)) == []  # `a` comes before `x`
+    assert beside(waits("b", {"stage": "s1"})) == []
+    assert beside(step("c", None, after=[{**a, "needs": "ended"}]), B) == []  # as `b` after it
+    assert len(beside(B, step("c", None, after=[{**a, "needs": "ended"}]))) == 1
+
+    # in a branch, `c` may not have run, and so not have waited
+    c = step("c", None, after=[{**a, "needs": "ended"}])
+    maybe = decision("first") | {"branches": [{"label": "C", "when": BRANCH, "steps": [c]}]}
+    assert len(beside(maybe, B)) == 1
+
+    # some of several: only what each way to meet it is past
+    other = {"stage": "s0", "step": "w"}
+    assert len(beside(waits("b", {"any": [a, x]}, if_not_met="skip"))) == 0
+    assert len(beside(waits("b", {"any": [a, other]}, if_not_met="skip"))) == 1
+
+    # lanes of one stage
+    mine = {"stage": "s0", "step": "a"}
+    lanes = LANES | {"lanes": [[A], [waits("b", mine)]]}
+    assert clashes(build([lanes])) == []
+
+
 def test_a_broadcast_is_beside_its_stages() -> None:
     doc = build([A], [step("c", "note")])
     doc["flows"][0]["broadcasts"] = [
