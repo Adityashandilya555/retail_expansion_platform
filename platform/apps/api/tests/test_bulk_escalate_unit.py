@@ -541,6 +541,9 @@ def test_nobody_takes_a_step_in_the_middle_of_a_hand_over(
     async def checked(*_: Any) -> Any:
         return {}, None, None, []
 
+    async def follow(conn: Any, case: Any, key: str, values: Any, *_: Any) -> Any:
+        return values
+
     async def set_status(ctx: Any, sid: Any, status: str, error: str | None = None) -> None:
         statuses.append(status)
 
@@ -566,6 +569,8 @@ def test_nobody_takes_a_step_in_the_middle_of_a_hand_over(
     monkeypatch.setattr(handovers, "on", lambda ctx, held: ctx)
     monkeypatch.setattr(tasks, "open_task", open_task)
     monkeypatch.setattr(tasks, "check", checked)
+    monkeypatch.setattr(tasks, "follow", follow)
+    carls.form = {"schema": {}}
     monkeypatch.setattr(tasks, "_set_status", set_status)
     monkeypatch.setattr(tasks, "_still_pending", pending)
     monkeypatch.setattr(tasks, "_complete", complete)
