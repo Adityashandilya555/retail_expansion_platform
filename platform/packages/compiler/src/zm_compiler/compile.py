@@ -2642,4 +2642,12 @@ def compile(wf: WorkflowV1, client_slug: str, *, rules: bool = True) -> Release:
             for f in wf.flows
             if f.controls and (f.controls.junk or f.controls.delete)
         },
+        if_all_barred={
+            t.id: t.approval.model_dump(mode="json", include={"if_all_barred"})
+            for holder in [*wf.flows, *wf.subflows.values()]
+            for stage in holder.stages
+            if isinstance(stage, Stage)
+            for t in _tasks(stage)
+            if t.approval and t.approval.if_all_barred
+        },
     )

@@ -119,3 +119,24 @@ test("the comment's hint names a decision once, however many steps it can send b
   renderWithZm(<ZmForm schema={withTargets()} layout={[]} onSubmit={vi.fn()} approval={{ reasons: REASONS }} />);
   expect(screen.getByText("Required to send back or reject")).toBeDefined();
 });
+
+test("issue 503: approving one's own work needs the reason, whatever the decision", async () => {
+  const why = { ...APPR.properties[COMMENT], title: "Reason", description: "Say why you may", minLength: 1, pattern: "\\S" };
+  const schema = { ...APPR, properties: { ...APPR.properties, [COMMENT]: why }, required: [...(APPR.required ?? []), COMMENT] } as FormSchema;
+  const { user, onSubmit, container } = render({ schema });
+  const reason = screen.getByRole("textbox", { name: /^Reason/ });
+  expect(screen.getByText("Reason").textContent).toBe("Reason *");
+  expect(screen.queryByText(/^Required to/)).toBeNull(); // it is, for every decision
+  await expectNoAxeViolations(container);
+  await user.click(screen.getByRole("button", { name: "Approve" }));
+  await waitFor(() => expect(document.activeElement).toBe(reason));
+  expect(onSubmit).not.toHaveBeenCalled();
+  await user.type(reason, "   ");
+  await user.click(screen.getByRole("button", { name: "Approve" }));
+  expect(await screen.findByText("Required")).toBeDefined();
+  expect(onSubmit).not.toHaveBeenCalled();
+  await user.clear(reason);
+  await user.type(reason, "I am the only one here");
+  await user.click(screen.getByRole("button", { name: "Approve" }));
+  await waitFor(() => expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ [OUTCOME]: "approve", [COMMENT]: "I am the only one here" })));
+});

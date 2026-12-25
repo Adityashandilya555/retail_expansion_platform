@@ -1295,6 +1295,7 @@ def test_the_submitter_of_a_task_cannot_approve_it(
         release=SimpleNamespace(workflow=wf),
         task={"taskDefinitionKey": f"{tid}__appr_bd_L2"},
         case=SimpleNamespace(id=uuid.uuid4()),
+        own_work=False,
     )
     run = tasks.refuse_self_approval(None, view, me)  # type: ignore[arg-type]
     if refused:
@@ -1858,6 +1859,7 @@ def test_the_initiator_is_barred_from_a_relative_step_that_fell_back(
         release=SimpleNamespace(workflow=wf),
         task={"taskDefinitionKey": step},
         case=SimpleNamespace(id=uuid.uuid4(), flow=wf["flows"][0]["key"]),
+        own_work=False,
     )
     got = asyncio.run(tasks.barred_approvers(ctx, view))  # type: ignore[arg-type]
     assert (me in got) is barred
@@ -1877,7 +1879,11 @@ def test_a_barred_user_reads_the_step_but_may_not_claim_or_submit_it(
     async def barred(*_: Any) -> set[uuid.UUID]:
         return {me}
 
+    async def people(_ctx: Any) -> dict[uuid.UUID, Any]:  # someone else has the level too
+        return {who: (None, {"bd": 2}, set(), {}) for who in (me, uuid.uuid4())}
+
     monkeypatch.setattr(tasks, "_barred", barred)
+    monkeypatch.setattr(reassign, "people", people)
     task = {"id": "t", "taskDefinitionKey": step, "processDefinitionId": "p", "assignee": None}
     case = SimpleNamespace(id=uuid.uuid4(), flow=wf["flows"][0]["key"], started_version=1)
     release = SimpleNamespace(workflow=wf, forms={f"zm:{step}": {"schema": {}, "layout": []}})

@@ -30,7 +30,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 from uuid import NAMESPACE_URL, UUID, uuid5
 
-from zm_api import approvals, cases, kpis, notifications, tasks
+from zm_api import approvals, cases, kpis, notifications, tasks, workdays
 from zm_compiler.forms import percent_checks
 from zm_schema import approvals as policy
 from zm_schema import formula, group_id, picks, role_group
@@ -395,7 +395,13 @@ def _ancestors(stages: list[Mapping[str, Any]], key: str) -> set[str]:
     return found
 
 
-def _sla(stage: Mapping[str, Any]) -> int:
+def _target(stage: Mapping[str, Any]) -> float | None:
+    """The stage's target in calendar days, for timing only: about, for one in working days."""
+    days = stage.get("sla_days")
+    return days * 1.5 if days and stage.get("sla_count") == "working" else days
+
+
+def _sla(stage: Mapping[str, Any]) -> float:
     return stage.get("sla_days") or DEFAULT_SLA
 
 
@@ -467,7 +473,7 @@ def _plan(stages: list[Mapping[str, Any]], now: datetime, rng: random.Random) ->
         # the earliest running stage has run `elapsed` days: past its SLA for an overdue case,
         # else within 80% of the tightest SLA, so no other running stage is overdue by accident
         first = min(running, key=lambda k: start[k])
-        sla = by_key[first].get("sla_days")
+        sla = _target(by_key[first])
         tightest = min(by_key[k].get("sla_days") or DEFAULT_SLA for k in running)
         if sla and rng.random() < OVERDUE:
             elapsed = sla * rng.uniform(1.15, 2.0)
@@ -667,8 +673,7 @@ def _activity(
             events += [
                 _submitted(cast, t, k, began + span * rng.uniform(0, 0.9)) for t in steps[:j]
             ]
-            sla = s.get("sla_days")
-            due = began + timedelta(days=sla) if sla else None
+            due = workdays.stage_due(began, s, _calendar(cast.workflow), (), now)
             step = steps[j]
             groups, holder = cast.holder(step)
             open_steps.append(MockTask(step["id"], step, k, began, due, holder, groups))
@@ -787,6 +792,11 @@ def _case(
                 ended_at=plan.at(plan.end[s["key"]]) if s["key"] in plan.end else None,
                 via=s.get("via"),
                 via_name=s.get("via_name"),
+                due_at=workdays.stage_due(
+                    plan.at(plan.start[s["key"]]), s, _calendar(workflow), (), now
+                )
+                if s["key"] in plan.running
+                else None,
             )
             for s in stages
         ],
@@ -797,6 +807,11 @@ def _case(
         involved=frozenset(involved),
         status_key=_business_status(workflow, flow, stages, plan, events),
     )
+
+
+def _calendar(workflow: Mapping[str, Any]) -> workdays.WorkCalendar:
+    """The client's working week: a preview knows none of its holidays."""
+    return workdays.WorkCalendar.of(workdays.calendar_of(workflow))
 
 
 def _facts(workflow: Mapping[str, Any], found: list[MockCase]) -> kpis.Facts:

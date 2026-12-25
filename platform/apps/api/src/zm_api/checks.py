@@ -325,7 +325,13 @@ async def _connections(conn: AsyncConnection, at: Subject) -> list[Gap]:
     return out
 
 
-SOURCES: tuple[Source, ...] = (_roles, _managers, _connections)
+async def _alone(conn: AsyncConnection, at: Subject) -> list[Gap]:
+    """`approver_alone` (issue 503)."""
+    people = await ready.real_people(conn)
+    return ready.alone(at.doc, people, rehearsal=at.ctx.client.stage == "rehearsal")
+
+
+SOURCES: tuple[Source, ...] = (_roles, _managers, _connections, _alone)
 """Each reads the client's database on the connection it is given, never a second one: Publish
 holds its lock on it."""
 

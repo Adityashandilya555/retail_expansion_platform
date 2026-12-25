@@ -10131,6 +10131,12 @@ export interface components {
         StageOut: {
             /** Department */
             department: string;
+            /**
+             * Due At
+             * @description When an open stage is overdue (issue 520): its `sla_days` after it started, on the client's
+             *     working days if it counts those, later by the time the case stood still. Null without one.
+             */
+            due_at?: string | null;
             /** Ended At */
             ended_at: string | null;
             /** Key */
@@ -11047,14 +11053,17 @@ export interface components {
             department?: string | null;
             /**
              * Key
-             * @description `group:<groups>`, `candidate:<people>`, `assignee:<person>` or `none`.
+             * @description `group:<groups>`, `candidate:<people>`, `assignee:<person>`, `barred:<groups or person>` or
+             *     `none`.
              */
             key: string;
             /**
              * Kind
+             * @description `barred` (issue 503): an approval everyone who could take it did the work of, or has decided
+             *     part of.
              * @enum {string}
              */
-            kind: "group" | "candidate" | "assignee" | "none";
+            kind: "group" | "candidate" | "assignee" | "barred" | "none";
             /**
              * Label
              * @description In words: "Audit · L1", "Role: Store manager", "Asha, who has left".

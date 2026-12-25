@@ -171,6 +171,7 @@ def tasks_moved(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     monkeypatch.setattr(reconcile.org_moves, "follow", fake_follow)
     monkeypatch.setattr(reconcile.org_moves, "finish", fake_finish)
     monkeypatch.setattr(reconcile.unreachable, "announce", _quiet)  # #423: its own tests
+    monkeypatch.setattr(reconcile.barred, "fall_back", _quiet)  # issue 503: its own tests
     return seen
 
 
