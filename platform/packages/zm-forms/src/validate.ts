@@ -59,7 +59,7 @@ function postalMessage(schema: unknown): string {
 }
 
 function toFieldError(e: ErrorObject): FieldError | null {
-  const p = e.params as { missingProperty?: string; additionalProperty?: string; limit?: number };
+  const p = e.params as { missingProperty?: string; additionalProperty?: string; limit?: number; pattern?: string };
   if (e.keyword === "if") return null; // the failing `then` branch is reported on its own
   if (e.keyword === "required") return { path: `${e.instancePath}/${escape(p.missingProperty ?? "")}`, message: "Required" };
   if (e.keyword === "additionalProperties")
@@ -68,6 +68,7 @@ function toFieldError(e: ErrorObject): FieldError | null {
       message: "Not a field of this form",
     };
   if ((e.keyword === "minLength" || e.keyword === "minItems") && p.limit === 1) return { path: e.instancePath, message: "Required" };
+  if (e.keyword === "pattern" && p.pattern === "\\S") return { path: e.instancePath, message: "Required" }; // only spaces
   if (e.keyword === "pattern" && e.instancePath.endsWith("/pin")) return { path: e.instancePath, message: postalMessage(e.parentSchema) }; // an address's (S3-55)
   if (e.keyword === "format" && e.params.format === "date") return { path: e.instancePath, message: "Enter a valid date" };
   if (e.keyword === "enum") return { path: e.instancePath, message: "Choose one of the options" };

@@ -11024,14 +11024,17 @@ export interface components {
             department?: string | null;
             /**
              * Key
-             * @description `group:<groups>`, `candidate:<people>`, `assignee:<person>` or `none`.
+             * @description `group:<groups>`, `candidate:<people>`, `assignee:<person>`, `barred:<groups or person>` or
+             *     `none`.
              */
             key: string;
             /**
              * Kind
+             * @description `barred` (issue 503): an approval everyone who could take it did the work of, or has decided
+             *     part of.
              * @enum {string}
              */
-            kind: "group" | "candidate" | "assignee" | "none";
+            kind: "group" | "candidate" | "assignee" | "barred" | "none";
             /**
              * Label
              * @description In words: "Audit · L1", "Role: Store manager", "Asha, who has left".

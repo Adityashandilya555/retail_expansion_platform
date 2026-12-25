@@ -1130,6 +1130,12 @@ def _task(
                 words += f" (only if {rule_words(link['when'], fields, names, steps)})"
             approvers.append(words)
         self_ok = "" if policy.allows_self(approval, version) else "; not by whoever submitted it"
+        if to := approval.get("if_all_barred"):  # issue 503
+            self_ok += "; if that leaves nobody, " + (
+                f"{who_words(to, fields, names)} approves"
+                if isinstance(to, dict)
+                else "they may approve with a reason"
+            )
         on_reject = policy.on_reject(approval, version)
         if not approval.get("allow_reject", True):
             pass
