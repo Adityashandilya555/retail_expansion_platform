@@ -285,13 +285,32 @@ def test_a_cleanup_run_is_its_own_event_and_no_stage() -> None:
     assert states(cases.stage_states(STAGES, variables, runs))["bd_loi"] == "done"
 
 
-def test_a_cleanup_of_a_stage_that_never_ran_is_no_event() -> None:
-    """Issue 525: one that names the steps it undoes is there from the case's start."""
-    created = cases.Event("created", datetime.fromisoformat("2026-10-26T09:00:00.000+00:00"))
+@pytest.mark.parametrize("ran", [True, False])
+def test_a_cleanup_shows_by_what_it_did_not_by_whether_its_stage_ran(ran: bool) -> None:
+    """Issue 525: one that names the steps it undoes runs at every close. An imported or moved
+    case's stage never ran here, and its refund still shows; one with nothing to undo doesn't."""
     t = "2026-10-26T10:00:00.000+0000"
-    clean = {"activityId": "cleanup-legal", "startTime": t, "endTime": t, "canceled": False}
-    found = cases.events(created, [call("bd_loi", t, t), clean], [])
-    assert {e.stage for e in found[1:]} == {"bd_loi"}
+    clean = {"startTime": t, "endTime": t, "canceled": False}
+    rows = [
+        *([call("legal", t, t), call("bd_loi", t, t)] if ran else []),
+        {**clean, "activityId": "cleanup-legal", "calledProcessInstanceId": "did"},
+        {**clean, "activityId": "cleanup-bd_loi", "calledProcessInstanceId": "idle"},
+        {**clean, "activityId": "cleanup-old", "calledProcessInstanceId": "idle"},  # names none
+    ]
+
+    async def history_activities(run: str, kind: str) -> list[dict[str, Any]]:
+        return [{"activityId": "refund"}] if (run, kind) == ("did", "userTask") else []
+
+    ctx = SimpleNamespace(operaton=SimpleNamespace(history_activities=history_activities))
+    stages = [
+        {"key": "legal", "cleanup": [{"id": "refund", "undoes": "pay"}]},
+        {"key": "bd_loi", "cleanup": [{"id": "cancel", "undoes": "order"}]},
+        {"key": "old", "cleanup": [{"id": "tidy"}]},
+    ]
+    kept = asyncio.run(cases.without_idle_cleanups(ctx, rows, stages))  # type: ignore[arg-type]
+    created = cases.Event("created", datetime.fromisoformat("2026-10-26T09:00:00.000+00:00"))
+    done = {e.stage for e in cases.events(created, kept, []) if e.kind == "cleanup_done"}
+    assert done == {"legal", "old"}
 
 
 def test_a_stage_a_repair_cancelled_is_not_also_closed() -> None:

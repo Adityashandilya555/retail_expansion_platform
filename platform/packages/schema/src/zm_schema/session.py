@@ -443,13 +443,20 @@ class _Around:
         # a button may lead back to it from a later step, which isn't what starts it
         order = [x.id for x in _walk(stage.tasks)]
         way = self._way(stage, ("in", step.id), set(order[: order.index(step.id)]), set())
+        own = self._triggers(step.after) if isinstance(step, Task) else []
+        if own:  # issue 548: once the case gets to it, for what it waits for itself
+            way = _Way((*([way] if way and any(way.steps()) else []), *own), every=True)
+        waits = {b.step.id for p in own for b in ([p] if isinstance(p, _Before) else p.steps())}
         found = list({b.step.id: b for b in way.steps()}.values()) if way else []
         ask = f"{name} ({self.departments.get(stage.department, stage.department)}):"
         if way and found:
             one = _any([f"'{b.step.name}'" for b in found])
             ask += f" what starts it, and what happens to {name} if {one} is skipped or rejected?"
             says = [f"It starts when {_when(way)}."]
-            says += [f"If '{b.step.name}' is {self._unmet(b, stage, name)}." for b in found]
+            for b in found:
+                mine = isinstance(step, Task) and b.step.id in waits
+                then = self._own_unmet(b, stage, step) if mine else self._unmet(b, stage, name)
+                says.append(f"If '{b.step.name}' is {then}.")
         else:
             ask += " what starts it?"
             says = ["It starts with the case."]
@@ -526,6 +533,44 @@ class _Around:
         found = [(o.label, graph._to(o.to)) for o in task.outcomes if o.to is not None]
         normal = (CLOSE, onward) if task.approval is None else (CLOSE,)
         return [(f"'{label}'", node) for label, node in found if node not in normal]
+
+    def _own_unmet(self, b: _Before, stage: Stage, step: Task) -> str:
+        """`_unmet` for a trigger of the step's own (issue 548)."""
+        name = f"'{step.name}'"
+        match step.if_not_met:
+            case "skip":
+                fails = f"{name} is skipped"
+            case "wait" | None:
+                fails = f"{name} doesn't start by itself: someone has to start it"
+            case NotMetReject():
+                fails = f'the case is rejected ("{step.if_not_met.reason}")'
+            case _:
+                fails = f"{name} starts anyway"
+        entry = next(
+            (a for a in after_triggers(step.after)
+             if (a.step == b.step.id if isinstance(a, StepRef) else after_key(a) == b.stage.key)),
+            None,
+        )  # fmt: skip
+        if entry is not None and getattr(entry, "needs", "success") == "ended":
+            fails = f"{name} starts anyway"
+        late = fails if b.stage is stage else f"once '{b.stage.name}' ends {fails}"
+        if any(isinstance(a, AnyTrigger) for a in step.after):
+            late = f"the others can still start {name}, and once too few are left {fails}"
+        more = "".join(f"; {c} and {name} never starts" for c in _closing(b.step)
+                       if isinstance(b.step, Task))  # fmt: skip
+        if b.outcome:
+            more = f"; answered otherwise, {late}{more}"
+        approval = b.step.approval if isinstance(b.step, Task) else None
+        if approval is None or not approval.allow_reject:
+            return f"skipped, {late}{more}"
+        if approval.on_reject in ("reject_case", "close_case"):
+            ends = "is rejected" if approval.on_reject == "reject_case" else "closes"
+            said = f"the case {ends} and {name} never starts"
+        elif isinstance(approval.on_reject, RejectTo):
+            said = f"it goes back to be redone and {name} waits"
+        else:
+            said = f"the stage ends without {name}" if b.stage is stage else late
+        return f"skipped, {late}; if it is rejected, {said}{more}"
 
     def _unmet(self, b: _Before, stage: Stage, name: str) -> str:
         """What the draft does today when `b` doesn't go its normal way."""

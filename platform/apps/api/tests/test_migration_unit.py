@@ -738,6 +738,72 @@ def test_a_milestone_needs_its_chain_to_have_approved(approval: str, earned: boo
     assert found == ({"zm_ok_sign_loi__signed": "true"} if earned else {})
 
 
+BUTTONS = [{"id": "paid", "label": "Paid"}, {"id": "no", "label": "No", "to": "@close"}]
+BIG = {"field": "rent", "op": "gt", "value": 100}
+
+
+@pytest.mark.parametrize(
+    ("step", "said", "earned"),
+    [
+        ({}, {}, True),
+        ({"outcomes": BUTTONS}, {"outcome": "paid"}, True),
+        ({"outcomes": BUTTONS}, {"outcome": "no"}, False),
+        ({"outcomes": BUTTONS[1:]}, {"outcome": "no"}, False),  # its one button, no gateway
+        # a route decides before the button's own way does (issue 496), or before a plain step's
+        ({"route": [{"when": BIG, "to": "x"}]}, {"rent": 200}, False),
+        ({"route": [{"when": BIG, "to": "x"}]}, {"rent": 50}, True),
+        ({"route": [{"when": BIG, "to": "x"}]}, {}, True),
+        (
+            {"outcomes": BUTTONS, "route": [{"when": BIG, "to": "x", "outcome": "paid"}]},
+            {"outcome": "paid", "rent": 200},
+            False,
+        ),
+        (
+            {"outcomes": BUTTONS, "route": [{"when": BIG, "to": "x", "outcome": "no"}]},
+            {"outcome": "paid", "rent": 200},
+            True,
+        ),
+        # a list's count and total, under the names the engine holds them in
+        (
+            {"route": [{"when": {"count": "shops", "op": "gt", "value": 2}, "to": "x"}]},
+            {"shops_count": 3},
+            False,
+        ),
+        (
+            {"route": [{"when": {"all": [{"sum": "shops", "op": "gt", "value": 9}]}, "to": "x"}]},
+            {"shops_sum": 5},
+            True,
+        ),
+    ],
+)
+def test_a_step_that_jumped_elsewhere_has_nothing_to_undo(
+    step: dict[str, Any], said: dict[str, Any], earned: bool
+) -> None:
+    """Issue 525: a compiled mark sits on the step's normal way on, so a moved case gets one only
+    if its button or route led there."""
+    old = {
+        "fields": {"rent": {"type": "currency"}, "shops": {"type": "line_items"}},
+        "org": {"departments": []},
+        "flows": [
+            {"key": "f", "stages": [{"key": "legal", "tasks": [{"id": "sign_loi", **step}]}]}
+        ],
+    }
+    held = {("sign_loi_outcome" if k == "outcome" else k): v for k, v in said.items()}
+
+    class Run(History):
+        async def history_instances(self, code):  # noqa: ANN001, ANN201
+            return [{"id": "lg", "processDefinitionKey": "zm_c__f__legal"}]
+
+        async def history_variables(self, ids, names):  # noqa: ANN001, ANN201
+            return [{"name": n, "value": held[n]} for n in names if n in held]
+
+    ref = {"stage": "legal", "step": "sign_loi", "needs": "ended"}
+    found = asyncio.run(
+        migration.passed(Run([DONE]), "T-1", "zm_c__f", [ref], old=old)  # type: ignore[arg-type]
+    )
+    assert bool(found) is earned
+
+
 # --- issue 546: what a stage does when its trigger failed -------------------------------------
 
 

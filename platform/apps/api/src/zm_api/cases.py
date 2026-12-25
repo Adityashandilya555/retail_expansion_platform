@@ -45,10 +45,11 @@ from zm_api.context import ClientContext
 from zm_api.errors import NotFound
 from zm_api.holders import Holder
 from zm_api.operaton import Json, time_of, time_or_none
+from zm_api.step_gates import waiting
 from zm_api.triggers import TriggerOut
 from zm_api.words import deadline_words
 from zm_compiler import ESCALATION_TASK
-from zm_compiler.compile import unruled_node
+from zm_compiler.compile import cleanup_marks, step_unmet, unruled_node
 from zm_schema import approvals as policy
 from zm_schema import flat_stages, group_id
 from zm_schema.blocks import stage_steps, steps_in, tasks_in
@@ -970,6 +971,23 @@ async def with_inner_activities(
     return [*activities, *inner]
 
 
+async def without_idle_cleanups(
+    ctx: ClientContext, activities: list[Json], stages: Iterable[Mapping[str, Any]]
+) -> list[Json]:
+    """`activities` without the ended clean-ups that opened no step: one that names the steps it
+    undoes (issue 525) runs at every close, and has nothing to do when none of them was done. By
+    what its process did, as the stage of an imported or moved case may never have run here."""
+    named = {f"cleanup-{s['key']}" for s in stages if cleanup_marks(s)}
+    out: list[Json] = []
+    for a in activities:
+        run = a.get("calledProcessInstanceId")
+        if a.get("activityId") in named and a.get("endTime") and run:
+            if not await ctx.operaton.history_activities(str(run), "userTask"):
+                continue
+        out.append(a)
+    return out
+
+
 SAME_MOMENT = timedelta(seconds=5)
 """How far apart the engine may date what one of its transactions did."""
 
@@ -1277,7 +1295,8 @@ class Event:
     """`reassigned`: who holds it now. `help_asked`: the colleague asked; `help_answered`: who had
     asked (issue 500)."""
     action: str | None = None
-    """`repaired` (#243): `move`, `skip` or `reopen`; `stage` is its target. `reassigned`:
+    """`repaired` (#243): `move`, `skip`, `reopen` or `step`; `stage` is its target, and `label`
+    the step reopened (issue 550). `reassigned`:
     `later_steps` when its person field changed too (issue 499). `escalated` (issue 463):
     `handover` when a missed deadline gave the step to `to_name` alone."""
     reason: str | None = None
@@ -1303,7 +1322,8 @@ class Event:
     # `broadcast` names the broadcast in `label` and the stage it opened in
     # issue 552: `rejected`, a decision (or an approval's breach, with nobody in `by`) that
     # rejected the case: its step, the picked reason in `label`, the comment in `reason`; with no
-    # step, a stage's trigger that failed (issue 546), its `if_not_met`'s words in `reason`
+    # step, a stage's trigger that failed (issue 546), its `if_not_met`'s words in `reason`; those
+    # of a step's own trigger (issue 548) name that step, with nobody in `by`
     # #367: `settled`, the owner's choice for a case moved with changed decisions: `action` keep or
     # reopen, `label` the release it moved to, `stage` the one reopened, `reason` how that went
 
@@ -1396,6 +1416,39 @@ def trigger_rejection(
     return []
 
 
+async def step_rejection(
+    ctx: ClientContext,
+    workflow: Mapping[str, Any],
+    flow: Mapping[str, Any],
+    variables: Mapping[str, Any],
+    activities: list[Json],
+) -> list[Event]:
+    """`trigger_rejection` for a step's own trigger (issue 548): its stage ran, and its process
+    passed the step's `<step>__unmet`."""
+    ending, _, key = str(variables.get("case_status") or "").partition(":")
+    _, steps = waiting(workflow, flow["key"]).get(key, ({}, []))
+    how = {step_unmet(t["id"]): t for t in steps if isinstance(t.get("if_not_met"), dict)}
+    if ending not in ("rejected", "rejecting") or not how:
+        return []
+    runs = [a for a in activities if a.get("activityId") == f"call_{key}"]
+    run = runs[-1].get("calledProcessInstanceId") if runs else None
+    if not run:
+        return []
+    for a in await ctx.operaton.history_activities(str(run), "intermediateNoneThrowEvent"):
+        if (t := how.get(str(a["activityId"]))) and a.get("endTime") and not a.get("canceled"):
+            return [
+                Event(
+                    "rejected",
+                    time_of(a["endTime"]),
+                    stage=key,
+                    task=t["id"],
+                    task_name=t.get("name"),
+                    reason=t["if_not_met"]["reason"],
+                )
+            ]
+    return []
+
+
 def events(
     created: Event,
     activities: list[Json],
@@ -1405,18 +1458,14 @@ def events(
     """`created`, then each stage run's start and end (its call activity's history; a cancelled
     run, closed or cut short by a close, ends `stage_closed`, unless a repair cancelled it, which
     has its own event: its id is in `repaired`), each stage's cleanup run (issue 247: its
-    compensation handler, `cleanup-<stage>`; of a stage that never ran it had nothing to do, issue
-    525) and each submission, oldest first.
+    compensation handler, `cleanup-<stage>`) and each submission, oldest first.
     `created` leads: the case row is written once Operaton has started the case, so its time
     trails the first stage's start."""
     found = list(submitted)  # a submission completes its task before the stage it ends
-    ran = {str(a.get("activityId", "")) for a in activities}
     for a in activities:
         activity = str(a.get("activityId", ""))
         if activity.startswith("cleanup-"):
             stage = activity.removeprefix("cleanup-")
-            if f"call_{stage}" not in ran:
-                continue
             found.append(Event("cleanup_started", time_of(a["startTime"]), stage=stage))
             if a.get("endTime") and not a.get("canceled"):
                 found.append(Event("cleanup_done", time_of(a["endTime"]), stage=stage))
@@ -1935,7 +1984,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
         repairs = (
             await conn.execute(
                 text(
-                    "select r.action, r.stage, r.reason, r.by_user, r.cancelled, r.at,"
+                    "select r.action, r.stage, r.step, r.reason, r.by_user, r.cancelled, r.at,"
                     " r.by_kind, b.name as by_name from app.case_repairs r"
                     " left join app.users b on b.id = r.by_user"
                     " where r.case_id = :c order by r.at, r.id"
@@ -1973,6 +2022,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
         )
     ).get(case.process_instance_id, {})
     activities = [a for i in ids for a in await ctx.operaton.history_activities(i)]
+    activities = await without_idle_cleanups(ctx, activities, stored["stages"])
     if uses := uses_of(flow_def):
         variables = await with_sub_flow_marks(ctx, variables, activities, workflow, stored)
         activities = await with_inner_activities(ctx, activities, uses)
@@ -2169,6 +2219,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
             ]
             + breaches
             + trigger_rejection(workflow, case.flow, variables, activities)
+            + await step_rejection(ctx, workflow, flow_def, variables, activities)
             + [
                 # who held the step and who holds it is the person field's value: only for a
                 # user who may see that field (the timeline carries no hidden value)
@@ -2250,6 +2301,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
                     by=r.by_user,
                     by_name=r.by_name or ("Owner" if r.by_kind == "owner" else None),
                     action=r.action,
+                    label=task_name(workflow, r.step) if r.step else None,
                     reason=r.reason,
                 )
                 for r in repairs

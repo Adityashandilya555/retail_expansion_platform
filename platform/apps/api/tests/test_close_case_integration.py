@@ -87,6 +87,7 @@ def workflow(
         bd["tasks"][0]["outcomes"] = [
             {"id": "paid", "label": "Paid"},
             {"id": "no", "label": "Close", "to": "@close"},
+            {"id": "later", "label": "Pay later", "to": "agree"},
         ]
         ends = {"id": "off", "label": "Call off", "to": "@close"}
         bd["tasks"].append(step("agree") | {"outcomes": [{"id": "ok", "label": "Ok"}, ends]})
@@ -444,6 +445,11 @@ def refunded(world: World, code: str, status: str) -> None:
     assert world.detail(code)["status"] == status
 
 
+def cleaned(world: World, code: str) -> list[str]:
+    """The stages the case's history says were cleaned up."""
+    return [e["stage"] for e in world.detail(code)["events"] if e["kind"] == "cleanup_done"]
+
+
 @pytest.mark.parametrize("how", ["withdraw", "a button", "an owner"])
 def test_a_done_step_is_undone_though_its_stage_is_still_open(undoing: World, how: str) -> None:
     code = visited(undoing)
@@ -457,8 +463,7 @@ def test_a_done_step_is_undone_though_its_stage_is_still_open(undoing: World, ho
         assert (found["tasks"], found["cleanup"]) == (["Agree"], ["Bd"])
         assert undoing.close(code)["status"] == "closing"
     refunded(undoing, code, "withdrawn" if how == "withdraw" else "closed")
-    events = [(e["kind"], e["stage"]) for e in undoing.detail(code)["events"]]
-    assert events.count(("cleanup_done", "bd")) == 1
+    assert cleaned(undoing, code) == ["bd"]
 
 
 def test_a_step_that_wasnt_done_is_not_undone(undoing: World) -> None:
@@ -473,6 +478,7 @@ def test_a_step_that_wasnt_done_is_not_undone(undoing: World) -> None:
     for code in (left, refused):
         assert eventually(lambda c=code: engine_rows(c)[0] == 0)
         assert undoing.names(code) == []
+        assert cleaned(undoing, code) == []
 
 
 def test_a_case_that_runs_to_its_end_undoes_nothing(undoing: World) -> None:
@@ -505,39 +511,40 @@ def test_a_done_step_is_undone_once_after_its_stage_ended_and_ran_again(undoing:
     refunded(undoing, code, "withdrawn")
 
 
-def test_a_case_of_another_flow_is_undone_from_the_stage_it_moved_to(undoing: World) -> None:
+@pytest.mark.parametrize("how", ["withdrawn", "closed"])
+def test_a_case_of_another_flow_is_undone_from_the_stage_it_moved_to(
+    undoing: World, how: str
+) -> None:
     code = undoing.start("old")
     undoing.draft(old=False, undoes=True)
     where = {"action": "move", "to_flow": "launch", **WHY}
     assert act(undoing, **where, to_stage="legal")["done"] == [code]
     assert eventually(lambda: "Sign" in undoing.names(code)), undoing.names(code)
-    undoing.call("asha", "POST", f"/app/cases/{code}/withdraw", json=WHY)
-    refunded(undoing, code, "withdrawn")
+    if how == "withdrawn":
+        undoing.call("asha", "POST", f"/app/cases/{code}/withdraw", json=WHY)
+    else:
+        assert undoing.close(code)["status"] == "closing"
+    refunded(undoing, code, how)
+    assert cleaned(undoing, code) == ["bd"]  # its history says so, though BD never ran here
+    if how == "withdrawn":  # it can't be reopened
+        return
+    path = f"/cases/{code}/repair/preview?action=reopen&stage=legal"
+    plan = undoing.call("owner", "GET", path)
+    assert any("Bd's cleanup ran" in n for n in plan["notes"]), plan
 
 
-@pytest.mark.parametrize("ended", [False, True])
-@pytest.mark.parametrize("before", [False, True])
-def test_a_done_step_is_undone_once_after_a_move_to_a_release_that_undoes_it(
-    world: World, before: bool, ended: bool
-) -> None:
-    """`before`: the old release undoes it too, else its cleanup waits for the stage to end."""
+def go_live(world: World, name: str, undoes: bool) -> None:
+    doc = workflow(undoes=True)
+    launch = doc["flows"][0]
+    launch["name"] = name
+    if not undoes:
+        del launch["stages"][0]["cleanup"][0]["undoes"]
+    vault_sql("qsr", "update app.drafts set workflow = %s::jsonb", json.dumps(doc))
+    world.call("owner", "POST", "/publish", json={})
 
-    def live(name: str, undoes: bool) -> None:
-        doc = workflow(undoes=True)
-        launch = doc["flows"][0]
-        launch["name"] = name
-        if not undoes:
-            del launch["stages"][0]["cleanup"][0]["undoes"]
-        vault_sql("qsr", "update app.drafts set workflow = %s::jsonb", json.dumps(doc))
-        world.call("owner", "POST", "/publish", json={})
 
-    live("One", before)
-    code = visited(world)
-    if ended:
-        world.submit(code, "Agree", "ok")
-    now = ["Draw", "Sign"] if ended else ["Agree"]
-    assert eventually(lambda: world.names(code) == now), world.names(code)
-    live("Two", True)
+def move_up(world: World, code: str) -> None:
+    """Moves the case to the release that is live."""
     [[old]] = vault_sql("qsr", "select release_version from app.cases where code = %s", code)
     world.call("owner", "POST", "/migration", 201, json={"from_version": old, "codes": [code]})
 
@@ -547,8 +554,38 @@ def test_a_done_step_is_undone_once_after_a_move_to_a_release_that_undoes_it(
         return bool(now[0][0] > old)
 
     assert eventually(moved, wait=60)
+
+
+@pytest.mark.parametrize("ended", [False, True])
+@pytest.mark.parametrize("before", [False, True])
+def test_a_done_step_is_undone_once_after_a_move_to_a_release_that_undoes_it(
+    world: World, before: bool, ended: bool
+) -> None:
+    """`before`: the old release undoes it too, else its cleanup waits for the stage to end."""
+
+    go_live(world, "One", before)
+    code = visited(world)
+    if ended:
+        world.submit(code, "Agree", "ok")
+    now = ["Draw", "Sign"] if ended else ["Agree"]
+    assert eventually(lambda: world.names(code) == now), world.names(code)
+    go_live(world, "Two", True)
+    move_up(world, code)
     world.call("asha", "POST", f"/app/cases/{code}/withdraw", json=WHY)
     refunded(world, code, "withdrawn")
+
+
+def test_a_step_that_jumped_elsewhere_is_not_undone_after_a_move(world: World) -> None:
+    """Its button led past its normal way on, where the mark sits: nothing was paid."""
+    go_live(world, "One", False)
+    code = visited(world, "later")
+    assert eventually(lambda: world.names(code)) == ["Agree"]
+    go_live(world, "Two", True)
+    move_up(world, code)
+    world.call("asha", "POST", f"/app/cases/{code}/withdraw", json=WHY)
+    assert eventually(lambda: engine_rows(code)[0] == 0)
+    assert world.detail(code)["status"] == "withdrawn"
+    assert cleaned(world, code) == []
 
 
 async def hold_case(world: World, code: str) -> None:

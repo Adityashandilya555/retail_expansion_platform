@@ -1,4 +1,4 @@
-// An owner's repair of one case (issue 333): move it to a stage, skip one, reopen a closed one, through the repair's
+// An owner's repair of one case (issue 333): move it to a stage, skip one, reopen one step, reopen a closed one, through the repair's
 // preview → confirm. Used by Running sites (a case by code) and the release change's sites that need a fix (issue 434).
 import { Button, Menu } from "@mantine/core";
 import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
@@ -16,10 +16,10 @@ export async function invalidateSites(queries: QueryClient, clientId: string): P
   ]);
 }
 
-type RepairAction = "move" | "skip" | "reopen";
-const REPAIRS: Record<RepairAction, string> = { move: "Move to stage", skip: "Skip stage", reopen: "Reopen" };
+type RepairAction = "move" | "skip" | "step" | "reopen";
+const REPAIRS: Record<RepairAction, string> = { move: "Move to stage", skip: "Skip stage", step: "Reopen a step", reopen: "Reopen" };
 
-/** repair a case as an owner (always allowed): move it to a stage, skip one, reopen a closed one. The stages are
+/** repair a case as an owner (always allowed): move it to a stage, skip one, reopen one step, reopen a closed one. The stages are
  * those of the case's own release (not the draft's), so any case can be repaired, closed or on the active release. */
 export function RepairSite({ clientId, code, label = "Repair", disabled = false }: { clientId: string; code: string; label?: string; disabled?: boolean }) {
   const queries = useQueryClient();
@@ -30,7 +30,7 @@ export function RepairSite({ clientId, code, label = "Repair", disabled = false 
   const path = { client_id: clientId, code };
   const found = useQuery({
     queryKey: ["repair-stages", clientId, code],
-    enabled: action !== null,
+    enabled: action !== null && action !== "step",
     retry: false,
     queryFn: async () => {
       const { data, error } = await api.GET("/owner/clients/{client_id}/cases/{code}/repair/stages", { params: { path } });
@@ -38,14 +38,29 @@ export function RepairSite({ clientId, code, label = "Repair", disabled = false 
       return data;
     },
   });
-  const stages = (found.data ?? []).map((st) => ({ value: st.key, label: st.name }));
+  const steps = useQuery({
+    queryKey: ["repair", clientId, code, "steps"],
+    enabled: action === "step",
+    retry: false,
+    gcTime: 0, // what can be reopened moves with the case
+    queryFn: async () => {
+      const { data, error } = await api.GET("/owner/clients/{client_id}/cases/{code}/repair/steps", { params: { path } });
+      if (!data) throw new Error(error?.detail ?? "Couldn't read this case's steps.");
+      return data;
+    },
+  });
+  // a step is sent with its stage; `stage` holds what was picked, a step's key or a stage's
+  const target = action === "step" ? { stage: steps.data?.find((s) => s.step === stage)?.stage ?? "", step: stage } : { stage: stage ?? "" };
+  const none = action === "step" && steps.data?.length === 0 ? "No step can be reopened on its own now. Move the case to a stage instead." : undefined;
+  const stages =
+    action === "step" ? (steps.data ?? []).map((s) => ({ value: s.step, label: `${s.name} (${s.stage_name})` })) : (found.data ?? []).map((st) => ({ value: st.key, label: st.name }));
   const preview = useQuery({
     queryKey: ["repair", clientId, code, action, stage],
     enabled: action !== null && stage !== null,
     retry: false,
     queryFn: async () => {
       if (!action || !stage) throw new Error("nothing picked");
-      const { data, error } = await api.GET("/owner/clients/{client_id}/cases/{code}/repair/preview", { params: { path, query: { action, stage } } });
+      const { data, error } = await api.GET("/owner/clients/{client_id}/cases/{code}/repair/preview", { params: { path, query: { action, ...target } } });
       if (!data) throw new Error(error?.detail ?? "Couldn't check this repair.");
       return data;
     },
@@ -60,7 +75,7 @@ export function RepairSite({ clientId, code, label = "Repair", disabled = false 
     setSending(true);
     setRefused(undefined);
     try {
-      const { data, error } = await api.POST("/owner/clients/{client_id}/cases/{code}/repair", { params: { path }, body: { action, stage, reason } });
+      const { data, error } = await api.POST("/owner/clients/{client_id}/cases/{code}/repair", { params: { path }, body: { action, ...target, reason } });
       if (!data) {
         const message = error?.detail ?? "Couldn't repair this case.";
         setRefused(message);
@@ -89,6 +104,7 @@ export function RepairSite({ clientId, code, label = "Repair", disabled = false 
         <Menu.Dropdown>
           <Menu.Item onClick={() => pick("move")}>{REPAIRS.move}</Menu.Item>
           <Menu.Item onClick={() => pick("skip")}>{REPAIRS.skip}</Menu.Item>
+          <Menu.Item onClick={() => pick("step")}>{REPAIRS.step}</Menu.Item>
           <Menu.Item onClick={() => pick("reopen")}>{REPAIRS.reopen}</Menu.Item>
         </Menu.Dropdown>
       </Menu>
@@ -97,11 +113,12 @@ export function RepairSite({ clientId, code, label = "Repair", disabled = false 
         onClose={close}
         title={action ? `${REPAIRS[action]}: ${code}` : "Repair"}
         stages={stages}
+        picks={action === "step" ? "Step" : "Stage"}
         stage={stage}
         onStage={setStage}
         preview={preview.data}
         previewLoading={preview.isFetching}
-        error={refused ?? (found.isError ? found.error.message : preview.isError ? preview.error.message : undefined)}
+        error={refused ?? none ?? (steps.isError ? steps.error.message : found.isError ? found.error.message : preview.isError ? preview.error.message : undefined)}
         busy={sending}
         onConfirm={(reason) => void send(reason)}
       />
