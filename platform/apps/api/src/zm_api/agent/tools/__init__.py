@@ -811,6 +811,19 @@ class OnReturn(_Edit):
     the case holds now for its fields; `empty`: nothing."""
 
 
+class HoldsStage(_Edit):
+    flow: str
+    task: str
+    """A task of one of the flow's own stages (a watch's step too), not of a for-each."""
+    holds_stage: bool
+    """True (the default): the stage ends once the task is done. False: the case goes on past it as
+    it opens, and the stage ends without it."""
+    at_stage_end: Literal["stay_open", "close", "move_to_case"] = "stay_open"
+    """With `holds_stage` false, a task still open when its stage ends: `stay_open`, it may be done
+    until the case ends, and closes with it; `close`, it closes with its stage; `move_to_case`, it
+    stays open and the case completes only once it is done."""
+
+
 class Statuses(_Edit):
     flow: str
     statuses: list[StatusDef]
@@ -3112,6 +3125,18 @@ def set_on_return(doc: Doc, a: OnReturn) -> Patch:
     return [{"op": "add", "path": path, "value": a.opens_with}]
 
 
+def set_holds_stage(doc: Doc, a: HoldsStage) -> Patch:
+    at, task = _task_of(doc, a.flow, a.task)
+    want = {} if a.holds_stage else {"holds_stage": False, "at_stage_end": a.at_stage_end}
+    out: Patch = []
+    for k, default in (("holds_stage", True), ("at_stage_end", "stay_open")):
+        if (value := want.get(k, default)) != default:  # a default isn't written
+            out.append({"op": "add", "path": f"{at}/{k}", "value": value})
+        elif k in task:
+            out.append({"op": "remove", "path": f"{at}/{k}"})
+    return out
+
+
 def _subflow(doc: Doc, key: str) -> str:
     if key not in doc.get("subflows", {}):
         raise NotFound(f"No sub-flow '{key}'")
@@ -4799,6 +4824,7 @@ def brief(t: Doc) -> Doc:
         "skip" if "skip_if" in t else "",
         "route" if t.get("route") else "",
         "sla" if t.get("sla") or any(x.get("sla") for x in _approval_holders(t)) else "",
+        "" if t.get("holds_stage", True) else f"side:{t.get('at_stage_end', 'stay_open')}",
     ]
     waits = {k: t[k] for k in ("after", "if_not_met") if t.get(k)}  # issue 548
     flags = ",".join(p for p in parts if p)
@@ -6372,6 +6398,18 @@ TOOLS: dict[str, Tool] = {
         OnReturn,
         edit=set_on_return,
         summary=lambda a: f"{a.task} opens with, when it comes back: {a.opens_with}",
+        strict=False,
+    ),
+    "set_holds_stage": Tool(
+        "Set whether a stage waits for one task (it does by default), and if not, what happens to"
+        " the task when its stage ends while it is still open.",
+        HoldsStage,
+        edit=set_holds_stage,
+        summary=lambda a: (
+            f"Its stage waits for {a.task}"
+            if a.holds_stage
+            else f"{a.task} doesn't hold its stage; when it ends: {a.at_stage_end}"
+        ),
         strict=False,
     ),
     "set_performer": Tool(
