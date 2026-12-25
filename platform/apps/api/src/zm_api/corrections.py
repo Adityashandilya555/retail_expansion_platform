@@ -193,22 +193,23 @@ async def _validated(ctx: ClientContext, found: _Load, name: str, value: Any) ->
     the people it may pick, as a submit does); a failure is 422 at `value`. A lookup's pick, or a
     list-backed select's value, is checked against its source as at submit (S3-56 review): the
     value returned is the one to store, a pick's label set by the server. A correction changes
-    one field, so it copies no fills."""
+    one field, so it copies no fills. A limit another field gives (issue 480) is read from the case
+    as the correction leaves it, with the computed fields that follow the value."""
     form = {"schema": _schema_of(found, name)}
     flow = tasks._flow(found.workflow, found.case.flow) or {}
-    # the latest value of a field a for-each fills may be another item's (issue 218)
-    each = tasks._items_fields(found.workflow)
-    known = {k: v for k, v in found.current.items() if k not in each}
     try:
         value = (
             await lookups.apply(ctx, found.workflow, {name: {}}, {name: value}, found.case.id)
         )[name]
+        after = {**found.current, name: value, **_recomputed(found, name, value)}
+        # the latest value of a field a for-each fills may be another item's (issue 218)
+        each = tasks._items_fields(found.workflow)
         tasks._validate(
             form,
             tasks.without_computed(form, {name: value}),
             tasks.assignee_fields(flow),
             people=await tasks.people_for(ctx, flow, form, found.current),
-            given=known,
+            given={k: v for k, v in after.items() if k not in each},
         )
     except FormInvalid as e:
         raise UnprocessableContent(
@@ -284,9 +285,9 @@ async def preview(
     ctx: ClientContext, actor: UUID, kind: Kind, code: str, name: str, value: Any
 ) -> CorrectionPreviewOut:
     """What correcting the field to `value` touches in the engine, and the finished stages that
-    already went by the old value. Changes nothing; 404/403/422 as `correct`, but a value is not
-    validated here."""
+    already went by the old value. Changes nothing; 404/403/422 as `correct`, for the value too."""
     found = await _load(ctx, actor, kind, code, name)
+    value = await _validated(ctx, found, name, value)
     changed = {name: value, **_recomputed(found, name, value)}
     counts = tasks.count_names(found.workflow)
     names = set(tasks.routing_values(_routing_names(found), changed, counts=counts))

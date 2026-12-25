@@ -876,12 +876,84 @@ def test_a_corrected_pick_is_checked_against_its_source_as_at_submit(
 def test_a_correction_is_held_to_the_cases_other_values(monkeypatch: pytest.MonkeyPatch) -> None:
     """Issue 480: the limit's field is another step's."""
     ctx = world(monkeypatch)
-    rent = {"type": "number", "x-zm-type": "number", "x-zm-validate": {"max": {"field": "double"}}}
+    ctx.db.values["cap"] = 240000
+    rent = {"type": "number", "x-zm-type": "number", "x-zm-validate": {"max": {"field": "cap"}}}
     monkeypatch.setitem(FORMS["start:f"]["schema"]["properties"], "rent", rent)
     with pytest.raises(UnprocessableContent) as refused:
         run(ctx, "rent", 240001)
     assert [(e.path, e.message) for e in refused.value.errors] == [("/value", "At most 240000")]
     assert ctx.db.writes == []
+
+
+def _limited(monkeypatch: pytest.MonkeyPatch, **formulas: str) -> Any:
+    """`amount` (10) held to `due`, one of the computed fields that follow it."""
+    fields = {
+        "amount": {
+            "type": "number",
+            "x-zm-type": "number",
+            "x-zm-validate": {"max": {"field": "due"}},
+        },
+        **{
+            k: {"type": "number", "x-zm-type": "computed", "x-zm-formula": f}
+            for k, f in formulas.items()
+        },
+    }
+    for k, p in fields.items():
+        monkeypatch.setitem(FORMS["start:f"]["schema"]["properties"], k, p)
+    ctx = world(monkeypatch)
+    ctx.db.workflow["fields"] |= {
+        k: {"type": p["x-zm-type"], "label": k} for k, p in fields.items()
+    }
+    ctx.db.values |= {"amount": 10, **formulas_of(10, formulas)}
+    return ctx
+
+
+def formulas_of(amount: int, formulas: dict[str, str]) -> dict[str, Any]:
+    paid = amount * 2 if "paid" in formulas else amount
+    return {"due": 100 - paid} | ({"paid": paid} if "paid" in formulas else {})
+
+
+@pytest.mark.parametrize(
+    ("formulas", "fits", "over", "most"),
+    [
+        ({"due": "100 - amount"}, 40, 60, 40),
+        ({"due": "100 - paid", "paid": "amount * 2"}, 30, 40, 20),  # through another one
+    ],
+)
+def test_a_correction_is_held_to_a_limit_that_moves_with_it(
+    monkeypatch: pytest.MonkeyPatch, formulas: dict[str, str], fits: int, over: int, most: int
+) -> None:
+    """Greptile on #622: the limit is what it is once the correction is saved; the preview and
+    the save say the same."""
+    ctx = _limited(monkeypatch, **formulas)
+
+    def preview(value: Any) -> Any:
+        return asyncio.run(corrections.preview(ctx, ASHA, "client", "MX-0001", "amount", value))
+
+    for ask in (preview, lambda v: run(ctx, "amount", v)):
+        with pytest.raises(UnprocessableContent) as refused:
+            ask(over)
+        assert [(e.path, e.message) for e in refused.value.errors] == [
+            ("/value", f"At most {most}")
+        ]
+        with pytest.raises(UnprocessableContent) as refused:
+            ask("lots")
+        assert [e.path for e in refused.value.errors] == ["/value"]
+        assert ctx.db.writes == []
+        ask(fits)
+    assert {p["f"]: p["v"] for k, p in ctx.db.writes if k == "value"} == {
+        "amount": fits,
+        **formulas_of(fits, formulas),
+    }
+
+
+def test_a_limit_the_correction_doesnt_move_isnt_its_matter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Another field's own limit, over already, doesn't refuse the correction of this one."""
+    ctx = _limited(monkeypatch, due="100 - amount")
+    ctx.db.values["amount"] = 90  # over what is due since before the limit was there
+    assert run(ctx, "rent", 12000).new == 12000
 
 
 def test_correcting_a_list_moves_the_total_a_rule_reads(monkeypatch: pytest.MonkeyPatch) -> None:
