@@ -3282,7 +3282,9 @@ def test_sla_times_count_from_a_duration_due_and_from_a_date_field(rest, deploy)
     late = _at(jobs["DURATION: P6D"]["dueDate"]) - created
     assert abs(late - timedelta(days=6)) < timedelta(minutes=1)
 
-    day = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=10)
+    # issue 515: the end of that day in India, whatever the engine's own timezone
+    day = datetime.now(UTC).replace(hour=18, minute=29, second=0, microsecond=0)
+    day += timedelta(days=10)
     instance, created, jobs = timers({"field": "visit"}, f"{day:%Y-%m-%d}")
     esc, before, breach = (
         next(j for k, j in jobs.items() if f"plusSeconds({s})" in k)

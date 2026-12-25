@@ -319,6 +319,12 @@ class CalendarIn(_Edit):
     region_field: str | None
     """With regions set: the `select` field (options = the region keys) saying a case's region,
     so a regional holiday moves only its cases' deadlines. Null: holidays are company-wide."""
+    day_end: str | None
+    """When a deadline read from a date field ends on its day, `HH:MM` in the timezone, e.g.
+    `18:00`. Null: `23:59`, the whole day."""
+    date_on_day_off: Literal["next", "previous", "keep"] | None
+    """With `count: working`, where such a deadline goes when its date is a day off: the `next`
+    working day (null), the `previous` one, or it stays (`keep`)."""
 
 
 class LocaleIn(_Edit):
@@ -2443,6 +2449,10 @@ def set_calendar(doc: Doc, a: CalendarIn) -> Patch:
     value: dict[str, Any] = {"timezone": a.timezone, "weekly_off": a.weekly_off}
     if a.region_field is not None:
         value["region_field"] = a.region_field
+    if a.day_end is not None:
+        value["day_end"] = a.day_end
+    if a.date_on_day_off is not None:
+        value["date_on_day_off"] = a.date_on_day_off
     return [{"op": "add", "path": "/org/calendar", "value": value}]
 
 
@@ -5737,14 +5747,16 @@ TOOLS: dict[str, Tool] = {
         strict=False,
     ),
     "set_calendar": Tool(
-        "Set the client's working week (issue 257): its timezone, the weekly days off and, with"
-        " regions, the field giving a case's region. An SLA with `count: working` counts its"
-        " days on working days only, skipping these days and the holidays the client admin keeps"
-        " on the Holidays page; dates people see are in this timezone.",
+        "Set the client's working week (issue 257): its timezone, the weekly days off, when the"
+        " working day ends and, with regions, the field giving a case's region. It replaces the"
+        " calendar: send every part. An SLA with `count: working` counts its days on working"
+        " days only, skipping these days and the holidays the client admin keeps on the Holidays"
+        " page; dates people see are in this timezone.",
         CalendarIn,
         edit=set_calendar,
         summary=lambda a: (
             f"Set the calendar: {a.timezone}, off {', '.join(a.weekly_off) or 'none'}"
+            + (f", the day ends at {a.day_end}" if a.day_end else "")
         ),
         strict=False,
     ),

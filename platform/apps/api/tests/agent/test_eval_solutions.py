@@ -1003,6 +1003,31 @@ SOLUTIONS: dict[str, Calls] = {
             (2, "P5D", {"to": "next_level", "top_level_to": "holders_manager"}),
         )
     ],
+    # issue 515: due when the day of a date ends, the working day before on a day off
+    "82-flow-due-on-a-date": [
+        (
+            "set_calendar",
+            {
+                "timezone": "Asia/Kolkata",
+                "weekly_off": ["sun"],
+                "region_field": None,
+                "day_end": "18:00",
+                "date_on_day_off": "previous",
+            },
+        ),
+        (
+            "set_sla",
+            {
+                "task_id": "prj_complete",
+                "on": "task",
+                "sla": {
+                    "due": {"field": "expected_completion"},
+                    "remind": ["P2D"],
+                    "count": "working",
+                },
+            },
+        ),
+    ],
 }
 
 
