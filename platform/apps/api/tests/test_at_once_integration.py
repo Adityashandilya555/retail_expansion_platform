@@ -467,7 +467,7 @@ def test_a_total_waits_for_the_step_whose_save_failed(
     with monkeypatch.context() as m:
         m.setattr(tasks, "commit", fails)
         taken = world.submit("asha", asha, {}, cost_design=90)
-        assert taken.status_code == 200 and taken.json()["status"] == "completed", taken.text
+        assert taken.status_code == 202 and taken.json()["status"] == "completed", taken.text
         refused = world.submit("finn", finn, {}, cost_budget=60)
     assert refused.status_code == 409 and refused.json()["detail"] == tasks.UNSAVED
     asyncio.run(reconcile_all(older_than=0))
