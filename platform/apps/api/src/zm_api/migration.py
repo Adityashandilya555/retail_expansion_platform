@@ -270,7 +270,8 @@ async def passed(
     out: dict[str, str] = {}
     for ref in refs:
         for run in runs:
-            if run.get("processDefinitionKey") != f"{main_key}__{ref.stage}":
+            # a side step (issue 507) ran in the case's main process
+            if run.get("processDefinitionKey") not in (f"{main_key}__{ref.stage}", main_key):
                 continue
             mine = [
                 a

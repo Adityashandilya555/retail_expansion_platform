@@ -1119,6 +1119,14 @@ def _connector(it: Json, fields: Mapping[str, Any], steps: Mapping[str, str]) ->
     return out + (f"; if it is refused, goes to {steps.get(on, on)}" if on else "")
 
 
+AT_STAGE_END = {
+    None: "it may be done until the case ends",
+    "stay_open": "it may be done until the case ends",
+    "close": "it closes when the stage ends",
+    "move_to_case": "the case completes only once it is done",
+}
+
+
 def _task(
     t: Json,
     fields: Mapping[str, Any],
@@ -1134,6 +1142,8 @@ def _task(
         out.append(f"{pad}  waits for {', '.join(map(after_words, t['after']))}{fails}")
     if t.get("skip_if"):
         out.append(f"{pad}  skipped if {rule_words(t['skip_if'], fields, names, steps)}")
+    if not t.get("holds_stage", True):  # issue 507
+        out.append(f"{pad}  doesn't hold the stage: {AT_STAGE_END[t.get('at_stage_end')]}")
 
     def goes(to: Any) -> str:
         return {
