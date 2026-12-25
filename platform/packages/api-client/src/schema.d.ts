@@ -10148,6 +10148,12 @@ export interface components {
         StageOut: {
             /** Department */
             department: string;
+            /**
+             * Due At
+             * @description When an open stage is overdue (issue 520): its `sla_days` after it started, on the client's
+             *     working days if it counts those, later by the time the case stood still. Null without one.
+             */
+            due_at?: string | null;
             /** Ended At */
             ended_at: string | null;
             /** Key */

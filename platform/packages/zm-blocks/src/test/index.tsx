@@ -205,6 +205,15 @@ export const sampleCases: CaseRow[] = [
   row("MX-0003", "Bandra West", "Mumbai", ["done", "done", "open"]),
 ];
 
+/** `cases` with a target of 5 days on Legal, as the API answers when each is overdue (issue 520). */
+export const legalIn5Days = (cases: CaseRow[]): CaseRow[] =>
+  cases.map((c) => ({
+    ...c,
+    stages: c.stages.map((s) =>
+      s.key === "legal" && s.state === "open" ? { ...s, due_at: new Date(Date.parse(AT) + 5 * 86_400_000 + s.paused_seconds * 1000).toISOString() } : s,
+    ),
+  }));
+
 /** MX-0001 as Legal L1 sees it: at Legal, with the DD checklist to fill. Design waits for that and the signed LOI. */
 export function sampleCase(over: Partial<CaseDetail> = {}): CaseDetail {
   const [first] = sampleCases;

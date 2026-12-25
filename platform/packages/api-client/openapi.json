@@ -13182,6 +13182,19 @@
             "title": "Department",
             "type": "string"
           },
+          "due_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When an open stage is overdue (issue 520): its `sla_days` after it started, on the client's\nworking days if it counts those, later by the time the case stood still. Null without one.",
+            "title": "Due At"
+          },
           "ended_at": {
             "anyOf": [
               {

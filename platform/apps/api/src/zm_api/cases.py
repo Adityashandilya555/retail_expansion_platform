@@ -40,6 +40,7 @@ from zm_api import (
     tasks,
     team,
     triggers,
+    workdays,
 )
 from zm_api.context import ClientContext
 from zm_api.errors import NotFound
@@ -53,7 +54,7 @@ from zm_compiler.compile import cleanup_marks, route_end, step_unmet, unruled_no
 from zm_schema import approvals as policy
 from zm_schema import audience, flat_stages, group_id
 from zm_schema.blocks import stage_steps, steps_in, tasks_in
-from zm_schema.models import after_keys
+from zm_schema.models import Calendar, after_keys
 from zm_schema.uniques import rules_for
 
 _log = logging.getLogger("zm_api.cases")
@@ -84,6 +85,8 @@ class Stage:
     """That sub-flow's name, the group label over its stages."""
     paused_seconds: int = 0
     """How long the case stood still since the stage started (`pauses`): not days in stage."""
+    due_at: datetime | None = None
+    """When an open stage is overdue (`Targets`); None without a target."""
     triggers: list[TriggerOut] | None = None
     """What it waits for and what of that is met (issue 549); only an open case's own page."""
 
@@ -304,6 +307,45 @@ def with_pauses(stages: list[Stage], still: Collection[pauses.Pause]) -> list[St
         )
         for s in stages
     ]
+
+
+@dataclass(frozen=True)
+class Targets:
+    """How long a case may spend in each stage (issue 520), by the active release, as the KPIs
+    count it: a target the owner changes holds for the running cases at once."""
+
+    flows: Mapping[str, Mapping[str, Mapping[str, Any]]]
+    """Flow key -> stage key -> the stage."""
+    calendar: Calendar
+    days_off: workdays.Holidays
+    region: str | None
+    """The field whose regional holidays count; None when no target needs it."""
+
+    @classmethod
+    async def read(cls, conn: AsyncConnection, workflow: Mapping[str, Any]) -> "Targets":
+        flows = {f["key"]: {s["key"]: s for s in f["stages"]} for f in tasks.flat_flows(workflow)}
+        cal = workdays.calendar_of(workflow)
+        if not workdays.counts_working(s for f in flows.values() for s in f.values()):
+            return cls(flows, cal, [], None)
+        return cls(flows, cal, await workdays.holidays(conn), cal.region_field)
+
+    def on(
+        self,
+        stages: list[Stage],
+        flow: str,
+        still: Collection[pauses.Pause],
+        values: Mapping[str, Any],
+    ) -> list[Stage]:
+        """Each open stage with when it is overdue."""
+        found, now = self.flows.get(flow, {}), datetime.now(UTC)
+        region = values.get(self.region) if self.region else None
+        cal = workdays.WorkCalendar.of(self.calendar, self.days_off, region)
+        return [
+            replace(s, due_at=workdays.stage_due(s.started_at, found[s.key], cal, still, now))
+            if s.state == "open" and s.started_at is not None and s.key in found
+            else s
+            for s in stages
+        ]
 
 
 def start_fields(workflow: Mapping[str, Any], flow: Mapping[str, Any]) -> list[str]:
@@ -733,7 +775,9 @@ async def list_cases(
     for s in await holders.open_steps(ctx, [] if archived else [c.code for c in picked]):
         steps.setdefault(s.case_code, []).append(s)
     async with ctx.db.connect() as conn:
+        targets = await Targets.read(conn, active.workflow if active is not None else {})
         asked = set().union(*(carried[c.release_version, c.flow][0] for c in picked))
+        asked |= {targets.region} if targets.region else set()  # only shown if `may_see` has it
         values = await _latest_values(conn, [c.id for c in picked], asked)
         imported = await stage_imports(conn, [c.id for c in picked])
         still = await pauses.of_cases(conn, [c.id for c in picked])
@@ -797,15 +841,20 @@ async def list_cases(
                 flow=c.flow,
                 title=title(workflow, flow_def, shown) or c.code,
                 status=status_now(c),
-                stages=with_pauses(
-                    stage_states(
-                        flow_def["stages"],
-                        variables,
-                        activities.get(c.process_instance_id),
-                        created.get(c.process_instance_id),
-                        imported=imported.get(c.id),
+                stages=targets.on(
+                    with_pauses(
+                        stage_states(
+                            flow_def["stages"],
+                            variables,
+                            activities.get(c.process_instance_id),
+                            created.get(c.process_instance_id),
+                            imported=imported.get(c.id),
+                        ),
+                        still.get(c.id, ()),
                     ),
+                    c.flow,
                     still.get(c.id, ()),
+                    values.get(c.id, {}),
                 ),
                 fields=shown,
                 open_tasks=len(steps.get(c.code, [])),
@@ -2032,6 +2081,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
             )
         ).one()
         still = (await pauses.of_cases(conn, [case.id])).get(case.id, [])
+        targets = await Targets.read(conn, active.workflow if active is not None else {})
         latest = await uniques._current(conn, case.id)
         put_away = None
         if case.archived_at is not None:
@@ -2180,11 +2230,16 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
         flow=case.flow,
         title=title(workflow, flow_def, shown) or case.code,
         status=_cleaning(case_status(variables), activities),
-        stages=with_pauses(
-            stage_states(
-                flow_def["stages"], variables, activities, repaired=repaired, imported=imported
+        stages=targets.on(
+            with_pauses(
+                stage_states(
+                    flow_def["stages"], variables, activities, repaired=repaired, imported=imported
+                ),
+                still,
             ),
+            case.flow,
             still,
+            latest,
         ),
         fields={k: v for k, v in shown.items() if k in may_see},
         open_tasks=0,

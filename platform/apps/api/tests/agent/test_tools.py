@@ -489,6 +489,12 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         ("NSO - Ready to open", "nso", 5),
     ),
     (
+        "update_stage",  # issue 520
+        {"flow": "store_launch", "stage": "nso", "sla_days": 5, "sla_count": "working"},
+        lambda d: (stage(d, "nso")["sla_days"], stage(d, "nso")["sla_count"]),
+        (5, "working"),
+    ),
+    (
         "add_task",
         {
             "flow": "store_launch",

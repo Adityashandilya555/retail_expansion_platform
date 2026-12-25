@@ -15,13 +15,15 @@ import math
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
+from graphlib import CycleError, TopologicalSorter
 from typing import Any, TypeGuard
 
 from zm_schema.conditions import LIST, NUMBER, TEXT, evaluate, fields_of, leaves
-from zm_schema.errors import join
+from zm_schema.errors import Error, join
 from zm_schema.groups import group_id
 from zm_schema.models import (
     AnyTrigger,
+    Calendar,
     CleanupTask,
     Condition,
     CountCondition,
@@ -43,6 +45,7 @@ from zm_schema.models import (
     RejectTo,
     RuleOutputRule,
     RuleStep,
+    Sla,
     Stage,
     StageRule,
     StartCaseStep,
@@ -54,6 +57,7 @@ from zm_schema.models import (
     Trigger,
     WaitStep,
     WorkflowV1,
+    after_any,
     after_key,
     after_keys,
     after_triggers,
@@ -61,6 +65,7 @@ from zm_schema.models import (
 from zm_schema.rules import default_row
 from zm_schema.semantics import (
     breaches,
+    duration_seconds,
     skips_unruled,
     stage_tasks,
     step_order,
@@ -195,6 +200,141 @@ def fallible(wf: WorkflowV1) -> Callable[[Stage | SubflowUse, Trigger], bool]:
             return True
 
     return fails
+
+
+DAY = 86_400
+
+
+def tight_targets(wf: WorkflowV1) -> list[Error]:
+    """Issue 520: the stages whose steps' deadlines, on the longest way through, take longer than
+    the stage's own target: a case shows as overdue there while every step is on time. Advice, not
+    an error. A step repeated one item at a time counts for each item its list can have; once when
+    its list has no fixed options, which the message says."""
+    week = 7 - len(set(wf.org.calendar.weekly_off if wf.org.calendar else Calendar().weekly_off))
+    sets = _Sets(wf)
+
+    def length(sla: Sla | None) -> float:
+        """The deadline in calendar days, a working day being its share of a week."""
+        if sla is None or not isinstance(sla.due, str):
+            return 0
+        days, rest = divmod(duration_seconds(sla.due), DAY)
+        return days * (7 / week if sla.count == "working" else 1) + rest / DAY
+
+    def takes(graph: _Graph, n: Node) -> float:
+        it = graph.steps.get(n[1]) if len(n) > 1 else None
+        if isinstance(it, WaitStep) and it.wait.after is not None:
+            return duration_seconds(it.wait.after) / DAY
+        if not isinstance(it, Task) or n[0] not in ("do", "appr"):
+            return 0
+        if not it.holds_stage:  # issue 507: the stage goes on, and ends, without it
+            return 0
+        if n[0] == "do" or it.approval is None:
+            return length(it.sla)
+        return sum(length(it.approval.sla_of(x)) for x in it.approval.chain)
+
+    out: list[Error] = []
+    units = [(join("flows", i), f.stages) for i, f in enumerate(wf.flows)]
+    units += [(join("subflows", k), s.stages) for k, s in wf.subflows.items()]
+    for at, stages in units:
+        for si, s in enumerate(stages):
+            if not isinstance(s, Stage) or s.sla_days is None or not s.tasks:
+                continue
+            graph = _Graph(s.tasks, [], sets)
+            times, unknown = _repeats(wf, s.tasks)
+            one = 7 / week if s.sla_count == "working" else 1
+            longest = (
+                _longest(
+                    s,
+                    graph,
+                    lambda n, g=graph, by=times: takes(g, n) * (by.get(n[1], 1) if n[1:] else 1),
+                )
+                / one
+            )
+            if longest > s.sla_days + 1e-6:
+                kind = "working days" if s.sla_count == "working" else "days"
+                message = (
+                    f"the deadlines of its steps add up to {math.ceil(longest * 10 - 1e-6) / 10:g}"
+                    f" {kind}, more than the {s.sla_days} the stage may take: a case shows as"
+                    " overdue here while every step is on time (raise the target or shorten a step)"
+                )
+                if unknown:
+                    message += (
+                        "; steps repeated one at a time for each of"
+                        f" {', '.join(map(repr, unknown))} are counted once: how many there will be"
+                        " isn't known, so it can take longer still"
+                    )
+                out.append(Error(join(at, "stages", si, "sla_days"), message))
+    return out
+
+
+def _repeats(wf: WorkflowV1, items: Iterable[Any], by: int = 1) -> tuple[dict[str, int], list[str]]:
+    """How often each step in a for-each that takes one item at a time can come in a row: its
+    list's fixed options; with the fields whose lists have none, which count once."""
+    times: dict[str, int] = {}
+    unknown: list[str] = []
+    for it in items:
+        n, inner = by, []
+        if isinstance(it, Parallel):
+            inner = [x for lane in it.lanes for x in lane]
+        elif isinstance(it, Decision):
+            inner = [*(x for b in it.branches for x in b.steps), *it.otherwise]
+        elif isinstance(it, ForEachBlock):
+            inner = it.steps
+            if it.order == "sequential":
+                f = wf.fields.get(it.for_each)
+                if f is not None and f.options and f.options_from is None:
+                    n *= len(f.options)
+                else:
+                    unknown.append(it.for_each)
+        else:
+            times[it.id] = by
+        more, missing = _repeats(wf, inner, n) if inner else ({}, [])
+        times |= more
+        unknown += missing
+    return times, list(dict.fromkeys(unknown))
+
+
+def _longest(stage: Stage, graph: _Graph, takes: Callable[[Node], float]) -> float:
+    """The longest way through a stage, each step once: no way back to an earlier one is followed. A
+    step with triggers of its own (issue 548) starts once those in the stage are met; what it waits
+    for elsewhere takes no time here.
+    shortcut: rules aren't read, so two steps no case does both of count as both."""
+    place = {step: i for i, step in enumerate(graph.steps)}
+
+    def back(a: Node, b: Node) -> bool:
+        if len(a) < 2 or len(b) < 2 or b[0] not in ("in", "do") or not {a[1], b[1]} <= {*place}:
+            return False
+        return a[0] != "in" if a[1] == b[1] else place[b[1]] < place[a[1]]
+
+    before: dict[Node, set[Node]] = {}
+    for a in graph.reach(pruned=False):
+        for b, _ in graph.edges.get(a, []):
+            if not back(a, b):
+                before.setdefault(b, set()).add(a)
+    waits: dict[Node, list[tuple[list[Node | None], int]]] = {}
+    for t in graph.steps.values():
+        for a in t.after if isinstance(t, Task) else []:
+            triggers, need = after_any(a) or ([a], 1)
+            ends: list[Node | None] = [
+                ("ms", x.step) if isinstance(x, StepRef) and x.stage == stage.key else None
+                for x in triggers
+            ]
+            waits.setdefault(_entry(t), []).append((ends, need))
+    order = {n: {*found} for n, found in before.items()}
+    for n, entries in waits.items():
+        order.setdefault(n, set()).update(e for ends, _ in entries for e in ends if e is not None)
+    best: dict[Node, float] = {}
+    try:
+        nodes = [*TopologicalSorter(order).static_order()]
+    except CycleError:  # steps that wait for each other: an error of its own
+        nodes, waits = [*TopologicalSorter(before).static_order()], {}
+    for n in nodes:
+        met = [  # of an `any` (issue 547), once enough of them are
+            sorted(best.get(e, 0) if e is not None else 0 for e in ends)[need - 1]
+            for ends, need in waits.get(n, [])
+        ]
+        best[n] = takes(n) + max([*met, *(best[p] for p in before.get(n, ()))], default=0)
+    return max(best.values(), default=0)
 
 
 def surely_cleaned(wf: WorkflowV1, stage: Stage) -> Callable[[CleanupTask, CleanupTask], bool]:

@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from zm_schema import coverage, validate
+from zm_schema import WorkflowV1, coverage, validate
 from zm_schema.paths import Run, paths, taken
 
 BLANK = Path(__file__).resolve().parents[2] / "templates" / "blank" / "workflow.json"
@@ -603,6 +603,112 @@ def test_a_draft_with_none_of_these_keeps_the_ids_it_had() -> None:
     assert set(ids(d)) - set(ids(d, "send_back")) == {
         "flow:main:normal", "lane:main:s:p:0", "lane:main:s:p:1", "reject:t:reject_case",
     }  # fmt: skip
+
+
+# --- issue 520: a stage's target against its steps' deadlines -------------------------------------
+
+
+def due(days: str, count: str = "working") -> dict[str, Any]:
+    return {"due": days, "count": count}
+
+
+def tight(d: dict[str, Any]) -> list[tuple[str, str]]:
+    from zm_schema import validate
+    from zm_schema.reach import tight_targets
+
+    assert validate(d) == [], "the test's draft must be a valid one"
+    found = tight_targets(WorkflowV1.model_validate(d))
+    return [(e.path, e.message.split("add up to ")[1].split(":")[0]) for e in found]
+
+
+def test_steps_of_3_and_4_working_days_in_a_row_are_too_long_for_a_5_day_target() -> None:
+    steps = [task("a", sla=due("P3D")), task("b", sla=due("P4D"))]
+    d = doc(stage("s", *steps, sla_days=5, sla_count="working"))
+    assert tight(d) == [
+        ("flows[0].stages[0].sla_days", "7 working days, more than the 5 the stage may take")
+    ]
+    # a calendar target: 7 working days of a week with a Sunday off take 8.2 days
+    calendar = stage("s", *steps, sla_days=8)
+    assert [m.split(",")[0] for _, m in tight(doc(calendar))] == ["8.2 days"]
+    assert tight(doc(calendar | {"sla_days": 9})) == []
+    assert tight(doc(stage("s", *steps, sla_days=7, sla_count="working"))) == []
+    assert tight(doc(stage("s", *steps))) == []  # no target
+
+
+def test_only_the_longest_way_through_a_stage_counts_and_no_way_back() -> None:
+    lanes = {"key": "both", "lanes": [[task("a", sla=due("P3D"))], [task("b", sla=due("P4D"))]]}
+    assert tight(doc(stage("s", lanes, sla_days=4, sla_count="working"))) == []
+    chain = [
+        {"approver": {"department": "ops", "level": 2}},
+        {"approver": {"department": "ops", "level": 3}, "sla": due("P2D", "calendar")},
+    ]
+    back = task(
+        "z",
+        sla=due("P1D", "calendar"),
+        approval={"chain": chain, "sla": due("PT12H", "calendar"), "send_back_to": "a"},
+    )
+    # `yes` jumps past `long`; z is a day, its approvals half a day and two, and it may go back to a
+    outcomes = [{"id": "yes", "label": "Yes", "to": "z"}, {"id": "no", "label": "No", "to": "@end"}]
+    first = task("a", sla=due("P1D", "calendar"), outcomes=outcomes)
+    wait = {"id": "w", "name": "Wait", "wait": {"after": "P1D"}}
+    jump = stage("s", first, task("long", sla=due("P9D")), back, wait, sla_days=5)
+    assert [m.split(",")[0] for _, m in tight(doc(jump))] == ["5.5 days"]
+    assert tight(doc(jump | {"sla_days": 6})) == []
+
+
+def test_steps_in_lanes_that_wait_for_each_other_take_their_time_one_after_the_other() -> None:
+    """Greptile on #635: b waits for a (issue 548), whatever lane it is in."""
+
+    def lanes(after: list[Any]) -> list[tuple[str, str]]:
+        steps = [task("a", sla=due("P3D")), task("b", sla=due("P4D"), after=after)]
+        both = {"key": "both", "lanes": [[steps[0]], [steps[1]], [task("c", sla=due("P2D"))]]}
+        return tight(doc(stage("s", both, sla_days=5, sla_count="working")))
+
+    a, c = ({"stage": "s", "step": x} for x in "ac")
+    assert [m.split(",")[0] for _, m in lanes([a])] == ["7 working days"]
+    assert lanes([]) == []
+    # the first of the two is enough, or both are needed
+    assert [m.split(",")[0] for _, m in lanes([{"any": [a, c]}])] == ["6 working days"]
+    assert [m.split(",")[0] for _, m in lanes([{"any": [a, c], "at_least": 2}])] == [
+        "7 working days"
+    ]
+
+
+def test_a_step_the_stage_doesnt_wait_for_takes_none_of_its_time() -> None:
+    """Greptile on #635 (issue 507)."""
+    side = task("side", sla=due("P10D"), holds_stage=False)
+    d = stage("s", side, task("a", sla=due("P1D")), sla_days=5, sla_count="working")
+    assert tight(doc(d)) == []
+    assert tight(doc(d | {"sla_days": 1})) == []
+
+
+def test_a_step_repeated_one_item_at_a_time_counts_for_each_option_of_its_list() -> None:
+    """0advia's case on #635: 3 options, 2 working days each, a 5-day target."""
+    options = [{"id": x, "label": x} for x in "abc"]
+    areas = {"type": "multi_select", "label": "Areas", "required": True, "options": options}
+
+    def each(target: int, order: str = "sequential", areas: dict[str, Any] = areas) -> Any:
+        steps = [task("check", sla=due("P2D"))]
+        block = {"key": "all", "for_each": "areas", "order": order, "steps": steps}
+        d = doc(stage("s", block, sla_days=target, sla_count="working"))
+        d["fields"]["areas"] = areas
+        d["forms"]["start"]["sections"][0]["rows"].append([{"field": "areas"}])
+        return d
+
+    assert [m.split(",")[0] for _, m in tight(each(5))] == ["6 working days"]
+    assert tight(each(6)) == []
+    assert tight(each(5, "parallel")) == []  # all at once
+
+    # rows people add themselves: how many isn't known, and a warning says so
+    rows = {"type": "line_items", "label": "Areas"}
+    from zm_schema.reach import tight_targets
+
+    assert tight(each(2, areas=rows)) == []
+    [found] = tight_targets(WorkflowV1.model_validate(each(1, areas=rows)))
+    assert "add up to 2 working days" in found.message
+    assert "for each of 'areas' are counted once" in found.message
+    [known] = tight_targets(WorkflowV1.model_validate(each(5)))
+    assert "counted once" not in known.message
 
 
 # --- a route back no case gets out of (issue 487) -------------------------------------------------

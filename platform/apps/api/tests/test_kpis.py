@@ -175,6 +175,50 @@ def test_overdue_counts_cases_longer_in_an_open_stage_than_its_sla() -> None:
     assert compute("overdue_sites").value == 0  # no stage has an SLA in the template
 
 
+def test_a_target_in_working_days_skips_the_days_off_and_the_holidays_of_the_cases_region() -> None:
+    """Issue 520: one working day from a Saturday afternoon is Monday afternoon."""
+    wf = matrix_retail()
+    [stage] = [s for s in wf["flows"][0]["stages"] if s["key"] == "bd_loi"]
+    stage["sla_days"] = 1
+    began = at(2026, 12, 5)  # a Saturday, 14:30 in India
+    one = Facts(
+        [CaseSpan("k", "store_launch", began, None)], [run("k", "bd_loi", began, None, None)]
+    )
+    assert overdue(wf, one, began + 0.9 * DAY) == 0
+    assert overdue(wf, one, began + 1.5 * DAY) == 1
+    stage["sla_count"] = "working"
+    assert overdue(wf, one, began + 1.5 * DAY) == 0
+    assert overdue(wf, one, began + 2.5 * DAY) == 1
+    monday_off = replace(one, days_off=[(date(2026, 12, 7), "ka")])
+    assert overdue(wf, monday_off, began + 2.5 * DAY) == 1  # another region's holiday
+    assert overdue(wf, replace(monday_off, regions={"k": "ka"}), began + 2.5 * DAY) == 0
+
+
+def test_overdue_over_all_flows_counts_each_by_its_own_flows_target() -> None:
+    """Greptile on #635: two flows with a stage of the same key count its days differently."""
+    wf = matrix_retail()
+    [flow] = [f for f in wf["flows"] if f["key"] == "store_launch"]
+    [stage] = [s for s in flow["stages"] if s["key"] == "bd_loi"]
+    stage["sla_days"] = 2
+    other = copy.deepcopy(flow) | {"key": "other"}
+    [theirs] = [s for s in other["stages"] if s["key"] == "bd_loi"]
+    theirs["sla_count"] = "working"
+    began = at(2026, 12, 5)  # a Saturday: two working days end on Tuesday
+    found = Facts(
+        [CaseSpan(f, f, began, None) for f in ("store_launch", "other")],
+        [Run(f, f, "bd_loi", began, None, None) for f in ("store_launch", "other")],
+    )
+    every = {k: v for k, v in kpi("overdue_sites", wf).items() if k != "flow"}
+    for flows in ([flow, other], [other, flow]):
+        both = wf | {"flows": flows}
+        [value] = kpis.compute(both, [every], found, began + 2.5 * DAY)
+        assert value.cases == {"store_launch"}
+
+
+def overdue(wf: dict[str, Any], found: Facts, now: datetime) -> float:
+    return kpis.compute(wf, [kpi("overdue_sites", wf)], found, now)[0].value
+
+
 def test_days_per_stage_and_overdue_leave_out_the_time_on_hold() -> None:
     """Issue 521: h, open in bd_loi since Oct 1, was on hold for 40 of its 67 days."""
     wf = matrix_retail()
@@ -580,7 +624,7 @@ def loaded(monkeypatch: pytest.MonkeyPatch, vault: dict[str, Any]) -> list[int]:
     reads: list[int] = []
     vault["own"] = set()
 
-    async def load(_conn: Any, fields: Any = (), decisions: bool = False) -> Facts:
+    async def load(_conn: Any, fields: Any = (), decisions: bool = False, *_: Any) -> Facts:
         reads.append(1)
         found = replace(tokens(), cases=facts().cases, runs=facts().runs)
         return replace(found, values={k: v for k, v in found.values.items() if k[1] in fields})
@@ -608,6 +652,36 @@ def values(api: TestClient, query: str = "") -> dict[str, Any]:  # noqa: F811
     out = api.get(f"/app/kpis{query}", headers=bearer(token()))
     assert out.status_code == 200, out.text
     return {k["key"]: k["value"] for k in out.json()}
+
+
+def test_a_release_with_another_region_field_reads_the_regions_again(
+    api: TestClient,  # noqa: F811
+    vault: dict[str, Any],  # noqa: F811
+    loaded: list[int],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue 520: the KPIs would else count the old regions' holidays until the cache ran out,
+    while the case list counts the new ones'."""
+    asked_: list[str | None] = []
+
+    async def load(_conn: Any, _fields: Any, _decided: bool, region: str | None) -> Facts:
+        asked_.append(region)
+        return facts()
+
+    monkeypatch.setattr(kpis, "load_facts", load)
+    vault["levels"] = {"bd": 1}
+    for region in (None, "zone", "zone", "city"):
+        wf = matrix_retail()
+        calendar = wf["org"].get("calendar") or {}
+        wf["org"]["calendar"] = {k: v for k, v in calendar.items() if k != "region_field"}
+        if region:
+            wf["org"]["regions"] = [{"key": "south", "name": "South"}]
+            south = [{"id": "south", "label": "South"}]
+            wf["fields"][region] = {"type": "select", "label": "Region", "options": south}
+            wf["org"]["calendar"]["region_field"] = region
+        vault["release"] = release(workflow=wf)
+        values(api)
+    assert asked_ == [None, "zone", "city"]
 
 
 def test_a_legal_user_doesnt_get_a_management_kpi(

@@ -1823,7 +1823,13 @@ class StageChanges(_Edit):
     department: str | None = None
     """The department that owns the stage; null keeps it. Every task keeps its performer."""
     sla_days: int | None = None
-    """Days a case may spend in the stage; null keeps it."""
+    """Days a case may spend in the stage before it shows as overdue; 0 removes the target, null
+    keeps it. Leave room for the deadlines of its steps: `validate_draft` warns when the longest way
+    through them takes longer. It counts a step repeated one item at a time once per option of its
+    list, but only once when the list has no fixed options: allow for the items yourself."""
+    sla_count: Literal["calendar", "working"] | None = None
+    """What `sla_days` counts, as `count` of a step's SLA: `calendar` (default, every day) or
+    `working` (the client's working days, `set_calendar`); null keeps it."""
     short: str | None = None
     """A short name (at most 12 characters, e.g. "LOI") the case cards' stage strip shows;
     null keeps it, "" removes it."""
@@ -3724,7 +3730,8 @@ def update_stage(doc: Doc, a: StageChanges) -> Patch:
     at = _stage(doc, a.flow, a.stage)
     if a.department is not None:
         _department(doc, a.department)
-    values = {"name": a.name, "department": a.department, "sla_days": a.sla_days}
+    values = {"name": a.name, "department": a.department, "sla_days": a.sla_days or None}
+    values |= {"sla_count": a.sla_count}
     values |= {"short": a.short or None, "icon": a.icon or None}
     if a.run_if:
         values["run_if"] = _rule(a.run_if)
@@ -3733,6 +3740,7 @@ def update_stage(doc: Doc, a: StageChanges) -> Patch:
     ]
     stage = JsonPointer(at).resolve(doc)
     cleared = {"run_if": a.run_if == {}, "short": a.short == "", "icon": a.icon == ""}
+    cleared |= {"sla_days": a.sla_days == 0}
     patch += [
         {"op": "remove", "path": f"{at}/{k}"} for k, on in cleared.items() if on and k in stage
     ]
