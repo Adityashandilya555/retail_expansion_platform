@@ -40,7 +40,6 @@ from zm_api import (
     cases,
     holders,
     kpis,
-    notifications,
     preview_mock,
     publish,
     reassign,
@@ -479,20 +478,26 @@ def _seen(view: View) -> list[_Seen]:
                 name = t.step.get("name", t.step["id"])
                 task = cases.OpenTask(t.id, name, t.stage, holder, how != "team")
                 open_tasks.append((t, task))
+        given = {x.department: x for x in case.statuses}  # the last of each (issue 465)
+        main = given.get(None)
         row = cases.CaseRow(
             code=case.code,
             flow=case.flow,
             title=cases.title(view.workflow, flow, shown) or case.code,
             status=case.status,
-            status_key=case.status_key,
-            status_label=case.status_key
-            and notifications.status_label(view.workflow, case.flow, case.status_key),
             stages=case.stages,
             fields=shown,
             open_tasks=len(case.open),
             my_tasks=len(mine),
             created_at=case.created_at,
             release_version=view.release.version,
+            status_key=main and main.key,
+            status_label=main and main.label,
+            statuses=[
+                cases.DepartmentStatus(d["key"], d["name"], own.key, own.label)
+                for d in view.workflow["org"]["departments"]
+                if (own := given.get(d["key"])) is not None
+            ],
             hidden=hidden,
             holders=_holders(view, flow, case, unseen),
         )
@@ -537,14 +542,23 @@ def _not_yet(view: View, flow: Mapping[str, Any], case: preview_mock.MockCase) -
 
 
 def list_cases(
-    view: View, flow: str | None, status: str | None, status_key: str | None = None
+    view: View,
+    flow: str | None,
+    status: str | None,
+    status_key: str | None = None,
+    status_of: str | None = None,
 ) -> list[cases.CaseRow]:
+    def given(r: cases.CaseRow) -> set[str | None]:
+        if status_of is None:
+            return {r.status_key}
+        return {s.key for s in r.statuses if status_of in ("*", s.department)}
+
     return [
         s.row
         for s in _seen(view)
         if flow in (None, s.row.flow)
         and status in (None, s.row.status)
-        and status_key in (None, s.row.status_key)
+        and (status_key is None or status_key in given(s.row))
     ]
 
 

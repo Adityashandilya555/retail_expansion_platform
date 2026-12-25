@@ -2179,6 +2179,7 @@ const FIRE_NOC = {
     schema: { type: "object", properties: { fire_noc: { type: "string", title: "Fire NOC number" } }, required: ["fire_noc"] },
     layout: [{ key: "s", title: "Fire safety", rows: [[{ field: "fire_noc" }]] }],
   },
+  prefill: {},
   reason: null,
   since: "2026-12-01T09:00:00Z",
 };
@@ -2201,6 +2202,30 @@ test("#424: the request's page asks only its fields, shows the API's field error
   expect(await screen.findByText("Not a NOC number")).toBeDefined();
   await user.click(screen.getByRole("button", { name: "Save details" }));
   await waitFor(() => expect(calls.filter((c) => c === "POST /app/missing-details/md-1")).toHaveLength(2));
+});
+
+test("issue 475: a missing detail locked to an earlier field opens filled and read-only", async () => {
+  const locked = structuredClone(FIRE_NOC);
+  Object.assign(locked.form.schema.properties.fire_noc, { readOnly: true });
+  signedInApi(sampleUi, { "GET /app/missing-details/md-1": () => json({ ...locked, prefill: { fire_noc: "N-7" } }) });
+  renderAt("/app/missing-details/md-1");
+  const input = (await screen.findByRole("textbox", { name: /Fire NOC number/ })) as HTMLInputElement;
+  expect([input.value, input.readOnly]).toEqual(["N-7", true]);
+});
+
+test("#622 review: a missing detail over an earlier field's limit is said before it is sent", async () => {
+  const limited = structuredClone(FIRE_NOC);
+  Object.assign(limited.form.schema.properties.fire_noc, { type: "number", "x-zm-type": "number", "x-zm-validate": { max: { field: "budget" } } });
+  const calls = signedInApi(sampleUi, {
+    "GET /app/missing-details/md-1": () => json({ ...limited, given: { budget: 10 } }),
+    "POST /app/missing-details/md-1": () => new Response(null, { status: 204 }),
+  });
+  renderAt("/app/missing-details/md-1");
+  const user = userEvent.setup();
+  await user.type(await screen.findByRole("textbox", { name: /Fire NOC number/ }), "11");
+  await user.click(screen.getByRole("button", { name: "Save details" }));
+  expect(await screen.findByText("At most 10")).toBeDefined();
+  expect(calls).not.toContain("POST /app/missing-details/md-1");
 });
 
 test("#424: Needs attention lists stuck missing details; Waive sends a reason", async () => {

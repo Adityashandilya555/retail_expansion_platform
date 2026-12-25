@@ -145,6 +145,20 @@ def test_line_items_and_computed_carry_how_they_start_and_compute() -> None:
     }
 
 
+def test_a_field_carries_what_it_starts_from() -> None:
+    """Issue 475: the API sends the value and marks a locked field read-only while there is one."""
+    from zm_compiler.forms import field_schema
+    from zm_schema.models import DefaultFrom, FieldDef
+
+    rent = field_schema(
+        "launch_rent",
+        FieldDef(type="currency", label="Rent", default_from=DefaultFrom(field="loi_rent")),
+    )
+    assert rent is not None
+    assert rent["x-zm-default-from"] == {"field": "loi_rent", "edit": "editable"}
+    assert "readOnly" not in rent
+
+
 def test_a_required_checklist_needs_every_item_answered() -> None:
     from zm_compiler.forms import field_schema
     from zm_schema.models import FieldDef, Option
@@ -231,6 +245,7 @@ def test_a_percent_is_checked_0_to_100_unless_its_validate_says_otherwise() -> N
         ({"max": -5}, {"max": -5}, -10, 0),  # a cut only: no min: 0
         ({"min": -10}, {"min": -10, "max": 100}, -5, 101),  # a cut allowed, still at most 100
         ({"max": 50}, {"min": 0, "max": 50}, 50, -1),
+        ({"max": {"field": "y"}}, {"min": 0, "max": {"field": "y"}}, 500, -1),  # issue 480
     ],
 )
 def test_a_percent_s_default_bounds_never_contradict_its_validate(
@@ -243,7 +258,8 @@ def test_a_percent_s_default_bounds_never_contradict_its_validate(
     f = FieldDef.model_validate({"type": "percent", "label": "X", "validate": validate})
     prop = field_schema("x", f)
     assert prop is not None and prop["x-zm-validate"] == compiled
-    assert compiled.get("min", float("-inf")) <= compiled.get("max", float("inf"))
+    if not isinstance(compiled.get("max"), dict):
+        assert compiled.get("min", float("-inf")) <= compiled.get("max", float("inf"))
     form = {"type": "object", "properties": {"x": prop}}
     assert submission_errors(form, {"x": ok}) == []
     assert [e["path"] for e in submission_errors(form, {"x": refused})] == ["/x"]

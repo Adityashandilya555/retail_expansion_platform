@@ -55,6 +55,33 @@ test("issue 221: a date bound of an offset from today, as the API reads it", () 
   expect(formErrors(schema, { due: "2026-02-28" }, today)).toEqual([]);
 });
 
+test("issue 492: a date asked for is held to the case's own dates (`given`), as the API reads it", () => {
+  const limits = { min_date: { field: "signed" }, max_date: { field: "expires" } };
+  const schema: FormSchema = { type: "object", properties: { starts: { type: "string", format: "date", "x-zm-type": "date", "x-zm-validate": limits } } };
+  const given = { signed: "2026-03-10", expires: "2026-09-30" };
+  const messages = (starts: string, known = {}) => formErrors(schema, { starts }, undefined, false, known).map((e) => e.message);
+  expect(messages("2026-03-09", given)).toEqual(["On or after 2026-03-10"]);
+  expect(messages("2026-10-01", given)).toEqual(["On or before 2026-09-30"]);
+  expect(messages("2026-03-10", given)).toEqual([]);
+  expect(messages("1999-01-01")).toEqual([]);
+});
+
+test("issue 480: a limit another field gives, of an earlier step (`given`) or of this form, as the API reads it", () => {
+  const schema: FormSchema = {
+    type: "object",
+    properties: {
+      ends: { type: "string", format: "date", "x-zm-type": "date", "x-zm-validate": { min_date: { field: "starts" } } },
+      cost: { type: "number", "x-zm-type": "currency", "x-zm-validate": { min: 5, max: { field: "budget" } } },
+    },
+  };
+  const messages = (values: Record<string, unknown>, given = {}) => formErrors(schema, values, undefined, false, given).map((e) => e.message);
+  expect(messages({ ends: "2026-01-05" }, { starts: "2026-01-10" })).toEqual(["On or after 2026-01-10"]);
+  expect(messages({ ends: "2026-01-10" }, { starts: "2026-01-10" })).toEqual([]);
+  expect(messages({ cost: 101 }, { budget: 100 })).toEqual(["At most 100"]);
+  expect(messages({ cost: 90, budget: 80 }, { budget: 100 })).toEqual(["At most 80"]);
+  expect(messages({ ends: "2026-01-05", cost: 101 })).toEqual([]);
+});
+
 test("issue 339: a form with x-zm-unit compiles in strict mode and validates the value as a number", () => {
   const schema: FormSchema = {
     type: "object",

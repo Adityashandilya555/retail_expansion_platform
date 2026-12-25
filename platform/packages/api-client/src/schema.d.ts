@@ -1009,7 +1009,8 @@ export interface paths {
         /**
          * List Cases
          * @description Every case of the client (newest first, up to 500) with its stage states. `status` is the
-         *     lifecycle; `status_key` a business status of the flow (S3-33). Under a preview token (#42):
+         *     lifecycle; `status_key` a business status of the flow (S3-33): the case's main one, or with
+         *     `status_of` that department's (`*`: any department's, issue 465). Under a preview token (#42):
          *     mock cases of the draft (S3-42).
          */
         get: operations["list_cases_app_cases_get"];
@@ -4772,6 +4773,11 @@ export interface components {
             /** Reason */
             reason: string | null;
         };
+        /** AskEmpty */
+        AskEmpty: {
+            /** @description The case stops at the rule until one of them fills the empty field. */
+            ask: components["schemas"]["LevelPerformer"];
+        };
         /** AskIn */
         AskIn: {
             /**
@@ -5354,9 +5360,16 @@ export interface components {
             status_key?: string | null;
             /**
              * Status Label
-             * @description The business status the flow's `sets_status` last set (S3-33); null before any.
+             * @description The main business status, as the flow's `status_from` picks it (S3-33, issue 465); null
+             *     before any.
              */
             status_label?: string | null;
+            /**
+             * Statuses
+             * @description The last status each department's own work gave the case (issue 465).
+             * @default []
+             */
+            statuses: components["schemas"]["DepartmentStatusOut"][];
             /** Tasks */
             tasks: components["schemas"]["OpenTaskOut"][];
             /**
@@ -5498,9 +5511,16 @@ export interface components {
             status_key?: string | null;
             /**
              * Status Label
-             * @description The business status the flow's `sets_status` last set (S3-33); null before any.
+             * @description The main business status, as the flow's `status_from` picks it (S3-33, issue 465); null
+             *     before any.
              */
             status_label?: string | null;
+            /**
+             * Statuses
+             * @description The last status each department's own work gave the case (issue 465).
+             * @default []
+             */
+            statuses: components["schemas"]["DepartmentStatusOut"][];
             /**
              * Title
              * @description The case's first text start field (e.g. the site's name), else its code.
@@ -6465,6 +6485,20 @@ export interface components {
             /** Name */
             name: string;
         };
+        /** DepartmentStatusOut */
+        DepartmentStatusOut: {
+            /** Department */
+            department: string;
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+            /**
+             * Name
+             * @description The department's name.
+             */
+            name: string;
+        };
         /** DeptLevel */
         DeptLevel: {
             /** Department */
@@ -6967,6 +7001,14 @@ export interface components {
         FieldCondition: {
             /** Field */
             field: string;
+            /**
+             * If Empty
+             * @description What a comparison answers when a field it reads is empty (issue 492): `no_match` (null
+             *     too, but then the draft warns when the field may be empty), `match`, or `{ask}`: a person
+             *     fills it first, when the rule turns on it. `ask` only where a case can wait: a step's skip
+             *     rule and routes, a decision's branches and an approval step's `when`.
+             */
+            if_empty?: ("no_match" | "match") | components["schemas"]["AskEmpty"] | null;
             /**
              * Op
              * @enum {string}
@@ -7850,6 +7892,19 @@ export interface components {
              */
             scope: "own" | "department" | "all";
         };
+        /** LevelPerformer */
+        LevelPerformer: {
+            /** Department */
+            department: string;
+            /** Level */
+            level: number;
+            /**
+             * Or Above
+             * @description Higher levels of the same department may also do the task.
+             * @default false
+             */
+            or_above: boolean;
+        };
         /** LevelTarget */
         LevelTarget: {
             /** Department */
@@ -8117,13 +8172,34 @@ export interface components {
             fields: components["schemas"]["MissingField"][];
             /** Flow */
             flow: string;
-            /** @description The step's live form with only these fields, every one required. */
+            /**
+             * @description The step's live form with only these fields, every one required; one that is locked to an
+             *     earlier field's value is `readOnly` (issue 475).
+             */
             form: components["schemas"]["MissingForm"];
+            /**
+             * Given
+             * @description The case's values of the fields the form's limits read (issue 480) that it doesn't have, as
+             *     a task's `given`; none the person may not see. Empty in the client admin's list.
+             * @default {}
+             */
+            given: {
+                [key: string]: unknown;
+            };
             /**
              * Id
              * Format: uuid
              */
             id: string;
+            /**
+             * Prefill
+             * @description Starting values for the form: the earlier field's value, for each field that starts from
+             *     one (issue 475), as on the step's own form. Empty in the client admin's list.
+             * @default {}
+             */
+            prefill: {
+                [key: string]: unknown;
+            };
             /**
              * Reason
              * @description Why it was waived.
@@ -10119,6 +10195,12 @@ export interface components {
         StageOut: {
             /** Department */
             department: string;
+            /**
+             * Due At
+             * @description When an open stage is overdue (issue 520): its `sla_days` after it started, on the client's
+             *     working days if it counts those, later by the time the case stood still. Null without one.
+             */
+            due_at?: string | null;
             /** Ended At */
             ended_at: string | null;
             /** Key */
@@ -10388,6 +10470,11 @@ export interface components {
          */
         SumCondition: {
             /**
+             * If Empty
+             * @description As a field's; the total is empty until every row has an amount.
+             */
+            if_empty?: ("no_match" | "match") | null;
+            /**
              * Op
              * @enum {string}
              */
@@ -10500,10 +10587,22 @@ export interface components {
             editable: boolean;
             form: components["schemas"]["FormOut"];
             /**
+             * Given
+             * @description The latest values of the earlier steps' fields that the form's formulas (issue 475) and
+             *     limits (issue 480) read, those the user may see: the form computes and checks with them. On a
+             *     step that asks for a field a rule needs (issue 492), those that limit that field.
+             * @default {}
+             */
+            given: {
+                [key: string]: unknown;
+            };
+            /**
              * Prefill
              * @description Starting values for the form (#53): a line_items field with `x-zm-seed-from` gets the
-             *     rows the case recorded for that field, when the user may see it. Over them, on a step that came
-             *     back, its earlier answers (issue 474), and over those the ones saved since.
+             *     rows the case recorded for that field, when the user may see it, and one with
+             *     `x-zm-default-from` that field's latest value (issue 475). Over them, on a step that came
+             *     back, its earlier answers (issue 474), and over those the ones saved since; a locked field
+             *     (`readOnly` in the form) always has the other field's value.
              * @default {}
              */
             prefill: {
@@ -10870,6 +10969,12 @@ export interface components {
             start_fields: components["schemas"]["UiField"][];
             start_form: components["schemas"]["FormOut"] | null;
             /**
+             * Status From
+             * @default highest_rank
+             * @enum {string}
+             */
+            status_from: "last_change" | "highest_rank" | "per_department";
+            /**
              * Statuses
              * @default []
              */
@@ -11024,14 +11129,17 @@ export interface components {
             department?: string | null;
             /**
              * Key
-             * @description `group:<groups>`, `candidate:<people>`, `assignee:<person>` or `none`.
+             * @description `group:<groups>`, `candidate:<people>`, `assignee:<person>`, `barred:<groups or person>` or
+             *     `none`.
              */
             key: string;
             /**
              * Kind
+             * @description `barred` (issue 503): an approval everyone who could take it did the work of, or has decided
+             *     part of.
              * @enum {string}
              */
-            kind: "group" | "candidate" | "assignee" | "none";
+            kind: "group" | "candidate" | "assignee" | "barred" | "none";
             /**
              * Label
              * @description In words: "Audit · L1", "Role: Store manager", "Asha, who has left".
@@ -13182,6 +13290,7 @@ export interface operations {
                 flow?: string | null;
                 status?: ("open" | "closing" | "completed" | "rejected" | "closed" | "withdrawn") | null;
                 status_key?: string | null;
+                status_of?: string | null;
             };
             header?: never;
             path?: never;

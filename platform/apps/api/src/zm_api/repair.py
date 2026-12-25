@@ -403,7 +403,7 @@ async def _redo_steps(
             last = {a["activityId"]: a for a in events}
             passed = {t for t in passed if _finished(last.get(step_gate(t), {}))}
             found_tasks = await ctx.operaton.all_tasks({"processInstanceId": i})
-            live |= {t["taskDefinitionKey"] for t in found_tasks}
+            live |= {tasks.step_id(t["taskDefinitionKey"]) for t in found_tasks}
         for t, e in lost:
             how = "waits" if t["id"] not in passed else "keep_going" if live & e.tasks else "done"
             effects.append(replace(e, how=how))
@@ -505,7 +505,7 @@ def _what(
             (t, e)
             for e in redo.effects
             for t in by_stage.get(e.stage, [])
-            if not e.tasks or t["taskDefinitionKey"] in e.tasks
+            if not e.tasks or tasks.step_id(t["taskDefinitionKey"]) in e.tasks
             # one started again has a new task: only whoever had taken the old one lost it
             if e.how in ("keep_going", "pause") or (e.how == "restart" and t.get("assignee"))
         ],
@@ -706,7 +706,7 @@ async def _plan_step(
     every = [task, *plan.again]
     open_tasks = await ctx.operaton.all_tasks({"processInstanceBusinessKey": case.code})
     here = [t for t in open_tasks if t["processInstanceId"] == mine[0]]
-    live = {t["taskDefinitionKey"] for t in here}
+    live = {tasks.step_id(t["taskDefinitionKey"]) for t in here}
     stands = rework.kept(every, ran, live, await ctx.operaton.values(mine[0]))
     keeps = [t["id"] for t in every if (t.get("approval") or {}).get("if_reopened") == "keep"]
     if keeps:

@@ -48,6 +48,9 @@ class StageOut(_Model):
     paused_seconds: int = 0
     """How long the case stood still since the stage started, archived (issue 555) or on a hold that
     pauses its clock (issue 521): leave it out of the days in the stage."""
+    due_at: datetime | None = None
+    """When an open stage is overdue (issue 520): its `sla_days` after it started, on the client's
+    working days if it counts those, later by the time the case stood still. Null without one."""
     triggers: list[TriggerOut] | None = None
     """What the stage waits for, each `met`, `open` or `failed` (issue 549): only on the page of an
     open case; null in a list."""
@@ -92,6 +95,14 @@ class HolderOut(_Model):
     by name."""
 
 
+class DepartmentStatusOut(_Model):
+    department: str
+    name: str
+    """The department's name."""
+    key: str
+    label: str
+
+
 class CaseRow(_Model):
     code: str
     flow: str
@@ -109,7 +120,10 @@ class CaseRow(_Model):
     """The release the case started on, which its start values were captured on."""
     status_key: str | None = None
     status_label: str | None = None
-    """The business status the flow's `sets_status` last set (S3-33); null before any."""
+    """The main business status, as the flow's `status_from` picks it (S3-33, issue 465); null
+    before any."""
+    statuses: list[DepartmentStatusOut] = []
+    """The last status each department's own work gave the case (issue 465)."""
     on_hold: bool = False
     """The case is on hold (issue 220): its tasks can't be submitted until it resumes."""
     hidden: list[str] = []
@@ -348,6 +362,7 @@ def _row(row: cases.CaseRow) -> dict[str, Any]:
         **row.__dict__,
         "stages": [s.__dict__ for s in row.stages],
         "holders": [asdict(h) for h in row.holders],
+        "statuses": [asdict(s) for s in row.statuses],
     }
 
 
@@ -376,14 +391,17 @@ async def list_cases(
     status: Literal["open", "closing", "completed", "rejected", "closed", "withdrawn"]
     | None = None,
     status_key: str | None = None,
+    status_of: str | None = None,
 ) -> list[CaseRow]:
     """Every case of the client (newest first, up to 500) with its stage states. `status` is the
-    lifecycle; `status_key` a business status of the flow (S3-33). Under a preview token (#42):
+    lifecycle; `status_key` a business status of the flow (S3-33): the case's main one, or with
+    `status_of` that department's (`*`: any department's, issue 465). Under a preview token (#42):
     mock cases of the draft (S3-42)."""
     if isinstance(uid, Preview):
         view = await preview.open_view(ctx, uid)
-        return [CaseRow(**_row(r)) for r in preview.list_cases(view, flow, status, status_key)]
-    found, truncated = await cases.list_cases(ctx, uid, flow, status, status_key)
+        rows = preview.list_cases(view, flow, status, status_key, status_of)
+        return [CaseRow(**_row(r)) for r in rows]
+    found, truncated = await cases.list_cases(ctx, uid, flow, status, status_key, status_of)
     if truncated:
         response.headers["X-Truncated"] = "true"
     return [CaseRow(**_row(r)) for r in found]

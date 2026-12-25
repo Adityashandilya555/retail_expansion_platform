@@ -35,6 +35,7 @@ from zm_schema.blocks import (
     waiting_steps,
 )
 from zm_schema.connectors import PLACEHOLDER, input_fields
+from zm_schema.forms import limits_from
 from zm_schema.models import after_keys
 from zm_schema.rules import INITIATOR
 
@@ -240,6 +241,8 @@ class _Needs:
             c = stack.pop()
             if isinstance(c, dict):
                 self.level(c.get("initiator_at_least") or {})
+                if isinstance(empty := c.get("if_empty"), dict):  # issue 492
+                    self.level(empty["ask"])
                 stack += [*(c.get("all") or []), *(c.get("any") or []), c.get("not")]
 
     def rule_table(self, key: str) -> None:
@@ -285,6 +288,8 @@ class _Needs:
             self.field(t.get("documents_from"))  # issue 557
             for r in [t.get("skip_if"), *(r["when"] for r in t.get("route", []))]:
                 self.rule(r)
+            if isinstance(to := (t.get("approval") or {}).get("if_all_barred"), dict):  # issue 503
+                self.performer(to)
             for step in (t.get("approval") or {}).get("chain", []):
                 approver = policy.approver(step)  # #217: a step is {approver, when}
                 self.performer(approver)  # a level, a role (issue 509) or a field
@@ -330,12 +335,13 @@ class _Needs:
             self.watch(w)
 
     def close_fields(self) -> None:
-        """Fields a copied field reads (`seed_from`, a computed `formula`), and the levels, roles
-        and region fields its `pick_from` names (issue 508)."""
+        """Fields a copied field reads (`seed_from`, `default_from`, a `formula`, its limits), and
+        the levels, roles and region fields its `pick_from` names (issue 508)."""
         for key in self.fields:  # grows while it runs
             f = self.src["fields"][key]
             self.field(f.get("seed_from"))
-            for name in _idents(f.get("formula")):
+            self.field((f.get("default_from") or {}).get("field"))
+            for name in [*_idents(f.get("formula")), *limits_from(f.get("validate")).values()]:
                 self.field(name)
             for e in picks.entries(f.get("pick_from")):
                 self.level({"level": 1, **e})
@@ -836,8 +842,13 @@ def _rename_field(field: Doc, m: _Maps) -> Doc:
     out = {k: copy.deepcopy(v) for k, v in field.items() if k not in _PUBLISH_MARKS}
     if out.get("seed_from") is not None:
         out["seed_from"] = m.fields.get(out["seed_from"], out["seed_from"])
+    if out.get("default_from") is not None:
+        start = out["default_from"]
+        start["field"] = m.fields.get(start["field"], start["field"])
     if out.get("formula") is not None:
         out["formula"] = _sub(out["formula"], m.fields)
+    for bound, name in limits_from(out.get("validate")).items():  # issue 480
+        out["validate"][bound]["field"] = m.fields.get(name, name)
     for e in picks.entries(out.get("pick_from")):
         if e.get("region_from") is not None:
             e["region_from"] = m.fields.get(e["region_from"], e["region_from"])

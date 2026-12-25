@@ -6,6 +6,7 @@ branches: [{label, when, steps: [item…]}], otherwise: [item…]}` picks among 
 parallel group `{parallel: [task…]}` still reads here: stored releases keep their shape.
 """
 
+import re
 from collections.abc import Iterable, Iterator, Mapping
 from typing import Any
 
@@ -90,6 +91,35 @@ def stage_steps(stage: Mapping[str, Any]) -> list[Any]:
 FOR_EACH_TYPES = ("multi_select", "checklist", "line_items")
 """The field types a for-each block runs over (issue 218)."""
 YES = "yes"
+
+
+ASK = re.compile(r"__ask(?:\d+_(?:\d+_)?|$)")
+"""What the id of a step the compiler adds to ask a person something goes on with after the step's
+id or the decision's key: `<step>__ask` for a rule table no row of which matches (issue 498), and
+`ask_id` for an empty field (issue 492). Reserved in step ids and block keys."""
+
+
+def ask_id(owner: str, n: int, field: str, other: int = 0, where: str = "") -> str:
+    """The step that asks for `field` before a rule of `owner` is read (issue 492). `n`: which of
+    its rules: 0 its skip rule or a decision's branches, 1 its routes, 2 on its approval steps'.
+    `other`: 0 for who the first of those rules names, 1 on for the others they name. A field's
+    key starts with a letter, so no two of them meet. `where`: `<flow>.<stage>` (`sub__<sub-flow>`
+    for a sub-flow) when an earlier stage has a step or block of that key too, for a decision's key
+    is unique only in its stage; no key has a dot."""
+    return f"{owner}__ask{n}_{f'{other}_' if other else ''}{field}{where and f'.{where}'}"
+
+
+def asked_field(task_def_key: str) -> str | None:
+    """The field a step asks for before a rule is read (`ask_id`); None for any other step."""
+    m = ASK.search(task_def_key)
+    return (task_def_key[m.end() :].partition(".")[0] or None) if m else None
+
+
+def asked_in(task_def_key: str) -> tuple[str, str] | None:
+    """The flow (or `sub__<sub-flow>`) and the stage that the id of a step that asks names; None
+    when it names none: the first stage with its step or decision."""
+    flow, _, stage = task_def_key.partition(".")[2].partition(".")
+    return (flow, stage) if stage and ASK.search(task_def_key) else None
 
 
 def count_var(field: str) -> str:

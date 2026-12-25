@@ -233,8 +233,9 @@ def running(doc: dict[str, Any]) -> Iterator[World]:
 
 
 @pytest.fixture(scope="module")
-def world() -> Iterator[World]:
-    yield from running(workflow())
+def world(request: pytest.FixtureRequest) -> Iterator[World]:
+    """A client that runs the test module's own `workflow()`."""
+    yield from running(request.module.workflow())
 
 
 def deal(world: World, starter: str, owner: str | None, signed: str, **more: Any) -> str:

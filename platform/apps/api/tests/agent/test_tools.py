@@ -114,6 +114,7 @@ def lane_ids(block: Doc) -> list[list[str]]:
 
 
 SIGNOFF = "nso_signoff_lanes"
+NO_NOC = {"not": {"field": "lic_fire_noc", "op": "is_true"}}
 BIG = {"field": "site_name", "op": "is_set"}
 DECISION = {
     "key": "big",
@@ -488,6 +489,12 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         ("NSO - Ready to open", "nso", 5),
     ),
     (
+        "update_stage",  # issue 520
+        {"flow": "store_launch", "stage": "nso", "sla_days": 5, "sla_count": "working"},
+        lambda d: (stage(d, "nso")["sla_days"], stage(d, "nso")["sla_count"]),
+        (5, "working"),
+    ),
+    (
         "add_task",
         {
             "flow": "store_launch",
@@ -746,10 +753,10 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         "set_routes",
         {
             "task_id": "legal_licensing",
-            "routes": [{"when": BIG, "to": "legal_agreement", "label": "Redo the agreement"}],
+            "routes": [{"when": NO_NOC, "to": "legal_agreement", "label": "Redo the agreement"}],
         },
         lambda d: task(d, "legal_licensing")["route"],
-        [{"when": BIG, "to": "legal_agreement", "label": "Redo the agreement"}],
+        [{"when": NO_NOC, "to": "legal_agreement", "label": "Redo the agreement"}],
     ),
     (
         "set_outcomes",
@@ -845,6 +852,7 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
             "options": [],
             "template_rows": [],
             "seed_from": "",
+            "default_from": None,
             "validate": None,
             "visible_if": None,
             "required_if": None,
@@ -868,6 +876,7 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
             "required": False,
             "template_rows": [],
             "seed_from": "",
+            "default_from": None,
             "validate": None,
             "visible_if": None,
             "required_if": None,
@@ -1387,6 +1396,8 @@ KPI = {
     "where": None,
     "reason": None,
     "range": None,
+    "status": None,
+    "status_of": None,
 }
 ARGS |= {  # S3-41: test_kpi_tools_add_update_and_remove runs them
     "add_kpi": sent("add_kpi", KPI),
@@ -1946,6 +1957,7 @@ def test_a_required_field_the_app_cant_fill_is_refused_on_a_form_and_an_optional
         "options": [],
         "template_rows": [],
         "seed_from": "",
+        "default_from": None,
         "validate": None,
         "visible_if": None,
         "required_if": None,
@@ -2003,6 +2015,17 @@ def test_validate_draft_and_next_steps_name_a_missing_list_page_and_its_tool(
     steps = call(held, "next_steps", {})
     assert steps["gaps"][0] == gap
     assert "1 of them stopping Publish" in steps["summary"]
+
+
+def test_validate_draft_warns_of_limits_no_value_fits(held: SimpleNamespace) -> None:
+    """0advia on #622."""
+    number = {"type": "number", "label": "N"}
+    held.doc["fields"] |= {
+        "least": number | {"validate": {"min": 200}},
+        "offer": number | {"validate": {"min": {"field": "least"}, "max": 100}},
+    }
+    warned = call(held, "validate_draft", {})["warnings"]
+    assert any("no value fits 'offer'" in w["message"] for w in warned)
 
 
 def test_validate_draft_and_next_steps_show_a_matrix_as_a_phase_4_warning(
@@ -2202,6 +2225,25 @@ def test_an_empty_approval_chain_removes_the_approval(held: SimpleNamespace) -> 
     assert call(held, "set_approval_chain", none)["ok"]
     assert "approval" not in task(held.doc, "fc_send")
     assert call(held, "set_approval_chain", none)["summary"] == "Nothing changed"
+
+
+def test_an_approval_everyone_is_barred_from_gets_a_fallback(held: SimpleNamespace) -> None:
+    """Issue 503: replacing the chain keeps it, as its deadline; `wait` takes it away."""
+    chain = ARGS["set_approval_chain"]
+    for to in ({"department": "bd", "level": 1}, "allow_with_reason"):
+        assert call(held, "set_approval_chain", {**chain, "if_all_barred": to})["ok"]
+        assert task(held.doc, "fc_send")["approval"]["if_all_barred"] == to
+    two = {
+        **chain,
+        "chain": [*chain["chain"], {**chain["chain"][0], "department": "management", "level": 1}],
+    }
+    assert call(held, "set_approval_chain", two)["ok"]  # one approver more, nothing said of it
+    assert len(task(held.doc, "fc_send")["approval"]["chain"]) == len(two["chain"])
+    assert task(held.doc, "fc_send")["approval"]["if_all_barred"] == "allow_with_reason"
+    assert call(held, "set_approval_chain", {**chain, "if_all_barred": "wait"})["ok"]
+    assert "if_all_barred" not in task(held.doc, "fc_send")["approval"]
+    refused = call(held, "set_approval_chain", {**chain, "if_all_barred": {"role": "nope"}})
+    assert not refused["ok"] and "is not in org.roles" in json.dumps(refused)
 
 
 def test_set_approval_chain_keeps_allow_self(held: SimpleNamespace) -> None:
@@ -4037,6 +4079,7 @@ def test_help_reaches_the_draft_and_an_empty_one_removes_it(held: SimpleNamespac
         "options": [],
         "template_rows": [],
         "seed_from": "",
+        "default_from": None,
         "formula": "",
         "help": "Attach the landlord's NOC **on letterhead**.",
         "unit": "",
@@ -4060,11 +4103,30 @@ def test_help_reaches_the_draft_and_an_empty_one_removes_it(held: SimpleNamespac
     assert "help" not in held.doc["fields"]["noc_note"]
 
 
+def test_a_field_starts_from_another_and_that_one_isnt_removed(held: SimpleNamespace) -> None:
+    """Issue 475."""
+    first, second = (
+        {"key": k, "type": "number", "label": k, "required": False, "options": []}
+        for k in ("rent_loi", "rent_launch")
+    )
+    start = {"field": "rent_loi", "edit": "editable"}
+    assert call(held, "add_field", sent("add_field", {**picking(None), **first}))["ok"]
+    launch = {**picking(None), **second, "default_from": start}
+    assert call(held, "add_field", sent("add_field", launch))["ok"]
+    assert held.doc["fields"]["rent_launch"]["default_from"] == start
+    refused = call(held, "remove_field", sent("remove_field", {"key": "rent_loi"}))
+    assert not refused["ok"] and "field rent_launch (starts from it)" in refused["summary"]
+    cleared = {k: v for k, v in launch.items() if k != "type"} | {"default_from": None}
+    assert call(held, "update_field", sent("update_field", cleared))["ok"]
+    assert "default_from" not in held.doc["fields"]["rent_launch"]
+
+
 def picking(pick_from: Any) -> Doc:
     """`add_field` arguments of a person field."""
     empty = {
         "template_rows": [],
         "seed_from": "",
+        "default_from": None,
         "formula": "",
         "help": "",
         "unit": "",
@@ -4148,6 +4210,7 @@ def test_field_rules_and_file_counts_reach_the_draft(held: SimpleNamespace) -> N
         "options": [],
         "template_rows": [],
         "seed_from": "",
+        "default_from": None,
         "formula": "",
         "help": "",
         "unit": "",
@@ -4478,6 +4541,11 @@ def test_set_statuses_and_sets_status_and_notifications(held: SimpleNamespace) -
     )
     assert first["ok"], first
     assert first["summary"] == "Statuses of store_launch: in_design, vendor_changes"
+    # issue 465: which one shows; the default is not written, and one not given stays
+    given = {"flow": "store_launch", "statuses": flow()["statuses"]}
+    for sent_, kept in (("per_department",) * 2, (None, "per_department"), ("highest_rank", None)):
+        call(held, "set_statuses", sent("set_statuses", {**given, "status_from": sent_}))
+        assert flow().get("status_from") == kept
 
     def sets(target: Doc, key: str | None) -> Doc:
         return call(
@@ -4960,6 +5028,24 @@ def test_validate_draft_warns_of_a_watch_no_stage_can_set_off(held: SimpleNamesp
     [warning] = [w for w in result["warnings"] if w not in before]
     assert "doesn't fill 'city'" in warning["message"]
     assert warning["path"].endswith("watch[0].when")
+
+
+def test_validate_draft_warns_of_an_answer_that_also_blocks_reject(held: SimpleNamespace) -> None:
+    """Issue 479: the step's form takes only Yes, and each of its buttons submits the form."""
+    before = call(held, "validate_draft", {})["warnings"]
+    held.doc["fields"]["papers_ready"] = {
+        "type": "yes_no", "label": "Papers ready", "required": True,
+        "validate": {"must_be": ["yes"]},
+    }  # fmt: skip
+    form = {"key": "r", "title": "Ready", "rows": [[{"field": "papers_ready"}]]}
+    held.doc["forms"]["ready"] = {"sections": [form]}
+    task = held.doc["flows"][0]["stages"][0]["tasks"][0]
+    task["form"] = "ready"
+    result = call(held, "validate_draft", {})
+    assert result["ok"], result
+    found = [w["message"] for w in result["warnings"] if w not in before]
+    blocked = [m for m in found if "can't press" in m]
+    assert ["'Reject'" in blocked[0], "'Archive'" in blocked[1], len(blocked)] == [True, True, 2]
 
 
 def _named(performer: Doc) -> Doc:
@@ -5488,6 +5574,7 @@ def test_test_condition_answers_each_leaf_and_refuses_what_cant_be_a_rule(
         "reason": "the total of Capex is more than 100: yes;"
         " the number of rows in Capex is at least 2: yes",
     }
+    assert tried({"field": "capex", "op": "is_set"}, capex=filled)["data"]["result"]  # issue 492
     unset = tried(total)
     assert unset["data"] == {
         "result": False,
@@ -5497,7 +5584,7 @@ def test_test_condition_answers_each_leaf_and_refuses_what_cant_be_a_rule(
         ({"field": "nope", "op": "is_set"}, {}, "No field 'nope'"),
         ({"field": "site_name", "op": "gt", "value": 1}, {}, "doesn't suit a text field"),
         ({"sum": "site_name", "op": "gt", "value": 1}, {}, "takes a line_items field"),
-        ({"field": "capex", "op": "is_set"}, {}, "use {sum} or {count}"),
+        ({"field": "capex", "op": "gt", "value": 1}, {}, "is_empty, or {sum} or {count}"),
         ({**total, "value": "a lot"}, {}, "ot a rule"),
         ({"legacy": "a > 1"}, {}, "legacy"),
         ({"field": "site_name", "op": "contains", "value": "x"}, {"site_name": 5}, "don't fit"),
@@ -5521,6 +5608,7 @@ CARPET_AREA = {
     "options": [],
     "template_rows": [],
     "seed_from": "",
+    "default_from": None,
     "formula": "",
     "help": "",
     "unit": "sq_ft",

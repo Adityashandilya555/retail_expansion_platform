@@ -179,12 +179,33 @@ export interface FieldCondition {
    * `contains_all`: option ids) or `{field}`; absent for the `is_*` ops.
    */
   value?: number | string | number[] | string[] | FieldRef | null;
+  /**
+   * What a comparison answers when a field it reads is empty (issue 492): `no_match` (null
+   * too, but then the draft warns when the field may be empty), `match`, or `{ask}`: a person
+   * fills it first, when the rule turns on it. `ask` only where a case can wait: a step's skip
+   * rule and routes, a decision's branches and an approval step's `when`.
+   */
+  if_empty?: ("no_match" | "match") | AskEmpty | null;
 }
 export interface FieldRef {
   /**
    * Compare with another field's value instead of a literal.
    */
   field: string;
+}
+export interface AskEmpty {
+  ask: LevelPerformer;
+}
+/**
+ * The case stops at the rule until one of them fills the empty field.
+ */
+export interface LevelPerformer {
+  department: string;
+  level: number;
+  /**
+   * Higher levels of the same department may also do the task.
+   */
+  or_above?: boolean;
 }
 /**
  * The total of a line_items field's amounts, compared as a number: `{sum, op, value}`.
@@ -193,6 +214,10 @@ export interface SumCondition {
   sum: string;
   op: "eq" | "ne" | "gt" | "gte" | "lt" | "lte" | "between";
   value: number | number[] | FieldRef;
+  /**
+   * As a field's; the total is empty until every row has an amount.
+   */
+  if_empty?: ("no_match" | "match") | null;
 }
 /**
  * How many rows a line_items field has (0 until it is filled): `{count, op, value}`.
@@ -533,7 +558,7 @@ export interface Flow {
    * user in the department of a level entry at its level or above, or a role entry's holders
    * (#511). Unset: only platform owners, through the console; no department name is special.
    */
-  repair_by?: (LevelPerformer | RolePerformer)[] | null;
+  repair_by?: (LevelPerformer1 | RolePerformer)[] | null;
   /**
    * Who may see, take, reassign and release this flow's steps besides the people they are for
    * (#232, issue 501). Unset: `level_above`, and level 2 and above of the department see them.
@@ -554,9 +579,17 @@ export interface Flow {
    */
   schedule?: Schedule | null;
   /**
-   * The business statuses a case of this flow passes through, set by `sets_status` (#231).
+   * The business statuses a case of this flow passes through, set by `sets_status` (#231), the
+   * lowest rank first.
    */
   statuses?: StatusDef[];
+  /**
+   * Which status a case shows when several departments set one (issue 465). `highest_rank`: the
+   * one furthest down `statuses`; a lower one set later doesn't replace it, until a repair moves or
+   * reopens the case. `last_change`: the last one set. `per_department`: the last one of each
+   * department, side by side; its main status is the highest rank.
+   */
+  status_from?: "last_change" | "highest_rank" | "per_department";
   /**
    * Withdraw, hold and close a running case (issue 220, issue 526). Unset: none of them.
    */
@@ -610,12 +643,12 @@ export interface Start {
    * @minItems 1
    */
   performers: [
-    LevelPerformer | InitiatorPerformer | FieldAssignee | PeopleFromFieldPerformer | RolePerformer,
-    ...(LevelPerformer | InitiatorPerformer | FieldAssignee | PeopleFromFieldPerformer | RolePerformer)[]
+    LevelPerformer1 | InitiatorPerformer | FieldAssignee | PeopleFromFieldPerformer | RolePerformer,
+    ...(LevelPerformer1 | InitiatorPerformer | FieldAssignee | PeopleFromFieldPerformer | RolePerformer)[]
   ];
   form: string;
 }
-export interface LevelPerformer {
+export interface LevelPerformer1 {
   department: string;
   level: number;
   /**
@@ -756,6 +789,11 @@ export interface Stage {
    * Days a case may spend in this stage; longer shows it as overdue (S2-29).
    */
   sla_days?: number | null;
+  /**
+   * Issue 520: what `sla_days` counts, as a step's `sla.count`: every day, or the client's
+   * working days (`org.calendar`, holidays skipped).
+   */
+  sla_count?: "calendar" | "working";
   /**
    * The stage runs only when this holds (#216); else it is skipped (result `skipped`) and its
    * successors go on, unless `if_not_met` says to wait or to reject the case. It reads what the
@@ -926,7 +964,7 @@ export interface NotMetReject {
 export interface Task {
   id: string;
   name: string;
-  performer: LevelPerformer | InitiatorPerformer | FieldAssignee | PeopleFromFieldPerformer | RolePerformer;
+  performer: LevelPerformer1 | InitiatorPerformer | FieldAssignee | PeopleFromFieldPerformer | RolePerformer;
   form?: string | null;
   /**
    * Read-only fields from earlier steps shown on this task.
@@ -1051,6 +1089,12 @@ export interface Approval {
    * Whoever submitted the task may approve it too (#217); off: separation of duties.
    */
   allow_self?: boolean;
+  /**
+   * Issue 503: when everyone who could take an approval step did the work themselves or decided
+   * another step of it: a role or a level gets the step too, or `allow_with_reason` lets whoever did
+   * the work decide with a written reason. Null: it waits for a client admin.
+   */
+  if_all_barred?: "allow_with_reason" | RoleApprover | DeptLevel | null;
   /**
    * Where Send back goes: a task of the stage (default: the approved task itself), or several
    * (#52, S3-D6), each a choice the approver makes (outcome `send_back__<task>`).
@@ -1456,6 +1500,12 @@ export interface StartCase {
    * True: the stage waits until the opened case ends, then routes on `<step>_result`.
    */
   wait?: boolean;
+  /**
+   * At most this many cases of `flow` in one chain of cases that open each other (issue 487);
+   * needed where flows do. Past it the step opens none and the case goes on; with `wait` its result
+   * is `withdrawn`.
+   */
+  limit?: number | null;
 }
 /**
  * The steps once per item of a list (issue 218); the stage goes on once each item's steps
@@ -1665,7 +1715,7 @@ export interface WatchNotice {
 export interface CleanupTask {
   id: string;
   name: string;
-  performer: LevelPerformer | InitiatorPerformer | FieldAssignee | PeopleFromFieldPerformer | RolePerformer;
+  performer: LevelPerformer1 | InitiatorPerformer | FieldAssignee | PeopleFromFieldPerformer | RolePerformer;
   form?: string | null;
   /**
    * Read-only fields from earlier steps shown on this task.
@@ -1989,8 +2039,8 @@ export interface WithdrawControl {
    * @minItems 1
    */
   who: [
-    LevelPerformer | RolePerformer | InitiatorPerformer,
-    ...(LevelPerformer | RolePerformer | InitiatorPerformer)[]
+    LevelPerformer1 | RolePerformer | InitiatorPerformer,
+    ...(LevelPerformer1 | RolePerformer | InitiatorPerformer)[]
   ];
   reason_required?: boolean;
 }
@@ -1999,8 +2049,8 @@ export interface HoldControl {
    * @minItems 1
    */
   who: [
-    LevelPerformer | RolePerformer | InitiatorPerformer,
-    ...(LevelPerformer | RolePerformer | InitiatorPerformer)[]
+    LevelPerformer1 | RolePerformer | InitiatorPerformer,
+    ...(LevelPerformer1 | RolePerformer | InitiatorPerformer)[]
   ];
   /**
    * The case's deadlines while it is held (issue 521). `pause`: on resume its open due dates
@@ -2015,8 +2065,8 @@ export interface CloseControl {
    * @minItems 1
    */
   who: [
-    LevelPerformer | RolePerformer | InitiatorPerformer,
-    ...(LevelPerformer | RolePerformer | InitiatorPerformer)[]
+    LevelPerformer1 | RolePerformer | InitiatorPerformer,
+    ...(LevelPerformer1 | RolePerformer | InitiatorPerformer)[]
   ];
 }
 /**
@@ -2027,7 +2077,7 @@ export interface ArchiveControl {
   /**
    * A department level (that level or above), a role's holders, or the case's initiator.
    */
-  who?: (LevelPerformer | RolePerformer | InitiatorPerformer)[];
+  who?: (LevelPerformer1 | RolePerformer | InitiatorPerformer)[];
   /**
    * Client admins may too.
    */
@@ -2069,7 +2119,7 @@ export interface ArchiveControl {
  * Who may bring an archived case back (issue 555).
  */
 export interface RestoreControl {
-  who?: (LevelPerformer | RolePerformer | InitiatorPerformer)[];
+  who?: (LevelPerformer1 | RolePerformer | InitiatorPerformer)[];
   /**
    * Client admins may too.
    */
@@ -2095,7 +2145,7 @@ export interface RestoreControl {
  * Who may move an archived case to Junk (issue 556). Nothing is deleted by it.
  */
 export interface JunkControl {
-  who?: (LevelPerformer | RolePerformer | InitiatorPerformer)[];
+  who?: (LevelPerformer1 | RolePerformer | InitiatorPerformer)[];
   /**
    * Client admins may too.
    */
@@ -2112,7 +2162,7 @@ export interface DeleteControl {
    *
    * @minItems 1
    */
-  who: [LevelPerformer | RolePerformer, ...(LevelPerformer | RolePerformer)[]];
+  who: [LevelPerformer1 | RolePerformer, ...(LevelPerformer1 | RolePerformer)[]];
 }
 export interface NotifyRule {
   on: string;
@@ -2144,7 +2194,7 @@ export interface Broadcast {
 export interface Task1 {
   id: string;
   name: string;
-  performer: LevelPerformer | InitiatorPerformer | FieldAssignee | PeopleFromFieldPerformer | RolePerformer;
+  performer: LevelPerformer1 | InitiatorPerformer | FieldAssignee | PeopleFromFieldPerformer | RolePerformer;
   form?: string | null;
   /**
    * Read-only fields from earlier steps shown on this task.
@@ -2248,8 +2298,8 @@ export interface StartRule {
    * @minItems 1
    */
   who: [
-    LevelPerformer | RolePerformer | InitiatorPerformer,
-    ...(LevelPerformer | RolePerformer | InitiatorPerformer)[]
+    LevelPerformer1 | RolePerformer | InitiatorPerformer,
+    ...(LevelPerformer1 | RolePerformer | InitiatorPerformer)[]
   ];
   /**
    * Client admins may use it too.
@@ -2396,8 +2446,15 @@ export interface FieldDef {
    */
   seed_from?: string | null;
   /**
-   * computed: arithmetic over this form's number, currency, percent and computed fields and
-   * `sum(<line_items field>)` (zm_schema.formula); the API computes it on start and submit.
+   * Starts from the latest value of another field, one an earlier step fills (issue 475). Not
+   * for line_items (`seed_from`), lookups, documents, computed and info fields.
+   */
+  default_from?: DefaultFrom | null;
+  /**
+   * computed: arithmetic over number, currency, percent and computed fields and
+   * `sum(<line_items field>)` (zm_schema.formula), of its form or filled by an earlier step (issue
+   * 475). The API computes it on start and submit, and again when a step it reads is submitted
+   * again.
    */
   formula?: string | null;
   /**
@@ -2524,14 +2581,29 @@ export interface DocumentRule {
   max_files?: number | null;
 }
 /**
+ * Where a field's value starts from (issue 475).
+ */
+export interface DefaultFrom {
+  /**
+   * A field of its kind that an earlier step fills.
+   */
+  field: string;
+  /**
+   * `editable`: the form opens with that field's latest value, and it may be changed. `locked`:
+   * it is that value, as it stands when the step is submitted; while the case has none, it is
+   * filled in by hand. Not for a user field, nor one with `options_from` or `validate`.
+   */
+  edit?: "editable" | "locked";
+}
+/**
  * Checks on a value (#221), in the form and, authoritatively, in the API.
  */
 export interface FieldValidate {
   /**
    * number, currency, percent: the least value.
    */
-  min?: number | null;
-  max?: number | null;
+  min?: number | FieldRef | null;
+  max?: number | FieldRef | null;
   /**
    * text, textarea: the fewest characters.
    */
@@ -2548,7 +2620,67 @@ export interface FieldValidate {
   min_date?: string | FieldRef | null;
   max_date?: string | FieldRef | null;
   /**
-   * What a value that fails `pattern` is told, e.g. "Enter a 15-character GSTIN".
+   * What a value that fails `pattern` (or `must_be`) is told, e.g. "Enter a 15-character
+   * GSTIN".
+   */
+  message?: string | null;
+  /**
+   * The answers it accepts (issue 479); the field is required, now or by a rule. yes_no: `yes`
+   * or `no`. select: option ids. checklist: what every item is answered, of `yes`, `no`, `na`
+   * (`["yes"]`: all ticked). multi_select: the options that must be ticked. On a step with decision
+   * buttons it holds for every button, one that rejects included.
+   */
+  must_be?: [string, ...string[]] | null;
+  /**
+   * line_items: the fewest rows, once it has any: an optional table may still be left empty, so
+   * make the field `required` too when there must be some.
+   */
+  min_rows?: number | null;
+  /**
+   * line_items: checks on each row's label and amount.
+   */
+  columns?: ColumnChecks | null;
+}
+/**
+ * A table's checks on each of its rows (issue 479), by column.
+ */
+export interface ColumnChecks {
+  /**
+   * A text: `min_length`, `max_length`, `pattern` with its `message`.
+   */
+  label?: ValueChecks | null;
+  /**
+   * A number: `min`, `max`.
+   */
+  amount?: ValueChecks | null;
+}
+/**
+ * Checks on one value: a field's, or a table column's in each row.
+ */
+export interface ValueChecks {
+  /**
+   * number, currency, percent: the least value.
+   */
+  min?: number | FieldRef | null;
+  max?: number | FieldRef | null;
+  /**
+   * text, textarea: the fewest characters.
+   */
+  min_length?: number | null;
+  max_length?: number | null;
+  /**
+   * text: a regular expression the whole value matches, e.g. `[0-9]{2}[A-Z]{5}[0-9]{4}`; no
+   * look-arounds, back-references or nested repeats (RE2-safe).
+   */
+  pattern?: string | null;
+  /**
+   * date: the earliest day.
+   */
+  min_date?: string | FieldRef | null;
+  max_date?: string | FieldRef | null;
+  /**
+   * What a value that fails `pattern` (or `must_be`) is told, e.g. "Enter a 15-character
+   * GSTIN".
    */
   message?: string | null;
 }
@@ -2961,6 +3093,14 @@ export interface Kpi {
    */
   flow?: string | null;
   /**
+   * `open` and `overdue` only: just the cases whose business status is this one (issue 465).
+   */
+  status?: string | null;
+  /**
+   * Whose `status`: a department's key; null: the case's main status.
+   */
+  status_of?: string | null;
+  /**
    * A series of one point per month or week over the range; null: the value only.
    */
   per?: ("month" | "week") | null;
@@ -3085,7 +3225,7 @@ export interface RuleTable {
    * them gives the outputs, or the value of `into`. Null: it goes on with none, and every condition
    * on them is false.
    */
-  ask?: LevelPerformer | null;
+  ask?: LevelPerformer1 | null;
 }
 export interface RuleOutput {
   key: string;

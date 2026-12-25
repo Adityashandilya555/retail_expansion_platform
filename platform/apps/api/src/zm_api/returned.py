@@ -97,7 +97,7 @@ async def _since(
     return {r.field: r.value for r in rows}
 
 
-def _on_return(view: tasks.TaskView) -> str:
+def on_return(view: tasks.TaskView) -> str:
     flow = tasks._flow(view.release.workflow, view.case.flow)
     return reassign.step_settings(flow, view.form_key).get("on_return") or "previous_answers"
 
@@ -244,7 +244,7 @@ async def for_view(ctx: ClientContext, user_id: UUID, view: tasks.TaskView) -> R
         if sent is None and unsent is None:
             return Returned()
         by = await _sent_back(conn, view, (sent.created_at if sent else unsent.updated_at))
-        mode = _on_return(view)
+        mode = on_return(view)
         if mode == "empty":
             return Returned(by=by)
         saved = dict(unsent.values) if unsent else {}

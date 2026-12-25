@@ -33,7 +33,7 @@ export type Item = Step | Block;
 type IfNotMet = "skip" | "start" | "wait" | { reason: string; sets_status?: string | null };
 /** `after` holds stage keys; a milestone (issue 409) waits only for steps of its stage: `steps` maps that stage to them.
  * `some` (issue 547): those of them of which a number is enough. */
-export type Stage = { key: string; name: string; short?: string; icon?: string; department: string; after: string[]; steps?: Record<string, string[]>; some?: Some[]; if_not_met?: IfNotMet | null; tasks: Item[]; sla_days?: number; run_if?: unknown };
+export type Stage = { key: string; name: string; short?: string; icon?: string; department: string; after: string[]; steps?: Record<string, string[]>; some?: Some[]; if_not_met?: IfNotMet | null; tasks: Item[]; sla_days?: number; sla_count?: "calendar" | "working"; run_if?: unknown };
 /** `needs` (issue 546) `ended`: also met once that stage is over, however it went. */
 type Trigger = string | { stage: string; step?: string; outcome?: string | null; needs?: "success" | "ended" };
 type After = (Trigger | { any: Trigger[]; at_least?: number })[];
@@ -235,7 +235,7 @@ export const describeStage = (wf: Workflow, flow: Flow, s: Stage): Row[] =>
     ["Starts after", startsAfter(flow, s) || "The start form"],
     ["If that can't happen", !!s.if_not_met && notMet(s.if_not_met)],
     ["Steps", steps(s.tasks).map((t) => t.name).join("\n")],
-    ["Deadline", s.sla_days !== undefined && `${s.sla_days} days`],
+    ["Deadline", s.sla_days !== undefined && `${s.sla_days} ${s.sla_count === "working" ? "working " : ""}days`],
     ["Runs", !!s.run_if && "Only when its condition is met"],
   ]);
 export const describeFlow = (wf: Workflow, f: Flow): Row[] =>

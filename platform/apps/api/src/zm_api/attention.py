@@ -58,7 +58,7 @@ from zm_compiler.compile import (
     trigger_state,
     unruled_node,
 )
-from zm_schema.blocks import stage_steps, steps_in
+from zm_schema.blocks import blocks_in, stage_steps, steps_in
 from zm_schema.models import (
     Stage,
     after_any,
@@ -116,11 +116,13 @@ def where(
     # a step's own elements: its approval steps, a wait's event, timeout and follow-up, who
     # a rule step asks, what fills its field, the timer that closes the case when it's late (a
     # step may itself be called `data_breach`)
-    owner = re.split(r"__(?:appr_|event$|timeout$|remind$|ask$|fill$)", activity)[0]
+    owner = re.split(r"__(?:appr_|event$|timeout$|remind$)", tasks.step_id(activity))[0]
+    # its own stage first: another may have a decision with the same key (issue 492)
+    near = sorted(stages, key=lambda s: not process_key.endswith(f"__{s['key']}"))
     for step in (owner, owner.removesuffix("_breach")):
-        for s in stages:
-            for i in steps_in(stage_steps(s)):
-                if i.get("id") == step:
+        for s in near:
+            for i in (*steps_in(stage_steps(s)), *blocks_in(s["tasks"])):
+                if step in (i.get("id"), i.get("key")):
                     return s["name"], i.get("name") or step
     *_, before, last = ["", *process_key.split("__")]  # `<flow>__<stage>`, or `…__cleanup`
     if last == "cleanup":
@@ -467,7 +469,8 @@ async def do_by_hand(
     if held:
         raise Conflict(hooks.HELD)
     await rework.refuse_if_paused(ctx, case, workflow, step)
-    checked = hooks.check_fields(workflow, [f.key for f in fields], values, required=True)
+    given = await hooks.limits(ctx, case, workflow)
+    checked = hooks.check_fields(workflow, [f.key for f in fields], values, True, given)
     worker = f"by-hand-{uid}"
     try:
         await ctx.operaton.lock_external(work, worker, LOCK_MS)  # no try can run meanwhile

@@ -18,6 +18,8 @@ PIN = INDIA.postal_pattern
 """An Indian PIN code: six digits, the first not 0 (S3-55)."""
 STATES = list(INDIA.regions)
 """India's 28 states and 8 union territories (S3-55); other countries: `zm_schema.countries`."""
+ANSWERS = {"yes": "Yes", "no": "No", "na": "N/A"}
+"""A yes_no's and a checklist item's answers, as the form shows them."""
 
 
 def _region(country: str) -> dict[str, Any]:
@@ -160,6 +162,8 @@ def field_schema(key: str, f: FieldDef, country: str = "IN") -> dict[str, Any] |
         s["x-zm-template-rows"] = list(f.template_rows)
     if f.seed_from:
         s["x-zm-seed-from"] = f.seed_from
+    if f.default_from:  # issue 475: the API sends the value
+        s["x-zm-default-from"] = f.default_from.model_dump(mode="json")
     if f.formula:
         s["x-zm-formula"] = f.formula
     if f.options:
@@ -176,6 +180,8 @@ def field_schema(key: str, f: FieldDef, country: str = "IN") -> dict[str, Any] |
     checks = f.validate_.model_dump(mode="json", exclude_none=True) if f.validate_ else None
     if t == "percent":
         checks = percent_checks(checks)
+    if f.validate_ and f.validate_.must_be and checks and not f.validate_.message:
+        checks["message"] = _must_say(f, f.validate_.must_be)
     if checks:
         s["x-zm-validate"] = checks
     if f.unit:  # issue 339: display only; unset, the spec is as before (no new keyword)
@@ -190,6 +196,16 @@ def field_schema(key: str, f: FieldDef, country: str = "IN") -> dict[str, Any] |
         found = [e.model_dump(mode="json", exclude_none=True) for e in picks.entries(f.pick_from)]
         s["x-zm-pick-from"] = found if isinstance(f.pick_from, list) else found[0]
     return s
+
+
+def _must_say(f: FieldDef, must: list[str]) -> str:
+    """What an answer `must_be` doesn't take is told when the field has no message of its own."""
+    own = f.type in {"select", "multi_select"}
+    names = {o.id: o.label for o in f.options or []} if own else ANSWERS
+    said = [names.get(m, m) for m in dict.fromkeys(must)]
+    if f.type == "multi_select":
+        return f"Must include {', '.join(said)}"
+    return f"{'Every item must' if f.type == 'checklist' else 'Must'} be {' or '.join(said)}"
 
 
 def lookup_source(f: FieldDef) -> str:

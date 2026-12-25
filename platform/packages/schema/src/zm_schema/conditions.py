@@ -5,7 +5,8 @@ One meaning, three places: `evaluate` here (the API, simulation, forms), the JUE
 emits (`zm_compiler.conditions`), and #221's TypeScript evaluator. `tests/condition_vectors.json`
 holds the cases all of them must agree on. The meaning:
 - A comparison on an unset field (or against an unset `{field}`) is false, `ne` and `not_in`
-  included: only `is_empty` and `not` are true for a value nobody filled.
+  included, or true with `if_empty: match` (issue 492). With `if_empty: {ask}` a person fills the
+  field before the rule is read, so it is as false until then.
 - Text, select, date and user values count as unset when empty (""), lists when they have no
   items. A number or yes_no never holds "" (the form schema refuses it), so what a rule says of
   one is undefined: the JUEL has no `''` guard there (it would coerce '' to 0, or to false for
@@ -30,6 +31,7 @@ from zm_schema.groups import level_groups
 from zm_schema.models import (
     AllOf,
     AnyOf,
+    AskEmpty,
     Condition,
     CountCondition,
     FieldCondition,
@@ -37,6 +39,7 @@ from zm_schema.models import (
     InitiatorAtLeastRule,
     InitiatorInRule,
     LegacyRule,
+    LevelPerformer,
     NotOf,
     OutcomeRule,
     RuleOutputRule,
@@ -54,15 +57,20 @@ LIST = {"multi_select", "checklist"}
 OPS: dict[str, tuple[str, ...]] = {
     **{t: ("eq", "ne", "gt", "gte", "lt", "lte", "between", "is_set", "is_empty") for t in NUMBER},
     **{t: ("eq", "ne", "contains", "is_set", "is_empty") for t in TEXT},
-    "select": ("eq", "ne", "in", "not_in"),
-    **{t: ("contains", "contains_any", "contains_all", "is_empty") for t in LIST},
-    "yes_no": ("is_true", "is_false"),
-    "date": ("before", "after", "on_or_before", "on_or_after", "is_set"),
-    "user": ("is_set",),
-    "document": ("is_uploaded",),
+    "select": ("eq", "ne", "in", "not_in", "is_set", "is_empty"),
+    **{t: ("contains", "contains_any", "contains_all", "is_set", "is_empty") for t in LIST},
+    "yes_no": ("is_true", "is_false", "is_set", "is_empty"),
+    "date": ("before", "after", "on_or_before", "on_or_after", "is_set", "is_empty"),
+    "user": ("is_set", "is_empty"),
+    "document": ("is_uploaded", "is_set", "is_empty"),
+    **dict.fromkeys(("address", "date_range", "lookup", "line_items"), ("is_set", "is_empty")),
 }
-"""The ops a field of each type takes. Other types (address, …) take none; a line_items field is
-tested by its `{sum}` or `{count}`."""
+"""The ops a field of each type takes; an info field holds no value, so none. A line_items field's
+rows are compared by its `{sum}` or `{count}`."""
+FILLED = "filled"
+"""What the engine holds of a filled object it can't take whole (an address, a list's rows)."""
+OBJECT = {"address", "date_range", "lookup", "line_items"}
+EMPTINESS = {"is_set", "is_empty", "is_uploaded"}
 
 NO_VALUE = {"is_set", "is_empty", "is_true", "is_false", "is_uploaded"}
 CHOICES = {"in", "not_in", "contains_any", "contains_all"}
@@ -80,6 +88,9 @@ ENGINE_NAMES = frozenset(
 """Names Operaton resolves to its own objects before variables (VariableScopeElResolver.java:
 64-100), and variables the compiler's listeners or the API set: a field so named reads those."""
 UNREADABLE = EL_RESERVED | ENGINE_NAMES
+MAX_ENGINE_TEXT = 4000
+"""Operaton keeps a String variable in TEXT_ varchar(4000) (activiti.postgres.create.engine.sql:
+222): a longer value goes as null, which a rule reads as empty."""
 MAX_LONG = 2**63 - 1
 """JUEL parses an integer literal as a Java long (Parser.java:140-147)."""
 CONTROL = re.compile(r"[\x00-\x1f\x7f\ud800-\udfff\ufffe\uffff]")
@@ -110,7 +121,11 @@ def _is_document(value: Any) -> bool:
 
 def engine_value(value: Any) -> Any:
     """A form value as the engine can hold it (D5): a list of options or a checklist becomes
-    `,a,b,`; an uploaded document its storage key. Other objects and lists can't go: None."""
+    `,a,b,`; an uploaded document its storage key. Other objects and lists can't go: only that
+    there is one (`FILLED`), or None. A checklist nobody answered is None, one with nothing ticked
+    `,,`: both are empty to a rule, but only the first is asked for (issue 492)."""
+    if value == {}:
+        return None
     if _is_document(value):
         return value["key"]
     if isinstance(value, list) and value and all(_is_document(x) for x in value):
@@ -120,7 +135,7 @@ def engine_value(value: Any) -> Any:
     if isinstance(value, dict) and all(v in ("yes", "no", "na") for v in value.values()):
         return "," + ",".join(sorted(_items(value) or ())) + ","
     if isinstance(value, dict | list):
-        return None
+        return FILLED if _set(value) else None
     return value
 
 
@@ -152,8 +167,11 @@ def rows_vars(node: Any) -> set[str]:
 
 
 def _set(value: Any) -> bool:
-    """Filled: not None, not "", and a list (as a set of items, or a slot's files) not empty."""
-    return value is not None and value != "" and value != set() and value != []
+    """Filled: not None, not "", a list (as a set of items, or a slot's files) with something in
+    it, an object with a part that is filled (an address may be `{"text": ""}`)."""
+    if isinstance(value, dict):
+        return any(map(_set, value.values()))
+    return value is not None and value not in ("", set(), [])
 
 
 # ── evaluation ───────────────────────────────────────────────────────────────
@@ -205,20 +223,20 @@ def _leaf(c: FieldLeaf, v: Any, values: Mapping[str, Any], ftype: str) -> bool:
     op = c.op
     if ftype in LIST:
         v = _items(v)
-    elif v == "":
-        v = None  # "" is unset (the JUEL guards `f != ''` too)
+    elif v == "" or (ftype in OBJECT and v == ",,"):
+        v = None  # "" is unset (the JUEL guards `f != ''` too), and an object with nothing in it
     if op in ("is_set", "is_uploaded"):
         return _set(v)
     if op == "is_empty":
         return not _set(v)
-    if op in ("is_true", "is_false"):
-        return v is (op == "is_true")
     x: Any = c.value
     if isinstance(x, FieldRef):
         x = values.get(x.field)
         x = None if x == "" else x
-    if v is None or x is None:
-        return False
+    if not _set(v) or (x is None and op not in ("is_true", "is_false")):
+        return getattr(c, "if_empty", None) == "match"
+    if op in ("is_true", "is_false"):
+        return v is (op == "is_true")
     match op:
         case "eq":
             return v == x
@@ -247,6 +265,45 @@ def _leaf(c: FieldLeaf, v: Any, values: Mapping[str, Any], ftype: str) -> bool:
     raise ValueError(f"unknown op {op!r}")  # pragma: no cover - the model's Literal
 
 
+def asks_for(cond: Condition) -> dict[str, LevelPerformer]:
+    """The fields `cond` has a person fill first when they are empty (issue 492), each with who:
+    the first leaf that says so."""
+    out: dict[str, LevelPerformer] = {}
+    for leaf in leaves(cond):
+        if isinstance(empty := getattr(leaf, "if_empty", None), AskEmpty):
+            for key in fields_of(leaf):
+                out.setdefault(key, empty.ask)
+    return out
+
+
+def _settled(cond: Condition, holds: bool) -> Condition:
+    """`cond` with each comparison that asks taken the way that makes it hold (or not) while its
+    field is empty."""
+    if isinstance(cond, AllOf):
+        return cond.model_copy(update={"all": [_settled(c, holds) for c in cond.all]})
+    if isinstance(cond, AnyOf):
+        return cond.model_copy(update={"any": [_settled(c, holds) for c in cond.any]})
+    if isinstance(cond, NotOf):
+        return cond.model_copy(update={"not_": _settled(cond.not_, not holds)})
+    if isinstance(getattr(cond, "if_empty", None), AskEmpty):
+        return cond.model_copy(update={"if_empty": "match" if holds else "no_match"})
+    return cond
+
+
+def turns_on(cond: Condition, key: str) -> Condition:
+    """Whether a person is asked for field `key` before `cond` is read (issue 492): it is empty
+    and the fields still empty decide the rule."""
+    # An answered checklist with nothing ticked is empty here too: the compiler leaves it out.
+    # shortcut: with two of them empty, the first may be asked for though only the other decides;
+    # trying each on its own would need a rule per combination
+    parts = [
+        FieldCondition(field=key, op="is_empty"),
+        _settled(cond, True),
+        NotOf(not_=_settled(cond, False)),
+    ]
+    return AllOf(all=parts)
+
+
 def certain(cond: Condition, values: Mapping[str, Any], types: Mapping[str, str]) -> bool | None:
     """`cond` over a case's fields for deciding who gets access (issue 501): as `evaluate`, but
     None when what it reads isn't known, so that `not` or `ne` never turns a missing or odd value
@@ -264,10 +321,15 @@ def certain(cond: Condition, values: Mapping[str, Any], types: Mapping[str, str]
         return None if found is None else not found
     if not isinstance(cond, FieldLeaf) or any(f not in types for f in fields_of(cond)):
         return None
-    if cond.op not in ("is_set", "is_empty", "is_uploaded"):
-        if not all(_readable(values.get(f), types[f]) for f in fields_of(cond)):
+    if cond.op not in EMPTINESS:
+        settled = getattr(cond, "if_empty", None) in ("match", "no_match")  # issue 492: said
+        read = [values.get(f) for f in fields_of(cond)]
+        if not all(
+            _readable(v, types[f]) or (settled and not _set(v))
+            for f, v in zip(fields_of(cond), read, strict=True)
+        ):
             return None
-        if isinstance(cond, SumCondition) and rows_sum(values.get(cond.sum)) is None:
+        if isinstance(cond, SumCondition) and rows_sum(read[0]) is None and not settled:
             return None
     try:
         return evaluate(cond, values, types)
@@ -339,10 +401,12 @@ def op_problem(c: FieldLeaf, ftype: str) -> tuple[str, str] | None:
         return (key, f"{key} takes a line_items field, not '{name}'") if wrong else None
     ops = OPS.get(ftype, ())
     if not ops:
-        how = ": use {sum} or {count}" if ftype == "line_items" else ""
-        return "field", f"a rule can't test a {ftype} field{how}"
+        return "field", f"a rule can't test a {ftype} field"
     if c.op not in ops:
-        return "op", f"'{c.op}' doesn't suit a {ftype} field: use {', '.join(ops)}"
+        how = ", or {sum} or {count}" if ftype == "line_items" else ""
+        return "op", f"'{c.op}' doesn't suit a {ftype} field: use {', '.join(ops)}{how}"
+    if c.op in EMPTINESS and getattr(c, "if_empty", None) is not None:
+        return "if_empty", f"'{c.op}' tests for empty itself: leave if_empty out"
     return None
 
 

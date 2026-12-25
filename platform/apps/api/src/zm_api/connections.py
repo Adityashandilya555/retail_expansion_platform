@@ -109,13 +109,14 @@ async def save_run(
                 text("delete from app.submissions where operaton_task_id = :t and outcome = :o"),
                 {"t": task_id, "o": REFUSED},
             )
+        values = await tasks.follow(conn, case, step_id, run.values)
         saved = await tasks.save_step(
             conn,
             case,
             key=step_id,
             source=task_id,
             form_key=f"integration:{integration['connector']}",
-            values=run.values,
+            values=values,
             by=by,
             outcome=run.outcome,
             comment=run.comment,
@@ -123,8 +124,9 @@ async def save_run(
         if saved is None:
             if run.outcome == BY_HAND:
                 raise Conflict(SAVED)
-            run = await run_of(conn, task_id) or run
-        return await tasks.step_routing(conn, case, step_id, run.values)
+            earlier = await run_of(conn, task_id)
+            values = earlier.values if earlier else values
+        return await tasks.step_routing(conn, case, step_id, values)
 
 
 async def save_rule(
@@ -137,19 +139,23 @@ async def save_rule(
     by: UUID,
 ) -> dict[str, Any]:
     """Put what a rule table collected in the case's field (issue 557), once per external task, and
-    return what the engine gets; `Away` as a connector's run."""
+    return what the engine gets, with the computed fields that follow it (issue 475); `Away`, and
+    within `reassign.moving`, as a connector's run."""
     async with uniques.said(ctx, None, {field: value}), ctx.db.begin() as conn:
         await _hold(conn, case)
-        await tasks.save_step(
+        values = await tasks.follow(conn, case, step_id, {field: value})
+        saved = await tasks.save_step(
             conn,
             case,
             key=step_id,
             source=task_id,
             form_key=f"rule:{step_id}",
-            values={field: value},
+            values=values,
             by=by,
         )
-        return await tasks.step_routing(conn, case, step_id, {field: value})
+        if saved is None and (earlier := await run_of(conn, task_id)):
+            values = earlier.values
+        return await tasks.step_routing(conn, case, step_id, values)
 
 
 # --- the owner console ---------------------------------------------------------------------------

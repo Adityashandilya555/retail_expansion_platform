@@ -135,6 +135,7 @@ export function StepForm({ detail: t, onSubmit, saverRef, onReload, files, ...fo
         // a line items list seeded from the case's earlier one, to fill (S2-12), the answers of a step that came back
         // (issue 474), and those saved so far
         values={t.editable || draft?.visible || earlier ? t.prefill : undefined}
+        given={t.given}
         onChange={(values, before) => saver.change(values, before)}
         onSubmit={submit}
         approval={t.approval ? { reasons: t.approval.reasons } : undefined}

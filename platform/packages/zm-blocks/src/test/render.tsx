@@ -1,15 +1,25 @@
 // Draws a page as the shell does, for the blocks' tests: the real registry, an API answering from
 // fixtures, and the client app's routes (`/app/cases/:code` gives the case blocks their code).
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act } from "@testing-library/react";
 import { renderWithZm } from "@zm/ui/test";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router";
+import { useEffect } from "react";
+import { MemoryRouter, Route, Routes, useLocation, useNavigate, type NavigateFunction } from "react-router";
 import { BlocksApi } from "../api";
 import { BrandImages, type BrandImageResolver } from "../brand";
 import { PageRenderer } from "../PageRenderer";
 import type { AppUi, UiPage } from "../registry";
 import { fixtureApi, sampleUi } from "./index";
 
+let go: NavigateFunction | undefined;
+/** Follow a link while the page stays open. */
+export const follow = (to: string) => act(() => go?.(to));
+
 function Location() {
+  const navigate = useNavigate();
+  useEffect(() => {
+    go = navigate;
+  }, [navigate]);
   const { pathname, search } = useLocation();
   return <div data-testid="location">{pathname + search}</div>;
 }

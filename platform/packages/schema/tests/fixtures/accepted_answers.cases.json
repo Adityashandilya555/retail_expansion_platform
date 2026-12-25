@@ -1,0 +1,203 @@
+[
+  {
+    "name": "must_be: the accepted answers pass",
+    "values": {
+      "kyc_complete": true,
+      "loi": "signed",
+      "readiness": {
+        "power": "yes",
+        "water": "yes"
+      },
+      "licences": [
+        "fssai",
+        "trade",
+        "music"
+      ],
+      "budget": [
+        {
+          "label": "Civil",
+          "amount": 100
+        },
+        {
+          "label": "MEP",
+          "amount": 0
+        }
+      ]
+    },
+    "paths": []
+  },
+  {
+    "name": "must_be: KYC complete, No chosen: the field's own message",
+    "values": {
+      "kyc_complete": false,
+      "loi": "signed"
+    },
+    "paths": [
+      "/kyc_complete"
+    ],
+    "messages": {
+      "/kyc_complete": "Finish the KYC first"
+    }
+  },
+  {
+    "name": "must_be: an option that isn't accepted",
+    "values": {
+      "kyc_complete": true,
+      "loi": "draft"
+    },
+    "paths": [
+      "/loi"
+    ],
+    "messages": {
+      "/loi": "Must be Signed or Waived"
+    }
+  },
+  {
+    "name": "must_be: a checklist item answered No",
+    "values": {
+      "kyc_complete": true,
+      "loi": "signed",
+      "readiness": {
+        "power": "yes",
+        "water": "no"
+      }
+    },
+    "paths": [
+      "/readiness"
+    ],
+    "messages": {
+      "/readiness": "Every item must be Yes"
+    }
+  },
+  {
+    "name": "must_be: a checklist item not answered",
+    "values": {
+      "kyc_complete": true,
+      "loi": "signed",
+      "readiness": {
+        "power": "yes"
+      }
+    },
+    "paths": [
+      "/readiness"
+    ]
+  },
+  {
+    "name": "must_be: an option that must be ticked isn't",
+    "values": {
+      "kyc_complete": true,
+      "loi": "signed",
+      "licences": [
+        "trade",
+        "music"
+      ]
+    },
+    "paths": [
+      "/licences"
+    ],
+    "messages": {
+      "/licences": "Must include FSSAI, Trade"
+    }
+  },
+  {
+    "name": "columns: a budget row of -500 is the row's error",
+    "values": {
+      "kyc_complete": true,
+      "loi": "signed",
+      "budget": [
+        {
+          "label": "Civil",
+          "amount": 100
+        },
+        {
+          "label": "MEP",
+          "amount": -500
+        }
+      ]
+    },
+    "paths": [
+      "/budget/1/amount"
+    ],
+    "messages": {
+      "/budget/1/amount": "At least 0"
+    }
+  },
+  {
+    "name": "columns: each bad row says so, by column",
+    "values": {
+      "kyc_complete": true,
+      "loi": "signed",
+      "budget": [
+        {
+          "label": "",
+          "amount": 1
+        },
+        {
+          "label": "X",
+          "amount": 6000000
+        }
+      ]
+    },
+    "paths": [
+      "/budget/0/label",
+      "/budget/1/amount",
+      "/budget/1/label"
+    ],
+    "messages": {
+      "/budget/0/label": "Required",
+      "/budget/1/amount": "At most 5000000",
+      "/budget/1/label": "At least 2 characters"
+    }
+  },
+  {
+    "name": "columns: a row without its amount is asked for it first",
+    "values": {
+      "kyc_complete": true,
+      "loi": "signed",
+      "budget": [
+        {
+          "label": "Civil"
+        },
+        {
+          "label": "MEP",
+          "amount": -1
+        }
+      ]
+    },
+    "paths": [
+      "/budget/0/amount",
+      "/budget/1/amount"
+    ],
+    "messages": {
+      "/budget/0/amount": "Required"
+    }
+  },
+  {
+    "name": "min_rows: too few rows",
+    "values": {
+      "kyc_complete": true,
+      "loi": "signed",
+      "budget": [
+        {
+          "label": "Civil",
+          "amount": 100
+        }
+      ]
+    },
+    "paths": [
+      "/budget"
+    ],
+    "messages": {
+      "/budget": "Add at least 2 rows"
+    }
+  },
+  {
+    "name": "min_rows: an optional table left empty",
+    "values": {
+      "kyc_complete": true,
+      "loi": "signed",
+      "budget": []
+    },
+    "paths": []
+  }
+]
