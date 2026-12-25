@@ -177,6 +177,9 @@ class Db:
         if "select id, key, at from app.case_statuses" in sql:
             mine = [s for s in self.statuses if s.case == p["c"] and s.d is None]
             return iter(sorted(mine, key=lambda s: s.at))
+        if "select key, at from app.case_statuses" in sql:
+            own = [s for s in self.statuses if s.case == p["c"] and s.d == p["d"]]
+            return R(one_or_none=lambda: max(own, key=lambda s: (s.at, s.id), default=None))
         if "from app.case_repairs" in sql or "for no key update" in sql:
             return iter(())
         if "from app.events where processed_at is null" in sql:
@@ -564,6 +567,30 @@ def test_stage_start_sets_status_unless_a_newer_api_status_exists() -> None:
     assert db.cases[0]["status_key"] == "x"  # not overwritten by the late read
     assert (db.cases[1]["status_key"], db.cases[1]["status_label"]) == ("in_s", "In S")
     assert sorted(db.kinds()) == ["stage_started", "stage_started", "status_changed:in_s"]
+
+
+@pytest.mark.parametrize(("newer", "told"), [(True, False), (False, True)])
+def test_a_stage_start_read_late_tells_nobody_its_old_status(newer: bool, told: bool) -> None:
+    """Issue 465, side by side: the step after it already gave the department a newer status."""
+    db = Db(
+        workflow(
+            status_from="per_department",
+            statuses=[{"key": "in_s", "label": "In S"}, {"key": "drawn", "label": "Drawn"}],
+        )
+    )
+    at = NOW if newer else NOW - timedelta(minutes=20)
+    db.statuses += [
+        SimpleNamespace(id=i, case=db.case_id, d=d, key="drawn", at=at)
+        for i, d in enumerate((None, "bd"))
+    ]
+    engine = Engine()
+    start = stamp(NOW - timedelta(minutes=10))
+    engine.started = [
+        {"id": "a1", "activityId": "call_s", "rootProcessInstanceId": "p1", "startTime": start}
+    ]
+    cycle(db, engine)
+    assert ("status_changed:in_s" in db.kinds()) is told
+    assert db.statuses[-1].d == "bd" and db.statuses[-1].key == "in_s"  # its history has it
 
 
 def test_default_rules_apply_when_notify_is_none() -> None:

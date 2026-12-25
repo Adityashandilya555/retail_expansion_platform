@@ -220,8 +220,9 @@ async def set_case_status(
     department: str | None,
 ) -> bool:
     """`department`'s work gave the case the status `label` at `at`, however late it is read:
-    whether what the case shows changed. Its main statuses are kept as if each had been read in
-    time (`in_main_history`); a department's own is always its last (issue 465)."""
+    whether what the case shows changed, which with `per_department` is that department's own
+    status. Its main statuses are kept as if each had been read in time (`in_main_history`); a
+    department's own is always its last (issue 465)."""
     values = {"k": key, "l": label, "at": at, "c": case_id}
     row = text(
         "insert into app.case_statuses (case_id, department, key, label, at)"
@@ -264,10 +265,22 @@ async def set_case_status(
             ),
             values,
         )
-    if department is not None:
-        await conn.execute(row, values | {"d": department})
+    if department is None:
+        return shows
     flow = tasks._flow(workflow, flow_key) or {}
-    return shows or flow.get("status_from") == "per_department"
+    if flow.get("status_from") == "per_department":
+        # its last one, ordered as `cases.department_statuses` reads it
+        found = await conn.execute(
+            text(
+                "select key, at from app.case_statuses where case_id = :c and department = :d"
+                " order by at desc, id desc limit 1"
+            ),
+            {"c": case_id, "d": department},
+        )
+        last = found.one_or_none()
+        shows = last is None or (last.at <= at and last.key != key)
+    await conn.execute(row, values | {"d": department})
+    return shows
 
 
 async def record_commit(

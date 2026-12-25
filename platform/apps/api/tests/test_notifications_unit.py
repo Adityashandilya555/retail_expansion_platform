@@ -133,6 +133,10 @@ class Db:
             return None
         if "select id, key, at from app.case_statuses" in sql:
             return iter(self.main())
+        if "select key, at from app.case_statuses" in sql:
+            own = [s for s in self.statuses if s.d == p["d"]]
+            last = max(own, key=lambda s: (s.at, s.id), default=None)
+            return SimpleNamespace(one_or_none=lambda: last)
         if "from app.case_repairs" in sql:
             return iter(SimpleNamespace(at=at) for at in self.repairs)
         if "for no key update" in sql:
@@ -447,7 +451,9 @@ def test_a_lower_status_set_later_shows_only_as_the_last_change(
 DAY = datetime(2026, 1, 1, tzinfo=UTC)
 
 
-def given(db: Db, flow: dict[str, Any], *sets: tuple[str, int]) -> list[bool]:
+def given(
+    db: Db, flow: dict[str, Any], *sets: tuple[str, int], department: str = "bd"
+) -> list[bool]:
     """Each status set on its day of 2026, in the order they are read: whether it shows."""
     doc = copy.deepcopy(WORKFLOW)
     doc["flows"][0].update(flow)
@@ -455,7 +461,7 @@ def given(db: Db, flow: dict[str, Any], *sets: tuple[str, int]) -> list[bool]:
     async def go() -> list[bool]:
         return [
             await notifications.set_case_status(
-                cast(Any, db), CASE_ID, doc, "f", key, key, DAY + timedelta(days=day), "bd"
+                cast(Any, db), CASE_ID, doc, "f", key, key, DAY + timedelta(days=day), department
             )
             for key, day in sets
         ]
@@ -494,6 +500,32 @@ def test_a_status_read_late_counts_from_when_it_was_set() -> None:
     changed = given(last, {"status_from": "last_change"}, ("signed", 31), ("approved", 30))
     assert changed == [True, False] and last.case["status_key"] == "signed"
     assert days(last) == [("approved", 30), ("signed", 31)]
+
+
+SIDE_BY_SIDE: dict[str, Any] = {"status_from": "per_department"}
+
+
+def test_side_by_side_only_a_department_s_new_status_is_a_change() -> None:
+    """Issue 465: read late, a status its department has since replaced is history, not news."""
+    db = Db()
+    sets = [("signed", 2), ("vendor_changes", 1), ("signed", 3), ("vendor_changes", 4)]
+    assert given(db, SIDE_BY_SIDE, *sets) == [True, False, False, True]
+    own = [(s.key, (s.at - DAY).days) for s in db.statuses if s.d == "bd"]
+    assert own == sets  # each is kept
+    # set at the same moment, the one read last shows
+    assert given(db, SIDE_BY_SIDE, ("signed", 4)) == [True]
+
+
+def test_side_by_side_departments_dont_hide_each_other_s_changes() -> None:
+    db = Db()
+    assert given(db, SIDE_BY_SIDE, ("approved", 5)) == [True]
+    # lower than bd's and set before it, but legal's first
+    assert given(db, SIDE_BY_SIDE, ("signed", 3), department="legal") == [True]
+    # a late one the case's main status becomes is still not what legal shows
+    late = Db()
+    assert given(late, SIDE_BY_SIDE, ("signed", 5)) == [True]
+    assert given(late, SIDE_BY_SIDE, ("approved", 4)) == [False]
+    assert late.case["status_key"] == "approved"
 
 
 def test_a_status_is_the_department_doing_the_work() -> None:
