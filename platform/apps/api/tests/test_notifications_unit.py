@@ -262,6 +262,9 @@ def test_a_route_that_ended_the_case_is_a_rejection(
     commit_with(monkeypatch, db, "lc_signature", "changes", engine=Engine())
     assert db.case["status_key"] == status
     assert [e["kind"] for e in db.events.values()] == kinds
+    # the rule rejected it, so whoever sent the step hears of it too; a button's press is their own
+    by_a_person = {e["actor"] is not None for e in db.events.values()}
+    assert by_a_person == {"rejected" not in kinds}
 
 
 def test_last_approval_emits_one_approved_event_and_earlier_steps_none(

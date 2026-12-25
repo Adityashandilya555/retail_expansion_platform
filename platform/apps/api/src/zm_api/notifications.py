@@ -208,7 +208,8 @@ async def record_commit(
         "task_id": task_id,
         "task_key": task_def_key,
         "stage": stage["key"] if stage else None,
-        "actor": actor,
+        # a route's rule decided, not the sender, so they are told too (nobody is of their own act)
+        "actor": actor if route is None else None,
         "payload": {"outcome": outcome},
         "at": at,
     }
