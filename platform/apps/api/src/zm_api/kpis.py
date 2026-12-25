@@ -106,6 +106,9 @@ class Facts:
     """What is kept of cases deleted for good (issue 556): in `count` only, over every case."""
     values: Mapping[tuple[str, str], Sequence[tuple[datetime, Any]]] = field(default_factory=dict)
     """(case, field) → what was filled in and when, oldest first: the fields of `reads` only."""
+    hidden: Mapping[tuple[int | None, str], AbstractSet[str]] = field(default_factory=dict)
+    """(release, flow) → the fields its cases hide from the reader: a KPI that reads one leaves
+    those cases out (`_Index.of`)."""
 
     def kept(self, workflow: Mapping[str, Any]) -> "Facts":
         """Without the archived cases of the flows whose KPIs leave them out
@@ -121,20 +124,13 @@ class Facts:
         left = self.only({c.case for c in self.cases} - gone) if gone else self
         return replace(left, deleted=[d for d in self.deleted if d.flow not in out])
 
-    def without(self, unseen: Mapping[tuple[int | None, str], AbstractSet[str]]) -> "Facts":
-        """Without the values `unseen` names for a case's release and flow: as if never filled."""
-        kept = {c.case: unseen.get((c.release, c.flow), frozenset()) for c in self.cases}
-        return replace(
-            self,
-            values={k: v for k, v in self.values.items() if k[1] not in kept.get(k[0], ())},
-        )
-
     def only(self, codes: Collection[str]) -> "Facts":
         """The facts of these cases only: a restricted scope's. A deleted case is nobody's."""
-        return Facts(
-            [c for c in self.cases if c.case in codes],
-            [r for r in self.runs if r.case in codes],
-            self.pauses,
+        return replace(
+            self,
+            cases=[c for c in self.cases if c.case in codes],
+            runs=[r for r in self.runs if r.case in codes],
+            deleted=(),
             values={k: v for k, v in self.values.items() if k[0] in codes},
         )
 
@@ -280,9 +276,15 @@ class _Index:
         return end - start - paused(self.pauses.get(case, ()), start, end)
 
     @classmethod
-    def of(cls, facts: Facts, flow: str | None) -> "_Index":
-        cases = [c for c in facts.cases if flow in (None, c.flow)]
-        runs = [r for r in facts.runs if flow in (None, r.flow)]
+    def of(cls, facts: Facts, flow: str | None, fields: AbstractSet[str]) -> "_Index":
+        """Without the cases that hide any of `fields` (what the KPI reads) from the reader."""
+        blind = {
+            c.case
+            for c in facts.cases
+            if not fields.isdisjoint(facts.hidden.get((c.release, c.flow), ()))
+        }
+        cases = [c for c in facts.cases if flow in (None, c.flow) and c.case not in blind]
+        runs = [r for r in facts.runs if flow in (None, r.flow) and r.case not in blind]
         reached: dict[tuple[str, str], datetime] = {}
         began: dict[tuple[str, str], datetime] = {}
         for r in runs:
@@ -473,7 +475,7 @@ def compute(
         stages = stage_list(workflow, k.get("flow"))
         known = {s["key"] for s in stages}
         sla = {s["key"]: s["sla_days"] for s in stages if s.get("sla_days")}
-        ix = _Index.of(facts, k.get("flow"))
+        ix = _Index.of(facts, k.get("flow"), reads([k]))
         value = measure(k, ix, start, now, sla, known=known)
         previous = (
             measure(k, ix, w.before, w.before_end, sla, known=known)

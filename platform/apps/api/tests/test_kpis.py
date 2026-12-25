@@ -529,6 +529,121 @@ def test_a_value_an_older_release_hides_is_in_no_figure_of_theirs(
     assert values(api, only) == {"token_outstanding": 6 * LAKH}
 
 
+@pytest.fixture
+def g_on_release_1(
+    vault: dict[str, Any],  # noqa: F811
+    loaded: list[int],
+    monkeypatch: pytest.MonkeyPatch,
+) -> Any:
+    """`(kpis, fields)`: publishes `kpis` too, as release 2, where BD sees every field, and leaves g
+    on release 1, where Management alone sees `fields`."""
+
+    def publish(added: list[dict[str, Any]], fields: set[str]) -> None:
+        wf = with_token()
+        wf["kpis"] = [*wf["kpis"][:-1], *added]
+        section = {"title": "Money", "rows": [[{"field": "token"}]]}
+        next(iter(wf["forms"].values()))["sections"].append({**section, "key": "money"})
+        old = copy.deepcopy(wf)
+        for form in old["forms"].values():
+            for s in form["sections"]:
+                rows = [[c for c in row if c["field"] not in fields] for row in s["rows"]]
+                s["rows"] = [row for row in rows if row]
+        secret = {"key": "secret", "title": "Secret", "visible_to": ["management"]}
+        rows = [[{"field": f}] for f in sorted(fields)]
+        next(iter(old["forms"].values()))["sections"].append({**secret, "rows": rows})
+        vault["release"] = replace(release(workflow=wf), version=2)
+        load = kpis.load_facts
+
+        async def on_releases(*args: Any) -> Facts:
+            found = await load(*args)
+            on = [replace(c, release=1 if c.case == "g" else 2) for c in found.cases]
+            return replace(found, cases=on)
+
+        async def workflows(*_: Any) -> dict[int, Any]:
+            return {1: old}
+
+        async def no_start_forms(*_: Any) -> dict[Any, Any]:
+            return {}
+
+        monkeypatch.setattr(kpis, "load_facts", on_releases)
+        monkeypatch.setattr(tasks, "_workflows", workflows)
+        monkeypatch.setattr(cases, "_start_forms", no_start_forms)
+
+    return publish
+
+
+@pytest.mark.parametrize(
+    ("fields", "split", "plain"),
+    [
+        (set(), 6, 6),
+        ({"store_model"}, 5, 6),  # its token is seen: in the total no model splits
+        ({"token"}, 5, 5),
+        ({"store_model", "token"}, 5, 5),
+    ],
+)
+@pytest.mark.parametrize("view", ["mine", "department"])
+def test_a_case_that_hides_a_field_a_kpi_reads_is_in_none_of_its_figures(
+    api: TestClient,  # noqa: F811
+    vault: dict[str, Any],  # noqa: F811
+    g_on_release_1: Any,
+    fields: set[str],
+    split: int,
+    plain: int,
+    view: str,
+) -> None:
+    """Issue 457: neither in the total nor under "Not filled in"; other KPIs still count it."""
+    more = {"per": "month", "compare": "previous_period"}
+    by_model = {**TOKEN, "key": "by_model", "by": {"field": "store_model"}, **more}
+    g_on_release_1([by_model, {**TOKEN, **more}], fields)
+    vault["release"].workflow["kpi_scope"] = "switchable"
+    vault["levels"] = {"bd": 1}  # every case
+    if view == "department":  # their own, and those that reached BD
+        vault["levels"], vault["own"] = {"bd": 1, "legal": 1}, {"g"}
+    got = api.get(f"/app/kpis?range=2m&scope={view}", headers=bearer(token())).json()
+    found = {k["key"]: k for k in got}
+    for key, want in (("by_model", split), ("token_outstanding", plain)):
+        k = found[key]
+        less = 6 - want
+        assert k["value"] == want * LAKH
+        assert [p["value"] / LAKH for p in k["series"]] == [3 - less, want]
+        assert k["previous"] == (3 - less) * LAKH  # on 7 October: g and h
+    groups = {g["label"]: g["value"] / LAKH for g in found["by_model"]["groups"]}
+    assert groups == {"BTC Cafe": 3 - (6 - split), "Kiosk": 3}
+
+
+def test_a_seen_but_empty_field_is_still_not_filled_in(
+    api: TestClient,  # noqa: F811
+    vault: dict[str, Any],  # noqa: F811
+    g_on_release_1: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    g_on_release_1([{**TOKEN, "by": {"field": "store_model"}}], set())
+    load = kpis.load_facts
+
+    async def unfilled(*args: Any) -> Facts:
+        found = await load(*args)
+        kept = {k: v for k, v in found.values.items() if k != ("g", "store_model")}
+        return replace(found, values=kept)
+
+    monkeypatch.setattr(kpis, "load_facts", unfilled)
+    vault["levels"] = {"bd": 1}
+    [k] = api.get("/app/kpis?keys=token_outstanding", headers=bearer(token())).json()
+    groups = [(g["label"], g["value"] / LAKH) for g in k["groups"]]
+    assert groups == [("Kiosk", 3), ("BTC Cafe", 2), ("Not filled in", 1)]
+
+
+def test_what_a_case_hides_survives_every_cut_of_the_facts() -> None:
+    hidden = {(1, "store_launch"): {"store_model"}}
+    found = replace(tokens(), hidden=hidden)
+    found = replace(found, cases=[replace(c, release=1) for c in found.cases])
+    archives = {"flows": [{"key": "vendors", "controls": {"archive": {"in_kpis": False}}}]}
+    gone = CaseSpan("v", "vendors", at(2026, 1, 1), None, archived_at=at(2026, 2, 1))
+    with_archived = replace(found, cases=[*found.cases, gone])
+    assert with_archived.kept(archives).hidden == hidden
+    assert "v" not in {c.case for c in with_archived.kept(archives).cases}
+    assert found.only({"g"}).hidden == hidden
+
+
 def test_a_field_the_live_start_form_hides_gives_no_kpi() -> None:
     """Even where a later form shows it: a case's page hides it too."""
     wf = with_token()
