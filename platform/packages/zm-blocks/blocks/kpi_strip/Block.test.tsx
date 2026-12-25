@@ -289,7 +289,7 @@ test("issue 458: the list says how many counted cases it doesn't show, and follo
   await waitFor(() => expect(calls.map((c) => `${query(c).get("scope")} ${query(c).get("cases")}`)).toContain("mine true"));
 });
 
-test("a link followed on the open page switches the strip to whose cases it says, as the list does (Greptile on #635)", async () => {
+test("a link followed on the open page switches the strip to whose cases it says, as the list does", async () => {
   const wide = { ...REJECTED, scopes: ["mine", "department", "client"], others: 0 };
   const views = { mine: 1, department: 2, client: 7 };
   const calls = drawPage(legalPage(REJECTED_TILES), {
