@@ -540,14 +540,14 @@ def stage_of(workflow: Mapping[str, Any], task_def_key: str) -> dict[str, Any] |
 
 
 def _for_each_block(workflow: Mapping[str, Any], task_def_key: str) -> dict[str, Any] | None:
-    """The for-each block holding the task (or its approval step), issue 218; None outside one."""
+    """The for-each block holding the task (or its approval step, or who its rule asks), issue 218;
+    None outside one."""
     task_id = task_def_key.split("__appr_", 1)[0]
+    ids = {task_id, step_id(task_id)}  # a step's own id may end in `__ask`
     for flow in flat_flows(workflow):
         for stage in flow["stages"]:
             for block in blocks_in(stage.get("tasks", [])):
-                if "for_each" in block and any(
-                    t["id"] == task_id for t in steps_in(block["steps"])
-                ):
+                if "for_each" in block and any(t["id"] in ids for t in steps_in(block["steps"])):
                     return dict(block)
     return None
 
