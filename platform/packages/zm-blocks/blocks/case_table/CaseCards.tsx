@@ -2,7 +2,7 @@ import { Badge, Button, Group, Paper, Select, SimpleGrid, Stack, Text } from "@m
 import { sortRows, StageTracker, type Column, type Sort } from "@zm/ui";
 import { useState } from "react";
 import { useNavigate } from "react-router";
-import { CaseStatus, currentStage, Failed, fieldOf, isHidden, Loading, shortName, startFieldText, trackerStages, type CaseRow, type FlowOf } from "../../src/cases";
+import { CaseStatus, currentStage, Failed, fieldOf, isHidden, Loading, PriorityMark, shortName, startFieldText, trackerStages, type CaseRow, type FlowOf } from "../../src/cases";
 
 type Flow = NonNullable<FlowOf>;
 
@@ -29,7 +29,10 @@ function CaseCard({ c, flow, subtitleFields, details }: { c: CaseRow; flow: Flow
           <Badge variant="light" ff="monospace">
             {c.code}
           </Badge>
-          <CaseStatus c={c} flow={flow} />
+          <Group gap={4}>
+            <PriorityMark level={c.priority} />
+            <CaseStatus c={c} flow={flow} />
+          </Group>
         </Group>
         <div>
           <Text fw={600} lineClamp={1}>

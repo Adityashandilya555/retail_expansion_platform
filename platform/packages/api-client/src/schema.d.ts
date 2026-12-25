@@ -1397,6 +1397,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/app/cases/{code}/priority": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Priority
+         * @description Set how urgent the case is, with a reason, or give it back to its flow's rule (issue 558).
+         *     403 unless the flow's `priority.set_by` admits the user, 409 when the case has ended or is
+         *     archived, 422 at `level` when it has that level already.
+         */
+        post: operations["post_priority_app_cases__code__priority_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/app/cases/{code}/repair": {
         parameters: {
             query?: never;
@@ -5233,6 +5255,13 @@ export interface components {
              */
             can_restore: boolean;
             /**
+             * Can Set Priority
+             * @description The user may set how urgent the open case is: `POST /app/cases/{code}/priority` (issue
+             *     558).
+             * @default false
+             */
+            can_set_priority: boolean;
+            /**
              * Can Withdraw
              * @description The user may withdraw the open case: `POST /app/cases/{code}/withdraw` (issue 220).
              * @default false
@@ -5309,6 +5338,17 @@ export interface components {
             open_steps: components["schemas"]["OpenStepOut"][];
             /** Open Tasks */
             open_tasks: number;
+            /**
+             * Priority
+             * @description How urgent the case is now (issue 558); null when its flow sets no priority.
+             */
+            priority?: ("low" | "normal" | "high" | "urgent") | null;
+            /**
+             * Priority By Hand
+             * @description Someone set `priority`: the flow's rule doesn't count until they give it back.
+             * @default false
+             */
+            priority_by_hand: boolean;
             /**
              * Receivable
              * @description Events the user may mark received (issue 244): `POST /app/cases/{code}/events/{key}`. Offered
@@ -5495,6 +5535,11 @@ export interface components {
             on_hold: boolean;
             /** Open Tasks */
             open_tasks: number;
+            /**
+             * Priority
+             * @description How urgent the case is now (issue 558); null when its flow sets no priority.
+             */
+            priority?: ("low" | "normal" | "high" | "urgent") | null;
             /**
              * Release Version
              * @description The release the case started on, which its start values were captured on.
@@ -6883,9 +6928,10 @@ export interface components {
              *     on a move with changed decisions, `keep` or `reopen` (of `stage`). `details` (issue 424):
              *     missing details `filled` in or `waived` (with its `reason`), `label` their fields.
              *     `reassigned` (issue 499): `later_steps`, its person field changed too. `escalated`: `handover`
-             *     when the SLA, or a person by hand (issue 506), gave the step to `to_name` alone.
+             *     when the SLA, or a person by hand (issue 506), gave the step to `to_name` alone. `priority`:
+             *     `by_rule` when someone gave the case back to its flow's rule.
              */
-            action?: ("move" | "skip" | "reopen" | "step" | "keep" | "filled" | "waived" | "later_steps" | "handover") | null;
+            action?: ("move" | "skip" | "reopen" | "step" | "keep" | "filled" | "waived" | "later_steps" | "handover" | "by_rule") | null;
             /**
              * At
              * Format: date-time
@@ -6912,6 +6958,8 @@ export interface components {
             /**
              * Field
              * @description `corrected`: the field's key and label, and its values (null when hidden from the user).
+             *     `priority` (issue 558): the levels in `old` and `new`; nobody in `by`: a new value changed
+             *     it.
              */
             field?: string | null;
             /**
@@ -6927,7 +6975,7 @@ export interface components {
              *     `deadline_notice` (issue 516): a deadline told `to_name` that `task_name` is still open.
              * @enum {string}
              */
-            kind: "created" | "stage_started" | "stage_done" | "stage_closed" | "cleanup_started" | "cleanup_done" | "submitted" | "reassigned" | "repaired" | "corrected" | "sla_breach" | "deadline_notice" | "rejected" | "withdrawn" | "closed" | "flow_changed" | "archived" | "restored" | "junked" | "unjunked" | "held" | "resumed" | "escalated" | "broadcast" | "settled" | "details" | "help_asked" | "help_answered";
+            kind: "created" | "stage_started" | "stage_done" | "stage_closed" | "cleanup_started" | "cleanup_done" | "submitted" | "reassigned" | "repaired" | "corrected" | "sla_breach" | "deadline_notice" | "rejected" | "withdrawn" | "closed" | "flow_changed" | "archived" | "restored" | "junked" | "unjunked" | "held" | "resumed" | "escalated" | "broadcast" | "settled" | "details" | "help_asked" | "help_answered" | "priority";
             /** Label */
             label?: string | null;
             new?: components["schemas"]["JsonValue"] | null;
@@ -9044,6 +9092,23 @@ export interface components {
             /** Seed */
             seed: number;
         };
+        /** PriorityIn */
+        PriorityIn: {
+            /** Level */
+            level: ("low" | "normal" | "high" | "urgent") | null;
+            /** Reason */
+            reason: string;
+        };
+        /** PriorityOut */
+        PriorityOut: {
+            /** Code */
+            code: string;
+            /**
+             * Priority
+             * @enum {string}
+             */
+            priority: "low" | "normal" | "high" | "urgent";
+        };
         /** Probe */
         Probe: {
             /** Ms */
@@ -10717,7 +10782,7 @@ export interface components {
             name: string;
             /**
              * Priority
-             * @description Operaton's task priority: 25 low, 50 normal, 75 high, 100 urgent.
+             * @description 25 low, 50 normal, 75 high, 100 urgent: the step's own, else its case's (issue 558).
              * @default 50
              */
             priority: number;
@@ -10795,7 +10860,7 @@ export interface components {
             name: string;
             /**
              * Priority
-             * @description Operaton's task priority: 25 low, 50 normal, 75 high, 100 urgent.
+             * @description 25 low, 50 normal, 75 high, 100 urgent: the step's own, else its case's (issue 558).
              * @default 50
              */
             priority: number;
@@ -13998,6 +14063,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["JunkOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    post_priority_app_cases__code__priority_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                code: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PriorityIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PriorityOut"];
                 };
             };
             /** @description Problem details (RFC 9457) */

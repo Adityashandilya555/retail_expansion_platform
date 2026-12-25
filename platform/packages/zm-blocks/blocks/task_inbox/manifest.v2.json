@@ -1,7 +1,7 @@
 {
   "name": "task_inbox",
   "version": 2,
-  "description": "Open tasks for the current user (mine) or their department (team), grouped by case. Each row opens the task on its case page. Most urgent first; a priority column shows once any task is not normal, and tasks the holder put aside for later are under Later. `view: panel` draws them as a compact list with due and overdue pills instead of tables, best in `aside` or beside a chart, and says \"You're all caught up\" when nothing waits; `columns` is for the table.",
+  "description": "Open tasks for the current user (mine) or their department (team), grouped by case. Each row opens the task on its case page. Most urgent first; a priority column and a priority filter show once any task is not normal (a step has its own priority, else its case's), and tasks the holder put aside for later are under Later. `view: panel` draws them as a compact list with due and overdue pills instead of tables, best in `aside` or beside a chart, and says \"You're all caught up\" when nothing waits; `columns` is for the table.",
   "regions": [
     "main",
     "aside"

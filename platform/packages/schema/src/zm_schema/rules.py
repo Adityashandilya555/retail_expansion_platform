@@ -23,7 +23,7 @@ from decimal import Decimal
 from operator import eq
 from typing import Any
 
-from zm_schema.conditions import CONTROL, NUMBER, TEXT, value_problem
+from zm_schema.conditions import CONTROL, NUMBER, TEXT, evaluate, value_problem
 from zm_schema.forms import percent_checks
 from zm_schema.groups import group_id, region_group, role_group
 from zm_schema.models import FieldCondition, FieldDef, Org, PersonIs, RuleCell, RuleRow, RuleTable
@@ -163,6 +163,26 @@ def default_row(table: RuleTable) -> RuleRow | None:
     """The first row whose every cell is `any`: what the table gives when nothing else matches,
     and what an approver it picks falls back to when its step never ran (`compile.approver`)."""
     return next((r for r in table.rows if all(c.op == "any" for c in r.when)), None)
+
+
+def look_up(
+    table: RuleTable, values: Mapping[str, Any], types: Mapping[str, str]
+) -> Mapping[str, Any] | None:
+    """The outputs of the row a case's `values` match, as the engine's decision gives them (the
+    first; a `unique` table has no two); None when none does. An empty field meets only `any`.
+    `types`: each field's type. A row that tests a person can't be read here: `semantic_errors`
+    refuses such a table for a priority."""
+
+    def met(key: str, cell: RuleCell) -> bool:
+        if cell.op == "any":
+            return True
+        test = FieldCondition(field=key, op=cell.op, value=cell.value)
+        return evaluate(test, values, types)
+
+    return next(
+        (r.then for r in table.rows if all(map(met, table.inputs, r.when))),
+        None,
+    )
 
 
 # ── a table's own problems ───────────────────────────────────────────────────

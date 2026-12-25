@@ -34,12 +34,15 @@ IN_DOC = {
     "department": "a department",
 }
 """The kinds the whole document has one set of."""
+PRIORITY = "case_priority"
+"""The case_table column that shows a case's priority (issue 558), unless its flow has a field of
+that name: the one built-in column a field wins over, as it came after fields could be columns."""
 
 
 @dataclass(frozen=True)
 class Named:
     """One name in a block's props: where under `props`, what kind (`x-zm-holds`), the name, and
-    the other values the prop takes (`x-zm-or`), which the name isn't one of."""
+    the other values the prop takes (`x-zm-or`), which the name isn't one of but for `PRIORITY`."""
 
     at: tuple[str | int, ...]
     holds: str
@@ -59,7 +62,7 @@ def _walk(schema: Any, value: Any, at: tuple[str | int, ...]) -> Iterator[Named]
         return
     if isinstance(value, str):
         holds, others = schema.get("x-zm-holds"), tuple(schema.get("x-zm-or", ()))
-        if holds not in (None, "text") and value not in others:
+        if holds not in (None, "text") and (value not in others or value == PRIORITY):
             yield Named(at, holds, value, others)
     elif isinstance(value, dict):
         for key, sub in schema.get("properties", {}).items():

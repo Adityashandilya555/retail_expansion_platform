@@ -142,3 +142,42 @@ test("issue 460: a card names who holds its open steps", async () => {
   expect(within(card("MX-0001")).getByText("Design · L2 (not taken)")).toBeDefined();
   await expectNoAxeViolations();
 });
+
+test("issue 558: a card is marked with its priority, and the cards sort by it without a column for it", async () => {
+  const level = ["normal", "urgent", "high"] as const;
+  const rated = { "GET /app/cases": () => sampleCases.map((c, i) => ({ ...c, priority: level[i] })) };
+  drawPage(cardsPage({ columns: ["code", "title"] }), { path: "/app/sites", routes: rated, ui });
+  await screen.findByRole("article", { name: /^MX-0001 / });
+  expect(within(card("MX-0002")).getByText("Urgent")).toBeDefined();
+  expect(within(card("MX-0003")).getByText("High priority")).toBeDefined();
+  expect(within(card("MX-0001")).queryByText(/Normal/)).toBeNull();
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("combobox", { name: "Sort by" }));
+  await user.click(await screen.findByRole("option", { name: "Priority" }));
+  expect(screen.getAllByRole("article").map((a) => a.getAttribute("aria-label")?.slice(0, 7))).toEqual(["MX-0002", "MX-0003", "MX-0001"]);
+});
+
+test("issue 558: a field called case_priority is a line on the card and sorts by its own values, beside the priority", async () => {
+  const words = ["Beta", "Alpha", "Gamma"];
+  const level = ["normal", "urgent", "high"] as const;
+  const own: AppUi = {
+    ...ui,
+    flows: ui.flows.map((f) => ({ ...f, step_fields: [{ key: "case_priority", label: "Landlord's priority", type: "text" }] })),
+  };
+  const rated = {
+    "GET /app/cases": () => sampleCases.map((c, i) => ({ ...c, priority: level[i], fields: { ...c.fields, case_priority: words[i] } })),
+  };
+  drawPage(cardsPage({ columns: ["code", "case_priority"] }), { path: "/app/sites", routes: rated, ui: own });
+  await screen.findByRole("article", { name: /^MX-0001 / });
+  const second = within(card("MX-0002"));
+  expect(second.getByText("Landlord's priority").nextSibling?.textContent).toBe("Alpha");
+  expect(second.getByText("Urgent")).toBeDefined(); // the case's own, beside its status
+  const user = userEvent.setup();
+  const sorted = async (by: string) => {
+    await user.click(screen.getByRole("combobox", { name: "Sort by" }));
+    await user.click(await screen.findByRole("option", { name: by }));
+    return screen.getAllByRole("article").map((a) => a.getAttribute("aria-label")?.slice(0, 7));
+  };
+  expect(await sorted("Landlord's priority")).toEqual(["MX-0002", "MX-0001", "MX-0003"]);
+  expect(await sorted("Priority")).toEqual(["MX-0002", "MX-0003", "MX-0001"]);
+});

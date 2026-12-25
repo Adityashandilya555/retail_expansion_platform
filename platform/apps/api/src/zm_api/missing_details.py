@@ -36,6 +36,7 @@ from sqlalchemy.engine import Row
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from zm_api import (
+    case_priority,
     corrections,
     escalate,
     handovers,
@@ -312,7 +313,7 @@ async def _rows(conn: AsyncConnection, where: str, params: Mapping[str, Any]) ->
     )
 
 
-def _item(workflow: Mapping[str, Any], r: Row[Any]) -> tasks.TaskItem:
+def _item(workflow: Mapping[str, Any], r: Row[Any], rated: int) -> tasks.TaskItem:
     labels = workflow.get("fields", {})
     stage = tasks.stage_of(workflow, r.step) if r.step != START else None
     return tasks.TaskItem(
@@ -324,6 +325,7 @@ def _item(workflow: Mapping[str, Any], r: Row[Any]) -> tasks.TaskItem:
         created=r.created_at,
         assignee=None,  # not a task anyone holds: nothing to put aside or hand on
         form_key=None,
+        priority=rated,
         kind="missing_details",
         release_version=r.release_version,
     )
@@ -346,6 +348,10 @@ async def items(
             return []
         live = await releases.active_release(conn)
         recs = await recheck.records(conn, list({r.case_id for r in rows}))
+        # issue 558: its case's level, by the case's own release as everywhere else
+        found = (await tasks._cases_by_code(conn, {r.code for r in rows})).values()
+        workflows = await tasks._workflows(conn, {c.release_version for c in found})
+        levels = await case_priority.levels(conn, found, workflows)
     if live is None:
         return []
     groups, users = set(groups), set(users)
@@ -355,7 +361,8 @@ async def items(
             continue
         who = asked(live.workflow, r.flow, r.step, recs[r.case_id].values, r.created_by, r.assignee)
         if who.groups & groups or who.users & users:
-            out.append(_item(live.workflow, r))
+            rated = case_priority.for_step(levels.get(r.case_id), 50, sets_own=False)
+            out.append(_item(live.workflow, r, rated))
     return out
 
 

@@ -1,7 +1,7 @@
 import { SegmentedControl, Stack, Text, Timeline } from "@mantine/core";
 import { useState } from "react";
 import { useFieldHistory } from "../../src/FieldHistory";
-import { Failed, flowOf, Loading, rejectedText, startFieldText, WithCase, type CaseDetail } from "../../src/cases";
+import { Failed, flowOf, Loading, PRIORITY, rejectedText, startFieldText, WithCase, type CaseDetail, type PriorityLevel } from "../../src/cases";
 import type { BlockProps } from "../../src/registry";
 import type { FieldSchema } from "@zm/forms";
 import { timeText } from "@zm/ui";
@@ -88,6 +88,14 @@ export function CaseActivity({ ui, page }: BlockProps) {
       return `${e.task_name ?? e.task} ${e.action === "handover" ? "handed over" : "escalated"} automatically${e.to_name ? ` to ${e.to_name}` : ""}`;
     // issue 506: by hand, a flow may hand the step over instead of asking for a note
     if (e.kind === "escalated") return `${e.task_name ?? e.task} ${e.action === "handover" ? "handed over" : "escalated"} to ${e.to_name ?? "the next level"}${e.by_name ? ` by ${e.by_name}` : ""}${e.reason ? `: ${e.reason}` : ""}`;
+    // issue 558: by a person, with a reason, or (nobody in `by`) by a value the flow's rule reads
+    if (e.kind === "priority") {
+      const level = (v: unknown) => PRIORITY[v as PriorityLevel][1];
+      const who = `${e.by_name ? ` by ${e.by_name}` : ""}${e.reason ? `: ${e.reason}` : ""}`;
+      if (e.action === "by_rule") return `Priority back to its rule (${level(e.new)})${who}`;
+      if (e.old === e.new) return `Priority kept at ${level(e.new)}${who}`;
+      return `Priority changed from ${level(e.old)} to ${level(e.new)}${e.by ? who : " by its rule"}`;
+    }
     // issue 500: a question to a colleague; who asked and who answered is the line under it. No question or answer text
     if (e.kind === "help_asked") return `${e.task_name ?? e.task}: ${e.to_name ?? "a colleague"} asked to help`;
     if (e.kind === "help_answered") return `${e.task_name ?? e.task}: ${e.to_name ? `${e.to_name}'s ` : ""}question answered`;

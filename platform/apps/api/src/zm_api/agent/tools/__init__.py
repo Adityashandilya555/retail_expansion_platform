@@ -115,6 +115,7 @@ from zm_schema.models import (
     KpiWhere,
     NotifyRule,
     Org,
+    PriorityLevel,
     RuleTable,
     StatusDef,
     TriggerNeeds,
@@ -809,6 +810,27 @@ class UniqueIn(_Edit):
     flow: str
     rules: list[UniqueRuleIn]
     """Every unique rule of the flow; empty removes them."""
+
+
+class PriorityTableIn(_Args):
+    rule: str
+    """A rule table's key."""
+    output: str
+    """Its output that is `low`, `normal`, `high` or `urgent` in every row."""
+
+
+class CasePriorityIn(_Args):
+    level: PriorityLevel
+    """What a case has while no row of the table matches it, or with no table."""
+    table: PriorityTableIn | None
+    set_by: list[LevelPerformer | RolePerformer | InitiatorPerformer]
+    """Who may change a case's level by hand, always with a reason; empty: nobody."""
+
+
+class FlowPriorityIn(_Edit):
+    flow: str
+    priority: CasePriorityIn | None
+    """Replaced whole; null: the flow's cases have no priority."""
 
 
 class EventSetIn(_Args):
@@ -3162,6 +3184,16 @@ def set_unique(doc: Doc, a: UniqueIn) -> Patch:
     if value:
         return [{"op": "add", "path": at, "value": value}]
     return [{"op": "remove", "path": at}] if "unique" in doc["flows"][fi] else []
+
+
+def set_case_priority(doc: Doc, a: FlowPriorityIn) -> Patch:
+    """The flow's `priority` (issue 558), replaced; null removes it."""
+    fi = _flow(doc, a.flow)
+    at = f"{_ptr('flows', fi)}/priority"
+    if a.priority is None:
+        return [{"op": "remove", "path": at}] if "priority" in doc["flows"][fi] else []
+    value = {k: v for k, v in a.priority.model_dump().items() if v}  # unset: no table, nobody
+    return [{"op": "add", "path": at, "value": value}]
 
 
 def set_start_rules(doc: Doc, a: StartRulesIn) -> Patch:
@@ -6525,6 +6557,28 @@ TOOLS: dict[str, Tool] = {
         summary=lambda a: (
             f"Unique fields of {a.flow}: "
             + ("; ".join(" + ".join(r.fields) for r in a.rules) or "none")
+        ),
+        strict=False,
+    ),
+    "set_case_priority": Tool(
+        "Set how urgent a flow's cases are: a fixed level, a rule table's output (looked up with"
+        " the case's latest values, so it needs no rule step) and who may change a case's level by"
+        " hand, with a reason. A level by hand counts first, then the table, then `level`. The"
+        " case's steps take it unless update_task gives them a `priority` of their own. Lists,"
+        " cards and the case page mark urgent, high and low cases by themselves; `case_priority` in"
+        " a list's `columns` sorts by it (a field of the flow with that key takes its place)."
+        " Replaced whole; null removes it.",
+        FlowPriorityIn,
+        edit=set_case_priority,
+        summary=lambda a: (
+            f"Priority of {a.flow}: "
+            + (
+                "none"
+                if a.priority is None
+                else f"from {a.priority.table.rule}"
+                if a.priority.table
+                else a.priority.level
+            )
         ),
         strict=False,
     ),

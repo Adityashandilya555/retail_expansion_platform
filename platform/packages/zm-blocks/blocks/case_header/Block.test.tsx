@@ -635,3 +635,50 @@ test("issue 555: an archived case says who, when and why, and is restored by tho
   await vi.waitFor(() => expect(screen.queryByText("Archived")).toBeNull());
   expect(calls.filter((c) => c.method === "POST")).toHaveLength(1);
 });
+
+test("issue 558: the header marks an urgent case; whoever may sets it back, with a reason", async () => {
+  const user = userEvent.setup();
+  const calls = drawPage(header(), {
+    path: PATH,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase({ priority: "urgent", can_set_priority: true }),
+      "POST /app/cases/MX-0001/priority": () => ({ code: "MX-0001", priority: "normal" }),
+    },
+  });
+  expect(await screen.findByText("Urgent")).toBeDefined();
+  await user.click(screen.getByRole("button", { name: "Case" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Set priority" }));
+  const dialog = await screen.findByRole("dialog", { name: "Set priority: MX-0001" });
+  expect(within(dialog).getAllByRole("radio")).toHaveLength(4); // nothing set by hand to give back
+  await user.click(within(dialog).getByRole("radio", { name: "Normal" }));
+  const confirm = within(dialog).getByRole("button", { name: "Set priority" });
+  expect(confirm.hasAttribute("disabled")).toBe(true); // no reason yet
+  await user.type(within(dialog).getByRole("textbox", { name: /Reason/ }), "Rent is agreed");
+  await expectNoAxeViolations();
+  await user.click(confirm);
+  await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  const post = calls.find((c) => c.method === "POST");
+  expect(await post?.clone().json()).toEqual({ level: "normal", reason: "Rent is agreed" });
+});
+
+test("issue 558: a level set by hand can go back to the rule; a refusal stays in the dialog", async () => {
+  const user = userEvent.setup();
+  const calls = drawPage(header(), {
+    path: PATH,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase({ priority: "normal", priority_by_hand: true, can_set_priority: true }),
+      "POST /app/cases/MX-0001/priority": () => problem(409),
+    },
+  });
+  await user.click(await screen.findByRole("button", { name: "Case" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Set priority" }));
+  const dialog = await screen.findByRole("dialog", { name: "Set priority: MX-0001" });
+  await user.type(within(dialog).getByRole("textbox", { name: /Reason/ }), "As before");
+  const confirm = within(dialog).getByRole("button", { name: "Set priority" });
+  expect(confirm.hasAttribute("disabled")).toBe(true); // it is normal by hand already
+  await user.click(within(dialog).getByRole("radio", { name: "As this flow's rule says" }));
+  await user.click(confirm);
+  expect((await within(dialog).findByRole("alert")).textContent).toBe("x"); // the API's own words
+  const post = calls.find((c) => c.method === "POST");
+  expect(await post?.clone().json()).toEqual({ level: null, reason: "As before" });
+});

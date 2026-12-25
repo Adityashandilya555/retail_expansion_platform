@@ -324,3 +324,16 @@ test("issue 500: an inbox with nothing taken shows no list", async () => {
   await screen.findByRole("table");
   expect(screen.queryByRole("list", { name: "Taken by others" })).toBeNull();
 });
+
+test("issue 558: the inbox filters by priority once its tasks differ", async () => {
+  tasksApi(() => json([task({ id: "n", name: "Normal one" }), task({ id: "u", name: "Urgent one", priority: 100 })]));
+  draw({ scope: "mine", group_by: "none" });
+  await screen.findByText("Urgent one");
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("combobox", { name: "Filter by priority" }));
+  expect((await screen.findAllByRole("option")).map((o) => o.textContent)).toEqual(["Urgent", "Normal"]);
+  await user.click(screen.getByRole("option", { name: "Normal" }));
+  expect(cells(screen.getByRole("table")).map((r) => r[1])).toEqual(["Normal one"]);
+  await user.click(screen.getByRole("radio", { name: "Later" }));
+  expect(screen.getByText("Nothing of this priority")).toBeDefined();
+});

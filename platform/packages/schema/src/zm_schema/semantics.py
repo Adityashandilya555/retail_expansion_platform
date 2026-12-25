@@ -49,6 +49,7 @@ from zm_schema.errors import Error, join
 from zm_schema.forms import limits_from, pattern_problem
 from zm_schema.groups import group_id
 from zm_schema.models import (
+    PRIORITY_VALUES,
     AllOf,
     AnyOf,
     AnyTrigger,
@@ -713,6 +714,8 @@ def _unknown_names(
     instead (a removed flow's blocks must not quietly do that)."""
     flow = page_names.flow_of(ref.block, ref.props, page.flow, next(iter(in_flow), None))
     for n in page_names.names_in(ref.block, ref.props):
+        if n.name in n.others:
+            continue
         if n.holds in page_names.IN_DOC:
             known, what = in_doc[n.holds], page_names.IN_DOC[n.holds]
         elif flow in in_flow and n.holds in in_flow[flow]:
@@ -3484,17 +3487,7 @@ def semantic_errors(
 
     # ── unique fields (#481) ──
     def flow_fills(flow: Flow) -> set[str]:
-        """Every field a case of the flow can get: its forms', its connectors' and, as an event
-        reaches any flow that waits for it, the events it waits for."""
-        used = set(form_fields.get(flow.start.form, set()))
-        for st in flat_stage_models(doc, flow):
-            used |= stage_fills(doc, st)
-            for item, _, _ in stage_items(st.tasks, "", Place(())):
-                if isinstance(item, WaitStep) and item.wait.event is not None:
-                    used |= event_sets.get(item.wait.event, set())
-        for b in flow.broadcasts:
-            used |= form_fields.get(b.step.form or "", set())
-        return used
+        return filled_in(doc, flow)
 
     def each_fills(flow: Flow) -> set[str]:
         """The fields a for-each block fills: one value per item, so none is the case's."""
@@ -3572,6 +3565,46 @@ def semantic_errors(
                 if isinstance(item, StartCaseStep) and item.start_case.flow == dst:
                     pairs.append({k for k, v in item.start_case.map.items() if k == v})
         return any(set(rule.fields) <= p for p in pairs)
+
+    for i, flow in enumerate(doc.flows):  # issue 558
+        if flow.priority is None:
+            continue
+        pp = join("flows", i, "priority")
+        for wi, perf in enumerate(flow.priority.set_by or []):
+            check_performer(perf, join(pp, "set_by", wi))
+        if (ref := flow.priority.table) is None:
+            continue
+        table = doc.rules.get(ref.rule)
+        if table is None:
+            err(join(pp, "table.rule"), f"unknown rule table '{ref.rule}'")
+            continue
+        if ref.output not in {o.key for o in table.outputs}:
+            msg = f"'{ref.output}' is not an output of rule table '{ref.rule}'"
+            err(join(pp, "table.output"), msg)
+        if table.into is not None:  # issue 557
+            msg = f"'{ref.rule}' takes every row that matches: a priority needs one that takes one"
+            err(join(pp, "table.rule"), msg)
+            continue
+        for ri, row in enumerate(table.rows):
+            given = row.then.get(ref.output)
+            if ref.output in row.then and given not in PRIORITY_VALUES:
+                msg = (
+                    f"row {ri + 1} of '{ref.rule}' gives '{given}': use low, normal, high or urgent"
+                )
+                err(join(pp, "table.output"), msg)
+        fills, per_item = flow_fills(flow), each_fills(flow)
+        for name in table.inputs:
+            of = doc.fields.get(name)
+            # `look_up` has a case's values, not the departments a person's rows test (issue 498)
+            if name == "initiator" or (of is not None and of.type == "user"):
+                msg = f"'{ref.rule}' reads who '{name}' is: a priority can't follow a person"
+                err(join(pp, "table.rule"), msg)
+            elif of is not None and name not in fills:  # an unknown one is the table's own error
+                msg = f"'{ref.rule}' reads '{name}', which no step of '{flow.key}' fills"
+                err(join(pp, "table.rule"), msg)
+            elif name in per_item:
+                msg = f"'{ref.rule}' reads '{name}', filled once per item, not once per case"
+                err(join(pp, "table.rule"), msg)
 
     for i, flow in enumerate(doc.flows):
         for ri, rule in enumerate(flow.unique):
@@ -4079,6 +4112,21 @@ def stage_fills(doc: WorkflowV1, stage: Stage) -> set[str]:
     return out
 
 
+def filled_in(doc: WorkflowV1, flow: Flow) -> set[str]:
+    """Every field a case of the flow can get: its forms', its connectors' and, as an event
+    reaches any flow that waits for it, the events it waits for."""
+    forms = [flow.start.form, *(b.step.form for b in flow.broadcasts)]
+    held = [doc.forms[f] for f in forms if f in doc.forms]
+    out = {c.field for form in held for s in form.sections for row in s.rows for c in row}
+    events = {e.key: {x.field for x in e.sets} for e in doc.events}
+    for st in flat_stage_models(doc, flow):
+        out |= stage_fills(doc, st)
+        for item, _, _ in stage_items(st.tasks, "", Place(())):
+            if isinstance(item, WaitStep) and item.wait.event is not None:
+                out |= events.get(item.wait.event, set())
+    return out
+
+
 @dataclass(frozen=True)
 class Opens:
     """A way a case opens another one (issue 487)."""
@@ -4484,6 +4532,21 @@ def _always_held(doc: WorkflowV1, form_id: str | None) -> list[str]:
 
 STAGE_SHORT = 12
 """The longest `Stage.short`: a longer name with no short one crowds a case card's stage strip."""
+
+
+def priority_warnings(doc: WorkflowV1) -> list[Error]:
+    """A flow with a priority and a field called `case_priority` (issue 558): a list's column of
+    that name shows the field, and none can name the priority's. Advice, not an error."""
+    return [
+        Error(
+            join("flows", fi, "priority"),
+            f"flow '{flow.key}' has a field called '{page_names.PRIORITY}' too: a list's"
+            f" '{page_names.PRIORITY}' column shows the field, not the case's priority."
+            " Give the field another key to have both",
+        )
+        for fi, flow in enumerate(doc.flows)
+        if flow.priority is not None and page_names.PRIORITY in filled_in(doc, flow)
+    ]
 
 
 def table_warnings(doc: WorkflowV1) -> list[Error]:

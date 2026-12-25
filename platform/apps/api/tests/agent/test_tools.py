@@ -1109,6 +1109,19 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         [{"key": "site", "fields": ["site_name"], "counts": ["open", "completed"]}],
     ),
     (
+        "set_case_priority",  # issue 558
+        {
+            "flow": "store_launch",
+            "priority": {
+                "level": "high",
+                "table": None,
+                "set_by": [{"department": "legal", "level": 2, "or_above": True}],
+            },
+        },
+        lambda d: d["flows"][0]["priority"],
+        {"level": "high", "set_by": [{"department": "legal", "level": 2, "or_above": True}]},
+    ),
+    (
         "set_start_rules",  # #394: Design starts while Legal's agreement is still pending
         {
             "flow": "store_launch",
@@ -2655,6 +2668,7 @@ NEW_TOOLS = [
     "set_broadcasts",
     "set_start_rules",
     "set_unique",
+    "set_case_priority",
     "set_skip_if",
     "set_routes",
 ]
@@ -3390,6 +3404,9 @@ def test_a_built_in_column_is_no_use_of_a_field_of_that_name(held: SimpleNamespa
     held.doc["apps"]["pages"] = [{"key": "p", "layout": "standard", "regions": {"main": [table]}}]
     assert tools._field_uses(held.doc, "title") == []  # the shell draws the case's title
     assert tools._field_uses(held.doc, "code") == ["case_table block on page 'p'"]
+    # issue 558: but for the newest one, where the shell draws the field
+    table["props"]["columns"].append("case_priority")
+    assert tools._field_uses(held.doc, "case_priority") == ["case_table block on page 'p'"]
 
 
 def test_a_renamed_field_says_where_its_label_shows(held: SimpleNamespace) -> None:

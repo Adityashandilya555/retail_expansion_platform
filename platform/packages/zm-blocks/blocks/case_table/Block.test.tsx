@@ -673,3 +673,95 @@ test("issue 460: without the column there are no holder filters, and the URL's a
   expect(codes(table)).toHaveLength(3);
   expect(screen.queryByRole("combobox", { name: "Held by" })).toBeNull();
 });
+
+// --- a case's priority (issue 558) -----------------------------------------------------------------
+
+const LEVEL = ["normal", "urgent", "low"] as const;
+const ratedRoutes = { "GET /app/cases": () => sampleCases.map((c, i) => ({ ...c, priority: LEVEL[i] })) };
+
+test("issue 558: an urgent site is marked beside its status, whatever the columns; the filter keeps it in the URL", async () => {
+  drawPage(sitesPage(SITES), { path: "/app/sites", routes: ratedRoutes });
+  const table = await screen.findByRole("table", { name: "Sites" });
+  await within(table).findByText("Indiranagar");
+  expect(cells(table).map((r) => r.at(-1))).toEqual(["Open", "OpenUrgent", "OpenLow priority"]);
+  await expectNoAxeViolations();
+  await choose("Priority", "Urgent");
+  expect(codes(table)).toEqual(["MX-0002"]);
+  expect(location()).toBe("/app/sites?priority=urgent");
+});
+
+test("the priority filter offers the levels of the sites a picked tile shows, not the tab's (Greptile on 618)", async () => {
+  const rated = mixed.map((c) => ({ ...c, priority: ["MX-0004", "MX-0005"].includes(c.code) ? "urgent" : "normal" }));
+  drawPage(sitesPage(SITES), { path: "/app/sites?kpi=done", routes: { "GET /app/cases": () => rated } });
+  const table = await screen.findByRole("table", { name: "Sites" });
+  await within(table).findByText("MX-0004");
+  await choose("Priority", "Urgent");
+  expect(codes(table)).toEqual(["MX-0004", "MX-0005"]);
+});
+
+test.each([
+  [["code", "title"], 0],
+  [["stage", "title"], 1],
+  [["stage", "open_tasks"], 0],
+])("issue 558: of the columns %s, number %i carries the mark", async (columns, at) => {
+  drawPage(sitesPage({ columns }), { path: "/app/sites", routes: ratedRoutes });
+  const table = await screen.findByRole("table", { name: "Sites" });
+  const mark = await within(table).findByText("Urgent");
+  expect(mark.closest("td")?.cellIndex).toBe(at);
+});
+
+test("issue 558: the priority column sorts the most urgent first; by default it shows once a site isn't normal", async () => {
+  drawPage(sitesPage({}), { path: "/app/sites", routes: ratedRoutes });
+  const table = await screen.findByRole("table", { name: "Sites" });
+  await within(table).findByText("Indiranagar");
+  expect(headers(table)).toEqual(["Code", "Site", "Stage", "Status", "Priority", "Open tasks"]);
+  await userEvent.setup().click(within(table).getByRole("button", { name: "Priority" }));
+  expect(cells(table).map((r) => [r[0], r[3], r[4]])).toEqual([
+    ["MX-0002", "Open", "Urgent"],
+    ["MX-0001", "Open", "Normal"],
+    ["MX-0003", "Open", "Low"],
+  ]);
+});
+
+test("issue 558: a flow without priorities has no filter, and the URL's is ignored", async () => {
+  drawPage(sitesPage(SITES), { path: "/app/sites?priority=urgent", routes });
+  const table = await screen.findByRole("table", { name: "Sites" });
+  await within(table).findByText("Indiranagar");
+  expect(codes(table)).toHaveLength(3);
+  expect(screen.queryByRole("combobox", { name: "Priority" })).toBeNull();
+});
+
+/** A flow with a field of its own called `case_priority`, as a release from before the built-in column may have. */
+const ownField: AppUi = {
+  ...sampleUi,
+  flows: sampleUi.flows.map((f) => ({ ...f, step_fields: [{ key: "case_priority", label: "Landlord's priority", type: "text" as const }] })),
+};
+const WORDS = ["Beta", "Alpha", "Gamma"];
+const own = (levels: readonly (string | null)[]) => ({
+  "GET /app/cases": () => sampleCases.map((c, i) => ({ ...c, priority: levels[i], fields: { ...c.fields, case_priority: WORDS[i] } })),
+});
+
+test.each([
+  ["with priorities", LEVEL, ["Open", "OpenUrgent", "OpenLow priority"]],
+  ["without", [null, null, null], ["Open", "Open", "Open"]],
+])("issue 558: a field called case_priority keeps its column, %s in the flow", async (_, levels, status) => {
+  drawPage(sitesPage({ columns: ["code", "status", "case_priority"] }), { path: "/app/sites", routes: own(levels), ui: ownField });
+  const table = await screen.findByRole("table", { name: "Sites" });
+  await within(table).findByText("MX-0001");
+  expect(headers(table)).toEqual(["Code", "Status", "Landlord's priority"]);
+  // the priority is marked beside the status instead
+  expect(cells(table).map((r) => r.slice(1))).toEqual(status.map((s, i) => [s, WORDS[i]]));
+  const user = userEvent.setup();
+  await user.click(within(table).getByRole("button", { name: "Landlord's priority" }));
+  expect(cells(table).map((r) => r[2])).toEqual(["Alpha", "Beta", "Gamma"]);
+  await user.type(screen.getByRole("searchbox"), "gamma");
+  expect(codes(table)).toEqual(["MX-0003"]);
+});
+
+test("issue 558: beside such a field, the columns by default still show the priority", async () => {
+  drawPage(sitesPage({}), { path: "/app/sites", routes: own(LEVEL), ui: ownField });
+  const table = await screen.findByRole("table", { name: "Sites" });
+  await within(table).findByText("MX-0001");
+  expect(headers(table)).toEqual(["Code", "Site", "Stage", "Status", "Priority", "Open tasks"]);
+  expect(cells(table).map((r) => r[4])).toEqual(["Normal", "Urgent", "Low"]);
+});

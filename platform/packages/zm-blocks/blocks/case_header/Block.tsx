@@ -4,16 +4,18 @@ import { notifyError, notifyInfo, RepairDialog, StageTracker, StatusPill, TONE_C
 import { lazy, Suspense, useState } from "react";
 import { Link } from "react-router";
 import { useBlocksApi } from "../../src/api";
-import { businessStatuses, fieldOf, FieldValue, flowOf, HiddenValue, isHidden, rejectedText, runsOf, startFieldText, STATUS, trackerStages, WithCase, type CaseDetail } from "../../src/cases";
+import { businessStatuses, type CaseDetail, fieldOf, FieldValue, flowOf, HiddenValue, isHidden, PriorityMark, rejectedText, runsOf, startFieldText, STATUS, trackerStages, WithCase } from "../../src/cases";
 import { FieldHistory } from "../../src/FieldHistory";
 import { PlainInput } from "../../src/PlainInput";
 import type { BlockProps } from "../../src/registry";
 
 // what few cases need, in the page's on-demand chunk (the initial JS budget): the Start menu of a flow with
-// start rules (issue 394), closing (issue 526), archiving and an archived case's notice (issue 555)
+// start rules (issue 394), closing (issue 526), its priority (issue 558), archiving and an archived case's notice
+// (issue 555)
 const StartMenu = lazy(() => import("../../src/onDemand").then((m) => ({ default: m.StartMenu })));
 const CloseCase = lazy(() => import("../../src/onDemand").then((m) => ({ default: m.CloseCase })));
 const ArchiveCase = lazy(() => import("../../src/onDemand").then((m) => ({ default: m.ArchiveCase })));
+const SetPriority = lazy(() => import("../../src/onDemand").then((m) => ({ default: m.SetPriority })));
 const Archived = lazy(() => import("../../src/onDemand").then((m) => ({ default: m.Archived })));
 
 /** `props` as manifest.json allows them (the renderer has already validated them). */
@@ -119,14 +121,15 @@ function Repair({ c }: { c: CaseDetail }) {
 }
 
 /** withdraw (behind a reason), hold or resume an open case (issue 220) and close it, or its clean-up, for good
- * (issue 526), or archive it (issue 555), as the flow's `controls` allow: offered when the API says `can_withdraw`,
- * `can_hold`, `can_close` or `can_archive`. */
+ * (issue 526), or archive it (issue 555), as the flow's `controls` allow, and set its priority (issue 558): offered when
+ * the API says `can_withdraw`, `can_hold`, `can_close`, `can_archive` or `can_set_priority`. */
 function Controls({ c }: { c: CaseDetail }) {
   const api = useBlocksApi();
   const queries = useQueryClient();
   const [withdrawing, setWithdrawing] = useState(false);
   const [closing, setClosing] = useState(false);
   const [archiving, setArchiving] = useState(false);
+  const [rating, setRating] = useState(false);
   const [reason, setReason] = useState("");
   const [sending, setSending] = useState(false);
   const [refused, setRefused] = useState<string | undefined>();
@@ -134,7 +137,7 @@ function Controls({ c }: { c: CaseDetail }) {
   const canHold = open && c.can_hold;
   const canWithdraw = open && c.can_withdraw;
   const canClose = (open || c.status === "closing") && c.can_close;
-  if (!canHold && !canWithdraw && !canClose && !c.can_archive) return null;
+  if (!canHold && !canWithdraw && !canClose && !c.can_archive && !c.can_set_priority) return null;
   const refresh = () => Promise.all(["case", "tasks", "cases"].map((k) => queries.invalidateQueries({ queryKey: ["app", k] })));
   const post = async (path: "withdraw" | "hold" | "resume", body: { reason?: string }) => {
     if (sending) return;
@@ -176,6 +179,7 @@ function Controls({ c }: { c: CaseDetail }) {
           </Button>
         </Menu.Target>
         <Menu.Dropdown>
+          {c.can_set_priority && <Menu.Item onClick={() => setRating(true)}>Set priority</Menu.Item>}
           {canHold && (
             <Menu.Item onClick={() => void post(c.on_hold ? "resume" : "hold", {})}>{c.on_hold ? "Resume" : "Put on hold"}</Menu.Item>
           )}
@@ -184,6 +188,11 @@ function Controls({ c }: { c: CaseDetail }) {
           {c.can_archive && <Menu.Item onClick={() => setArchiving(true)}>Archive</Menu.Item>}
         </Menu.Dropdown>
       </Menu>
+      {rating && (
+        <Suspense fallback={null}>
+          <SetPriority c={c} onClose={() => setRating(false)} />
+        </Suspense>
+      )}
       {closing && (
         <Suspense fallback={null}>
           <CloseCase c={c} onClose={() => setClosing(false)} />
@@ -351,6 +360,7 @@ export function CaseHeader({ props, ui, page }: BlockProps) {
             <Group gap="xs">
               <Code>{c.code}</Code>
               <StatusPill tone={tone}>{status}</StatusPill>
+              <PriorityMark level={c.priority} />
               {businessStatuses(c, flow).map((x) => (
                 <Badge key={x} variant="light" color="gray" aria-label={`Business status: ${x}`}>
                   {x}

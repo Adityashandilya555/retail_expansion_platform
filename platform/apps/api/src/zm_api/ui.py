@@ -24,10 +24,17 @@ from zm_api.errors import Forbidden, NotFound
 from zm_api.releases import ReleaseRow
 from zm_api.tasks_routes import FormOut
 from zm_api.triggers import TriggerOut
-from zm_schema import WorkflowV1, audience, flat_stage_models, flat_stages, group_id
+from zm_schema import (
+    WorkflowV1,
+    audience,
+    flat_stage_models,
+    flat_stages,
+    group_id,
+    page_names,
+)
 from zm_schema.locale import flow_icon, locale_of, plural_label, timezone_of
 from zm_schema.models import Apps, NavItem, Page
-from zm_schema.semantics import stage_tasks
+from zm_schema.semantics import filled_in, stage_tasks
 from zm_schema.uniques import rules_for
 from zm_schema.versioning import upgrade
 
@@ -169,6 +176,8 @@ def step_fields(wf: WorkflowV1, release: ReleaseRow, flow: Any) -> list[UiField]
     """The fields the release's pages name for `flow` that its start form doesn't have."""
     start = {f.key for f in form_fields(wf, flow.start.form)}
     named = cases.page_fields(release.ui, release.workflow, flow.key)
+    if page_names.PRIORITY in named and page_names.PRIORITY not in filled_in(wf, flow):
+        named.remove(page_names.PRIORITY)  # another flow's field: here it is the built-in column
     return [ui_field(wf, k) for k in named if k not in start]
 
 

@@ -1640,6 +1640,12 @@
             "title": "Can Restore",
             "type": "boolean"
           },
+          "can_set_priority": {
+            "default": false,
+            "description": "The user may set how urgent the open case is: `POST /app/cases/{code}/priority` (issue\n558).",
+            "title": "Can Set Priority",
+            "type": "boolean"
+          },
           "can_withdraw": {
             "default": false,
             "description": "The user may withdraw the open case: `POST /app/cases/{code}/withdraw` (issue 220).",
@@ -1736,6 +1742,30 @@
           "open_tasks": {
             "title": "Open Tasks",
             "type": "integer"
+          },
+          "priority": {
+            "anyOf": [
+              {
+                "enum": [
+                  "low",
+                  "normal",
+                  "high",
+                  "urgent"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How urgent the case is now (issue 558); null when its flow sets no priority.",
+            "title": "Priority"
+          },
+          "priority_by_hand": {
+            "default": false,
+            "description": "Someone set `priority`: the flow's rule doesn't count until they give it back.",
+            "title": "Priority By Hand",
+            "type": "boolean"
           },
           "receivable": {
             "default": [],
@@ -2065,6 +2095,24 @@
           "open_tasks": {
             "title": "Open Tasks",
             "type": "integer"
+          },
+          "priority": {
+            "anyOf": [
+              {
+                "enum": [
+                  "low",
+                  "normal",
+                  "high",
+                  "urgent"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How urgent the case is now (issue 558); null when its flow sets no priority.",
+            "title": "Priority"
           },
           "release_version": {
             "description": "The release the case started on, which its start values were captured on.",
@@ -5395,7 +5443,8 @@
                   "filled",
                   "waived",
                   "later_steps",
-                  "handover"
+                  "handover",
+                  "by_rule"
                 ],
                 "type": "string"
               },
@@ -5403,7 +5452,7 @@
                 "type": "null"
               }
             ],
-            "description": "`repaired`: what was done; `stage` is its target. `settled` (issue 367): the owner's choice\non a move with changed decisions, `keep` or `reopen` (of `stage`). `details` (issue 424):\nmissing details `filled` in or `waived` (with its `reason`), `label` their fields.\n`reassigned` (issue 499): `later_steps`, its person field changed too. `escalated`: `handover`\nwhen the SLA, or a person by hand (issue 506), gave the step to `to_name` alone.",
+            "description": "`repaired`: what was done; `stage` is its target. `settled` (issue 367): the owner's choice\non a move with changed decisions, `keep` or `reopen` (of `stage`). `details` (issue 424):\nmissing details `filled` in or `waived` (with its `reason`), `label` their fields.\n`reassigned` (issue 499): `later_steps`, its person field changed too. `escalated`: `handover`\nwhen the SLA, or a person by hand (issue 506), gave the step to `to_name` alone. `priority`:\n`by_rule` when someone gave the case back to its flow's rule.",
             "title": "Action"
           },
           "at": {
@@ -5473,7 +5522,7 @@
                 "type": "null"
               }
             ],
-            "description": "`corrected`: the field's key and label, and its values (null when hidden from the user).",
+            "description": "`corrected`: the field's key and label, and its values (null when hidden from the user).\n`priority` (issue 558): the levels in `old` and `new`; nobody in `by`: a new value changed\nit.",
             "title": "Field"
           },
           "from_name": {
@@ -5518,7 +5567,8 @@
               "settled",
               "details",
               "help_asked",
-              "help_answered"
+              "help_answered",
+              "priority"
             ],
             "title": "Kind",
             "type": "string"
@@ -10594,6 +10644,63 @@
         "title": "PreviewStudioOut",
         "type": "object"
       },
+      "PriorityIn": {
+        "properties": {
+          "level": {
+            "anyOf": [
+              {
+                "enum": [
+                  "low",
+                  "normal",
+                  "high",
+                  "urgent"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Level"
+          },
+          "reason": {
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "level",
+          "reason"
+        ],
+        "title": "PriorityIn",
+        "type": "object"
+      },
+      "PriorityOut": {
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "priority": {
+            "enum": [
+              "low",
+              "normal",
+              "high",
+              "urgent"
+            ],
+            "title": "Priority",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "priority"
+        ],
+        "title": "PriorityOut",
+        "type": "object"
+      },
       "Probe": {
         "properties": {
           "ms": {
@@ -14405,7 +14512,7 @@
           },
           "priority": {
             "default": 50,
-            "description": "Operaton's task priority: 25 low, 50 normal, 75 high, 100 urgent.",
+            "description": "25 low, 50 normal, 75 high, 100 urgent: the step's own, else its case's (issue 558).",
             "title": "Priority",
             "type": "integer"
           },
@@ -14566,7 +14673,7 @@
           },
           "priority": {
             "default": 50,
-            "description": "Operaton's task priority: 25 low, 50 normal, 75 high, 100 urgent.",
+            "description": "25 low, 50 normal, 75 high, 100 urgent: the step's own, else its case's (issue 558).",
             "title": "Priority",
             "type": "integer"
           },
@@ -20048,6 +20155,59 @@
           }
         },
         "summary": "Post Take Out",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/cases/{code}/priority": {
+      "post": {
+        "description": "Set how urgent the case is, with a reason, or give it back to its flow's rule (issue 558).\n403 unless the flow's `priority.set_by` admits the user, 409 when the case has ended or is\narchived, 422 at `level` when it has that level already.",
+        "operationId": "post_priority_app_cases__code__priority_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PriorityIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PriorityOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Post Priority",
         "tags": [
           "app"
         ]

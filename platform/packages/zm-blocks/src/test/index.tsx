@@ -223,6 +223,8 @@ export function sampleCase(over: Partial<CaseDetail> = {}): CaseDetail {
     stages: first.stages.map((s) => (s.key === "design" ? { ...s, triggers: DESIGN.map((t, i) => ({ ...t, state: i === 0 ? ("met" as const) : ("open" as const) })) } : s)),
     can_repair: false,
     can_withdraw: false,
+    can_set_priority: false,
+    priority_by_hand: false,
     withdraw_reason_required: false,
     can_close: false,
     can_archive: false,

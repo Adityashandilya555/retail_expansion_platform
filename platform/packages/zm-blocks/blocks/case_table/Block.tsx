@@ -1,5 +1,5 @@
 import { Chip, Code, Group, MultiSelect, ScrollArea, Select, Stack, Tabs, Text, TextInput, VisuallyHidden } from "@mantine/core";
-import { CountPill, DataTable, Num, StageTracker, type Column } from "@zm/ui";
+import { CountPill, DataTable, Num, StageTracker, StatusPill, type Column } from "@zm/ui";
 import { lazy, Suspense, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import {
@@ -18,7 +18,10 @@ import {
   inTile,
   kpiTileOf,
   isHidden,
+  LEVELS,
   Loading,
+  PRIORITY,
+  PriorityMark,
   shortName,
   stagesOf,
   startFieldText,
@@ -37,8 +40,8 @@ import { StartCase } from "../../src/StartCase";
 // the cards view (S3-40) loads only when a page asks for it
 const CaseCards = lazy(() => import("./CaseCards").then((m) => ({ default: m.CaseCards })));
 
-/** `props` as manifest.v5.json allows them (v1 has no `tabs`, v2 no `view` or `subtitle_fields`, v3 no
- * `filters`, v4 no `status_of`; the renderer has already validated them). */
+/** `props` as manifest.v6.json allows them (v1 has no `tabs`, v2 no `view` or `subtitle_fields`, v3 no
+ * `filters`, v4 no `status_of`, v5 no `case_priority` column; the renderer has already validated them). */
 type Props = {
   flow?: string;
   columns?: string[];
@@ -73,6 +76,10 @@ const BUILT_IN = new Set(["code", "title", "stage", "status", "status_label", "a
 /** Those a card draws in its own place, whatever the columns. */
 const ON_EVERY_CARD = new Set(["code", "title", "stage", "status"]);
 
+/** The key of the block's own Priority column (issue 558). A flow's field called `case_priority` keeps the column
+ * pages name so: the block's then goes by a key no field can have. */
+const priorityKey = (flow: FlowOf) => (fieldOf(flow, "case_priority") ? "case_priority:level" : "case_priority");
+
 /** What a field's column sorts by (S3-55): a number by itself (no answer first), a date range by its start
  * (YYYY-MM-DD sorts as text), the rest by the text shown. One kind per column, so the order is consistent. */
 function sortable(flow: FlowOf, key: string, value: unknown): number | string {
@@ -95,7 +102,8 @@ function sortable(flow: FlowOf, key: string, value: unknown): number | string {
  * "New <case>" (S3-02). `view: cards` (v3, S3-40) draws the same rows as cards with a stage strip, the chosen
  * columns and a "Sort by". Columns, subtitle and filters take any field of the flow (issue 462); the search looks in
  * those shown and in the flow's unique fields. The `holders` column (issue 460) names who holds each open step and
- * brings the Department and Held by filters. A field the user may not see reads "Hidden": the API never sent its
+ * brings the Department and Held by filters. A flow with a `priority` (issue 558) marks its urgent, high and low cases
+ * and gets a Priority filter (`?priority=`). A field the user may not see reads "Hidden": the API never sent its
  * values, so nothing here can match, order or count by them. */
 export function CaseTable({ props, ui }: BlockProps) {
   const {
@@ -108,12 +116,17 @@ export function CaseTable({ props, ui }: BlockProps) {
     filters = [],
     status_of: statusOf,
   } = props as Props;
-  const columns = chosen ?? ["code", "title", "stage", "status", "open_tasks"];
   const flow = flowOf(ui, flowKey);
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const [search, setSearch] = useState("");
   const cases = useCases(flow?.key, params.get("status"), true, statusOf ?? (flow?.status_from === "per_department" ? "*" : undefined));
+  const all = cases.data?.rows ?? [];
+  // issue 558: a flow whose cases have a priority; by default its column shows once one isn't normal, as in the inbox
+  const rated = all.some((c) => c.priority);
+  const standsOut = all.some((c) => c.priority && c.priority !== "normal");
+  const priority = priorityKey(flow);
+  const columns = chosen ?? ["code", "title", "stage", "status", ...(standsOut ? [priority] : []), "open_tasks"];
   const asked = kpiTileOf(params.get("kpi"));
   const kpis = useKpis(asked ? [asked.kpi] : [], asked?.view, true);
   if (!flow) throw new Error("the release has no flow");
@@ -149,7 +162,6 @@ export function CaseTable({ props, ui }: BlockProps) {
     return t.label ?? named[t.kind];
   };
   const tab = tabs.find((t) => tileKey(t) === params.get("tab")) ?? tabs[0];
-  const all = cases.data?.rows ?? [];
   const scoped = all.filter((c) => inTableScope(c, only));
   /** Hidden on every case: nothing to sort or filter by. */
   const unseen = (key: string) => all.length > 0 && all.every((c) => isHidden(c, key));
@@ -202,6 +214,8 @@ export function CaseTable({ props, ui }: BlockProps) {
         (!department || h.departments.some((d) => d.key === department)) &&
         (!holder || (holder === NOT_TAKEN ? h.state === "not_taken" : h.user_id === holder)),
     );
+  const level = rated ? params.get("priority") : null;
+  const levels = LEVELS.filter((l) => l === level || inView.some((c) => c.priority === l));
   const byName = (options: Map<string, string>) =>
     [...options].sort((a, b) => a[1].localeCompare(b[1])).map(([value, text]) => ({ value, label: text }));
   const pick = (param: string) => (value: string | null) =>
@@ -216,7 +230,7 @@ export function CaseTable({ props, ui }: BlockProps) {
   // the fields the search looks in, besides the code and the title: those the page shows, and the flow's unique fields
   // (issue 481) shown or not. The API leaves out the ones hidden from the user
   const unique = (flow.unique_fields ?? []).map((f) => f.key);
-  const searched = [...new Set([...columns.filter((key) => !BUILT_IN.has(key)), ...subtitleFields, ...unique])];
+  const searched = [...new Set([...columns.filter((key) => !BUILT_IN.has(key) && key !== priority), ...subtitleFields, ...unique])];
   const found = (c: CaseRow, key: string) => {
     const value = c.fields[key];
     if (value === null || value === undefined || value === "") return false; // no answer, or hidden: never sent
@@ -227,6 +241,7 @@ export function CaseTable({ props, ui }: BlockProps) {
     (c) =>
       (byTile || picked.length === 0 || stagesOf(c).some((key) => picked.includes(key))) &&
       heldAsPicked(c) &&
+      (!level || c.priority === level) &&
       fieldFilters.every((f) => !f.chosen || filterValue(c.fields[f.key]) === f.chosen) &&
       (!term || c.code.toLowerCase().includes(term) || c.title.toLowerCase().includes(term) || searched.some((key) => found(c, key))),
   );
@@ -264,6 +279,8 @@ export function CaseTable({ props, ui }: BlockProps) {
     return days > 0 && <Text size="xs" c="dimmed">{`+ ${days} paused`}</Text>;
   };
   const order = (c: CaseRow) => flow.stages.findIndex((s) => s.key === currentStage(c)?.key);
+  // issue 558: a case is marked whatever the columns: in its own, else beside the status, the code, the title or the first
+  const marked = [priority, "status", "code", "title"].find((key) => columns.includes(key)) ?? columns[0];
   const ownerName = all.flatMap((c) => c.statuses ?? []).find((s) => s.department === statusOf)?.name;
   const known: Record<string, Column<CaseRow>> = {
     code: { key: "code", header: "Code", render: (c) => <Code style={{ whiteSpace: "nowrap" }}>{c.code}</Code>, sortValue: (c) => c.code },
@@ -284,6 +301,12 @@ export function CaseTable({ props, ui }: BlockProps) {
       header: "Status",
       render: (c) => <CaseStatus c={c} flow={flow} />,
       sortValue: (c) => c.status,
+    },
+    [priority]: {
+      key: priority,
+      header: "Priority",
+      render: (c) => (c.priority ? <StatusPill tone={PRIORITY[c.priority][0]}>{PRIORITY[c.priority][1]}</StatusPill> : "—"),
+      sortValue: (c) => (c.priority ? LEVELS.indexOf(c.priority) : LEVELS.length), // the most urgent first
     },
     status_label: {
       key: "status_label",
@@ -329,6 +352,20 @@ export function CaseTable({ props, ui }: BlockProps) {
         sortValue: unseen(key) ? undefined : (c) => sortable(flow, key, c.fields[key]),
       },
   );
+  const withMark = shown.map(
+    (col): Column<CaseRow> =>
+      col.key !== marked || col.key === priority
+        ? col
+        : {
+            ...col,
+            render: (c) => (
+              <Group gap={4}>
+                {col.render?.(c)}
+                <PriorityMark level={c.priority} />
+              </Group>
+            ),
+          },
+  );
 
   const tabKey = byTile ? null : tab ? tileKey(tab) : null;
   const emptyText = scoped.length === 0 ? `No ${plural} yet` : `No ${plural} here`;
@@ -344,8 +381,8 @@ export function CaseTable({ props, ui }: BlockProps) {
             rows={rows}
             flow={flow}
             subtitleFields={subtitleFields}
-            columns={shown}
-            details={chosen ? shown.filter((x) => !ON_EVERY_CARD.has(x.key) && !subtitleFields.includes(x.key)) : []}
+            columns={rated && known[priority] && !columns.includes(priority) ? [...shown, known[priority]] : shown}
+            details={chosen ? shown.filter((x) => !ON_EVERY_CARD.has(x.key) && x.key !== priority && !subtitleFields.includes(x.key)) : []}
             loading={loading}
             error={error}
             onRetry={retry}
@@ -355,7 +392,7 @@ export function CaseTable({ props, ui }: BlockProps) {
       ) : (
         <DataTable
           caption={<VisuallyHidden>{flow.case_label_plural}</VisuallyHidden>}
-          columns={shown}
+          columns={withMark}
           rows={rows}
           rowKey={(c) => c.code}
           onRowClick={(c) => navigate(`/app/cases/${encodeURIComponent(c.code)}`)}
@@ -469,6 +506,17 @@ export function CaseTable({ props, ui }: BlockProps) {
                   w={180}
                 />
               </>
+            )}
+            {rated && (
+              <Select
+                label="Priority"
+                placeholder="Any priority"
+                data={levels.map((l) => ({ value: l, label: PRIORITY[l][1] }))}
+                value={level}
+                clearable
+                onChange={pick("priority")}
+                w={180}
+              />
             )}
             {statuses.length > 0 && (
               <Select

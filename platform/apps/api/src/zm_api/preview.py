@@ -37,6 +37,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from zm_api import (
     auth,
+    case_priority,
     cases,
     holders,
     kpis,
@@ -465,7 +466,9 @@ def _seen(view: View) -> list[_Seen]:
             start, view.workflow, view.levels, paged, searched=searched
         )
         unseen = cases.unseen_fields(start, view.workflow, view.levels)
-        may_see -= _not_yet(view, flow, case)
+        later = _not_yet(view, flow, case)
+        may_see -= later
+        rule = case_priority.rating(view.workflow, case.flow)
         shown = {k: v for k, v in case.values.items() if k in may_see}
         open_tasks = []
         mine = set()
@@ -500,6 +503,7 @@ def _seen(view: View) -> list[_Seen]:
             ],
             hidden=hidden,
             holders=_holders(view, flow, case, unseen),
+            priority=rule and rule.by_rule({k: case.values[k] for k in case.values.keys() - later}),
         )
         seen = _Seen(case, row, open_tasks, frozenset(mine))
         if _admits(view, seen):
@@ -605,6 +609,7 @@ def _item(row: cases.CaseRow, mock: preview_mock.MockTask) -> tasks.TaskItem:
         form_key=f"zm:{mock.step['id']}",
         due=mock.due,
         assignee_name=None if mock.assignee is None else mock.assignee.name,
+        priority=case_priority.for_step(row.priority, 50, sets_own=bool(mock.step.get("priority"))),
     )
 
 

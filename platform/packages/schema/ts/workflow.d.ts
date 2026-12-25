@@ -631,6 +631,11 @@ export interface Flow {
    * Fields that identify a case: no two cases may hold the same value (#481).
    */
   unique?: UniqueRule[];
+  /**
+   * How urgent its cases are (issue 558): lists show it, and a step that sets no `priority` of
+   * its own takes it. Unset: cases have no priority.
+   */
+  priority?: CasePriority | null;
 }
 export interface CaseCode {
   /**
@@ -2395,6 +2400,37 @@ export interface UniqueRule {
    * Other flows whose cases share the rule: they are checked too, by the same fields.
    */
   across?: string[];
+}
+/**
+ * How urgent a case is (issue 558). The level set by hand counts first, then the table's,
+ * then `level`. Whoever sees the case sees its level, whatever fields the table reads.
+ */
+export interface CasePriority {
+  /**
+   * What a case has while no row of `table` matches, or with no table.
+   */
+  level?: "low" | "normal" | "high" | "urgent";
+  table?: PriorityTable | null;
+  /**
+   * Who may set a case's level by hand, with a reason, and give it back to the table. Unset:
+   * nobody.
+   */
+  set_by?:
+    | [
+        LevelPerformer1 | RolePerformer | InitiatorPerformer,
+        ...(LevelPerformer1 | RolePerformer | InitiatorPerformer)[]
+      ]
+    | null;
+}
+export interface PriorityTable {
+  /**
+   * A `rules` table, looked up with the case's latest values: it needs no `rule` step.
+   */
+  rule: string;
+  /**
+   * Its output that gives the level: `low`, `normal`, `high` or `urgent` in every row.
+   */
+  output: string;
 }
 /**
  * A set of stages several flows use (S3-54); one process, called by each user.

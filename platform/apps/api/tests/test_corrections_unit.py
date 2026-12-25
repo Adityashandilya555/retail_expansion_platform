@@ -802,6 +802,7 @@ def case_page(
         "case_stage_imports": [],
         "case_controls": [],
         "case_escalations": [],
+        "e.kind = :k": [],  # issue 558: priorities set by hand
         "from app.events": [  # issue 463: what the SLA escalated by itself
             SimpleNamespace(
                 kind="escalated",
