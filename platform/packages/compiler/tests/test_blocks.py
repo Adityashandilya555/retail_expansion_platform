@@ -328,3 +328,48 @@ def test_an_answer_sends_the_computed_fields_that_read_it() -> None:
         step("c", skip_if={"field": "tax"} | small),
     )
     assert release.routing_vars["a__ask0_amount"] == ["amount", "tax", "total"]
+
+
+def stages_asking(*whom: dict[str, Any], split: int = 1) -> Release:
+    """Legal's stages, the first `split` of them in the flow and the rest in a sub-flow, each with
+    the decision `d` over the site name, asking the next of `whom`."""
+    data = copy.deepcopy(TWO_STAGE)
+    data["schema_version"] = 9
+    flow = data["flows"][0]
+    stage = flow["stages"].pop(1)
+
+    def asks(n: int, who: dict[str, Any]) -> dict[str, Any]:
+        rule = asking(if_empty={"ask": who})
+        branches = [{"label": "Yes", "when": rule, "steps": [step(f"yes{n}")]}]
+        decision = {"key": "d", "name": f"D{n}", "branches": branches}
+        key = {"key": f"legal{n}", "name": f"Legal {n}"}
+        return stage | key | {"tasks": [step(f"ask{n}", form="start"), decision]}
+
+    made = [asks(n, who) for n, who in enumerate(whom)]
+    flow["stages"] += made[:split]
+    if made[split:]:
+        first = [{k: v for k, v in s.items() if k != "after"} for s in made[split:]]
+        data["subflows"] = {"shared": {"name": "Shared", "stages": first}}
+        flow["stages"].append({"key": "sub1", "use": "shared", "after": ["legal0"]})
+    return compile(doc(data), "t")
+
+
+@pytest.mark.parametrize("other", [LEGAL, {"department": "bd", "level": 1}])
+@pytest.mark.parametrize("split", [2, 1])
+def test_a_decision_key_two_stages_use_asks_in_each(other: dict[str, Any], split: int) -> None:
+    """Review of #624: the second stage's way led to a step only the first one had."""
+    release = stages_asking(LEGAL, other, split=split)
+    unit = "store_launch" if split == 2 else "sub__shared"
+    ids = ["d__ask0_site_name", f"d__ask0_site_name.{unit}.legal1"]  # the first keeps its name
+    found = {
+        t.get("id"): (name, t.get(GROUPS))
+        for name, xml in release.bpmn.items()
+        for t in ET.fromstring(xml).iter(f"{NS}userTask")
+        if "__ask" in str(t.get("id"))
+    }
+    assert sorted(found) == sorted(ids)
+    assert [found[k][0].split("__")[-1] for k in ids] == ["legal0.bpmn", "legal1.bpmn"]
+    assert found[ids[1]][1] == f"{other['department']}__L1"
+    for key in ids:
+        assert asked_field(key) == "site_name"
+        assert key in release.forms and release.routing_vars[key] == ["site_name"]

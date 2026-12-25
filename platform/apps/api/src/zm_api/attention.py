@@ -108,8 +108,10 @@ def where(
     # a rule step asks, the timer that closes the case when it's late (a step may itself be called
     # `data_breach`)
     owner = re.split(r"__(?:appr_|event$|timeout$|remind$)", tasks.step_id(activity))[0]
+    # its own stage first: another may have a decision with the same key (issue 492)
+    near = sorted(stages, key=lambda s: not process_key.endswith(f"__{s['key']}"))
     for step in (owner, owner.removesuffix("_breach")):
-        for s in stages:
+        for s in near:
             for i in (*steps_in(stage_steps(s)), *blocks_in(s["tasks"])):
                 if step in (i.get("id"), i.get("key")):
                     return s["name"], i.get("name") or step

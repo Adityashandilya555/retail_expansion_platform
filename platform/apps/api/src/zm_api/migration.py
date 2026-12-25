@@ -80,7 +80,7 @@ from zm_compiler.compile import (
     trigger_state,
 )
 from zm_schema import approvals as policy
-from zm_schema.blocks import blocks_in, is_block, steps_in, tasks_in
+from zm_schema.blocks import blocks_in, steps_in, tasks_in
 from zm_schema.groups import level_groups
 from zm_schema.models import (
     StepRef,
@@ -635,8 +635,8 @@ def _position(items: list[Any], activity_id: str) -> int | None:
             return i
         if step & {s.get("id") for s in steps_in([item])}:
             return i
-        key = item.get("key")
-        if is_block(item) and key and (node == key or node.startswith(f"{key}__")):
+        keys = [k for b in blocks_in([item]) if (k := b.get("key"))]  # those inside it too
+        if any(node == k or node.startswith(f"{k}__") for k in keys):
             return i
     return None
 

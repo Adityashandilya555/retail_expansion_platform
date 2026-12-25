@@ -148,3 +148,44 @@ def test_a_step_that_asks_inside_a_for_each_is_in_its_block() -> None:
     for key in ("two", "two__ask0_amount", "size__ask0_1_amount", "two__appr_finance_L2"):
         assert tasks.for_each_field(doc, key) == "shops"
     assert tasks.for_each_field(doc, "other__ask0_amount") is None
+
+
+def test_a_decision_key_two_stages_use_belongs_to_the_stage_that_asks() -> None:
+    """Review of #624: by the decision's key alone, the second stage's step was the first's."""
+    doc = workflow()
+    doc["fields"]["shops"] = {
+        "type": "multi_select",
+        "label": "Shops",
+        "options": [{"id": "s1", "label": "Pune"}],
+    }
+    flow = doc["flows"][0]
+    start = doc["forms"][flow["start"]["form"]]["sections"][0]
+    start["rows"].append([{"field": "shops"}])
+    who = {"department": "finance", "level": 2}
+
+    def size(name: str, inner: str) -> dict[str, Any]:
+        branch = {"label": "Big", "when": BIG, "steps": [step(inner, who)]}
+        return {"key": "size", "name": name, "branches": [branch], "otherwise": []}
+
+    stage = {"department": "finance"}
+    each = {"key": "each", "for_each": "shops", "steps": [size("Size of one", "one")]}
+    flow["stages"] = [
+        stage | {"key": "whole", "name": "Whole", "tasks": [size("Size of all", "all")]},
+        stage
+        | {"key": "shops", "name": "Shops", "after": ["whole"], "department": "management"}
+        | {"tasks": [step("before", who), each]},
+    ]
+    release = compile(migrate(doc), "pilot")
+    asks = [k for k in release.forms if "__ask" in k]
+    assert asks == ["size__ask0_amount", "size__ask0_amount.capex.shops"]
+    found = [(tasks.stage_of(doc, k) or {})["key"] for k in asks]
+    assert found == ["whole", "shops"]
+    departments = [(tasks.stage_of(doc, k) or {})["department"] for k in asks]
+    assert departments == ["finance", "management"]
+    assert [tasks.for_each_field(doc, k) for k in asks] == [None, "shops"]
+    assert [cases.task_name(doc, k) for k in asks] == ["Size of all", "Size of one"]
+    assert [asked_field(k) for k in asks] == ["amount", "amount"]
+    assert migration._position(flow["stages"][1]["tasks"], asks[1]) == 1
+    for activity in (asks[1], "size"):  # its gateway names no stage: its process does
+        said = attention.where(doc, "capex", "zm_pilot__capex__shops", activity)
+        assert said == ("Shops", "Size of one")

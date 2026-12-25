@@ -61,6 +61,7 @@ from zm_schema import forms as form_rules
 from zm_schema.blocks import (
     ASK,
     asked_field,
+    asked_in,
     blocks_in,
     count_var,
     for_each_items,
@@ -526,6 +527,13 @@ def stage_of(workflow: Mapping[str, Any], task_def_key: str) -> dict[str, Any] |
     """The stage holding a task (or one of its approval steps, `<task>__appr_<dept>_L<n>`)."""
     task_id = task_def_key.split("__appr_", 1)[0]
     wait = step_id(task_def_key)
+    if (named := asked_in(task_def_key)) is not None:  # issue 492: two stages have such a decision
+        for flow in workflow.get("flows", []):
+            subs = {e["key"]: f"sub__{e['use']}" for e in flow["stages"] if "use" in e}
+            for stage in flat_flow(workflow, flow)["stages"]:
+                if (subs.get(stage["via"], flow["key"]), stage["key"]) == named:
+                    return stage
+        return None
     for flow in flat_flows(workflow):
         for stage in flow["stages"]:
             if any(t["id"] == task_id for t in tasks_in(stage_steps(stage))):
@@ -548,14 +556,13 @@ def _for_each_block(workflow: Mapping[str, Any], task_def_key: str) -> dict[str,
     step or a decision), issue 218; None outside one."""
     task_id = task_def_key.split("__appr_", 1)[0]
     ids = {task_id, step_id(task_id)}  # a step's own id may end in `__ask`
-    for flow in flat_flows(workflow):
-        for stage in flow["stages"]:
-            for block in blocks_in(stage.get("tasks", [])):
-                if "for_each" in block and any(
-                    not ids.isdisjoint((i.get("id"), i.get("key")))
-                    for i in (*steps_in(block["steps"]), *blocks_in(block["steps"]))
-                ):
-                    return dict(block)
+    # its own stage's: a decision's key is unique only there
+    for block in blocks_in((stage_of(workflow, task_def_key) or {}).get("tasks", [])):
+        if "for_each" in block and any(
+            not ids.isdisjoint((i.get("id"), i.get("key")))
+            for i in (*steps_in(block["steps"]), *blocks_in(block["steps"]))
+        ):
+            return dict(block)
     return None
 
 

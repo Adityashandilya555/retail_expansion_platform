@@ -747,8 +747,10 @@ def asking_workflow() -> dict[str, Any]:
     return doc
 
 
-def asked(start: dict[str, Any], *done: tuple[str, dict[str, Any]]) -> sandbox.Trace:
-    doc = asking_workflow()
+def asked(
+    start: dict[str, Any], *done: tuple[str, dict[str, Any]], doc: dict[str, Any] | None = None
+) -> sandbox.Trace:
+    doc = doc or asking_workflow()
     steps = [
         sandbox.ScriptStep(task=k, values=v, outcome=None, auto=False, advance=None)
         for k, v in (("intake", {}), *done)
@@ -788,3 +790,27 @@ def test_a_checklist_answered_with_nothing_ticked_isnt_asked_for_again() -> None
     assert [t.task for t in on.open_tasks] == ["chase"]  # no GST: it isn't skipped
     ticked = asked(start | {"papers": {"gst": "yes"}}, ("file", {}))
     assert [t.task for t in ticked.open_tasks] == ["wrap"]
+
+
+def test_a_second_stage_with_the_same_decision_key_asks_in_its_own_step() -> None:
+    """Review of #624: the release wouldn't compile. The step's id names its stage."""
+    doc = asking_workflow()
+    first = doc["flows"][0]["stages"][0]
+    size = first["tasks"][1]
+    first["tasks"] = [first["tasks"][0], size | {"branches": size["branches"][:1]}]
+    who = {"department": "finance", "level": 2}
+    big = [{"id": "cfo_2", "name": "CFO", "performer": who}]
+    branch = size["branches"][1] | {"steps": big}
+    again = size | {"branches": [branch], "otherwise": []}
+    doc["flows"][0]["stages"].append(
+        {"key": "second", "name": "Second", "department": "finance", "after": [first["key"]]}
+        | {"tasks": [again]}
+    )
+    key = "size__ask0_cost.capex.second"
+    found = asked({"early": False}, ("file", {}), doc=doc)
+    assert [(t.task, t.groups) for t in found.open_tasks] == [(key, ["finance__L3"])]
+    on = asked({"early": False}, ("file", {}), (key, {"cost": 500}), doc=doc)
+    assert [t.task for t in on.open_tasks] == ["cfo_2"]
+    # and in the first stage, under the name it always had
+    early = asked({"early": True}, doc=doc)
+    assert [t.task for t in early.open_tasks] == ["size__ask0_cost"]

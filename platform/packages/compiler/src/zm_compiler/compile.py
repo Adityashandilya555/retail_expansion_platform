@@ -16,7 +16,7 @@ from zm_compiler.forms import build_form
 from zm_compiler.release import FormSpec, Group, Release
 from zm_schema import WorkflowV1, flat_stage_models, group_id, role_group, validate
 from zm_schema.approvals import approver_levels, manager_var, step_ids, step_name, up_var
-from zm_schema.blocks import ask_id, count_var, steps_in, sum_var
+from zm_schema.blocks import ask_id, blocks_in, count_var, stage_steps, steps_in, sum_var
 from zm_schema.conditions import MAX_ENGINE_TEXT, TEXT, asks_for, turns_on
 from zm_schema.formula import parse, references
 from zm_schema.groups import level_groups, region_group
@@ -502,6 +502,20 @@ def form_key(form_id: str) -> str:
     return key
 
 
+def first_stages(doc: Mapping[str, Any]) -> dict[str, str]:
+    """The first stage with each step id and block key, as `ask_id` names it, in the order the API
+    looks for one (`tasks.stage_of`)."""
+    out: dict[str, str] = {}
+    for flow in doc["flows"]:
+        for entry in flow["stages"]:
+            use = entry.get("use")
+            unit = f"sub__{use}" if use else flow["key"]
+            for s in doc["subflows"][use]["stages"] if use else [entry]:
+                for i in (*steps_in(stage_steps(s)), *blocks_in(s["tasks"])):
+                    out.setdefault(i.get("id") or i.get("key", ""), f"{unit}.{s['key']}")
+    return out
+
+
 class _Compiler:
     def __init__(self, wf: WorkflowV1, client_slug: str, doc: dict) -> None:
         self.wf = wf
@@ -522,8 +536,12 @@ class _Compiler:
         )
         """#216: stages set `<stage>_result`. Off when nothing reads or sets one, so such a
         draft compiles byte-identically to the compiler before it."""
-        self.askers: dict[tuple[str, int, str], list[LevelPerformer]] = {}
-        """Issue 492: who a gateway's rules ask for a field, by `ask_id`'s first three."""
+        self.askers: dict[tuple[str, str, int, str], list[LevelPerformer]] = {}
+        """Issue 492: who a gateway's rules ask for a field, by its process and `ask_id`'s first
+        three."""
+        self.where = ""
+        """The stage being compiled, as `ask_id` names it."""
+        self.first_in = first_stages(doc)
         self.stage_key = ""
         """The stage being compiled, whose result an `end_stage` reject sets."""
         self.stage_dept = ""
@@ -590,11 +608,12 @@ class _Compiler:
         must hold. Returns whether there is one."""
         found = asks_for(rule)
         for key, who in found.items():
-            asked = self.askers.setdefault((*owner, key), [])
+            asked = self.askers.setdefault((p.pid, *owner, key), [])
             new = who not in asked
             if new:  # a step for each person: two branches may name different ones
                 asked.append(who)
-            aid = ask_id(*owner, key, asked.index(who))
+            where = "" if self.first_in[owner[0]] == self.where else self.where
+            aid = ask_id(*owner, key, asked.index(who), where)
             f = self.wf.fields[key]
             # a checklist answered with nothing ticked is an answer, though the rule reads it empty
             answered = f"{key} != ',,' && " if f.type == "checklist" else ""
@@ -1161,6 +1180,7 @@ class _Compiler:
         key = cleanup_process_key(process_key(self.slug, flow.key), stage.key)
         p = Proc(key, f"Clean up {stage.name}", startable=False)
         self.stage_key, self.milestones, self.wakes, self.lanes_read = stage.key, {}, {}, set()
+        self.where = f"{flow.key}.{stage.key}"
         self.here = None
         ways = {t.id: self.entry(t) for t in stage.cleanup}
         # a job of its own (issue 261): a failing start is retried, then an incident, never a
@@ -1210,6 +1230,7 @@ class _Compiler:
             rule_fields = list(dict.fromkeys(x for f in users for x in self.rule_fields(f)))
         p = Proc(key, stage.name, startable=False)
         self.stage_key, self.stage_dept = stage.key, stage.department
+        self.where = f"{flow.key if isinstance(flow, Flow) else f'sub__{flow}'}.{stage.key}"
         self.here = stage
         self.milestones, self.wakes, self.lanes_read = {}, {}, lanes_read(stage)
         outside: set[str] = set()
