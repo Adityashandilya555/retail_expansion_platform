@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from zm_api import delegation, reassign, releases, scope, tasks
+from zm_api import delegation, handovers, reassign, releases, scope, tasks
 from zm_api.errors import (
     Conflict,
     Forbidden,
@@ -846,6 +846,46 @@ def test_a_leavers_steps_go_back_to_their_group_or_to_a_person(
     ] * 2
     assert {e["payload"]["user"] for e in told} == {None, str(BOB)}
     assert run(delegation.hand_over(ctx_of(db, Engine()), ASHA, None, CAT)) == 0
+
+
+def busy_case(monkeypatch: pytest.MonkeyPatch, busy: str) -> None:
+    """Someone else is changing the case of step `busy` for longer than anyone waits."""
+    handing = handovers.handing
+
+    def one(ctx: Any, case_id: Any, task_ids: list[str]) -> Any:
+        monkeypatch.setattr(reassign, "LOCK_WAIT", 0.0)
+        ctx.db.answer("pg_try_advisory_lock", [task_ids != [busy]])
+        return handing(ctx, case_id, task_ids)
+
+    monkeypatch.setattr(handovers, "handing", one)
+
+
+def test_a_leavers_step_on_a_busy_case_is_reported_and_the_others_move(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """It isn't left with someone who is gone without a word: 409, and sent again it moves."""
+    db, engine = Db(), Engine()
+    ctx = sweep_world(monkeypatch, db, engine, ["t1", "t2"])
+    with monkeypatch.context() as m:
+        busy_case(m, "t1")
+        with pytest.raises(reassign.Busy, match="Try again"):
+            run(delegation.hand_over(ctx, ASHA, None, CAT))
+    assert engine.calls == [("unclaim", "t2")]
+    db.answer("pg_try_advisory_lock", [True])
+    assert run(delegation.hand_over(ctx, ASHA, None, CAT)) == 2
+
+
+def test_the_sweep_leaves_a_busy_case_to_the_next_pass(monkeypatch: pytest.MonkeyPatch) -> None:
+    window = SimpleNamespace(user_id=ASHA, cover=CAT, by_user=ASHA)
+    db, engine = Db({"select user_id, cover, by_user": [window]}), Engine()
+    ctx = sweep_world(monkeypatch, db, engine, ["t1"])
+    with monkeypatch.context() as m:
+        busy_case(m, "t1")
+        assert run(delegation.sweep_away(ctx)) == {"skipped": 1}
+    # nothing says it was delegated, so the next pass finds it again
+    assert engine.calls == [] and not db.ran("insert into app.task_delegations")
+    db.answer("pg_try_advisory_lock", [True])
+    assert run(delegation.sweep_away(ctx)) == {"delegated": 1}
 
 
 # --- the team's steps ----------------------------------------------------------------------------

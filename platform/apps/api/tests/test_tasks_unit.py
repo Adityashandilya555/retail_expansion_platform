@@ -19,7 +19,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import IntegrityError
 
-from zm_api import errors, handovers, missing_details, reassign, scope, tasks, team
+from zm_api import errors, handovers, missing_details, reassign, scope, tasks, team, uniques
 from zm_api.context import Resolver
 from zm_api.errors import FieldError, FormInvalid, NotFound
 from zm_api.main import create_app
@@ -584,6 +584,20 @@ def test_reconcile_leaves_one_a_hand_over_cancelled_meanwhile(
     assert engine.calls == [] and ledger == []
 
 
+def test_reconcile_leaves_a_busy_case_to_the_next_pass(
+    ledger: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def busy(ctx: Any, case_id: uuid.UUID) -> Any:
+        raise reassign.Busy
+
+    engine = FakeEngine({"assignee": None}, [])
+    with monkeypatch.context() as m:
+        m.setattr(reassign, "moving", busy)
+        assert settle(engine, submission()) == "skipped"
+    assert engine.calls == [] and ledger == []  # no attempt spent, still pending
+    assert settle(engine, submission()) == "committed"
+
+
 # --- details that weren't saved (issue 446) -------------------------------------------------------
 
 
@@ -655,6 +669,8 @@ class FakeDb:
     def __init__(self, row: dict[str, Any], stuck: bool = False) -> None:
         self.row, self.stuck = row, stuck
         self.status = "pending"  # what a hand-over left of the submission (issue 506)
+        self.free = True  # the case's lock
+        self.rows: dict[uuid.UUID, str] = {}  # each submission's status, for one taken back
 
     def _conn(self) -> Any:
         db = self
@@ -663,7 +679,14 @@ class FakeDb:
             async def execute(self, stmt: Any, params: Any = None) -> Any:
                 sql = str(stmt)
                 if "advisory" in sql:
-                    return SimpleNamespace(scalar_one=lambda: True)
+                    return SimpleNamespace(scalar_one=lambda: db.free)
+                if sql.startswith("update app.submissions set status = 'failed'"):
+                    found = params["id"] if db.rows.get(params["id"]) == "pending" else None
+                    if found:
+                        db.rows[found] = "failed"
+                    return SimpleNamespace(scalar_one_or_none=lambda: found)
+                if sql.startswith("delete from app.submissions"):
+                    return db.rows.pop(params["id"])
                 if sql.startswith("select status"):
                     return SimpleNamespace(scalar_one_or_none=lambda: db.status)
                 if "exists" in sql:
@@ -789,6 +812,40 @@ def test_a_submit_that_meets_a_hand_over_sends_nothing_and_leaves_a_draft(
     with pytest.raises(errors.Conflict, match="saved as a draft"):
         asyncio.run(tasks.submit(ctx, uuid.UUID(int=1), "t1", {}, idempotency_key="k-506"))
     assert engine.calls == [] and kept == [(["t1"], ctx.db.row["id"])]  # not the new holder's
+
+
+@pytest.mark.parametrize("handed", [False, True])
+def test_a_submit_on_a_busy_case_is_taken_back_so_the_same_key_works_again(
+    monkeypatch: pytest.MonkeyPatch, handed: bool
+) -> None:
+    """409 after the wait, with nothing sent and no failed row left under the key. When whoever we
+    waited for handed the step on, it says so: they keep the answers as a draft."""
+    ctx, engine = _submit_world(monkeypatch, stuck=False)
+    rows = {ctx.db.row["id"]: "failed" if handed else "pending"}
+    ctx.db.rows, freed = rows, []
+
+    async def release(conn: Any, sid: uuid.UUID) -> None:
+        freed.append(rows[sid])  # reads the row, which must still be there, marked failed
+
+    async def commit(ctx: Any, sid: uuid.UUID) -> Any:
+        return "saved"
+
+    monkeypatch.setattr(uniques, "release", release)
+    monkeypatch.setattr(tasks, "commit", commit)
+
+    def send() -> Any:
+        return asyncio.run(tasks.submit(ctx, uuid.UUID(int=1), "t1", {}, idempotency_key="k"))
+
+    with monkeypatch.context() as m:
+        m.setattr(reassign, "LOCK_WAIT", 0.0)
+        ctx.db.free = False
+        with pytest.raises(errors.Conflict, match="draft" if handed else "Try again"):
+            send()
+    assert engine.calls == []
+    assert (rows, freed) == (({ctx.db.row["id"]: "failed"}, []) if handed else ({}, ["failed"]))
+    if not handed:
+        ctx.db.free = True
+        assert send() == "saved" and engine.calls == ["complete"]
 
 
 def test_a_case_with_an_unsaved_step_refuses_every_other_submit_before_the_engine(

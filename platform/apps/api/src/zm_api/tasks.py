@@ -2392,6 +2392,10 @@ async def submit(
         # issue 506: never in the middle of a hand-over, and none in the middle of this
         async with reassign.moving(ctx, view.case.id) as held:
             await _send(ctx, held, view, sub, bosses, counted=bool(deciders))
+    except reassign.Busy:
+        if not await _withdraw(ctx, sub.id):  # whoever we waited for handed the step on
+            raise Conflict(HANDED_ON) from None
+        raise
     except handovers.HandedOn as e:
         async with ctx.db.begin() as conn:  # unless the hand-over did
             await handovers.cancel(conn, [task_id], only=sub.id)
@@ -2434,6 +2438,28 @@ def assigned(
 ) -> dict[str, Any]:
     """Whose a step is, to tell later whether it changed hands (issue 506)."""
     return {"assignee": assignee, "offered": sorted([g or "", u or ""] for g, u in offered)}
+
+
+async def _withdraw(ctx: ClientContext, submission_id: UUID) -> bool:
+    """Take back a submission the engine never heard of, so the same Idempotency-Key submits it
+    again. False: a hand-over cancelled it meanwhile and keeps its answers (`handovers.cancel`)."""
+    async with ctx.db.begin() as conn:
+        waiting = (
+            await conn.execute(
+                text(
+                    "update app.submissions set status = 'failed'"
+                    " where id = :id and status = 'pending' returning id"
+                ),
+                {"id": submission_id},
+            )
+        ).scalar_one_or_none()
+        if waiting is None:
+            return False
+        await uniques.release(conn, submission_id)  # reads the row: before it goes
+        await conn.execute(
+            text("delete from app.submissions where id = :id"), {"id": submission_id}
+        )
+    return True
 
 
 async def _still_pending(conn: AsyncConnection, submission_id: UUID) -> bool:
@@ -2751,8 +2777,11 @@ async def _reconcile_one(ctx: ClientContext, sub: Submission) -> str:
     if sub.status == "completed":  # Operaton took it: only the values are missing
         return await _commit_counted(ctx, sub)
     values = await _engine_values(ctx, sub)  # first: nothing else is read under the lock
-    async with reassign.moving(ctx, sub.case_id) as held:
-        done, why = await _retry(ctx, held, sub, values)
+    try:
+        async with reassign.moving(ctx, sub.case_id) as held:
+            done, why = await _retry(ctx, held, sub, values)
+    except reassign.Busy:
+        return "skipped"  # as it was: the next pass takes it
     if done == "completed":
         # `completed` until the values are written, so the case's other steps wait (issue 446)
         await _set_status(ctx, sub.id, "completed")

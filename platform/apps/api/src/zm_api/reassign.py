@@ -36,6 +36,7 @@ a leaver's steps are recorded in the same table (`kind`).
 
 import asyncio
 import logging
+import time
 from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
@@ -66,6 +67,16 @@ NO_GROUP = "This step is assigned from a person field, so it has no group"
 GONE = "One of the picked steps isn't there any more. Nothing was moved."
 NOT_LATER = "You can't change who gets the later steps from this person field"
 ONE_EACH = "One person can decide only one of this step's approvals"
+LOCK_WAIT = 10.0
+"""Seconds to wait for someone else's change of the same case: as long as one engine call may take
+(`OperatonClient`'s timeout)."""
+
+
+class Busy(Conflict):
+    """Someone else held the case's lock for all of `LOCK_WAIT`: nothing was changed."""
+
+    def __init__(self) -> None:
+        super().__init__("Someone else is changing this case right now. Try again in a moment")
 
 
 def assigned_from(flow: Mapping[str, Any], task_def_key: str) -> str | None:
@@ -659,9 +670,11 @@ async def moving(ctx: ClientContext, case_id: UUID) -> AsyncIterator[AsyncConnec
     connection meanwhile, or a few on one slow case would starve the client's pool. A session-level
     lock on a connection of its own, which also reads and writes the rows (a second
     pooled connection could starve the pool), so no transaction is open while the engine is called
-    (a transaction-scoped lock would hold one across every HTTP call)."""
+    (a transaction-scoped lock would hold one across every HTTP call). `Busy` (409) after
+    `LOCK_WAIT`: the lock is held across engine calls, and an engine that hangs would hang everyone
+    else on the case too."""
     lock = f"zm_reassign:{case_id}"
-    wait = 0.02
+    wait, until = 0.02, time.monotonic() + LOCK_WAIT
     while True:
         async with ctx.db.connect() as held:
             got = (
@@ -676,6 +689,8 @@ async def moving(ctx: ClientContext, case_id: UUID) -> AsyncIterator[AsyncConnec
                     await held.execute(text("select pg_advisory_unlock(hashtext(:k))"), {"k": lock})
                     await held.commit()
                 return
+        if time.monotonic() >= until:
+            raise Busy
         await asyncio.sleep(wait)
         wait = min(wait * 2, 0.25)
 

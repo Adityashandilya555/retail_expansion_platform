@@ -277,6 +277,36 @@ def test_no_transaction_is_open_during_engine_calls(monkeypatch: pytest.MonkeyPa
     assert not db.transaction_open()
 
 
+def test_whoever_waits_too_long_for_a_case_is_told_to_try_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue 506: the lock is held across engine calls, so an engine that hangs would otherwise
+    hang every claim and submission of the case."""
+    tries: list[str] = []
+
+    class Held:
+        async def execute(self, sql: Any, params: Any = None) -> Any:
+            tries.append(str(sql))
+            return SimpleNamespace(scalar_one=lambda: False)
+
+        async def commit(self) -> None: ...
+
+    @asynccontextmanager
+    async def connect() -> Any:
+        yield Held()
+
+    async def wait() -> None:
+        ctx: Any = SimpleNamespace(db=SimpleNamespace(connect=connect))
+        async with reassign.moving(ctx, uuid.UUID(int=1)):
+            raise AssertionError("got a lock someone else holds")
+
+    monkeypatch.setattr(reassign, "LOCK_WAIT", 0.1)
+    with pytest.raises(Conflict, match="Someone else is changing this case") as e:
+        asyncio.run(asyncio.wait_for(wait(), 5))
+    assert e.value.status == 409
+    assert len(tries) > 1 and all("pg_try_advisory_lock" in t for t in tries)  # nothing to unlock
+
+
 def test_an_engine_failure_writes_nothing_and_puts_the_engine_back(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

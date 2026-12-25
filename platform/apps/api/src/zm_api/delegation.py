@@ -658,7 +658,7 @@ async def _hand_to_cover(
                 async with conn.begin():
                     await _insert(conn, view, user_id, cover, by, "away", None)  # type: ignore[arg-type]
             out["delegated"] += 1
-        except Conflict:  # they submitted it: nothing left to cover
+        except Conflict:  # they submitted it, or the case is busy: the next pass looks again
             out["skipped"] += 1
         except Exception:
             _log.exception("away: couldn't delegate task %s", item.id)
@@ -678,9 +678,11 @@ class _Row:
 
 async def hand_over(ctx: ClientContext, leaver: UUID, to: UUID | None, by: UUID) -> int:
     """Each open step personally assigned to `leaver` goes back to its group (`to` None) or to
-    `to` (`kind='leave'`); returns how many moved. Called as the person is deactivated."""
+    `to` (`kind='leave'`); returns how many moved. Called as the person is deactivated. A case
+    someone else is changing doesn't hold up the others: 409 once they moved, and sent again it
+    moves what is left."""
     held = await ctx.operaton.all_tasks({"assignee": str(leaver)})
-    moved = 0
+    moved, busy = 0, None
     for item, case, _ in await tasks._items(ctx, held, None):
         task = next(t for t in held if t["id"] == item.id)
         group = None
@@ -701,9 +703,14 @@ async def hand_over(ctx: ClientContext, leaver: UUID, to: UUID | None, by: UUID)
                         kind="leave",
                         to_group=group,
                     )
+        except reassign.Busy as e:
+            busy = e
+            continue
         except Conflict:  # they submitted it before leaving: it stays done
             continue
         moved += 1
+    if busy is not None:
+        raise busy
     return moved
 
 
