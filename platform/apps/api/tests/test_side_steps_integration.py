@@ -2,6 +2,7 @@
 integration` after scripts/dev-up.sh. One case per way its stage, or the case, can end."""
 
 import copy
+import time
 import uuid
 from collections.abc import Callable, Iterator
 from dataclasses import replace
@@ -387,10 +388,16 @@ def sharing() -> dict[str, Any]:
 
 
 def fill(c: Any, step: str, shots: int | None) -> None:
-    """None: the submit leaves the field out."""
+    """None: the submit leaves the field out. Sent again when the engine was still at work on the
+    case (error code 1, an optimistic lock), as the platform does (`tasks._complete`)."""
     sent = {} if shots is None else {"shots": {"value": shots, "type": "Integer"}}
     path = f"/task/{c.ids()[step]}/complete"
-    c.rest.post(path, json={"variables": sent}).raise_for_status()
+    for _ in range(3):
+        answer = c.rest.post(path, json={"variables": sent})
+        if answer.is_success or answer.json().get("code") != 1:
+            break
+        time.sleep(0.1)
+    assert answer.is_success, answer.text
 
 
 @pytest.mark.parametrize(
