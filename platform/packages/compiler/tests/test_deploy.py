@@ -3199,6 +3199,72 @@ def test_a_step_reads_what_its_trigger_filled_after_its_stage_began(
     assert (held["score"]["value"], held["owner"]["value"]) == (score, "asha")
 
 
+@pytest.mark.parametrize("filled", [False, True])
+def test_a_waiting_step_reads_the_newer_value_unless_its_stage_has_filled_it(
+    rest, deploy, filled
+) -> None:
+    """The case starts with a score of 0, which both A1's form and one of B ask for. B1, after A1,
+    reads A1's 80 while B hasn't filled its own yet (B2 does later), and B's 10 once B0 has."""
+    data = handed_over()
+    a, b, _c = data["flows"][0]["stages"]
+    trigger = b.pop("after")[0]
+    b.pop("run_if"), b.pop("if_not_met")
+    a["tasks"][0]["lanes"][0][0].pop("skip_if", None)
+    low = {"field": "score", "op": "lt", "value": 50}
+    who = b["tasks"][1]["performer"]
+    b1 = {"id": "b1", "name": "B1", "performer": who, "after": [trigger], "if_not_met": TITLE}
+    asks = {"performer": who, "form": "a1"}
+    b2 = {"id": "b2", "name": "B2"} | asks
+    b0 = {"id": "b0", "name": "B0"} | (asks if filled else {"performer": who})
+    b["tasks"] = [b0, b1 | {"skip_if": low}, b2]
+    business_key, main_id = _tr_case(rest, deploy, data, score=0, owner="ravi")
+
+    def send(step: str, score: int) -> None:
+        [task] = _open(rest, business_key, step, 1)
+        values = _engine_variables({"score": score, "owner": "asha", f"{step}_outcome": "yes"})
+        done = rest.post(f"/task/{task['id']}/complete", json={"variables": values})
+        assert done.status_code == 204, done.text
+
+    _keys(rest, business_key, ["a1", "a2", "a3", "a4", "b0"])
+    send("b0", 10) if filled else complete(rest, business_key, "b0")
+    _keys(rest, business_key, ["a1", "a2", "a3", "a4"])
+    send("a1", 80)
+    complete(rest, business_key, "a1__appr_legal_L2", a1__appr_legal_L2_outcome="approve")
+    _keys(rest, business_key, ["a2", "a3", "a4", "b2" if filled else "b1"])
+    if not filled:
+        complete(rest, business_key, "b1")
+    send("b2", 20)
+    _keys(rest, business_key, ["a2", "a3", "a4", "c1"])
+    held = rest.get(f"/process-instance/{main_id}/variables").json()
+    assert held["score"]["value"] == 20
+    assert not [n for n in held if n.startswith("zm_was_")]
+
+
+def test_steps_that_may_each_start_the_other_open_once(rest, deploy) -> None:
+    """B1 after A3 or B2, B2 after B1 or A4: whichever of A3 and A4 is done first opens one, and
+    that one the other."""
+    data = step_triggers()
+    a, b = data["flows"][0]["stages"][:2]
+    for [step] in a["tasks"][0]["lanes"]:  # else a reject of A could leave both waiting for ever
+        step.pop("approval", None), step.pop("skip_if", None)
+    b["tasks"][0]["lanes"] = lanes = b["tasks"][0]["lanes"][:2]
+    for [step], other, first in zip(lanes, ("b2", "b1"), ("a3", "a4"), strict=True):
+        step["after"] = [
+            {"any": [{"stage": "a", "step": first}, {"stage": "b", "step": other}]},
+        ]
+    release = compile(doc(data), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "step-trigger-test")
+    for first, opens, then in (("a3", "b1", "b2"), ("a4", "b2", "b1")):
+        business_key, _main = _start_multi(rest, release, skip_a1=False)
+        rest_of_a = [x for x in A_ALL if x != first]
+        complete(rest, business_key, first)
+        _keys(rest, business_key, [*rest_of_a, opens])
+        complete(rest, business_key, opens)
+        _keys(rest, business_key, [*rest_of_a, then])
+        complete(rest, business_key, then)
+        _keys(rest, business_key, [*rest_of_a, "c1"])
+
+
 def test_a_deadline_that_ends_the_stage_ends_its_waiting_steps(rest, deploy) -> None:
     """B2's missed deadline ends B while B1, B3 and B5 wait; C starts and nothing of B is left."""
     late = {"due": "P1D", "on_breach": {"after": "P1D", "do": "end_stage"}}

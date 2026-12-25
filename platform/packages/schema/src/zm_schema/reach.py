@@ -142,7 +142,10 @@ def deadlocks(wf: WorkflowV1) -> Iterator[tuple[str, list[str]]]:
     reach = _Reach(wf)
     for fi, flow in enumerate(wf.flows):
         own = {s.key: s for s in flow.stages if isinstance(s, Stage)}
-        if loop := trigger_loop(flow.stages, lambda k, ref, own=own: reach._misses(own[k], ref)):
+        loop = trigger_loop(
+            flow.stages, lambda k, ref, own=own: reach._misses(own[k], ref), reach.fails
+        )
+        if loop:
             yield join("flows", fi, "stages"), loop
 
 

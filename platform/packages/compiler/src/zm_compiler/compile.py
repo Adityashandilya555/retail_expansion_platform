@@ -374,6 +374,12 @@ def over_flag(block: str, lane: int) -> str:
     return f"zm_over_{block}_{lane}"
 
 
+def was_flag(name: str) -> str:
+    """The variable of a stage's process with the value `name` had when the stage last took it from
+    the case, for a step that waits for another stage (issue 548)."""
+    return f"zm_was_{name}"
+
+
 WAKE = "zm_wake"
 """Issue 548: a variable of a stage's instance; a write makes its waiting steps' gates read the
 marks again, as the engine re-reads a condition only on a write to the gate's own instance."""
@@ -2162,22 +2168,37 @@ def _drop_stale(
     def take_over(flow: Flow, s: Stage) -> None:
         """Issue 548: the stage's copy of the case is as old as its start. A step of it that waited
         for another stage, or a step of one, first takes what the stages on the way there filled
-        (issue 483). What its own stage fills too, only while it has none. Not a value it holds
-        already, which would open a watch's step again."""
+        (issue 483). What its own stage fills too, only until it does: while the value is still the
+        one the stage took from the case. Not a value it holds already, which would open a watch's
+        step again."""
         graph = {
             x.key: {k for e in (x, *_waiting(x)) for k in after_keys(e.after)} for x in flow.stages
         }
         root = "execution.getRootProcessInstanceId()"
+        proc = staged[(flow.key, s.key)]
+        own = names(flow.key, s.key)
+        shared: set[str] = set()
         for t in _waiting(s):
             sources = {k for k in after_keys(t.after) if k != s.key}
             sources |= {x for k in sources for x in ancestors(graph, k)}
-            own = names(flow.key, s.key)
             fills = {n for k in sources - {s.key} for n in names(flow.key, k)}
-            ends = staged[(flow.key, s.key)].nodes[step_gate(t.id)]["listeners"]
+            shared |= fills & own
+            ends = proc.nodes[step_gate(t.id)]["listeners"]
             for n in sorted(fills):
                 case, mine = f"{ROOT}.getVariable({root}, '{n}')", f"execution.getVariable('{n}')"
-                old = f"{mine} == null" if n in own else f"{case} != {mine}"
-                ends.append(("end", f"${{{old} ? execution.setVariable('{n}', {case}) : null}}"))
+                old, take = f"{case} != {mine}", f"execution.setVariable('{n}', {case})"
+                if n in own:
+                    old += f" && {mine} == execution.getVariable('{was_flag(n)}')"
+                    # both: setting a variable returns null
+                    take = (
+                        f"({take} == null ? execution.setVariable('{was_flag(n)}', {case}) : null)"
+                    )
+                ends.append(("end", f"${{{old} ? {take} : null}}"))
+        for n in sorted(shared):
+            proc.opens.append(
+                f"${{execution.setVariable('{was_flag(n)}', execution.getVariable('{n}'))}}"
+            )
+        proc.drops = sorted({*proc.drops, *map(was_flag, shared)})
 
     for f in wf.flows:
         for s in f.stages:

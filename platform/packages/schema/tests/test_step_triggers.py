@@ -101,6 +101,25 @@ def test_a_loop_only_a_skipped_step_makes() -> None:
     assert "once a step they wait for is skipped" in found
 
 
+def test_an_any_that_is_met_without_the_circle_is_no_loop() -> None:
+    """A2 after A1 or B1, B1 after A2 (or C1): the case goes A1, A2, B1."""
+
+    def flow(a1: Any, *b1: Any, at_least: int = 1, **more: Any) -> list[str]:
+        some = {"any": [of("a", "a1"), of("b", "b1")], "at_least": at_least}
+        a = stage("a", a1, step("a2", some, **more))
+        return errors(a, stage("b", step("b1", *b1, **more)), stage("c", step("c1")))
+
+    each = {"any": [of("a", "a2"), of("c", "c1")]}
+    assert flow(step("a1"), of("a", "a2")) == []
+    assert flow(step("a1"), each) == []
+    [found] = flow(step("a1"), of("a", "a2"), at_least=2)
+    assert found.endswith("in a loop: step a2, step b1")
+    # A1 skipped, only B1 is left, which waits for A2
+    [found] = flow(step("a1", skip_if=SKIP), of("a", "a2"), if_not_met="skip")
+    assert "once a step they wait for is skipped" in found
+    assert flow(step("a1", skip_if=SKIP), each, if_not_met="skip") == []
+
+
 @pytest.mark.parametrize(
     ("b", "found"),
     [

@@ -290,16 +290,21 @@ def step_order(
 
 
 def trigger_loop(
-    stages: Sequence[Stage | SubflowUse], misses: Callable[[str, StepRef], bool] | None = None
+    stages: Sequence[Stage | SubflowUse],
+    misses: Callable[[str, StepRef], bool] | None = None,
+    fails: Callable[[Stage | SubflowUse | Task, Trigger], bool] | None = None,
 ) -> list[str]:
     """Issue 548: the steps and stages that wait for each other in a circle, a step's place in its
     stage counted; empty when there is none, or no step has a trigger. `misses`: whether a stage
     (by key) can be over without a step: its waiter learns that only when the stage ends, so it
-    waits for that end too."""
+    waits for that end too. An `any` is over once enough of its triggers are: of those that can't
+    fail (`fails`), as it is, or else all of them."""
     steps = [(s, t) for s in stages if isinstance(s, Stage) for t, _, _ in stage_tasks(s, "")]
     if not any(t.after for _, t in steps):
         return []
     waits: dict[str, set[str]] = {}
+    enough: dict[str, tuple[set[str], int]] = {}
+    """By `any`: its triggers that can't fail, and how many of them it can do without."""
 
     def link(first: str, then: str) -> None:
         waits.setdefault(first, set())
@@ -316,13 +321,30 @@ def trigger_loop(
         link(start, end)
 
     def triggers(entry: Stage | SubflowUse | Task, at: str, own: str | None = None) -> None:
-        for a in after_triggers(entry.after):
-            k = after_key(a)
-            if isinstance(a, StepRef):
-                link(f"step {a.step} end", at)
-                if k == own or misses is None or not misses(k, a):
-                    continue
-            link(f"stage {k} end", at)
+        for n, a in enumerate(entry.after):
+            if not isinstance(a, AnyTrigger):
+                trigger(a, at, own)
+                continue
+            group = f"any {at} {n}"
+            link(group, at)
+            each = {f"{group} {i}": x for i, x in enumerate(a.any)}
+            for key, x in each.items():
+                link(key, group)
+                trigger(x, key, own)
+            sure = {key for key, x in each.items() if fails is None or not fails(entry, x)}
+            enough[group] = sure, len(sure) - a.at_least
+
+    def trigger(a: Trigger, at: str, own: str | None) -> None:
+        k = after_key(a)
+        if isinstance(a, StepRef):
+            link(f"step {a.step} end", at)
+            if k == own or misses is None or not misses(k, a):
+                return
+        link(f"stage {k} end", at)
+
+    def over(k: str, on: set[str]) -> bool:
+        sure, spare = enough.get(k, (set[str](), -1))
+        return not on or len(on & sure) <= spare
 
     for s in stages:
         link(f"stage {s.key}", f"stage {s.key} end")
@@ -331,12 +353,14 @@ def trigger_loop(
             seq(s.tasks, f"stage {s.key}", f"stage {s.key} end")
     for s, t in steps:
         triggers(t, f"step {t.id}", s.key)
-    while ready := {k for k, on in waits.items() if not on}:
+    while ready := {k for k, on in waits.items() if over(k, on)}:
         waits = {k: on - ready for k, on in waits.items() if k not in ready}
     # what only comes after the circle isn't in it
     while late := set(waits) - set().union(*waits.values()):
         waits = {k: on for k, on in waits.items() if k not in late}
-    return sorted(k for k in waits if not k.endswith(" end") and not k.startswith("block "))
+    return sorted(
+        k for k in waits if not k.endswith(" end") and not k.startswith(("block ", "any "))
+    )
 
 
 PERIOD = re.compile(r"^(-?)P([0-9]{1,4})([YMWD])$")
