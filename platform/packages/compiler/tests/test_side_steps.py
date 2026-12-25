@@ -1,0 +1,55 @@
+"""Issue 507: a step that doesn't hold its stage runs in the case's main process. What the engine
+does with it: `apps/api/tests/test_side_steps_integration.py`."""
+
+import copy
+from html import unescape
+from typing import Any
+
+import pytest
+
+from zm_compiler import compile
+from zm_schema import migrate
+
+from .conftest import TWO_STAGE
+
+MAIN, BD = "zm_t__store_launch.bpmn", "zm_t__store_launch__bd.bpmn"
+
+
+def built(sub_flow: bool = False, **photo: Any) -> dict[str, str]:
+    doc = migrate(copy.deepcopy(TWO_STAGE)).model_dump(by_alias=True, exclude_unset=True)
+    flow = doc["flows"][0]
+    step = {"id": "photo", "name": "Photo", "performer": {"initiator": True}} | photo
+    flow["stages"][0]["tasks"].append(step)
+    if sub_flow:
+        inner = {**flow["stages"][0], "key": "s", "tasks": [{**step, "id": "s1"}]}
+        inner["tasks"][0].pop("holds_stage")
+        doc["subflows"] = {"sub": {"name": "Sub", "stages": [inner]}}
+        flow["stages"].append({"key": "u", "use": "sub", "after": ["bd"]})
+    return {k: unescape(v.decode()) for k, v in compile(migrate(doc), "t").bpmn.items()}
+
+
+def test_the_step_is_in_the_main_process_and_its_stage_only_opens_it() -> None:
+    out = built(holds_stage=False)
+    assert '<bpmn:userTask id="photo"' in out[MAIN]
+    assert '<bpmn:subProcess id="zm_side__photo" name="Photo" triggeredByEvent="true">' in out[MAIN]
+    assert '<bpmn:userTask id="photo"' not in out[BD]
+    assert '<bpmn:intermediateThrowEvent id="photo" name="Photo opens">' in out[BD]
+    # a stage's copy of the case would put back what the step has set since
+    assert all("removeVariable('zm_side_photo')" in x for k, x in out.items() if k != MAIN)
+    assert "terminateEventDefinition" in out[MAIN]  # one nobody did ends with the case
+
+
+@pytest.mark.parametrize("how", ["stay_open", "close", "move_to_case"])
+def test_each_way_for_it_to_end(how: str) -> None:
+    main = built(holds_stage=False, at_stage_end=how)[MAIN]
+    assert ("zm_side__photo-close" in main) == (how == "close")
+    assert ('id="zm_sides_done"' in main) == (how == "move_to_case")
+
+
+def test_a_step_that_says_the_default_compiles_as_before() -> None:
+    assert built(holds_stage=True) == built()
+
+
+def test_a_sub_flow_beside_it_drops_its_flag_too() -> None:
+    out = built(sub_flow=True, holds_stage=False)
+    assert "removeVariable('zm_side_photo')" in out["zm_t__sub__sub.bpmn"]

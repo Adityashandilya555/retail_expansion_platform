@@ -240,6 +240,10 @@ def trigger_settled(entry: Trigger | AnyTrigger, marks: Marks = GATE) -> str:
     return f"({marks.has(milestone_flag(entry), 'true')} || {ended})"
 
 
+def _set(variable: str, value: str) -> str:
+    return f"execution.setVariable('{variable}', '{value}')"
+
+
 def _is(variable: str, value: str) -> str:
     """Read by name: true or false whatever is set."""
     return f"execution.getVariable('{variable}') == '{value}'"
@@ -448,6 +452,10 @@ ROOT_TURN = _turn(f"{ROOT}.", "execution.getRootProcessInstanceId(), ")
 """`_turn` from a stage's process."""
 
 
+SIDES_DONE = "zm_sides_done"
+"""Where a case whose stages are over waits for its `move_to_case` side steps (issue 507)."""
+
+
 def withdraw_message(process_key: str) -> str:
     """The message that withdraws a case of the process (issue 220): one name per process key, as
     the engine wants a message start event's name unique and expression-free."""
@@ -458,6 +466,23 @@ def start_message(process_key: str, stage_key: str) -> str:
     """The message that starts a stage early (#394), before the stages in its `after` have
     ended: one name per process and stage; the API correlates it by the case code."""
     return f"zm_early__{process_key}__{stage_key}"
+
+
+def side_node(step_id: str) -> str:
+    """Issue 507: a side step's event subprocess in the case's main process."""
+    return f"zm_side__{step_id}"
+
+
+def side_open(step_id: str) -> str:
+    """In the main process: whether the side step is open."""
+    return f"execution.getVariable('{side_flag(step_id)}') == execution.getProcessInstanceId()"
+
+
+def side_flag(step_id: str) -> str:
+    """The main instance's variable with where a side step is: the instance's id while it is open
+    (a reopened case is a new instance that carries the old values, and nothing is open in it),
+    `done`, or `close` once its stage has ended and it closes with it."""
+    return f"zm_side_{step_id}"
 
 
 def event_message(event_key: str) -> str:
@@ -523,6 +548,8 @@ class _Compiler:
         self.cleans = False
         """Issue 247: the flow being compiled has a stage with cleanup, so its closes and its
         withdraw first undo the finished stages. Off otherwise: byte-identical output."""
+        self.main_proc: Proc | None = None
+        """The main process of the flow being compiled, which holds its side steps (issue 507)."""
         self.for_each_fields = {
             item.for_each
             for st in every
@@ -756,7 +783,7 @@ class _Compiler:
                 ]
             elif isinstance(p, RolePerformer) and role_group(p.role) not in starters:
                 starters.append(role_group(p.role))
-        p = Proc(key, flow.name, starters=starters or None)
+        p = self.main_proc = Proc(key, flow.name, starters=starters or None)
         self.cleans = any(isinstance(s, Stage) and s.cleanup for s in flow.stages)
         p.node(
             "start",
@@ -772,9 +799,24 @@ class _Compiler:
         )
         early = {r.opens.stage for r in flow.start_rules if isinstance(r.opens, OpensStage)}
         last = self.wire(p, key, flow.stages, early=early)
+        sides = [t for s in flow.stages for t in side_steps(s)]
+        if held := [t for t in sides if t.at_stage_end == "move_to_case"]:
+            over = " && ".join(f"!({side_open(t.id)})" for t in held)
+            p.node(
+                SIDES_DONE, "until", "Side steps done", condition=f"${{{over}}}",
+                listeners=[("start", _turn())],
+            )  # fmt: skip
+            p.flow(last, SIDES_DONE)
+            last = SIDES_DONE
+        if sides and self.escalates(flow):  # its message goes to the process the step is in
+            self.escalation(p)
         p.flow(
             last,
-            End("Completed", sets=[("stage", "Completed"), ("case_status", "completed")]),
+            End(
+                "Completed",
+                terminate=bool(sides),  # issue 507: a side step nobody did ends with the case
+                sets=[("stage", "Completed"), ("case_status", "completed")],
+            ),
             hint="completed",
         )
         if flow.controls is not None and flow.controls.withdraw is not None:
@@ -944,6 +986,14 @@ class _Compiler:
                         ("start", set_var(f"m_{k}", "in progress")),
                         ("end", set_var(f"m_{k}", "done")),
                         *turn,
+                        *[
+                            (
+                                "end",
+                                f"${{{side_open(t.id)} ? {_set(side_flag(t.id), 'close')} : null}}",
+                            )
+                            for t in side_steps(s)
+                            if t.at_stage_end == "close"
+                        ],
                     ],
                 )
                 for how in self.endings(s):
@@ -1588,6 +1638,9 @@ class _Compiler:
         rule_fields: list[str],
         ways: Mapping[str, str],
     ) -> None:
+        if not t.holds_stage:
+            self.side_step(p, t, nxt, rule_fields)
+            return
         tid = t.id
         approval_ids = self.approval_ids(t)
         done = self.milestone(p, t, nxt)
@@ -1705,6 +1758,51 @@ class _Compiler:
         if approval_ids:
             self.approvals(p, t, approval_ids, done)
 
+    def side_step(self, p: Proc, t: Task, nxt: str, rule_fields: list[str]) -> None:
+        """Issue 507: a step its stage doesn't wait for. The stage's process ends with everything in
+        it, so the step runs in the case's main process, in a non-interrupting event subprocess.
+        In its place the stage has an event that hands over what it holds and raises the step's
+        flag, which opens it, and goes on. Not while it is open: a stage that runs again (a repair,
+        a send-back) doesn't open it twice."""
+        assert self.here is not None and self.main_proc is not None
+        flag, main = side_flag(t.id), self.main_proc
+        root = "execution.getRootProcessInstanceId()"
+        open_ = f"{ROOT}.setVariable({root}, '{flag}', {root})"
+        is_open = f"{ROOT}.getVariable({root}, '{flag}') == {root}"
+        p.node(
+            t.id,
+            "throw",
+            f"{t.name} opens",
+            listeners=[
+                *self.handover(self.here, t.id),
+                ("start", f"${{{is_open} ? null : {open_}}}"),
+            ],
+        )
+        p.flow(t.id, nxt)
+        if t.skip_if is not None:
+            c = self.cond(t.skip_if)
+            p.node(f"{t.id}_skip", "xor", "Skip?")
+            p.flow(f"{t.id}_skip", t.id, f"${{!({c})}}")
+            p.flow(f"{t.id}_skip", nxt, f"${{{c}}}", "Skip")
+        sid = main.node(side_node(t.id), "watch", t.name)
+        outer, main.scope = main.scope, sid
+        start = main.node(
+            f"{sid}-start", "start", "Opened", variable=flag, condition=f"${{{side_open(t.id)}}}"
+        )
+        done = [("start", set_var(flag, "done")), ("start", _turn())]
+        end = main.node(f"{sid}-done", "end", "Done", listeners=done)
+        main.flow(start, t.id)
+        own = t.model_copy(update={"holds_stage": True, "skip_if": None})
+        self.task(main, own, end, rule_fields, {t.id: t.id})
+        if t.at_stage_end == "close":
+            main.scope = main.node(f"{sid}-close", "watch", "Its stage ended")
+            start = main.node(
+                f"{sid}-closing", "start", "Its stage ended", variable=flag,
+                condition=f"${{{_is(flag, 'close')}}}", interrupting=True,
+            )  # fmt: skip
+            main.flow(start, End("Closed with its stage"), hint=f"{sid}-closed")
+        main.scope = outer
+
     def handover(self, stage: Stage, step: str) -> list[tuple[str, str]]:
         """Issue 483: a stage gives the case its variables only when it ends. A step another stage
         waits for gives it those its stage's steps set up to then, before the mark that opens the
@@ -1718,12 +1816,15 @@ class _Compiler:
             for x, _, _ in stage_items(b.steps, "", Place(()))
             if not isinstance(x, Parallel | Decision | ForEachBlock)
         }
-        at, place = next((p, w) for x, p, w in items if isinstance(x, Task) and x.id == step)
+        # a watch's side step (issue 507) isn't among them: all of the stage's may have come before
+        found = next(((p, w) for x, p, w in items if isinstance(x, Task) and x.id == step), None)
         names: list[str] = []
         for x, path, there in items:
             if isinstance(x, Parallel | Decision | ForEachBlock) or x.id in each:
                 continue
-            if x.id == step or comes_after(at, place, path, there):
+            if isinstance(x, Task) and not x.holds_stage:
+                continue
+            if found is None or x.id == step or comes_after(*found, path, there):
                 names += self.routing.get(x.id, [])
                 if isinstance(x, RuleStep):
                     names += self.outputs(x)
@@ -2136,9 +2237,14 @@ def _waiting(entry: Stage | SubflowUse) -> list[Task]:
     return [t for t in _tasks(entry) if t.after] if isinstance(entry, Stage) else []
 
 
+def side_steps(entry: Stage | SubflowUse) -> list[Task]:
+    """The steps a stage doesn't wait for (issue 507)."""
+    return [t for t in _tasks(entry) if not t.holds_stage] if isinstance(entry, Stage) else []
+
+
 def _gates(stages: Iterable[Stage | SubflowUse]) -> bool:
     """Whether anything in a flow waits at a gate, so its case counts `GATE_TURN`."""
-    return any(gated(s) or _waiting(s) for s in stages)
+    return any(gated(s) or _waiting(s) or side_steps(s) for s in stages)
 
 
 def concurrent(
@@ -2239,6 +2345,19 @@ def _drop_stale(
         for s in f.stages:
             if isinstance(s, Stage):
                 take_over(f, s)
+        # issue 507: a side step fills the case itself while any stage may run
+        sides = [t for s in f.stages for t in side_steps(s)]
+        if sides:
+            fills = {n for t in sides for n in c.routing[t.id]}
+            flags = {side_flag(t.id) for t in sides} | {GATE_TURN}
+            for s in f.stages:
+                own_proc = (
+                    staged[(f.key, s.key)]
+                    if isinstance(s, Stage)
+                    else procs[subflow_process_key(slug, s.use)]
+                )
+                stale = flags | (fills - names(f.key, s.key))
+                own_proc.drops = sorted({*own_proc.drops, *stale})
 
     def marks(k: str) -> set[str]:
         return {f"m_{k}", f"{k}_result"}
@@ -2305,7 +2424,8 @@ def compile(wf: WorkflowV1, client_slug: str, *, rules: bool = True) -> Release:
         before = set(c.routing)
         proc = c.stage(unit, stage)
         at = (unit.key if isinstance(unit, Flow) else f"sub:{unit}", stage.key)
-        owns[at], staged[at] = set(c.routing) - before, proc
+        sides = {t.id for t in side_steps(stage)}  # these fill the case, not the stage
+        owns[at], staged[at] = set(c.routing) - before - sides, proc
         return proc
 
     for flow in wf.flows:
