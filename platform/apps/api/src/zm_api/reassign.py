@@ -289,9 +289,11 @@ async def _read(
     return held, await facts(ctx, me.id, workflow, flow, case_id)
 
 
-async def supervises(ctx: ClientContext, view: tasks.TaskView) -> bool:
-    """`may_reassign` for the viewer of an open task."""
-    workflow, me = view.release.workflow, view.me
+async def supervises(
+    ctx: ClientContext, view: tasks.TaskView, me: tasks.Person | None = None
+) -> bool:
+    """`may_reassign` for the viewer of an open task; `me`: them, read again since."""
+    workflow, me = view.release.workflow, me or view.me
     flow = tasks._flow(workflow, view.case.flow)
     held, known = await _read(ctx, me, workflow, flow, view.task, view.case.id)
     key = view.task["taskDefinitionKey"]
@@ -702,7 +704,7 @@ async def take(ctx: ClientContext, view: tasks.TaskView, user_id: UUID) -> None:
 
     task_id = view.task["id"]
     if tasks.offered_to(await ctx.operaton.identity_links(task_id)) != view.offered:
-        raise handovers.HandedOn("This step changed hands just now. Look at it again")
+        raise handovers.HandedOn(handovers.CHANGED)
     await ctx.operaton.claim(task_id, str(user_id))
 
 
@@ -712,6 +714,8 @@ class _Done:
 
     moved: list[Mapping[str, Any]] = dataclass_field(default_factory=list)
     """Each task handed on, as it was read before."""
+    granted: list[tuple[str, str]] = dataclass_field(default_factory=list)
+    """Each task given by hand to others before, and to whom (`handovers.granted`)."""
     changed: list[tuple[str, str, Any]] = dataclass_field(default_factory=list)
     """Each instance and field set, with the instance's own value before (the root's can be null
     while a stage's names someone)."""
@@ -729,11 +733,18 @@ def _holder(task: Mapping[str, Any]) -> str | None:
 
 async def _undo(ctx: ClientContext, done: _Done) -> None:
     """Put the engine back as the case's rows have it; a call that fails here is logged."""
+    from zm_api import handovers  # it reads this module
+
     for task in done.moved:
         try:
             await ctx.operaton.restore_holder(task)
         except Exception:
             _log.exception("reassign: couldn't give task %s back", task["id"])
+    for task_id, granted in done.granted:
+        try:
+            await handovers.grant(ctx, task_id, granted)
+        except Exception:
+            _log.exception("reassign: couldn't note whose task %s was again", task_id)
     for instance_id, name, before in done.changed:
         try:
             await ctx.operaton.set_variables(instance_id, {name: before})
@@ -755,6 +766,8 @@ async def _reassign(
     every Operaton call runs with no transaction open (steps first: one completed meanwhile fails
     there, before anything changed; then the fields' variables); one short transaction then writes
     the rows. An engine failure writes nothing."""
+    from zm_api import handovers  # it reads this module
+
     case, new = moves[0].view.case, str(to) if to else None
     latest: dict[str, Any] = {}
     for name in dict.fromkeys(m.field for m in moves if m.later and m.field is not None):
@@ -798,9 +811,14 @@ async def _reassign(
     fields = [name for name, value in latest.items() if value != new]
     if not held and not fields:
         return  # done already
+    for m, t in held:
+        await handovers.refuse_if_moved(ctx, m.view.task, m.view.offered, t)
     for _, t in held:
         await ctx.operaton.hand(t["id"], new)
         done.moved.append(t)
+        if new is not None and (granted := await handovers.granted(ctx, t["id"])):
+            await handovers.grant(ctx, t["id"], None)
+            done.granted.append((t["id"], granted))
     if fields:
         # every running instance of the case holds its own copy of a field (`operaton:in
         # variables="all"`), and a stage copies all of its variables back to the root when it

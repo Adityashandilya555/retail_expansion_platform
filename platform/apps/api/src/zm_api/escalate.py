@@ -29,6 +29,7 @@ from uuid import UUID, uuid4
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from zm_api import handovers, notifications, reassign, tasks
 from zm_api.context import ClientContext, ClientCtx, UserId, client_router
@@ -41,6 +42,7 @@ routes = client_router()
 _log = logging.getLogger(__name__)
 
 LEVEL_GROUP = re.compile(r"^(?P<department>.+)__L(?P<level>[0-9]+)$")
+NOT_THEIRS = "Only who holds this step, or may reassign it, can escalate it"
 NAME_MAX = 250
 """Operaton keeps a task's name in a varchar(255)."""
 
@@ -313,12 +315,13 @@ async def _hand_on(
     may take it again. All of it, or, put back, none.
 
     A note takes nothing from anyone. This does, so it is for who holds the step, may take it or may
-    reassign it (else 403), and never leaves it with nobody who can do it (422)."""
+    reassign it (else 403), and never leaves it with nobody who can do it (422). A later deadline
+    doesn't undo it (`handovers.grant`)."""
     task, me, task_id = view.task, view.me.id, view.task["id"]
     holder = reassign._holder(task)  # its owner while a colleague helps
     theirs = holder == str(me) or (holder is None and view.editable)
     if not (theirs or await reassign.supervises(ctx, view)):
-        raise Forbidden("Only who holds this step, or may reassign it, can escalate it")
+        raise Forbidden(NOT_THEIRS)
     key = task["taskDefinitionKey"]
     barred = await tasks.barred_approvers(ctx, view)
     barred |= set(await tasks._deciders(ctx, view.release.workflow, key, view.case))
@@ -331,15 +334,17 @@ async def _hand_on(
         raise UnprocessableContent(none, errors=[FieldError(path="/target", message=none)])
     eid, engine = uuid4(), ctx.operaton
     async with handovers.handing(ctx, view.case.id, [task_id]) as conn:
-        now = await engine.get_task(task_id)
-        if any(now.get(k) != task.get(k) for k in ("assignee", "owner", "delegationState")):
-            raise Conflict("This step changed hands just now. Look at it again")
+        await _still_theirs(ctx, conn, view)
         had = await _offered(ctx, task_id)
         want: Links = {"groupId": set(groups), "userId": set()}
         if does == "add":
             want = {k: had[k] | want[k] for k in had}
             want["userId"] |= {holder} if holder else set()
+        granted = await handovers.granted(ctx, task_id)
         try:
+            # before the links: a deadline that fires in between leaves them alone
+            theirs_too = granted if does == "add" else None
+            await handovers.grant(ctx, task_id, handovers.grant_of(groups, theirs_too))
             await _offer(ctx, task_id, _but(want, had))  # first: never out of everyone's reach
             await _withdraw(ctx, task_id, _but(had, want))
             await engine.hand(task_id, None)  # last: nobody it was taken from can claim it now
@@ -372,10 +377,25 @@ async def _hand_on(
                 await _offer(ctx, task_id, _but(had, now_has))
                 await engine.restore_holder(task)
                 await _withdraw(ctx, task_id, _but(now_has, had))
+                await handovers.grant(ctx, task_id, granted)
             except Exception:
                 _log.exception("escalate: couldn't put task %s back", task_id)
             raise
     return EscalateOut(id=eid, task_id=task_id, target_label=label, action=does)
+
+
+async def _still_theirs(ctx: ClientContext, held: AsyncConnection, view: tasks.TaskView) -> None:
+    """Within the case's lock: the step is as they saw it (else 409), and who isn't its holder is
+    still offered it, or may still reassign it (else 403)."""
+    await handovers.refuse_if_moved(ctx, view.task, view.offered)
+    holder = reassign._holder(view.task)
+    if holder == str(view.me.id):
+        return
+    me = await tasks.person(held, view.me.id)
+    await held.rollback()  # nothing stays open across the engine calls
+    offered = holder is None and any(g in me.groups or u == str(me.id) for g, u in view.offered)
+    if not (offered or await reassign.supervises(handovers.on(ctx, held), view, me)):
+        raise Forbidden(NOT_THEIRS)
 
 
 Links = dict[str, set[str]]

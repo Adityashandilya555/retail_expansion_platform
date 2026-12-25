@@ -402,6 +402,33 @@ def test_role_and_person_escalation_targets() -> None:
     assert got["bd_small_esc1_add"][1] == "${task.setAssignee(initiator)}"
 
 
+def test_a_deadline_leaves_a_step_to_whom_it_was_handed_by_hand() -> None:
+    """Issue 506: only where a flow lets a step be handed on by hand. Its group is never dropped,
+    and a person is offered the step beside it."""
+    raw = json.loads(EVERY.read_text())
+    raw["flows"][0] |= {"escalate_to": [{"role": "cfo"}], "escalate_action": "add"}
+    sla = raw["flows"][0]["stages"][0]["tasks"][2]["sla"]
+    sla["escalate"] = [
+        {"after": "P1D", "to": {"role": "cfo"}},
+        {"after": "P2D", "to": "initiator", "action": "reassign"},
+    ]
+    got = _timeouts(
+        ET.fromstring(compile(doc(raw), "ec").bpmn["zm_ec__every__bd.bpmn"]), "bd_small"
+    )
+    by_hand = "task.getVariableLocal('zm_granted')"
+    assert got["bd_small_esc0"][1] == "${task.addCandidateGroup('role__cfo')}"
+    assert got["bd_small_esc1"][1] == UNASSIGN
+    for i, group in enumerate(("bd__L1", "role__cfo")):
+        assert got[f"bd_small_esc1_del{i}"][1] == (
+            f"${{{by_hand} != null && {by_hand}.contains(',{group},')"
+            f" ? null : task.deleteCandidateGroup('{group}')}}"
+        )
+    assert got["bd_small_esc1_add"][1] == (
+        f"${{{by_hand} == null ? task.setAssignee(initiator)"
+        " : (empty initiator ? null : task.addCandidateUser(initiator))}"
+    )
+
+
 def test_a_task_breach_closes_the_case() -> None:
     root = _bd()
     (b,) = [x for x in root.iter(f"{BPMN}boundaryEvent") if x.get("id") == "bd_small_breach"]

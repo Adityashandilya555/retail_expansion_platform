@@ -91,11 +91,15 @@ class Db:
 class Engine:
     """Records each call; `fail` names calls that raise, `links` are a task's identity links."""
 
+    opened: dict[str, Any] = {}
+    """The task `opens` shows: as it was looked at, unless a test changes it meanwhile."""
+
     def __init__(self, held: list[dict] | None = None, fail: dict[str, Exception] | None = None):
         self.calls: list[tuple] = []
         self.held = held or []
         self.fail = fail or {}
         self.links: list[dict] = [{"groupId": "finance__L1"}]
+        self.local: dict[tuple[str, str], Any] = {}
 
     def _do(self, *call: Any) -> None:
         self.calls.append(call)
@@ -129,6 +133,15 @@ class Engine:
 
     async def set_owner(self, task_id: str, user_id: str) -> None:
         self._do("owner", task_id, user_id)
+
+    async def get_task(self, task_id: str) -> dict:
+        return next((t for t in self.held if t["id"] == task_id), self.opened)
+
+    async def task_variable(self, task_id: str, name: str) -> Any:
+        return self.local.get((task_id, name))
+
+    async def set_task_local(self, task_id: str, values: dict[str, Any]) -> None:
+        self.local |= {(task_id, k): v for k, v in values.items()}
 
     async def all_tasks(self, query: Any) -> list[dict]:
         return self.held
@@ -212,6 +225,7 @@ def opens(monkeypatch: pytest.MonkeyPatch, shown: Any) -> None:
         return shown
 
     monkeypatch.setattr(tasks, "open_task", open_task)
+    monkeypatch.setattr(Engine, "opened", shown.task)
 
 
 def waiting(**changes: Any) -> Any:
@@ -818,6 +832,31 @@ def test_the_sweep_survives_a_task_done_meanwhile_and_counts_failures(
     ctx = sweep_world(monkeypatch, db, bad, ["t1"])
     assert run(delegation.sweep_away(ctx)) == {"failed": 1}
     assert not db.ran("insert into app.task_delegations")
+
+
+def test_a_step_handed_on_since_it_was_looked_at_stays_where_it_is(
+    monkeypatch: pytest.MonkeyPatch, people: dict
+) -> None:
+    """Issue 506: Bob got Asha's step meanwhile. Her release or question, the away sweep and her
+    leaving take it from nobody."""
+    window = SimpleNamespace(user_id=ASHA, cover=CAT, by_user=ASHA)
+    db, engine = Db({"select user_id, cover, by_user": [window]}), Engine()
+    ctx = sweep_world(monkeypatch, db, engine, ["t1"])
+    opens(monkeypatch, view(assignee=ASHA))
+
+    async def bobs(task_id: str) -> dict:
+        return {"id": task_id, "assignee": str(BOB)}
+
+    monkeypatch.setattr(engine, "get_task", bobs)
+    for call in (
+        delegation.unclaim(ctx, ASHA, "t1"),
+        delegation.delegate(ctx, ASHA, "t1", CAT),
+    ):
+        with pytest.raises(Conflict, match="changed hands"):
+            run(call)
+    assert run(delegation.sweep_away(ctx)) == {"skipped": 1}
+    assert run(delegation.hand_over(ctx, ASHA, CAT, CAT)) == 0
+    assert engine.calls == [] and not db.ran("insert into")
 
 
 # --- leaving -------------------------------------------------------------------------------------

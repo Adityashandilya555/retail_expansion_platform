@@ -338,6 +338,8 @@ A timeout, an unreachable engine or a non-JSON answer gives 503, and the submiss
 
 **Handed on before it settled (#506, `zm_api/handovers.py`):** taking, submitting, retrying and handing on a step hold one lock per case. A hand-over of a step the engine already completed is refused (409) and the completion stands. Otherwise the hand-over cancels the `pending` submission as it commits, and its answers, without the decision, become the step's draft for the new holder to review and submit. A retry that finds the step changed hands does the same.
 
+**Handed on, then late (#506):** a step someone escalated by hand to a level or role (`escalate_action` `add` or `reassign`) stays with them when its deadline escalates it later. The hand-over notes their groups on the engine's task (`zm_granted`), and the deadline's compiled actions keep those groups and offer the step to a named person beside them instead of assigning it. Giving the step to one person clears the note. Releases with neither action compile as before.
+
 One bad row doesn't stop the pass. The worker needs `PLATFORM_DATABASE_URL` and `SECRETS_ENCRYPTION_KEY`, like the API.
 
 **Provisioning (S2-02a/b):** the worker runs the client steps that the owner console queued in `platform.provisioning_steps` (`zm_worker/provision/`), in `seq` order. It does this in its own thread, every `WORKER_TICK_SECONDS`, so a step that waits minutes never holds up the reconciler. It claims each step with `FOR UPDATE SKIP LOCKED`. Steps 1–5 build the client's Supabase project `<SUPABASE_PROJECT_PREFIX><slug>`:

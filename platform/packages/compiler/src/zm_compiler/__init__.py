@@ -4,6 +4,7 @@ from zm_compiler.bpmn import ORIGIN
 from zm_compiler.compile import (
     ESCALATE_MESSAGE,
     ESCALATION_TASK,
+    GRANT,
     CompileError,
     broadcast_message,
     compile,
@@ -23,6 +24,7 @@ __all__ = [
     "ESCALATION_TASK",
     "broadcast_message",
     "FormSpec",
+    "GRANT",
     "Group",
     "ORIGIN",
     "Release",

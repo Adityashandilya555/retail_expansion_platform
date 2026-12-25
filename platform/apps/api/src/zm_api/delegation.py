@@ -118,6 +118,7 @@ async def unclaim(ctx: ClientContext, user_id: UUID, task_id: str) -> Held:
     if group is None:  # assigned from a field (#171, #217): released, nobody could take it
         raise Conflict(reassign.NO_GROUP)
     async with handovers.handing(ctx, view.case.id, [task_id]) as conn:
+        await handovers.refuse_if_moved(ctx, view.task)
         await ctx.operaton.hand(task_id, None)  # #553: no owner or open question stays behind
         async with conn.begin():
             await reassign.record(
@@ -273,6 +274,7 @@ async def delegate(
     if not _could_approve(link, colleague.levels, colleague.regions, colleague.roles):
         raise _cannot("This approval goes only to someone who could approve it")
     async with handovers.handing(ctx, view.case.id, [task_id]) as conn:
+        await handovers.refuse_if_moved(ctx, view.task)
         if view.task.get("owner") not in (None, str(user_id)):  # #553: an earlier asker's, which
             await ctx.operaton.set_owner(task_id, str(user_id))  # resolve would hand it back to
         await ctx.operaton.delegate(task_id, str(to))
@@ -654,11 +656,12 @@ async def _hand_to_cover(
                 continue
             view = _Row(case, task)
             async with handovers.handing(ctx, case.id, [item.id]) as conn:
+                await handovers.refuse_if_moved(ctx, task)
                 await ctx.operaton.delegate(item.id, str(cover))
                 async with conn.begin():
                     await _insert(conn, view, user_id, cover, by, "away", None)  # type: ignore[arg-type]
             out["delegated"] += 1
-        except Conflict:  # they submitted it, or the case is busy: the next pass looks again
+        except Conflict:  # submitted, handed on, or the case is busy: the next pass looks again
             out["skipped"] += 1
         except Exception:
             _log.exception("away: couldn't delegate task %s", item.id)
@@ -690,7 +693,10 @@ async def hand_over(ctx: ClientContext, leaver: UUID, to: UUID | None, by: UUID)
             group = ",".join(await reassign.groups_of(ctx, item.id)) or None
         try:
             async with handovers.handing(ctx, case.id, [item.id]) as conn:
+                await handovers.refuse_if_moved(ctx, task)
                 await ctx.operaton.hand(item.id, str(to) if to else None)
+                if to is not None and await handovers.granted(ctx, item.id):
+                    await handovers.grant(ctx, item.id, None)
                 async with conn.begin():
                     await reassign.record(
                         conn,
@@ -706,7 +712,7 @@ async def hand_over(ctx: ClientContext, leaver: UUID, to: UUID | None, by: UUID)
         except reassign.Busy as e:
             busy = e
             continue
-        except Conflict:  # they submitted it before leaving: it stays done
+        except Conflict:  # they submitted it, or it was handed on, before leaving: it stays so
             continue
         moved += 1
     if busy is not None:

@@ -83,6 +83,8 @@ class _Out:
     task: Json
     key: str
     dead: tuple[str, ...]
+    offered: frozenset[tuple[str | None, str | None]] | None = None
+    """Who it was offered to, when nobody holds it."""
 
 
 async def held(conn: AsyncConnection) -> tuple[set[str], set[str], set[str]]:
@@ -132,14 +134,15 @@ async def _out_of_reach(ctx: ClientContext) -> list[_Out]:
     for task in free:
         if task["id"] in reached:
             continue
-        dead, people = _links(await ctx.operaton.identity_links(task["id"]))
+        links = await ctx.operaton.identity_links(task["id"])
+        dead, people = _links(links)
         if active & set(people):
             continue
         if dead:
             key = "group:" + ",".join(dead)
         else:
             key = "candidate:" + ",".join(people) if people else "none"
-        out.append(_Out(task, key, tuple(dead)))
+        out.append(_Out(task, key, tuple(dead), tasks.offered_to(links)))
     if gone:
         for task in await ctx.operaton.all_tasks({"assigneeIn": sorted(gone)}):
             out.append(_Out(task, f"assignee:{task['assignee']}", ()))
@@ -287,7 +290,10 @@ async def give(
             continue
         try:
             async with handovers.handing(ctx, case.id, [task_id]) as conn:
+                await handovers.refuse_if_moved(ctx, out.task, out.offered)
                 await ctx.operaton.hand(task_id, str(to))
+                if await handovers.granted(ctx, task_id):
+                    await handovers.grant(ctx, task_id, None)
                 async with conn.begin():
                     await reassign.record(
                         conn,
@@ -301,7 +307,7 @@ async def give(
                         reason=reason,
                         by_kind=by_kind,
                     )
-        except Conflict as e:  # submitted meanwhile
+        except Conflict as e:  # submitted, or handed on, meanwhile
             refused.append(UnreachableRefusal(task_id=task_id, reason=e.detail or NOT_LISTED))
             continue
         done.append(task_id)
@@ -340,6 +346,7 @@ async def offer(
         holder = tasks._person_uuid(out.task.get("assignee"))
         try:
             async with handovers.handing(ctx, case.id, [task_id]) as conn:
+                await handovers.refuse_if_moved(ctx, out.task, out.offered)
                 await org_moves.move_task(ctx, task_id, [group], out.dead)
                 if holder is not None:
                     await ctx.operaton.hand(task_id, None)
@@ -355,7 +362,7 @@ async def offer(
                         to_group=group,
                         by_kind=by_kind,
                     )
-        except Conflict as e:  # submitted meanwhile
+        except Conflict as e:  # submitted, or handed on, meanwhile
             refused.append(UnreachableRefusal(task_id=task_id, reason=e.detail or NOT_LISTED))
             continue
         done.append(task_id)
