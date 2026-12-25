@@ -21,10 +21,11 @@ from alembic.config import Config
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 
-from zm_api import hooks, tasks, uniques
+from zm_api import corrections, hooks, reassign, tasks, uniques
 from zm_api.context import ClientContext
 from zm_api.errors import Conflict, UnprocessableContent
 from zm_api.main import create_app
+from zm_api.operaton import OperatonClient, OperatonError
 from zm_api.publish import PublishResult, publish
 from zm_api.releases import cache_clear
 from zm_api.users import seed_users
@@ -361,7 +362,6 @@ def test_a_failed_submission_gives_the_value_back(
 ) -> None:
     code = world.start()["code"]
     task = world.task("asha", code)
-    from zm_api.operaton import OperatonClient, OperatonError
 
     async def refuse(*_: Any, **__: Any) -> None:
         raise OperatonError(500, "no", "ProcessEngineException")
@@ -506,6 +506,57 @@ def test_an_event_with_a_number_in_use_is_kept_for_review(world: World) -> None:
     assert world.run(lambda ctx, _: deliver(ctx, two, "AG/2", None))
 
 
+def test_an_event_waits_for_a_correction_to_end(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Greptile on #623: it came between the correction's check and its save, which then replaced
+    the event's newer value unseen."""
+    code = to_event(world)
+    saving, moving = asyncio.Event(), reassign.moving
+
+    async def race(ctx: ClientContext, _: Stack) -> list[Any]:
+        waits = asyncio.Event()
+
+        async def deliver() -> Any:
+            async with ctx.db.connect() as conn:
+                case = (await tasks._cases_by_code(conn, [code]))[code]
+            by, source = world.users["admin"], f"t:{uuid.uuid4()}"
+            return await hooks.deliver(ctx, case, "signed", {"city": "Event"}, by, source)
+
+        async def slowly(*_: Any) -> None:  # the correction is with the engine
+            saving.set()
+            event = asyncio.create_task(waits.wait())
+            await asyncio.wait({event, delivery}, timeout=20, return_when=asyncio.FIRST_COMPLETED)
+            event.cancel()
+
+        def locks(ctx: ClientContext, case_id: uuid.UUID) -> Any:
+            if saving.is_set():
+                waits.set()
+            return moving(ctx, case_id)
+
+        async def after() -> Any:
+            await asyncio.wait_for(saving.wait(), 20)
+            return await deliver()
+
+        monkeypatch.setattr(corrections, "_routing_names", lambda found: ["city"])
+        monkeypatch.setattr(corrections, "_send", slowly)
+        monkeypatch.setattr(reassign, "moving", locks)
+        delivery = asyncio.create_task(after())
+        body = corrections.CorrectionIn(value="Corrected", reason="Misspelt")
+        correction = corrections.correct(ctx, uuid.uuid4(), "owner", code, "city", body)
+        return await asyncio.gather(correction, delivery, return_exceptions=True)
+
+    corrected, delivered = world.run(race)
+    assert corrected.new == "Corrected" and isinstance(delivered, uuid.UUID), delivered
+    values = vault_sql(
+        "qsr",
+        "select v.value from app.case_values v join app.cases c on c.id = v.case_id"
+        " where c.code = %s and v.field = 'city' and v.value <> 'null' order by v.at, v.id",
+        code,
+    )
+    assert values == [("Corrected",), ("Event",)]
+
+
 # --- publishing a rule ---------------------------------------------------------------------------
 
 
@@ -630,6 +681,98 @@ def test_what_can_no_longer_happen_is_free_again(world: World, last: str) -> Non
     with pytest.raises(uniques.Taken):
         reserve(world, other, {"address": "B", "city": now})
     end(world, reserve(world, other, {"address": "B", "city": gone}), "commit")
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_an_event_during_a_correction_leaves_what_it_reserved(
+    world: World, monkeypatch: pytest.MonkeyPatch, fails: bool
+) -> None:
+    """Greptile on #623: the corrected value is reserved, the engine is being told and nothing is
+    saved yet. The case's other writers settle meanwhile, and another site asks for the value."""
+    one, two = world.start(ca_code="C1")["code"], world.start()["code"]
+    send = corrections._send
+
+    async def meanwhile(ctx: ClientContext, *args: Any) -> None:
+        async with Stack() as stack:
+            other = await stack.ctx(world.slug)
+            async with other.db.begin() as conn:
+                case = (await tasks._cases_by_code(conn, [one]))[one]
+                await uniques.settle(conn, case.id)
+        assert holds(one, "ca") == [False] * 2  # C1 still, and C2
+        with pytest.raises(uniques.Taken):
+            await asyncio.to_thread(reserve, world, two, {"ca_code": "C2"})
+        if fails:
+            raise RuntimeError("engine down")
+        await send(ctx, *args)
+
+    async def correct(ctx: ClientContext, _: Stack) -> Any:
+        body = corrections.CorrectionIn(value="C2", reason="typo")
+        who = world.users["admin"]
+        return await corrections.correct(ctx, who, "client", one, "ca_code", body)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(corrections, "_send", meanwhile)
+        mp.setattr(tasks, "routing_values", lambda *_, **__: {"ca_code": "C2"})
+        if fails:
+            with pytest.raises(RuntimeError):
+                world.run(correct)
+        else:
+            world.run(correct)
+    assert holds(one, "ca") == [False]
+    world.start(201 if fails else 422, ca_code="C2")
+
+
+@pytest.mark.parametrize("lands", [True, False])
+def test_a_value_stays_taken_while_its_cancelled_submission_may_still_land(
+    world: World, monkeypatch: pytest.MonkeyPatch, lands: bool
+) -> None:
+    """Greptile on #623: the engine never answered, and the step was handed on. Another case can't
+    take the value until the step ends: with that submission, or without it."""
+    late: list[tuple[str, dict[str, Any]]] = []
+
+    async def queued(_self: Any, task_id: str, values: dict[str, Any]) -> None:
+        late.append((task_id, values))
+        raise OperatonError("complete", None, None)
+
+    code, other = world.start()["code"], world.start()["code"]
+    task, theirs = world.task("asha", code), world.task("asha", other)
+    with monkeypatch.context() as mp:
+        mp.setattr(OperatonClient, "complete", queued)
+        world.submit("asha", task, 503, values={"ca_code": "CA-900"})
+    world.call("asha", "POST", f"/app/tasks/{task}/unclaim", 200)
+    problem = world.submit("asha", theirs, 422, values={"ca_code": "ca 900"})
+    assert problem["errors"][0]["message"] == f"CA code is already used by {code}"
+
+    if lands:
+        world.run(lambda ctx, _: ctx.operaton.complete(*late[0]))
+        world.run(lambda ctx, _: tasks.reconcile(ctx, older_than=0))
+        world.submit("asha", theirs, 422, values={"ca_code": "ca 900"})
+        assert holds(code, "ca") == [False]
+    else:  # whoever has the step now gives another
+        world.submit("ravi", task, values={"ca_code": "CA-901"})
+        world.submit("asha", theirs, values={"ca_code": "ca 900"})
+        assert (holds(code, "ca"), holds(other, "ca")) == ([False], [False])
+
+
+def test_a_step_handed_on_again_and_again_can_still_be_submitted(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Greptile on #614: the fifth was refused, and only submitting ends the four before it."""
+
+    async def lost(*_: Any) -> None:
+        raise OperatonError("complete", None, None)
+
+    code, other = world.start()["code"], world.start()["code"]
+    task = world.task("asha", code)
+    for n in range(5):
+        with monkeypatch.context() as mp:
+            mp.setattr(OperatonClient, "complete", lost)
+            world.submit("asha", task, 503, values={"ca_code": f"CA-70{n}"})
+        world.call("asha", "POST", f"/app/tasks/{task}/unclaim", 200)
+    world.start(422, ca_code="CA-703")  # each may still land
+    world.submit("asha", task, values={"ca_code": "CA-709"})
+    assert holds(code, "ca") == [False]
+    world.submit("asha", world.task("asha", other), values={"ca_code": "CA-703"})
 
 
 def test_a_publish_keeps_what_a_waiting_step_reserved(world: World) -> None:

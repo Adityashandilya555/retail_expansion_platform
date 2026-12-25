@@ -470,6 +470,12 @@ class OperatonClient:
         body = {"groupId": group_id, "type": "candidate"}
         await self._call("delete_candidate_group", "POST", path, json=body)
 
+    async def delete_candidate_user(self, task_id: str, user_id: str) -> None:
+        """As `delete_candidate_group`, for a person's candidate links."""
+        path = f"task/{_id(task_id)}/identity-links/delete"
+        body = {"userId": user_id, "type": "candidate"}
+        await self._call("delete_candidate_user", "POST", path, json=body)
+
     async def claim(self, task_id: str, user_id: str) -> None:
         await self._call("claim", "POST", f"task/{_id(task_id)}/claim", json={"userId": user_id})
 
@@ -941,6 +947,20 @@ class OperatonClient:
         if variable_name:
             params["variableName"] = variable_name
         return await self._call("history_detail", "GET", "history/detail", params=params)
+
+    async def history_updates(self, activity_instance_id: str, variable: str) -> list[Json]:
+        """`GET /history/detail`: each value one variable was given in one run of a step, oldest
+        first (HistoricDetailQueryDto.java:106 and 131 at v2.2.2; it filters names by a pattern)."""
+        params = {
+            "variableUpdates": "true",
+            "activityInstanceId": activity_instance_id,
+            "variableNameLike": variable,
+            "deserializeValues": "false",
+            "sortBy": "time",
+            "sortOrder": "asc",
+        }
+        found = await self._call("history_updates", "GET", "history/detail", params=params)
+        return [d for d in found if d.get("variableName") == variable]
 
     async def history_activities(
         self, instance_id: str, activity_type: str = "callActivity"

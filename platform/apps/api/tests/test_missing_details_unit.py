@@ -13,6 +13,7 @@ from zm_api import corrections, migration, notifications, recheck, releases, unr
 from zm_api import missing_details as md
 from zm_api.errors import Conflict, FormInvalid
 
+from .conftest import lock_free
 from .test_delegation_unit import Db
 
 ASHA, BOB = uuid.UUID(int=1), uuid.UUID(int=2)
@@ -422,6 +423,9 @@ class Rows:
     def __init__(self, rows: list[Any]) -> None:
         self.rows = rows
 
+    def __iter__(self) -> Any:
+        return iter(self.rows)
+
     def one(self) -> Any:
         return self.rows[0]
 
@@ -500,6 +504,7 @@ def loaded(monkeypatch: pytest.MonkeyPatch, row: Any) -> list[bool]:
 
 def filling(monkeypatch: pytest.MonkeyPatch, row: Any, status: str = "open") -> Any:
     loaded(monkeypatch, row)
+    lock_free(monkeypatch)
     case = SimpleNamespace(id=row.case_id, release_version=2, flow="site", archived_at=None)
 
     async def by_code(conn: Any, codes: Any) -> dict[str, Any]:
@@ -574,6 +579,15 @@ def test_a_value_its_form_refuses_or_a_closed_request_changes_nothing(
     f = filling(monkeypatch, raced, status="done")
     with pytest.raises(Conflict):
         asyncio.run(md.submit(f.ctx, ASHA, raced.id, {"fire_noc": "N-1"}))
+    assert f.sent == [] and f.db.ran("insert into app.case_values") == []
+    # a step that fills it too is still being saved (issue 477)
+    under_way = request()
+    f = filling(monkeypatch, under_way)
+    f.db.answers["select values from app.submissions"] = [
+        SimpleNamespace(values={"fire_noc": "N-2"})
+    ]
+    with pytest.raises(Conflict, match="still being saved"):
+        asyncio.run(md.submit(f.ctx, ASHA, under_way.id, {"fire_noc": "N-1"}))
     assert f.sent == [] and f.db.ran("insert into app.case_values") == []
 
 

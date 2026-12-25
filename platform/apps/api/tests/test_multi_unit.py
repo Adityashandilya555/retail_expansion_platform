@@ -316,25 +316,26 @@ def test_only_a_sequential_blocks_tasks_are_labelled_with_their_place(
 
 
 def test_a_parallel_completion_is_tried_again_after_an_optimistic_lock() -> None:
-    calls: list[str] = []
+    calls: list[tuple[str, Any]] = []
+    sub = SimpleNamespace(id="s", operaton_task_id="t")
 
     class Engine:
-        async def complete(self, task_id: str, _values: Any) -> None:
-            calls.append(task_id)
+        async def complete(self, task_id: str, values: Any) -> None:
+            calls.append((task_id, values))
             if len(calls) == 1:
                 lost = OperatonError("complete", 500, "RestException")
                 lost.upstream_code = 1  # what the engine sends for a lost lock
                 raise lost
 
-    asyncio.run(tasks._complete(SimpleNamespace(operaton=Engine()), "t", {}))  # type: ignore[arg-type]
-    assert calls == ["t", "t"]
+    asyncio.run(tasks._complete(SimpleNamespace(operaton=Engine()), sub, {"a": 1}))  # type: ignore[arg-type]
+    assert calls == [("t", {"a": 1, "zm:submission": "s"})] * 2
 
     class Refusing:
         async def complete(self, task_id: str, _values: Any) -> None:
             raise OperatonError("complete", 400, "ProcessEngineException")
 
     with pytest.raises(OperatonError):
-        asyncio.run(tasks._complete(SimpleNamespace(operaton=Refusing()), "t", {}))  # type: ignore[arg-type]
+        asyncio.run(tasks._complete(SimpleNamespace(operaton=Refusing()), sub, {}))  # type: ignore[arg-type]
 
 
 def test_a_failing_item_lookup_leaves_the_task_unlabelled() -> None:

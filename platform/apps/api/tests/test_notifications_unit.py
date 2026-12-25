@@ -111,7 +111,10 @@ class Db:
         self.sql.append(sql)
         if "from app.submissions s join app.cases" in sql:
             row = SimpleNamespace(
-                flow_key="f", release_version=1, task_def_key=self.task_key, workflow=self.workflow
+                flow_key="f",
+                operaton_task_id="t1",
+                task_def_key=self.task_key,
+                workflow=self.workflow,
             )
             return SimpleNamespace(one_or_none=lambda: row)
         if "update app.cases set status_key" in sql:
@@ -124,6 +127,8 @@ class Db:
             new = p["dedupe"] not in self.events
             self.events.setdefault(p["dedupe"], {**p, "id": len(self.events) + 1})
             return SimpleNamespace(scalar_one_or_none=lambda: 1 if new else None)
+        if "set last_error" in sql:  # the step's cancelled submissions (issue 506): none
+            return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: []))
         if "update app.submissions" in sql:
             self.committed.add(p["id"])
             return SimpleNamespace()
