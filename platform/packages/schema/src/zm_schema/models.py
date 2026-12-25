@@ -1067,11 +1067,17 @@ class Approval(_Model):
 class Route(_Model):
     when: Rule
     to: str
+    """A task id in the same stage, or an ending as a button's (issue 495): `@reject`, `@close` or
+    `@end`."""
     label: Text
+    """With `@reject` it is why the case was rejected, as its people read it: nobody is asked."""
     outcome: Id | None = None
     """The decision button this route follows (issue 496): once it is chosen, its routes are tried
     in order, and when none holds the case goes where the button leads. Required on a task with
     `outcomes`, not allowed on one without."""
+    sets_status: Id | None = None
+    """With `@reject` or `@close`: a key of the flow's `statuses` the case then shows (wins over the
+    button's and the task's)."""
 
 
 class Task(_Model):
