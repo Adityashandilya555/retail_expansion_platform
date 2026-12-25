@@ -694,6 +694,8 @@ class FakeDb:
                     return SimpleNamespace(scalar_one=lambda: db.free)
                 if sql.startswith("select status"):
                     return SimpleNamespace(scalar_one_or_none=lambda: db.status)
+                if sql.startswith("select distinct on"):  # none completed late (issue 506)
+                    return SimpleNamespace(all=lambda: [])
                 if "exists" in sql:
                     return SimpleNamespace(scalar_one=lambda: db.stuck)
                 if "idempotency_key = :v" in sql:

@@ -775,8 +775,8 @@ def test_away_sweep_delegates_then_returns(monkeypatch: pytest.MonkeyPatch) -> N
     assert (row["o"], row["d"], row["kind"], row["t"]) == (ASHA, CAT, "away", "t1")
 
     # the window is over: the away delegation still pending goes back
-    db2 = Db({"d.kind = 'away'": [SimpleNamespace(id=5, operaton_task_id="t1")]})
-    engine2 = Engine()
+    db2 = Db({"d.kind = 'away'": [away_row(5, "t1")], **still_open(5)})
+    engine2 = Engine([covered("t1")])
     out = run(delegation.sweep_away(ctx_of(db2, engine2)))
     assert out == {"returned": 1} and engine2.calls == [("resolve", "t1")]
     assert db2.ran("set resolved_at = now()") == [{"id": 5}]
@@ -808,15 +808,67 @@ async def _conn(conn: Any) -> Any:
     yield conn
 
 
+def away_row(id_: int, task_id: str) -> Any:
+    return SimpleNamespace(id=id_, operaton_task_id=task_id, case_id=uuid.uuid4(), delegate=CAT)
+
+
+def still_open(id_: int) -> dict[str, list[Any]]:
+    """The delegation as it is read again within the case's lock."""
+    return {"resolved_at is null order by id": [waiting(id=id_, kind="away", delegate=CAT)]}
+
+
+def covered(task_id: str, assignee: uuid.UUID | None = CAT) -> dict[str, Any]:
+    return task_row(task_id) | {"assignee": assignee and str(assignee)}
+
+
+@pytest.mark.parametrize("by", ["a person", "a deadline", "busy"])
+def test_the_sweep_takes_no_step_back_from_whom_it_was_handed_to_meanwhile(
+    monkeypatch: pytest.MonkeyPatch, by: str
+) -> None:
+    """Greptile on #614: Asha is back, but her step was handed on since the sweep looked. The
+    engine's `resolve` would give it to her whoever has it."""
+    db = Db({"d.kind = 'away'": [away_row(5, "t1")]})
+    engine = Engine([covered("t1", None)])
+    if by == "a deadline":  # it leaves the question open, which is over all the same
+        db.answers |= still_open(5)
+    if by == "busy":
+        monkeypatch.setattr(reassign, "LOCK_WAIT", 0.0)
+        db.answer("pg_try_advisory_lock", [False])
+    out = run(delegation.sweep_away(ctx_of(db, engine)))
+    assert engine.calls == []
+    assert out == ({"returned": 1} if by == "a deadline" else {"skipped": 1})
+    assert db.ran("set resolved_at = now()") == ([{"id": 5}] if by == "a deadline" else [])
+
+
+@pytest.mark.parametrize("by", ["a person", "a deadline"])
+def test_a_colleagues_late_answer_takes_the_step_from_nobody(
+    monkeypatch: pytest.MonkeyPatch, people: dict, by: str
+) -> None:
+    """Greptile on #614: the step was handed on while Bob's answer was being checked."""
+    db, engine = Db({"resolved_at is null order by id": [waiting()]}), Engine()
+
+    async def check(*_: Any, **__: Any) -> tuple:
+        if by == "a person":  # who closes the question
+            db.answer("resolved_at is null order by id", [])
+        else:
+            engine.held = [task_row("t1") | {"assignee": str(CAT)}]
+        return {"note": "ok"}, None, None, []
+
+    monkeypatch.setattr(tasks, "check", check)
+    opens(monkeypatch, view(assignee=BOB, me=BOB))
+    with pytest.raises(handovers.HandedOn, match="changed hands"):
+        run(delegation.submit_as_delegate(ctx_of(db, engine), BOB, "t1", {"note": "ok"}))
+    assert engine.calls == [] and not db.ran("update app.task_delegations")
+    assert not db.ran("insert into")
+
+
 def test_the_sweep_survives_a_task_done_meanwhile_and_counts_failures(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    over = [
-        SimpleNamespace(id=1, operaton_task_id="gone"),
-        SimpleNamespace(id=2, operaton_task_id="broken"),
-    ]
-    engine = Engine(fail={"resolve": NotFound("No such task")})
-    out = run(delegation.sweep_away(ctx_of(Db({"d.kind = 'away'": over}), engine)))
+    over, rows = [away_row(1, "gone"), away_row(1, "broken")], still_open(1)
+    held = [covered("gone"), covered("broken")]
+    engine = Engine(held, fail={"resolve": NotFound("No such task")})
+    out = run(delegation.sweep_away(ctx_of(Db({"d.kind = 'away'": over, **rows}), engine)))
     assert out == {"returned": 2}  # gone meanwhile: nothing left to give back
 
     class Flaky(Engine):
@@ -824,7 +876,7 @@ def test_the_sweep_survives_a_task_done_meanwhile_and_counts_failures(
             if task_id == "broken":
                 raise RuntimeError("engine down")
 
-    out = run(delegation.sweep_away(ctx_of(Db({"d.kind = 'away'": over}), Flaky())))
+    out = run(delegation.sweep_away(ctx_of(Db({"d.kind = 'away'": over, **rows}), Flaky(held))))
     assert out == {"returned": 1, "failed": 1}
     window = SimpleNamespace(user_id=ASHA, cover=CAT, by_user=ASHA)
     db = Db({"select user_id, cover, by_user": [window]})

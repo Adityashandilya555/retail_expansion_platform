@@ -431,26 +431,22 @@ async def settle(
 async def reserving(held: AsyncConnection, case_id: UUID) -> AsyncIterator[None]:
     """Around a `claim` whose values are saved in a later transaction, once the engine has them (a
     correction, a missing detail): until then no other `settle` of the case frees what it reserved.
-    Left with an error, what was reserved and isn't saved is free again; else the caller has
-    settled. A session lock of `held`, so one that dies keeps nothing. No transaction of `held` may
-    be open."""
+    What nobody freed meanwhile, and what wasn't saved after an error, is freed on leaving. A
+    session lock of `held`, so one that dies keeps nothing. No transaction of `held` may be open."""
     key = {"k": _RESERVING + str(case_id)}
     await held.execute(text("select pg_advisory_lock(hashtextextended(:k, 0))"), key)
     await held.commit()  # the lock outlives it
     try:
         yield
-    except BaseException:
-        try:
-            await held.rollback()
-            async with held.begin():
-                await settle(held, case_id)
-        except Exception:
-            _log.exception("couldn't free the values reserved")
-        raise
     finally:
         await held.rollback()
         await held.execute(text("select pg_advisory_unlock(hashtextextended(:k, 0))"), key)
         await held.commit()
+        try:
+            async with held.begin():
+                await settle(held, case_id)
+        except Exception:  # what was done stands
+            _log.exception("couldn't free the values reserved")
 
 
 _RESERVING = "zm_reserving:"

@@ -424,30 +424,46 @@ async def submit_as_delegate(
     save = text("update app.task_delegations set values = :v where id = :id").bindparams(
         bindparam("v", type_=JSONB)
     )
-    try:
-        async with ctx.db.begin() as conn:  # first: a failed resolve leaves them to send again
-            # the storage cleanup can't take their files meanwhile
-            await tasks._hold(conn, tasks._document_keys(view.form, answer))
-            # issue 478: in the draft it outlives the question, and that says what is theirs
-            theirs = await step_drafts.add_answer(conn, view, user_id, answer, seen)
-            theirs = {k: v for k, v in theirs.items() if k in answer}  # not one nobody asked for
-            await conn.execute(save, {"v": theirs, "id": waiting.id})
-    except tasks.FileTaken:
-        raise Conflict(tasks.FILE_GONE) from None
-    await ctx.operaton.resolve(task_id)
-    async with ctx.db.begin() as conn:
-        await _resolved(conn, waiting.id)
-        await notifications.emit(  # issue 500: whoever asked hears that the answer is in
-            conn,
-            "help_answered",
-            waiting.case_id,
-            f"help_answered:{waiting.id}",
-            task_id=task_id,
-            task_key=waiting.task_def_key,
-            actor=user_id,
-            payload={"user": str(waiting.owner)},
-        )
+    # `resolve` gives the step to its owner whoever has it by then, so not once it was handed on
+    async with reassign.moving(ctx, waiting.case_id) as held:
+        db = handovers.on(ctx, held).db
+        if not await _open(db, task_id, waiting.id):
+            raise handovers.HandedOn(handovers.CHANGED)
+        await handovers.refuse_if_moved(ctx, view.task)  # a deadline doesn't wait for the lock
+        try:
+            async with db.begin() as conn:  # first: a failed resolve leaves them to send again
+                # the storage cleanup can't take their files meanwhile
+                await tasks._hold(conn, tasks._document_keys(view.form, answer))
+                # issue 478: in the draft it outlives the question, and that says what is theirs
+                theirs = await step_drafts.add_answer(conn, view, user_id, answer, seen)
+                theirs = {
+                    k: v for k, v in theirs.items() if k in answer
+                }  # not one nobody asked for
+                await conn.execute(save, {"v": theirs, "id": waiting.id})
+        except tasks.FileTaken:
+            raise Conflict(tasks.FILE_GONE) from None
+        await ctx.operaton.resolve(task_id)
+        async with db.begin() as conn:
+            await _resolved(conn, waiting.id)
+            await notifications.emit(  # issue 500: whoever asked hears that the answer is in
+                conn,
+                "help_answered",
+                waiting.case_id,
+                f"help_answered:{waiting.id}",
+                task_id=task_id,
+                task_key=waiting.task_def_key,
+                actor=user_id,
+                payload={"user": str(waiting.owner)},
+            )
     return Resolved(task_id)
+
+
+async def _open(db: Any, task_id: str, delegation_id: int) -> bool:
+    """Within `reassign.moving`: whether the question still is, which whoever hands the step on
+    closes (`reassign.end_questions`)."""
+    async with db.connect() as conn:
+        now = await pending(conn, task_id)
+    return now is not None and now.id == delegation_id
 
 
 async def _resolved(conn: AsyncConnection, delegation_id: int) -> None:
@@ -608,7 +624,8 @@ async def sweep_away(ctx: ClientContext) -> Counter[str]:
         over = (
             await conn.execute(
                 text(
-                    "select d.id, d.operaton_task_id from app.task_delegations d"
+                    "select d.id, d.case_id, d.operaton_task_id, d.delegate"
+                    " from app.task_delegations d"
                     " where d.kind = 'away' and d.resolved_at is null and not exists ("
                     " select 1 from app.away a where a.user_id = d.owner and a.cover = d.delegate"
                     " and current_date between a.starts_on and a.ends_on)"
@@ -619,13 +636,22 @@ async def sweep_away(ctx: ClientContext) -> Counter[str]:
         await _hand_to_cover(ctx, w.user_id, w.cover, w.by_user, out)
     for d in over:
         try:
-            try:
-                await ctx.operaton.resolve(d.operaton_task_id)
-            except NotFound:  # done meanwhile: nothing left to give back
-                pass
-            async with ctx.db.begin() as conn:
-                await _resolved(conn, d.id)
+            async with reassign.moving(ctx, d.case_id) as held:
+                db = handovers.on(ctx, held).db
+                if not await _open(db, d.operaton_task_id, d.id):  # handed on, or done, meanwhile
+                    out["skipped"] += 1
+                    continue
+                try:
+                    task = await ctx.operaton.get_task(d.operaton_task_id)
+                    if task.get("assignee") == str(d.delegate):  # else a deadline handed it on
+                        await ctx.operaton.resolve(d.operaton_task_id)
+                except NotFound:  # done meanwhile: nothing left to give back
+                    pass
+                async with db.begin() as conn:
+                    await _resolved(conn, d.id)
             out["returned"] += 1
+        except reassign.Busy:  # the next pass looks again
+            out["skipped"] += 1
         except Exception:
             _log.exception("away: couldn't return task %s", d.operaton_task_id)
             out["failed"] += 1
