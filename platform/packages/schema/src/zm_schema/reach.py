@@ -338,6 +338,8 @@ class _Graph:
 
     def _task(self, t: Task, nxt: Node, given: list[tuple[Holds, frozenset[str]]]) -> None:
         here, do, appr, ms = _entry(t), ("do", t.id), ("appr", t.id), ("ms", t.id)
+        if not t.holds_stage:  # issue 507: the case goes on while it is open
+            self._edge(here, nxt)
         if t.after and t.if_not_met == "skip":  # issue 548; counted even if no trigger can fail
             self._edge(here, nxt)
         elif t.after and isinstance(t.if_not_met, NotMetReject):
