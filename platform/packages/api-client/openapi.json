@@ -1609,12 +1609,6 @@
             "title": "Can Close",
             "type": "boolean"
           },
-          "can_correct": {
-            "default": false,
-            "description": "The user may correct a submitted value: `POST /app/cases/{code}/fields/{field}/correct`.",
-            "title": "Can Correct",
-            "type": "boolean"
-          },
           "can_hold": {
             "default": false,
             "title": "Can Hold",
@@ -1744,7 +1738,7 @@
             "type": "integer"
           },
           "sections": {
-            "description": "The start form of the newer of the active release and the case's own, as the user sees\nit, filled with the case's values; a removed field shows while the case has a value for it.\nA value whose field that form no longer places comes last, in the section `_other`.",
+            "description": "The start form of the newer of the active release and the case's own, as the user sees\nit, filled with the case's values; a removed field shows while the case has a value for it.\nThen what each step filled in, in a section `step.<task id>` (issue 476), a field on two forms\nonce. A value whose field none of them places comes last, in the section `_other`: one that is\non no form at all (a connector or an event wrote it) only for a client admin, or when the case\npage has a `case_fields` block that names `_other`.",
             "items": {
               "$ref": "#/components/schemas/SectionOut"
             },
@@ -3319,7 +3313,7 @@
             "type": "boolean"
           },
           "cleanup": {
-            "description": "The finished stages whose clean-up steps would run first; one that finished more than once\nsays how often (`BD (2 times)`), as its steps run for each.",
+            "description": "The stages whose clean-up steps would run first: finished, or with a step done that one of\nthem undoes. One that finished more than once says how often (`BD (2 times)`), as its steps run\nfor each.",
             "items": {
               "type": "string"
             },
@@ -3776,7 +3770,7 @@
       "CorrectionPreviewOut": {
         "properties": {
           "already_ran": {
-            "description": "Names of the finished stages whose routing read the field.",
+            "description": "Names of the stages a rule of which already went by the old value: finished ones, those it\nskipped, and an open one past such a rule.",
             "items": {
               "type": "string"
             },
@@ -5899,6 +5893,12 @@
       },
       "FieldOut": {
         "properties": {
+          "can_correct": {
+            "default": false,
+            "description": "The user may correct this value: `POST /app/cases/{code}/fields/{field}/correct`.",
+            "title": "Can Correct",
+            "type": "boolean"
+          },
           "key": {
             "title": "Key",
             "type": "string"
@@ -5907,6 +5907,18 @@
             "description": "The label in the release the sections follow: a renamed field shows its new one.",
             "title": "Label",
             "type": "string"
+          },
+          "named_only": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set when the field is on no form and the user is no client admin: show it only in a block\nwhose `sections` names `_other`.",
+            "title": "Named Only"
           },
           "property": {
             "anyOf": [
@@ -7341,6 +7353,37 @@
         "title": "KeyChanges",
         "type": "object"
       },
+      "KpiGroupValue": {
+        "properties": {
+          "key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The department's or the option's key, a status's label (its key is its flow's own); null for\nthe cases of none.",
+            "title": "Key"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "value": {
+            "title": "Value",
+            "type": "number"
+          }
+        },
+        "required": [
+          "key",
+          "label",
+          "value"
+        ],
+        "title": "KpiGroupValue",
+        "type": "object"
+      },
       "KpiPoint": {
         "properties": {
           "period": {
@@ -7350,8 +7393,16 @@
             "type": "string"
           },
           "value": {
-            "title": "Value",
-            "type": "number"
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null: an `average` with nothing to average then.",
+            "title": "Value"
           }
         },
         "required": [
@@ -7423,6 +7474,27 @@
             "title": "Departments",
             "type": "array"
           },
+          "field_unit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The unit of a `number` or `computed` field, e.g. `sq_ft`.",
+            "title": "Field Unit"
+          },
+          "groups": {
+            "default": [],
+            "description": "A KPI split by department, status or a select field (`by`): the value per group as the cases\nstand now, the largest first. A case in two departments is in both.",
+            "items": {
+              "$ref": "#/components/schemas/KpiGroupValue"
+            },
+            "title": "Groups",
+            "type": "array"
+          },
           "key": {
             "title": "Key",
             "type": "string"
@@ -7440,7 +7512,7 @@
                 "type": "null"
               }
             ],
-            "description": "The same over the period before, of the same length: the months (or weeks) before the\nrange, the last of them only as far as now is into the current one, so a partial month is\ncompared with the same part of a month (for `open` and `overdue`: at that point). Null unless\nthe KPI compares (`compare: previous_period`).",
+            "description": "The same over the period before, of the same length: the months (or weeks) before the\nrange, the last of them only as far as now is into the current one, so a partial month is\ncompared with the same part of a month (for `open` and `overdue`: at that point). Null unless\nthe KPI compares (`compare: previous_period`), and for an `average` with nothing to average\nthen.",
             "title": "Previous"
           },
           "scope": {
@@ -7471,7 +7543,7 @@
             "type": "array"
           },
           "series": {
-            "description": "One point per month or week of the range, oldest first, 0 where nothing happened; empty\nunless the KPI has `per`. The last point is the current, partial, month or week.",
+            "description": "One point per month or week of the range, oldest first, 0 where nothing happened (an\n`average`: null); empty unless the KPI has `per`. The last point is the current, partial,\nmonth or week.",
             "items": {
               "$ref": "#/components/schemas/KpiPoint"
             },
@@ -7493,23 +7565,36 @@
               "count",
               "open",
               "overdue",
-              "stage_duration"
+              "stage_duration",
+              "sum",
+              "average"
             ],
             "title": "Type",
             "type": "string"
           },
           "unit": {
+            "description": "`sum` and `average`: what their field holds.",
             "enum": [
               "count",
-              "days"
+              "days",
+              "number",
+              "currency",
+              "percent"
             ],
             "title": "Unit",
             "type": "string"
           },
           "value": {
-            "description": "Over the range: cases (`count`), or days (`duration`, `stage_duration`, rounded to 0.1);\nfor `open` and `overdue`, how many are now.",
-            "title": "Value",
-            "type": "number"
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Over the range: cases (`count`), or days (`duration`, `stage_duration`, rounded to 0.1);\nfor `open` and `overdue`, how many are now; `sum` and `average`, of the field over the open\ncases, or over those that reached the KPI's `to` in the range. Null: an `average` with nothing\nto average (a `sum` of nothing is 0).",
+            "title": "Value"
           }
         },
         "required": [
@@ -19259,7 +19344,7 @@
     },
     "/app/cases/{code}/history": {
       "get": {
-        "description": "Who changed `field`, from what and when; without `field`, every field the user can see,\nmerged by time. 404 out of the user's scope, 403 for a field hidden from them.",
+        "description": "Who changed `field`, from what and when; without `field`, every field the user can see,\nmerged by time. 404 out of the user's scope, 403 for a field hidden from them, or on no form\nwhere the case page doesn't show it to them (`sections`).",
         "operationId": "get_history_app_cases__code__history_get",
         "parameters": [
           {
@@ -20447,7 +20532,7 @@
     },
     "/app/kpis": {
       "get": {
-        "description": "The active release's KPIs the user may see (each KPI's `visible_to`; without one, every\nuser), those named in `keys` only when given, over `range`: `12m` is this month and the 11\nbefore, `8w` this week and the 7 before, months and weeks in `tz`, else the client's\n(`org.calendar.timezone`, DEFAULT_TIMEZONE unset). Over whose cases (`scope`) is what the\nclient's `kpi_scope` allows, 403 otherwise: `viewer` (the default), `mine` only, the cases the\nuser's scope admits (S3-D4), as their case list; `client`, every case only; `switchable`, any of\n`mine` (the default), `department` (the cases that reached one of the user's departments) and\n`client`. A KPI's own `scope` pins it. Counts and durations only, from the client's stage\nhistory, read at most once per 5 minutes per client and cut to the user on every request:\nnothing of one user's is kept. Under a preview token (S2-08): the draft's KPIs over the mock\ncases' history (S3-42), cut to the persona as its case list is.",
+        "description": "The active release's KPIs the user may see (each KPI's `visible_to`; without one, every\nuser; one that reads a field, only who sees the field, and without the cases whose own release\nhides it from them), those named in `keys` only when given,\nover `range`: `12m` is this month and the 11\nbefore, `8w` this week and the 7 before, months and weeks in `tz`, else the client's\n(`org.calendar.timezone`, DEFAULT_TIMEZONE unset). Over whose cases (`scope`) is what the\nclient's `kpi_scope` allows, 403 otherwise: `viewer` (the default), `mine` only, the cases the\nuser's scope admits (S3-D4), as their case list; `client`, every case only; `switchable`, any of\n`mine` (the default), `department` (the cases that reached one of the user's departments) and\n`client`. A KPI's own `scope` pins it. Counts, durations and totals only, from the client's\nstage history and the fields its KPIs name, read at most once per 5 minutes per client and cut\nto the user on every request: nothing of one user's is kept. Under a preview token (S2-08): the\ndraft's KPIs over the mock cases' history (S3-42), cut to the persona as its case list is.",
         "operationId": "get_kpis_app_kpis_get",
         "parameters": [
           {

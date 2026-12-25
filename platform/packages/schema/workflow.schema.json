@@ -1105,6 +1105,20 @@
       "title": "Broadcast",
       "type": "object"
     },
+    "ByField": {
+      "additionalProperties": false,
+      "properties": {
+        "field": {
+          "description": "A `select` field: a figure per option.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "field"
+      ],
+      "title": "ByField",
+      "type": "object"
+    },
     "Calendar": {
       "additionalProperties": false,
       "description": "Issue 257: the client's working week, for `count: working` SLAs and the dates people see.\nHolidays are data (`app.holidays`), not part of the workflow.",
@@ -1225,6 +1239,287 @@
       "title": "Checks",
       "type": "object"
     },
+    "CleanupTask": {
+      "additionalProperties": false,
+      "description": "A step that undoes a stage's work once the case closes (issue 247).",
+      "properties": {
+        "id": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "performer": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/LevelPerformer"
+            },
+            {
+              "$ref": "#/$defs/InitiatorPerformer"
+            },
+            {
+              "$ref": "#/$defs/FieldAssignee"
+            },
+            {
+              "$ref": "#/$defs/PeopleFromFieldPerformer"
+            },
+            {
+              "$ref": "#/$defs/RolePerformer"
+            }
+          ]
+        },
+        "form": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "show": {
+          "default": [],
+          "description": "Read-only fields from earlier steps shown on this task.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "show_unfilled": {
+          "default": [],
+          "description": "Those of `show` that may not be filled yet when this step opens, e.g. by a step of a stage\nstill running beside (issue 483): each reads \"Not filled yet\" until it is. Without this,\n`show` takes only fields filled before.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "outcomes": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Outcome"
+          },
+          "type": "array"
+        },
+        "approval": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Approval"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "skip_if": {
+          "anyOf": [
+            {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/FieldCondition"
+                },
+                {
+                  "$ref": "#/$defs/SumCondition"
+                },
+                {
+                  "$ref": "#/$defs/CountCondition"
+                },
+                {
+                  "$ref": "#/$defs/AllOf"
+                },
+                {
+                  "$ref": "#/$defs/AnyOf"
+                },
+                {
+                  "$ref": "#/$defs/NotOf"
+                },
+                {
+                  "$ref": "#/$defs/InitiatorAtLeastRule"
+                },
+                {
+                  "$ref": "#/$defs/InitiatorInRule"
+                },
+                {
+                  "$ref": "#/$defs/OutcomeRule"
+                },
+                {
+                  "$ref": "#/$defs/StageRule"
+                },
+                {
+                  "$ref": "#/$defs/RuleOutputRule"
+                },
+                {
+                  "$ref": "#/$defs/LegacyRule"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "route": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Route"
+          },
+          "type": "array"
+        },
+        "sla": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Sla"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Due date, reminders, escalation and breach of the performer's step (#219)."
+        },
+        "priority": {
+          "anyOf": [
+            {
+              "enum": [
+                "low",
+                "normal",
+                "high",
+                "urgent"
+              ],
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/PriorityRule"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "None: Operaton's default, 50 (#250)."
+        },
+        "delegable": {
+          "default": true,
+          "description": "False: nobody may ask a colleague to help with this step (#232).",
+          "type": "boolean"
+        },
+        "draft_visible_to": {
+          "default": "holder",
+          "description": "Who sees the answers saved but not submitted yet (issue 478): `holder` only whoever holds the\nstep, `holder_and_supervisors` also those who may reassign it, `step_group` also the people the\nstep is offered to.",
+          "enum": [
+            "holder",
+            "holder_and_supervisors",
+            "step_group"
+          ],
+          "type": "string"
+        },
+        "on_return": {
+          "default": "previous_answers",
+          "description": "What the form opens with when the step comes back to be done again (issue 474):\n`previous_answers` what was last submitted on it, `latest_values` what the case holds now for\nits fields, `empty` nothing.",
+          "enum": [
+            "previous_answers",
+            "latest_values",
+            "empty"
+          ],
+          "type": "string"
+        },
+        "sets_status": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A key of the flow's `statuses`: the case shows it once the task completes (#231)."
+        },
+        "after": {
+          "default": [],
+          "description": "What this step waits for once the case gets to it (issue 548), as a stage's `after`: steps\nor whole stages of the flow, its own stage's other steps too. The step before it in its lane\nstill comes first: steps that wait only for their own triggers go in lanes of their own. Not in\na for-each or a sub-flow, nor on a watch's, a cleanup or a broadcast step.",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/$defs/StageRef"
+              },
+              {
+                "$ref": "#/$defs/StepRef"
+              },
+              {
+                "$ref": "#/$defs/AnyTrigger"
+              }
+            ]
+          },
+          "type": "array"
+        },
+        "if_not_met": {
+          "anyOf": [
+            {
+              "enum": [
+                "skip",
+                "start",
+                "wait"
+              ],
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/NotMetReject"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "What happens when a trigger in `after` can no longer be met, as a stage's: `skip` this step,\n`start` it anyway, `wait` for someone to start it, or reject the case."
+        },
+        "holds_stage": {
+          "default": true,
+          "description": "False: a side step (issue 507). The case goes on past it as it opens, and its stage ends\nwithout it.",
+          "type": "boolean"
+        },
+        "at_stage_end": {
+          "default": "stay_open",
+          "description": "What happens to a side step still open when its stage ends: it may still be done until the\ncase ends (`stay_open`), it is closed (`close`), or the case waits for it before it completes\n(`move_to_case`).",
+          "enum": [
+            "stay_open",
+            "close",
+            "move_to_case"
+          ],
+          "type": "string"
+        },
+        "undoes": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The step of the stage it undoes, e.g. the payment its refund gives back (issue 525): it\nopens if that step was done, whether or not the stage had finished. Done: it went its normal\nway on (its approval passed); in a for-each, for any item. Null: it opens if the stage had\nfinished."
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "performer"
+      ],
+      "title": "CleanupTask",
+      "type": "object"
+    },
     "CloseControl": {
       "additionalProperties": false,
       "properties": {
@@ -1250,6 +1545,100 @@
         "who"
       ],
       "title": "CloseControl",
+      "type": "object"
+    },
+    "CorrectLevel": {
+      "additionalProperties": false,
+      "description": "A department level (that level and above) that may correct values.",
+      "properties": {
+        "department": {
+          "type": "string"
+        },
+        "level": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "or_above": {
+          "default": false,
+          "description": "Higher levels of the same department may also do the task.",
+          "type": "boolean"
+        },
+        "only": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CorrectOnly"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Unset: every field."
+        }
+      },
+      "required": [
+        "department",
+        "level"
+      ],
+      "title": "CorrectLevel",
+      "type": "object"
+    },
+    "CorrectOnly": {
+      "additionalProperties": false,
+      "description": "The fields an entry of `correct_by` reaches (issue 476): all that any of these names.",
+      "properties": {
+        "fields": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "forms": {
+          "default": [],
+          "description": "The fields on these forms: a step's, or the start form.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "departments": {
+          "default": [],
+          "description": "The fields on the forms these departments fill in: their steps', and the start form of a\nflow they start.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "title": "CorrectOnly",
+      "type": "object"
+    },
+    "CorrectRole": {
+      "additionalProperties": false,
+      "description": "A role whose holders may correct values.",
+      "properties": {
+        "role": {
+          "description": "A role of org.roles: whoever holds it when the task is created.",
+          "type": "string"
+        },
+        "only": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CorrectOnly"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Unset: every field."
+        }
+      },
+      "required": [
+        "role"
+      ],
+      "title": "CorrectRole",
       "type": "object"
     },
     "CountCondition": {
@@ -2612,10 +3001,10 @@
               "items": {
                 "oneOf": [
                   {
-                    "$ref": "#/$defs/LevelPerformer"
+                    "$ref": "#/$defs/CorrectLevel"
                   },
                   {
-                    "$ref": "#/$defs/RolePerformer"
+                    "$ref": "#/$defs/CorrectRole"
                   }
                 ]
               },
@@ -2626,7 +3015,7 @@
             }
           ],
           "default": null,
-          "description": "Who may correct a submitted value (#260). Unset: client admins only."
+          "description": "Who may correct a submitted value (#260), each entry any field or only some (issue 476).\nUnset: client admins, any field."
         },
         "taken_visible_to": {
           "anyOf": [
@@ -3337,7 +3726,7 @@
     },
     "Kpi": {
       "additionalProperties": false,
-      "description": "A number the client app shows (blueprint \u00a712), computed in the client's database from\nstage milestones: never SQL. `count`: cases reaching `to` (its first completed run) in the\nperiod; `duration`: days from `from` starting to `to` completing, per case reaching `to`;\n`open`: cases still running at the period's end; `overdue`: of those, cases longer in an\nopen stage than its `sla_days`; `stage_duration`: days a stage run takes, overall and per\nstage.",
+      "description": "A number the client app shows (blueprint \u00a712), computed in the client's database from\nstage milestones and field values: never SQL. `count`: cases reaching `to` (its first\ncompleted run) in the period; `duration`: days from `from` starting to `to` completing, per\ncase reaching `to`; `open`: cases still running at the period's end; `overdue`: of those,\ncases longer in an open stage than its `sla_days`; `stage_duration`: days a stage run takes,\noverall and per stage; `sum`, `average` (issue 457): `field` added up or averaged over the\ncases open at the period's end, or with `to` over those reaching it in the period.",
       "properties": {
         "key": {
           "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
@@ -3354,7 +3743,9 @@
             "count",
             "open",
             "overdue",
-            "stage_duration"
+            "stage_duration",
+            "sum",
+            "average"
           ],
           "type": "string"
         },
@@ -3380,7 +3771,38 @@
             }
           ],
           "default": null,
-          "description": "Stage key the measurement ends at (`count`, `duration`)."
+          "description": "Stage key the measurement ends at (`count`, `duration`; optional for `sum`, `average`)."
+        },
+        "field": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The number `sum` and `average` read, a case's latest value (one without counts for\nneither). Only people whose level sees the field get the KPI, as for `by`'s."
+        },
+        "by": {
+          "anyOf": [
+            {
+              "enum": [
+                "department",
+                "status"
+              ],
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/ByField"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "`sum`, `average`: also a figure per department the case is in now (a case in two counts in\nboth), per business status, or per option of a select field."
         },
         "flow": {
           "anyOf": [
@@ -5987,9 +6409,9 @@
         },
         "cleanup": {
           "default": [],
-          "description": "Steps that undo this stage's work if the case closes (or is rejected or withdrawn) after the\nstage finished, e.g. refund a deposit (issue 247). Each stage's steps run in order; the cleanup\nof every finished stage opens at the same time, and the case ends once all are done. A stage\nstill running at the close gets none; a stage an `end_stage` reject ended did finish, so it\ngets its cleanup; a stage that ran twice (moved back) gets it twice. A flow's own stages\nonly, and a cleanup step can't close the case or end a stage.",
+          "description": "Steps that undo this stage's work if the case closes (or is rejected or withdrawn) after the\nstage finished, e.g. refund a deposit (issue 247). Each stage's steps run in order; the cleanup\nof every finished stage opens at the same time, and the case ends once all are done. A stage\nstill running at the close gets only the steps that name a step it did (`undoes`, issue 525);\na stage an `end_stage` reject ended did finish, so it gets its cleanup; a stage that ran twice\n(moved back) gets it twice, or once where a step has `undoes`. A flow's own stages\nonly, and a cleanup step can't close the case or end a stage. It is a step like any other: a\n`skip_if` leaves it out when there is nothing to undo, e.g. no token was paid (issue 524).",
           "items": {
-            "$ref": "#/$defs/Task"
+            "$ref": "#/$defs/CleanupTask"
           },
           "type": "array"
         }
