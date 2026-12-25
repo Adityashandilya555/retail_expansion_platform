@@ -1,0 +1,22 @@
+id: 85-flow-a-step-nobody-waits-for
+area: flow
+mode: edit
+start:
+  template: matrix-retail
+turns:
+- |-
+  In NSO, floating the launch communications shouldn't hold anybody up. The readiness checks go on
+  and Launch validation can start without it. But a site isn't finished until the communications
+  are out, even if everything else is done. Nothing else changes.
+expect:
+# issue 507: a step its stage doesn't wait for, and the case does
+- path: _tasks[id=nso_comms].holds_stage
+  equals: false
+- path: _tasks[id=nso_comms].at_stage_end
+  equals: move_to_case
+- path: flows[].stages[key=launch].after[]
+  equals: nso
+- valid: true
+forbid:
+- remove_task
+keep_tasks: true
