@@ -1399,8 +1399,10 @@ class NewField(_Edit):
     `min_date`, `max_date` (date: `"today"`, an offset like `"-P7D"` or `{"field": <date
     field>}`). `must_be`: the only answers accepted, on a field that is required (yes_no `["yes"]`,
     select: option ids, checklist `["yes"]`: every item ticked, multi_select: the options that must
-    be ticked), with its own `message`. line_items: `min_rows`, and `columns` with checks on each
-    row, e.g. `{"columns": {"amount": {"min": 0}, "label": {"min_length": 1}}}`."""
+    be ticked), with its own `message`; it holds for every decision button, Reject too. line_items:
+    `min_rows` (an optional table may still be left empty: make it `required` too when there must be
+    some), and `columns` with checks on each row, e.g. `{"columns": {"amount": {"min": 0}, "label":
+    {"min_length": 1}}}`."""
     visible_if: dict[str, Any] | None = None
     """Shown only when this rule holds over fields of the same form, as a task's skip_if, e.g.
     `{"field": "msme_registered", "op": "is_true"}`; hidden, it is never required and its value
@@ -1473,8 +1475,10 @@ class FieldChanges(_Edit):
     `min_date`, `max_date` (date: `"today"`, an offset like `"-P7D"` or `{"field": <date
     field>}`). `must_be`: the only answers accepted, on a field that is required (yes_no `["yes"]`,
     select: option ids, checklist `["yes"]`: every item ticked, multi_select: the options that must
-    be ticked), with its own `message`. line_items: `min_rows`, and `columns` with checks on each
-    row, e.g. `{"columns": {"amount": {"min": 0}, "label": {"min_length": 1}}}`."""
+    be ticked), with its own `message`; it holds for every decision button, Reject too. line_items:
+    `min_rows` (an optional table may still be left empty: make it `required` too when there must be
+    some), and `columns` with checks on each row, e.g. `{"columns": {"amount": {"min": 0}, "label":
+    {"min_length": 1}}}`."""
     visible_if: dict[str, Any] | None
     """Shown only when this rule holds over fields of the same form, as a task's skip_if, e.g.
     `{"field": "msme_registered", "op": "is_true"}`; hidden, it is never required and its value

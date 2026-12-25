@@ -1705,9 +1705,11 @@ class FieldValidate(ValueChecks):
     must_be: Annotated[list[str], Field(min_length=1)] | None = None
     """The answers it accepts (issue 479); the field is required, now or by a rule. yes_no: `yes`
     or `no`. select: option ids. checklist: what every item is answered, of `yes`, `no`, `na`
-    (`["yes"]`: all ticked). multi_select: the options that must be ticked."""
+    (`["yes"]`: all ticked). multi_select: the options that must be ticked. On a step with decision
+    buttons it holds for every button, one that rejects included."""
     min_rows: Annotated[int, Field(ge=1, le=1000)] | None = None
-    """line_items: the fewest rows."""
+    """line_items: the fewest rows, once it has any: an optional table may still be left empty, so
+    make the field `required` too when there must be some."""
     columns: ColumnChecks | None = None
     """line_items: checks on each row's label and amount."""
 

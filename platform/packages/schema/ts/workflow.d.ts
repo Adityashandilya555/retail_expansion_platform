@@ -2105,11 +2105,13 @@ export interface FieldValidate {
   /**
    * The answers it accepts (issue 479); the field is required, now or by a rule. yes_no: `yes`
    * or `no`. select: option ids. checklist: what every item is answered, of `yes`, `no`, `na`
-   * (`["yes"]`: all ticked). multi_select: the options that must be ticked.
+   * (`["yes"]`: all ticked). multi_select: the options that must be ticked. On a step with decision
+   * buttons it holds for every button, one that rejects included.
    */
   must_be?: [string, ...string[]] | null;
   /**
-   * line_items: the fewest rows.
+   * line_items: the fewest rows, once it has any: an optional table may still be left empty, so
+   * make the field `required` too when there must be some.
    */
   min_rows?: number | null;
   /**
