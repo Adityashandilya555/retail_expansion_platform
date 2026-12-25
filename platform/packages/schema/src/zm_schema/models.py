@@ -1181,6 +1181,10 @@ class StartCase(_Model):
     """Child start-form field <- field of this case filled before the step."""
     wait: bool = False
     """True: the stage waits until the opened case ends, then routes on `<step>_result`."""
+    limit: Annotated[int, Field(ge=1, le=100)] | None = None
+    """At most this many cases of `flow` in one chain of cases that open each other (issue 487);
+    needed where flows do. Past it the step opens none and the case goes on; with `wait` its result
+    is `withdrawn`."""
 
 
 class TimeoutTo(_Model):

@@ -114,6 +114,7 @@ def lane_ids(block: Doc) -> list[list[str]]:
 
 
 SIGNOFF = "nso_signoff_lanes"
+NO_NOC = {"not": {"field": "lic_fire_noc", "op": "is_true"}}
 BIG = {"field": "site_name", "op": "is_set"}
 DECISION = {
     "key": "big",
@@ -746,10 +747,10 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         "set_routes",
         {
             "task_id": "legal_licensing",
-            "routes": [{"when": BIG, "to": "legal_agreement", "label": "Redo the agreement"}],
+            "routes": [{"when": NO_NOC, "to": "legal_agreement", "label": "Redo the agreement"}],
         },
         lambda d: task(d, "legal_licensing")["route"],
-        [{"when": BIG, "to": "legal_agreement", "label": "Redo the agreement"}],
+        [{"when": NO_NOC, "to": "legal_agreement", "label": "Redo the agreement"}],
     ),
     (
         "set_outcomes",

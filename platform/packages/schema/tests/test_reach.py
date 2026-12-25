@@ -547,3 +547,351 @@ def test_a_draft_with_none_of_these_keeps_the_ids_it_had() -> None:
     assert set(ids(d)) - set(ids(d, "send_back")) == {
         "flow:main:normal", "lane:main:s:p:0", "lane:main:s:p:1", "reject:t:reject_case",
     }  # fmt: skip
+
+
+# --- a route back no case gets out of (issue 487) -------------------------------------------------
+
+
+def endless(d: dict[str, Any]) -> list[str]:
+    from zm_schema import validate
+
+    found = validate(d)
+    assert all("sent back every time" in e.message for e in found), found
+    return [e.path for e in found]
+
+
+def back(when: Any, to: str = "a") -> list[dict[str, Any]]:
+    return [{"when": when, "to": to, "label": "Again"}]
+
+
+ROUTE = "flows[0].stages[0].tasks[{}].route[{}].to"
+
+
+def test_a_route_back_must_read_what_the_loop_changes() -> None:
+    """`amount` is filled on the start form, `later` by the form `more`."""
+    later = {"field": "later", "op": "gt", "value": 9}
+    d = doc(stage("s", task("a"), task("t", route=back(over(9))), task("z")))
+    assert endless(d) == [ROUTE.format(1, 0)]
+    assert endless(doc(stage("s", task("t", route=back(over(9), "t")), task("z")))) == [
+        ROUTE.format(0, 0)
+    ]
+    # a step of the loop fills it again: the first one, or the one that routes
+    assert endless(doc(stage("s", task("a", form="more"), task("t", route=back(later))))) == []
+    assert endless(doc(stage("s", task("a"), task("t", form="more", route=back(later))))) == []
+    # filled before the loop only
+    d = doc(stage("s", task("b", form="more"), task("a"), task("t", route=back(later))))
+    assert endless(d) == [ROUTE.format(2, 0)]
+    # on: a way forward is no loop
+    assert endless(doc(stage("s", task("t", route=back(over(9), "z")), task("a"), task("z")))) == []
+
+
+def test_an_earlier_route_that_changes_ends_the_loop_a_later_one_does_not() -> None:
+    later = {"when": {"field": "later", "op": "gt", "value": 9}, "to": "z", "label": "On"}
+    north = back(over(9))[0]
+    steps = [task("a", form="more"), task("z")]
+    d = doc(stage("s", steps[0], task("t", route=[later, north]), task("u"), steps[1]))
+    assert endless(d) == []
+    d = doc(stage("s", steps[0], task("t", route=[north, later]), task("u"), steps[1]))
+    assert endless(d) == [ROUTE.format(1, 0)]
+
+
+def test_a_loop_behind_rules_on_many_fields_is_left_undecided() -> None:
+    """Greptile on #612: five values each of twelve fields would take hours to try."""
+    d = doc(stage("s", task("a"), task("t", route=back(over(9))), task("z")))
+    keys = [f"n{i}" for i in range(12)]
+    d["fields"] |= {k: {"type": "number", "label": k, "required": True} for k in keys}
+    d["forms"]["start"]["sections"][0]["rows"] += [[{"field": k}] for k in keys]
+    assert endless(d) == [ROUTE.format(1, 0)]
+    every = {"all": [{"field": k, "op": "gte", "value": 0} for k in keys]}
+    branch = {"when": every, "label": "All", "steps": [task("b")]}
+    choice = {"key": "d", "name": "D", "branches": [branch]}
+    d["flows"][0]["stages"][0]["tasks"].insert(0, choice)
+    assert endless(d) == []
+
+
+def test_another_way_out_of_the_loop_is_enough() -> None:
+    """A button past the step that routes, or a branch or skip rule that reads a new answer. To
+    close the case is no way out: it never gets on."""
+    route = back(over(9))
+    ok = {"id": "ok", "label": "OK"}
+
+    def with_button(to: str) -> dict[str, Any]:
+        a = task("a", outcomes=[ok, {"id": "x", "label": "X", "to": to}])
+        return doc(stage("s", a, task("t", route=route), task("z")))
+
+    assert endless(with_button("z")) == []
+    assert endless(with_button("@end")) == []
+    assert endless(with_button("@close")) == [ROUTE.format(1, 0)]
+    # a button whose own route leads out (issue 496): whoever chooses it may do so the next time
+    leads = [{"label": "Out", "outcome": "x", "when": over(5), "to": "z"}]
+    a = task("a", outcomes=[ok, {"id": "x", "label": "X"}], route=leads)
+    assert endless(doc(stage("s", a, task("t", route=route), task("z")))) == []
+    again = {"outcome": {"task": "a", "is": "no"}}
+    a = task("a", outcomes=[ok, {"id": "no", "label": "No"}])
+    assert endless(doc(stage("s", a, task("t", skip_if=again, route=route), task("z")))) == []
+    d = doc(stage("s", a, task("t", skip_if=over(99), route=route), task("z")))
+    assert endless(d) == [ROUTE.format(1, 0)]  # the skip rule's answer never changes either
+    choice = {
+        "key": "d",
+        "name": "D",
+        "branches": [{"when": again, "label": "No", "steps": [task("t", route=route)]}],
+    }
+    assert endless(doc(stage("s", a, choice, task("z")))) == []
+
+
+def test_the_deadline_of_the_step_that_routes_is_a_way_out() -> None:
+    """Greptile on #612: left open until it is late, the stage ends, and the case goes on."""
+
+    def late(do: str, *before: Any, **breach: Any) -> list[str]:
+        sla = {"due": "P5D", "on_breach": {"do": do, "after": "PT0S", **breach}}
+        t = task("t", route=back(over(9)), sla=sla)
+        return endless(doc(stage("s", *before, task("a"), t, task("z"))))
+
+    yes = [ROUTE.format(1, 0)]
+    assert late("end_stage") == []
+    assert late("close_case") == late("reject_case") == yes  # never gets on
+    assert late("send_back", to="a") == yes  # round again
+    # back to a step before the loop: only round again too, unless that one changes something
+    yes = [ROUTE.format(2, 0)]
+    assert late("send_back", task("b"), to="b") == yes
+    d = doc(stage("s", task("b"), task("a"), task("t"), task("z")))
+    form = copy.deepcopy(d["forms"]["start"])
+    sla = {"due": "P5D", "on_breach": {"do": "send_back", "after": "PT0S", "to": "b"}}
+    d["flows"][0]["stages"][0]["tasks"][2] |= {"route": back(over(9)), "sla": sla}
+    assert endless(d) == yes
+    d["forms"]["again"] = form
+    d["flows"][0]["stages"][0]["tasks"][0]["form"] = "again"
+    assert endless(d) == []
+    out = [{"id": "on", "label": "On"}, {"id": "out", "label": "Out", "to": "z"}]
+    assert late("send_back", task("b", outcomes=out), to="b") == []
+
+
+def test_a_route_that_ends_the_stage_is_a_way_out_one_that_ends_the_case_is_none() -> None:
+    """Issue 495: as a button's `@end`, `@close` and `@reject`."""
+    later = {"field": "later", "op": "gt", "value": 9}
+
+    def on_the_way(when: Any, to: str) -> list[str]:
+        a = task("a", form="more", route=[{"when": when, "to": to, "label": "Out"}])
+        return endless(doc(stage("s", a, task("t", route=back(over(9))), task("z"))))
+
+    yes = [ROUTE.format(1, 0)]
+    assert on_the_way(later, "@end") == []
+    assert on_the_way(later, "@close") == on_the_way(later, "@reject") == yes
+    for to in ("@end", "@close", "@reject"):  # its answer never changes
+        assert on_the_way(over(99), to) == yes
+        assert on_the_way(over(5), to) == []  # the case ends before it is sent back
+        # the same for one tried before the route back
+        for when, found in ((over(99), [ROUTE.format(1, 1)]), (over(5), [])):
+            first = {"when": when, "to": to, "label": "Out"}
+            t = task("t", route=[first, *back(over(9))])
+            assert endless(doc(stage("s", task("a"), t, task("z")))) == found
+
+
+def test_what_runs_beside_the_loop_may_end_it() -> None:
+    """Another stage at the same time, or another lane, fills what the rule waits for."""
+    wait = {"field": "later", "op": "gt", "value": 9}
+    loop = [task("a"), task("t", route=back(wait))]
+    other = stage("o", task("f", form="more"), after=["b"])
+    d = doc(stage("s", *loop, after=["b"]), other, stage("b", task("g", form="more")))
+    assert endless(d) == []
+    d["flows"][0]["stages"][1]["after"] = ["s"]  # after the loop: too late
+    assert endless(d) == [ROUTE.format(1, 0)]
+    lanes = {"key": "p", "lanes": [loop, [task("f", form="more")]]}
+    assert endless(doc(stage("s", task("g", form="more"), lanes, task("z")))) == []
+
+
+def test_a_route_no_case_takes_is_no_loop() -> None:
+    """Greptile on #612: the start form asks for 0 or more, so nothing is ever sent back."""
+    d = doc(stage("s", task("a"), task("t", route=back(over(0, "lt"))), task("z")))
+    assert endless(d) == []
+    d["fields"]["amount"] = {"type": "number", "label": "Amount", "required": True}
+    assert endless(d) == [ROUTE.format(1, 0)]
+
+
+def test_a_loop_is_only_one_when_some_case_can_go_round_it_for_good() -> None:
+    """An error that stops a publish: when no case is found that goes round, it isn't said."""
+    big, small = over(9), over(5, "lte")
+    on = {"when": small, "to": "t", "label": "Small"}
+    loop = [task("a"), task("t", route=back(big)), task("z")]
+    assert endless(doc(stage("s", *loop))) == [ROUTE.format(1, 0)]
+    # only a small amount gets to `t`, and only a big one is sent back
+    other = {"when": over(5), "to": "z", "label": "Big"}
+    assert endless(doc(stage("s", task("a", route=[other]), *loop[1:]))) == []
+    d = doc(stage("s", task("a", route=[on, other]), *loop[1:]))
+    assert endless(d) == []
+    # a big one never leaves the stage before
+    closes = {"key": "w", "when": over(5), "then": {"close_case": True}}
+    d = doc(stage("b", task("f"), watch=[closes]), stage("s", *loop, after=["b"]))
+    assert endless(d) == []
+    d["flows"][0]["stages"][0]["watch"][0]["when"] = over(50)
+    assert endless(d) == ["flows[0].stages[1].tasks[1].route[0].to"]
+    # or its result keeps a big one out of this one
+    d["flows"][0]["stages"][0] |= {"watch": [], "run_if": big}
+    d["flows"][0]["stages"][1]["after"] = [{"stage": "b", "needs": "ended"}]
+    d["flows"][0]["stages"][1]["run_if"] = {"stage": "b", "is": "skipped"}
+    assert endless(d) == []
+    d["flows"][0]["stages"][1]["run_if"]["is"] = "completed"
+    assert endless(d) == ["flows[0].stages[1].tasks[1].route[0].to"]
+    # sent back, it takes a way out that was not on its way there
+    out = task("a", route=[{"when": big, "to": "z", "label": "Out"}])
+    first = task("f", route=[{"when": over(0, "gte"), "to": "t", "label": "On"}])
+    assert endless(doc(stage("s", first, out, *loop[1:]))) == []
+    out["route"][0]["when"] = over(99)
+    assert endless(doc(stage("s", first, out, *loop[1:]))) == [ROUTE.format(2, 0)]
+    # a watch on the same amount ends it at once
+    for then in ({"end_stage": True}, {"close_case": True}):
+        watch = [{"key": "w", "when": over(5), "then": then}]
+        assert endless(doc(stage("s", *loop, watch=watch))) == []
+
+
+def test_a_loop_is_found_whatever_its_stage_waits_for() -> None:
+    """0advia on #612: with an `any` (issue 547) the check gave up, as if there were no loop."""
+    loop = [task("a"), task("t", route=back(over(9))), task("z")]
+    before = [stage(k, task(f"in_{k}")) for k in ("p", "q", "r")]
+    yes = ["flows[0].stages[3].tasks[1].route[0].to"]
+    step = {"stage": "q", "step": "in_q"}
+    for after in (
+        ["p"],
+        [step],
+        [{"any": ["p", "q"]}],
+        [{"any": ["p", step, "r"], "at_least": 2}],
+        ["r", {"any": ["p", step]}],
+    ):
+        assert endless(doc(*before, stage("s", *loop, after=after))) == yes, after
+        # a step of the loop, or the one that routes, may wait too (issue 548)
+        for n in (0, 1):
+            steps = copy.deepcopy(loop)
+            for how in ({}, {"if_not_met": "skip"}):
+                steps[n] |= {"after": after, **how}
+                assert endless(doc(*before, stage("s", *steps))) == yes, (n, after, how)
+    # one of them may fill what the rule reads while the case goes round
+    later = {"field": "later", "op": "gt", "value": 9}
+    loop[1]["route"] = back(later)
+    before[1]["tasks"][0]["form"] = "more"
+    assert endless(doc(*before, stage("s", *loop, after=[{"any": ["p", "q"]}]))) == []
+
+
+def test_a_case_whose_trigger_fails_gets_to_no_loop() -> None:
+    """Only a small amount runs `b`, and only a big one is sent back in what waits for it."""
+    small = stage("b", task("f"), run_if=over(5, "lte"))
+    loop = [task("a"), task("t", route=back(over(9))), task("z")]
+    yes = "flows[0].stages[{}].tasks[1].route[0].to"
+    other = stage("o", task("g"), run_if=over(5, "lte"))
+    for after, stages in ((["b"], [small]), ([{"any": ["b", "o"]}], [small, other])):
+        n = len(stages)
+        for how, found in (("skip", []), ({"reason": "No"}, []), ("start", [yes.format(n)])):
+            d = doc(*stages, stage("s", *loop, after=after, if_not_met=how))
+            assert endless(d) == found, (after, how)
+        # the same for a step on the way there: skipped, it isn't done, and the case goes on
+        steps = [task("a", after=after, if_not_met="skip"), *loop[1:]]
+        d = doc(*stages, stage("s", *steps, after=[{"stage": "b", "needs": "ended"}]))
+        assert endless(d) == ([yes.format(n)] if n == 1 else [])
+
+
+def test_a_step_whose_trigger_cannot_fail_is_not_skipped() -> None:
+    """`x` lets no big amount on to the loop."""
+    out = [{"when": over(9), "to": "z", "label": "Out"}]
+    x = task("x", after=["b"], if_not_met="skip", route=out)
+    loop = [task("a"), task("t", route=back(over(9))), task("z")]
+    assert endless(doc(stage("b", task("f")), stage("s", x, *loop))) == []
+
+
+def test_what_a_step_waits_for_is_not_taken_as_still_empty() -> None:
+    """Once `a` opens, `o` has filled `later` with less than 5, or closed the case."""
+    small = {"when": {"field": "later", "op": "lt", "value": 5}, "label": "Small"}
+    waits = task("a", after=[{"stage": "o", "step": "m"}], route=[{**small, "to": "z"}])
+    d = doc(
+        stage(
+            "o",
+            task("f", form="more", route=[{**small, "to": "m"}]),
+            task("y", outcomes=[{"id": "stop", "label": "Stop", "to": "@close"}]),
+            task("m"),
+        ),
+        stage("s", waits, task("b"), task("t", route=back(over(9), "b")), task("z")),
+    )
+    assert endless(d) == []
+
+
+def test_a_mistake_in_the_loop_check_is_no_missing_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    from zm_schema import reach
+
+    d = doc(stage("s", task("a"), task("t", route=back(over(9))), task("z")))
+
+    def broken(*_: Any) -> Any:
+        raise TypeError("a mistake")
+
+    monkeypatch.setattr(reach._Trip, "_next", broken)
+    with pytest.raises(TypeError, match="a mistake"):
+        endless(d)
+
+
+def test_a_loop_on_an_answer_no_form_takes_is_left_alone() -> None:
+    from zm_schema import validate
+
+    def draft(when: Any, **field: Any) -> dict[str, Any]:
+        d = doc(stage("s", task("a"), task("t", route=back(when)), task("z")))
+        d["fields"]["xx"] = {"label": "X", "required": True, **field}
+        d["forms"]["start"]["sections"][0]["rows"].append([{"field": "xx"}])
+        return d
+
+    yes = [ROUTE.format(1, 0)]
+    rate = {"field": "xx", "op": "gt", "value": 100}
+    assert endless(draft(rate, type="percent")) == []
+    assert endless(draft({**rate, "value": 90}, type="percent")) == yes
+    code = {"field": "xx", "op": "eq", "value": "abc"}
+    assert endless(draft(code, type="text", validate={"pattern": "[A-Z]+"})) == []
+    for bad in ("[", "(a+)+b"):  # validation names it: it neither stops this check nor holds it up
+        slow = {**code, "value": "a" * 40}
+        found = validate(draft(slow, type="text", validate={"pattern": bad}))
+        assert [e.path for e in found] == ["fields.xx.validate.pattern"]
+    assert endless(draft(code, type="text")) == yes
+    options = [{"id": "a", "label": "A"}]
+    no_a = {"not": {"field": "xx", "op": "contains", "value": "a"}}
+    assert endless(draft(no_a, type="multi_select", options=options)) == []
+    options = [*options, {"id": "b", "label": "B"}]
+    assert endless(draft(no_a, type="multi_select", options=options)) == yes
+    # a total can't be followed, nor a field that some cases aren't asked for
+    total = {"sum": "xx", "op": "gt", "value": 9}
+    assert endless(draft(total, type="line_items")) == []
+    asked = {"visible_if": over(5, "lt")}
+    assert endless(draft({**rate, "value": 90}, type="percent", **asked)) == []
+
+
+def test_a_watch_that_ends_the_stage_is_a_way_out() -> None:
+    """Greptile on #612: when it reads what the loop fills. To close the case never gets on."""
+    later = {"field": "later", "op": "gt", "value": 9}
+
+    def watched(when: Any, **then: Any) -> dict[str, Any]:
+        steps = [task("a", form="more"), task("t", route=back(over(9))), task("z")]
+        return doc(stage("s", *steps, watch=[{"key": "w", "when": when, "then": then}]))
+
+    assert endless(watched(later, end_stage=True)) == []
+    assert endless(watched(later, close_case=True)) == [ROUTE.format(1, 0)]
+    assert endless(watched(over(99), end_stage=True)) == [ROUTE.format(1, 0)]
+
+
+def test_a_rule_table_answers_anew_only_when_an_input_does() -> None:
+    table = {
+        "name": "Size",
+        "inputs": ["later"],
+        "outputs": [{"key": "again", "type": "text"}],
+        "rows": [
+            {"when": [{"op": "gt", "value": 9}], "then": {"again": "yes"}},
+            {"when": [{"op": "any"}], "then": {"again": "no"}},
+        ],
+    }
+    when = {"rule": "size", "output": "again", "is": "yes"}
+    look = {"id": "look", "name": "Look", "rule": "size"}
+    steps = [task("a"), look, task("t", route=back(when)), task("z")]
+    d = doc(stage("s", task("f", form="more"), *steps))
+    d["rules"] = {"size": table}
+    assert endless(d) == [ROUTE.format(3, 0)]
+    d["flows"][0]["stages"][0]["tasks"][1]["form"] = "more"  # `a`, in the loop
+    assert endless(d) == []
+
+
+def test_a_published_loop_still_deploys() -> None:
+    from zm_schema import validate
+
+    d = doc(stage("s", task("a"), task("t", route=back(over(9))), task("z")))
+    assert validate(d, rules=False) == []
