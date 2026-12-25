@@ -101,7 +101,11 @@ def workflow() -> dict[str, Any]:
         }
         for name, (to, _) in LATE.items()
     ]
-    handed = flow("handed", [{"key": "all", "tasks": [{"key": "each", "lanes": [[t] for t in late]}]}], "DH-{seq:4}")
+    handed = flow(
+        "handed",
+        [{"key": "all", "tasks": [{"key": "each", "lanes": [[t] for t in late]}]}],
+        "DH-{seq:4}",
+    )
     handed["start"]["form"] = "handed"
     handed["escalate_to"] = [{"role": "fixer"}, {"role": "auditor"}]
     handed["escalate_action"] = "reassign"
