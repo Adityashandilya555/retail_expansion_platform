@@ -327,7 +327,8 @@ Everyone = dict[UUID, tuple[tasks.Candidate, dict[str, int], set[str], dict[str,
 
 
 async def people(ctx: ClientContext) -> Everyone:
-    """Every active person with their levels, roles and regions (issue 256), by name."""
+    """Every active person with their levels, roles (those of whoever they cover today too, as
+    `tasks.person`) and regions (issue 256), by name."""
     async with ctx.db.connect() as conn:
         rows = (
             await conn.execute(
@@ -335,7 +336,9 @@ async def people(ctx: ClientContext) -> Everyone:
                     "select u.id, u.name, u.email, m.department, m.level, m.region, h.role"
                     " from app.users u"
                     " left join app.memberships m on m.user_id = u.id"
-                    " left join app.role_holders h on h.user_id = u.id"
+                    " left join app.role_holders h on h.user_id = u.id or h.user_id in"
+                    " (select user_id from app.away where cover = u.id"
+                    " and current_date between starts_on and ends_on)"
                     " where u.status = 'active' and not u.is_system order by u.name, u.email"
                 )
             )
@@ -826,11 +829,13 @@ async def _reassign(
         # every running instance of the case holds its own copy of a field (`operaton:in
         # variables="all"`), and a stage copies all of its variables back to the root when it
         # ends: each one gets the new value, or a parallel stage ending later would bring the
-        # old person back
+        # old person back; so do their groups, for the rule tables that read them (issue 498)
+        workflow = moves[0].view.release.workflow
+        sent = await tasks.groups_too(ctx, workflow, dict.fromkeys(fields, new))
         for instance in await ctx.operaton.find_instances({"businessKey": case.code}):
-            for name in fields:
+            for name, value in sent.items():
                 before = await ctx.operaton.variable(instance["id"], name)
-                await ctx.operaton.set_variables(instance["id"], {name: new})
+                await ctx.operaton.set_variables(instance["id"], {name: value})
                 done.changed.append((instance["id"], name, before))
     # the rows, in one short transaction once the engine has everything
     async with conn.begin():

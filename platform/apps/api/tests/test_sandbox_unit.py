@@ -1394,3 +1394,22 @@ def test_a_trigger_is_read_as_its_stage_starts(seen: list[dict], want: str | Non
     for _ in list(seen):
         asyncio.run(case.watch_triggers())
     assert case.triggers == ([f"b:a:sign:{want}"] if want else [])
+
+
+def test_explain_says_what_a_table_collects_and_which_documents_a_step_asks_for() -> None:
+    who = {"department": "d", "level": 1}
+    step = {"id": "up", "name": "Upload", "performer": who, "documents_from": "papers"}
+    rule = {"id": "find", "name": "Find", "rule": "needed"}
+    wf = copy.deepcopy(CONNECTED)
+    wf["flows"][0] |= {"name": "F", "start": {"performers": [who], "form": "s"}}
+    wf["flows"][0]["stages"][0]["tasks"] = [rule, step]
+    wf["org"] = {"departments": [{"key": "d", "name": "D", "levels": [{"n": 1, "name": "L"}]}]}
+    wf["fields"]["papers"] = {"type": "multi_select", "label": "Licences needed", "options": []}
+    wf["rules"] = {"needed": {"name": "N", "hit": "collect", "into": "papers", "ask": who}}
+    said = sandbox.explain(wf, "f")
+    assert (
+        "Licences needed gets the list of what is given by every row of needed that matches."
+        in said
+    )
+    assert "matches, D L1 gives it." in said
+    assert "asks only for the documents named in Licences needed" in said

@@ -92,6 +92,7 @@ class FakeDb:
         self.ids = 0
         self.admin = False
         self.control: str | None = None  # the case's last hold or resume
+        self.locked = False
 
     @asynccontextmanager
     async def connect(self) -> Any:
@@ -122,6 +123,9 @@ class FakeDb:
                 if "delete from app.events_inbox" in sql:
                     db.inbox = {k: r for k, r in db.inbox.items() if r["id"] != params["id"]}
                     return Res()
+                if sql == "select 1 from app.cases where id = :c for no key update":
+                    db.locked = True
+                    return Res(1)
                 if "from app.case_controls" in sql:
                     return Res(db.control)
                 if "from app.events_inbox" in sql:
@@ -154,6 +158,8 @@ class FakeDb:
                     return Res()
                 if "select workflow, routing_vars from app.releases" in sql:
                     return Res(SimpleNamespace(workflow=WORKFLOW, routing_vars=ROUTING))
+                if "select workflow, forms from app.releases" in sql:
+                    return Res(SimpleNamespace(workflow=WORKFLOW, forms={}))
                 if "select workflow from app.releases" in sql:
                     return Res(WORKFLOW)
                 raise AssertionError(sql)
@@ -256,6 +262,19 @@ def test_a_signed_delivery_saves_the_values_as_the_system_user_then_moves_the_ca
         ("zm_vendor_signed", "MX-0001", {"vendor_signed_on": "2026-12-01"})
     ]
     assert ctx.db.inbox["vendor_signed", "d1"]["status"] == "matched"
+
+
+def test_the_case_is_held_before_its_values_are_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Codex on #622: a step saved meanwhile would leave a computed value of the old ones."""
+    ctx, held = context(HMAC), []
+
+    async def follow(conn: Any, case: Any, key: str, values: Any, *_: Any) -> Any:
+        held.append(ctx.db.locked)
+        return values
+
+    monkeypatch.setattr(hooks.tasks, "follow", follow)
+    assert post(ctx, SIGNED).status_code == 202
+    assert held == [True]
 
 
 def test_the_same_delivery_twice_is_ignored() -> None:
@@ -462,6 +481,25 @@ def test_mark_received_is_409_when_nothing_waits_and_422_for_a_bad_value(person:
         received(context(None), {"vendor_signed_on": 5})
     with pytest.raises(FormInvalid):  # not a field of the event
         received(context(None), {"site_name": "x"})
+
+
+def test_a_received_value_is_held_to_the_cases_limits(
+    person: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue 480: the vendor can't sign before the date an earlier step filled."""
+    fields = WORKFLOW["fields"]
+    signed = {**fields["vendor_signed_on"], "validate": {"min_date": {"field": "agreed_on"}}}
+    monkeypatch.setitem(fields, "vendor_signed_on", signed)
+    monkeypatch.setitem(fields, "agreed_on", {"type": "date", "label": "Agreed on"})
+
+    async def latest(_: Any, __: Any, asked: list[str]) -> dict[str, Any]:
+        return dict.fromkeys(asked, "2026-12-02")
+
+    monkeypatch.setattr(tasks, "latest_values", latest)
+    with pytest.raises(FormInvalid) as e:
+        received(context(None), {"vendor_signed_on": "2026-12-01"})
+    assert [x.message for x in e.value.errors] == ["On or after 2026-12-02"]
+    assert received(context(None), {"vendor_signed_on": "2026-12-02"}).event == "vendor_signed"
 
 
 def test_mark_received_404s_an_event_the_flow_doesnt_wait_for(person: Any) -> None:

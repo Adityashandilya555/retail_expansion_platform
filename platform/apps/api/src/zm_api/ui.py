@@ -13,7 +13,7 @@ release published before #170 gets it too.
 """
 
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel
 
@@ -133,6 +133,8 @@ class UiFlow(BaseModel):
     those placed on its start form and its steps' forms."""
     statuses: list[UiStatus] = []
     """The flow's business statuses in flow order: the case table's status filter offers each."""
+    status_from: Literal["last_change", "highest_rank", "per_department"] = "highest_rank"
+    """`per_department`: the case page and lists show each department's status (issue 465)."""
 
 
 class AppUi(BaseModel):
@@ -285,6 +287,7 @@ def visible_ui(
             start_form=start_form(release, f.key, levels, groups),
             document_fields=document_fields(wf, f, hidden),
             statuses=[UiStatus(key=x.key, label=x.label) for x in f.statuses],
+            status_from=f.status_from,
         )
         for f in wf.flows
     ]

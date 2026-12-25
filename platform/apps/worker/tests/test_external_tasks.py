@@ -2,12 +2,18 @@
 engine and the database do for real runs in packages/compiler/tests/test_deploy.py (integration)."""
 
 import asyncio
+import copy
+import os
 import uuid
 from collections import Counter
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
+import psycopg
 import pytest
+from sqlalchemy.ext.asyncio import create_async_engine
 
 from zm_api.errors import FieldError, FormInvalid, NotFound
 from zm_api.operaton import OperatonError
@@ -79,12 +85,16 @@ class World:
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.engine = Engine()
-        self.ctx = SimpleNamespace(operaton=self.engine, client=SimpleNamespace(slug="pilot"))
+        self.ctx = SimpleNamespace(
+            operaton=self.engine, client=SimpleNamespace(slug="pilot"), db=Db()
+        )
         self.links: dict[str, uuid.UUID] = {}
         self.starts: list[dict[str, Any]] = []
         self.children: dict[str, uuid.UUID] = {}  # start key -> child
         self.submitter: uuid.UUID | None = None
         self.fail: Exception | None = None
+        self.chain = 0
+        self.linked_as_saved: list[bool] = []
 
         async def linked(ctx: Any, task_id: str) -> uuid.UUID | None:
             return self.links.get(task_id)
@@ -98,15 +108,23 @@ class World:
         async def values(ctx: Any, p: ext.Parent, mapping: dict[str, str]) -> dict[str, Any]:
             return {k: "Indiranagar" for k in mapping}
 
-        async def record(ctx: Any, p: Any, child: uuid.UUID, step: str, task: Any, wait: bool):
-            self.links.setdefault(task["id"], child)
+        async def record(ctx: Any, p: Any, child: uuid.UUID | None, step: str, task: Any, w: bool):
+            self.links.setdefault(task["id"], child or "deleted")
+
+        async def in_chain(ctx: Any, p: Any, flow: str) -> int:
+            assert flow == "vendor"
+            return self.chain
 
         async def start_case(ctx: Any, user: uuid.UUID, flow: str, vals: Any, **kw: Any) -> Any:
             if self.fail:
                 raise self.fail
             self.starts.append({"user": user, "flow": flow, "values": vals, **kw})
+            new = kw["start_key"] not in self.children
             child = self.children.setdefault(kw["start_key"], uuid.uuid4())
-            return SimpleNamespace(id=child), len(self.starts) == len(self.children)
+            if new:  # in the transaction that saves the case
+                await kw["record"](None, child)
+                self.linked_as_saved.append(child in self.links.values())
+            return SimpleNamespace(id=child), new
 
         for name, fn in {
             "_linked_child": linked,
@@ -114,6 +132,7 @@ class World:
             "_initiator": initiator,
             "_values": values,
             "_record": record,
+            "_in_chain": in_chain,
         }.items():
             monkeypatch.setattr(ext, name, fn)
         monkeypatch.setattr(ext.tasks, "start_case", start_case)
@@ -144,10 +163,43 @@ def test_a_refetch_after_an_expired_lock_starts_one_child(world: World) -> None:
     assert world.starts[0]["flow"] == "vendor"
     (first, second) = world.engine.completed
     assert first == second and first[1] == {"open_vendor_child": str(world.children["zm-link:t1"])}
-    # a crash between the start and the link: the start key still finds the one child
+    # a case saved without its link (by a worker from before #612): the start key still finds the
+    # one child, and it is linked now
     world.links.clear()
     world.handle()
     assert len(world.children) == 1
+    assert world.links == {"t1": world.children["zm-link:t1"]}
+
+
+def test_a_case_is_never_saved_without_who_opened_it(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Greptile on #612: the child runs at once, so its own steps count the chain before this one
+    is done. The link is saved with it, and a crash right after leaves none out."""
+
+    async def crash(*_: Any) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(world.engine, "complete_external", crash)
+    with pytest.raises(KeyboardInterrupt):
+        world.handle()
+    assert world.linked_as_saved == [True]
+
+
+def test_at_its_limit_a_step_opens_no_case_and_the_case_goes_on(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue 487: the chain holds as many vendor cases as the step allows."""
+    workflow = copy.deepcopy(PARENT.workflow)
+    workflow["flows"][0]["stages"][0]["tasks"][0]["start_case"]["limit"] = 3
+    monkeypatch.setitem(PARENT.__dict__, "workflow", workflow)
+    world.chain = 3
+    assert world.handle() == "limited"
+    assert world.handle() == "resumed"  # the worker stopped before it told the engine
+    assert world.starts == [] and world.engine.failures == []
+    assert [v for _, v in world.engine.completed] == [{"open_vendor_child": "deleted"}] * 2
+    world.chain = 2
+    assert world.handle(id="t2") == "started"
 
 
 def test_the_initiator_is_the_latest_submitter_else_the_parent_initiator(world: World) -> None:
@@ -328,7 +380,7 @@ def test_a_link_is_recorded_once_per_external_task() -> None:
     db = Db()
     child = uuid.uuid4()
     task = {"id": "t1", "processInstanceId": "stage-1"}
-    asyncio.run(ext._record(_ctx(db), PARENT, child, "open_vendor", task, True))
+    asyncio.run(ext._record(db, PARENT, child, "open_vendor", task, True))
     sql, params = db.statements[0]
     assert "on conflict (external_task_id) do nothing" in sql
     assert params["c"] == child and params["t"] == "t1" and params["w"] is True
@@ -518,3 +570,139 @@ def test_a_slow_system_holds_up_neither_the_pass_nor_the_other_clients(
     monkeypatch.setattr(ext, "run_client", run_client)
     asyncio.run(ext.run_all())
     assert order == ["quiet", "slow"]
+
+
+class FillEngine(Engine):
+    down = False
+
+    async def complete_external(self, task_id: str, worker: str, values: dict[str, Any]) -> None:
+        if self.down:
+            raise httpx.ConnectError("down")
+        await super().complete_external(task_id, worker, values)
+
+
+def test_what_a_rule_table_collected_goes_in_its_field(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Issue 557: the rows the engine found give the value; a lost answer is tried again, and a case
+    that isn't there is an incident."""
+    then = [{"when": [], "then": {"points": n}} for n in (3, 8, 5)]
+    step = {"id": "score_it", "name": "Score", "rule": "risk"}
+    workflow = {
+        "flows": [{"key": "f", "stages": [{"key": "s", "tasks": [step]}]}],
+        "rules": {"risk": {"hit": "sum", "into": "score", "rows": then}},
+    }
+    saved: list[tuple[Any, ...]] = []
+    cases: dict[str, Any] = {"MX-1": SimpleNamespace(id=uuid.uuid4())}
+    by = uuid.uuid4()
+
+    async def release(ctx: Any, definition: str) -> Any:
+        return SimpleNamespace(workflow=workflow)
+
+    async def by_code(conn: Any, codes: list[str]) -> dict[str, Any]:
+        return {c: cases[c] for c in codes if c in cases}
+
+    async def system(conn: Any) -> uuid.UUID:
+        return by
+
+    async def save(ctx: Any, case: Any, *args: Any) -> dict[str, Any]:
+        saved.append(args)
+        return {"score": args[3]}
+
+    monkeypatch.setattr(ext.releases, "release_for_task", release)
+    monkeypatch.setattr(ext.tasks, "_cases_by_code", by_code)
+    monkeypatch.setattr(ext.hooks, "_system_user", system)
+    held: list[Any] = []
+
+    @asynccontextmanager
+    async def moving(ctx: Any, case_id: Any) -> Any:
+        held.append(case_id)
+        yield None
+
+    monkeypatch.setattr(ext.connections, "save_rule", save)
+    monkeypatch.setattr(ext.reassign, "moving", moving)
+    engine = FillEngine()
+    task = {
+        "id": "x1",
+        "activityId": "score_it__fill",
+        "processDefinitionId": "p",
+        "businessKey": "MX-1",
+        "retries": None,
+        "variables": {"zm_found__score_it": {"value": "[1, 2, 3]"}},
+    }
+    run = lambda **more: asyncio.run(ext.handle_rule_result(_ctx(Db(), engine), {**task, **more}))  # noqa: E731
+    assert run() == "filled"
+    assert saved == [("score_it", "x1", "score", 16, by)]
+    assert held == [cases["MX-1"].id]  # one change of the case at a time (issue 477)
+    assert engine.completed == [("x1", {"score": 16})]
+    engine.down = True
+    assert run() == "retry"
+    assert run(businessKey="MX-9") == "refused"
+
+
+@pytest.mark.integration
+def test_the_chain_counts_every_way_a_case_was_opened() -> None:
+    """Issue 487, on the isolation client's vault: site -> vendor by a step, -> site by a date
+    rule, -> site by a schedule. A limit reached is recorded once, with its result."""
+    where = f"localhost:{os.environ.get('PG_ISO_PORT', 5434)}/postgres"
+    password = os.environ.get("ZM_ISO_API_DB_PASSWORD", "zm-api-iso-local")
+    tag = uuid.uuid4().hex[:8]
+
+    async def ask(parents: list[uuid.UUID], user: uuid.UUID) -> tuple[list[int], str | None]:
+        db = create_async_engine(f"postgresql+asyncpg://zm_api:{password}@{where}")
+        ctx: Any = SimpleNamespace(db=db)
+        try:
+            cases = [ext.Parent(p, user, "", {}) for p in parents]
+            task = {"id": f"t-{tag}", "processInstanceId": "s"}
+            async with db.begin() as conn:
+                await ext._record(conn, cases[-1], None, "open_vendor", task, True)
+            counts = [await ext._in_chain(ctx, c, "site") for c in cases]
+            return counts, await ext._linked_child(ctx, f"t-{tag}")
+        finally:
+            await db.dispose()
+
+    with psycopg.connect(f"postgresql://postgres:postgres@{where}", autocommit=True) as vault:
+
+        def one(sql: str, *params: Any) -> Any:
+            return vault.execute(sql, params).fetchone()[0]  # type: ignore[index]
+
+        user = one(
+            "insert into app.users (email, name, status) values (%s, 'Ana', 'active') returning id",
+            f"{tag}@x.test",
+        )
+        try:
+            release = one(
+                "insert into app.releases (version, deployment_id, workflow, forms, ui,"
+                " routing_vars, process_keys, sha256) select coalesce(max(version), 0) + 1, %s,"
+                " '{}', '{}', '{}', '{}', '{}', 'x' from app.releases returning version",
+                tag,
+            )
+            a, b, c, d = (
+                one(
+                    "insert into app.cases (flow_key, code, release_version, process_instance_id,"
+                    " created_by) values (%s, %s, %s, %s, %s) returning id",
+                    flow, f"{tag}-{i}", release, f"{tag}-{i}", user,
+                )
+                for i, flow in enumerate(["site", "vendor", "site", "site"])
+            )  # fmt: skip
+            vault.execute(
+                "insert into app.case_links (parent_case_id, child_case_id, step,"
+                " parent_instance_id, external_task_id, wait) values (%s, %s, 'x', 'x', %s, false)",
+                [a, b, tag],
+            )
+            vault.execute(
+                "insert into app.date_rule_runs (rule, source_case_id, due_date, started_case_id)"
+                " values ('r', %s, '2026-12-24', %s)",
+                [b, c],
+            )
+            vault.execute(
+                "insert into app.schedule_runs (flow, cycle_start, source_case_id, started_case_id)"
+                " values (%s, '2026-12-24', %s, %s)",
+                [tag, c, d],
+            )
+            assert asyncio.run(ask([a, b, c, d], user)) == ([1, 1, 2, 3], "deleted")
+            assert one(
+                "select result from app.case_links where external_task_id = %s", f"t-{tag}"
+            ) == ("withdrawn")
+        finally:
+            vault.execute("delete from app.cases where created_by = %s", [user])
+            vault.execute("delete from app.releases where deployment_id = %s", [tag])
+            vault.execute("delete from app.users where id = %s", [user])

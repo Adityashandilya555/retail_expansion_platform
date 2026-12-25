@@ -660,16 +660,12 @@ def with_formulas(forms: Mapping[str, Mapping[str, Any]], planned: list[Planned]
         for k, x in f["schema"].get("properties", {}).items()
         if x.get("x-zm-formula") or x.get("x-zm-type") == "computed"
     }
-    computing = [
-        f
-        for f in forms.values()
-        if any(x.get("x-zm-formula") for x in f["schema"].get("properties", {}).values())
-    ]
+    # one form of them all: a formula may read another step's field (issue 475)
+    whole = tasks.as_one_form(forms.values())
     for p in planned:
         p.values = {k: v for k, v in p.values.items() if k not in computed}
-        for form in computing:
-            got = tasks.with_computed(form, p.values)
-            p.values |= {k: v for k, v in got.items() if k not in p.values and v is not None}
+        got = tasks.with_computed(whole, p.values)
+        p.values |= {k: v for k, v in got.items() if k not in p.values and v is not None}
 
 
 def placed_in(workflow: Mapping[str, Any], flow_key: str) -> Placed:
@@ -1226,7 +1222,7 @@ async def start_imported(
         **dict.fromkeys(names),
         **tasks.routing_values(
             names,
-            p.values,
+            await tasks.groups_too(ctx, release.workflow, p.values),
             encode=tasks.encodes_lists(release.workflow),
             counts=tasks.count_names(release.workflow),
         ),

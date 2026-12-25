@@ -26,7 +26,13 @@ IN_FLOW = {
     "document": "a document field of",
 }
 """The kinds that belong to the block's flow, as a refusal says them."""
-IN_DOC = {"flow": "a flow", "kpi": "a KPI", "list": "a list", "image": "a brand image"}
+IN_DOC = {
+    "flow": "a flow",
+    "kpi": "a KPI",
+    "list": "a list",
+    "image": "a brand image",
+    "department": "a department",
+}
 """The kinds the whole document has one set of."""
 PRIORITY = "case_priority"
 """The case_table column that shows a case's priority (issue 558), unless its flow has a field of

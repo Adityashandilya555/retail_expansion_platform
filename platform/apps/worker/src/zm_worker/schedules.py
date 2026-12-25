@@ -30,12 +30,10 @@ from zm_api import cases, releases, tasks
 from zm_api.context import ClientContext, PlatformRegistry, Resolver
 from zm_api.errors import ApiError, Conflict
 from zm_api.registry import ready_clients
-from zm_schema.semantics import add_period, calendar_period
+from zm_schema.semantics import LOOKBACK_DAYS, add_period, calendar_period
 
 log = logging.getLogger("zm_worker.schedules")
 
-LOOKBACK_DAYS = 30
-"""A due date older than this many days is skipped."""
 ANCHOR = date(2000, 1, 1)
 """Where a schedule's cycles start when it names no `starts`."""
 

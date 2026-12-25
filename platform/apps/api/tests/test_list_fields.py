@@ -137,7 +137,7 @@ class Conn:
             ]
         if "from app.cases" in sql:
             return SimpleNamespace(mappings=lambda: SimpleNamespace(all=lambda: self.rows))
-        if "from app.case_stage_imports" in sql:
+        if "from app.case_stage_imports" in sql or "from app.case_statuses" in sql:
             return []
         raise AssertionError(sql)
 

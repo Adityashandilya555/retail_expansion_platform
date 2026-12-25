@@ -254,6 +254,17 @@ def test_items_never_mix(world: World) -> None:
     assert world.open("visit", None) == returned.Returned()  # the engine didn't say which item
 
 
+def test_an_answer_a_rule_asked_for_stays_with_its_item(world: World) -> None:
+    """Issue 498: who a rule step asks inside a for-each, one task per item."""
+    [each] = [x for x in world.wf["flows"][0]["stages"][0]["tasks"] if "for_each" in x]
+    each["steps"].append({"id": "pick", "name": "Pick", "rule": "who"})
+    world.db.submit("pick__ask", {"note": "pune"}, item="Pune")
+    assert world.open("pick__ask", "Pune").answers == {"note": "pune"}
+    assert world.open("pick__ask", "Goa") == returned.Returned()
+    world.db.submit("pick__ask", {"note": "whose?"})  # saved before its item was
+    assert world.open("pick__ask", None) == returned.Returned()
+
+
 def test_a_repair_says_who_and_why(world: World) -> None:
     world.db.submit("check", SENT)
     at = T0 + timedelta(days=1)

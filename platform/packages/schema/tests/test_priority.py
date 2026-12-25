@@ -96,6 +96,13 @@ def test_who_may_set_it_exists(doc: dict[str, Any]) -> None:
     ]
 
 
+def test_a_table_that_takes_every_row_gives_no_priority(doc: dict[str, Any]) -> None:
+    """Issue 557: its rows together fill a field, and none of them is the case's."""
+    doc["rules"]["urgency"] |= {"hit": "collect", "into": "city"}
+    message = "'urgency' takes every row that matches: a priority needs one that takes one"
+    assert ("flows[0].priority.table.rule", message) in errors(doc)
+
+
 def test_a_field_named_as_the_priority_column_is_a_warning(doc: dict[str, Any]) -> None:
     """A list's `case_priority` column shows the flow's field: advice, the draft stays valid."""
 

@@ -258,6 +258,110 @@ def test_an_optional_field_shown_or_read_is_a_warning() -> None:
     assert "step 'read' shows 'note'" in m and "it is optional in step 'write'" in m
 
 
+def test_a_limit_reads_only_what_is_surely_filled_before() -> None:
+    """Issue 480: an empty limit would let anything through."""
+
+    def told(*first: Doc, **amount: Any) -> list[str]:
+        cost = {"type": "currency", "validate": {"max": {"field": "amount"}}}
+        return errors(build([*first, step("b", "cost")], cost=cost, amount=amount))
+
+    assert told(step("a", "amount")) == []
+    [optional] = told(step("a", "amount"), required=False)
+    assert "the limit of 'cost' on step 'b' reads 'amount', which may be empty" in optional
+    [skipped] = told(step("a", "amount", skip_if=SKIP))
+    assert "step 'a' is skipped" in skipped
+    [never] = told()
+    assert "no earlier step fills" in never
+
+
+def test_a_computed_limit_is_as_sure_as_what_an_earlier_step_gives_it() -> None:
+    """Greptile on #622: the form that places the limit places the computed field too."""
+
+    def told(required: bool, formula: str = "size * amount", *first: Doc) -> list[str]:
+        due = {"type": "computed", "formula": formula}
+        cost = {"type": "currency", "validate": {"max": {"field": "due"}}}
+        more = (
+            {"twice": {"type": "computed", "formula": "amount * 2"}} if "twice" in formula else {}
+        )
+        doc = build(
+            [*(first or [step("a", "amount")]), step("b", "cost")],
+            cost=cost,
+            due=due,
+            amount={"required": required},
+            **more,
+        )
+        rows = doc["forms"]["cost"]["sections"][0]["rows"]
+        rows += [[{"field": k}] for k in ("due", *more)]
+        return errors(doc)
+
+    assert told(True) == told(True, "twice + size") == []
+    [said] = told(False)
+    assert "limit of 'cost' on step 'b' reads 'due', computed from 'amount', which may be" in said
+    assert "it is optional in step 'a'" in said
+    [through] = told(False, "twice + size")
+    assert "reads 'due', computed from 'amount'" in through
+    [skipped] = told(True, "size * amount", step("a", "amount", skip_if=SKIP))
+    assert "step 'a' is skipped" in skipped
+
+
+def test_a_limit_the_same_form_may_leave_empty_is_warned_of() -> None:
+    """Greptile on #622: while `amount` is blank, `cost` takes anything. Advice: the owner may
+    mean it, as for a date after an optional one."""
+
+    def told(limit: str = "amount", cost: Any = None, **amount: Any) -> list[str]:
+        fields = {
+            "cost": {"type": "currency", "validate": {"max": {"field": limit}}, **(cost or {})},
+            "due": {"type": "computed", "formula": "amount * 2"},
+            "amount": amount,
+        }
+        doc = build([step("a", "cost")], **fields)
+        rows = doc["forms"]["cost"]["sections"][0]["rows"]
+        rows += [[{"field": k}] for k in ("amount", "due", "size")]
+        doc["forms"] = {k: doc["forms"][k] for k in ("size", "cost")}
+        return warnings(doc)
+
+    assert told() == told("due") == []
+    [blank] = told(required=False)
+    assert "the limit of 'cost' on step 'a' reads 'amount', which may be empty" in blank
+    assert "it is optional in step 'a'" in blank
+    [through] = told("due", required=False)
+    assert "reads 'due'" in through and "computed from 'amount'" in through
+    # shown together, or not at all: whenever `cost` is asked for, `amount` is there
+    [hidden] = told(visible_if=SKIP)
+    assert "it isn't always shown" in hidden
+    assert told(cost={"visible_if": SKIP}, visible_if=SKIP) == []
+
+
+def test_a_locked_field_is_filled_when_the_one_it_starts_from_is() -> None:
+    """Issue 475: nobody can clear it; an editable one, somebody can."""
+    read = step("b", show=["agreed"])
+
+    def told(edit: str, required: bool = True) -> list[str]:
+        start = {"field": "amount", "edit": edit}
+        changed = {
+            "agreed": {"type": "currency", "default_from": start},
+            "amount": {"required": required},
+        }
+        return warnings(build([step("a", "amount")], [step("c", "agreed"), read], **changed))
+
+    assert told("locked") == []
+    assert len(told("editable")) == len(told("locked", required=False)) == 1
+
+
+def test_a_computed_field_is_empty_when_an_earlier_one_it_reads_is() -> None:
+    """Issue 475: a formula may read an earlier step."""
+
+    def told(required: bool) -> list[str]:
+        twice = {"type": "computed", "formula": "amount * 2"}
+        read = [step("c", "twice"), step("b", show=["twice"])]
+        doc = build([step("a", "amount")], read, twice=twice, amount={"required": required})
+        return warnings(doc)
+
+    assert told(True) == []
+    [said] = told(False)
+    assert "computed from 'amount'" in said
+
+
 def test_a_draft_may_make_the_warnings_errors() -> None:
     doc = build([step("write", "note"), step("read", show=["note"])])
     doc["checks"] = {"missing_values": "error"}
@@ -487,6 +591,88 @@ def test_a_field_required_by_the_rule_that_reads_it() -> None:
 def test_a_count_of_no_rows_is_zero() -> None:
     rule = {"count": "rows", "op": "gt", "value": 2}
     quiet([step("list", "rows"), step("a", skip_if=rule)], rows={"type": "line_items"})
+
+
+# ── what a rule answers when its field is empty (issue 492) ──
+
+ASK = {"ask": {"department": "bd", "level": 2}}
+BIG = {"field": "amount", "op": "gt", "value": 1_000_000}
+OPTIONAL = {"amount": {"required": False}}
+
+
+def told(when: Doc, **changed: Any) -> list[str]:
+    """What the draft is told of a step skipped by `when`, `amount` being optional before it."""
+    doc = build([step("a", "amount"), step("b", skip_if=when)], **(OPTIONAL | changed))
+    return [e.message for e in validate(doc)] or warnings(doc)
+
+
+def test_a_rule_that_says_what_an_empty_field_means_isnt_warned_about() -> None:
+    [message] = told(BIG)
+    assert "'amount', which may be empty" in message and "`if_empty`" in message
+    for said in ("match", "no_match", ASK):
+        assert told(BIG | {"if_empty": said}) == []
+
+
+def test_a_field_a_rule_asked_for_is_filled_after_it() -> None:
+    """Behind a rule that asked, or that a value was needed to pass, `amount` has one."""
+    later = step("c", skip_if=BIG)
+
+    def after(empty: Any) -> list[str]:
+        branch = {"label": "Big", "when": BIG | {"if_empty": empty}, "steps": [later]}
+        decision = {"key": "d", "name": "D", "branches": [branch], "otherwise": []}
+        return warnings(build([step("a", "amount"), decision], **OPTIONAL))
+
+    assert after(ASK) == [] and after("no_match") == []
+    assert len(after("match")) == 1  # the branch an empty amount takes
+
+
+def test_only_a_rule_a_case_can_wait_at_asks() -> None:
+    asks = BIG | {"if_empty": ASK}
+    after = {"tasks": [step("c")], "run_if": asks}
+    [error] = validate(build([step("a", "amount")], after, **OPTIONAL))
+    assert error.path == "flows[0].stages[1].run_if" and "can't wait here" in error.message
+    routed = step("a", "amount", route=[{"label": "Big", "when": asks, "to": "b"}])
+    linked = step("b", approval={"chain": [{"approver": L1, "when": asks}]})
+    assert validate(build([routed, linked], **OPTIONAL)) == []
+
+
+@pytest.mark.parametrize(
+    ("changed", "ask", "why"),
+    [
+        ({}, {"department": "bd", "level": 7}, "level 7"),
+        ({"amount": {"hidden": True}}, ASK["ask"], "nobody can be asked for 'amount'"),
+        (
+            {"amount": {"type": "computed", "formula": "size * 2", "required": False}},
+            ASK["ask"],
+            "it is computed",
+        ),
+    ],
+)
+def test_who_is_asked_exists_and_can_answer(changed: Any, ask: Doc, why: str) -> None:
+    said = told(BIG | {"if_empty": {"ask": ask}}, **changed)
+    assert any(why in m for m in said), said
+
+
+def test_who_is_asked_sees_the_field() -> None:
+    asks = BIG | {"if_empty": {"ask": L1}}
+    doc = build([step("a", "amount"), step("b", skip_if=asks)], **OPTIONAL)
+    for section in doc["forms"]["amount"]["sections"]:
+        section["visible_to"] = ["bd:2"]
+    assert any("bd L1 is asked for 'amount'" in e.message for e in validate(doc))
+
+
+def test_one_rule_asks_one_person_for_a_field() -> None:
+    """Two rules may ask different people (a step each); within one, nobody can tell whom."""
+    other = BIG | {"value": 5, "if_empty": {"ask": L1}}
+    said = told({"any": [BIG | {"if_empty": ASK}, other]})
+    assert any("one rule asks two different people for 'amount'" in m for m in said), said
+    assert told({"any": [BIG | {"if_empty": ASK}, other | {"if_empty": ASK}]}) == []
+
+
+@pytest.mark.parametrize("name", ["b__ask0_amount", "b__ask0_1_amount"])
+def test_no_step_takes_the_name_of_one_that_asks(name: str) -> None:
+    doc = build([step(name)])
+    assert any("'__ask<n>_' is reserved" in e.message for e in validate(doc))
 
 
 # ── two steps that may be open at once and fill the same field (issue 477) ──

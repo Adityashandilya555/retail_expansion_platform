@@ -5,8 +5,8 @@ from zm_schema.api import validate
 from zm_schema.coverage import PHASES, Gap, coverage, current_phase, phases
 from zm_schema.errors import Error
 from zm_schema.forms import submission_errors
+from zm_schema.groups import group_id, role_group
 from zm_schema.models import WorkflowV1
-from zm_schema.semantics import group_id, role_group
 from zm_schema.subflows import flat_stage_models, flat_stages
 from zm_schema.versioning import CURRENT_VERSION, SchemaVersionError, migrate
 

@@ -3,7 +3,9 @@
 Every cell becomes a FEEL unary test built here from a typed #214 op (FEEL is Operaton's default
 for input expressions and entries, DefaultDmnEngineConfiguration.initFeelDefaultBehavior): field
 keys are checked names, text is a quoted literal (the validator refuses `"` and `\\` in it),
-numbers are formatted here. An extra output, `zm_row`, says which row matched, for
+numbers are formatted here. A date is read as one (`date(<field>)`); a person as their groups
+(`,finance__L3,legal__L1,`, issue 498), which a cell looks for one of. An extra output, `zm_row`,
+says which row matched, for
 `test_rule_table`. A `rule` step reads the outputs into `<rule>__<output>` (`bpmn.Proc`'s `rule`
 node).
 """
@@ -15,10 +17,12 @@ from xml.sax.saxutils import escape, quoteattr
 
 from zm_compiler.bpmn import NAMESPACE, CompileError
 from zm_schema.conditions import CONTROL
-from zm_schema.models import FieldDef, RuleCell, RuleTable
-from zm_schema.rules import FEEL_UNSAFE, ROW
+from zm_schema.models import FieldDef, Org, PersonIs, RuleCell, RuleTable
+from zm_schema.rules import FEEL_UNSAFE, INITIATOR, ROW, input_type, person_groups, person_var
 
 HIT = {"first": "FIRST", "unique": "UNIQUE"}
+"""Any other `hit` collects (issue 557): `RULE ORDER` gives every row that matches in row order, and
+`zm_schema.rules.collected` adds them up. `COLLECT` with an aggregation would hide the rows."""
 
 
 def decision_key(client_slug: str, rule: str) -> str:
@@ -41,10 +45,21 @@ def feel(x: Any) -> str:
     return f'"{x}"'
 
 
-def unary_test(cell: RuleCell) -> str:
-    """A cell as a FEEL unary test; "" (matches anything) for `any`."""
+def unary_test(cell: RuleCell, ftype: str = "", org: Org | None = None) -> str:
+    """A cell as a FEEL unary test; "" (matches anything) for `any`. `ftype`: its input's type;
+    `org`: the client's, for a person's groups."""
     op, x = cell.op, cell.value
+    if isinstance(x, PersonIs):
+        if op != "is" or org is None or not (groups := person_groups(x, org)):
+            raise CompileError(f"{x!r} can't be a rule table value")
+        return " or ".join(f"contains(?, {feel(f',{g},')})" for g in groups)
     many = x if isinstance(x, list) else [x]
+    if ftype == "date" and op != "any":
+        first, *rest = [f"date({feel(d)})" for d in many]
+        if op == "between":
+            return f"[{first}..{rest[0]}]"
+        sign = {"before": "<", "on_or_before": "<=", "after": ">", "on_or_after": ">="}[op]
+        return f"{sign} {first}"
     match op:
         case "any":
             return ""
@@ -66,24 +81,27 @@ def unary_test(cell: RuleCell) -> str:
     raise CompileError(f"unknown cell op {op!r}")  # pragma: no cover - the model's Literal
 
 
-def dmn(decision: str, table: RuleTable, fields: dict[str, FieldDef]) -> bytes:
+def dmn(decision: str, table: RuleTable, fields: dict[str, FieldDef], org: Org) -> bytes:
     """The table as one decision of a DMN file; `decision`: its id (`decision_key`)."""
     d = decision
+    types = [input_type(key, fields) or "" for key in table.inputs]
     body = [
         f'<decision id="{d}" name={quoteattr(table.name)}>',
-        f'<decisionTable id="{d}_table" hitPolicy="{HIT[table.hit]}">',
+        f'<decisionTable id="{d}_table" hitPolicy="{HIT.get(table.hit, "RULE ORDER")}">',
     ]
-    for i, key in enumerate(table.inputs):
-        label = quoteattr(fields[key].label)
+    for i, (key, ftype) in enumerate(zip(table.inputs, types, strict=True)):
+        label = quoteattr("Whoever started it" if key == INITIATOR else fields[key].label)
+        read = {"date": f"date({key})", "user": person_var(key)}.get(ftype, key)
         body.append(
             f'<input id="{d}_in{i}" label={label}><inputExpression id="{d}_in{i}_expr">'
-            f"<text>{key}</text></inputExpression></input>"
+            f"<text>{read}</text></inputExpression></input>"
         )
     body += [f'<output id="{d}_out{i}" name="{o.key}" />' for i, o in enumerate(table.outputs)]
     body.append(f'<output id="{d}_row" name="{ROW}" />')
     for r, row in enumerate(table.rows):
         cells = [
-            f'<inputEntry id="{d}_r{r}_i{i}"><text>{escape(unary_test(c))}</text></inputEntry>'
+            f'<inputEntry id="{d}_r{r}_i{i}"><text>{escape(unary_test(c, types[i], org))}</text>'
+            "</inputEntry>"
             for i, c in enumerate(row.when)
         ]
         cells += [

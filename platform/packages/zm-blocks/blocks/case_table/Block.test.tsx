@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { expectNoAxeViolations } from "@zm/ui/test";
 import { afterEach, expect, test, vi } from "vitest";
 import type { AppUi, UiPage } from "../../src";
-import { problem, sampleCases, sampleUi, startableUi } from "../../src/test";
+import { legalIn5Days, problem, sampleCases, sampleUi, startableUi } from "../../src/test";
 import { daysSince } from "../../src/cases";
 import { drawPage, location } from "../../src/test/render";
 
@@ -90,23 +90,20 @@ test("days in stage, my tasks and a closed case", async () => {
   vi.useRealTimers();
 });
 
-const legalSla5: AppUi = {
-  ...sampleUi,
-  flows: sampleUi.flows.map((f) => ({ ...f, stages: f.stages.map((s) => (s.key === "legal" ? { ...s, sla_days: 5 } : s)) })),
-};
+const lateRoutes = { "GET /app/cases": () => legalIn5Days(sampleCases) };
 
-test("sla_days 5 on Legal: a case 6 days in Legal shows an overdue pill", async () => {
+test("a target of 5 days on Legal: a case 6 days in Legal shows an overdue pill", async () => {
   vi.useFakeTimers({ now: new Date("2026-10-26T09:00:01Z"), toFake: ["Date"] }); // 6 days after the fixtures' stage start
-  drawPage(sitesPage(SITES), { path: "/app/sites", routes, ui: legalSla5 });
+  drawPage(sitesPage(SITES), { path: "/app/sites", routes: lateRoutes });
   const table = await screen.findByRole("table", { name: "Sites" });
   await within(table).findByText("Indiranagar");
-  expect(cells(table).map((row) => row[4])).toEqual(["Overdue in Legal", "Open", "Open"]); // MX-0001 only: Design has no SLA
+  expect(cells(table).map((row) => row[4])).toEqual(["Overdue in Legal", "Open", "Open"]); // MX-0001 only: Design has no target
   vi.useRealTimers();
 });
 
 test("five days in Legal is not overdue", async () => {
   vi.useFakeTimers({ now: new Date("2026-10-25T09:00:00Z"), toFake: ["Date"] });
-  drawPage(sitesPage(SITES), { path: "/app/sites", routes, ui: legalSla5 });
+  drawPage(sitesPage(SITES), { path: "/app/sites", routes: lateRoutes });
   const table = await screen.findByRole("table", { name: "Sites" });
   await within(table).findByText("Indiranagar");
   expect(within(table).queryByText(/Overdue/)).toBeNull();
@@ -116,7 +113,7 @@ test("five days in Legal is not overdue", async () => {
 test("issue 555: the days a site was archived while it ran are not in its days in stage, nor overdue", async () => {
   vi.useFakeTimers({ now: new Date("2026-11-01T09:00:00Z"), toFake: ["Date"] }); // 12 days in Legal, 10 of them away
   const away = sampleCases.map((c) => ({ ...c, stages: c.stages.map((s) => (s.state === "open" ? { ...s, paused_seconds: 10 * 86_400 } : s)) }));
-  drawPage(sitesPage({ columns: ["code", "age", "status"], stages: ["legal"] }), { routes: { "GET /app/cases": () => away }, ui: legalSla5 });
+  drawPage(sitesPage({ columns: ["code", "age", "status"], stages: ["legal"] }), { routes: { "GET /app/cases": () => legalIn5Days(away) } });
   const table = await screen.findByRole("table", { name: "Sites" });
   await within(table).findByText("MX-0001");
   expect(cells(table)).toEqual([["MX-0001", "2+ 10 paused", "Open"]]);
@@ -127,14 +124,14 @@ test("parallel stages: a late second open stage is overdue, named in the pill, a
   vi.useFakeTimers({ now: new Date("2026-10-26T09:00:01Z"), toFake: ["Date"] });
   const [first] = sampleCases;
   if (!first) throw new Error("the fixtures have three sites");
-  // BD qualification reopened a day ago, while Legal (sla_days 5) has run for 6 days alongside it
+  // BD qualification reopened a day ago, while Legal (target 5 days) has run for 6 days alongside it
   const parallel = {
     ...first,
     stages: first.stages.map((s) =>
       s.key === "bd_qualification" ? { ...s, state: "open" as const, started_at: "2026-10-25T09:00:00Z", ended_at: null } : s,
     ),
   };
-  drawPage(sitesPage({ columns: ["code", "stage", "age", "status"] }), { routes: { "GET /app/cases": () => [parallel] }, ui: legalSla5 });
+  drawPage(sitesPage({ columns: ["code", "stage", "age", "status"] }), { routes: { "GET /app/cases": () => legalIn5Days([parallel]) } });
   const table = await screen.findByRole("table", { name: "Sites" });
   await within(table).findByText("MX-0001");
   expect(cells(table)).toEqual([["MX-0001", expect.stringMatching(/^BD qualification/), "6", "Overdue in Legal"]]);
@@ -145,9 +142,9 @@ test("issue 521: a stage's time on hold is no day in it, and shows beside them",
   vi.useFakeTimers({ now: new Date("2026-10-26T09:00:01Z"), toFake: ["Date"] });
   const [first] = sampleCases;
   if (!first) throw new Error("the fixtures have three sites");
-  // Legal (sla_days 5) has run for 6 days, 4 of them on hold
+  // Legal (target 5 days) has run for 6 days, 4 of them on hold
   const held = { ...first, stages: first.stages.map((s) => (s.state === "open" ? { ...s, paused_seconds: 4 * 86_400 } : s)) };
-  drawPage(sitesPage({ columns: ["code", "age", "status"] }), { routes: { "GET /app/cases": () => [held] }, ui: legalSla5 });
+  drawPage(sitesPage({ columns: ["code", "age", "status"] }), { routes: { "GET /app/cases": () => legalIn5Days([held]) } });
   const table = await screen.findByRole("table", { name: "Sites" });
   await within(table).findByText("MX-0001");
   expect(cells(table)).toEqual([["MX-0001", "2+ 4 paused", "Open"]]);
@@ -222,6 +219,38 @@ test("S3-33: the status filter asks the API for that status, options from the fl
   expect(location()).toBe("/app/sites?status=vendor_changes");
   await vi.waitFor(() => expect(codes(table)).toEqual(["MX-0001"]));
   expect(new URL(calls.at(-1)?.url ?? "").searchParams.get("status_key")).toBe("vendor_changes");
+});
+
+const several = sampleCases.map((c, i) => ({
+  ...c,
+  status_key: "token",
+  status_label: "Token paid",
+  statuses:
+    i === 0
+      ? [
+          { department: "design", name: "Design", key: "drawings", label: "Drawings" },
+          { department: "finance", name: "Finance", key: "token", label: "Token paid" },
+        ]
+      : [],
+}));
+
+test.each([
+  // the flow's status_from, the block's status_of, the header, the first case's cell, whose status the filter asks for
+  ["per_department", undefined, "Business status", "Design: DrawingsFinance: Token paid", "*"],
+  ["highest_rank", undefined, "Business status", "Token paid", null],
+  ["highest_rank", "design", "Design status", "Drawings", "design"],
+] as const)("issue 465: %s with status_of %s", async (status_from, status_of, header, cell, asked) => {
+  const ui: AppUi = { ...withStatuses, flows: withStatuses.flows.map((f) => ({ ...f, status_from })) };
+  const calls = drawPage(sitesPage({ ...SITES, columns: ["code", "status_label"], ...(status_of && { status_of }) }), {
+    path: "/app/sites?status=signed",
+    ui,
+    routes: { "GET /app/cases": () => several },
+  });
+  const table = await screen.findByRole("table", { name: "Sites" });
+  const row = (await within(table).findByText("MX-0001")).closest("tr") as HTMLElement;
+  expect(headers(table)).toEqual(["Code", header]);
+  expect(within(row).getAllByRole("cell")[1]?.textContent).toBe(cell);
+  expect(new URL(calls[0]?.url ?? "").searchParams.get("status_of")).toBe(asked);
 });
 
 test("S3-33: no Business status filter while the flow has no statuses", async () => {

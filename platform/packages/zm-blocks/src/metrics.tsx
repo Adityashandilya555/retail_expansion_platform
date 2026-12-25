@@ -101,7 +101,7 @@ export function useMetrics(ui: AppUi, page: UiPage, flowKey: string | undefined,
     .map((t) => {
       if (!isKpi(t)) {
         const own = t.kind === "in_stage" ? flow.stages.find((s) => s.key === t.stage)?.icon : null;
-        return { tile: t, label: tileLabel(t, flow), value: scoped?.filter((c) => inTile(t, c, flow)).length, plus: cases.data?.truncated, icon: own ?? tileIcon(t.kind, flow) };
+        return { tile: t, label: tileLabel(t, flow), value: scoped?.filter((c) => inTile(t, c)).length, plus: cases.data?.truncated, icon: own ?? tileIcon(t.kind, flow) };
       }
       const k = byKey.get(t.kpi);
       return {

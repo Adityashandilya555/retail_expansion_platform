@@ -26,7 +26,7 @@ where the case is), except a rule table's outputs, which come from Operaton's de
 """
 
 import json
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -44,7 +44,7 @@ from zm_schema.approvals import step_ids
 from zm_schema.blocks import is_block, is_step, sequences, steps_in, watch_steps
 from zm_schema.conditions import evaluate
 from zm_schema.models import Condition
-from zm_schema.rules import ROW
+from zm_schema.rules import INITIATOR, ROW, person_var
 
 _CONDITION: TypeAdapter[Any] = TypeAdapter(Condition)
 OTHERWISE = "Otherwise"
@@ -371,7 +371,7 @@ def reads_initiator(
         if r is not None
         for x in (r.body, *r.gates)
     ]
-    return "initiator_" in _canon(bodies)
+    return '"initiator' in _canon(bodies)  # a rule's `initiator_in`, a table's `initiator`
 
 
 # --- reads ----------------------------------------------------------------------------------
@@ -417,9 +417,14 @@ _EVALUATED_MAX = 10_000
 # ponytail: cleared whole when full; an LRU if a client's tables × inputs outgrow it
 
 
-def _outputs(found: Mapping[str, Any]) -> str:
-    shown = [f"{k}: {v}" for k, v in sorted(found.items()) if k != ROW]
-    return ", ".join(shown) or "No row"
+def _outputs(rows: Iterable[Mapping[str, Any]]) -> str:
+    """What the rows that matched give: one row's outputs, or each row's of a table that collects
+    (issue 557)."""
+    given = [
+        ", ".join(f"{k}: {v}" for k, v in sorted(row.items()) if k != ROW)
+        for row in sorted(rows, key=lambda r: r.get(ROW) or 0)
+    ]
+    return "; ".join(given) or "No row"
 
 
 async def tables(
@@ -432,7 +437,7 @@ async def tables(
 ) -> dict[str, tuple[str, str]]:
     """Rule step id → (its outputs then, now), for each changed rule table the case looked up.
     Then: the stage instance's decision history; now: the target release's decision evaluated
-    on the case's values. Reads only."""
+    on the case's values (a person's groups under `<field>_groups`, issue 498). Reads only."""
     wanted = [r for r in changed if r.kind == "rule_table" and r.body]
     if not wanted:
         return {}
@@ -445,6 +450,7 @@ async def tables(
         stages.setdefault(str(h.get("processDefinitionKey", "")).rsplit("__", 1)[-1], []).append(
             h["id"]
         )
+    types = {k: f.get("type") for k, f in new.workflow.get("fields", {}).items()}
     out: dict[str, tuple[str, str]] = {}
     for r in wanted:
         ran = [
@@ -456,11 +462,15 @@ async def tables(
         if not ran:
             continue  # not looked up yet: the new table applies when it is
         latest = max(ran, key=lambda d: str(d.get("evaluationTime") or ""))  # across stage runs
-        then = {
-            o.get("variableName") or o.get("clauseName"): o.get("value")
-            for o in latest.get("outputs", [])
-        }
-        inputs = {k: values.get(k) for k in r.body.get("inputs", [])}
+        then: dict[Any, dict[str, Any]] = {}
+        for o in latest.get("outputs", []):
+            row = then.setdefault(o.get("ruleOrder"), {})
+            row[o.get("variableName") or o.get("clauseName")] = o.get("value")
+        names = [
+            person_var(k) if k == INITIATOR or types.get(k) == "user" else k
+            for k in r.body.get("inputs", [])
+        ]
+        inputs = {k: values.get(k) for k in names}
         key = (new.deployment_id, r.item["rule"], _canon(inputs))
         if key not in _EVALUATED:
             try:
@@ -474,6 +484,6 @@ async def tables(
                 _EVALUATED.clear()
             _EVALUATED[key] = result
         result = _EVALUATED[key]
-        now = {k: v.get("value") for k, v in (result[0] if result else {}).items()}
-        out[r.id] = (_outputs(then), _outputs(now))
+        now = [{k: v.get("value") for k, v in row.items()} for row in result]
+        out[r.id] = (_outputs(then.values()), _outputs(now))
     return out

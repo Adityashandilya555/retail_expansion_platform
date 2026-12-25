@@ -35,7 +35,9 @@ from zm_schema.blocks import (
     waiting_steps,
 )
 from zm_schema.connectors import PLACEHOLDER, input_fields
+from zm_schema.forms import limits_from
 from zm_schema.models import after_keys
+from zm_schema.rules import INITIATOR
 
 Doc = dict[str, Any]
 _PUBLISH_MARKS = ("since", "required_from_version")
@@ -239,6 +241,8 @@ class _Needs:
             c = stack.pop()
             if isinstance(c, dict):
                 self.level(c.get("initiator_at_least") or {})
+                if isinstance(empty := c.get("if_empty"), dict):  # issue 492
+                    self.level(empty["ask"])
                 stack += [*(c.get("all") or []), *(c.get("any") or []), c.get("not")]
 
     def rule_table(self, key: str) -> None:
@@ -246,8 +250,13 @@ class _Needs:
         if table is None or key in self.rules:
             return
         self.rules.append(key)
+        self.field(table.get("into"))  # issue 557
         for name in table["inputs"]:
-            self.field(name)
+            if name != INITIATOR:
+                self.field(name)
+        self.level(table.get("ask") or {})  # issue 498: who it asks, and the people its rows name
+        for cell in (c for row in table["rows"] for c in row["when"] if c.get("op") == "is"):
+            self.level(cell["value"])
         groups = {o["key"] for o in table["outputs"] if o["type"] == "group"}
         for row in table["rows"]:
             for g in (str(row["then"].get(o, "")) for o in groups):
@@ -276,8 +285,11 @@ class _Needs:
             self.form(t.get("form"))
             for key in t.get("show", []):
                 self.field(key)
+            self.field(t.get("documents_from"))  # issue 557
             for r in [t.get("skip_if"), *(r["when"] for r in t.get("route", []))]:
                 self.rule(r)
+            if isinstance(to := (t.get("approval") or {}).get("if_all_barred"), dict):  # issue 503
+                self.performer(to)
             for step in (t.get("approval") or {}).get("chain", []):
                 approver = policy.approver(step)  # #217: a step is {approver, when}
                 self.performer(approver)  # a level, a role (issue 509) or a field
@@ -323,12 +335,13 @@ class _Needs:
             self.watch(w)
 
     def close_fields(self) -> None:
-        """Fields a copied field reads (`seed_from`, a computed `formula`), and the levels, roles
-        and region fields its `pick_from` names (issue 508)."""
+        """Fields a copied field reads (`seed_from`, `default_from`, a `formula`, its limits), and
+        the levels, roles and region fields its `pick_from` names (issue 508)."""
         for key in self.fields:  # grows while it runs
             f = self.src["fields"][key]
             self.field(f.get("seed_from"))
-            for name in _idents(f.get("formula")):
+            self.field((f.get("default_from") or {}).get("field"))
+            for name in [*_idents(f.get("formula")), *limits_from(f.get("validate")).values()]:
                 self.field(name)
             for e in picks.entries(f.get("pick_from")):
                 self.level({"level": 1, **e})
@@ -440,6 +453,10 @@ def _rename_task(t: Doc, m: _Maps) -> None:
         t.pop("show")
     if t.get("show_unfilled"):
         t["show_unfilled"] = [m.fields.get(k, k) for k in t["show_unfilled"]]
+    # shortcut: a document renamed by the prefix keeps its old key among this list's options, so the
+    # draft's validation refuses the copy and names it; rename those too if owners meet it
+    if t.get("documents_from") is not None:
+        t["documents_from"] = m.fields.get(t["documents_from"], t["documents_from"])
     _rename_performer(t["performer"], m)
     if t.get("skip_if") is not None:
         t["skip_if"] = _sub(t["skip_if"], m.fields, m.tasks)
@@ -499,7 +516,7 @@ def _cells(doc: Doc, form: Any) -> set[str]:
 
 
 def _filled_by(doc: Doc, entry: Doc) -> set[str]:
-    """The fields the forms and connectors of a stage (or of a sub-flow use) fill."""
+    """The fields the forms, connectors and rule steps of a stage (or of a sub-flow use) fill."""
     stages = (
         doc.get("subflows", {}).get(entry["use"], {}).get("stages", [])
         if "use" in entry
@@ -509,7 +526,15 @@ def _filled_by(doc: Doc, entry: Doc) -> set[str]:
     for s in stages:
         for c in _connectors(s):
             found |= set((c["integration"].get("outputs") or {}).values())
+        found |= {f for i in steps_in(s.get("tasks")) if (f := _collected(doc, i))}
     return found
+
+
+def _collected(doc: Doc, item: Doc) -> str | None:
+    """The field a rule step's table fills (issue 557); None for any other step."""
+    if "performer" in item or "rule" not in item:
+        return None
+    return (doc.get("rules") or {}).get(item["rule"], {}).get("into")
 
 
 def _drop_show(doc: Doc, src: Doc, target: Doc, entry: Doc, after: list[str]) -> list[str]:
@@ -549,6 +574,8 @@ def _drop_show(doc: Doc, src: Doc, target: Doc, entry: Doc, after: list[str]) ->
                 before = set.intersection(*ends) if "branches" in item else before.union(*ends)
             elif "integration" in item:  # #245: it fills its outputs
                 before |= set((item["integration"].get("outputs") or {}).values())
+            elif "rule" in item:  # issue 557: a table that collects fills a field
+                before |= {f for f in [_collected(src, item)] if f}
             elif not is_step(item):
                 keep = [k for k in item.get("show", []) if k in before]
                 for k in item.get("show", []):
@@ -815,8 +842,13 @@ def _rename_field(field: Doc, m: _Maps) -> Doc:
     out = {k: copy.deepcopy(v) for k, v in field.items() if k not in _PUBLISH_MARKS}
     if out.get("seed_from") is not None:
         out["seed_from"] = m.fields.get(out["seed_from"], out["seed_from"])
+    if out.get("default_from") is not None:
+        start = out["default_from"]
+        start["field"] = m.fields.get(start["field"], start["field"])
     if out.get("formula") is not None:
         out["formula"] = _sub(out["formula"], m.fields)
+    for bound, name in limits_from(out.get("validate")).items():  # issue 480
+        out["validate"][bound]["field"] = m.fields.get(name, name)
     for e in picks.entries(out.get("pick_from")):
         if e.get("region_from") is not None:
             e["region_from"] = m.fields.get(e["region_from"], e["region_from"])
@@ -826,6 +858,8 @@ def _rename_field(field: Doc, m: _Maps) -> Doc:
 def _rename_table(table: Doc, m: _Maps) -> Doc:
     out = copy.deepcopy(table)
     out["inputs"] = [m.fields.get(k, k) for k in out["inputs"]]
+    if out.get("into") is not None:
+        out["into"] = m.fields.get(out["into"], out["into"])
     return out
 
 

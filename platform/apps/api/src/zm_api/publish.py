@@ -143,11 +143,12 @@ def not_live(row: releases.ReleaseRow, draft: dict[str, Any]) -> tuple[str, ...]
 
 
 def rule_warnings(wf: Any) -> tuple[str, ...]:
-    """Rows of a `first` rule table that no case reaches (issue 228): never blocking."""
+    """Rows no case reaches (issue 228) and combinations no row covers (issue 498): never
+    blocking."""
     return tuple(
         f"Rule table {key}: {p.message}"
         for key, table in wf.rules.items()
-        for p in rule_tables.table_problems(table, wf.fields, set())
+        for p in rule_tables.table_problems(table, wf.fields, wf.org)
         if p.warning
     )
 

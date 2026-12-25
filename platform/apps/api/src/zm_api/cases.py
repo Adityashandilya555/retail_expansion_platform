@@ -40,6 +40,7 @@ from zm_api import (
     tasks,
     team,
     triggers,
+    workdays,
 )
 from zm_api.context import ClientContext
 from zm_api.errors import NotFound
@@ -52,8 +53,8 @@ from zm_compiler import ESCALATION_TASK
 from zm_compiler.compile import cleanup_marks, route_end, step_unmet, unruled_node
 from zm_schema import approvals as policy
 from zm_schema import audience, flat_stages, group_id
-from zm_schema.blocks import stage_steps, steps_in, tasks_in
-from zm_schema.models import PriorityLevel, after_keys
+from zm_schema.blocks import asked_in, blocks_in, stage_steps, steps_in, tasks_in
+from zm_schema.models import Calendar, PriorityLevel, after_keys
 from zm_schema.uniques import rules_for
 
 _log = logging.getLogger("zm_api.cases")
@@ -84,6 +85,8 @@ class Stage:
     """That sub-flow's name, the group label over its stages."""
     paused_seconds: int = 0
     """How long the case stood still since the stage started (`pauses`): not days in stage."""
+    due_at: datetime | None = None
+    """When an open stage is overdue (`Targets`); None without a target."""
     triggers: list[TriggerOut] | None = None
     """What it waits for and what of that is met (issue 549); only an open case's own page."""
 
@@ -306,6 +309,45 @@ def with_pauses(stages: list[Stage], still: Collection[pauses.Pause]) -> list[St
     ]
 
 
+@dataclass(frozen=True)
+class Targets:
+    """How long a case may spend in each stage (issue 520), by the active release, as the KPIs
+    count it: a target the owner changes holds for the running cases at once."""
+
+    flows: Mapping[str, Mapping[str, Mapping[str, Any]]]
+    """Flow key -> stage key -> the stage."""
+    calendar: Calendar
+    days_off: workdays.Holidays
+    region: str | None
+    """The field whose regional holidays count; None when no target needs it."""
+
+    @classmethod
+    async def read(cls, conn: AsyncConnection, workflow: Mapping[str, Any]) -> "Targets":
+        flows = {f["key"]: {s["key"]: s for s in f["stages"]} for f in tasks.flat_flows(workflow)}
+        cal = workdays.calendar_of(workflow)
+        if not workdays.counts_working(s for f in flows.values() for s in f.values()):
+            return cls(flows, cal, [], None)
+        return cls(flows, cal, await workdays.holidays(conn), cal.region_field)
+
+    def on(
+        self,
+        stages: list[Stage],
+        flow: str,
+        still: Collection[pauses.Pause],
+        values: Mapping[str, Any],
+    ) -> list[Stage]:
+        """Each open stage with when it is overdue."""
+        found, now = self.flows.get(flow, {}), datetime.now(UTC)
+        region = values.get(self.region) if self.region else None
+        cal = workdays.WorkCalendar.of(self.calendar, self.days_off, region)
+        return [
+            replace(s, due_at=workdays.stage_due(s.started_at, found[s.key], cal, still, now))
+            if s.state == "open" and s.started_at is not None and s.key in found
+            else s
+            for s in stages
+        ]
+
+
 def start_fields(workflow: Mapping[str, Any], flow: Mapping[str, Any]) -> list[str]:
     """The start form's fields, in layout order."""
     return form_fields(workflow, flow["start"]["form"])
@@ -457,6 +499,7 @@ def task_name(workflow: Mapping[str, Any], task_def_key: str) -> str:
         fields = tasks.field_labels(workflow, workflow.get("fields", {}))
         who = approvals.approver_name(link, names, fields, step.rules, step.roles)
         return f"{step.task['name']}: {who} approval"
+    named = tasks.stage_of(workflow, task_def_key) if asked_in(task_def_key) else None
     for flow in tasks.flat_flows(workflow):
         for t in tasks._flow_tasks(flow):
             if t["id"] == task_def_key:
@@ -464,9 +507,10 @@ def task_name(workflow: Mapping[str, Any], task_def_key: str) -> str:
         for b in flow.get("broadcasts") or []:  # issue 248
             if b["step"]["id"] == task_def_key:
                 return str(b["step"]["name"])
-        for stage in flow["stages"]:
-            for i in steps_in(stage["tasks"]):  # #245: a connector's step
-                if i.get("id") == task_def_key:
+        for stage in [named] if named else flow["stages"]:
+            # #245: a connector's step, or one the compiler adds to a step or a decision
+            for i in (*steps_in(stage_steps(stage)), *blocks_in(stage["tasks"])):
+                if tasks.step_id(task_def_key) in (i.get("id"), i.get("key")) and "name" in i:
                     return str(i["name"])
     for e in workflow.get("events") or []:  # issue 244
         if task_def_key == f"event:{e['key']}":
@@ -477,6 +521,45 @@ def task_name(workflow: Mapping[str, Any], task_def_key: str) -> str:
 # --- reads -----------------------------------------------------------------------------------
 
 _COLUMNS = tasks._CASE_COLUMNS
+_OF = (
+    "exists (select 1 from (select distinct on (department) department, key"
+    " from app.case_statuses where case_id = cases.id and department is not null"
+    " order by department, at desc, id desc) own where key = :sk and :so in ('*', department))"
+)
+"""SQL: the last status of department `:so` (`*`: of some department) is `:sk` (issue 465)."""
+
+
+@dataclass
+class DepartmentStatus:
+    department: str
+    name: str
+    """The department's, as the case's release calls it."""
+    key: str
+    label: str
+
+
+async def department_statuses(
+    conn: AsyncConnection, workflows: Mapping[UUID, Mapping[str, Any]]
+) -> dict[UUID, list[DepartmentStatus]]:
+    """Case → the last status each department's work gave it (issue 465); `workflows`: each case's
+    release's. A department the release doesn't have is left out."""
+    rows = await conn.execute(
+        text(
+            "select distinct on (case_id, department) case_id, department, key, label"
+            " from app.case_statuses where case_id = any(:ids) and department is not null"
+            " order by case_id, department, at desc, id desc"
+        ),
+        {"ids": list(workflows)},
+    )
+    found = {(r.case_id, r.department): r for r in rows}
+    return {
+        case: [
+            DepartmentStatus(d["key"], d["name"], r.key, r.label)
+            for d in workflow["org"]["departments"]
+            if (r := found.get((case, d["key"]))) is not None
+        ]
+        for case, workflow in workflows.items()
+    }
 
 
 @dataclass
@@ -493,7 +576,9 @@ class CaseRow:
     release_version: int
     status_key: str | None = None
     status_label: str | None = None
-    """The business status (#231): what the flow's `sets_status` last set."""
+    """The main business status (#231, issue 465)."""
+    statuses: list["DepartmentStatus"] = field(default_factory=list)
+    """Each department's own (issue 465), in the order the client lists them."""
     on_hold: bool = False
     """Held (issue 220): set while an open case's main instance has `case_on_hold`."""
     hidden: list[str] = field(default_factory=list)
@@ -581,6 +666,7 @@ async def list_cases(
     flow: str | None = None,
     status: CaseStatus | None = None,
     status_key: str | None = None,
+    status_of: str | None = None,
     *,
     archived: bool = False,
     junked: bool = False,
@@ -588,13 +674,14 @@ async def list_cases(
 ) -> tuple[list[CaseRow], bool]:
     """Cases, newest first: stages, task counts and the latest values, masked by level, of their
     start fields and of the fields the active release's pages name (issue 462); and whether more
-    matched than the 500-row cap. `?status=` and the user's scope (#56) are applied before the
-    cap, from the same history requests. `archived`: the archived ones instead (issue 555), last
-    archived first; else none of them. `junked`, with `archived`: those in Junk (issue 556), last
-    moved there first, else the archived ones that aren't. `among`: only the cases with these
-    codes. Who holds
-    the open steps (`holders`) takes one engine query and one of ours for every listed case, and
-    their names come with the fields' people."""
+    matched than the 500-row cap. `status_key`: those whose main business status it is, or with
+    `status_of` that department's own (`*`: any department's), issue 465. `?status=` and the
+    user's scope (#56) are applied before the cap, from the same history requests. `archived`: the
+    archived ones instead (issue 555), last archived first; else none of them. `junked`, with
+    `archived`: those in Junk (issue 556), last moved there first, else the archived ones that
+    aren't. `among`: only the cases with these codes. Who holds the open steps
+    (`holders`) takes one engine query and one of ours for every listed case, and their names come
+    with the fields' people."""
     from zm_api import case_priority  # it reads this module
 
     latest = "junked_at desc, " if junked else "archived_at desc, " if archived else ""
@@ -617,7 +704,8 @@ async def list_cases(
                 await conn.execute(
                     text(
                         f"select {_COLUMNS} from app.cases where (cast(:f as text) is null"
-                        " or flow_key = :f) and (cast(:sk as text) is null or status_key = :sk)"
+                        " or flow_key = :f) and (cast(:sk as text) is null or case"
+                        f" when cast(:so as text) is null then status_key = :sk else {_OF} end)"
                         " and (archived_at is not null) = :archived"
                         " and (junked_at is not null) = :junked and deleting_at is null"
                         + ("" if among is None else " and code = any(:among)")
@@ -630,6 +718,7 @@ async def list_cases(
                     {
                         "f": flow,
                         "sk": status_key,
+                        "so": status_of,
                         "archived": archived,
                         "junked": junked,
                         "among": sorted(among or ()),
@@ -692,11 +781,16 @@ async def list_cases(
     for s in await holders.open_steps(ctx, [] if archived else [c.code for c in picked]):
         steps.setdefault(s.case_code, []).append(s)
     async with ctx.db.connect() as conn:
+        targets = await Targets.read(conn, active.workflow if active is not None else {})
         asked = set().union(*(carried[c.release_version, c.flow][0] for c in picked))
+        asked |= {targets.region} if targets.region else set()  # only shown if `may_see` has it
         values = await _latest_values(conn, [c.id for c in picked], asked)
         imported = await stage_imports(conn, [c.id for c in picked])
         still = await pauses.of_cases(conn, [c.id for c in picked])
         levels = await case_priority.levels(conn, picked, workflows)
+        given = await department_statuses(
+            conn, {c.id: workflows[c.release_version] for c in picked}
+        )
         ids = [
             tasks.person_ids(workflows[c.release_version].get("fields", {}), values.get(c.id, {}))
             for c in picked
@@ -754,15 +848,20 @@ async def list_cases(
                 flow=c.flow,
                 title=title(workflow, flow_def, shown) or c.code,
                 status=status_now(c),
-                stages=with_pauses(
-                    stage_states(
-                        flow_def["stages"],
-                        variables,
-                        activities.get(c.process_instance_id),
-                        created.get(c.process_instance_id),
-                        imported=imported.get(c.id),
+                stages=targets.on(
+                    with_pauses(
+                        stage_states(
+                            flow_def["stages"],
+                            variables,
+                            activities.get(c.process_instance_id),
+                            created.get(c.process_instance_id),
+                            imported=imported.get(c.id),
+                        ),
+                        still.get(c.id, ()),
                     ),
+                    c.flow,
                     still.get(c.id, ()),
+                    values.get(c.id, {}),
                 ),
                 fields=shown,
                 open_tasks=len(steps.get(c.code, [])),
@@ -771,6 +870,7 @@ async def list_cases(
                 release_version=c.release_version,
                 status_key=c.status_key,
                 status_label=c.status_label,
+                statuses=given[c.id],
                 on_hold=_held(variables),
                 hidden=hidden,
                 holders=holders.of_case(
@@ -1997,6 +2097,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
             )
         ).one()
         still = (await pauses.of_cases(conn, [case.id])).get(case.id, [])
+        targets = await Targets.read(conn, active.workflow if active is not None else {})
         latest = await uniques._current(conn, case.id)
         rated = {case.release_version: release.workflow}
         level = (await case_priority.levels(conn, [case], rated)).get(case.id)
@@ -2085,6 +2186,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
                 {"c": case.id},
             )
         ).all()
+        given = await department_statuses(conn, {case.id: release.workflow})
         repairs = (
             await conn.execute(
                 text(
@@ -2147,11 +2249,16 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
         flow=case.flow,
         title=title(workflow, flow_def, shown) or case.code,
         status=_cleaning(case_status(variables), activities),
-        stages=with_pauses(
-            stage_states(
-                flow_def["stages"], variables, activities, repaired=repaired, imported=imported
+        stages=targets.on(
+            with_pauses(
+                stage_states(
+                    flow_def["stages"], variables, activities, repaired=repaired, imported=imported
+                ),
+                still,
             ),
+            case.flow,
             still,
+            latest,
         ),
         fields={k: v for k, v in shown.items() if k in may_see},
         open_tasks=0,
@@ -2160,6 +2267,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
         release_version=case.release_version,
         status_key=case.status_key,
         status_label=case.status_label,
+        statuses=given[case.id],
         on_hold=_held(variables) and was_held,  # not the pause of its archive
         hidden=unseen,
         priority=level,

@@ -114,6 +114,7 @@ from zm_schema.models import (
     IfReopened,
     KpiWhere,
     NotifyRule,
+    Org,
     PriorityLevel,
     RuleTable,
     StatusDef,
@@ -415,6 +416,10 @@ class NewKpi(_Edit):
     and the 3 before; null: the last 12 months. Say it in the label ("… this month")."""
     flow: str | None = None
     """Only this flow's cases; null: every flow's."""
+    status: str | None = None
+    """open and overdue only: just the cases whose business status is this one."""
+    status_of: str | None = None
+    """Whose `status`: a department's key; null: the case's main status."""
     per: Literal["month", "week"] | None = None
     """A series, one point per month or week (a trend chart); null: the number only."""
     compare: Literal["previous_period"] | None = None
@@ -496,12 +501,24 @@ class RuleTableIn(_Edit):
     """The table's key (a letter, then letters, digits or _), as rule steps, conditions and
     approvers name it."""
     table: dict[str, Any] | None
-    """{name, inputs: [field key…], outputs: [{key, type, options}], hit, rows: [{when, then}]}.
+    """{name, inputs: [field key…], outputs: [{key, type, options}], hit, into, rows: [{when,
+    then}]}.
     `type`: text, number, yes_no, select (with options) or group (a candidate group such as
-    `finance__L3`, for an approver). `hit`: `first` (the first matching row wins) or `unique`
-    (rows may not overlap). `when`: one cell per input, `{op: "any"}` or a condition op with its
-    value (`eq`, `ne`, `in`, `not_in`, `gt`, `gte`, `lt`, `lte`, `between` [low, high],
-    `is_true`, `is_false`); `then`: every output's value. null removes the table."""
+    `finance__L3`, for an approver). `hit`: `first` (the first matching row wins), `unique`
+    (rows may not overlap), or one that takes every matching row and puts one value in the field
+    `into`: `collect` (the list of what they give, in row order, into a multi_select with those
+    options), `sum`, `highest` or `lowest` (of a number output, into a number, currency or percent
+    field), `count` (how many matched, into a number field). Those have one output, and later steps
+    read the field, never the output. `when`: one cell per input, `{op: "any"}` or a condition op
+    with its value (`eq`, `ne`, `in`, `not_in`, `gt`, `gte`, `lt`, `lte`, `between` [low, high],
+    `is_true`, `is_false`; on a date `before`, `after`, `on_or_before`, `on_or_after` or
+    `between`, with `2027-03-31`); `then`: every output's value. An input may also be a person,
+    `initiator` (whoever started the case) or a user field: its cells take `{op: "is", value:
+    {department, level, or_above, region}}` with what matters of it, and only `hit: first` works.
+    `ask` ({department, level, or_above}): who gives the outputs when no row matches; without it
+    or a default row (every cell `any`) such a case goes on with none (an empty list or 0 where
+    rows are collected; there a row whose every cell is `any` always counts). null removes the
+    table."""
 
 
 class RuleTableRef(_Args):
@@ -511,7 +528,8 @@ class RuleTableRef(_Args):
 class RuleTableTry(_Args):
     key: str
     values: dict[str, Any]
-    """The table's inputs by field key, as a form fills them."""
+    """The table's inputs by field key, as a form fills them; a person (`initiator` or a user
+    field) as their place in the org, `{"department": "finance", "level": 3, "region": null}`."""
 
 
 class LevelIn(_Args):
@@ -914,7 +932,13 @@ class HoldsStage(_Edit):
 class Statuses(_Edit):
     flow: str
     statuses: list[StatusDef]
-    """The flow's business statuses, replacing any it has; empty = none."""
+    """The flow's business statuses, replacing any it has, the lowest rank first; empty = none."""
+    status_from: Literal["last_change", "highest_rank", "per_department"] | None = None
+    """What a case shows when several departments set one; null: as it is now (a new flow:
+    highest_rank). highest_rank: the furthest down the
+    list; a lower one set later doesn't replace it. last_change: the last one set (when a case may
+    go back, e.g. to "Changes requested"). per_department: each department's last one, side by
+    side."""
 
 
 class StatusTarget(_Args):
@@ -1234,8 +1258,9 @@ class StepIn(_Edit):
     """Flow key, from get_overview."""
     stage: str
     step: dict[str, Any]
-    """The step: a start-case step is {id, name, start_case: {flow, map, wait}}, `map` being the
-    child's start-form field <- a field of this case filled before the step; a connector's is
+    """The step: a start-case step is {id, name, start_case: {flow, map, wait, limit}}, `map` being
+    the child's start-form field <- a field of this case filled before the step, `limit` the most
+    cases of that flow in one chain (needed where flows open each other); a connector's is
     {id, name, integration: {connector, connection, inputs, outputs, on_error}}, as
     list_connectors describes; the draft's validation checks it."""
     before: str | None = None
@@ -1510,6 +1535,12 @@ class ApprovalChain(_Edit):
     this stage, as rejected: later stages decide with their run_if, so a vendor rejected at KYC
     doesn't stop the site work) or a task id of the same stage (sends it back there to rework).
     Needs allow_reject unless `reject_case` or `close_case`."""
+    if_all_barred: dict[str, Any] | Literal["allow_with_reason", "wait"] | None = None
+    """Nobody approves work they submitted, nor two steps of one chain. When that leaves nobody
+    (the level's only person did the work): `{"department", "level"}` or `{"role": <org role key>}`
+    gets the step too, `allow_with_reason` lets whoever did the work approve with a written reason.
+    `wait`, as a task without one: it waits until a client admin gives it to someone. Null keeps
+    what the task has."""
     if_reopened: Literal["re_approve", "keep"] | None = None
     """When a repair reopens the task after it was approved: `re_approve` (the default) asks the
     approvers again, `keep` lets the approval stand. Null keeps what the task has."""
@@ -1591,9 +1622,15 @@ class NewField(_Edit):
     """line_items: the labels a new list starts with; empty for any other type."""
     seed_from: str = ""
     """line_items: an earlier line_items field whose rows a new list starts with; "" = none."""
+    default_from: dict[str, Any] | None = None
+    """Starts from another field's latest value (issue 475): `{"field": <a field of the same type
+    an earlier step fills>, "edit": "editable" | "locked"}`; editable, a change is told as a
+    change. locked is refused for a user field, one with `options_from` and one with `validate`.
+    null = opens empty. line_items take `seed_from`."""
     formula: str = ""
-    """computed: arithmetic over this form's number, currency, percent and computed fields, and
-    `sum(<line_items field>)`, e.g. `sum(capex) * (1 + gst / 100)`; "" for any other type."""
+    """computed: arithmetic over number, currency, percent and computed fields, and
+    `sum(<line_items field>)`, of this form or filled by an earlier step, e.g. `sum(capex) * (1 +
+    gst / 100)`; "" for any other type."""
     help: str = ""
     """Guidance shown under the field's input, and an `info` field's text (its only content):
     paragraphs, `**bold**`, `[links](https://...)`, `- ` bullets; "" = none."""
@@ -1608,8 +1645,15 @@ class NewField(_Edit):
     """Checks on the value, null = none: `min`, `max` (number, currency, percent), `min_length`,
     `max_length`, `pattern` with its `message` (text, e.g. `{"pattern":
     "[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]", "message": "Enter a 15-character GSTIN"}`),
-    `min_date`, `max_date` (date: `"today"`, an offset like `"-P7D"` or `{"field": <date
-    field>}`)."""
+    `min_date`, `max_date` (date: `"today"` or an offset like `"-P7D"`). `min`, `max` and the dates
+    also take `{"field": <field>}`, the value of another number (a computed one too) or date field
+    of the form, or of a step before it when every way there fills it. `must_be`: the only answers
+    accepted, on a field that is required (yes_no `["yes"]`, select: option ids, checklist
+    `["yes"]`: every item ticked, multi_select: the options that must be ticked), with its own
+    `message`; it holds for every decision button, Reject too. line_items: `min_rows` (an optional
+    table may still be left empty: make it `required` too when there must be some), and `columns`
+    with checks on each row, e.g. `{"columns": {"amount": {"min": 0}, "label": {"min_length":
+    1}}}`."""
     visible_if: dict[str, Any] | None = None
     """Shown only when this rule holds over fields of the same form, as a task's skip_if, e.g.
     `{"field": "msme_registered", "op": "is_true"}`; hidden, it is never required and its value
@@ -1664,9 +1708,13 @@ class FieldChanges(_Edit):
     seed_from: str
     """line_items: an earlier line_items field whose rows a new list starts with; "" = none
     (sending "" removes it)."""
+    default_from: dict[str, Any] | None
+    """Starts from another field's latest value (issue 475): `{"field": <a field of the same type
+    an earlier step fills>, "edit": "editable" | "locked"}`; null = opens empty."""
     formula: str
-    """computed: arithmetic over this form's number, currency, percent and computed fields, and
-    `sum(<line_items field>)`; "" = none (sending "" removes it)."""
+    """computed: arithmetic over number, currency, percent and computed fields, and
+    `sum(<line_items field>)`, of this form or filled by an earlier step; "" = none (sending ""
+    removes it)."""
     help: str
     """Guidance shown under the field's input, and an `info` field's text (its only content):
     paragraphs, `**bold**`, `[links](https://...)`, `- ` bullets; "" = none (sending ""
@@ -1682,8 +1730,15 @@ class FieldChanges(_Edit):
     """Checks on the value, null = none: `min`, `max` (number, currency, percent), `min_length`,
     `max_length`, `pattern` with its `message` (text, e.g. `{"pattern":
     "[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]", "message": "Enter a 15-character GSTIN"}`),
-    `min_date`, `max_date` (date: `"today"`, an offset like `"-P7D"` or `{"field": <date
-    field>}`)."""
+    `min_date`, `max_date` (date: `"today"` or an offset like `"-P7D"`). `min`, `max` and the dates
+    also take `{"field": <field>}`, the value of another number (a computed one too) or date field
+    of the form, or of a step before it when every way there fills it. `must_be`: the only answers
+    accepted, on a field that is required (yes_no `["yes"]`, select: option ids, checklist
+    `["yes"]`: every item ticked, multi_select: the options that must be ticked), with its own
+    `message`; it holds for every decision button, Reject too. line_items: `min_rows` (an optional
+    table may still be left empty: make it `required` too when there must be some), and `columns`
+    with checks on each row, e.g. `{"columns": {"amount": {"min": 0}, "label": {"min_length":
+    1}}}`."""
     visible_if: dict[str, Any] | None
     """Shown only when this rule holds over fields of the same form, as a task's skip_if, e.g.
     `{"field": "msme_registered", "op": "is_true"}`; hidden, it is never required and its value
@@ -1818,7 +1873,13 @@ class StageChanges(_Edit):
     department: str | None = None
     """The department that owns the stage; null keeps it. Every task keeps its performer."""
     sla_days: int | None = None
-    """Days a case may spend in the stage; null keeps it."""
+    """Days a case may spend in the stage before it shows as overdue; 0 removes the target, null
+    keeps it. Leave room for the deadlines of its steps: `validate_draft` warns when the longest way
+    through them takes longer. It counts a step repeated one item at a time once per option of its
+    list, but only once when the list has no fixed options: allow for the items yourself."""
+    sla_count: Literal["calendar", "working"] | None = None
+    """What `sla_days` counts, as `count` of a step's SLA: `calendar` (default, every day) or
+    `working` (the client's working days, `set_calendar`); null keeps it."""
     short: str | None = None
     """A short name (at most 12 characters, e.g. "LOI") the case cards' stage strip shows;
     null keeps it, "" removes it."""
@@ -1925,6 +1986,11 @@ class ShowIn(_Edit):
     show_unfilled: list[str] = []
     """Those of `show` that a step still open elsewhere may fill later: each reads "Not filled yet"
     until then. Only when the owner wants to see it before it is there."""
+    documents_from: str | None = None
+    """A multi_select filled before the task whose options are the keys of document fields on its
+    form: the task then asks for the documents it names, each required, and hides the others. A
+    rule table with `hit: collect` fills one ("which licences does this site need"). Null keeps
+    what it has; "" asks for every document again."""
 
 
 class PerformerIn(_Edit):
@@ -2174,6 +2240,11 @@ def _field_uses(doc: Doc, field: str) -> list[str]:
         f"field {k} (who it may pick)"
         for k, f in doc.get("fields", {}).items()
         if field in picks.region_fields(f.get("pick_from"))
+    ]
+    out += [
+        f"field {k} (starts from it)"
+        for k, f in doc.get("fields", {}).items()
+        if (f.get("default_from") or {}).get("field") == field
     ]
     out += [f"KPI {k['key']}" for k in doc.get("kpis", []) if field in kpi_reads([k])]
     return out + _blocks_naming(doc, page_names.FIELDS, field)
@@ -2444,7 +2515,10 @@ def _department_uses(doc: Doc, key: str, n: int | None = None) -> list[str]:
         approval = t.get("approval", {})
         for part, phrase in (
             (t["performer"], f"task {t['id']} (performer)"),
-            (approval.get("chain"), f"approval chain of {t['id']}"),
+            (
+                [approval.get("chain"), approval.get("if_all_barred")],
+                f"approval chain of {t['id']}",
+            ),
             ([t.get("sla"), approval.get("sla")], f"escalation of {t['id']}"),
             (t.get("skip_if"), f"skip rule of {t['id']}"),
             (t.get("route"), f"route of {t['id']}"),
@@ -2458,6 +2532,10 @@ def _department_uses(doc: Doc, key: str, n: int | None = None) -> list[str]:
                 rules += [b.get("until"), *(br.get("when") for br in b.get("branches", []))]
             if named(rules):
                 uses.append(f"a rule or notice of stage '{st['key']}'")
+    for rk, table in doc.get("rules", {}).items():  # issue 498
+        cells = [c["value"] for r in table["rows"] for c in r["when"] if c.get("op") == "is"]
+        if named([table.get("ask"), [{"department": None, "level": None, **c} for c in cells]]):
+            uses.append(f"rule table '{rk}' (a person it tests or asks)")
     for fk, f in doc["fields"].items():
         if named(_picked_levels(f)):
             uses.append(f"field {fk} (who it may pick)")
@@ -2663,15 +2741,15 @@ def set_rule_table(doc: Doc, a: RuleTableIn) -> Patch:
 
 
 def explain_rule_table(doc: Doc, a: RuleTableIn) -> str:
-    """Rows a `first` table never reaches: a warning, not an error (issue 228)."""
+    """Rows a `first` table never reaches (issue 228) and combinations no row covers (issue
+    498): a warning, not an error."""
     try:
         table = RuleTable.model_validate(a.table)
+        org = Org.model_validate(doc["org"])
         fields = {k: FieldDef.model_validate(f) for k, f in doc.get("fields", {}).items()}
     except (ValidationError, TypeError):
         return ""  # the draft's validation says what is wrong
-    return "; ".join(
-        p.message for p in rule_tables.table_problems(table, fields, set()) if p.warning
-    )
+    return "; ".join(p.message for p in rule_tables.table_problems(table, fields, org) if p.warning)
 
 
 def add_kpi(doc: Doc, a: NewKpi) -> Patch:
@@ -2885,10 +2963,13 @@ def set_flow_start(doc: Doc, a: FlowStart) -> Patch:
 def set_statuses(doc: Doc, a: Statuses) -> Patch:
     """#231: the flow's statuses; a `sets_status` or rule naming one that goes is left for
     validation to name."""
-    at = _ptr("flows", _flow(doc, a.flow))
-    return _set(
-        at, doc["flows"][_flow(doc, a.flow)], {"statuses": [s.model_dump() for s in a.statuses]}
-    )
+    i = _flow(doc, a.flow)
+    at, flow = _ptr("flows", i), doc["flows"][i]
+    patch = _set(at, flow, {"statuses": [s.model_dump() for s in a.statuses]})
+    if a.status_from is not None:
+        shown = None if a.status_from == "highest_rank" else a.status_from
+        patch += _member(at, flow, "status_from", shown)
+    return patch
 
 
 def _flow_task(doc: Doc, flow: str, task_id: str) -> tuple[str, Doc]:
@@ -3723,7 +3804,8 @@ def update_stage(doc: Doc, a: StageChanges) -> Patch:
     at = _stage(doc, a.flow, a.stage)
     if a.department is not None:
         _department(doc, a.department)
-    values = {"name": a.name, "department": a.department, "sla_days": a.sla_days}
+    values = {"name": a.name, "department": a.department, "sla_days": a.sla_days or None}
+    values |= {"sla_count": a.sla_count}
     values |= {"short": a.short or None, "icon": a.icon or None}
     if a.run_if:
         values["run_if"] = _rule(a.run_if)
@@ -3732,6 +3814,7 @@ def update_stage(doc: Doc, a: StageChanges) -> Patch:
     ]
     stage = JsonPointer(at).resolve(doc)
     cleared = {"run_if": a.run_if == {}, "short": a.short == "", "icon": a.icon == ""}
+    cleared |= {"sla_days": a.sla_days == 0}
     patch += [
         {"op": "remove", "path": f"{at}/{k}"} for k, on in cleared.items() if on and k in stage
     ]
@@ -3858,7 +3941,10 @@ def _department_unused(_: Doc, after: Doc, a: DepartmentRef) -> None:
 
 def set_show(doc: Doc, a: ShowIn) -> Patch:
     at, task = _task(doc, a.task_id)
-    return _set(at, task, {"show": a.show, "show_unfilled": a.show_unfilled})
+    values: Doc = {"show": a.show, "show_unfilled": a.show_unfilled}
+    if a.documents_from is not None:
+        values["documents_from"] = a.documents_from or None
+    return _set(at, task, values)
 
 
 def set_performer(doc: Doc, a: PerformerIn) -> Patch:
@@ -4164,7 +4250,8 @@ def set_approval_chain(doc: Doc, a: ApprovalChain) -> Patch:
     at, task = _task(doc, a.task_id)
     if a.chain:
         old = task.get("approval") or {}
-        value = a.model_dump(exclude={"task_id", "send_back_to", "reject_reasons", "on_reject"})
+        rest = {"task_id", "send_back_to", "reject_reasons", "on_reject", "if_all_barred"}
+        value = a.model_dump(exclude=rest)
         value["chain"] = [_chain_step(c) for c in a.chain]
         chain = old.get("chain") or []
         for new, was in _same_steps(chain, value["chain"]).items():
@@ -4183,6 +4270,9 @@ def set_approval_chain(doc: Doc, a: ApprovalChain) -> Patch:
             value["sla"] = sla  # replacing the chain keeps its SLA (#219)
         if sets := task.get("approval", {}).get("sets_status"):
             value["sets_status"] = sets  # and the statuses it sets (#231)
+        barred = a.if_all_barred or old.get("if_all_barred")
+        if barred and barred != "wait":  # issue 503: replacing the chain keeps it
+            value["if_all_barred"] = barred
         if a.reject_reasons:
             value["reject_reasons"] = _reasons(a.reject_reasons)
         # written always, as `allow_self`: left out, it means `close_case` before schema v8
@@ -4481,7 +4571,7 @@ def add_field(doc: Doc, a: NewField) -> Patch:
     # S3-56: checked by the draft's validation; unset ones not written
     field |= {k: v for k, v in _picks_from(a).items() if v is not None}
     for empty in (
-        *("options", "template_rows", "seed_from", "formula", "help", "unit"),
+        *("options", "template_rows", "seed_from", "default_from", "formula", "help", "unit"),
         *_field_rules(a),
     ):
         if not field[empty]:
@@ -4939,6 +5029,7 @@ def overview(doc: Doc) -> Doc:
                 "name": t["name"],
                 "inputs": t["inputs"],
                 "outputs": [o["key"] for o in t["outputs"]],
+                **({"hit": t["hit"], "into": t["into"]} if t.get("into") else {}),
                 "rows": len(t["rows"]),
                 "used_at": rule_tables.uses(doc, k),
             }
@@ -5500,14 +5591,31 @@ async def test_rule_table(ctx: ClientContext, a: RuleTableTry) -> Result:
     if engine is None:
         return {"ok": False, "summary": NO_SANDBOX}
     try:
-        found = await sandbox.test_rule(engine, ctx.client.slug, release, a.key, a.values)
+        people = {rule_tables.INITIATOR, *rule_tables.person_inputs(doc)}
+        found = await sandbox.test_rule(
+            engine, ctx.client.slug, release, a.key, a.values, people, doc["rules"][a.key]
+        )
     finally:
         await engine.aclose()
-    took = [f"rule:{a.key}:{found['row']}"] if found["row"] else []
+    wf = migrate(doc, draft=True)
+    left = rule_tables.gaps(wf.rules[a.key], wf.fields, wf.org)
+    rows = [m["row"] for m in found["rows"]] if "rows" in found else [found["row"]]
+    rows = [n for n in rows if n]
+    took = [f"rule:{a.key}:{n}" for n in rows]
     script = {"key": a.key, "values": a.values}
     await _record(ctx, sha, "rule_test", None, script, took, True, release)
-    said = f"Row {found['row']} matched" if found["row"] else "No row matched"
-    return _ok(f"{said} in rule table '{a.key}'", {**found, "proved": took})
+    said = f"Row {rows[0]} matched" if len(rows) == 1 else "No row matched"
+    if len(rows) > 1:
+        said = f"Rows {', '.join(map(str, rows))} matched"
+    if not rows and (ask := wf.rules[a.key].ask):
+        above = " or above" if ask.or_above else ""
+        said += f": the case waits for {ask.department} L{ask.level}{above}"
+    said += f" in rule table '{a.key}'"
+    if "result" in found:  # issue 557
+        said += f": {wf.rules[a.key].into} gets {found['result']}"
+    if left is None:  # `uncovered` is null: not known, rather than none
+        said += f"; {rule_tables.UNCHECKED}"
+    return _ok(said, {**found, "uncovered": left, "proved": took})
 
 
 async def test_condition(ctx: ClientContext, a: ConditionTry) -> Result:
@@ -5991,7 +6099,10 @@ TOOLS: dict[str, Tool] = {
         " approver level, that would otherwise take many branches. A rule step"
         " ({id, name, rule: <key>}, add_step) looks a case up in it; then a condition"
         " {rule, output, is} reads an output, and an approval step can go to"
-        " {rule, output} (a group output). Its inputs must be filled before the rule step. Removing"
+        " {rule, output} (a group output). When several rows can hold at once (which documents a"
+        " site needs, a risk score), `hit` `collect`, `sum`, `highest`, `lowest` or `count` puts"
+        " one value from all of them in the field `into`. Its inputs must be filled before the rule"
+        " step. Removing"
         " a table a step, condition or approver uses is refused.",
         RuleTableIn,
         edit=set_rule_table,
@@ -6321,7 +6432,7 @@ TOOLS: dict[str, Tool] = {
     ),
     "add_step": Tool(
         "Add a step that is not a task to a stage: one that opens a case of another flow"
-        " (`start_case`: flow, map, wait), or one that looks the case up in a rule table"
+        " (`start_case`: flow, map, wait, limit), or one that looks the case up in a rule table"
         " ({id, name, rule: <key>}, set_rule_table), or one a connector runs (`integration`: see"
         " list_connectors). With wait the stage waits until that case ends.",
         StepIn,
@@ -6338,7 +6449,8 @@ TOOLS: dict[str, Tool] = {
     ),
     "set_show": Tool(
         "Set the fields a task shows read-only, replacing them; empty clears. A field a step still"
-        " open elsewhere fills later goes in `show_unfilled` too. Nothing else changes.",
+        " open elsewhere fills later goes in `show_unfilled` too. `documents_from` names the list"
+        " that says which documents the task asks for. Nothing else changes.",
         ShowIn,
         edit=set_show,
         summary=lambda a: f"Shown on {a.task_id}: {', '.join(a.show) or 'none'}",
@@ -6507,7 +6619,8 @@ TOOLS: dict[str, Tool] = {
     ),
     "set_statuses": Tool(
         "Set a flow's business statuses (key and label, e.g. Vendor requested changes), replacing"
-        " any it has. The case header and table show the latest one a step or stage set.",
+        " any it has, and which one the case header and table show when several departments work"
+        " at once (`status_from`).",
         Statuses,
         edit=set_statuses,
         summary=lambda a: f"Statuses of {a.flow}: {', '.join(s.key for s in a.statuses) or 'none'}",
@@ -6687,7 +6800,8 @@ TOOLS: dict[str, Tool] = {
         " approval steps if it has any; when no rule holds the next step follows. On a task with"
         " decision buttons each route names the button it follows (`outcome`): once that is chosen"
         " its rules decide, and when none holds the button's own `to`. Steps that run only in"
-        " some cases are a decision (add_decision).",
+        " some cases are a decision (add_decision). A route back reads what a step on the way"
+        " round fills again, or the case would be sent back every time.",
         Routes,
         edit=set_routes,
         summary=lambda a: (
@@ -6998,7 +7112,9 @@ TOOLS: dict[str, Tool] = {
     "test_rule_table": Tool(
         "Deploys the draft to the sandbox engine, evaluates one rule table there on the values"
         " you give (its inputs by field key, only those) and answers the row that matched (from 1,"
-        " null for none) and its outputs. The row it matched is proved on this draft (`proved`)."
+        " null for none) and its outputs; for a table that collects, every row that matched"
+        " (`rows`) and the value its field gets (`result`). The rows it matched are proved on this"
+        " draft (`proved`)."
         " Nothing reaches the client's own engine.",
         RuleTableTry,
         read=test_rule_table,

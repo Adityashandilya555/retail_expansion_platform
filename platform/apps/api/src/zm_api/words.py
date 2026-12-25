@@ -93,12 +93,18 @@ def rule_words(
         what = f"the number of rows in {label(rule['count'])}"
     else:
         what = label(rule["field"])
+    # issue 492: what it answers when a field it reads is empty
+    empty = rule.get("if_empty")
+    if isinstance(empty, dict):
+        then = f" ({who_words(empty['ask'], fields, names)} is asked when it is empty)"
+    else:
+        then = {"match": " (yes when empty)", "no_match": " (no when empty)"}.get(empty or "", "")
     if op in _UNARY:
-        return f"{what} {_UNARY[op]}"
+        return f"{what} {_UNARY[op]}{then}"
     value = rule.get("value")
     if isinstance(value, dict) and "field" in value:
         value = label(value["field"])
-    return f"{what} {_OPS.get(op, op)} {value}"
+    return f"{what} {_OPS.get(op, op)} {value}{then}"
 
 
 def who_words(p: Mapping[str, Any], fields: Mapping[str, Any], names: Mapping[str, str]) -> str:

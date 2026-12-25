@@ -61,6 +61,15 @@
     },
     "capex": {
       "type": "line_items"
+    },
+    "site": {
+      "type": "address"
+    },
+    "stay": {
+      "type": "date_range"
+    },
+    "pick": {
+      "type": "lookup"
     }
   },
   "levels": {
@@ -1571,6 +1580,782 @@
         ]
       },
       "expected": true
+    },
+    {
+      "name": "if_empty match: empty matches",
+      "condition": {
+        "field": "rent",
+        "op": "gt",
+        "value": 1000000,
+        "if_empty": "match"
+      },
+      "values": {
+        "rent": null
+      },
+      "expected": true
+    },
+    {
+      "name": "if_empty match: over still matches",
+      "condition": {
+        "field": "rent",
+        "op": "gt",
+        "value": 1000000,
+        "if_empty": "match"
+      },
+      "values": {
+        "rent": 1500000
+      },
+      "expected": true
+    },
+    {
+      "name": "if_empty match: under doesn't",
+      "condition": {
+        "field": "rent",
+        "op": "gt",
+        "value": 1000000,
+        "if_empty": "match"
+      },
+      "values": {
+        "rent": 5
+      },
+      "expected": false
+    },
+    {
+      "name": "if_empty no_match: empty doesn't",
+      "condition": {
+        "field": "rent",
+        "op": "gt",
+        "value": 1000000,
+        "if_empty": "no_match"
+      },
+      "values": {
+        "rent": null
+      },
+      "expected": false
+    },
+    {
+      "name": "if_empty ask: empty is no until it is filled",
+      "condition": {
+        "field": "rent",
+        "op": "gt",
+        "value": 1000000,
+        "if_empty": {
+          "ask": {
+            "department": "bd",
+            "level": 2
+          }
+        }
+      },
+      "values": {
+        "rent": null
+      },
+      "expected": false
+    },
+    {
+      "name": "not of an if_empty match",
+      "condition": {
+        "not": {
+          "field": "rent",
+          "op": "gt",
+          "value": 1000000,
+          "if_empty": "match"
+        }
+      },
+      "values": {
+        "rent": null
+      },
+      "expected": false
+    },
+    {
+      "name": "if_empty match: an empty field compared to",
+      "condition": {
+        "field": "rent",
+        "op": "gt",
+        "value": {
+          "field": "budget"
+        },
+        "if_empty": "match"
+      },
+      "values": {
+        "rent": 5,
+        "budget": null
+      },
+      "expected": true
+    },
+    {
+      "name": "if_empty match: text blank",
+      "condition": {
+        "field": "name",
+        "op": "ne",
+        "value": "x",
+        "if_empty": "match"
+      },
+      "values": {
+        "name": ""
+      },
+      "expected": true
+    },
+    {
+      "name": "if_empty match: text equal",
+      "condition": {
+        "field": "name",
+        "op": "ne",
+        "value": "x",
+        "if_empty": "match"
+      },
+      "values": {
+        "name": "x"
+      },
+      "expected": false
+    },
+    {
+      "name": "if_empty match: select",
+      "condition": {
+        "field": "city",
+        "op": "in",
+        "value": [
+          "pune"
+        ],
+        "if_empty": "match"
+      },
+      "values": {
+        "city": null
+      },
+      "expected": true
+    },
+    {
+      "name": "if_empty match: date blank",
+      "condition": {
+        "field": "opened",
+        "op": "before",
+        "value": "2026-01-01",
+        "if_empty": "match"
+      },
+      "values": {
+        "opened": ""
+      },
+      "expected": true
+    },
+    {
+      "name": "if_empty match: no items",
+      "condition": {
+        "field": "tags",
+        "op": "contains",
+        "value": "a",
+        "if_empty": "match"
+      },
+      "values": {
+        "tags": []
+      },
+      "expected": true
+    },
+    {
+      "name": "if_empty match: other items",
+      "condition": {
+        "field": "tags",
+        "op": "contains",
+        "value": "a",
+        "if_empty": "match"
+      },
+      "values": {
+        "tags": [
+          "b"
+        ]
+      },
+      "expected": false
+    },
+    {
+      "name": "if_empty match: nothing ticked",
+      "condition": {
+        "field": "docs",
+        "op": "contains",
+        "value": "gst",
+        "if_empty": "match"
+      },
+      "values": {
+        "docs": {
+          "gst": "no"
+        }
+      },
+      "expected": true
+    },
+    {
+      "name": "if_empty match: yes_no unanswered",
+      "condition": {
+        "field": "ok",
+        "op": "is_true",
+        "if_empty": "match"
+      },
+      "values": {
+        "ok": null
+      },
+      "expected": true
+    },
+    {
+      "name": "if_empty match: yes_no answered no",
+      "condition": {
+        "field": "ok",
+        "op": "is_true",
+        "if_empty": "match"
+      },
+      "values": {
+        "ok": false
+      },
+      "expected": false
+    },
+    {
+      "name": "if_empty match: sum with a blank amount",
+      "condition": {
+        "sum": "capex",
+        "op": "gt",
+        "value": 10,
+        "if_empty": "match"
+      },
+      "values": {
+        "capex": [
+          {
+            "label": "a",
+            "amount": null
+          }
+        ]
+      },
+      "expected": true
+    },
+    {
+      "name": "multi_select is filled",
+      "condition": {
+        "field": "tags",
+        "op": "is_set"
+      },
+      "values": {
+        "tags": [
+          "a"
+        ]
+      },
+      "expected": true
+    },
+    {
+      "name": "multi_select filled isn't empty",
+      "condition": {
+        "field": "tags",
+        "op": "is_empty"
+      },
+      "values": {
+        "tags": [
+          "a"
+        ]
+      },
+      "expected": false
+    },
+    {
+      "name": "multi_select is empty",
+      "condition": {
+        "field": "tags",
+        "op": "is_empty"
+      },
+      "values": {
+        "tags": []
+      },
+      "expected": true
+    },
+    {
+      "name": "multi_select empty isn't filled",
+      "condition": {
+        "field": "tags",
+        "op": "is_set"
+      },
+      "values": {
+        "tags": []
+      },
+      "expected": false
+    },
+    {
+      "name": "checklist is filled",
+      "condition": {
+        "field": "docs",
+        "op": "is_set"
+      },
+      "values": {
+        "docs": {
+          "gst": "yes"
+        }
+      },
+      "expected": true
+    },
+    {
+      "name": "checklist filled isn't empty",
+      "condition": {
+        "field": "docs",
+        "op": "is_empty"
+      },
+      "values": {
+        "docs": {
+          "gst": "yes"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "checklist is empty",
+      "condition": {
+        "field": "docs",
+        "op": "is_empty"
+      },
+      "values": {
+        "docs": {
+          "gst": "no"
+        }
+      },
+      "expected": true
+    },
+    {
+      "name": "checklist empty isn't filled",
+      "condition": {
+        "field": "docs",
+        "op": "is_set"
+      },
+      "values": {
+        "docs": {
+          "gst": "no"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "select is filled",
+      "condition": {
+        "field": "city",
+        "op": "is_set"
+      },
+      "values": {
+        "city": "pune"
+      },
+      "expected": true
+    },
+    {
+      "name": "select filled isn't empty",
+      "condition": {
+        "field": "city",
+        "op": "is_empty"
+      },
+      "values": {
+        "city": "pune"
+      },
+      "expected": false
+    },
+    {
+      "name": "select is empty",
+      "condition": {
+        "field": "city",
+        "op": "is_empty"
+      },
+      "values": {
+        "city": ""
+      },
+      "expected": true
+    },
+    {
+      "name": "select empty isn't filled",
+      "condition": {
+        "field": "city",
+        "op": "is_set"
+      },
+      "values": {
+        "city": ""
+      },
+      "expected": false
+    },
+    {
+      "name": "date is filled",
+      "condition": {
+        "field": "opened",
+        "op": "is_set"
+      },
+      "values": {
+        "opened": "2026-01-01"
+      },
+      "expected": true
+    },
+    {
+      "name": "date filled isn't empty",
+      "condition": {
+        "field": "opened",
+        "op": "is_empty"
+      },
+      "values": {
+        "opened": "2026-01-01"
+      },
+      "expected": false
+    },
+    {
+      "name": "date is empty",
+      "condition": {
+        "field": "opened",
+        "op": "is_empty"
+      },
+      "values": {
+        "opened": ""
+      },
+      "expected": true
+    },
+    {
+      "name": "date empty isn't filled",
+      "condition": {
+        "field": "opened",
+        "op": "is_set"
+      },
+      "values": {
+        "opened": ""
+      },
+      "expected": false
+    },
+    {
+      "name": "yes_no is filled",
+      "condition": {
+        "field": "ok",
+        "op": "is_set"
+      },
+      "values": {
+        "ok": false
+      },
+      "expected": true
+    },
+    {
+      "name": "yes_no filled isn't empty",
+      "condition": {
+        "field": "ok",
+        "op": "is_empty"
+      },
+      "values": {
+        "ok": false
+      },
+      "expected": false
+    },
+    {
+      "name": "yes_no is empty",
+      "condition": {
+        "field": "ok",
+        "op": "is_empty"
+      },
+      "values": {
+        "ok": null
+      },
+      "expected": true
+    },
+    {
+      "name": "yes_no empty isn't filled",
+      "condition": {
+        "field": "ok",
+        "op": "is_set"
+      },
+      "values": {
+        "ok": null
+      },
+      "expected": false
+    },
+    {
+      "name": "user is filled",
+      "condition": {
+        "field": "owner",
+        "op": "is_set"
+      },
+      "values": {
+        "owner": "5b0c1c2e-0000-4000-8000-000000000001"
+      },
+      "expected": true
+    },
+    {
+      "name": "user filled isn't empty",
+      "condition": {
+        "field": "owner",
+        "op": "is_empty"
+      },
+      "values": {
+        "owner": "5b0c1c2e-0000-4000-8000-000000000001"
+      },
+      "expected": false
+    },
+    {
+      "name": "user is empty",
+      "condition": {
+        "field": "owner",
+        "op": "is_empty"
+      },
+      "values": {
+        "owner": ""
+      },
+      "expected": true
+    },
+    {
+      "name": "user empty isn't filled",
+      "condition": {
+        "field": "owner",
+        "op": "is_set"
+      },
+      "values": {
+        "owner": ""
+      },
+      "expected": false
+    },
+    {
+      "name": "document is filled",
+      "condition": {
+        "field": "lease",
+        "op": "is_set"
+      },
+      "values": {
+        "lease": {
+          "key": "c/k.pdf",
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "name": "k.pdf"
+        }
+      },
+      "expected": true
+    },
+    {
+      "name": "document filled isn't empty",
+      "condition": {
+        "field": "lease",
+        "op": "is_empty"
+      },
+      "values": {
+        "lease": {
+          "key": "c/k.pdf",
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "name": "k.pdf"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "document is empty",
+      "condition": {
+        "field": "lease",
+        "op": "is_empty"
+      },
+      "values": {
+        "lease": null
+      },
+      "expected": true
+    },
+    {
+      "name": "document empty isn't filled",
+      "condition": {
+        "field": "lease",
+        "op": "is_set"
+      },
+      "values": {
+        "lease": null
+      },
+      "expected": false
+    },
+    {
+      "name": "address is filled",
+      "condition": {
+        "field": "site",
+        "op": "is_set"
+      },
+      "values": {
+        "site": {
+          "text": "1 MG Road"
+        }
+      },
+      "expected": true
+    },
+    {
+      "name": "address filled isn't empty",
+      "condition": {
+        "field": "site",
+        "op": "is_empty"
+      },
+      "values": {
+        "site": {
+          "text": "1 MG Road"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "address is empty",
+      "condition": {
+        "field": "site",
+        "op": "is_empty"
+      },
+      "values": {
+        "site": {
+          "text": ""
+        }
+      },
+      "expected": true
+    },
+    {
+      "name": "address empty isn't filled",
+      "condition": {
+        "field": "site",
+        "op": "is_set"
+      },
+      "values": {
+        "site": {
+          "text": ""
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "date_range is filled",
+      "condition": {
+        "field": "stay",
+        "op": "is_set"
+      },
+      "values": {
+        "stay": {
+          "from": "2026-01-01",
+          "to": "2026-02-01"
+        }
+      },
+      "expected": true
+    },
+    {
+      "name": "date_range filled isn't empty",
+      "condition": {
+        "field": "stay",
+        "op": "is_empty"
+      },
+      "values": {
+        "stay": {
+          "from": "2026-01-01",
+          "to": "2026-02-01"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "date_range is empty",
+      "condition": {
+        "field": "stay",
+        "op": "is_empty"
+      },
+      "values": {
+        "stay": null
+      },
+      "expected": true
+    },
+    {
+      "name": "date_range empty isn't filled",
+      "condition": {
+        "field": "stay",
+        "op": "is_set"
+      },
+      "values": {
+        "stay": null
+      },
+      "expected": false
+    },
+    {
+      "name": "lookup is filled",
+      "condition": {
+        "field": "pick",
+        "op": "is_set"
+      },
+      "values": {
+        "pick": {
+          "source": "list:cities",
+          "id": "r1",
+          "label": "Pune"
+        }
+      },
+      "expected": true
+    },
+    {
+      "name": "lookup filled isn't empty",
+      "condition": {
+        "field": "pick",
+        "op": "is_empty"
+      },
+      "values": {
+        "pick": {
+          "source": "list:cities",
+          "id": "r1",
+          "label": "Pune"
+        }
+      },
+      "expected": false
+    },
+    {
+      "name": "lookup is empty",
+      "condition": {
+        "field": "pick",
+        "op": "is_empty"
+      },
+      "values": {
+        "pick": null
+      },
+      "expected": true
+    },
+    {
+      "name": "lookup empty isn't filled",
+      "condition": {
+        "field": "pick",
+        "op": "is_set"
+      },
+      "values": {
+        "pick": null
+      },
+      "expected": false
+    },
+    {
+      "name": "line_items is filled",
+      "condition": {
+        "field": "capex",
+        "op": "is_set"
+      },
+      "values": {
+        "capex": [
+          {
+            "label": "a",
+            "amount": 1
+          }
+        ]
+      },
+      "expected": true
+    },
+    {
+      "name": "line_items filled isn't empty",
+      "condition": {
+        "field": "capex",
+        "op": "is_empty"
+      },
+      "values": {
+        "capex": [
+          {
+            "label": "a",
+            "amount": 1
+          }
+        ]
+      },
+      "expected": false
+    },
+    {
+      "name": "line_items is empty",
+      "condition": {
+        "field": "capex",
+        "op": "is_empty"
+      },
+      "values": {
+        "capex": []
+      },
+      "expected": true
+    },
+    {
+      "name": "line_items empty isn't filled",
+      "condition": {
+        "field": "capex",
+        "op": "is_set"
+      },
+      "values": {
+        "capex": []
+      },
+      "expected": false
     }
   ]
 }

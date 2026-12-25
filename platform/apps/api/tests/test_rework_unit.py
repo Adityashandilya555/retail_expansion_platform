@@ -103,6 +103,60 @@ def test_a_step_that_cannot_be_reopened_alone_is_refused_with_why() -> None:
     ]
 
 
+def test_a_step_is_reopened_while_a_later_rule_step_asks_someone() -> None:
+    """Issue 498: no row matched, so the case waits at the rule step's own task."""
+    a = {"tasks": [step("one"), {"id": "pick", "name": "Pick", "rule": "matrix"}]}
+    at = {"childActivityInstances": [{"id": "pick:1", "activityId": "pick__ask"}]}
+    assert rework.plan_step(a, "one", at).instructions == [
+        {"type": "startBeforeActivity", "activityId": "one"},
+        {"type": "cancel", "activityInstanceId": "pick:1"},
+    ]
+
+
+@pytest.mark.parametrize(
+    "asks", ["two__ask0_amount", "two__appr_x_L1", "two__ask2_amount", "size__ask0_1_amount"]
+)
+def test_a_step_is_reopened_while_a_later_rule_asks_for_an_empty_field(asks: str) -> None:
+    """Issue 492: the case waits for a value a later step's or decision's rule reads."""
+    size = {"key": "size", "name": "Size", "branches": [], "otherwise": [step("small")]}
+    two = step("two") | {"approval": {"chain": [{"approver": {"department": "x", "level": 1}}]}}
+    a = {"tasks": [step("one"), two, size]}
+    at = {"childActivityInstances": [{"id": "asks:1", "activityId": asks}]}
+    plan = rework.plan_step(a, "one", at)
+    assert plan.instructions[1:] == [{"type": "cancel", "activityInstanceId": "asks:1"}]
+    assert asks in plan.cancelled  # so the preview says whose work goes
+
+
+def test_a_waiting_step_whose_rule_asks_for_a_value_has_started(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issues 492 and 548: past its trigger, at the step that fills what its skip rule reads."""
+    b = stage("b", tasks=[step("b1") | {"after": [A1]}])
+    wf = {"schema_version": 9, "flows": [{"key": "f", "stages": [stage("a"), b]}]}
+    asking = {"id": "t", "taskDefinitionKey": "b1__ask0_amount"}
+
+    async def processes(*_: Any) -> list[str]:
+        return ["pi-b"]
+
+    async def gates(*_: Any) -> list[Any]:
+        return [{"activityId": "b1__after", "endTime": "x"}]
+
+    async def open_now(*_: Any) -> list[Any]:
+        return [asking]
+
+    monkeypatch.setattr(repair, "_processes", processes)
+    engine = SimpleNamespace(history_activities=gates, all_tasks=open_now)
+    found = asyncio.run(
+        repair._redo_steps(
+            SimpleNamespace(operaton=engine), CASE, wf, rework.Redo([], ["zm_ok_a1"]),  # type: ignore[arg-type]
+            {"zm_ok_a1": "true"}, {"a": {"a1"}}, set(), {"b"}, set(),
+        )
+    )  # fmt: skip
+    assert how(found) == {"b": "keep_going"}
+    told = repair._what(found, {"b": [asking]}, [])["tell"]
+    assert [t for t, _ in told] == [asking]
+
+
 # --- paused --------------------------------------------------------------------------------------
 
 

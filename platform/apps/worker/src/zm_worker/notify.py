@@ -211,7 +211,16 @@ async def _stages(ctx: ClientContext, now: datetime, out: Counter[str], *, end: 
             if (
                 key
                 and label
-                and await notifications.set_case_status(conn, case["id"], key, label, at)
+                and await notifications.set_case_status(
+                    conn,
+                    case["id"],
+                    case["workflow"],
+                    case["flow_key"],
+                    key,
+                    label,
+                    at,
+                    stage["department"],
+                )
             ):
                 await notifications.emit(
                     conn,
@@ -333,12 +342,15 @@ async def _case_ends(ctx: ClientContext, now: datetime, out: Counter[str]) -> No
                     continue
                 out["events"] += 1
                 key = how.get("sets_status")
-                label = key and notifications.status_label(case["workflow"], case["flow_key"], key)
+                wf, flow = case["workflow"], case["flow_key"]
+                label = key and notifications.status_label(wf, flow, key)
                 if (
                     key
                     and label
                     and at
-                    and await notifications.set_case_status(conn, case["id"], key, label, at)
+                    and await notifications.set_case_status(
+                        conn, case["id"], wf, flow, key, label, at, _whose(case, row["activityId"])
+                    )
                 ):
                     await notifications.emit(
                         conn,
@@ -349,6 +361,14 @@ async def _case_ends(ctx: ClientContext, now: datetime, out: Counter[str]) -> No
                         at=at,
                     )
                     out["events"] += 1
+
+
+def _whose(case: Mapping[str, Any], event: str) -> str | None:
+    """The department whose work couldn't start at `event`: its status is the case's then."""
+    if event.endswith(STEP_UNMET):
+        step = event.removesuffix(STEP_UNMET)
+        return notifications.department_of(case["workflow"], case["flow_key"], step)
+    return (_stage(case, event.removeprefix(UNMET)) or {}).get("department")
 
 
 def _if_not_met(case: Mapping[str, Any], event: str) -> tuple[str | None, Mapping[str, Any]]:
@@ -607,7 +627,16 @@ async def _breached(ctx: ClientContext, now: datetime, out: Counter[str]) -> Non
             if (
                 status
                 and label
-                and await notifications.set_case_status(conn, case["id"], status, label, at)
+                and await notifications.set_case_status(
+                    conn,
+                    case["id"],
+                    workflow,
+                    flow,
+                    status,
+                    label,
+                    at,
+                    notifications.department_of(workflow, flow, key),
+                )
             ):
                 dedupe = f"status_changed:{status}:deadline_action:{a['id']}"
                 await notifications.emit(
@@ -902,7 +931,9 @@ async def _performer(ctx: ClientContext, event: Mapping[str, Any]) -> list[tuple
         for uid, email in await reminders.recipients_for(ctx, target):
             found.setdefault(uid, email)
 
-    if event["kind"] == "escalated":
+    # a step that fell back tells only whom it went to, as an escalation does (issue 503)
+    given = event["kind"] == "escalated" or bool(payload.get("group"))
+    if given:
         if payload.get("user"):
             await add({"user": payload["user"]})
         else:  # by hand (issue 506), to a level and those above it: `groups`
@@ -915,7 +946,7 @@ async def _performer(ctx: ClientContext, event: Mapping[str, Any]) -> list[tuple
     elif named := payload.get("users") or [payload.get("user") or payload.get("assignee")]:
         for user in filter(None, named):
             await add({"user": user})
-    if not found and event["task_id"] and event["kind"] not in ("escalated", *MOVES):
+    if not found and event["task_id"] and not given and event["kind"] not in MOVES:
         try:  # a task still open: its assignee, else its candidates
             task = await ctx.operaton.get_task(event["task_id"])
             for uid, email in await reminders.people(ctx, task):

@@ -12,7 +12,7 @@ what it says it fills."""
 from __future__ import annotations
 
 import itertools
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Container, Iterable, Iterator, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
@@ -24,10 +24,12 @@ from pydantic import BaseModel
 from zm_schema import formula
 from zm_schema.conditions import NUMBER, TEXT, FieldLeaf, evaluate, fields_of, leaves
 from zm_schema.errors import Error, join
+from zm_schema.forms import limits_from
 from zm_schema.models import (
     AllOf,
     AnyOf,
     AnyTrigger,
+    AskEmpty,
     Condition,
     CountCondition,
     Decision,
@@ -64,6 +66,7 @@ from zm_schema.models import (
     after_words,
 )
 from zm_schema.reach import fallible
+from zm_schema.rules import default_row, rule_fills
 from zm_schema.semantics import (
     Place,
     ancestors,
@@ -73,9 +76,11 @@ from zm_schema.semantics import (
     stage_tasks,
     sure_stages,
     sure_steps,
+    taken_from,
 )
 
 MAY_BE_EMPTY = ", which may be empty"
+EMPTY_FIX = ". Say with `if_empty` what the rule answers then"
 SHOWN = 2
 """At most this many ways are named in a message."""
 CAME_WITHOUT = "the case came in without it"
@@ -123,7 +128,10 @@ class Fact:
         c = self.cond
         if self.parts is not None or isinstance(c, CountCondition):
             return frozenset()
-        filled = getattr(c, "op", None) != "is_empty"
+        empty = getattr(c, "if_empty", None)
+        if isinstance(empty, AskEmpty):  # issue 492: a person filled it before the rule was read
+            return frozenset(fields_of(c))
+        filled = getattr(c, "op", None) != "is_empty" and empty != "match"
         return frozenset(fields_of(c)) if self.holds == filled else frozenset()
 
     @cached_property
@@ -297,6 +305,11 @@ class _Check:
         self.found: dict[str, tuple[str, bool]] = {}
         """Path -> (message, whether it is an error whatever the draft's setting)."""
         self.reporting = False
+        self.lists = {  # issue 557: what a table fills may be a list with nothing in it
+            t.into
+            for t in doc.rules.values()
+            if t.hit == "collect" and t.ask is None and default_row(t) is None
+        }
         self.noisy: frozenset[str] = frozenset()
         """What work going on beside this may change at any moment."""
         self.flow = ""
@@ -441,11 +454,26 @@ class _Check:
                 # two tests of one field don't vouch for each other, a test for empty does
                 here = self._learn(st, [f for f in theirs if not f.reads & mine or f.tests_empty])
                 self.rule(here, part, path, name)
-        elif not isinstance(cond, CountCondition) and not self.facts(cond, True)[0].tests_empty:
+        elif (
+            not isinstance(cond, CountCondition)
+            and not self.facts(cond, True)[0].tests_empty
+            and getattr(cond, "if_empty", None) is None  # issue 492: said what an empty one means
+        ):
             for key in fields_of(cond):
-                self._say(st, key, path, f"{name} reads", "", False)
+                self._say(st, key, path, f"{name} reads", EMPTY_FIX, False)
 
     # ── what fills one ──
+
+    def _read_before(self, key: str, placed: Container[str]) -> list[str]:
+        """What the computed field `key` of a form reads, itself or through another computed field
+        of it, that the form doesn't place: an earlier step filled it (issue 475)."""
+        found, todo = {key}, [key]
+        while todo:
+            for how, read in taken_from(self.doc.fields[todo.pop()]):
+                if how == "computed" and read in self.doc.fields and read not in found:
+                    found.add(read)
+                    todo += [read] if read in placed else []
+        return sorted(k for k in found if k not in placed)
 
     def fill(self, st: State, form_id: str | None, where: str) -> State:
         """The case once `where`'s form is sent."""
@@ -459,6 +487,18 @@ class _Check:
                     if c.field in self.doc.fields:
                         placed.setdefault(c.field, []).append(s)
         asked = {k for k in placed if not self.doc.fields[k].hidden and self.types[k] != "info"}
+        for k in sorted(asked):  # issue 480
+            for bound, ref in limits_from(self.doc.fields[k].validate_).items():
+                at = join("fields", k, "validate", bound, "field")
+                fix = "Fill it on every path: while it is empty, nothing limits the answer"
+                reader = f"the limit of '{k}' on {where} reads"
+                reads = [ref]
+                if ref in placed:  # a computed one is empty too when what it reads is
+                    reader += f" '{ref}', computed from"
+                    reads = self._read_before(ref, placed) if ref in self.doc.fields else []
+                for read in reads:
+                    if st.ways.get(read) is not None:  # else already an error
+                        self._say(st, read, at, reader, f". {fix}", True)
         st = st.forget(asked)
         ways = dict(st.ways)
         for k in asked:
@@ -473,11 +513,13 @@ class _Check:
         def asks(k: str) -> dict[str, Facts]:
             """The ways `where` leaves `k` empty: in the section that asks it most often."""
             f = self.doc.fields[k]
+            start = f.default_from  # locked, it is that field's value (issue 475)
+            copy = start and start.edit == "locked" and st.ways.get(start.field) == {}
             found = []
             for s in placed[k]:
                 shows = [c for c in (s.visible_if, f.visible_if) if c is not None]
                 gaps = [(hidden, self.facts(c, False)) for c in shows]
-                if not f.required:
+                if not f.required and not copy:
                     needed = [c for c in (s.required_if, f.required_if) if c is not None]
                     known = [x for c in shows for x in self.facts(c, True)]
                     known += [x for c in needed for x in self.facts(c, False)]
@@ -518,7 +560,20 @@ class _Check:
             for k in asked
         }
         cleared = st.cleared | {(k, hidden) for k in asked if hidden in real[k]}
-        return replace(sent, ways={**out, **real}, cleared=cleared)
+        filled = replace(sent, ways={**out, **real}, cleared=cleared)
+        for k in sorted(asked):  # issue 480: a limit given on the same form, where `k` is shown
+            f = self.doc.fields[k]
+            shown = [[c for c in (s.visible_if, f.visible_if) if c is not None] for s in placed[k]]
+            for bound, ref in limits_from(f.validate_).items():
+                if ref not in asked:
+                    continue
+                at = join("fields", k, "validate", bound, "field")
+                fix = ". While it is empty, nothing limits the answer"
+                reader = f"the limit of '{k}' on {where} reads"
+                for conds in shown:
+                    here = self._learn(filled, [x for c in conds for x in self.facts(c, True)])
+                    self._say(here, ref, at, reader, fix, False)
+        return filled
 
     def surely(self, st: State, keys: Iterable[str]) -> State:
         keys = [k for k in keys if k in self.types]
@@ -536,7 +591,7 @@ class _Check:
             elif isinstance(it, IntegrationStep):
                 out |= set(it.integration.outputs.values())
             elif isinstance(it, RuleStep):
-                out.add(f"rule:{it.rule}")
+                out |= {f"rule:{it.rule}", *rule_fills(self.doc.rules, it.rule)}
             elif isinstance(it, WaitStep):
                 out |= self.events.get(it.wait.event or "", set())
         return frozenset(out)
@@ -564,14 +619,14 @@ class _Check:
                         self.passed |= {k: st for k in self.passed if k[0] == x.id}
                 self.rule(done, it.until, join(p, "until"), f"the until rule of '{it.key}'")
                 none = st  # a list with no item: a required multi_select has one
-                if self.types.get(it.for_each) == "multi_select":
+                if self.types.get(it.for_each) == "multi_select" and it.for_each not in self.lists:
                     none = self._learn(st, [is_empty(it.for_each)])
                 st = _either([(done, ""), (none, f"'{it.for_each}' has no items")])
             else:
                 st = self._arrive(st, "in", it.id, run)
                 if isinstance(it, RuleStep):
                     self.table(it, p, st)
-                    st = st.forget({f"rule:{it.rule}"})
+                    st = self.collects(it, st.forget({f"rule:{it.rule}"}))
                 elif isinstance(it, IntegrationStep):
                     if isinstance(on := it.integration.on_error, TimeoutTo):
                         self.jump(st, on.to, "in", f"step '{it.id}'", "refused", run)
@@ -629,6 +684,18 @@ class _Check:
         sure = {k: w for k, w in every.ways.items() if not w}
         return replace(out, ways={**out.ways, **sure}, live=out.live and every.live)
 
+    def collects(self, it: RuleStep, st: State) -> State:
+        """The case once a collecting table filled its field (issue 557): a list, a sum and a count
+        always have a value; the highest and the lowest of nothing have none."""
+        t = self.doc.rules.get(it.rule)
+        if t is None or t.into not in self.types:
+            return st
+        st = self.surely(st, [t.into])
+        if t.hit not in ("highest", "lowest") or t.ask is not None or default_row(t) is not None:
+            return st
+        why = f"no row of rule table '{it.rule}' may match"
+        return replace(st, ways={**st.ways, t.into: {why: st.known}})
+
     def table(self, it: RuleStep, p: str, st: State) -> None:
         table = self.doc.rules.get(it.rule)
         for i, key in enumerate(table.inputs if table else []):
@@ -663,6 +730,9 @@ class _Check:
                 fix = "Fill it on every path, or give the performer a fallback (a level or a role)"
                 at = join(p, "performer", attr)
                 self.who(t, st, getattr(t.performer, attr), at, f"{name} is assigned from", fix)
+        if t.documents_from is not None:  # issue 557: empty, it asks for none
+            at = join(p, "documents_from")
+            self._say(st, t.documents_from, at, f"{name} takes its documents from", "", False)
         if isinstance(t.priority, PriorityRule):
             at = join(p, "priority.when")
             self.rule(st, t.priority.when, at, f"the priority rule of {name}")
@@ -676,6 +746,12 @@ class _Check:
         st = self._arrive(self.assume(st, t.skip_if, False), "do", t.id, run)
         self.reads(t, p, st)
         opened, st = st, self.fill(st, t.form, name).forget({f"outcome:{t.id}"})
+        if t.documents_from in self.types:  # issue 557: those the list names are required
+            key, ways = t.documents_from, dict(st.ways)
+            for o in self.doc.fields[key].options or []:
+                named = FieldCondition(field=key, op="contains", value=o.id)
+                ways[o.id] = {f"'{key}' doesn't name it": frozenset(self.facts(named, False))}
+            st = replace(st, ways=ways)
         self.sent[t.id] = st
         ends: list[tuple[State, str]] = []
         chosen: dict[str, list[tuple[State, str]]] = {}

@@ -108,7 +108,9 @@ def test_a_changed_rule_table_is_rechecked_from_the_engines_history(
 
     changed = recheck.changed_rules(stored(old), stored(new), "capex")
     assert [(r.kind, r.id) for r in changed] == [("rule_table", "pick_approver")]
-    release: Any = SimpleNamespace(deployment_id=d2, process_keys=v2.process_keys)
+    release: Any = SimpleNamespace(
+        deployment_id=d2, process_keys=v2.process_keys, workflow=stored(new)
+    )
     recheck._EVALUATED.clear()
 
     async def twice() -> list[dict[str, tuple[str, str]]]:

@@ -114,6 +114,7 @@ def lane_ids(block: Doc) -> list[list[str]]:
 
 
 SIGNOFF = "nso_signoff_lanes"
+NO_NOC = {"not": {"field": "lic_fire_noc", "op": "is_true"}}
 BIG = {"field": "site_name", "op": "is_set"}
 DECISION = {
     "key": "big",
@@ -488,6 +489,12 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         ("NSO - Ready to open", "nso", 5),
     ),
     (
+        "update_stage",  # issue 520
+        {"flow": "store_launch", "stage": "nso", "sla_days": 5, "sla_count": "working"},
+        lambda d: (stage(d, "nso")["sla_days"], stage(d, "nso")["sla_count"]),
+        (5, "working"),
+    ),
+    (
         "add_task",
         {
             "flow": "store_launch",
@@ -746,10 +753,10 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         "set_routes",
         {
             "task_id": "legal_licensing",
-            "routes": [{"when": BIG, "to": "legal_agreement", "label": "Redo the agreement"}],
+            "routes": [{"when": NO_NOC, "to": "legal_agreement", "label": "Redo the agreement"}],
         },
         lambda d: task(d, "legal_licensing")["route"],
-        [{"when": BIG, "to": "legal_agreement", "label": "Redo the agreement"}],
+        [{"when": NO_NOC, "to": "legal_agreement", "label": "Redo the agreement"}],
     ),
     (
         "set_outcomes",
@@ -845,6 +852,7 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
             "options": [],
             "template_rows": [],
             "seed_from": "",
+            "default_from": None,
             "validate": None,
             "visible_if": None,
             "required_if": None,
@@ -868,6 +876,7 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
             "required": False,
             "template_rows": [],
             "seed_from": "",
+            "default_from": None,
             "validate": None,
             "visible_if": None,
             "required_if": None,
@@ -1400,6 +1409,8 @@ KPI = {
     "where": None,
     "reason": None,
     "range": None,
+    "status": None,
+    "status_of": None,
 }
 ARGS |= {  # S3-41: test_kpi_tools_add_update_and_remove runs them
     "add_kpi": sent("add_kpi", KPI),
@@ -1959,6 +1970,7 @@ def test_a_required_field_the_app_cant_fill_is_refused_on_a_form_and_an_optional
         "options": [],
         "template_rows": [],
         "seed_from": "",
+        "default_from": None,
         "validate": None,
         "visible_if": None,
         "required_if": None,
@@ -2016,6 +2028,17 @@ def test_validate_draft_and_next_steps_name_a_missing_list_page_and_its_tool(
     steps = call(held, "next_steps", {})
     assert steps["gaps"][0] == gap
     assert "1 of them stopping Publish" in steps["summary"]
+
+
+def test_validate_draft_warns_of_limits_no_value_fits(held: SimpleNamespace) -> None:
+    """0advia on #622."""
+    number = {"type": "number", "label": "N"}
+    held.doc["fields"] |= {
+        "least": number | {"validate": {"min": 200}},
+        "offer": number | {"validate": {"min": {"field": "least"}, "max": 100}},
+    }
+    warned = call(held, "validate_draft", {})["warnings"]
+    assert any("no value fits 'offer'" in w["message"] for w in warned)
 
 
 def test_validate_draft_and_next_steps_show_a_matrix_as_a_phase_4_warning(
@@ -2215,6 +2238,25 @@ def test_an_empty_approval_chain_removes_the_approval(held: SimpleNamespace) -> 
     assert call(held, "set_approval_chain", none)["ok"]
     assert "approval" not in task(held.doc, "fc_send")
     assert call(held, "set_approval_chain", none)["summary"] == "Nothing changed"
+
+
+def test_an_approval_everyone_is_barred_from_gets_a_fallback(held: SimpleNamespace) -> None:
+    """Issue 503: replacing the chain keeps it, as its deadline; `wait` takes it away."""
+    chain = ARGS["set_approval_chain"]
+    for to in ({"department": "bd", "level": 1}, "allow_with_reason"):
+        assert call(held, "set_approval_chain", {**chain, "if_all_barred": to})["ok"]
+        assert task(held.doc, "fc_send")["approval"]["if_all_barred"] == to
+    two = {
+        **chain,
+        "chain": [*chain["chain"], {**chain["chain"][0], "department": "management", "level": 1}],
+    }
+    assert call(held, "set_approval_chain", two)["ok"]  # one approver more, nothing said of it
+    assert len(task(held.doc, "fc_send")["approval"]["chain"]) == len(two["chain"])
+    assert task(held.doc, "fc_send")["approval"]["if_all_barred"] == "allow_with_reason"
+    assert call(held, "set_approval_chain", {**chain, "if_all_barred": "wait"})["ok"]
+    assert "if_all_barred" not in task(held.doc, "fc_send")["approval"]
+    refused = call(held, "set_approval_chain", {**chain, "if_all_barred": {"role": "nope"}})
+    assert not refused["ok"] and "is not in org.roles" in json.dumps(refused)
 
 
 def test_set_approval_chain_keeps_allow_self(held: SimpleNamespace) -> None:
@@ -4054,6 +4096,7 @@ def test_help_reaches_the_draft_and_an_empty_one_removes_it(held: SimpleNamespac
         "options": [],
         "template_rows": [],
         "seed_from": "",
+        "default_from": None,
         "formula": "",
         "help": "Attach the landlord's NOC **on letterhead**.",
         "unit": "",
@@ -4077,11 +4120,30 @@ def test_help_reaches_the_draft_and_an_empty_one_removes_it(held: SimpleNamespac
     assert "help" not in held.doc["fields"]["noc_note"]
 
 
+def test_a_field_starts_from_another_and_that_one_isnt_removed(held: SimpleNamespace) -> None:
+    """Issue 475."""
+    first, second = (
+        {"key": k, "type": "number", "label": k, "required": False, "options": []}
+        for k in ("rent_loi", "rent_launch")
+    )
+    start = {"field": "rent_loi", "edit": "editable"}
+    assert call(held, "add_field", sent("add_field", {**picking(None), **first}))["ok"]
+    launch = {**picking(None), **second, "default_from": start}
+    assert call(held, "add_field", sent("add_field", launch))["ok"]
+    assert held.doc["fields"]["rent_launch"]["default_from"] == start
+    refused = call(held, "remove_field", sent("remove_field", {"key": "rent_loi"}))
+    assert not refused["ok"] and "field rent_launch (starts from it)" in refused["summary"]
+    cleared = {k: v for k, v in launch.items() if k != "type"} | {"default_from": None}
+    assert call(held, "update_field", sent("update_field", cleared))["ok"]
+    assert "default_from" not in held.doc["fields"]["rent_launch"]
+
+
 def picking(pick_from: Any) -> Doc:
     """`add_field` arguments of a person field."""
     empty = {
         "template_rows": [],
         "seed_from": "",
+        "default_from": None,
         "formula": "",
         "help": "",
         "unit": "",
@@ -4165,6 +4227,7 @@ def test_field_rules_and_file_counts_reach_the_draft(held: SimpleNamespace) -> N
         "options": [],
         "template_rows": [],
         "seed_from": "",
+        "default_from": None,
         "formula": "",
         "help": "",
         "unit": "",
@@ -4495,6 +4558,11 @@ def test_set_statuses_and_sets_status_and_notifications(held: SimpleNamespace) -
     )
     assert first["ok"], first
     assert first["summary"] == "Statuses of store_launch: in_design, vendor_changes"
+    # issue 465: which one shows; the default is not written, and one not given stays
+    given = {"flow": "store_launch", "statuses": flow()["statuses"]}
+    for sent_, kept in (("per_department",) * 2, (None, "per_department"), ("highest_rank", None)):
+        call(held, "set_statuses", sent("set_statuses", {**given, "status_from": sent_}))
+        assert flow().get("status_from") == kept
 
     def sets(target: Doc, key: str | None) -> Doc:
         return call(
@@ -4835,7 +4903,7 @@ def test_test_rule_table_evaluates_on_the_sandbox_and_answers_the_row(
     assert result["ok"], result
     assert result["summary"] == "Row 1 matched in rule table 'rent'"
     assert result["data"] == {
-        "row": 1, "outputs": {"level": "management__L1"}, "proved": ["rule:rent:1"]
+        "row": 1, "outputs": {"level": "management__L1"}, "uncovered": [], "proved": ["rule:rent:1"]
     }  # fmt: skip
     assert seen == {
         "files": ["zm_held__rule__rent.dmn"],
@@ -4843,6 +4911,51 @@ def test_test_rule_table_evaluates_on_the_sandbox_and_answers_the_row(
         "values": values,
         "deleted": "dep-1",
     }
+
+
+def test_a_table_over_dates_and_people_is_tested_and_its_gaps_named(
+    held: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue 498: a person is given as their place; what no row covers comes back in words."""
+    seen: list[Doc] = []
+
+    async def test_rule(*args: Any) -> Doc:
+        seen.append({"values": args[4], "people": args[5]})
+        return {"row": None, "outputs": {}}
+
+    async def aclose() -> None: ...
+
+    monkeypatch.setattr(sandbox, "client", lambda *_: SimpleNamespace(aclose=aclose))
+    monkeypatch.setattr(sandbox, "test_rule", test_rule)
+    lead = {"op": "is", "value": {"department": "bd", "level": 2, "or_above": True}}
+    kiosk = {"op": "eq", "value": "kiosk"}
+    table = {
+        **RENT_TABLE,
+        "inputs": ["store_model", "initiator"],
+        "rows": [
+            {"when": [kiosk, {"op": "any"}], "then": {"level": "management__L1"}},
+            {"when": [{"op": "ne", "value": "kiosk"}, lead], "then": {"level": "management__L1"}},
+        ],
+    }
+    result = call(held, "set_rule_table", sent("set_rule_table", {"key": "rent", "table": table}))
+    assert result["ok"] and "no row covers" in result["summary"], result
+    said = result["summary"]
+    table["ask"] = {"department": "management", "level": 1}  # covered: the case stops and asks
+    result = call(held, "set_rule_table", sent("set_rule_table", {"key": "rent", "table": table}))
+    assert result["ok"] and "no row covers" not in result["summary"], result
+    values = {"store_model": "mall", "initiator": {"department": "bd", "level": 1}}
+    result = call(held, "test_rule_table", {"key": "rent", "values": values})
+    assert result["ok"], result
+    assert result["summary"].startswith("No row matched: the case waits for management L1")
+    assert result["data"]["uncovered"] and result["data"]["uncovered"][0] in said
+    assert seen == [{"values": values, "people": {"initiator"}}]
+    # a table too large to check isn't said to leave nothing, or something
+    monkeypatch.setattr("zm_schema.rules.MAX_PIECES", 0)
+    data = call(held, "test_rule_table", {"key": "rent", "values": values})
+    assert data["data"]["uncovered"] is None and "too large to check" in data["summary"]
+    # a level the table tests or asks can't be dropped unseen
+    said = refused(held, "remove_department", {"key": "management"})
+    assert "rule table 'rent'" in said
 
 
 def _rent_step(held: SimpleNamespace) -> None:
@@ -4932,6 +5045,24 @@ def test_validate_draft_warns_of_a_watch_no_stage_can_set_off(held: SimpleNamesp
     [warning] = [w for w in result["warnings"] if w not in before]
     assert "doesn't fill 'city'" in warning["message"]
     assert warning["path"].endswith("watch[0].when")
+
+
+def test_validate_draft_warns_of_an_answer_that_also_blocks_reject(held: SimpleNamespace) -> None:
+    """Issue 479: the step's form takes only Yes, and each of its buttons submits the form."""
+    before = call(held, "validate_draft", {})["warnings"]
+    held.doc["fields"]["papers_ready"] = {
+        "type": "yes_no", "label": "Papers ready", "required": True,
+        "validate": {"must_be": ["yes"]},
+    }  # fmt: skip
+    form = {"key": "r", "title": "Ready", "rows": [[{"field": "papers_ready"}]]}
+    held.doc["forms"]["ready"] = {"sections": [form]}
+    task = held.doc["flows"][0]["stages"][0]["tasks"][0]
+    task["form"] = "ready"
+    result = call(held, "validate_draft", {})
+    assert result["ok"], result
+    found = [w["message"] for w in result["warnings"] if w not in before]
+    blocked = [m for m in found if "can't press" in m]
+    assert ["'Reject'" in blocked[0], "'Archive'" in blocked[1], len(blocked)] == [True, True, 2]
 
 
 def _named(performer: Doc) -> Doc:
@@ -5460,6 +5591,7 @@ def test_test_condition_answers_each_leaf_and_refuses_what_cant_be_a_rule(
         "reason": "the total of Capex is more than 100: yes;"
         " the number of rows in Capex is at least 2: yes",
     }
+    assert tried({"field": "capex", "op": "is_set"}, capex=filled)["data"]["result"]  # issue 492
     unset = tried(total)
     assert unset["data"] == {
         "result": False,
@@ -5469,7 +5601,7 @@ def test_test_condition_answers_each_leaf_and_refuses_what_cant_be_a_rule(
         ({"field": "nope", "op": "is_set"}, {}, "No field 'nope'"),
         ({"field": "site_name", "op": "gt", "value": 1}, {}, "doesn't suit a text field"),
         ({"sum": "site_name", "op": "gt", "value": 1}, {}, "takes a line_items field"),
-        ({"field": "capex", "op": "is_set"}, {}, "use {sum} or {count}"),
+        ({"field": "capex", "op": "gt", "value": 1}, {}, "is_empty, or {sum} or {count}"),
         ({**total, "value": "a lot"}, {}, "ot a rule"),
         ({"legacy": "a > 1"}, {}, "legacy"),
         ({"field": "site_name", "op": "contains", "value": "x"}, {"site_name": 5}, "don't fit"),
@@ -5493,6 +5625,7 @@ CARPET_AREA = {
     "options": [],
     "template_rows": [],
     "seed_from": "",
+    "default_from": None,
     "formula": "",
     "help": "",
     "unit": "sq_ft",
@@ -6726,3 +6859,62 @@ def test_set_sla_gives_one_approval_step_its_own(held: SimpleNamespace) -> None:
     ):
         no = call(held, "set_sla", {**args, "sla": {"due": "P1D"}})
         assert no["ok"] is False and why in no["summary"]
+
+
+def test_a_table_that_collects_is_set_read_tested_and_names_a_steps_documents(
+    held: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue 557: one value from every matching row, and `test_rule_table` shows and proves each."""
+    options = [{"id": "loi_file", "label": "LOI"}]
+    held.doc["fields"]["papers"] = {"type": "multi_select", "label": "Papers", "options": options}
+    table = {
+        **RENT_TABLE,
+        "outputs": [{"key": "paper", "type": "text"}],
+        "hit": "collect",
+        "rows": [{**r, "then": {"paper": "loi_file"}} for r in RENT_TABLE["rows"]],
+    }
+    refused(held, "set_rule_table", {"key": "rent", "table": table})  # it names no field to fill
+    table["into"] = "papers"
+    set_ = call(held, "set_rule_table", sent("set_rule_table", {"key": "rent", "table": table}))
+    assert set_["ok"], set_
+    step = {"id": "find_papers", "name": "Find the papers", "rule": "rent"}
+    where = {"flow": "store_launch", "stage": "bd_loi", "before": "bd_upload_loi", "step": step}
+    assert call(held, "add_step", sent("add_step", where))["ok"]
+    show = {"task_id": "bd_upload_loi", "show": ["papers"], "show_unfilled": []}
+    done = call(held, "set_show", sent("set_show", {**show, "documents_from": "papers"}))
+    assert done["ok"], done
+    assert task(held.doc, "bd_upload_loi")["documents_from"] == "papers"
+    # null keeps it, "" clears it
+    assert call(held, "set_show", sent("set_show", {**show, "documents_from": None}))["ok"]
+    assert task(held.doc, "bd_upload_loi")["documents_from"] == "papers"
+    assert call(held, "set_show", sent("set_show", {**show, "documents_from": ""}))["ok"]
+    assert task(held.doc, "bd_upload_loi").get("documents_from") is None
+    rules = call(held, "get_overview", {})["data"]["rules"]
+    assert (rules["rent"]["hit"], rules["rent"]["into"]) == ("collect", "papers")
+
+    class Engine:
+        async def deployments_before(self, *_: Any) -> list[Doc]:
+            return []
+
+        async def deploy(self, *_: Any, **__: Any) -> Doc:
+            return {"id": "dep-1"}
+
+        async def decision_id(self, *_: Any) -> str:
+            return "dec-1"
+
+        async def evaluate_decision(self, *_: Any) -> list[Doc]:
+            return [{"paper": {"value": "loi_file"}, "zm_row": {"value": n}} for n in (1, 2)]
+
+        async def delete_deployment(self, *_: Any) -> None: ...
+
+        async def aclose(self) -> None: ...
+
+    monkeypatch.setattr(sandbox, "client", lambda *_: Engine())
+    got = call(held, "test_rule_table", {"key": "rent", "values": {"store_model": "kiosk"}})
+    assert got["summary"] == "Rows 1, 2 matched in rule table 'rent': papers gets ['loi_file']"
+    assert got["data"] == {
+        "rows": [{"row": n, "outputs": {"paper": "loi_file"}} for n in (1, 2)],
+        "result": ["loi_file"],
+        "uncovered": [],
+        "proved": ["rule:rent:1", "rule:rent:2"],
+    }

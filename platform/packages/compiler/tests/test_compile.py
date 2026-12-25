@@ -10,7 +10,7 @@ import pytest
 from zm_compiler import CompileError, compile, process_key
 from zm_compiler.bpmn import ORIGIN_SET, Proc, set_var
 from zm_compiler.compile import UNASSIGN
-from zm_schema import migrate
+from zm_schema import WorkflowV1, migrate
 from zm_schema.versioning import upgrade
 
 from .conftest import BIG, NO, YES, decided, doc, template
@@ -852,3 +852,31 @@ def test_a_reassign_drops_what_an_escalation_from_another_start_may_have_added()
         ET.fromstring(compile(doc(raw), "ec").bpmn["zm_ec__every__bd.bpmn"]), "bd_small"
     )
     assert got["bd_small_esc1_del1"][1] == "${task.deleteCandidateGroup('role__cfo')}"
+
+
+def test_a_step_sends_the_computed_fields_its_values_change(two_stage: dict[str, Any]) -> None:
+    """Issue 475: a rule reads the variance, which the plan's budget changes too, on a form that
+    doesn't hold the variance."""
+    two_stage["fields"] |= {
+        "budget": {"type": "currency", "label": "Budget"},
+        "actual": {"type": "currency", "label": "Actual"},
+        "variance": {"type": "computed", "label": "Variance", "formula": "actual - budget"},
+    }
+    steps = {"plan": ["budget"], "spend": ["actual", "variance"], "explain": []}
+    for name, fields in steps.items():
+        rows = [[{"field": f}] for f in fields]
+        if rows:
+            two_stage["forms"][name] = {"sections": [{"key": "s", "title": "S", "rows": rows}]}
+    tasks = [
+        {
+            "id": name,
+            "name": name,
+            "performer": {"department": "legal", "level": 1},
+            **({"form": name} if fields else {}),
+        }
+        for name, fields in steps.items()
+    ]
+    tasks[2]["skip_if"] = "variance <= 0"
+    two_stage["flows"][0]["stages"][1]["tasks"] = tasks
+    r = compile(WorkflowV1.model_validate(upgrade(two_stage)), "t")
+    assert r.routing_vars["plan"] == r.routing_vars["spend"] == ["variance"]

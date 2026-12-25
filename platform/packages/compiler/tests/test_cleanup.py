@@ -195,6 +195,27 @@ def test_a_step_a_cleanup_undoes_gives_the_case_what_its_stage_filled_by_then() 
     assert gives < next(i for i, x in enumerate(said) if "zm_did_bd_task" in x)
 
 
+def test_a_cleanup_step_with_nothing_to_undo_asks_nobody() -> None:
+    """Greptile on #624: its rule asks for an empty field only when the step is needed."""
+    data = undoing()
+    ask = {"ask": {"department": "legal", "level": 1}}
+    data["fields"]["paid"] = {"type": "number", "label": "Paid"}
+    pay = {"key": "p", "title": "Pay", "rows": [[{"field": "paid"}]]}
+    data["forms"]["pay"] = {"sections": [pay]}
+    bd = data["flows"][0]["stages"][0]
+    bd["tasks"][0]["form"] = "pay"
+    rule = {"field": "paid", "op": "eq", "value": 0, "if_empty": ask}
+    bd["cleanup"][0]["skip_if"] = rule
+    assert validate(data) == []
+    root = ET.fromstring(compile(doc(data), "t").bpmn["zm_t__store_launch__bd__cleanup.bpmn"])
+    [way] = [
+        f.findtext("bpmn:conditionExpression", "", NS)
+        for f in root.iter(f"{{{NS['bpmn']}}}sequenceFlow")
+        if "__ask" in (f.get("targetRef") or "")
+    ]
+    assert way.startswith("${(execution.getVariable('zm_did_bd_task') == 'true') && ")
+
+
 def test_an_approved_step_is_done_once_its_approval_passed() -> None:
     chain = [{"approver": {"department": "legal", "level": 1}}]
     data = undoing(approval={"chain": chain, "on_reject": "close_case"}, outcomes=[])

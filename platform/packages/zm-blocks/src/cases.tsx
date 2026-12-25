@@ -239,35 +239,42 @@ export function FieldValue({ flow, field, value, property, type, unit, caseCode 
 }
 
 /** A flow's cases (`GET /app/cases`): case_table and kpi_strip on one page share this request.
- * `truncated`: more matched than the newest 500 the API sends, so counts over `rows` are minimums. */
-export function useCases(flow: string | undefined, status?: string | null, enabled = true) {
+ * `truncated`: more matched than the newest 500 the API sends, so counts over `rows` are minimums.
+ * `statusOf`: whose business status `status` is, a department's (`*`: any one's) instead of the main one. */
+export function useCases(flow: string | undefined, status?: string | null, enabled = true, statusOf?: string) {
   const api = useBlocksApi();
   return useQuery({
     enabled,
-    queryKey: ["app", "cases", flow ?? null, status ?? null],
+    queryKey: ["app", "cases", flow ?? null, status ?? null, (status && statusOf) || null],
     queryFn: async () => {
-      const { data, response } = await api.GET("/app/cases", { params: { query: { flow, status_key: status ?? undefined } } });
+      const { data, response } = await api.GET("/app/cases", { params: { query: { flow, status_key: status ?? undefined, status_of: status ? statusOf : undefined } } });
       if (!data) throw new Error(`GET /app/cases answered ${response.status}`);
       return { rows: data, truncated: response.headers.get("X-Truncated") === "true" };
     },
   });
 }
 
+/** The business statuses a case shows (issue 465): department `of`'s own, else each department's ("Design:
+ * Drawings") when the flow shows them side by side, else its main one. */
+export function businessStatuses(c: CaseRow, flow: Flow | undefined, of?: string): string[] {
+  const own = c.statuses ?? [];
+  if (of) return own.filter((s) => s.department === of).map((s) => s.label);
+  if (flow?.status_from === "per_department" && own.length > 0) return own.map((s) => `${s.name}: ${s.label}`);
+  return c.status_label ? [c.status_label] : [];
+}
+
 /** Whole days since `at`, without the seconds the case stood still (archived while it ran, issue 555, or on hold, issue 521). */
 export const daysSince = (at: string, paused = 0) => Math.floor((Date.now() - Date.parse(at) - paused * 1000) / 86_400_000);
 
-/** The open stage the case has run longer than its `sla_days` (S2-29), checking every open stage
- * (parallel ones too) or only `stage` when given; the first such in flow order. The kpi_strip
- * `overdue` tiles and case_table's Overdue pill both read this. */
-export function overdueStage(c: CaseRow, flow: Flow, stage?: string): StageOut | undefined {
-  return c.stages.find((s) => {
-    const sla = flow.stages.find((f) => f.key === s.key)?.sla_days;
-    return s.state === "open" && (!stage || s.key === stage) && !!sla && !!s.started_at && daysSince(s.started_at, s.paused_seconds) > sla;
-  });
-}
+/** The open stage the case has run longer than its target (S2-29; `due_at`, which counts working
+ * days where the target does), checking every open stage (parallel ones too) or only `stage` when
+ * given; the first such in flow order. The kpi_strip `overdue` tiles and case_table's Overdue pill
+ * both read this. */
+export const overdueStage = (c: CaseRow, stage?: string): StageOut | undefined =>
+  c.stages.find((s) => s.state === "open" && (!stage || s.key === stage) && !!s.due_at && Date.parse(s.due_at) < Date.now());
 
 /** The stage case_table's "Days in stage" counts: the overdue one if any, else the current one. */
-export const ageStage = (c: CaseRow, flow: Flow): StageOut | undefined => overdueStage(c, flow) ?? currentStage(c);
+export const ageStage = (c: CaseRow): StageOut | undefined => overdueStage(c) ?? currentStage(c);
 
 /** What a stage is called where room is short (a pill, a tab, a metric card). */
 export const shortName = (flow: Flow, key: string): string => {
@@ -277,7 +284,7 @@ export const shortName = (flow: Flow, key: string): string => {
 
 /** A case's status, or the stage it is late in (which says it's open too). */
 export function CaseStatus({ c, flow }: { c: CaseRow; flow: Flow }) {
-  const late = overdueStage(c, flow);
+  const late = overdueStage(c);
   if (!late) return <StatusPill tone={STATUS[c.status][0]}>{STATUS[c.status][1]}</StatusPill>;
   return <StatusPill tone="warning">{`Overdue in ${shortName(flow, late.key)}`}</StatusPill>;
 }
@@ -364,7 +371,7 @@ export function kpiTileOf(key: string | null): { kpi: string; view?: KpiView } |
  * for `closed`, to closed cases closed in it (the close's stage, or one the close cancelled while it
  * ran), the plain Closed tab's cases narrowed to that stage; `rejected` the
  * same of the rejected cases. A stage `rejected` with `on_reject: end_stage` doesn't count: only that stage ended and the case goes on (issue 216). */
-export function inTile(t: Tile | Tab, c: CaseRow, flow: Flow): boolean {
+export function inTile(t: Tile | Tab, c: CaseRow): boolean {
   const at = (state: StageOut["state"]) => c.stages.some((s) => s.key === t.stage && s.state === state);
   switch (t.kind) {
     case "closed":
@@ -377,7 +384,7 @@ export function inTile(t: Tile | Tab, c: CaseRow, flow: Flow): boolean {
     case "awaiting_me":
       return c.my_tasks > 0 && (!t.stage || at("open"));
     case "overdue":
-      return !!overdueStage(c, flow, t.stage);
+      return !!overdueStage(c, t.stage);
     case "done":
       return t.stage ? at("done") : c.status === "completed";
   }

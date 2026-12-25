@@ -38,8 +38,10 @@ def test_lists_and_documents_reach_the_engine_as_strings() -> None:
     assert engine_value([]) == ",,"
     assert engine_value({"gst": "yes", "pan": "no", "cin": "yes"}) == ",cin,gst,"
     assert engine_value(doc) == "c/k.pdf"
-    assert engine_value([{"label": "Rent", "amount": 1}]) is None  # line_items stay with us
-    assert engine_value({"text": "Andheri", "lat": 1.0}) is None  # an address too
+    # line_items and an address stay with us: the engine knows only that there is one (issue 492)
+    assert engine_value([{"label": "Rent", "amount": 1}]) == "filled"
+    assert engine_value({"text": "Andheri", "lat": 1.0}) == "filled"
+    assert engine_value({"text": ""}) is None
     assert engine_value(5) == 5
 
 
@@ -104,7 +106,13 @@ AT = "flows[0].stages[0].tasks[0].skip_if"
         ({"count": "tags", "op": "gt", "value": 1}, f"{AT}.count", "takes a line_items field"),
         ({"sum": "capex", "op": "gt", "value": [1, 2]}, f"{AT}.value", "needs a number"),
         ({"sum": "capex", "op": "gt", "value": {"field": "site_name"}}, f"{AT}.value.field", "te"),
-        ({"field": "capex", "op": "is_set"}, f"{AT}.field", "use {sum} or {count}"),
+        ({"field": "capex", "op": "gt", "value": 1}, f"{AT}.op", "or {sum} or {count}"),
+        # issue 492
+        (
+            {"field": "city", "op": "is_set", "if_empty": "match"},
+            f"{AT}.if_empty",
+            "leave if_empty",
+        ),
         # `fees_sum` is a field: the engine can't hold the total under that name too
         ({"sum": "fees", "op": "gt", "value": 1}, f"{AT}.sum", "'fees_sum', which is taken"),
         # the task's own form is filled after its skip rule runs

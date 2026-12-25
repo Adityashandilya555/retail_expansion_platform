@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from xml.sax.saxutils import escape, quoteattr
 
+from zm_schema.rules import ROW
 from zm_schema.semantics import EXPRESSION
 
 NAMESPACE = "https://z-matrix/workflow"
@@ -288,6 +289,12 @@ class Proc:
                     for var, out in n["outputs"]
                 )
                 + "</operaton:inputOutput>"
+            )
+        if n.get("found"):  # issue 557: which rows a collecting table matched, as text (D5)
+            inner += (
+                f'<operaton:inputOutput><operaton:outputParameter name="{n["found"]}">'
+                f"${{decisionResult.collectEntries('{ROW}').toString()}}"
+                "</operaton:outputParameter></operaton:inputOutput>"
             )
         if n.get("async_before"):
             cycle = "operaton:failedJobRetryTimeCycle"
