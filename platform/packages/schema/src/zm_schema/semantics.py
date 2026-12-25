@@ -454,8 +454,8 @@ def due_together(offsets: frozenset[str]) -> list[frozenset[str]]:
                 with suppress(ValueError, OverflowError):  # no such year: never due
                     due[o] = add_period(date(y, m, d), period)
             for first in due.values():
-                late = first + timedelta(days=LOOKBACK_DAYS)
-                found.add(frozenset(o for o, x in due.items() if first <= x < late))
+                after = {o: (x - first).days for o, x in due.items()}
+                found.add(frozenset(o for o, n in after.items() if 0 <= n < LOOKBACK_DAYS))
     return [g for g in found if not any(g < other for other in found)]
 
 

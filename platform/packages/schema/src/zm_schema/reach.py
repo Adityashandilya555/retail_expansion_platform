@@ -75,6 +75,9 @@ STEPS = 3000
 """At most this many places are tried to find a case that a route sends back for good (issue 487);
 past it, the route is left alone."""
 
+WORK = 20_000
+"""At most this many sets of values are tried in that search, all its places together."""
+
 Node = tuple[Any, ...]
 Guard = tuple[Any, ...]
 Holds = tuple[Condition, bool]
@@ -1214,6 +1217,7 @@ class _Trip:
                     self.tests += self._cells(step.rule, row)
         self.groups = [x for x in found if isinstance(x, InitiatorAtLeastRule | InitiatorInRule)]
         self.picks: dict[str, list[Any]] = {}
+        self.work = WORK
         self.odd = {  # not always asked for, or always left out: no telling what a case holds
             k
             for k, f in r.wf.fields.items()
@@ -1283,6 +1287,9 @@ class _Trip:
             if n not in self.picks:
                 self.picks[n] = self._picks(n)
         for values in itertools.product(*(self.picks[n] for n in new)):
+            self.work -= 1
+            if self.work < 0:
+                raise ValueError("too many values to try")
             yield case | dict(zip(new, values, strict=True))
 
     def _hold(self, holds: list[Holds], case: dict[str, Any], has: frozenset[str]) -> bool:

@@ -595,6 +595,20 @@ def test_an_earlier_route_that_changes_ends_the_loop_a_later_one_does_not() -> N
     assert endless(d) == [ROUTE.format(1, 0)]
 
 
+def test_a_loop_behind_rules_on_many_fields_is_left_undecided() -> None:
+    """Greptile on #612: five values each of twelve fields would take hours to try."""
+    d = doc(stage("s", task("a"), task("t", route=back(over(9))), task("z")))
+    keys = [f"n{i}" for i in range(12)]
+    d["fields"] |= {k: {"type": "number", "label": k, "required": True} for k in keys}
+    d["forms"]["start"]["sections"][0]["rows"] += [[{"field": k}] for k in keys]
+    assert endless(d) == [ROUTE.format(1, 0)]
+    every = {"all": [{"field": k, "op": "gte", "value": 0} for k in keys]}
+    branch = {"when": every, "label": "All", "steps": [task("b")]}
+    choice = {"key": "d", "name": "D", "branches": [branch]}
+    d["flows"][0]["stages"][0]["tasks"].insert(0, choice)
+    assert endless(d) == []
+
+
 def test_another_way_out_of_the_loop_is_enough() -> None:
     """A button past the step that routes, or a branch or skip rule that reads a new answer. To
     close the case is no way out: it never gets on."""

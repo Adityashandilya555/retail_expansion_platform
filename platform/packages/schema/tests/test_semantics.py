@@ -704,6 +704,8 @@ def _date_ring(doc: dict[str, Any], *offsets: str) -> dict[str, Any]:
         (["-P15D", "P15D"], False),
         (["P0D", "P20D", "P40D"], False),  # each two are near, not all three
         (["P0D", "P10D", "P20D"], True),
+        (["P7999Y", "P7998Y"], False),  # from 2000: in the calendar's last month
+        (["P7999Y", "P7999Y"], True),
         (["P0D", "P9999Y"], False),  # past the calendar's end: never due
     ],
 )
