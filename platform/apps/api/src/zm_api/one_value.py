@@ -1,0 +1,207 @@
+"""The engine's copies of a value follow the one the case has.
+
+`app.case_values` has the case's values, the latest counting. The engine's rules read routing
+variables, and each running stage of the case has a copy of its own, taken as it started and given
+back as it ends. A field that two steps fill while both may be open (stages side by side, a step
+beside its stage, issue 507) would so be left with whichever copy was given back last, not with the
+value saved last. So whatever saves such a field, a submission, an event, a connector or a rule
+table, tells every running instance of the case, within `reassign.moving`:
+
+- the case's main process (and the sub-flow the step is in) before the engine completes the step: a
+  rule after it may run in that same call. Neither has a watch, so nothing else happens by it;
+- the other stages once the step is complete: a watch of theirs may close the case on the value
+  (#392), which must not take the step away before it is saved.
+
+A correction (`corrections`) and missing details (`missing_details`) tell every instance themselves.
+"""
+
+import asyncio
+import logging
+from collections import Counter
+from collections.abc import AsyncIterator, Iterable, Mapping
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy import text
+
+from zm_api import tasks
+from zm_api.context import ClientContext
+from zm_api.errors import ApiError
+from zm_api.operaton import OperatonClient, OperatonError
+
+_log = logging.getLogger(__name__)
+
+TRIES = 3
+
+
+def shared(routing_vars: Mapping[str, Iterable[str]]) -> set[str]:
+    """The routing names more than one step (or event) sends. Not counting the start form, which is
+    over before any of them opens."""
+    steps = [set(names) for key, names in routing_vars.items() if not key.startswith("start:")]
+    return {name for name, n in Counter(x for s in steps for x in s).items() if n > 1}
+
+
+@dataclass
+class Told:
+    """What the case's main process was told, to put it back should the engine refuse the step."""
+
+    before: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
+    """(instance, its own values before)."""
+    taken: bool = True
+    """False: nothing waited for the event, so the case doesn't have its values."""
+
+
+async def _set(engine: OperatonClient, instance: str, values: Mapping[str, Any]) -> dict[str, Any]:
+    """Set those of `values` the instance doesn't have yet (setting one it has would open a watch's
+    step again); its own before. Again when it lost an optimistic lock: a job of the case may be at
+    work on the instance."""
+    for attempt in range(TRIES):
+        has = await engine.values(instance)
+        new = {k: v for k, v in values.items() if has.get(k) != v}
+        if not new:
+            return {}
+        try:
+            await engine.set_variables(instance, new)
+        except OperatonError as e:
+            if not e.locked or attempt == TRIES - 1:
+                raise
+            await asyncio.sleep(0.05 * (attempt + 1))
+        else:
+            return {k: has.get(k) for k in new}
+    raise AssertionError("unreachable")
+
+
+async def tell_case(
+    engine: OperatonClient,
+    root: str,
+    own: str | None,
+    values: Mapping[str, Any],
+    told: Told,
+    *,
+    nested: bool = False,
+) -> None:
+    """Before the engine completes a step of instance `own`: the case's main process `root` gets
+    `values`, and with `nested` (the release has sub-flows) each process between the two."""
+    if not values or own == root:
+        return
+    above = [root]
+    at = own
+    while nested and at is not None:
+        parents = await engine.find_instances({"subProcessInstance": at})
+        at = next((str(p["id"]) for p in parents if p["id"] != root), None)
+        if at is not None:
+            above.append(at)
+    for instance in above:
+        if before := await _set(engine, instance, values):
+            told.before.append((instance, before))
+
+
+async def put_back(engine: OperatonClient, told: Told) -> None:
+    """The engine refused the step: the case has its earlier values still."""
+    for instance, before in reversed(told.before):
+        try:
+            await _set(engine, instance, before)
+        except Exception:
+            _log.exception("couldn't put back what %s was told", instance)
+
+
+async def tell_others(engine: OperatonClient, code: str, values: Mapping[str, Any]) -> None:
+    """Once the engine completed the step: every running instance of the case (a held one too) that
+    has other values gets these. One that ended meanwhile is skipped: what an earlier one was told
+    may have closed the case."""
+    if not values:
+        return
+    query = {"businessKey": code}
+    for instance in await engine.find_instances(query):
+        try:
+            await _set(engine, instance["id"], values)
+        except ApiError:
+            if any(i["id"] == instance["id"] for i in await engine.find_instances(query)):
+                raise
+
+
+async def shared_of(
+    ctx: ClientContext, version: int, values: Mapping[str, Any]
+) -> tuple[dict[str, Any], bool]:
+    """Those of the engine's `values` that another step of the release sends too, and whether it
+    has sub-flows."""
+    if not values:
+        return {}, False
+    async with ctx.db.connect() as conn:
+        found = await conn.execute(
+            text("select workflow, routing_vars from app.releases where version = :v"),
+            {"v": version},
+        )
+        row = found.one()
+    both = shared(row.routing_vars)
+    return {k: v for k, v in values.items() if k in both}, bool(row.workflow.get("subflows"))
+
+
+@asynccontextmanager
+async def everywhere(
+    ctx: ClientContext, case: "tasks.Case", own: str | None, values: Mapping[str, Any]
+) -> AsyncIterator[Told]:
+    """Around the engine call that completes a step no person submits (a connector's, a rule
+    table's, an event's): `values` are what it sends. `own`: the instance the step is in, None when
+    it isn't known. When the call is refused the case's process has its own values back."""
+    both, nested = await shared_of(ctx, case.release_version, values)
+    told = Told()
+    try:
+        await tell_case(ctx.operaton, case.process_instance_id, own, both, told, nested=nested)
+        yield told
+    except ApiError as e:
+        if tasks.refused(e):
+            await put_back(ctx.operaton, told)
+        raise
+    if not told.taken:
+        await put_back(ctx.operaton, told)
+        return
+    try:
+        await tell_others(ctx.operaton, case.code, both)
+    except Exception:
+        # shortcut: logged, not tried again; the engine has the step, so failing here would run a
+        # connector twice. A correction of the field tells every stage.
+        _log.exception(
+            "couldn't tell the other stages of case %s its new values",
+            case.code,
+            extra={"client": ctx.client.slug},
+        )
+
+
+async def as_saved(ctx: ClientContext, sub: "tasks.Submission") -> None:
+    """A submission the engine never took, after no clear answer: whatever the case was told of it
+    goes back to the values it has."""
+    case, sent = await of_submission(ctx, sub, await tasks._engine_values(ctx, sub))
+    if not sent:
+        return
+    async with ctx.db.connect() as conn:
+        workflow = (await tasks._workflows(conn, [sub.release_version]))[sub.release_version]
+        counts = tasks.count_names(workflow)
+        fields = [n.rpartition("_")[0] if n in counts else n for n in sent]
+        has = await tasks.latest_values(conn, sub.case_id, [*fields, *sub.values])
+        has = {**dict.fromkeys([*fields, *sub.values]), **has}
+        has = dict(await tasks.with_groups(conn, workflow, has))
+    encode = tasks.encodes_lists(workflow)
+    back = tasks.routing_values(sent, has, encode=encode, counts=counts)
+    await tell_others(ctx.operaton, case[0], back)
+
+
+async def of_submission(
+    ctx: ClientContext, sub: "tasks.Submission", values: Mapping[str, Any]
+) -> tuple[tuple[str, str], dict[str, Any]]:
+    """The submission's case (its code and main process), and what others must be told of it."""
+    both, _ = await shared_of(ctx, sub.release_version, values)
+    return await _case(ctx, sub.case_id) if both else ("", ""), both
+
+
+async def _case(ctx: ClientContext, case_id: UUID) -> tuple[str, str]:
+    async with ctx.db.connect() as conn:
+        row = (
+            await conn.execute(
+                text("select code, process_instance_id from app.cases where id = :c"),
+                {"c": case_id},
+            )
+        ).one()
+    return row.code, row.process_instance_id

@@ -34,7 +34,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import connections, handovers, hooks, reassign, releases, tasks
+from zm_api import connections, handovers, hooks, one_value, reassign, releases, tasks
 from zm_api.context import ClientContext, PlatformRegistry, Resolver
 from zm_api.errors import ApiError, ServiceUnavailable
 from zm_api.operaton import OperatonError
@@ -357,7 +357,10 @@ async def handle_connector(ctx: ClientContext, task: Mapping[str, Any]) -> str:
                 code, why = connector_error(it["connector"]), run.comment or ""
                 await ctx.operaton.external_bpmn_error(task["id"], WORKER_ID, code, why)
                 return "sent_back"
-            await ctx.operaton.complete_external(task["id"], WORKER_ID, engine)
+            async with one_value.everywhere(
+                within, step.case, str(task["processInstanceId"]), engine
+            ):
+                await ctx.operaton.complete_external(task["id"], WORKER_ID, engine)
             return outcome
     except connections.Away as e:
         log.info("step %s: %s", task["activityId"], e, extra={"client": ctx.client.slug})
@@ -387,7 +390,8 @@ async def handle_rule_result(ctx: ClientContext, task: Mapping[str, Any]) -> str
             within = handovers.on(ctx, held)
             save = partial(connections.save_rule, within, case, step, task["id"])
             engine = await save(field, value, system)
-            await ctx.operaton.complete_external(task["id"], WORKER_ID, engine)
+            async with one_value.everywhere(within, case, str(task["processInstanceId"]), engine):
+                await ctx.operaton.complete_external(task["id"], WORKER_ID, engine)
         return "filled"
     except connections.Away as e:
         log.info("step %s: %s", task["activityId"], e, extra={"client": ctx.client.slug})

@@ -591,7 +591,11 @@ def test_what_a_rule_table_collected_goes_in_its_field(monkeypatch: pytest.Monke
         "rules": {"risk": {"hit": "sum", "into": "score", "rows": then}},
     }
     saved: list[tuple[Any, ...]] = []
-    cases: dict[str, Any] = {"MX-1": SimpleNamespace(id=uuid.uuid4())}
+    cases: dict[str, Any] = {
+        "MX-1": SimpleNamespace(
+            id=uuid.uuid4(), code="MX-1", release_version=1, process_instance_id="pi-1"
+        )
+    }
     by = uuid.uuid4()
 
     async def release(ctx: Any, definition: str) -> Any:
@@ -617,12 +621,17 @@ def test_what_a_rule_table_collected_goes_in_its_field(monkeypatch: pytest.Monke
         held.append(case_id)
         yield None
 
+    async def shared_of(ctx: Any, version: int, values: Any) -> tuple[dict[str, Any], bool]:
+        return {}, False  # test_one_value.py has the fields two steps fill
+
+    monkeypatch.setattr(ext.one_value, "shared_of", shared_of)
     monkeypatch.setattr(ext.connections, "save_rule", save)
     monkeypatch.setattr(ext.reassign, "moving", moving)
     engine = FillEngine()
     task = {
         "id": "x1",
         "activityId": "score_it__fill",
+        "processInstanceId": "pi-2",
         "processDefinitionId": "p",
         "businessKey": "MX-1",
         "retries": None,

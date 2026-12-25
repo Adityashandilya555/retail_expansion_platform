@@ -41,7 +41,7 @@ from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import handovers, reassign, releases, secrets, tasks, uniques
+from zm_api import handovers, one_value, reassign, releases, secrets, tasks, uniques
 from zm_api.context import ClientContext, owner_router
 from zm_api.drafts import OwnedClient
 from zm_api.errors import (
@@ -279,7 +279,9 @@ async def _deliver(
         )
         engine = await tasks.step_routing(conn, case, key, values)
     try:
-        took = await ctx.operaton.correlate_all(event_message(event_key), case.code, engine)
+        async with one_value.everywhere(ctx, case, None, engine) as told:
+            took = await ctx.operaton.correlate_all(event_message(event_key), case.code, engine)
+            told.taken = bool(took)
     except OperatonError as e:
         if e.upstream_status is None or e.upstream_status >= 500:
             # unknown whether it took it: the values stay, the sender (or person) tries again

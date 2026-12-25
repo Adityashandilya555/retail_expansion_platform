@@ -2791,6 +2791,17 @@ async def commit(ctx: ClientContext, submission_id: UUID) -> Submission:
         return await _submission(conn, "id = :v", submission_id)  # type: ignore[return-value]
 
 
+async def _save_taken(
+    ctx: ClientContext, sub: Submission, code: str, shared: Mapping[str, Any]
+) -> Submission:
+    """`commit` a submission the engine took, once every stage of the case `code` has what it
+    `shared`: until then it stays `completed`, for the reconciler to try again."""
+    from zm_api import one_value  # it reads this module
+
+    await one_value.tell_others(ctx.operaton, code, shared)
+    return await commit(ctx, sub.id)
+
+
 def _same_request(prior: Submission, user_id: UUID, task_id: str) -> Submission:
     if prior.submitted_by != user_id or prior.operaton_task_id != task_id:
         raise Conflict("This Idempotency-Key was used for another submission")
@@ -3083,7 +3094,8 @@ async def _submit(
         raise Forbidden(ALREADY_DECIDED)
 
     try:
-        await _send(ctx, held, view, replace(sub, values=sent), bosses, counted=bool(deciders))
+        sent_as = replace(sub, values=sent)
+        shared = await _send(ctx, held, view, sent_as, bosses, counted=bool(deciders))
     except handovers.HandedOn as e:
         async with ctx.db.begin() as conn:  # unless the hand-over did
             await handovers.cancel(conn, [task_id], only=sub.id)
@@ -3103,7 +3115,7 @@ async def _submit(
         raise
     await _set_status(ctx, sub.id, "completed")
     try:
-        return await commit(ctx, sub.id)
+        return await _save_taken(ctx, sub, view.case.code, shared)
     except Exception:
         # issue 446: the engine took the step, so the submitter's part is done; the reconciler
         # writes the values, and the case's other steps wait for them (`refuse_if_unsaved`).
@@ -3148,13 +3160,22 @@ async def _send(
     bosses: Mapping[str, Any],
     *,
     counted: bool,
-) -> None:
+) -> dict[str, Any]:
     """The engine's part of a submission, within `reassign.moving`: take the step if nobody holds
     it and complete it, only while it is whose it was when they opened it (`HandedOn`). Uses no
-    other connection. `counted`: an N-of-M step."""
-    from zm_api import handovers, reassign  # they read this module
+    other connection. `counted`: an N-of-M step. Returns what the case's other stages must be told
+    of it (`one_value`)."""
+    from zm_api import handovers, one_value, reassign  # they read this module
 
     task_id, me, claimed = view.task["id"], str(sub.submitted_by), False
+    own, told = view.task["processInstanceId"], one_value.Told()
+    values = sub.engine_values(
+        view.release.routing_vars.get(view.form_key, []),
+        encode=encodes_lists(view.release.workflow),
+        counts=count_names(view.release.workflow),
+    )
+    both = one_value.shared(view.release.routing_vars)
+    shared = {k: v for k, v in values.items() if k in both}
     if not await _still_pending(held, sub.id):
         raise handovers.HandedOn(HANDED_ON)
     if view.task.get("assignee") is not None:
@@ -3170,16 +3191,13 @@ async def _send(
             await ctx.operaton.set_task_local(
                 task_id, {"zm_decided_by": me, "zm_outcome": sub.outcome}
             )
-        await _complete(
-            ctx,
-            sub,
-            sub.engine_values(
-                view.release.routing_vars.get(view.form_key, []),
-                encode=encodes_lists(view.release.workflow),
-                counts=count_names(view.release.workflow),
-            ),
-        )
+        nested = bool(view.release.workflow.get("subflows"))
+        root = view.case.process_instance_id
+        await one_value.tell_case(ctx.operaton, root, own, shared, told, nested=nested)
+        await _complete(ctx, sub, values)
     except ApiError as e:
+        if refused(e):
+            await one_value.put_back(ctx.operaton, told)
         if claimed and refused(e):  # give the task back to its group, as it was
             try:
                 await ctx.operaton.unclaim(task_id)
@@ -3191,6 +3209,7 @@ async def _send(
                     extra={"client": ctx.client.slug},
                 )
         raise
+    return shared
 
 
 UNSAVED = "The previous step's details are still being saved"
@@ -3492,7 +3511,7 @@ async def _reconcile_one(ctx: ClientContext, sub: Submission) -> str:
 
 async def _settle(ctx: ClientContext, held: AsyncConnection, sub: Submission) -> str:
     """`_reconcile_one` within the lock; `ctx` is `handovers.on` its connection `held`."""
-    from zm_api import handovers  # it reads this module
+    from zm_api import handovers, one_value  # they read this module
 
     if sub.status == "completed":  # Operaton took it: only the values are missing
         return await _commit_counted(ctx, sub)
@@ -3501,6 +3520,8 @@ async def _settle(ctx: ClientContext, held: AsyncConnection, sub: Submission) ->
         # `completed` until the values are written, so the case's other steps wait (issue 446)
         await _set_status(ctx, sub.id, "completed")
         return await _commit_counted(ctx, sub)
+    if done in ("failed", "cancelled"):  # the case may have been told of it before the engine
+        await one_value.as_saved(ctx, sub)
     if done == "failed":
         return await _fail(ctx, sub, why)
     if done == "cancelled":
@@ -3515,7 +3536,7 @@ async def _retry(
     """Find out what became of a `pending` submission, or send it once more: `(completed | failed |
     cancelled | retried | skipped, why it failed)`. Within `reassign.moving`, so nobody hands the
     step on between the look at whose it is and the completion."""
-    from zm_api import handovers  # it reads this module
+    from zm_api import handovers, one_value  # they read this module
 
     task_id, me = sub.operaton_task_id, str(sub.submitted_by)
     if not await _still_pending(held, sub.id):
@@ -3545,6 +3566,9 @@ async def _retry(
                 if _claimed(e):
                     return "cancelled", ""
                 raise
+        (_, root), shared = await one_value.of_submission(ctx, sub, values)
+        own = task["processInstanceId"]
+        await one_value.tell_case(ctx.operaton, root, own, shared, one_value.Told(), nested=True)
         await _complete(ctx, sub, values)
     except ApiError as e:
         if not refused(e):
@@ -3559,8 +3583,11 @@ async def _retry(
 async def _commit_counted(ctx: ClientContext, sub: Submission) -> str:
     """`commit`, counting a failure on the submission (issue 446): `committed`, or `commit_failed`
     logged at error level with the case code and how many passes failed so far."""
+    from zm_api import one_value  # it reads this module
+
     try:
-        await commit(ctx, sub.id)
+        (code, _), shared = await one_value.of_submission(ctx, sub, await _engine_values(ctx, sub))
+        await _save_taken(ctx, sub, code, shared)
     except Exception as e:
         code, passes = await _count_commit_failure(ctx, sub.id, _commit_error(e))
         _log.error(

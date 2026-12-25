@@ -26,7 +26,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from zm_api import case_controls, cases, hooks, settings, step_gates, tasks, triggers
+from zm_api import case_controls, cases, hooks, one_value, settings, step_gates, tasks, triggers
 from zm_api.errors import ApiError, BadRequest, EngineMessage, FormInvalid
 from zm_api.operaton import OperatonClient, OperatonError
 from zm_api.words import approver_words, rule_words, who_words
@@ -537,8 +537,19 @@ class _Case:
                 encode=tasks.encodes_lists(self.workflow),
                 counts=tasks.count_names(self.workflow),
             )
-            await self.engine.complete_external(task["id"], SOURCE, engine_values)
+            async with self.everywhere(task.get("processInstanceId"), engine_values):
+                await self.engine.complete_external(task["id"], SOURCE, engine_values)
         return bool(found)
+
+    @contextlib.asynccontextmanager
+    async def everywhere(self, own: str | None, values: Mapping[str, Any]) -> AsyncIterator[None]:
+        """Every stage of the case gets the values two steps fill, as `one_value` does it."""
+        both = one_value.shared(self.release.routing_vars)
+        sent = {k: v for k, v in values.items() if k in both}
+        nested, told = bool(self.workflow.get("subflows")), one_value.Told()
+        await one_value.tell_case(self.engine, self.main_id, own, sent, told, nested=nested)
+        yield
+        await one_value.tell_others(self.engine, self.key, sent)
 
     async def _continue(self, definitions: Sequence[str]) -> None:
         for _ in range(50):
@@ -624,7 +635,8 @@ class _Case:
             counts=tasks.count_names(self.workflow),
         )
         self.done.append(await self.traced(task, outcome))
-        await self.engine.complete(task["id"], engine_values)
+        async with self.everywhere(task.get("processInstanceId"), engine_values):
+            await self.engine.complete(task["id"], engine_values)
 
     async def answer(self, task: Json, values: Mapping[str, Any], outcome: str | None) -> None:
         """What the other system said to a connector's step: it worked, or `refused`."""
@@ -638,7 +650,9 @@ class _Case:
             engine_values = tasks.routing_values(
                 names, values, encode=tasks.encodes_lists(self.workflow)
             )
-            return await self.engine.complete_external(task["id"], SOURCE, engine_values)
+            async with self.everywhere(task.get("processInstanceId"), engine_values):
+                await self.engine.complete_external(task["id"], SOURCE, engine_values)
+            return
         if outcome != "refused" or not it.get("on_error"):
             raise BadRequest(
                 f"'{key}' is a connector's step: its outcome is null"
@@ -720,6 +734,9 @@ class _Case:
             raise BadRequest(f"Event '{event}': {said}") from None
         sent = tasks.event_routing(self.workflow, self.release.routing_vars, event, checked)
         if await self._correlate(event_message(event), sent):
+            both = one_value.shared(self.release.routing_vars)
+            shared = {k: v for k, v in sent.items() if k in both}
+            await one_value.tell_others(self.engine, self.key, shared)
             return None
         return f"nothing waits for {event}"
 
