@@ -7352,7 +7352,7 @@
                 "type": "null"
               }
             ],
-            "description": "The department's or the option's key, a status's label (its key is its flow's own); null for\nthe cases of none.",
+            "description": "The department's or the option's key, a status's or a reason's label (its key is its flow's\nor its decision's own); null for the cases of none.",
             "title": "Key"
           },
           "label": {

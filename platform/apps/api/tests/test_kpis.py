@@ -494,6 +494,34 @@ def test_a_count_by_reason_status_department_or_a_fields_value(
     assert [(g.label, g.value) for g in out.groups] == groups
 
 
+def test_reasons_are_split_by_label_as_an_id_is_one_decisions_own() -> None:
+    """Two decisions' `other` with their own labels are two reasons; one label is one group,
+    whatever its ids; a reason without a label shows its id."""
+    why = {
+        "k": ("other", "Other legal issue"),
+        "l": ("other", "Other cost issue"),
+        "m": ("cost", "Too expensive"),
+        "n": ("price", "Too expensive"),
+        "o": ("gone", None),
+    }
+    found = ended()
+    cases = [
+        replace(c, reason=why[c.case][0], reason_label=why[c.case][1]) if c.case in why else c
+        for c in found.cases
+    ]
+    kpi_ = {**REJECTED, "by": "reason", "range": "2m"}
+    del kpi_["reason"]
+    [out] = kpis.compute(with_token(), [kpi_], replace(found, cases=cases), NOW)
+    assert [(g.label, g.value) for g in out.groups] == [
+        ("Too expensive", 2),
+        ("Other cost issue", 1),
+        ("Other legal issue", 1),
+        ("gone", 1),
+    ]
+    assert len({g.key for g in out.groups}) == 4
+    assert out.value == 5 and out.cases == set(why)
+
+
 def test_a_deleted_case_counts_only_where_nothing_narrows_the_count() -> None:
     """What is kept of a deleted case is its flow, stage and time: no field's value."""
     gone = replace(ended(), deleted=[kpis.Counted("store_launch", "launch", at(2026, 12, 1), 1)])

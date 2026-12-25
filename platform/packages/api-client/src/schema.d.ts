@@ -7617,8 +7617,8 @@ export interface components {
         KpiGroupValue: {
             /**
              * Key
-             * @description The department's or the option's key, a status's label (its key is its flow's own); null for
-             *     the cases of none.
+             * @description The department's or the option's key, a status's or a reason's label (its key is its flow's
+             *     or its decision's own); null for the cases of none.
              */
             key: string | null;
             /** Label */

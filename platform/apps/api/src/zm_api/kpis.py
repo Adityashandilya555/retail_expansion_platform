@@ -418,8 +418,8 @@ def split(
             groups = {c: {d} for c, d in decided.items() if d}
     elif by == "reason":
         none = "No reason"
-        names = {s.reason: s.reason_label or s.reason for s in spans.values() if s.reason}
-        groups = {c: {s.reason} for c, s in spans.items() if s.reason}
+        names = {}  # by label too: a reason's id is one decision's own
+        groups = {c: {s.reason_label or s.reason} for c, s in spans.items() if s.reason}
     elif by == "status":
         none = "No status"
         names = {}  # grouped by label: two flows may use one key for different statuses

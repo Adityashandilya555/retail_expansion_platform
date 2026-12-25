@@ -40,8 +40,8 @@ class KpiStageValue(_Model):
 
 class KpiGroupValue(_Model):
     key: str | None
-    """The department's or the option's key, a status's label (its key is its flow's own); null for
-    the cases of none."""
+    """The department's or the option's key, a status's or a reason's label (its key is its flow's
+    or its decision's own); null for the cases of none."""
     label: str
     value: float
 
