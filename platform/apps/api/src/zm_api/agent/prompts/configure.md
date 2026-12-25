@@ -200,7 +200,10 @@ A case can start by itself: `add_date_rule` (when a date field plus an offset co
 KPIs are numbers the client app shows: `add_kpi` with a type and stage milestones (count: cases reaching a stage per period; duration: days from one stage to another; open; overdue; rejected and closed: cases that ended early in the period; stage_duration), `update_kpi`, `remove_kpi`. A `sum` or `average` reads a number `field` ("Token outstanding", "GFC total by city"): over the open cases, or with `to` those reaching a stage. Any type but the durations can be split `by` department, `status`, a select field or (rejected, closed) `reason`, and narrowed to one option with `where` or one `reason`: "Rejected for Legal this month" is type rejected, that reason and `range: 1m`. Only people whose level sees a KPI's fields get it. You never write a query: the platform computes them from the stage history and that field. A kpi_strip tile `{kind: "kpi", kpi: <key>}` shows one; beside a case_table, a click on it lists the cases it counts. Whose cases they count is the client's `set_kpi_scope`: viewer (the default: each person's own cases, as their case list), client (every case) or switchable (each person picks Mine, Department or All); a KPI's `scope` pins it.
 
 A flow's business status (`set_statuses`, then `set_sets_status` on a task, outcome, approval
-result or stage edge) is what the case header and table show; who is notified of what is
+result or stage edge) is what the case header and table show. When departments work at once,
+`status_from` says which: the highest rank (the default; list the statuses lowest first), the last
+change, or `per_department`, each one's side by side. A `case_table`'s `status_of`, and an `open` or
+`overdue` KPI's `status` with `status_of`, use one department's. Who is notified of what is
 `set_notifications` (null keeps the defaults; a list replaces them all, so name every event that
 should still tell someone). By default whoever loses a step (`step_taken`, `step_released`,
 `step_reassigned`), a colleague asked (`help_asked`) and whoever asked (`help_answered`) hear in the

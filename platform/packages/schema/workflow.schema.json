@@ -3133,11 +3133,21 @@
         },
         "statuses": {
           "default": [],
-          "description": "The business statuses a case of this flow passes through, set by `sets_status` (#231).",
+          "description": "The business statuses a case of this flow passes through, set by `sets_status` (#231), the\nlowest rank first.",
           "items": {
             "$ref": "#/$defs/StatusDef"
           },
           "type": "array"
+        },
+        "status_from": {
+          "default": "highest_rank",
+          "description": "Which status a case shows when several departments set one (issue 465). `highest_rank`: the\none furthest down `statuses`; a lower one set later doesn't replace it, until a repair moves or\nreopens the case. `last_change`: the last one set. `per_department`: the last one of each\ndepartment, side by side; its main status is the highest rank.",
+          "enum": [
+            "last_change",
+            "highest_rank",
+            "per_department"
+          ],
+          "type": "string"
         },
         "controls": {
           "anyOf": [
@@ -3948,6 +3958,30 @@
           ],
           "default": null,
           "description": "Only this flow's cases; null: every flow's."
+        },
+        "status": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "`open` and `overdue` only: just the cases whose business status is this one (issue 465)."
+        },
+        "status_of": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Whose `status`: a department's key; null: the case's main status."
         },
         "per": {
           "anyOf": [

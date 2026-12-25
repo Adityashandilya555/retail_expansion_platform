@@ -211,7 +211,16 @@ async def _stages(ctx: ClientContext, now: datetime, out: Counter[str], *, end: 
             if (
                 key
                 and label
-                and await notifications.set_case_status(conn, case["id"], key, label, at)
+                and await notifications.set_case_status(
+                    conn,
+                    case["id"],
+                    case["workflow"],
+                    case["flow_key"],
+                    key,
+                    label,
+                    at,
+                    stage["department"],
+                )
             ):
                 await notifications.emit(
                     conn,
@@ -333,12 +342,15 @@ async def _case_ends(ctx: ClientContext, now: datetime, out: Counter[str]) -> No
                     continue
                 out["events"] += 1
                 key = how.get("sets_status")
-                label = key and notifications.status_label(case["workflow"], case["flow_key"], key)
+                wf, flow = case["workflow"], case["flow_key"]
+                label = key and notifications.status_label(wf, flow, key)
                 if (
                     key
                     and label
                     and at
-                    and await notifications.set_case_status(conn, case["id"], key, label, at)
+                    and await notifications.set_case_status(
+                        conn, case["id"], wf, flow, key, label, at, _whose(case, row["activityId"])
+                    )
                 ):
                     await notifications.emit(
                         conn,
@@ -349,6 +361,14 @@ async def _case_ends(ctx: ClientContext, now: datetime, out: Counter[str]) -> No
                         at=at,
                     )
                     out["events"] += 1
+
+
+def _whose(case: Mapping[str, Any], event: str) -> str | None:
+    """The department whose work couldn't start at `event`: its status is the case's then."""
+    if event.endswith(STEP_UNMET):
+        step = event.removesuffix(STEP_UNMET)
+        return notifications.department_of(case["workflow"], case["flow_key"], step)
+    return (_stage(case, event.removeprefix(UNMET)) or {}).get("department")
 
 
 def _if_not_met(case: Mapping[str, Any], event: str) -> tuple[str | None, Mapping[str, Any]]:
@@ -607,7 +627,16 @@ async def _breached(ctx: ClientContext, now: datetime, out: Counter[str]) -> Non
             if (
                 status
                 and label
-                and await notifications.set_case_status(conn, case["id"], status, label, at)
+                and await notifications.set_case_status(
+                    conn,
+                    case["id"],
+                    workflow,
+                    flow,
+                    status,
+                    label,
+                    at,
+                    notifications.department_of(workflow, flow, key),
+                )
             ):
                 dedupe = f"status_changed:{status}:deadline_action:{a['id']}"
                 await notifications.emit(

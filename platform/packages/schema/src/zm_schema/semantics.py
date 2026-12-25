@@ -3485,6 +3485,7 @@ def semantic_errors(
         "kpi": list(kpis),
         "list": [x.key for x in doc.lists],
         "image": sorted(image_keys),
+        "department": list(levels),
     }
     # The shell (apps/web Shell.tsx) opens `/app` on the menu's first page, routes a menu item
     # only to a non-case page, and draws a case on the first case page of its flow.
@@ -3649,6 +3650,17 @@ def semantic_errors(
             elif in_flow is not None and value not in in_flow:
                 err(join(kp, name), f"'{value}' is not a stage of flow '{k.flow}'")
         check_cases(k, [of_flow] if of_flow is not None else doc.flows, kp)
+        if k.status is not None:  # issue 465
+            if k.type not in ("open", "overdue"):
+                err(join(kp, "status"), f"a {k.type} KPI takes no 'status'")
+            flows = doc.flows if of_flow is None else [of_flow]
+            if k.status not in {s.key for f in flows for s in f.statuses}:
+                err(join(kp, "status"), f"unknown status '{k.status}'")
+        if k.status_of is not None:
+            if k.status is None:
+                err(join(kp, "status_of"), "needs a 'status'")
+            if k.status_of not in levels:
+                err(join(kp, "status_of"), f"unknown department '{k.status_of}'")
         check_audience(k.visible_to, join(kp, "visible_to"))
 
     # ── what a role's holders see (#510) ──

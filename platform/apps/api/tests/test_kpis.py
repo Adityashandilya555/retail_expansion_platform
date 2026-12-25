@@ -3,6 +3,7 @@
 with `visible_to`, the 5-minute cache and the preview's made-up history, and the default pack."""
 
 import copy
+import sys
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta, tzinfo
 from typing import Any
@@ -142,6 +143,26 @@ def test_open_sites_now_and_at_the_end_of_each_month() -> None:
     assert (
         next(p for p in out.series if p.period == date(2026, 10, 1)).value == 4
     )  # g, h, and e and f (their LOI began in September)
+
+
+def test_open_with_a_status_counts_the_cases_that_had_it_then(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue 465: the main status or a department's, now and at the end of each month."""
+    given = {
+        ("g", None): [(at(2026, 9, 1), "drawings"), (at(2026, 11, 5), "token")],
+        ("h", None): [(at(2026, 11, 5), "drawings")],
+        ("i", "design"): [(at(2026, 12, 6), "concept"), (at(2026, 12, 7), "drawings")],
+        ("a", None): [(at(2026, 1, 2), "drawings")],  # it ended
+    }
+    dated = replace(facts(), statuses=given)
+    monkeypatch.setattr(sys.modules[__name__], "facts", lambda: dated)
+    out = compute("open_sites", status="drawings")
+    assert out.value == 1  # h
+    ends = {p.period.month: p.value for p in out.series[-4:]}
+    assert ends == {9: 1, 10: 1, 11: 1, 12: 1}  # g, g, h, h
+    assert compute("open_sites", status="drawings", status_of="design").value == 1  # i
+    assert compute("open_sites", status="concept", status_of="design").value == 0
 
 
 def test_overdue_counts_cases_longer_in_an_open_stage_than_its_sla() -> None:
