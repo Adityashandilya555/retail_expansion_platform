@@ -46,10 +46,10 @@ export function TrendChart({ props, ui }: BlockProps) {
     const trend: Trend = kpiKey ? kpiTrend(kpi, months, now) : caseTrend(cases.data?.rows ?? [], measure, plannedField, months, now);
     const what = stage ? ` through ${stage}` : kpiKey ? "" : " opened";
     const summary =
-      `${trend.total}${!kpiKey && cases.data?.truncated ? "+" : ""}${what} in the last ${months} months` +
+      `${trend.total ?? "—"}${!kpiKey && cases.data?.truncated ? "+" : ""}${what} in the last ${months} months` +
       (plannedField && !kpiKey ? ` · ${trend.planned} planned` : "") +
       (wide ? ` · ${wide}` : "");
-    const empty = trend.total === 0 && trend.planned === 0;
+    const empty = !trend.total && trend.planned === 0;
     body = (
       <Stack gap="xs">
         {empty ? (

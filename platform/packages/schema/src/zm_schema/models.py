@@ -340,6 +340,37 @@ PolicyPerformer = Annotated[
 """Who a flow policy names: a department level (with `or_above`) or a role's holders."""
 
 
+class CorrectOnly(_Model):
+    """The fields an entry of `correct_by` reaches (issue 476): all that any of these names."""
+
+    fields: list[str] = []
+    forms: list[str] = []
+    """The fields on these forms: a step's, or the start form."""
+    departments: list[str] = []
+    """The fields on the forms these departments fill in: their steps', and the start form of a
+    flow they start."""
+
+
+class CorrectLevel(LevelPerformer):
+    """A department level (that level and above) that may correct values."""
+
+    only: CorrectOnly | None = None
+    """Unset: every field."""
+
+
+class CorrectRole(RolePerformer):
+    """A role whose holders may correct values."""
+
+    only: CorrectOnly | None = None
+    """Unset: every field."""
+
+
+CorrectEntry = Annotated[
+    Annotated[CorrectLevel, Tag("LevelPerformer")] | Annotated[CorrectRole, Tag("RolePerformer")],
+    Discriminator(_performer_tag),
+]
+
+
 ControlPerformer = Annotated[
     Annotated[LevelPerformer, Tag("LevelPerformer")]
     | Annotated[RolePerformer, Tag("RolePerformer")]
@@ -1653,6 +1684,16 @@ def gated(entry: "Stage | SubflowUse | Mapping[str, Any]") -> bool:
     )
 
 
+class CleanupTask(Task):
+    """A step that undoes a stage's work once the case closes (issue 247)."""
+
+    undoes: Id | None = None
+    """The step of the stage it undoes, e.g. the payment its refund gives back (issue 525): it
+    opens if that step was done, whether or not the stage had finished. Done: it went its normal
+    way on (its approval passed); in a for-each, for any item. Null: it opens if the stage had
+    finished."""
+
+
 class Stage(_Model):
     key: Id
     name: Text
@@ -1686,13 +1727,15 @@ class Stage(_Model):
     sets_status: StageStatuses | None = None
     watch: list[Watch] = []
     """Watch rules while this stage runs (issue 249)."""
-    cleanup: list[Task] = []
+    cleanup: list[CleanupTask] = []
     """Steps that undo this stage's work if the case closes (or is rejected or withdrawn) after the
     stage finished, e.g. refund a deposit (issue 247). Each stage's steps run in order; the cleanup
     of every finished stage opens at the same time, and the case ends once all are done. A stage
-    still running at the close gets none; a stage an `end_stage` reject ended did finish, so it
-    gets its cleanup; a stage that ran twice (moved back) gets it twice. A flow's own stages
-    only, and a cleanup step can't close the case or end a stage."""
+    still running at the close gets only the steps that name a step it did (`undoes`, issue 525);
+    a stage an `end_stage` reject ended did finish, so it gets its cleanup; a stage that ran twice
+    (moved back) gets it twice, or once where a step has `undoes`. A flow's own stages
+    only, and a cleanup step can't close the case or end a stage. It is a step like any other: a
+    `skip_if` leaves it out when there is nothing to undo, e.g. no token was paid (issue 524)."""
 
 
 class Subflow(_Model):
@@ -1880,8 +1923,9 @@ class Flow(_Model):
     reassign: ReassignPolicy | None = None
     """Who may see, take, reassign and release this flow's steps besides the people they are for
     (#232, issue 501). Unset: `level_above`, and level 2 and above of the department see them."""
-    correct_by: list[PolicyPerformer] | None = None
-    """Who may correct a submitted value (#260). Unset: client admins only."""
+    correct_by: list[CorrectEntry] | None = None
+    """Who may correct a submitted value (#260), each entry any field or only some (issue 476).
+    Unset: client admins, any field."""
     taken_visible_to: list[TakenVisibleTo] | None = None
     """Who sees "Taken by <name>" on a step someone else has, until it ends (issue 500). A status
     only: it opens nothing, whatever `reassign` says. Unset: both; `[]`: nobody."""
@@ -2236,21 +2280,33 @@ KpiScopeSetting = Literal["viewer", "client", "switchable"]
 person picks Mine (`viewer`), Department (the cases that reached their departments) or All."""
 
 
+class ByField(_Model):
+    field: str
+    """A `select` field: a figure per option."""
+
+
 class Kpi(_Model):
     """A number the client app shows (blueprint §12), computed in the client's database from
-    stage milestones: never SQL. `count`: cases reaching `to` (its first completed run) in the
-    period; `duration`: days from `from` starting to `to` completing, per case reaching `to`;
-    `open`: cases still running at the period's end; `overdue`: of those, cases longer in an
-    open stage than its `sla_days`; `stage_duration`: days a stage run takes, overall and per
-    stage."""
+    stage milestones and field values: never SQL. `count`: cases reaching `to` (its first
+    completed run) in the period; `duration`: days from `from` starting to `to` completing, per
+    case reaching `to`; `open`: cases still running at the period's end; `overdue`: of those,
+    cases longer in an open stage than its `sla_days`; `stage_duration`: days a stage run takes,
+    overall and per stage; `sum`, `average` (issue 457): `field` added up or averaged over the
+    cases open at the period's end, or with `to` over those reaching it in the period."""
 
     key: Id
     label: Text
-    type: Literal["duration", "count", "open", "overdue", "stage_duration"]
+    type: Literal["duration", "count", "open", "overdue", "stage_duration", "sum", "average"]
     from_: str | None = Field(default=None, alias="from")
     """Stage key the measurement starts at (`duration` only)."""
     to: str | None = None
-    """Stage key the measurement ends at (`count`, `duration`)."""
+    """Stage key the measurement ends at (`count`, `duration`; optional for `sum`, `average`)."""
+    field: str | None = None
+    """The number `sum` and `average` read, a case's latest value (one without counts for
+    neither). Only people whose level sees the field get the KPI, as for `by`'s."""
+    by: Literal["department", "status"] | ByField | None = None
+    """`sum`, `average`: also a figure per department the case is in now (a case in two counts in
+    both), per business status, or per option of a select field."""
     flow: str | None = None
     """Only this flow's cases; null: every flow's."""
     per: Literal["month", "week"] | None = None

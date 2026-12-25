@@ -237,6 +237,40 @@ test("kpi tiles beside count tiles: both load, and a failed KPI load says so wit
   await waitFor(() => expect(card(/^Sites launched$/).textContent).toContain("6"));
 });
 
+test("issue 457: a sum shows its amount in lakhs, its change, and the split under it", async () => {
+  const groups = [{ key: "legal", label: "Legal", value: 500000 }, { key: null, label: "No department", value: 100000 }];
+  const token = { key: "token", label: "Token outstanding", type: "sum", unit: "currency", field_unit: null, value: 600000, previous: 500000, series: [], stages: [], groups, ...MINE };
+  const area = { ...token, key: "area", label: "Area", type: "average", unit: "number", field_unit: "sq_ft", value: 1250, previous: null, groups: [] };
+  const margin = { ...area, key: "margin", label: "Margin", unit: "percent", field_unit: null, value: 12.5, previous: 15 };
+  const rent = { ...token, key: "rent", label: "Rent", type: "average", value: 45250.75, previous: 44000.5, groups: [] };
+  const values = [token, area, margin, rent];
+  drawPage(stripOnly(values.map((v) => ({ kind: "kpi", kpi: v.key }))), { routes: { "GET /app/kpis": () => values } });
+  await waitFor(() => expect(card(/^Token outstanding$/).textContent).toContain("₹6L"));
+  expect(card(/^Token outstanding$/).textContent).toContain("+₹1L vs the period before");
+  const split = within(screen.getByRole("list", { name: "Token outstanding, split" })).getAllByRole("listitem");
+  expect(split.map((i) => i.textContent)).toEqual(["Legal₹5L", "No department₹1L"]);
+  expect(card(/^Area$/).textContent).toContain("1,250 sq ft");
+  expect(card(/^Rent$/).textContent).toContain("₹45,250.75"); // written in full, so all of it
+  expect(card(/^Rent$/).textContent).toContain("+₹1,250.25 vs");
+  expect(card(/^Margin$/).textContent).toContain("12.5 %");
+  expect(card(/^Margin$/).textContent).toContain("−2.5 % vs");
+  expect(screen.getAllByRole("list")).toHaveLength(1); // only the KPI that is split
+  await expectNoAxeViolations();
+});
+
+test("an average of nothing is an em dash, with no change and no unit; a sum of nothing is 0", async () => {
+  const period = (m: number) => `2026-${m}-01`;
+  const rent = { key: "rent", label: "Rent", type: "average", unit: "currency", field_unit: null, value: null, previous: 500000, series: [{ period: period(10), value: 1 }, { period: period(11), value: null }], stages: [], groups: [], ...MINE };
+  const area = { ...rent, key: "area", label: "Area", unit: "number", field_unit: "sq_ft", value: 1250, previous: null, series: [] };
+  const token = { ...rent, key: "token", label: "Token", type: "sum", value: 0, previous: 0, series: [] };
+  const values = [rent, area, token];
+  drawPage(stripOnly(values.map((v) => ({ kind: "kpi", kpi: v.key }))), { routes: { "GET /app/kpis": () => values } });
+  await waitFor(() => expect(card(/^Rent$/).textContent).toBe("Rent—"));
+  expect(card(/^Area$/).textContent).toBe("Area1,250 sq ft");
+  expect(card(/^Token$/).textContent).toContain("₹0");
+  await expectNoAxeViolations();
+});
+
 test("a kpi tile needs its kpi", () => {
   vi.spyOn(console, "error").mockImplementation(() => {});
   drawPage(stripOnly([{ kind: "kpi" }, { kind: "open_cases" }]));
