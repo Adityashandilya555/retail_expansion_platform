@@ -701,6 +701,14 @@ def test_next_level_past_the_top_is_an_error(minimal: dict[str, Any]) -> None:
     assert len(validate(minimal)) == 1
 
 
+def test_what_escalating_by_hand_does_needs_someone_to_escalate_to(minimal: dict[str, Any]) -> None:
+    """Issue 506: alone, the setting would do nothing, without a word."""
+    minimal["flows"][0]["escalate_action"] = "reassign"
+    assert [e.path for e in validate(minimal)] == ["flows[0].escalate_action"]
+    minimal["flows"][0]["escalate_to"] = ["next_level"]
+    assert validate(minimal) == []
+
+
 def test_escalation_targets_and_due_field_must_exist(minimal: dict[str, Any]) -> None:
     _levelled(minimal)
     t = _task(minimal)

@@ -2180,9 +2180,11 @@ export interface paths {
         /**
          * Post Escalate
          * @description Escalate the open step with a reason: the target gets an "Escalation" task, and the step
-         *     stays open with its assignee. 403 when the flow allows no escalation, 422 at `target` for a
-         *     target the flow doesn't list (or `next_level` with no level above), 409 when the case is on
-         *     hold or the step's stage takes no escalation.
+         *     stays open with its assignee; or, as the target's `action` says, they may do the step itself
+         *     (issue 506), which only who holds it, may take it or may reassign it may decide (403). 403 when
+         *     the flow allows no escalation, 422 at `target` for a target the flow doesn't list, that nobody
+         *     who can do the step holds, or `next_level` with no level above, 409 when the case is on hold,
+         *     the step changed hands meanwhile or its stage takes no escalation.
          */
         post: operations["post_escalate_app_tasks__task_id__escalate_post"];
         delete?: never;
@@ -2486,7 +2488,7 @@ export interface paths {
          *     secret: `X-Zm-Signature: sha256=<HMAC-SHA256 of "<X-Zm-Timestamp>.<X-Zm-Delivery>.<body>",
          *     hex>` with a Unix `X-Zm-Timestamp` within five minutes, or `Authorization: Bearer <secret>`.
          *     `X-Zm-Delivery` names the delivery (else the body's SHA-256): sent again, it is ignored. 503:
-         *     the engine was unavailable, send it again.
+         *     the engine was unavailable, or the case is being changed right now: send it again.
          */
         post: operations["receive_hooks__client___event__post"];
         delete?: never;
@@ -5712,6 +5714,38 @@ export interface components {
                 [key: string]: unknown;
             };
         };
+        /**
+         * ChangedValue
+         * @description A field someone saved another value of since the form was opened (issue 477).
+         */
+        ChangedValue: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /**
+             * By Name
+             * @description Who saved it; null when nobody signed in did.
+             */
+            by_name: string | null;
+            /** Field */
+            field: string;
+            /** Label */
+            label: string;
+            /**
+             * Saved
+             * @description The case's value now, and `yours`, the one sent: people by name.
+             */
+            saved: unknown;
+            /**
+             * Seen
+             * @description Sent back as the submit's `seen` of the field, it confirms replacing exactly this value.
+             */
+            seen: number;
+            /** Yours */
+            yours: unknown;
+        };
         /** CheckOut */
         CheckOut: {
             /**
@@ -6760,6 +6794,11 @@ export interface components {
         /** EscalateOut */
         EscalateOut: {
             /**
+             * Action
+             * @enum {string}
+             */
+            action: "note" | "add" | "reassign";
+            /**
              * Id
              * Format: uuid
              */
@@ -6768,7 +6807,8 @@ export interface components {
             target_label: string;
             /**
              * Task Id
-             * @description The escalation task the target got; null if the engine didn't list it yet.
+             * @description The escalation task the target got; null if the engine didn't list it yet. The step itself
+             *     when they may do it (`add`, `reassign`).
              */
             task_id: string | null;
         };
@@ -6809,7 +6849,7 @@ export interface components {
              *     on a move with changed decisions, `keep` or `reopen` (of `stage`). `details` (issue 424):
              *     missing details `filled` in or `waived` (with its `reason`), `label` their fields.
              *     `reassigned` (issue 499): `later_steps`, its person field changed too. `escalated`: `handover`
-             *     when the SLA gave the step to `to_name` alone.
+             *     when the SLA, or a person by hand (issue 506), gave the step to `to_name` alone.
              */
             action?: ("move" | "skip" | "reopen" | "step" | "keep" | "filled" | "waived" | "later_steps" | "handover") | null;
             /**
@@ -8941,6 +8981,11 @@ export interface components {
          */
         Problem: {
             /**
+             * Changed
+             * @description What a submit would replace unseen (409 `value_changed`); otherwise null.
+             */
+            changed: components["schemas"]["ChangedValue"][] | null;
+            /**
              * Code
              * @description Why, for a client to act on when the status alone is ambiguous (S3-11), e.g. a 403's
              *     `preview` or a 503's `storage_not_configured`; null when the status says it all.
@@ -10194,6 +10239,14 @@ export interface components {
         /** StepDraftIn */
         StepDraftIn: {
             /**
+             * Seen
+             * @description The task detail's `seen` as the form was opened (issue 477): kept with these answers, so the
+             *     form opened again still tells a value someone else saved before this save.
+             */
+            seen?: {
+                [key: string]: number;
+            } | null;
+            /**
              * Values
              * @description The fields that changed since the last save; null clears one. A field left out keeps what was
              *     saved.
@@ -10293,6 +10346,16 @@ export interface components {
              */
             reason?: string | null;
             /**
+             * Seen
+             * @description The task detail's `seen` as the form was opened (issue 477): 409 `value_changed`, with both
+             *     values in `changed`, when this would replace a value saved since; sent again with each one's
+             *     `seen`, it replaces it. A field hidden from the user is never in `changed`: when only such a one
+             *     was saved since, a plain 409. Left out: not compared.
+             */
+            seen?: {
+                [key: string]: number;
+            } | null;
+            /**
              * Values
              * @default {}
              */
@@ -10389,6 +10452,13 @@ export interface components {
         /** TargetOut */
         TargetOut: {
             /**
+             * Action
+             * @description What escalating does to the step (issue 506): `note`, nothing, and the target answers with a
+             *     note; `add`, the target may do it too; `reassign`, only the target may.
+             * @enum {string}
+             */
+            action: "note" | "add" | "reassign";
+            /**
              * Label
              * @description What the person picks from, e.g. "Next level up (Legal L2)", "Legal L3", "CFO".
              */
@@ -10459,6 +10529,17 @@ export interface components {
              * @default false
              */
             saving: boolean;
+            /**
+             * Seen
+             * @description What the form's fields held as it was opened (issue 477), to send back with the submit. A
+             *     field with no value yet is left out, and so is one whose answer here was typed before someone
+             *     saved the case's: the form doesn't show theirs, so submitting asks. `*` stands for the fields
+             *     hidden from the user, all at once: it changes when any of them is saved, and says no more.
+             * @default {}
+             */
+            seen: {
+                [key: string]: number;
+            };
             /**
              * Show
              * @description Read-only values from earlier steps, by field key.
