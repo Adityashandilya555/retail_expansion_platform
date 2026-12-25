@@ -5123,6 +5123,12 @@ def test_the_task_tools_find_a_cleanup_step(held: SimpleNamespace) -> None:
     uses = tools._department_uses(held.doc, "management")
     assert "task refund_deposit (performer)" in uses  # it names the step now, not only its stage
 
+    # `form: null` takes the form off, and only that
+    bare = tools.CleanupIn(**at, steps=[REFUND_STEP, ledger], draft_sha256=READ)
+    assert REFUND_STEP["form"] is None
+    [cleaned, _] = tools.set_cleanup(held.doc, bare)[0]["value"]
+    assert cleaned == {k: v for k, v in step.items() if k != "form"}
+
     # moved among a stage's own steps, it would run in every case
     before = copy.deepcopy(held.doc)
     for into in (None, {"block": "any", "lane": 0, "branch": None, "otherwise": False}):

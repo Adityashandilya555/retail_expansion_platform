@@ -3638,9 +3638,12 @@ def set_cleanup(doc: Doc, a: CleanupIn) -> Patch:
     stage = JsonPointer(at).resolve(doc)
     if a.steps:
         had = {t["id"]: t for t in stage.get("cleanup", [])}
-        steps = [
-            t if (was := had.get(t["id"])) is None else was | _unsaid(was, t) for t in _new(a.steps)
-        ]
+        steps = []
+        for t, new in zip(a.steps, _new(a.steps), strict=True):
+            if (was := had.get(t.id)) is not None:  # a null takes off what it had
+                gone = {k for k in type(t).model_fields if getattr(t, k) is None}
+                new = {k: v for k, v in was.items() if k not in gone} | _unsaid(was, new)
+            steps.append(new)
         return [{"op": "add", "path": f"{at}/cleanup", "value": steps}]
     return [{"op": "remove", "path": f"{at}/cleanup"}] if "cleanup" in stage else []
 
