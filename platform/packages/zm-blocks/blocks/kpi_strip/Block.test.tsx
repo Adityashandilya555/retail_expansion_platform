@@ -2,9 +2,9 @@ import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expectNoAxeViolations } from "@zm/ui/test";
 import { afterEach, expect, test, vi } from "vitest";
-import type { AppUi, UiPage } from "../../src";
-import { problem, sampleCases, sampleUi } from "../../src/test";
-import { drawPage, location } from "../../src/test/render";
+import type { UiPage } from "../../src";
+import { legalIn5Days, problem, sampleCases } from "../../src/test";
+import { drawPage, follow, location } from "../../src/test/render";
 
 /** Legal's page: the strip over a case table (`stages` scopes the table, a picked tile too). */
 const legalPage = (tiles: unknown[], table: Record<string, unknown> = {}): UiPage => ({
@@ -83,10 +83,6 @@ function everyKindCases() {
   };
   return [...sampleCases, done, parallel];
 }
-const legalSla5: AppUi = {
-  ...sampleUi,
-  flows: sampleUi.flows.map((f) => ({ ...f, stages: f.stages.map((s) => (s.key === "legal" ? { ...s, sla_days: 5 } : s)) })),
-};
 const KIND_GROUPS = [
   [{ kind: "open_cases" }, { kind: "awaiting_me" }, { kind: "overdue" }, { kind: "done" }],
   [{ kind: "in_stage", stage: "legal" }, { kind: "overdue", stage: "legal" }, { kind: "done", stage: "legal" }, { kind: "awaiting_me", stage: "legal" }],
@@ -98,9 +94,9 @@ test.each([
   [0, "a table scoped to Legal", ["legal"]],
   [1, "a table scoped to Legal", ["legal"]],
 ] as const)("tiles %i over %s: each tile's count is the rows it shows once picked", async (group, _, stages) => {
-  vi.useFakeTimers({ now: new Date("2026-10-26T09:00:01Z"), toFake: ["Date"] }); // Legal runs 6 days, SLA 5
+  vi.useFakeTimers({ now: new Date("2026-10-26T09:00:01Z"), toFake: ["Date"] }); // Legal runs 6 days, target 5
   const tiles = KIND_GROUPS[group] ?? [];
-  drawPage(legalPage(tiles, stages ? { stages } : {}), { path: "/app/legal", routes: { "GET /app/cases": everyKindCases }, ui: legalSla5 });
+  drawPage(legalPage(tiles, stages ? { stages } : {}), { path: "/app/legal", routes: { "GET /app/cases": () => legalIn5Days(everyKindCases()) } });
   await waitFor(() => expect(codes().length).toBeGreaterThan(0));
   const user = userEvent.setup();
   for (const button of screen.getAllByRole("button", { pressed: false })) {
@@ -127,15 +123,11 @@ test("a tile and the table's stage chips replace each other in the URL", async (
   expect(codes()).toEqual(["MX-0002"]);
 });
 
-test("sla_days 5 on Legal: a case 6 days in Legal counts as overdue", async () => {
+test("a target of 5 days on Legal: a case 6 days in Legal counts as overdue", async () => {
   vi.useFakeTimers({ now: new Date("2026-10-26T09:00:01Z"), toFake: ["Date"] }); // 6 days after the fixtures' stage start
-  const ui: AppUi = {
-    ...sampleUi,
-    flows: sampleUi.flows.map((f) => ({ ...f, stages: f.stages.map((s) => (s.key === "legal" ? { ...s, sla_days: 5 } : s)) })),
-  };
-  drawPage(legalPage([{ kind: "overdue" }, { kind: "overdue", stage: "design" }]), { path: "/app/legal", routes, ui });
+  drawPage(legalPage([{ kind: "overdue" }, { kind: "overdue", stage: "design" }]), { path: "/app/legal", routes: { "GET /app/cases": () => legalIn5Days(sampleCases) } });
   await shows("1", /^Overdue(?! in)/);
-  expect(tile(/^Overdue in Design/).textContent).toContain("0"); // Design has no SLA
+  expect(tile(/^Overdue in Design/).textContent).toContain("0"); // Design has no target
   await userEvent.setup().click(tile(/^Overdue(?! in)/));
   expect(codes()).toEqual(["MX-0001"]);
 });
@@ -295,6 +287,29 @@ test("issue 458: the list says how many counted cases it doesn't show, and follo
   await userEvent.setup().click(screen.getByText("Mine"));
   expect(location()).toBe("/app/legal?kpi=kpi.for_legal.mine");
   await waitFor(() => expect(calls.map((c) => `${query(c).get("scope")} ${query(c).get("cases")}`)).toContain("mine true"));
+});
+
+test("a link followed on the open page switches the strip to whose cases it says, as the list does", async () => {
+  const wide = { ...REJECTED, scopes: ["mine", "department", "client"], others: 0 };
+  const views = { mine: 1, department: 2, client: 7 };
+  const calls = drawPage(legalPage(REJECTED_TILES), {
+    path: "/app/legal?kpi=kpi.for_legal.client",
+    routes: {
+      ...rejectedRoutes(wide),
+      "GET /app/kpis": (r: Request) => {
+        const scope = (query(r).get("scope") ?? "mine") as keyof typeof views;
+        return [{ ...wide, scope, value: views[scope], departments: ["Legal"] }];
+      },
+    },
+  });
+  await shows("7", /^Rejected for Legal/);
+  follow("/app/legal?kpi=kpi.for_legal.mine");
+  await shows("1", /^Rejected for Legal/);
+  expect(tile(/^Rejected for Legal/).getAttribute("aria-pressed")).toBe("true");
+  expect(calls.map((c) => query(c).get("scope"))).toContain("mine");
+  follow("/app/legal"); // nothing picked: it stays at the view it shows
+  await waitFor(() => expect(tile(/^Rejected for Legal/).getAttribute("aria-pressed")).toBe("false"));
+  expect(tile(/^Rejected for Legal/).textContent).toContain("1");
 });
 
 test("issue 458: with two strips on a page, switching one leaves the other's picked KPI as it is", async () => {

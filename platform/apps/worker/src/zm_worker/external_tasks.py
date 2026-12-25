@@ -32,6 +32,7 @@ from uuid import UUID
 import sentry_sdk
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from zm_api import connections, handovers, hooks, reassign, tasks
 from zm_api.context import ClientContext, PlatformRegistry, Resolver
@@ -178,25 +179,52 @@ async def _values(ctx: ClientContext, parent: Parent, mapping: Mapping[str, str]
     return {child: have[src] for child, src in mapping.items() if have.get(src) is not None}
 
 
+async def _in_chain(ctx: ClientContext, parent: Parent, flow: str) -> int:
+    """How many cases of `flow` are in the chain that opened the parent, itself included (issue
+    487): by steps, date rules and schedules. A case deleted for good ends the chain."""
+    async with ctx.db.connect() as conn:
+        return (
+            await conn.execute(
+                text(
+                    "with recursive opened(source, child) as ("
+                    " select parent_case_id, child_case_id from app.case_links"
+                    " union all select source_case_id, started_case_id from app.date_rule_runs"
+                    " union all select source_case_id, started_case_id from app.schedule_runs"
+                    "), chain(id) as (select cast(:c as uuid) union"  # union: a case counts once
+                    " select o.source from opened o join chain on o.child = chain.id"
+                    " where o.source is not null)"
+                    " select count(*) from chain join app.cases c using (id) where c.flow_key = :f"
+                ),
+                {"c": parent.id, "f": flow},
+            )
+        ).scalar_one()
+
+
 async def _record(
-    ctx: ClientContext, parent: Parent, child: UUID, step: str, task: Mapping[str, Any], wait: bool
+    conn: AsyncConnection,
+    parent: Parent,
+    child: UUID | None,
+    step: str,
+    task: Mapping[str, Any],
+    wait: bool,
 ) -> None:
-    async with ctx.db.begin() as conn:
-        await conn.execute(
-            text(
-                "insert into app.case_links (parent_case_id, child_case_id, step,"
-                " parent_instance_id, external_task_id, wait)"
-                " values (:p, :c, :s, :i, :t, :w) on conflict (external_task_id) do nothing"
-            ),
-            {
-                "p": parent.id,
-                "c": child,
-                "s": step,
-                "i": task["processInstanceId"],
-                "t": task["id"],
-                "w": wait,
-            },
-        )
+    """`child` None: the step was at its limit; what waits for a case hears `withdrawn`."""
+    await conn.execute(
+        text(
+            "insert into app.case_links (parent_case_id, child_case_id, step,"
+            " parent_instance_id, external_task_id, wait, result)"
+            " values (:p, :c, :s, :i, :t, :w, :r) on conflict (external_task_id) do nothing"
+        ),
+        {
+            "p": parent.id,
+            "c": child,
+            "s": step,
+            "i": task["processInstanceId"],
+            "t": task["id"],
+            "w": wait,
+            "r": None if child else "withdrawn",
+        },
+    )
 
 
 # --- the start-case step -----------------------------------------------------------------------
@@ -204,7 +232,8 @@ async def _record(
 
 async def handle_start_case(ctx: ClientContext, task: Mapping[str, Any]) -> str:
     """Open the child case of a start-case step and complete the task with its id. Returns what
-    happened: `started`, `resumed` (already linked: only completed), `refused` or `retry`."""
+    happened: `started`, `resumed` (already linked: only completed), `limited` (its `limit` is
+    reached: none is opened), `refused` or `retry`."""
     step = str(task["activityId"])
     try:
         child = await _linked_child(ctx, task["id"])
@@ -217,16 +246,30 @@ async def handle_start_case(ctx: ClientContext, task: Mapping[str, Any]) -> str:
             spec = find_step(parent.workflow, parent.flow, step)
             if spec is None:
                 raise Refused(f"The step '{step}' is not in the case's release")
-            case, _ = await tasks.start_case(
-                ctx,
-                await _initiator(ctx, parent),
-                spec["flow"],
-                await _values(ctx, parent, spec.get("map") or {}),
-                start_key=f"{LINK_KEY}{task['id']}",
-                check_starter=False,  # the flow's author wired the step: that is the permission
-            )
-            child = case.id
-            await _record(ctx, parent, child, step, task, bool(spec.get("wait")))
+
+            async def link(conn: AsyncConnection, opened: UUID | None) -> None:
+                await _record(conn, parent, opened, step, task, bool(spec.get("wait")))
+
+            limit = spec.get("limit")
+            opened, linked = None, False
+            if limit is not None and await _in_chain(ctx, parent, spec["flow"]) >= limit:
+                outcome, child = "limited", "deleted"  # as `_linked_child` reads it back
+            else:
+                # linked in the transaction that saves it: its own steps, which may run at once,
+                # find who opened it when they count the chain
+                case, linked = await tasks.start_case(
+                    ctx,
+                    await _initiator(ctx, parent),
+                    spec["flow"],
+                    await _values(ctx, parent, spec.get("map") or {}),
+                    start_key=f"{LINK_KEY}{task['id']}",
+                    check_starter=False,  # the flow's author wired the step: that is the permission
+                    record=link,
+                )
+                child = opened = case.id
+            if not linked:
+                async with ctx.db.begin() as conn:
+                    await link(conn, opened)
         await ctx.operaton.complete_external(task["id"], WORKER_ID, {f"{step}_child": str(child)})
         return outcome
     except Exception as e:
@@ -291,7 +334,8 @@ async def handle_connector(ctx: ClientContext, task: Mapping[str, Any]) -> str:
                 else:
                     found = await connectors.CONNECTORS[it["connector"]](step)
                 keys = list(it.get("outputs", {}).values())
-                found = hooks.check_fields(step.workflow, keys, found, required=not rehearsal)
+                given = await hooks.limits(ctx, step.case, step.workflow)
+                found = hooks.check_fields(step.workflow, keys, found, not rehearsal, given)
                 run = connections.Run(found, connections.DONE, comment)
             except DataRefused as e:
                 if it.get("on_error") is None:

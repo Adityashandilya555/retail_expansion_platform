@@ -303,7 +303,7 @@ def test_a_date_asked_for_an_item_is_held_to_that_items_dates(
     """Issue 218: the case's latest value may be another item's."""
     case = Case(monkeypatch, each=True, signed="2026-03-10")
     assert case.refuses(starts="2026-03-09") == {"/starts": "On or after 2026-03-10"}
-    (_, latest), (sql, params) = case.sql
+    *_, (_, latest), (sql, params) = case.sql  # `check` reads what the form names first
     assert latest["f"] == ["expires"]  # no item fills it
     assert "s.item is null or s.item = " in sql
     assert (params["f"], params["i"]) == (["signed"], "s")

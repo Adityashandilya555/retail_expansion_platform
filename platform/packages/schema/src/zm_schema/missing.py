@@ -12,7 +12,7 @@ what it says it fills."""
 from __future__ import annotations
 
 import itertools
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Container, Iterable, Iterator, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
@@ -24,6 +24,7 @@ from pydantic import BaseModel
 from zm_schema import formula
 from zm_schema.conditions import NUMBER, TEXT, FieldLeaf, evaluate, fields_of, leaves
 from zm_schema.errors import Error, join
+from zm_schema.forms import limits_from
 from zm_schema.models import (
     AllOf,
     AnyOf,
@@ -74,6 +75,7 @@ from zm_schema.semantics import (
     stage_tasks,
     sure_stages,
     sure_steps,
+    taken_from,
 )
 
 MAY_BE_EMPTY = ", which may be empty"
@@ -456,6 +458,17 @@ class _Check:
 
     # ── what fills one ──
 
+    def _read_before(self, key: str, placed: Container[str]) -> list[str]:
+        """What the computed field `key` of a form reads, itself or through another computed field
+        of it, that the form doesn't place: an earlier step filled it (issue 475)."""
+        found, todo = {key}, [key]
+        while todo:
+            for how, read in taken_from(self.doc.fields[todo.pop()]):
+                if how == "computed" and read in self.doc.fields and read not in found:
+                    found.add(read)
+                    todo += [read] if read in placed else []
+        return sorted(k for k in found if k not in placed)
+
     def fill(self, st: State, form_id: str | None, where: str) -> State:
         """The case once `where`'s form is sent."""
         form = self.doc.forms.get(form_id or "")
@@ -468,6 +481,18 @@ class _Check:
                     if c.field in self.doc.fields:
                         placed.setdefault(c.field, []).append(s)
         asked = {k for k in placed if not self.doc.fields[k].hidden and self.types[k] != "info"}
+        for k in sorted(asked):  # issue 480
+            for bound, ref in limits_from(self.doc.fields[k].validate_).items():
+                at = join("fields", k, "validate", bound, "field")
+                fix = "Fill it on every path: while it is empty, nothing limits the answer"
+                reader = f"the limit of '{k}' on {where} reads"
+                reads = [ref]
+                if ref in placed:  # a computed one is empty too when what it reads is
+                    reader += f" '{ref}', computed from"
+                    reads = self._read_before(ref, placed) if ref in self.doc.fields else []
+                for read in reads:
+                    if st.ways.get(read) is not None:  # else already an error
+                        self._say(st, read, at, reader, f". {fix}", True)
         st = st.forget(asked)
         ways = dict(st.ways)
         for k in asked:
@@ -482,11 +507,13 @@ class _Check:
         def asks(k: str) -> dict[str, Facts]:
             """The ways `where` leaves `k` empty: in the section that asks it most often."""
             f = self.doc.fields[k]
+            start = f.default_from  # locked, it is that field's value (issue 475)
+            copy = start and start.edit == "locked" and st.ways.get(start.field) == {}
             found = []
             for s in placed[k]:
                 shows = [c for c in (s.visible_if, f.visible_if) if c is not None]
                 gaps = [(hidden, self.facts(c, False)) for c in shows]
-                if not f.required:
+                if not f.required and not copy:
                     needed = [c for c in (s.required_if, f.required_if) if c is not None]
                     known = [x for c in shows for x in self.facts(c, True)]
                     known += [x for c in needed for x in self.facts(c, False)]
@@ -527,7 +554,20 @@ class _Check:
             for k in asked
         }
         cleared = st.cleared | {(k, hidden) for k in asked if hidden in real[k]}
-        return replace(sent, ways={**out, **real}, cleared=cleared)
+        filled = replace(sent, ways={**out, **real}, cleared=cleared)
+        for k in sorted(asked):  # issue 480: a limit given on the same form, where `k` is shown
+            f = self.doc.fields[k]
+            shown = [[c for c in (s.visible_if, f.visible_if) if c is not None] for s in placed[k]]
+            for bound, ref in limits_from(f.validate_).items():
+                if ref not in asked:
+                    continue
+                at = join("fields", k, "validate", bound, "field")
+                fix = ". While it is empty, nothing limits the answer"
+                reader = f"the limit of '{k}' on {where} reads"
+                for conds in shown:
+                    here = self._learn(filled, [x for c in conds for x in self.facts(c, True)])
+                    self._say(here, ref, at, reader, fix, False)
+        return filled
 
     def surely(self, st: State, keys: Iterable[str]) -> State:
         keys = [k for k in keys if k in self.types]

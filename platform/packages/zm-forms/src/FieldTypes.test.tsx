@@ -142,3 +142,100 @@ test("issue 492: a date asked for alone is held to the case's own date, which is
   await on.user.click(screen.getByRole("button", { name: "Submit" }));
   await waitFor(() => expect(on.onSubmit.mock.calls[0]?.[0]).toEqual({ starts: "2026-03-10" }));
 });
+
+test("issue 475: a computed field reads an earlier step's value, and a locked field is read-only", async () => {
+  const schema = {
+    type: "object" as const,
+    properties: {
+      rent: { type: "number", title: "Rent at launch", "x-zm-type": "number", "x-zm-default-from": { field: "loi_rent", edit: "locked" }, readOnly: true },
+      actual: { type: "number", title: "Actual", "x-zm-type": "number" },
+      variance: { type: "number", readOnly: true, title: "Variance", "x-zm-type": "computed", "x-zm-formula": "actual - budget" },
+    },
+  };
+  const layout = [{ key: "s", title: "Launch", rows: [[{ field: "rent" }], [{ field: "actual" }], [{ field: "variance" }]] }];
+  const { user, onSubmit } = render({ schema, layout, values: { rent: 100 }, given: { budget: 50 } });
+  expect(screen.getByLabelText<HTMLInputElement>("Rent at launch").readOnly).toBe(true);
+  expect(screen.getByText("From an earlier step")).toBeTruthy();
+  await user.type(screen.getByLabelText("Actual"), "60");
+  expect(screen.getByLabelText<HTMLInputElement>("Variance").value).toBe("10");
+  await user.click(screen.getByRole("button", { name: "Submit" }));
+  // what the earlier step filled isn't an answer of this one
+  await waitFor(() => expect(onSubmit.mock.calls[0]?.[0]).toEqual({ rent: 100, actual: 60 }));
+});
+
+test("issue 480: an answer is held to an earlier step's value and to what the form works out", async () => {
+  const number = { type: "number", "x-zm-type": "number" };
+  const schema = {
+    type: "object" as const,
+    properties: {
+      area: { ...number, title: "Area" },
+      due: { type: "number", readOnly: true, title: "Due", "x-zm-type": "computed", "x-zm-formula": "area * rate" },
+      paid: { ...number, title: "Paid", "x-zm-validate": { max: { field: "due" } } },
+      deposit: { ...number, title: "Deposit", "x-zm-validate": { min: { field: "least" } } },
+    },
+  };
+  const layout = [{ key: "s", title: "Pay", rows: Object.keys(schema.properties).map((field) => [{ field }]) }];
+  const { user, onSubmit } = render({ schema, layout, given: { rate: 2, least: 50 } });
+  await user.type(screen.getByLabelText("Area"), "10");
+  await user.type(screen.getByLabelText("Paid"), "21");
+  await user.type(screen.getByLabelText("Deposit"), "49");
+  await user.click(screen.getByRole("button", { name: "Submit" }));
+  expect(await screen.findByText("At most 20")).toBeTruthy();
+  expect(screen.getByText("At least 50")).toBeTruthy();
+  expect(onSubmit).not.toHaveBeenCalled();
+  await user.type(screen.getByLabelText("Paid"), "{Backspace}0");
+  await user.clear(screen.getByLabelText("Deposit"));
+  await user.type(screen.getByLabelText("Deposit"), "50");
+  await user.click(screen.getByRole("button", { name: "Submit" }));
+  await waitFor(() => expect(onSubmit.mock.calls[0]?.[0]).toEqual({ area: 10, paid: 20, deposit: 50 }));
+});
+
+const CHECKED: FormSchema = {
+  type: "object",
+  required: ["kyc"],
+  properties: {
+    kyc: { type: "boolean", title: "KYC complete", "x-zm-type": "yes_no", "x-zm-validate": { must_be: ["yes"], message: "Finish the KYC first" } },
+    capex: { ...FORM.properties.capex, "x-zm-validate": { min_rows: 2, columns: { amount: { min: 0 } } } },
+  },
+};
+const CHECKED_LAYOUT = [{ key: "s", title: "Budget", rows: [[{ field: "kyc" }], [{ field: "capex" }]] }];
+
+test("issue 479: KYC complete must be Yes: No is refused with the field's message", async () => {
+  const { user, onSubmit } = render({ schema: CHECKED, layout: CHECKED_LAYOUT });
+  await user.click(screen.getByRole("radio", { name: "No" }));
+  await user.click(screen.getByRole("button", { name: "Submit" }));
+  expect(await screen.findByText("Finish the KYC first")).toBeDefined();
+  expect(onSubmit).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("radio", { name: "Yes" }));
+  await user.click(screen.getByRole("button", { name: "Submit" }));
+  await waitFor(() => expect(onSubmit).toHaveBeenCalledWith({ kyc: true }));
+});
+
+test("issue 479: a table row that breaks a check shows the error at its own box, and takes the focus", async () => {
+  // the untouched "Civil" row isn't sent, so the row sent first is the second one drawn
+  const { user, onSubmit, container } = render({ schema: CHECKED, layout: CHECKED_LAYOUT, values: { kyc: true, capex: [{ label: "Civil" }, { label: "MEP", amount: -500 }, { label: "Signage", amount: 20 }] } });
+  await user.click(screen.getByRole("button", { name: "Submit" }));
+  const bad = await waitFor(() => {
+    const box = screen.getByLabelText<HTMLInputElement>("Amount 2");
+    expect(box.getAttribute("aria-invalid")).toBe("true");
+    return box;
+  });
+  expect(screen.getAllByText("At least 0")).toHaveLength(1);
+  expect(bad.closest("td")?.textContent).toContain("At least 0");
+  expect(document.activeElement).toBe(bad);
+  expect(screen.getByLabelText("Amount 1").getAttribute("aria-invalid")).not.toBe("true");
+  await expectNoAxeViolations(container);
+  // fixed: the error goes as it is typed over, and the form is sent
+  await user.clear(bad);
+  await user.type(bad, "500");
+  expect(screen.queryByText("At least 0")).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Submit" }));
+  await waitFor(() => expect(onSubmit).toHaveBeenCalledWith({ kyc: true, capex: [{ label: "MEP", amount: 500 }, { label: "Signage", amount: 20 }] }));
+});
+
+test("issue 479: too few rows is said once, over the table", async () => {
+  const { user, onSubmit } = render({ schema: CHECKED, layout: CHECKED_LAYOUT, values: { kyc: true, capex: [{ label: "Signage", amount: 20 }] } });
+  await user.click(screen.getByRole("button", { name: "Submit" }));
+  expect(await screen.findByText("Add at least 2 rows")).toBeDefined();
+  expect(onSubmit).not.toHaveBeenCalled();
+});

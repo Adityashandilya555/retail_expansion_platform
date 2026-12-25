@@ -33,7 +33,7 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import drafts, hooks, outbox, releases, tasks, unreachable
+from zm_api import drafts, hooks, outbox, releases, takeover, tasks, unreachable
 from zm_api.context import ClientContext
 from zm_api.errors import ApiError
 from zm_api.operaton import OperatonError
@@ -445,6 +445,18 @@ class _Needs:
             self.want(w, use, count)
         return held
 
+    def may_approve(self, flow: Doc, chain: Sequence[Doc], i: int) -> list[Who]:
+        """Who may decide step `i` of an approval, each of them in some case, with the levels above
+        that may too (issue 502). Not a manager or a picked person: the case names one."""
+        a = policy.approver(chain[i])
+        if "manager_of" in a:
+            return []
+        if policy.dept_level(chain[i]) is None:
+            return self.approver(flow, chain[i], "")
+        ladder = [lv["n"] for lv in self.departments[a["department"]]["levels"]]
+        levels = policy.approver_levels(chain, i, ladder)
+        return [self.any_of(self.level(a["department"], n) for n in levels)]
+
     def picked(self, key: str, flow: Doc) -> Who:
         """Who a person field of `flow` may name (`tasks.pickable`): those its `pick_from` lists,
         else the department of the stage it assigns a step of, else anyone."""
@@ -501,6 +513,8 @@ class _Needs:
                 ranks.append((fixed["department"], fixed["level"]) if fixed else None)
                 late = policy.task_sla(self.doc, t, i)
                 self.deadlines(late, ranks[-1], f"approval of {use}", held)
+            if isinstance(to := approval.get("if_all_barred"), Mapping):  # issue 503
+                self.performer(to, f"approval of {use} when nobody else may")
             if "next_level" in by_hand:
                 for at in ranks:
                     self.escalation("next_level", at, f"escalating {use}", above=True)
@@ -524,6 +538,54 @@ def _askers(node: Any) -> Iterator[Doc]:
         node = list(node.values())
     for x in node if isinstance(node, list) else ():
         yield from _askers(x)
+
+
+def alone(doc: Doc, people: Sequence[Person], *, rehearsal: bool) -> list[Gap]:
+    """`approver_alone` (issue 503): each approval whose approvers are too few once one of them did
+    the work or decided another step of it, which separation of duties then keeps from it. Left
+    out: an approval that says who decides then, or lets them approve their own work, and a manager
+    or a picked person, who is one person in each case. In a rehearsal a level nobody real has is
+    `real_person`'s."""
+    # shortcut: one person is kept from a step at a time; two who did different parts of the same
+    # case aren't foreseen, Needs attention lists the step then
+    all_ = _Needs(doc, people)
+    found: dict[Hashable, tuple[Who, int, int, list[str]]] = {}
+    for flow in doc["flows"]:
+        for stage in flat_stages(doc, flow):
+            for t in tasks_in(stage_steps(stage)):
+                approval = t.get("approval") or {}
+                if not approval or approval.get("allow_self") or approval.get("if_all_barred"):
+                    continue
+                chain = approval["chain"]
+                held = [all_.may_approve(flow, chain, i) for i in range(len(chain))]
+                by = takeover.by_of(flow, stage, t["id"])
+                takers = [all_.entry({"or_above": True, **e}) for e in by if isinstance(e, dict)]
+                does = [*all_.doers(t["performer"], flow), *takers]
+                for i, link in enumerate(chain):
+                    others = [w for j, x in enumerate(held) if j != i for w in x]
+                    for who in held[i]:
+                        able = [p for p in people if who.fits(p)]
+                        busy = any(w.fits(p) for p in able for w in [*does, *others])
+                        count = policy.needed(link)
+                        if len(able) - busy >= count or (rehearsal and len(able) < count):
+                            continue
+                        uses = found.setdefault(who.key, (who, len(able), count, []))[3]
+                        if (use := f'step "{t["name"]}"') not in uses:
+                            uses.append(use)
+    out = []
+    for key, (who, have, count, uses) in found.items():
+        n = "nobody" if not have else "1 person" if have == 1 else f"{have} people"
+        more = f" and {len(uses) - SHOWN} more" if len(uses) > SHOWN else ""
+        why = (
+            f"and it needs {count}"
+            if have < count
+            else "who may also do the work or decide another part of it, and then nobody can"
+            " approve it: give someone else this level or role, or set `if_all_barred`"
+        )
+        message = f"{who.name} has {n} for the approval of {', '.join(uses[:SHOWN])}{more}, {why}"
+        about = "\n".join([repr(key), *uses])
+        out.append(_gap("approver_alone", "flows", message, who.name, about))
+    return out
 
 
 def needs(doc: Doc, people: Sequence[Person]) -> list[Gap]:

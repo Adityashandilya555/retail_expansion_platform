@@ -837,7 +837,8 @@ def _submit_world(monkeypatch: pytest.MonkeyPatch, *, stuck: bool) -> tuple[Any,
         offered=frozenset(),
         item=SimpleNamespace(item_key=None),
         case=SimpleNamespace(id=sub.case_id, flow="launch", code="MX-0054"),
-        release=SimpleNamespace(workflow={"flows": []}, version=1, routing_vars={}),
+        release=SimpleNamespace(workflow={"flows": []}, forms={}, version=1, routing_vars={}),
+        form={"schema": {}},
         read_only_reason=None,
         editable=True,
         form_key="fin_supervisor",
@@ -966,10 +967,18 @@ def test_a_submit_does_all_of_it_within_the_cases_lock(monkeypatch: pytest.Monke
         return "saved"
 
     monkeypatch.setattr(tasks, "commit", saved)
+
+    async def follow(conn: Any, case: Any, key: str, values: Any, *_: Any) -> Any:
+        assert ctx.db.locked  # the computed fields a rule reads (issue 480)
+        did.append("follow")
+        return values
+
+    monkeypatch.setattr(tasks, "follow", follow)
     for name in ("refuse_if_unsaved", "check", "_send", "commit"):
         within(name)
     asyncio.run(tasks.submit(ctx, uuid.UUID(int=1), "t1", {}, idempotency_key="k"))
-    assert did == ["refuse_if_unsaved", "check", "_send", "commit"] and not ctx.db.locked
+    assert did == ["refuse_if_unsaved", "check", "follow", "_send", "commit"]
+    assert not ctx.db.locked
 
 
 @pytest.mark.parametrize("status", ["pending", "completed"])
@@ -1370,6 +1379,7 @@ def test_the_submitter_of_a_task_cannot_approve_it(
         release=SimpleNamespace(workflow=wf),
         task={"taskDefinitionKey": f"{tid}__appr_bd_L2"},
         case=SimpleNamespace(id=uuid.uuid4()),
+        own_work=False,
     )
     run = tasks.refuse_self_approval(None, view, me)  # type: ignore[arg-type]
     if refused:
@@ -1502,6 +1512,7 @@ def _rules_view() -> Any:
         case=SimpleNamespace(flow="store_launch", id=uuid.uuid4()),
         task={"id": "t1", "taskDefinitionKey": "vendor"},
         item=SimpleNamespace(item_key=None),
+        hidden=set(),
     )
 
 
@@ -1535,6 +1546,61 @@ def test_a_submit_clears_a_hidden_field_and_refuses_a_rule_at_its_field(
     stored = submit({**base, "msme_registered": False, "udyam_no": "U-1"})
     assert stored["udyam_no"] is None and stored["msme_certificate"] is None
     assert stored["msme_registered"] is False
+
+
+def test_a_submit_is_held_to_what_an_earlier_step_filled(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Issue 480's acceptance: a start of 10 Jan on an earlier step refuses 5 Jan."""
+    case = {"starts": "2026-01-10", "rate": 2, "other": 1}
+    props = {
+        "ends": {
+            "type": "string",
+            "x-zm-type": "date",
+            "x-zm-validate": {"min_date": {"field": "starts"}},
+        },
+        "area": {"type": "number", "x-zm-type": "number"},
+        "due": {"type": "number", "x-zm-type": "computed", "x-zm-formula": "area * rate"},
+        "paid": {
+            "type": "number",
+            "x-zm-type": "number",
+            "x-zm-validate": {"max": {"field": "due"}},
+        },
+    }
+    form = {"schema": {"type": "object", "properties": props}}
+    view = _rules_view()
+    view.form = form
+    view.release = SimpleNamespace(forms={"vendor": form}, workflow={"flows": []})
+    asked: list[list[str]] = []
+
+    @asynccontextmanager
+    async def connect() -> Any:
+        yield None
+
+    async def latest(_: Any, __: Any, fields: list[str]) -> dict[str, Any]:
+        asked.append(fields)
+        return {k: v for k, v in case.items() if k in fields}
+
+    async def documents(*_: Any) -> dict[str, Any]:
+        return {}
+
+    monkeypatch.setattr(tasks, "latest_values", latest)
+    monkeypatch.setattr(tasks, "_documents", documents)
+    ctx: Any = SimpleNamespace(db=SimpleNamespace(connect=connect))
+
+    def refused(**values: Any) -> list[tuple[str, str]]:
+        try:
+            asyncio.run(tasks.check(ctx, view, uuid.uuid4(), values, None, None, None))
+        except FormInvalid as e:
+            return [(f.path, f.message) for f in e.errors]
+        return []
+
+    assert refused(ends="2026-01-05") == [("/ends", "On or after 2026-01-10")]
+    assert refused(ends="2026-01-10") == []
+    # a limit this form works out itself, from what it asks and an earlier step's rate
+    assert refused(area=10, paid=21) == [("/paid", "At most 20")]
+    assert refused(area=10, paid=20) == []
+    assert set(map(tuple, asked)) == {("rate", "starts")}
+    view.hidden = {"starts"}  # nothing of a field hidden from them is read, or told
+    assert refused(ends="2026-01-05") == []
 
 
 def test_a_linked_start_skips_the_starter_check(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1933,6 +1999,7 @@ def test_the_initiator_is_barred_from_a_relative_step_that_fell_back(
         release=SimpleNamespace(workflow=wf),
         task={"taskDefinitionKey": step},
         case=SimpleNamespace(id=uuid.uuid4(), flow=wf["flows"][0]["key"]),
+        own_work=False,
     )
     got = asyncio.run(tasks.barred_approvers(ctx, view))  # type: ignore[arg-type]
     assert (me in got) is barred
@@ -1952,7 +2019,11 @@ def test_a_barred_user_reads_the_step_but_may_not_claim_or_submit_it(
     async def barred(*_: Any) -> set[uuid.UUID]:
         return {me}
 
+    async def people(_ctx: Any) -> dict[uuid.UUID, Any]:  # someone else has the level too
+        return {who: (None, {"bd": 2}, set(), {}) for who in (me, uuid.uuid4())}
+
     monkeypatch.setattr(tasks, "_barred", barred)
+    monkeypatch.setattr(reassign, "people", people)
     task = {"id": "t", "taskDefinitionKey": step, "processDefinitionId": "p", "assignee": None}
     case = SimpleNamespace(id=uuid.uuid4(), flow=wf["flows"][0]["key"], started_version=1)
     release = SimpleNamespace(workflow=wf, forms={f"zm:{step}": {"schema": {}, "layout": []}})

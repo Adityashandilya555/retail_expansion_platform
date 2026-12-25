@@ -49,6 +49,7 @@ def test_scheduled_case_has_a_code_values_and_is_created_by_the_system_user(
     inserted: list[dict[str, Any]] = []
     stored: list[tuple[uuid.UUID, dict[str, Any]]] = []
     engine_calls: list[dict[str, Any]] = []
+    saved_on: list[Any] = []
     case_id = uuid.uuid4()
 
     class Conn:
@@ -56,6 +57,7 @@ def test_scheduled_case_has_a_code_values_and_is_created_by_the_system_user(
             sql = str(statement)
             if "insert into app.cases" in sql:
                 inserted.append(params or {})
+                saved_on.append(self)
                 row = {
                     "id": case_id,
                     "code": params["c"],  # type: ignore[index]
@@ -117,11 +119,25 @@ def test_scheduled_case_has_a_code_values_and_is_created_by_the_system_user(
         client=SimpleNamespace(slug="pilot"),
     )
     key = "zm-sched:store_launch:2026-06-01:-"
+    linked: list[Any] = []
+
+    async def record(conn: Any, new: uuid.UUID) -> None:
+        linked.append((conn, new))
+
     case, started = asyncio.run(
-        tasks.start_case(ctx, SYSTEM, "store_launch", VALUES, start_key=key, check_starter=False)  # type: ignore[arg-type]
+        tasks.start_case(  # type: ignore[arg-type]
+            ctx,
+            SYSTEM,
+            "store_launch",
+            VALUES,
+            start_key=key,
+            check_starter=False,
+            record=record,
+        )
     )
     assert started and case.code.startswith("MX-") and case.code.endswith("0007")
     assert [(p["u"], p["k"], p["c"]) for p in inserted] == [(SYSTEM, key, case.code)]
+    assert linked == [(saved_on[0], case_id)]  # issue 487: in the transaction that saves the case
     assert stored[0][0] == case_id and stored[0][1]["site_name"] == "Indiranagar"
     assert engine_calls[0]["business_key"] == case.code
     assert engine_calls[0]["values"]["initiator"] == str(SYSTEM)  # the process's initiator

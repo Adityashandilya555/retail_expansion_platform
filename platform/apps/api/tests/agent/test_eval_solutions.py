@@ -43,6 +43,7 @@ def field(key: str, type: str, label: str, options: tuple[str, ...] = ()) -> tup
     empty = {
         "template_rows": [],
         "seed_from": "",
+        "default_from": None,
         "formula": "",
         "help": "",
         "unit": "",

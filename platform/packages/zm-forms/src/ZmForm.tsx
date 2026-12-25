@@ -258,10 +258,11 @@ const DESCRIBED = new Set(["text", "date", "date_range", "rating", "address", "t
 function Field({ name, field, form, required, readOnly, files, onUploading, loadPeople, typed, loadPicks, derived }: { name: string; field: FieldSchema; form: UseFormReturnType<Values>; required: boolean; readOnly: boolean; files?: FileApi; onUploading?: (uploading: boolean) => void; loadPeople?: ZmFormProps["loadPeople"]; typed?: string[]; loadPicks?: LoadPicks; derived?: Values }) {
   const { value, onChange, error, onFocus, onBlur } = form.getInputProps(name);
   const type = field["x-zm-type"] ?? "text";
-  const common = { label: field.title ?? name, withAsterisk: required, error, readOnly, onFocus, onBlur };
+  const locked = field.readOnly === true; // from an earlier step (issue 475)
+  const common = { label: field.title ?? name, withAsterisk: required, error, readOnly, onFocus, onBlur, ...(locked && { variant: "filled" }) };
   // help under a Mantine input is its description, so it is announced with it (aria-describedby); the form draws it
   // under the input for the other types (S3-55)
-  const help = typeof field.description === "string" && field.description ? field.description : null;
+  const help = typeof field.description === "string" && field.description ? field.description : locked && type !== "computed" ? "From an earlier step" : null;
   const description = help ? <Guidance text={help} /> : undefined;
   const described = description
     ? { description, descriptionProps: { component: "div" }, inputWrapperOrder: ["label", "input", "description", "error"] as ("label" | "input" | "description" | "error")[] }
@@ -340,8 +341,12 @@ function Field({ name, field, form, required, readOnly, files, onUploading, load
       return <PersonPicker {...common} multiple={field["x-zm-multiple"] === true} name={name} load={readOnly ? undefined : loadPeople} typed={typed} editable={!readOnly} value={value} onChange={onChange} />;
     case "checklist":
       return <ChecklistField {...common} field={field} value={value} onChange={onChange} />;
-    case "line_items":
-      return <LineItemsField {...common} value={value} onChange={onChange} />;
+    case "line_items": {
+      // a row's error shows at its box, not over the table; a change to the table clears `error`, and them with it
+      const cells = Object.entries(error ? form.errors : {}).filter(([path]) => /^\d+\/(label|amount)$/.test(path.replace(`/${name}/`, "")));
+      const cellErrors = Object.fromEntries(cells.map(([path, message]) => [path.replace(`/${name}/`, ""), message]));
+      return <LineItemsField {...common} error={cells.length ? form.errors[`/${name}`] : error} cellErrors={cellErrors} value={value} onChange={onChange} />;
+    }
     case "computed":
       return <ComputedField {...common} value={derived?.[name]} unit={field["x-zm-unit"]} />;
     case "document":
@@ -429,19 +434,30 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
   // a lookup's fill targets (S3-56 review): the API copies the pick's values into them, so they are read-only here
   const filled = fillTargets(schema);
 
-  function showErrors(errors: FieldError[]) {
-    const byField: Record<string, string> = {};
+  /** An error's path over `sent` as the form draws it: a table's untouched rows weren't sent, so a row's place may differ. */
+  function drawnAt(path: string, sent: Values): string {
+    const [, f = "", i, ...rest] = path.split("/");
+    const [rows, drawn] = [sent[f], form.getValues()[f]];
+    const at = Array.isArray(rows) && Array.isArray(drawn) ? drawn.indexOf(rows[Number(i)]) : -1;
+    return at < 0 ? path : ["", f, at, ...rest].join("/");
+  }
+
+  function showErrors(errors: FieldError[], sent: Values) {
+    const byField: Record<string, string> = {}; // each field's first error, and each error by its own path
     const other: string[] = [];
     for (const e of errors) {
       const f = fieldOf(e.path);
-      if (rendered.has(f) && props[f]) byField[f] ??= e.message;
-      else other.push(props[f]?.title ? `${props[f].title}: ${e.message}` : e.message);
+      if (rendered.has(f) && props[f]) {
+        byField[f] ??= e.message;
+        byField[drawnAt(e.path, sent)] ??= e.message;
+      } else other.push(props[f]?.title ? `${props[f].title}: ${e.message}` : e.message);
     }
     form.setErrors(byField);
     setFormLevel(other);
     const first = [...(root.current?.querySelectorAll<HTMLElement>("[data-zm-field]") ?? [])].find((el) => (el.dataset.zmField ?? "") in byField);
+    const cell = [...(first?.querySelectorAll<HTMLElement>("[data-zm-cell]") ?? [])].find((el) => `/${first?.dataset.zmField}/${el.dataset.zmCell}` in byField);
     // a document slot that can't upload (unavailable, read-only) has no button: its group takes focus (S3-11)
-    (first?.querySelector<HTMLElement>("input:not([type=hidden]):not([type=file]), textarea, [data-dates-input], [data-zm-drop] button") ?? first?.querySelector<HTMLElement>("[data-zm-slot]"))?.focus();
+    (cell ?? first?.querySelector<HTMLElement>("input:not([type=hidden]):not([type=file]), textarea, [data-dates-input], [data-zm-drop] button") ?? first?.querySelector<HTMLElement>("[data-zm-slot]"))?.focus();
   }
 
   // issue 481: unique values another case holds, by field, as last checked; a refused one is the field's error
@@ -491,10 +507,10 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
         errors = errors.filter((e) => own(e.path.split("/")[1] ?? ""));
         for (const k of Object.keys(data)) if (!own(k)) Reflect.deleteProperty(data, k);
       }
-      if (errors.length) return showErrors(errors);
+      if (errors.length) return showErrors(errors, data);
       setPending(outcome ?? "submit");
       const server = await (reason === undefined ? onSubmit(data) : onSubmit(data, { reason }));
-      if (Array.isArray(server) && server.length) showErrors(server);
+      if (Array.isArray(server) && server.length) showErrors(server, data);
     } catch {
       setFormLevel(["Something went wrong. Check your connection and try again."]);
     } finally {
@@ -564,7 +580,7 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
                       );
                     return field && !hidden.has(cell.field) ? (
                       <Grid.Col key={cell.field} span={{ base: 12, sm: cell.span ?? 12 }} data-zm-field={cell.field} onBlur={(e: FocusEvent<HTMLDivElement>) => !e.currentTarget.contains(e.relatedTarget) && void leave(cell.field)}>
-                        <Field name={cell.field} field={field} form={form} required={!partial && !filled.has(cell.field) && (required.has(cell.field) || needed.has(cell.field))} readOnly={readOnly || filled.has(cell.field) || (partial?.only ? !partial.only.includes(cell.field) : false)} files={files} onUploading={onUploading} loadPeople={loadPeople} typed={field["x-zm-pick-from"] ? regionsTyped(schema, cell.field, form.getValues(), hidden) : undefined} loadPicks={loadPicks} derived={derived} />
+                        <Field name={cell.field} field={field} form={form} required={!partial && !filled.has(cell.field) && (required.has(cell.field) || needed.has(cell.field))} readOnly={readOnly || field.readOnly === true || filled.has(cell.field) || (partial?.only ? !partial.only.includes(cell.field) : false)} files={files} onUploading={onUploading} loadPeople={loadPeople} typed={field["x-zm-pick-from"] ? regionsTyped(schema, cell.field, form.getValues(), hidden) : undefined} loadPicks={loadPicks} derived={derived} />
                         {warned[cell.field] && (
                           <Text size="xs" mt={4} role="status">
                             {warned[cell.field]}. You can go on: an approver will have to accept it.
@@ -586,8 +602,9 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
 
         {commentKey && props[commentKey] && !laidOut.has(commentKey) && (
           <Box data-zm-field={commentKey}>
-            <Field name={commentKey} field={props[commentKey]} form={form} required={false} readOnly={readOnly} />
-            {needsComment.length > 0 && !readOnly && (
+            {/* issue 503: required whatever the decision, as the reason for approving one's own work */}
+            <Field name={commentKey} field={props[commentKey]} form={form} required={required.has(commentKey)} readOnly={readOnly} />
+            {needsComment.length > 0 && !readOnly && !required.has(commentKey) && (
               <Text size="xs" c="dimmed" mt={4}>
                 Required to {needsComment.join(" or ")}
               </Text>

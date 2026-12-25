@@ -1,0 +1,206 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "budget": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "amount": {
+            "type": "number"
+          },
+          "label": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "amount"
+        ],
+        "type": "object"
+      },
+      "title": "Budget",
+      "type": "array",
+      "x-zm-type": "line_items",
+      "x-zm-validate": {
+        "columns": {
+          "amount": {
+            "max": 5000000,
+            "min": 0
+          },
+          "label": {
+            "min_length": 2
+          }
+        },
+        "min_rows": 2
+      }
+    },
+    "kyc_complete": {
+      "title": "KYC complete",
+      "type": "boolean",
+      "x-zm-type": "yes_no",
+      "x-zm-validate": {
+        "message": "Finish the KYC first",
+        "must_be": [
+          "yes"
+        ]
+      }
+    },
+    "licences": {
+      "items": {
+        "enum": [
+          "fssai",
+          "trade",
+          "music"
+        ]
+      },
+      "title": "Licences",
+      "type": "array",
+      "uniqueItems": true,
+      "x-zm-options": [
+        {
+          "id": "fssai",
+          "label": "FSSAI"
+        },
+        {
+          "id": "trade",
+          "label": "Trade"
+        },
+        {
+          "id": "music",
+          "label": "Music"
+        }
+      ],
+      "x-zm-required-if": {
+        "field": "loi",
+        "op": "eq",
+        "value": "waived"
+      },
+      "x-zm-type": "multi_select",
+      "x-zm-validate": {
+        "message": "Must include FSSAI, Trade",
+        "must_be": [
+          "fssai",
+          "trade"
+        ]
+      }
+    },
+    "loi": {
+      "enum": [
+        "draft",
+        "signed",
+        "waived"
+      ],
+      "title": "LOI",
+      "type": "string",
+      "x-zm-options": [
+        {
+          "id": "draft",
+          "label": "Draft"
+        },
+        {
+          "id": "signed",
+          "label": "Signed"
+        },
+        {
+          "id": "waived",
+          "label": "Waived"
+        }
+      ],
+      "x-zm-type": "select",
+      "x-zm-validate": {
+        "message": "Must be Signed or Waived",
+        "must_be": [
+          "signed",
+          "waived"
+        ]
+      }
+    },
+    "readiness": {
+      "additionalProperties": false,
+      "properties": {
+        "power": {
+          "enum": [
+            "yes",
+            "no",
+            "na"
+          ]
+        },
+        "water": {
+          "enum": [
+            "yes",
+            "no",
+            "na"
+          ]
+        }
+      },
+      "title": "Readiness",
+      "type": "object",
+      "x-zm-options": [
+        {
+          "id": "power",
+          "label": "Power"
+        },
+        {
+          "id": "water",
+          "label": "Water"
+        }
+      ],
+      "x-zm-required-if": {
+        "field": "loi",
+        "op": "eq",
+        "value": "waived"
+      },
+      "x-zm-type": "checklist",
+      "x-zm-validate": {
+        "message": "Every item must be Yes",
+        "must_be": [
+          "yes"
+        ]
+      }
+    }
+  },
+  "required": [
+    "kyc_complete",
+    "loi"
+  ],
+  "type": "object",
+  "x-zm-layout": [
+    {
+      "key": "s",
+      "rows": [
+        [
+          {
+            "field": "kyc_complete",
+            "span": 12
+          }
+        ],
+        [
+          {
+            "field": "loi",
+            "span": 12
+          }
+        ],
+        [
+          {
+            "field": "readiness",
+            "span": 12
+          }
+        ],
+        [
+          {
+            "field": "licences",
+            "span": 12
+          }
+        ],
+        [
+          {
+            "field": "budget",
+            "span": 12
+          }
+        ]
+      ],
+      "title": "Ready"
+    }
+  ]
+}

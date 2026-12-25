@@ -4,7 +4,7 @@ import { notifyError, notifyInfo, RepairDialog, StageTracker, StatusPill, TONE_C
 import { lazy, Suspense, useState } from "react";
 import { Link } from "react-router";
 import { useBlocksApi } from "../../src/api";
-import { fieldOf, FieldValue, flowOf, HiddenValue, isHidden, rejectedText, runsOf, startFieldText, STATUS, trackerStages, WithCase, type CaseDetail } from "../../src/cases";
+import { businessStatuses, fieldOf, FieldValue, flowOf, HiddenValue, isHidden, rejectedText, runsOf, startFieldText, STATUS, trackerStages, WithCase, type CaseDetail } from "../../src/cases";
 import { FieldHistory } from "../../src/FieldHistory";
 import { PlainInput } from "../../src/PlainInput";
 import type { BlockProps } from "../../src/registry";
@@ -351,11 +351,11 @@ export function CaseHeader({ props, ui, page }: BlockProps) {
             <Group gap="xs">
               <Code>{c.code}</Code>
               <StatusPill tone={tone}>{status}</StatusPill>
-              {c.status_label && (
-                <Badge variant="light" color="gray" aria-label={`Business status: ${c.status_label}`}>
-                  {c.status_label}
+              {businessStatuses(c, flow).map((x) => (
+                <Badge key={x} variant="light" color="gray" aria-label={`Business status: ${x}`}>
+                  {x}
                 </Badge>
-              )}
+              ))}
               {c.on_hold && (
                 <Badge variant="light" color={TONE_COLORS.warning}>
                   On hold

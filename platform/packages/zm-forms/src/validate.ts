@@ -47,7 +47,7 @@ export const ajv = new Ajv2020({
   verbose: true,
 }); // verbose: an error's schema, for `x-zm-message`
 addFormats(ajv);
-ajv.addVocabulary(["x-zm-type", "x-zm-options", "x-zm-layout", "x-zm-show", "x-zm-show-unfilled", "x-zm-unique", "x-zm-document", "x-zm-template-rows", "x-zm-seed-from", "x-zm-formula", "x-zm-validate", "x-zm-visible-if", "x-zm-required-if", "x-zm-pick-from", "x-zm-multiple", "x-zm-info", "x-zm-lookup", "x-zm-options-from", "x-zm-unit", "x-zm-message", "x-zm-numeric", "x-zm-holds", "x-zm-or"]);
+ajv.addVocabulary(["x-zm-type", "x-zm-options", "x-zm-layout", "x-zm-show", "x-zm-show-unfilled", "x-zm-unique", "x-zm-document", "x-zm-template-rows", "x-zm-seed-from", "x-zm-default-from", "x-zm-formula", "x-zm-validate", "x-zm-visible-if", "x-zm-required-if", "x-zm-pick-from", "x-zm-multiple", "x-zm-info", "x-zm-lookup", "x-zm-options-from", "x-zm-unit", "x-zm-message", "x-zm-numeric", "x-zm-holds", "x-zm-or"]);
 
 const escape = (key: string) => key.replaceAll("~", "~0").replaceAll("/", "~1");
 
@@ -59,7 +59,7 @@ function postalMessage(schema: unknown): string {
 }
 
 function toFieldError(e: ErrorObject): FieldError | null {
-  const p = e.params as { missingProperty?: string; additionalProperty?: string; limit?: number };
+  const p = e.params as { missingProperty?: string; additionalProperty?: string; limit?: number; pattern?: string };
   if (e.keyword === "if") return null; // the failing `then` branch is reported on its own
   if (e.keyword === "required") return { path: `${e.instancePath}/${escape(p.missingProperty ?? "")}`, message: "Required" };
   if (e.keyword === "additionalProperties")
@@ -68,6 +68,7 @@ function toFieldError(e: ErrorObject): FieldError | null {
       message: "Not a field of this form",
     };
   if ((e.keyword === "minLength" || e.keyword === "minItems") && p.limit === 1) return { path: e.instancePath, message: "Required" };
+  if (e.keyword === "pattern" && p.pattern === "\\S") return { path: e.instancePath, message: "Required" }; // only spaces
   if (e.keyword === "pattern" && e.instancePath.endsWith("/pin")) return { path: e.instancePath, message: postalMessage(e.parentSchema) }; // an address's (S3-55)
   if (e.keyword === "format" && e.params.format === "date") return { path: e.instancePath, message: "Enter a valid date" };
   if (e.keyword === "enum") return { path: e.instancePath, message: "Choose one of the options" };
@@ -88,8 +89,7 @@ export function formErrors(schema: FormSchema, values: Record<string, unknown>, 
     const f = toFieldError(e);
     if (f && !byPath.has(f.path) && !hidden.has(unescape(f.path.split("/")[1] ?? "")) && !serverFills(f)) byPath.set(f.path, f);
   }
-  for (const [field, message] of Object.entries(ruleErrors(schema, values, hidden, today, given))) {
-    const path = `/${escape(field)}`;
+  for (const [path, message] of Object.entries(ruleErrors(schema, values, hidden, today, given))) {
     if (!byPath.has(path) && !serverFills({ path, message })) byPath.set(path, { path, message });
   }
   // a partial answer (issue 554): a field left empty is for whoever submits the step
@@ -196,12 +196,21 @@ function matches(pattern: string, v: string): boolean {
   }
 }
 
-type Checks = { min?: number; max?: number; min_length?: number; max_length?: number; pattern?: string; min_date?: unknown; max_date?: unknown; message?: string };
+type Checks = { min?: unknown; max?: unknown; min_length?: number; max_length?: number; pattern?: string; min_date?: unknown; max_date?: unknown; message?: string };
+
+/** A number's bound: the number, or a field's value (issue 480); null while that field has none. */
+function amount(b: unknown, values: Values): number | null {
+  const n = b && typeof b === "object" ? values[(b as { field: string }).field] : b;
+  return typeof n === "number" ? n : null;
+}
+/** A field's: with the answers it accepts, and a table's fewest rows and checks on each row (issue 479). */
+type FieldChecks = Checks & { must_be?: string[]; min_rows?: number; columns?: Record<string, Checks> };
 
 function check(rule: Checks, v: unknown, values: Values, today: Date): string | null {
   if (typeof v === "number") {
-    if (rule.min !== undefined && v < rule.min) return `At least ${rule.min}`;
-    if (rule.max !== undefined && v > rule.max) return `At most ${rule.max}`;
+    const [least, most] = [amount(rule.min, values), amount(rule.max, values)];
+    if (least !== null && v < least) return `At least ${least}`;
+    if (most !== null && v > most) return `At most ${most}`;
   }
   if (typeof v !== "string") return null;
   const length = [...v].length; // code points, as Python's len
@@ -215,6 +224,14 @@ function check(rule: Checks, v: unknown, values: Values, today: Date): string | 
   return null;
 }
 
+/** Whether an answer is one `must_be` takes (issue 479): a list ticks each of them, a checklist answers every item with one. */
+function accepted(must: string[], v: unknown, field: FieldSchema): boolean {
+  if (typeof v === "boolean") return must.includes(v ? "yes" : "no");
+  if (Array.isArray(v)) return must.every((m) => v.includes(m));
+  if (v && typeof v === "object") return Object.keys((field.properties as object | undefined) ?? {}).every((item) => must.includes(String((v as Values)[item])));
+  return must.includes(String(v));
+}
+
 /** A date range whose `to` is before its `from` (S3-55): JSON Schema can't compare the two. */
 function backwards(v: unknown): boolean {
   if (!v || typeof v !== "object") return false;
@@ -222,20 +239,31 @@ function backwards(v: unknown): boolean {
   return typeof from === "string" && typeof to === "string" && !!from && !!to && to < from;
 }
 
-/** Field → the first form rule its value breaks: required_if, then its checks (`x-zm-validate`), then a list of files: each once, and its counts. */
+/** JSON Pointer → the first form rule the value there breaks: required_if, then its checks (`x-zm-validate`; a table's, in
+ * each row too), then a list of files: each once, and its counts. */
 export function ruleErrors(schema: FormSchema, values: Values, hidden: Set<string>, today: Date, given: Values = {}): Record<string, string> {
   const known = { ...given, ...values };
   const needed = requiredNow(schema, values, hidden);
   const out: Record<string, string> = {};
-  for (const [k, p] of Object.entries(schema.properties)) {
-    const v = values[k];
-    if (hidden.has(k) || p.readOnly) continue;
+  for (const [name, p] of Object.entries(schema.properties)) {
+    const v = values[name];
+    const k = `/${escape(name)}`;
+    if (hidden.has(name) || p.readOnly) continue;
     if (empty(v)) {
-      if (needed.has(k)) out[k] = "Required";
+      if (needed.has(name)) out[k] = "Required";
       continue;
     }
-    const problem = check((p["x-zm-validate"] ?? {}) as Checks, v, known, today);
+    const checks = (p["x-zm-validate"] ?? {}) as FieldChecks;
+    const problem = checks.must_be && !accepted(checks.must_be, v, p) ? (checks.message ?? "Not an accepted answer") : check(checks, v, known, today);
     if (problem) out[k] = problem;
+    const rows = Array.isArray(v) ? (v as (Values | null)[]) : [];
+    if (Array.isArray(v) && checks.min_rows !== undefined && rows.length < checks.min_rows) out[k] = `Add at least ${checks.min_rows} rows`;
+    for (const [col, rule] of Object.entries(checks.columns ?? {}))
+      rows.forEach((row, i) => {
+        const cell = row?.[col];
+        const wrong = cell === "" && rule.min_length ? "Required" : check(rule, cell, values, today);
+        if (wrong) out[`${k}/${i}/${escape(col)}`] = wrong;
+      });
     if (p["x-zm-type"] === "date_range" && backwards(v)) out[k] = "The end is before the start";
     const files = (p["x-zm-document"] ?? {}) as { min_files?: number; max_files?: number };
     const keys = Array.isArray(v) ? v.flatMap((f) => (f && typeof f === "object" ? [(f as { key?: unknown }).key] : [])) : [];

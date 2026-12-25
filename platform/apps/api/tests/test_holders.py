@@ -211,6 +211,8 @@ class Conn:
             return [SimpleNamespace(id=i, name=NAMES[str(i)]) for i in params["ids"]]
         if "from app.case_values" in sql or "from app.case_stage_imports" in sql:
             return []
+        if "from app.case_statuses where case_id = any" in sql:
+            return []
         if "from app.cases" in sql:
             return SimpleNamespace(mappings=lambda: SimpleNamespace(all=lambda: self.rows))
         raise AssertionError(sql)

@@ -59,8 +59,11 @@ from zm_schema.at_once import shared_fields
 from zm_schema.errors import join
 from zm_schema.missing import MAY_BE_EMPTY, missing_values
 from zm_schema.models import Decision, FieldType, ForEachBlock, Parallel, RuleStep
+from zm_schema.reach import tight_targets
 from zm_schema.semantics import (
     Place,
+    limit_warnings,
+    must_be_warnings,
     page_warnings,
     stage_items,
     stage_tasks,
@@ -664,8 +667,9 @@ async def validate_draft(ctx: ClientContext) -> list[FieldError]:
 
 
 async def draft_warnings(ctx: ClientContext) -> list[FieldError]:
-    """Advice (issue 249: a watch no stage can set off; issue 498: combinations
-    no row of a rule table covers; S3-43: a page that doesn't look finished;
+    """Advice (issue 249: a watch no stage can set off; issue 498: combinations no row of a rule
+    table covers; issue 479: an answer a form must have that also blocks Reject; S3-43: a page
+    that doesn't look finished;
     #350: what the draft is missing; issue 488: a value a rule or `show` reads that may be empty;
     issue 477: two steps that may be open at once fill the same field);
     none for a draft that isn't valid."""
@@ -679,7 +683,10 @@ async def draft_warnings(ctx: ClientContext) -> list[FieldError]:
         watch_warnings(wf)
         + start_rule_warnings(wf)
         + table_warnings(wf)
+        + tight_targets(wf)
+        + must_be_warnings(wf)
         + page_warnings(wf)
+        + limit_warnings(wf)
         + missing_values(wf)
         + shared_fields(wf)
         + gap_errors(wf)

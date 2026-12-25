@@ -469,7 +469,8 @@ async def do_by_hand(
     if held:
         raise Conflict(hooks.HELD)
     await rework.refuse_if_paused(ctx, case, workflow, step)
-    checked = hooks.check_fields(workflow, [f.key for f in fields], values, required=True)
+    given = await hooks.limits(ctx, case, workflow)
+    checked = hooks.check_fields(workflow, [f.key for f in fields], values, True, given)
     worker = f"by-hand-{uid}"
     try:
         await ctx.operaton.lock_external(work, worker, LOCK_MS)  # no try can run meanwhile

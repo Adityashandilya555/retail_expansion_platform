@@ -1180,6 +1180,12 @@ def _task(
                 words += f" (only if {rule_words(link['when'], fields, names, steps)})"
             approvers.append(words)
         self_ok = "" if policy.allows_self(approval, version) else "; not by whoever submitted it"
+        if to := approval.get("if_all_barred"):  # issue 503
+            self_ok += "; if that leaves nobody, " + (
+                f"{who_words(to, fields, names)} approves"
+                if isinstance(to, dict)
+                else "they may approve with a reason"
+            )
         on_reject = policy.on_reject(approval, version)
         if not approval.get("allow_reject", True):
             pass
@@ -1244,7 +1250,8 @@ def explain(workflow: Mapping[str, Any], flow_key: str) -> str:
         head = f"Stage {st['name']} ({names.get(st['department'], st['department'])})"
         head += "" if after else ", from the start"
         if st.get("sla_days"):
-            head += f", due in {st['sla_days']} days"
+            working = "working " if st.get("sla_count") == "working" else ""
+            head += f", due in {st['sla_days']} {working}days"
         if st.get("run_if"):
             how = st.get("if_not_met") if after else None  # issue 483
             other = (

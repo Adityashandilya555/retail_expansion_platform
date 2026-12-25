@@ -5,11 +5,22 @@
 """
 
 import calendar
+import itertools
 import re
 from collections import Counter
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from collections.abc import (
+    Callable,
+    Collection,
+    Hashable,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import date, timedelta
+from functools import lru_cache
 from typing import Any, Literal
 
 from jsonschema import Draft202012Validator
@@ -35,7 +46,7 @@ from zm_schema.conditions import (
 from zm_schema.connectors import CONNECTORS, NO_TEXT, placeholders
 from zm_schema.correct import reached
 from zm_schema.errors import Error, join
-from zm_schema.forms import pattern_problem
+from zm_schema.forms import limits_from, pattern_problem
 from zm_schema.groups import group_id
 from zm_schema.models import (
     AllOf,
@@ -49,6 +60,7 @@ from zm_schema.models import (
     BriefPerson,
     ByField,
     Condition,
+    DateRule,
     Decision,
     DeptLevel,
     DueField,
@@ -58,7 +70,6 @@ from zm_schema.models import (
     FieldDef,
     FieldPerformer,
     FieldRef,
-    FieldValidate,
     Flow,
     ForEachBlock,
     Form,
@@ -101,6 +112,7 @@ from zm_schema.models import (
     Sla,
     Stage,
     StageRule,
+    StartCase,
     StartCaseStep,
     StepRef,
     Subflow,
@@ -109,6 +121,7 @@ from zm_schema.models import (
     TimeoutTo,
     Trigger,
     UniqueRule,
+    ValueChecks,
     WaitStep,
     Watch,
     WorkflowV1,
@@ -145,6 +158,8 @@ AMOUNTS = ("sum", "average")
 ENDINGS = ("rejected", "closed")
 """The KPI types that count cases ended early (issue 458)."""
 """What a computed field's formula may read as a number (#53)."""
+CHOICE_TYPES = {"yes_no", "select", "multi_select", "checklist"}
+"""Field types a `must_be` can hold to certain answers (issue 479)."""
 # Operaton group ids, widened by our image (S1-02, platform/infra/operaton/default.yml).
 GROUP_ID = re.compile(r"^[a-zA-Z0-9_-]+$")
 TERMINALS = {"@reject", "@close", "@end"}
@@ -422,6 +437,32 @@ def add_period(day: date, period: tuple[int, int, int, int]) -> date:
     month += 1
     last = calendar.monthrange(year, month)[1]
     return date(year, month, min(day.day, last)) + timedelta(days=sign * days)
+
+
+LOOKBACK_DAYS = 30
+"""The worker skips a date rule's due date this many days old, or older."""
+
+
+@lru_cache(maxsize=256)
+def due_together(offsets: frozenset[str]) -> list[frozenset[str]]:
+    """The largest groups of date-rule offsets that, counted from one date, the worker can act on
+    in the same days: none due so long after another that it skips that one by then. Months and
+    years vary, so days where they are shortest and longest are tried: all month ends (the other
+    days count as the 28th) of years beside 2000, a leap year, and 2100, which is none."""
+    if len(offsets) == 1:
+        return [offsets]
+    periods = {o: calendar_period(o) for o in offsets}
+    found = set[frozenset[str]]()
+    for y, m in itertools.product([*range(2000, 2005), *range(2096, 2105)], range(1, 13)):
+        for d in range(28, calendar.monthrange(y, m)[1] + 1):
+            due: dict[str, date] = {}
+            for o, period in periods.items():
+                with suppress(ValueError, OverflowError):  # no such year: never due
+                    due[o] = add_period(date(y, m, d), period)
+            for first in due.values():
+                after = {o: (x - first).days for o, x in due.items()}
+                found.add(frozenset(o for o, n in after.items() if 0 <= n < LOOKBACK_DAYS))
+    return [g for g in found if not any(g < other for other in found)]
 
 
 _DURATION = re.compile(r"^P(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$")
@@ -722,9 +763,10 @@ def roles_used(wf: WorkflowV1) -> dict[str, list[str]]:
             who = getattr(t.performer, "fallback", None) or t.performer
             if isinstance(who, RolePerformer):
                 out.setdefault(who.role, []).append(f"task {t.id}")
-            for step in t.approval.chain if t.approval else []:
-                if isinstance(step.approver, RoleApprover):
-                    uses = out.setdefault(step.approver.role, [])
+            named = [s.approver for s in t.approval.chain] if t.approval else []
+            for who in [*named, t.approval and t.approval.if_all_barred]:
+                if isinstance(who, RoleApprover):
+                    uses = out.setdefault(who.role, [])
                     if f"approval of {t.id}" not in uses:
                         uses.append(f"approval of {t.id}")
     for key, f in wf.fields.items():
@@ -813,29 +855,58 @@ def semantic_errors(
             at = join("brief.items", i, "people", j)
             brief_person_errors(doc, who, at, err)
 
-    def check_validate(ftype: str, v: FieldValidate, path: str) -> None:
-        """A field's checks suit its type (#221); bounds in order; a pattern RE2-safe."""
+    def check_validate(ftype: str, v: ValueChecks, path: str) -> None:
+        """A field's (or a table column's) checks suit its type (#221); bounds in order; a
+        pattern RE2-safe."""
         allowed = {
             "min": NUMBER_TYPES - {"computed"},
             "max": NUMBER_TYPES - {"computed"},
             "min_length": {"text", "textarea"},
             "max_length": {"text", "textarea"},
             "pattern": {"text", "textarea"},
-            "message": {"text", "textarea"},
+            "message": {"text", "textarea"} | CHOICE_TYPES,
             "min_date": {"date"},
             "max_date": {"date"},
+            "must_be": CHOICE_TYPES,
+            "min_rows": {"line_items"},
+            "columns": {"line_items"},
         }
         for name in sorted(v.model_fields_set):
             if getattr(v, name) is not None and ftype not in allowed[name]:
                 err(join(path, name), f"a {ftype} field takes no {name}")
         for lo, hi in (("min", "max"), ("min_length", "max_length")):
             a, b = getattr(v, lo), getattr(v, hi)
-            if a is not None and b is not None and a > b:
+            if isinstance(a, int | float) and isinstance(b, int | float) and a > b:
                 err(join(path, lo), f"{lo} is more than {hi}")
         if v.pattern is not None and (problem := pattern_problem(v.pattern)):
             err(join(path, "pattern"), problem)
-        if v.message is not None and v.pattern is None:
-            err(join(path, "message"), "a message is for a pattern")
+        if v.message is not None and v.pattern is None and getattr(v, "must_be", None) is None:
+            err(join(path, "message"), "a message is for a pattern or a must_be")
+        columns = getattr(v, "columns", None)
+        for name, kind in (("label", "text"), ("amount", "number")):  # issue 479
+            if (checks := getattr(columns, name, None)) is not None:
+                check_validate(kind, checks, join(path, "columns", name))
+                for bound in limits_from(checks):  # issue 480: for a field's own limits only
+                    err(join(path, "columns", name, bound), "a column's limit is a plain value")
+
+    def check_must_be(f: FieldDef, must: list[str], path: str) -> None:
+        """Issue 479: the accepted answers are ones the field has, and it can't be left blank."""
+        if f.type not in CHOICE_TYPES:
+            return  # said already
+        if f.options_from is not None:
+            err(path, "its options come from a list, which can change: use `options`")
+            return
+        can = {"yes_no": ["yes", "no"], "checklist": ["yes", "no", "na"]}.get(
+            f.type, [o.id for o in f.options or []]
+        )
+        for i, answer in enumerate(must):
+            if answer not in can:
+                err(join(path, i), f"'{answer}' is not one of its answers: {', '.join(can)}")
+        if not f.required and f.required_if is None:
+            err(
+                path,
+                "make the field `required` (or give it a `required_if`): left blank, it would pass",
+            )
 
     asks: list[tuple[str, str, LevelPerformer]] = []
     """Issue 492: where a rule asks, for which field, and whom."""
@@ -1136,6 +1207,13 @@ def semantic_errors(
             err(join(p, "document.min_files"), "min_files is more than max_files")
         if f.validate_ is not None:
             check_validate(f.type, f.validate_, join(p, "validate"))
+            for bound, ref in limits_from(f.validate_).items():
+                kind, types = ("date", {"date"}) if "date" in bound else ("number", NUMBER_TYPES)
+                other = doc.fields.get(ref)
+                if other is None or ref == key or other.type not in types:
+                    err(join(p, "validate", bound, "field"), f"'{ref}' is not another {kind} field")
+            if f.validate_.must_be is not None:
+                check_must_be(f, f.validate_.must_be, join(p, "validate.must_be"))
         if f.pick_from is not None:
             if f.type != "user":
                 err(join(p, "pick_from"), "only a user field has pick_from")
@@ -1147,6 +1225,24 @@ def semantic_errors(
             src = doc.fields.get(f.seed_from)
             if src is None or src.type != "line_items" or f.seed_from == key:
                 err(join(p, "seed_from"), f"'{f.seed_from}' is not another line_items field")
+        if f.default_from is not None:  # issue 475
+            at, src = join(p, "default_from"), doc.fields.get(f.default_from.field)
+            if src is None or f.default_from.field == key:
+                err(join(at, "field"), f"'{f.default_from.field}' is not another field")
+            elif why := _cant_start(f, src, f.default_from.field):
+                err(join(at, "field"), why)
+            if f.default_from.edit == "locked":
+                what = None
+                if f.type == "user":
+                    what = "a person who left"
+                elif f.options_from or (src and src.options_from):
+                    what = "an option its list no longer offers"
+                elif f.validate_ is not None:
+                    what = "a value its checks refuse"
+                if what:
+                    err(
+                        join(at, "edit"), f"locked, nobody could put {what} right: make it editable"
+                    )
         # a computed field without a formula (as before #53) shows no value
         if f.formula is not None and f.type != "computed":
             err(join(p, "formula"), "only a computed field has a formula")
@@ -1189,6 +1285,7 @@ def semantic_errors(
                 todo.extend(reads_of.get(k, ()))
 
     form_fields: dict[str, set[str]] = {}
+    placed_on: dict[str, dict[str, list[Section]]] = {}
     for fid, form in doc.forms.items():
         used: set[str] = set()
         sections_of: dict[str, list[Section]] = {}
@@ -1206,28 +1303,22 @@ def semantic_errors(
                 if sum(c.span for c in row) > 12:
                     err(join(sp, "rows", ri), "a row spans more than 12 columns")
         form_fields[fid] = used
-        # a computed field is computed from the form it is placed on: what it reads is there too
-        for name in sorted(used):
-            fd = doc.fields.get(name)
-            if fd is None or fd.type != "computed" or not fd.formula:
-                continue
-            try:
-                reads, sums = formula.references(formula.parse(fd.formula))
-            except formula.FormulaError:
-                continue  # reported on the field
-            for missing in sorted((reads | sums) - used):
-                err(
-                    join("forms", fid),
-                    f"computed '{name}' reads '{missing}', which this form doesn't place",
-                )
-            # its value mustn't show a field to someone that field's section hides (#56): each
-            # section placing it is seen by no one an input's section here hides it from
-            for read in sorted((reads | sums) & used):
-                for placed in sections_of[name]:
-                    if not any(_no_wider(placed, there) for there in sections_of[read]):
+        placed_on[fid] = sections_of
+
+    # what is taken from another field (a computed value, a starting one, a limit) mustn't show it
+    # to someone that field's section hides (#56): each section placing it is seen by no one an
+    # input's section, here or else on every other form (issue 475), hides it from
+    for fid, sections_of in placed_on.items():
+        for name in sorted(sections_of):
+            for how, read in taken_from(doc.fields.get(name)):
+                there = sections_of.get(read) or [
+                    s for on in placed_on.values() for s in on.get(read, [])
+                ]
+                for placed in sections_of[name] if there else []:
+                    if not any(_no_wider(placed, s) for s in there):
                         err(
                             join("forms", fid),
-                            f"computed '{name}' in section '{placed.key}' reads '{read}', which"
+                            f"{how} '{name}' in section '{placed.key}' reads '{read}', which"
                             f" is hidden from some who see that section: place it with '{read}',"
                             " or hide its section the same way",
                         )
@@ -1684,13 +1775,6 @@ def semantic_errors(
                 if cond is not None:
                     path = join("fields", key, name)
                     check_form_rule(cond, path, used - {key}, f"form '{fid}' (or is the field)")
-            for bound in ("min_date", "max_date"):
-                ref = getattr(f.validate_, bound, None) if f.validate_ else None
-                if isinstance(ref, FieldRef):
-                    other = doc.fields.get(ref.field)
-                    if other is None or other.type != "date" or ref.field not in used - {key}:
-                        msg = f"'{ref.field}' is not another date field of form '{fid}'"
-                        err(join("fields", key, "validate", bound, "field"), msg)
 
     def _uses(flow: Flow, sub: str) -> Iterator[bool]:
         return (True for st in flow.stages if isinstance(st, SubflowUse) and st.use == sub)
@@ -2633,6 +2717,10 @@ def semantic_errors(
                     elif to in sides and to != t.id:
                         err(path, f"'{to}' {NO_WAY_TO}")
                 if t.approval:
+                    # issue 503
+                    check_approver(
+                        t.approval.if_all_barred, join(tp, "approval.if_all_barred"), flow
+                    )
                     for ci, step in enumerate(t.approval.chain):
                         at = join(tp, "approval.chain", ci, "approver")
                         check_approver(step.approver, at, flow)
@@ -2692,8 +2780,45 @@ def semantic_errors(
                         picks_said.add((at, msg))
                         err(at, msg)
 
+        def check_taken(
+            form: str | None,
+            known: set[str],
+            here: Flow | Subflow = flow,
+            here_key: str = str(ref),
+        ) -> None:
+            """Issue 475: what the form's fields take from others (a formula's, a starting value, a
+            limit) is on it, or filled by an earlier step."""
+            mine = form_fields.get(form or "", set())
+            for name in sorted(mine):
+                fd = doc.fields.get(name)
+                for how, read in taken_from(fd) if fd is not None and not fd.hidden else []:
+                    at = join("forms", form or "")
+                    if read not in doc.fields or (how != STARTS and read in mine):
+                        continue  # reported on the field, or read from this form
+                    if read in mine:
+                        msg = (
+                            f"'{name}' starts from '{read}', which is on this form too: it would"
+                            " open with the value from before this step"
+                        )
+                    elif read in each_filled:
+                        msg = f"{how} '{name}' reads '{read}': it {EACH_WHY}"
+                    elif read in known:
+                        continue
+                    elif not isinstance(here, Flow):  # its callers may fill it
+                        sub_steps.setdefault(here_key, []).append((at, read, known))
+                        continue
+                    else:
+                        msg = (
+                            f"{how} '{name}' reads '{read}', which this form doesn't place and no"
+                            " earlier step fills"
+                        )
+                    if (at, msg) not in picks_said:  # several steps may use one form
+                        picks_said.add((at, msg))
+                        err(at, msg)
+
         if isinstance(flow, Flow):
             check_pick_regions(flow.start.form, start_fields, start_fields)
+            check_taken(flow.start.form, set())
 
         def check_task(t: Task, tp: str, before: set[str], decided: set[str]) -> set[str]:
             """Checks one task's `show` and rules; returns the fields its form fills."""
@@ -2730,6 +2855,7 @@ def semantic_errors(
                 err(join(tp, "sla.due.field"), f"'{due}' {EACH_WHY}: it can't set a due date")
             mine = form_fields.get(t.form, set()) if t.form else set()
             check_pick_regions(t.form, before | mine, mine)
+            check_taken(t.form, before)
             if t.sla is not None:
                 who = [(f"step '{t.id}'", t.performer)]
                 check_sla(t.sla, join(tp, "sla"), t, None, before, who)
@@ -3029,6 +3155,8 @@ def semantic_errors(
         if isinstance(flow, Flow):
             check_broadcasts(flow, fp, real_keys, start_fields)
             for b in flow.broadcasts:
+                check_taken(b.step.form, start_fields)
+            for b in flow.broadcasts:
                 asked = form_fields.get(b.step.form or "", set())
                 check_pick_regions(b.step.form, start_fields | asked, asked)
             pending = {t.id for _, st in own for t, _, _ in stage_tasks(st, fp)}
@@ -3307,6 +3435,22 @@ def semantic_errors(
             check_copy(each, flow, sched.copy_fields, join(sp, "copy_fields"))
         check_automatic(flow, sp)
 
+    # ── cases that open cases in a ring (issue 487) ──
+    for path in case_loops(doc) if rules else []:
+        if path.startswith("date_rules"):
+            why = (
+                "the new case gets the same date, so it is due as well and opens the next, without"
+                " end: don't copy the date"
+            )
+        elif path.endswith("for_each.flow"):
+            why = (
+                "each period would open cases for the cases it opened itself, more every time:"
+                " schedule it for another flow, or give a step in between a `limit`"
+            )
+        else:
+            why = "cases of these flows would open each other without end: give a step a `limit`"
+        err(path, why)
+
     # ── unique fields (#481) ──
     def flow_fills(flow: Flow) -> set[str]:
         """Every field a case of the flow can get: its forms', its connectors' and, as an event
@@ -3456,6 +3600,7 @@ def semantic_errors(
         "kpi": list(kpis),
         "list": [x.key for x in doc.lists],
         "image": sorted(image_keys),
+        "department": list(levels),
     }
     # The shell (apps/web Shell.tsx) opens `/app` on the menu's first page, routes a menu item
     # only to a non-case page, and draws a case on the first case page of its flow.
@@ -3620,6 +3765,17 @@ def semantic_errors(
             elif in_flow is not None and value not in in_flow:
                 err(join(kp, name), f"'{value}' is not a stage of flow '{k.flow}'")
         check_cases(k, [of_flow] if of_flow is not None else doc.flows, kp)
+        if k.status is not None:  # issue 465
+            if k.type not in ("open", "overdue"):
+                err(join(kp, "status"), f"a {k.type} KPI takes no 'status'")
+            flows = doc.flows if of_flow is None else [of_flow]
+            if k.status not in {s.key for f in flows for s in f.statuses}:
+                err(join(kp, "status"), f"unknown status '{k.status}'")
+        if k.status_of is not None:
+            if k.status is None:
+                err(join(kp, "status_of"), "needs a 'status'")
+            if k.status_of not in levels:
+                err(join(kp, "status_of"), f"unknown department '{k.status_of}'")
         check_audience(k.visible_to, join(kp, "visible_to"))
 
     # ── what a role's holders see (#510) ──
@@ -3726,13 +3882,20 @@ def semantic_errors(
                 )
 
     if known is None and not errs:  # the ways through a stage are read from a sound document
-        from zm_schema.reach import deadlocks, failing
+        from zm_schema.reach import deadlocks, endless, failing
 
         for path, entry, a in failing(doc):
             err(path, _unanswered(doc, entry, a))
         for path, loop in deadlocks(doc):
             why = "once a step they wait for is skipped or rejected (its stage's end shows it)"
             err(path, f"these wait for each other in a loop {why}: {', '.join(loop)}")
+        for path, to in endless(doc) if rules else ():  # issue 487
+            err(
+                path,
+                f"nothing from '{to}' to here changes what this rule reads, so a case it sends back"
+                " is sent back every time: read something those steps fill, or let a button send it"
+                " back",
+            )
 
     if rules:  # issue 488; not where an error already says the field isn't filled
         from zm_schema.missing import check
@@ -3816,6 +3979,45 @@ def _restriction(section: Section) -> tuple[object, frozenset[str] | None]:
     return (None if floor is None else (floor.department, floor.level)), seen
 
 
+STARTS = "starting value"
+
+
+def taken_from(f: FieldDef | None) -> list[tuple[str, str]]:
+    """The fields the field's value, or what it may be, comes from: `("computed", <field>)` for each
+    its formula reads, `(STARTS, <field>)` for the one it starts from (issue 475), `("the limit of",
+    <field>)` for each that limits it (issue 480: a refused value is told the limit)."""
+    if f is None:
+        return []
+    if f.type != "computed" or not f.formula:
+        limits = [("the limit of", x) for x in limits_from(f.validate_).values()]
+        return ([(STARTS, f.default_from.field)] if f.default_from else []) + limits
+    try:
+        reads, sums = formula.references(formula.parse(f.formula))
+    except formula.FormulaError:
+        return []  # reported on the field
+    return [("computed", x) for x in sorted(reads | sums)]
+
+
+def _cant_start(f: FieldDef, src: FieldDef, name: str) -> str | None:
+    """Why `f` can't start from `src` (the field `name`): a value of `src` must fit `f`."""
+    if f.type == "line_items":
+        return "a line_items field takes seed_from"
+    if f.type in {"computed", "info", "document", "lookup"}:
+        return f"a {f.type} field can't start from another field"
+    amounts = {"number", "currency", "computed"}
+    if f.type != src.type and not (
+        {f.type, src.type} <= amounts or (src.type, f.type) == ("text", "textarea")
+    ):
+        return f"a {f.type} field can't start from a {src.type} field"
+    if f.multiple != src.multiple:
+        return "one of them takes several people, the other one"
+    if f.options_from != src.options_from:
+        return f"its options come from another list than those of '{name}'"
+    if gone := {o.id for o in src.options or []} - {o.id for o in f.options or []}:
+        return f"it lacks the options {', '.join(sorted(gone))} of '{name}'"
+    return None
+
+
 def _no_wider(placed: Section, there: Section) -> bool:
     """Whether `placed` is seen by no one `there` hides its fields from: `there` hides nothing,
     or both hide the same way."""
@@ -3840,6 +4042,126 @@ def stage_fills(doc: WorkflowV1, stage: Stage) -> set[str]:
         for section in form.sections if form else []:
             out |= {c.field for row in section.rows for c in row}
     return out
+
+
+@dataclass(frozen=True)
+class Opens:
+    """A way a case opens another one (issue 487)."""
+
+    at: Hashable
+    to: Hashable
+    path: str
+    due: tuple[str, str] | None = None
+    """A date rule's: the date it watches, by the first case's field, and its offset."""
+
+
+def case_loops(doc: WorkflowV1) -> list[str]:
+    """Issue 487: the paths of what makes cases open cases in a ring: start-case steps without a
+    `limit`, schedules per case, and date rules that hand on the date they watch, so the copy is
+    due as well. A date a person fills in again is a renewal, however often, and rules on one date
+    that are never due together (`due_together`) stop by themselves."""
+
+    def opening(stages: Iterable[Stage | SubflowUse], base: str) -> Iterator[tuple[str, StartCase]]:
+        for si, st in enumerate(stages):
+            if isinstance(st, SubflowUse):
+                if st.use in doc.subflows:
+                    yield from opening(doc.subflows[st.use].stages, f"subflows.{st.use}.stages")
+                continue
+            for item, path, _ in stage_items(st.tasks, join(base, si, "tasks"), Place(())):
+                if isinstance(item, StartCaseStep) and item.start_case.limit is None:
+                    yield join(path, "start_case.flow"), item.start_case
+
+    def ring(edges: Collection[Opens]) -> list[Opens]:
+        """Those that lie on a ring."""
+
+        def reach(at: Hashable) -> set[Hashable]:
+            seen, todo = set[Hashable](), [at]
+            while todo:
+                if (k := todo.pop()) not in seen:
+                    seen.add(k)
+                    todo += [e.to for e in edges if e.at == k]
+            return seen
+
+        return [e for e in edges if e.at in reach(e.to)]
+
+    def offset(rule: DateRule) -> str:
+        return rule.offset if PERIOD.fullmatch(rule.offset) else "P0D"  # refused elsewhere
+
+    steps = [
+        (f.key, path, s)
+        for fi, f in enumerate(doc.flows)
+        for path, s in opening(f.stages, join("flows", fi, "stages"))
+        # its own flow, from its own stages: refused already, `limit` or not
+        if s.flow != f.key or path.startswith("subflows.")
+    ]
+    schedules = [
+        (f.schedule.for_each.flow, f.key, f.schedule, join("flows", fi, "schedule.for_each.flow"))
+        for fi, f in enumerate(doc.flows)
+        if f.schedule is not None and f.schedule.for_each is not None
+    ]
+    found = [
+        e.path
+        for e in ring(
+            [Opens(a, s.flow, path) for a, path, s in steps]
+            + [Opens(a, b, path) for a, b, _, path in schedules]
+        )
+    ]
+    # each way a case opens another: from, to, what each field is copied from, path, and the date
+    # rule when it is one
+    copies: list[tuple[str, str, dict[str, str], str, DateRule | None]] = [
+        *((a, s.flow, s.map, path, None) for a, path, s in steps),
+        *((a, b, {k: k for k in s.copy_fields}, path, None) for a, b, s, path in schedules),
+        *(
+            (
+                d.flow,
+                d.start_flow,
+                {k: k for k in d.copy_fields},
+                join("date_rules", i, "start_flow"),
+                d,
+            )
+            for i, d in enumerate(doc.date_rules)
+        ),
+    ]
+    dates, more = set[str](), {d.field for d in doc.date_rules}
+    while more:  # the fields a watched date can come from
+        dates |= more
+        more = {m[k] for _, _, m, _, _ in copies for k in dates & m.keys()} - dates
+    # followed with which of the first case's dates each field still holds, whatever its name by
+    # then: a flow reached again with the same ones goes round for good
+    links = set[Opens]()
+    todo = [(d.flow, frozenset((k, k) for k in dates)) for d in doc.date_rules]
+    seen = set[tuple[str, frozenset[tuple[str, str]]]]()
+    while todo:
+        if (at := todo.pop()) in seen:
+            continue
+        seen.add(at)
+        held = dict(at[1])
+        for flow, opens, mapping, path, rule in copies:
+            if flow == at[0] and (rule is None or rule.field in held):
+                to = opens, frozenset((k, held[src]) for k, src in mapping.items() if src in held)
+                due = None if rule is None else (held[rule.field], offset(rule))
+                links.add(Opens(at, to, path, due))
+                todo.append(to)
+    # a ring whose rules on one date are too far apart stops: look among those due together
+    tries, tried = [frozenset(ring(links))], set[frozenset[Opens]]()
+    while tries:
+        if (some := tries.pop()) in tried:
+            continue
+        tried.add(some)
+        by_date: dict[str, set[str]] = {}
+        for e in some:
+            if e.due is not None:
+                by_date.setdefault(e.due[0], set()).add(e.due[1])
+        for name, offsets in by_date.items():
+            if (groups := due_together(frozenset(offsets))) != [offsets]:
+                for g in groups:
+                    kept = [e for e in some if not e.due or e.due[0] != name or e.due[1] in g]
+                    tries.append(frozenset(ring(kept)))
+                break
+        else:
+            found += [e.path for e in some if e.due is not None]
+    order = {path: i for i, (*_, path, _) in enumerate(copies)}
+    return sorted(set(found), key=lambda p: order[p])
 
 
 def watch_warnings(doc: WorkflowV1) -> list[Error]:
@@ -4041,6 +4363,85 @@ def _reads(node: Any, doc: WorkflowV1) -> set[str]:
     elif isinstance(node, list):
         for v in node:
             out |= _reads(v, doc)
+    return out
+
+
+def limit_warnings(doc: WorkflowV1) -> list[Error]:
+    """Issue 480: a number's limits that leave no value, whatever the fields they name hold: the
+    least a field's own `min` lets it be is more than the greatest the other limit can be. Only
+    what is certain is said; two plain numbers are an error already. Advice, not an error."""
+
+    def edge(bound: object, name: str) -> float | None:
+        if isinstance(bound, FieldRef):
+            other = doc.fields.get(bound.field)
+            bound = getattr(other.validate_, name) if other and other.validate_ else None
+        return bound if isinstance(bound, int | float) else None
+
+    out: list[Error] = []
+    for key, f in doc.fields.items():
+        if f.validate_ is None or not {"min", "max"} & limits_from(f.validate_).keys():
+            continue
+        low, high = edge(f.validate_.min, "min"), edge(f.validate_.max, "max")
+        if low is not None and high is not None and low > high:
+            msg = f"no value fits '{key}': its min is at least {low:g}, its max at most {high:g}"
+            out.append(Error(join("fields", key, "validate.min"), msg))
+    return out
+
+
+def must_be_warnings(doc: WorkflowV1) -> list[Error]:
+    """Buttons that end the case or send it back, on a step whose form takes only certain answers
+    (issue 479): every button submits the form, so whoever answers otherwise can't press them
+    either. Advice, not an error. Only for a field that is always asked for and required, and beside
+    a button that goes on: else the owner may well mean it."""
+    out: list[Error] = []
+    units: list[tuple[str, Flow | Subflow]] = [
+        (join("flows", fi), f) for fi, f in enumerate(doc.flows)
+    ] + [(join("subflows", k), sub) for k, sub in doc.subflows.items()]
+    for fp, unit in units:
+        # each step, its path, and what a button of it can send the case back to
+        steps: list[tuple[Task, str, set[str]]] = []
+        for si, st in enumerate(unit.stages):
+            done: set[str] = set()
+            if not isinstance(st, Stage):
+                continue
+            for t, tp, _ in stage_tasks(st, join(fp, "stages", si)):
+                done.add(t.id)
+                steps.append((t, tp, set(done)))
+        for bi, b in enumerate(unit.broadcasts if isinstance(unit, Flow) else ()):
+            steps.append((b.step, join(fp, "broadcasts", bi, "step"), {b.step.id}))
+        for t, tp, done in steps:
+            back = [oi for oi, o in enumerate(t.outcomes) if o.to in ENDS_CASE or o.to in done]
+            held = [f"'{doc.fields[k].label}'" for k in _always_held(doc, t.form)]
+            if not held or len(back) == len(t.outcomes):
+                continue
+            for oi in back:
+                msg = (
+                    f"step '{t.id}': its form takes only certain answers for {', '.join(held)}, so"
+                    f" whoever answers otherwise can't press '{t.outcomes[oi].label}' either. If"
+                    " they should, drop the field's must_be, or ask it on a step after this one"
+                )
+                out.append(Error(join(tp, "outcomes", oi), msg))
+    return out
+
+
+def _always_held(doc: WorkflowV1, form_id: str | None) -> list[str]:
+    """The fields of a form that everyone who submits it must give an answer `must_be` accepts,
+    where there is another answer to give."""
+    form = doc.forms.get(form_id or "")
+    out = []
+    for s in form.sections if form else []:
+        if s.visible_if:  # hidden from some people: whoever fills the form sees it (#56)
+            continue
+        for key in (c.field for row in s.rows for c in row):
+            f = doc.fields.get(key)
+            must = f.validate_.must_be if f and f.validate_ else None
+            if f is None or not must or not f.required or f.visible_if or f.hidden:
+                continue
+            every = {"yes_no": {"yes", "no"}, "checklist": {"yes", "no", "na"}}.get(
+                f.type, {o.id for o in f.options or []}
+            )
+            if f.type == "multi_select" or every - set(must):
+                out.append(key)
     return out
 
 

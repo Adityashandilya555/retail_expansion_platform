@@ -109,13 +109,14 @@ async def save_run(
                 text("delete from app.submissions where operaton_task_id = :t and outcome = :o"),
                 {"t": task_id, "o": REFUSED},
             )
+        values = await tasks.follow(conn, case, step_id, run.values)
         saved = await tasks.save_step(
             conn,
             case,
             key=step_id,
             source=task_id,
             form_key=f"integration:{integration['connector']}",
-            values=run.values,
+            values=values,
             by=by,
             outcome=run.outcome,
             comment=run.comment,
@@ -123,8 +124,9 @@ async def save_run(
         if saved is None:
             if run.outcome == BY_HAND:
                 raise Conflict(SAVED)
-            run = await run_of(conn, task_id) or run
-        return await tasks.step_routing(conn, case, step_id, run.values)
+            earlier = await run_of(conn, task_id)
+            values = earlier.values if earlier else values
+        return await tasks.step_routing(conn, case, step_id, values)
 
 
 # --- the owner console ---------------------------------------------------------------------------

@@ -131,6 +131,55 @@ def test_field_types_fixture() -> None:
     check(FORM_FIXTURES / "site_types.schema.json", blob.encode())
 
 
+def accepted_answers() -> dict[str, Any]:
+    """Issue 479: fields that take only certain answers, and a table whose rows are checked."""
+    wf = json.loads((Path(__file__).parent / "fixtures" / "form_rules.json").read_text())
+    waived = {"field": "loi", "op": "eq", "value": "waived"}
+
+    def options(**labels: str) -> list[dict[str, str]]:
+        return [{"id": k, "label": v} for k, v in labels.items()]
+
+    wf["fields"] = {
+        "kyc_complete": {"type": "yes_no", "label": "KYC complete", "required": True,
+                         "validate": {"must_be": ["yes"], "message": "Finish the KYC first"}},
+        "loi": {"type": "select", "label": "LOI", "required": True,
+                "options": options(draft="Draft", signed="Signed", waived="Waived"),
+                "validate": {"must_be": ["signed", "waived"]}},
+        "readiness": {"type": "checklist", "label": "Readiness", "required_if": waived,
+                      "options": options(power="Power", water="Water"),
+                      "validate": {"must_be": ["yes"]}},
+        "licences": {"type": "multi_select", "label": "Licences", "required_if": waived,
+                     "options": options(fssai="FSSAI", trade="Trade", music="Music"),
+                     "validate": {"must_be": ["fssai", "trade"]}},
+        "budget": {"type": "line_items", "label": "Budget",
+                   "validate": {"min_rows": 2, "columns": {
+                       "label": {"min_length": 2}, "amount": {"min": 0, "max": 5000000}}}},
+    }  # fmt: skip
+    rows = [[{"field": k}] for k in wf["fields"]]
+    wf["forms"]["start"]["sections"] = [{"key": "s", "title": "Ready", "rows": rows}]
+    return wf
+
+
+def test_accepted_answers_fixture() -> None:
+    """Issue 479's checks as the compiler emits them, for the cases @zm/forms and the API share."""
+    r = compile(doc(accepted_answers()), "t")
+    blob = json.dumps(r.forms["start:store_launch"].schema, indent=2, sort_keys=True) + "\n"
+    check(FORM_FIXTURES / "accepted_answers.schema.json", blob.encode())
+
+
+def test_an_answer_named_twice_is_said_once() -> None:
+    """Greptile on #611: a repeated `must_be` answer means the same as one."""
+    wf = accepted_answers()
+    for name, must in (("readiness", ["yes"]), ("licences", ["fssai", "trade"])):
+        wf["fields"][name]["validate"]["must_be"] = must * 2
+    fields = compile(doc(wf), "t").forms["start:store_launch"].schema["properties"]
+    said = {k: fields[k]["x-zm-validate"]["message"] for k in ("readiness", "licences")}
+    assert said == {
+        "readiness": "Every item must be Yes",
+        "licences": "Must include FSSAI, Trade",
+    }
+
+
 def test_drafts_without_stage_rules_compile_as_before() -> None:
     """#216: a draft with no `run_if` and no `on_reject` compiles byte-identically to the
     compiler before them: every template's and the every-construct fixture's BPMN, by hash."""
