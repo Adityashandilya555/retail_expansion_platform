@@ -2790,12 +2790,21 @@ def semantic_errors(
                 done_f, done_d = walk(stage.tasks, join(sp, "tasks"), before, decided)
                 # issue 247: cleanup runs once the stage finished: it sees what the stage did. A
                 # step that undoes one (issue 525) may run earlier: it sees what was there once that
-                # was done
+                # was done, and what the clean-up steps surely done before it filled
                 seen = {None: (done_f, done_d)}
+                fills: dict[str, set[str]] = {}
+                sure = None
+                if len({c.undoes for c in stage.cleanup}) > 1:
+                    from zm_schema.reach import surely_cleaned
+
+                    sure = surely_cleaned(doc, stage)
                 for ci, c in enumerate(stage.cleanup):
                     f, d = seen.get(c.undoes) or passed.get(c.undoes or "", (done_f, done_d))
-                    f = f | check_task(c, join(sp, "cleanup", ci), f, d)
-                    seen[c.undoes] = f, d | {c.id}
+                    for b in stage.cleanup[:ci]:
+                        if b.undoes != c.undoes and sure and sure(b, c):
+                            f, d = f | fills[b.id], d | {b.id}
+                    fills[c.id] = check_task(c, join(sp, "cleanup", ci), f, d)
+                    seen[c.undoes] = f | fills[c.id], d | {c.id}
                 for wi, w in enumerate(stage.watch):
                     wp = join(sp, "watch", wi)
                     read = check_watch(w, wp)

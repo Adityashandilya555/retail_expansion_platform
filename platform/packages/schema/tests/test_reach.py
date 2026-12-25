@@ -208,6 +208,65 @@ def test_a_cleanup_step_reads_only_what_was_filled_once_the_step_it_undoes_was_d
     assert any("later" in m for m in told("later"))
 
 
+def lanes(*steps: Any) -> dict[str, Any]:
+    return {"key": "both", "lanes": [[s] for s in steps]}
+
+
+PAST = [{"id": "ok", "label": "Ok"}, {"id": "later", "label": "Later", "to": "t2"}]
+T1, T2 = task("t1"), task("t2")
+C1, C2 = task("c1", form="got", undoes="t1"), task("c2", undoes="t2")
+LATE = {"due": "P1D", "on_breach": {"after": "P1D", "do": "end_stage", "from": "due"}}
+
+
+@pytest.mark.parametrize(
+    ("steps", "cleanup", "sees"),
+    [
+        ([T1, T2], [C1, C2], True),
+        ([lanes(T1, task("x")), T2], [C1, C2], True),  # after both lanes
+        ([T1, T2], [C1, C1 | {"id": "c3", "form": None, "undoes": "t2"}, C2], True),
+        ([T1, T2], [C1, task("c2")], True),  # the whole stage finished: `t1` was done
+        ([T1 | {"skip_if": SENIOR}, T2], [C1, C2], False),
+        ([T1 | {"outcomes": PAST}, T2], [C1, C2], False),  # a button leads past it
+        ([T1 | {"sla": LATE}, T2], [C1, task("c2")], False),  # late, it ends the stage undone
+        ([lanes(T1, T2)], [C1, C2], False),
+        ([T1, T2], [C1 | {"skip_if": SENIOR}, C2], False),
+        ([T1, T2], [C2, C1], False),
+        ([T2, T1], [C1, C2], False),  # `t1` may not be done yet
+        ([T1, T2], [C1 | {"undoes": None}, C2], False),  # nor the stage finished
+    ],
+)
+def test_a_cleanup_step_reads_what_one_surely_done_before_it_filled(
+    steps: list[Any], cleanup: list[Any], sees: bool
+) -> None:
+    """Issue 525."""
+    d = doc(
+        stage("a", *steps, cleanup=copy.deepcopy(cleanup)),
+        stage("b", task("v"), after=[{"stage": "a", "needs": "ended"}]),
+        controls={"withdraw": {"who": [ME]}},
+    )
+    d["fields"]["refund"] = {"type": "number", "label": "Refund", "required": True}
+    rows = [[{"field": "refund"}]]
+    d["forms"]["got"] = {"sections": [{"key": "s", "title": "S", "rows": rows}]}
+    undo = d["flows"][0]["stages"][0]["cleanup"]
+    assert validate(d) == []
+    reader = next(c for c in undo if c["id"] == "c2")
+    reader["show"] = ["refund"]
+    assert (validate(d) == []) is sees
+    del reader["show"]
+    reader["skip_if"] = {"field": "refund", "op": "gt", "value": 1}
+    assert (validate(d) == []) is sees
+
+
+def test_a_watch_that_ends_the_stage_may_do_so_before_what_a_cleanup_step_undoes() -> None:
+    watch = {"key": "w", "when": over(5), "then": {"end_stage": True}}
+    for watches, sees in (([], True), ([watch], False)):
+        cleanup = [C1, task("c2", show=["later"])]
+        d = doc(stage("a", T1, T2, cleanup=cleanup, watch=watches), stage("b", task("v")))
+        rows = [[{"field": "later"}]]
+        d["forms"]["got"] = {"sections": [{"key": "s", "title": "S", "rows": rows}]}
+        assert any("later" in e.message for e in validate(d)) is not sees
+
+
 def test_a_conditional_stage_of_a_subflow_is_proved_by_any_flow_using_it() -> None:
     d = doc({"use": "vet", "key": "vetting"})
     d["subflows"] = {"vet": {"name": "Vet", "stages": [stage("a", task("t"), run_if=SENIOR)]}}

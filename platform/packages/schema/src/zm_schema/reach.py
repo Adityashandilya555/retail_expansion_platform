@@ -22,6 +22,7 @@ from zm_schema.errors import join
 from zm_schema.groups import group_id
 from zm_schema.models import (
     AnyTrigger,
+    CleanupTask,
     Condition,
     CountCondition,
     Decision,
@@ -164,6 +165,30 @@ def fallible(wf: WorkflowV1) -> Callable[[Stage | SubflowUse, Trigger], bool]:
             return True
 
     return fails
+
+
+def surely_cleaned(wf: WorkflowV1, stage: Stage) -> Callable[[CleanupTask, CleanupTask], bool]:
+    """Issue 525: whether an earlier clean-up step of the stage was surely done by the time a later
+    one opens: nothing leads past it, and what it undoes was done whenever what the later one
+    undoes (none: the whole stage) was. For a document that may have errors, where one that can't
+    be read says no."""
+    try:
+        sets = _Sets(wf)
+        tasks, cleanup = _Graph(stage.tasks, [], sets), _Graph(stage.cleanup, [], sets)
+    except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        return lambda _first, _then: False
+    cut = any(w.then.end_stage for w in stage.watch)  # it may end the stage at any step
+
+    def sure(first: CleanupTask, then: CleanupTask) -> bool:
+        at = first.undoes
+        if at not in tasks.jumpable or (then.undoes is None and cut):
+            return False
+        undone = END if then.undoes is None else ("ms", then.undoes)
+        return undone not in tasks.reach(
+            None, {("ms", at), *tasks.beside[at]}, pruned=False
+        ) and _entry(then) not in cleanup.reach(None, {("ms", first.id)}, pruned=False)
+
+    return sure
 
 
 # --- a stage's steps as a graph -------------------------------------------------------------------
