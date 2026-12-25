@@ -177,12 +177,12 @@ async def _waiting(conn: AsyncConnection, case_id: UUID | None) -> list[Waiting]
         return []
     rows = await conn.execute(
         text(
-            f'select operaton_task_id as t, "values" as v from app.submissions'
+            f'select operaton_task_id as task, "values" as v from app.submissions'
             f" where case_id = :c and {_WAITING} order by created_at, id"
         ),
         {"c": case_id},
     )
-    return [(r.t, r.v) for r in rows]
+    return [(r.task, r.v) for r in rows]
 
 
 def _reachable(rule: Rule, saved: Mapping[str, Any], waiting: Iterable[Waiting]) -> list[str]:
@@ -717,11 +717,11 @@ async def scan(conn: AsyncConnection, rules: Iterable[Rule]) -> list[Found]:
     waiting: dict[UUID, list[Waiting]] = {}
     for w in await conn.execute(
         text(
-            f'select case_id, operaton_task_id as t, "values" as v from app.submissions'
+            f'select case_id, operaton_task_id as task, "values" as v from app.submissions'
             f" where {_WAITING}"
         )
     ):
-        waiting.setdefault(w.case_id, []).append((w.t, w.v))
+        waiting.setdefault(w.case_id, []).append((w.task, w.v))
     out = []
     for rule in rules:
         rows = await conn.execute(
