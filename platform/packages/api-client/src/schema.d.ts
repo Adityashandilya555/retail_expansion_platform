@@ -2488,7 +2488,7 @@ export interface paths {
          *     secret: `X-Zm-Signature: sha256=<HMAC-SHA256 of "<X-Zm-Timestamp>.<X-Zm-Delivery>.<body>",
          *     hex>` with a Unix `X-Zm-Timestamp` within five minutes, or `Authorization: Bearer <secret>`.
          *     `X-Zm-Delivery` names the delivery (else the body's SHA-256): sent again, it is ignored. 503:
-         *     the engine was unavailable, send it again.
+         *     the engine was unavailable, or the case is being changed right now: send it again.
          */
         post: operations["receive_hooks__client___event__post"];
         delete?: never;

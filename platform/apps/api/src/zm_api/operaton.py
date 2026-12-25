@@ -948,6 +948,20 @@ class OperatonClient:
             params["variableName"] = variable_name
         return await self._call("history_detail", "GET", "history/detail", params=params)
 
+    async def history_updates(self, activity_instance_id: str, variable: str) -> list[Json]:
+        """`GET /history/detail`: each value one variable was given in one run of a step, oldest
+        first (HistoricDetailQueryDto.java:106 and 131 at v2.2.2; it filters names by a pattern)."""
+        params = {
+            "variableUpdates": "true",
+            "activityInstanceId": activity_instance_id,
+            "variableNameLike": variable,
+            "deserializeValues": "false",
+            "sortBy": "time",
+            "sortOrder": "asc",
+        }
+        found = await self._call("history_updates", "GET", "history/detail", params=params)
+        return [d for d in found if d.get("variableName") == variable]
+
     async def history_activities(
         self, instance_id: str, activity_type: str = "callActivity"
     ) -> list[Json]:

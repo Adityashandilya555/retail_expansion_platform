@@ -22605,7 +22605,7 @@
     },
     "/hooks/{client}/{event}": {
       "post": {
-        "description": "A delivery of an event from another system (issue 244). Authenticated by the event's\nsecret: `X-Zm-Signature: sha256=<HMAC-SHA256 of \"<X-Zm-Timestamp>.<X-Zm-Delivery>.<body>\",\nhex>` with a Unix `X-Zm-Timestamp` within five minutes, or `Authorization: Bearer <secret>`.\n`X-Zm-Delivery` names the delivery (else the body's SHA-256): sent again, it is ignored. 503:\nthe engine was unavailable, send it again.",
+        "description": "A delivery of an event from another system (issue 244). Authenticated by the event's\nsecret: `X-Zm-Signature: sha256=<HMAC-SHA256 of \"<X-Zm-Timestamp>.<X-Zm-Delivery>.<body>\",\nhex>` with a Unix `X-Zm-Timestamp` within five minutes, or `Authorization: Bearer <secret>`.\n`X-Zm-Delivery` names the delivery (else the body's SHA-256): sent again, it is ignored. 503:\nthe engine was unavailable, or the case is being changed right now: send it again.",
         "operationId": "receive_hooks__client___event__post",
         "parameters": [
           {

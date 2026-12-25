@@ -2266,7 +2266,7 @@ async def commit(ctx: ClientContext, submission_id: UUID) -> Submission:
     """Write a completed submission's values to the case and mark it committed. Safe to repeat:
     values are unique per (submission, field). Within `reassign.moving`, so nobody who read the case
     before writes over them."""
-    from zm_api import notifications  # it reads the workflow through this module
+    from zm_api import handovers, notifications  # they read this module
 
     decision = await _decision(ctx, submission_id)
     async with ctx.db.begin() as conn:
@@ -2289,6 +2289,7 @@ async def commit(ctx: ClientContext, submission_id: UUID) -> Submission:
                 ),
                 {"t": sub.operaton_task_id},
             )
+            await handovers.settled(conn, sub.operaton_task_id)  # issue 506: it took this one
             await uniques.settle(conn, sub.case_id)  # #481: no longer waiting, so as saved
             if decision is not None:
                 await notifications.record_commit(
@@ -2572,6 +2573,7 @@ async def _submit(
     except handovers.HandedOn as e:
         async with ctx.db.begin() as conn:  # unless the hand-over did
             await handovers.cancel(conn, [task_id], only=sub.id)
+            await handovers.settled(conn, task_id, only=sub.id)  # the engine never heard of it
         raise Conflict(HANDED_ON) from e
     except ApiError as e:
         if not refused(e):
@@ -2656,7 +2658,7 @@ async def _send(
             )
         await _complete(
             ctx,
-            task_id,
+            sub,
             sub.engine_values(
                 view.release.routing_vars.get(view.form_key, []),
                 encode=encodes_lists(view.release.workflow),
@@ -2754,12 +2756,16 @@ async def _clashes_to_accept(
 LOCK_RETRIES = 3
 
 
-async def _complete(ctx: ClientContext, task_id: str, values: Mapping[str, Any]) -> None:
-    """Complete the task, again when it lost an optimistic lock: parallel instances of one
-    step (issue 218) update the same counters, and the engine took none of the losing try."""
+async def _complete(ctx: ClientContext, sub: Submission, values: Mapping[str, Any]) -> None:
+    """Complete the submission's task, again when it lost an optimistic lock: parallel instances
+    of one step (issue 218) update the same counters, and the engine took none of the losing try.
+    The one call that completes a step: it says for which submission (`handovers.MARK`)."""
+    from zm_api import handovers  # it reads this module
+
+    values = {**values, handovers.MARK: str(sub.id)}
     for attempt in range(LOCK_RETRIES):
         try:
-            await ctx.operaton.complete(task_id, values)
+            await ctx.operaton.complete(sub.operaton_task_id, values)
             return
         except OperatonError as e:
             if not e.locked or attempt == LOCK_RETRIES - 1:
@@ -2939,10 +2945,9 @@ async def _fail(ctx: ClientContext, sub: Submission, reason: str) -> str:
 
 
 async def _reconcile_one(ctx: ClientContext, sub: Submission) -> str:
-    """Settle one stuck submission. Only one live submission exists per task
-    (submissions_one_per_task), so a completed task with this one still live was completed by
-    it. One whose step was handed on since is cancelled, its answers kept as a draft (issue 506).
-    From the look at it until its values are saved within `reassign.moving`."""
+    """Settle one stuck submission: the task's history says whether the engine took it. One whose
+    step was handed on since is cancelled, its answers kept as a draft (issue 506). From the look
+    at it until its values are saved within `reassign.moving`."""
     from zm_api import handovers, reassign  # they read this module
 
     try:
@@ -2985,7 +2990,8 @@ async def _retry(
     try:
         task = await ctx.operaton.get_task(task_id)
     except NotFound:
-        if await handovers.completed(ctx, task_id):  # Operaton has it: don't complete it again
+        end = await handovers.ended(ctx, task_id)
+        if end is not None and end.took(sub.id):  # Operaton has it: don't complete it again
             return "completed", ""
         return "failed", "the task ended without this submission"
     holder = task.get("assignee")
@@ -3006,11 +3012,12 @@ async def _retry(
                 if _claimed(e):
                     return "cancelled", ""
                 raise
-        await _complete(ctx, task_id, values)
+        await _complete(ctx, sub, values)
     except ApiError as e:
         if not refused(e):
             return "retried", ""  # no clear answer again: the next pass reads the task's history
-        if await handovers.completed(ctx, task_id):  # the first try landed after all
+        end = await handovers.ended(ctx, task_id)
+        if end is not None and end.took(sub.id):  # the first try landed after all
             return "completed", ""
         return "failed", f"retry refused: {_reason(e)}"
     return "completed", ""

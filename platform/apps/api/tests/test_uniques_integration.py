@@ -25,6 +25,7 @@ from zm_api import corrections, hooks, reassign, tasks, uniques
 from zm_api.context import ClientContext
 from zm_api.errors import Conflict, UnprocessableContent
 from zm_api.main import create_app
+from zm_api.operaton import OperatonClient, OperatonError
 from zm_api.publish import PublishResult, publish
 from zm_api.releases import cache_clear
 from zm_api.users import seed_users
@@ -361,7 +362,6 @@ def test_a_failed_submission_gives_the_value_back(
 ) -> None:
     code = world.start()["code"]
     task = world.task("asha", code)
-    from zm_api.operaton import OperatonClient, OperatonError
 
     async def refuse(*_: Any, **__: Any) -> None:
         raise OperatonError(500, "no", "ProcessEngineException")
@@ -720,6 +720,38 @@ def test_an_event_during_a_correction_leaves_what_it_reserved(
             world.run(correct)
     assert holds(one, "ca") == [False]
     world.start(201 if fails else 422, ca_code="C2")
+
+
+@pytest.mark.parametrize("lands", [True, False])
+def test_a_value_stays_taken_while_its_cancelled_submission_may_still_land(
+    world: World, monkeypatch: pytest.MonkeyPatch, lands: bool
+) -> None:
+    """Greptile on #623: the engine never answered, and the step was handed on. Another case can't
+    take the value until the step ends: with that submission, or without it."""
+    late: list[tuple[str, dict[str, Any]]] = []
+
+    async def queued(_self: Any, task_id: str, values: dict[str, Any]) -> None:
+        late.append((task_id, values))
+        raise OperatonError("complete", None, None)
+
+    code, other = world.start()["code"], world.start()["code"]
+    task, theirs = world.task("asha", code), world.task("asha", other)
+    with monkeypatch.context() as mp:
+        mp.setattr(OperatonClient, "complete", queued)
+        world.submit("asha", task, 503, values={"ca_code": "CA-900"})
+    world.call("asha", "POST", f"/app/tasks/{task}/unclaim", 200)
+    problem = world.submit("asha", theirs, 422, values={"ca_code": "ca 900"})
+    assert problem["errors"][0]["message"] == f"CA code is already used by {code}"
+
+    if lands:
+        world.run(lambda ctx, _: ctx.operaton.complete(*late[0]))
+        world.run(lambda ctx, _: tasks.reconcile(ctx, older_than=0))
+        world.submit("asha", theirs, 422, values={"ca_code": "ca 900"})
+        assert holds(code, "ca") == [False]
+    else:  # whoever has the step now gives another
+        world.submit("ravi", task, values={"ca_code": "CA-901"})
+        world.submit("asha", theirs, values={"ca_code": "ca 900"})
+        assert (holds(code, "ca"), holds(other, "ca")) == ([False], [False])
 
 
 def test_a_publish_keeps_what_a_waiting_step_reserved(world: World) -> None:
