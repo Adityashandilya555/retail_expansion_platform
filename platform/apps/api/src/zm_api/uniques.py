@@ -26,6 +26,7 @@ A transaction holds `RULES` once. Never take it on a second connection while the
 
 import hashlib
 import json
+import logging
 from collections.abc import AsyncIterator, Collection, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
@@ -58,6 +59,8 @@ from zm_api.errors import (
     UnprocessableContent,
 )
 from zm_schema.uniques import Rule, fingerprint, rules_for, rules_of
+
+_log = logging.getLogger(__name__)
 
 RULES = "zm_unique_rules"
 """The advisory lock between a write's checks (shared) and a publish that changes the rules."""
@@ -399,6 +402,7 @@ async def settle(
         return
     await _hold_case(conn, case_id)
     saved, waiting = await _current(conn, case_id), await _waiting(conn, case_id)
+    reserved = await _reserving(conn, case_id)
     mine = (
         await conn.execute(
             text("select id, rule, fingerprint from app.unique_values where case_id = :c"),
@@ -409,6 +413,7 @@ async def settle(
         possible = _reachable(rule, saved, waiting)
         held = [m for m in mine if m.rule == rule.id]
         old = [m.id for m in held if possible is not None and m.fingerprint not in possible]
+        old = [] if reserved else old  # one of them may be a value that isn't saved yet
         if old:
             await conn.execute(
                 text("delete from app.unique_values where id = any(:ids)"), {"ids": old}
@@ -420,6 +425,44 @@ async def settle(
             await _lock(conn, rule, value)
         others = await _others(conn, rule, value, case_id, drop=True)
         await _put(conn, rule, value, case_id, bool(others))
+
+
+@asynccontextmanager
+async def reserving(held: AsyncConnection, case_id: UUID) -> AsyncIterator[None]:
+    """Around a `claim` whose values are saved in a later transaction, once the engine has them (a
+    correction, a missing detail): until then no other `settle` of the case frees what it reserved.
+    Left with an error, what was reserved and isn't saved is free again; else the caller has
+    settled. A session lock of `held`, so one that dies keeps nothing. No transaction of `held` may
+    be open."""
+    key = {"k": _RESERVING + str(case_id)}
+    await held.execute(text("select pg_advisory_lock(hashtextextended(:k, 0))"), key)
+    await held.commit()  # the lock outlives it
+    try:
+        yield
+    except BaseException:
+        try:
+            await held.rollback()
+            async with held.begin():
+                await settle(held, case_id)
+        except Exception:
+            _log.exception("couldn't free the values reserved")
+        raise
+    finally:
+        await held.rollback()
+        await held.execute(text("select pg_advisory_unlock(hashtextextended(:k, 0))"), key)
+        await held.commit()
+
+
+_RESERVING = "zm_reserving:"
+
+
+async def _reserving(conn: AsyncConnection, case_id: UUID) -> bool:
+    """Whether another connection is `reserving` for the case, whose row this one holds."""
+    free = await conn.execute(
+        text("select pg_try_advisory_xact_lock(hashtextextended(:k, 0))"),
+        {"k": _RESERVING + str(case_id)},
+    )
+    return not free.scalar_one()
 
 
 async def release(conn: AsyncConnection, submission: UUID) -> None:

@@ -21,7 +21,7 @@ from alembic.config import Config
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 
-from zm_api import hooks, tasks, uniques
+from zm_api import corrections, hooks, tasks, uniques
 from zm_api.context import ClientContext
 from zm_api.errors import Conflict, UnprocessableContent
 from zm_api.main import create_app
@@ -630,6 +630,45 @@ def test_what_can_no_longer_happen_is_free_again(world: World, last: str) -> Non
     with pytest.raises(uniques.Taken):
         reserve(world, other, {"address": "B", "city": now})
     end(world, reserve(world, other, {"address": "B", "city": gone}), "commit")
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_an_event_during_a_correction_leaves_what_it_reserved(
+    world: World, monkeypatch: pytest.MonkeyPatch, fails: bool
+) -> None:
+    """Greptile on #623: the corrected value is reserved, the engine is being told and nothing is
+    saved yet. The case's other writers settle meanwhile, and another site asks for the value."""
+    one, two = world.start(ca_code="C1")["code"], world.start()["code"]
+    send = corrections._send
+
+    async def meanwhile(ctx: ClientContext, *args: Any) -> None:
+        async with Stack() as stack:
+            other = await stack.ctx(world.slug)
+            async with other.db.begin() as conn:
+                case = (await tasks._cases_by_code(conn, [one]))[one]
+                await uniques.settle(conn, case.id)
+        assert holds(one, "ca") == [False] * 2  # C1 still, and C2
+        with pytest.raises(uniques.Taken):
+            await asyncio.to_thread(reserve, world, two, {"ca_code": "C2"})
+        if fails:
+            raise RuntimeError("engine down")
+        await send(ctx, *args)
+
+    async def correct(ctx: ClientContext, _: Stack) -> Any:
+        body = corrections.CorrectionIn(value="C2", reason="typo")
+        who = world.users["admin"]
+        return await corrections.correct(ctx, who, "client", one, "ca_code", body)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(corrections, "_send", meanwhile)
+        mp.setattr(tasks, "routing_values", lambda *_, **__: {"ca_code": "C2"})
+        if fails:
+            with pytest.raises(RuntimeError):
+                world.run(correct)
+        else:
+            world.run(correct)
+    assert holds(one, "ca") == [False]
+    world.start(201 if fails else 422, ca_code="C2")
 
 
 def test_a_publish_keeps_what_a_waiting_step_reserved(world: World) -> None:

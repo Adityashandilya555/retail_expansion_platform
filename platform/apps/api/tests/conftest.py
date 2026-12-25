@@ -34,6 +34,7 @@ def lock_free(monkeypatch: pytest.MonkeyPatch) -> None:
         yield None
 
     monkeypatch.setattr(reassign, "moving", moving)
+    monkeypatch.setattr(uniques, "reserving", moving)
     monkeypatch.setattr(handovers, "on", lambda ctx, held: ctx)
 
 

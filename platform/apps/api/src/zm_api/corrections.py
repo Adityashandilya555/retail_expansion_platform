@@ -346,7 +346,10 @@ async def correct(
     shown = await _load(ctx, actor, kind, code, name)
     # one change of the case at a time (issue 477): a submission under way is saved first, and one
     # that comes meanwhile reads what this writes
-    async with reassign.moving(ctx, shown.case.id) as held:
+    async with (
+        reassign.moving(ctx, shown.case.id) as held,
+        uniques.reserving(held, shown.case.id),
+    ):
         out, workflow = await _correct(handovers.on(ctx, held), actor, kind, shown, name, body)
     await _move_waits(ctx, workflow, name, code)
     return out
@@ -435,18 +438,8 @@ async def _correct(
             await uniques.settle(conn, found.case.id)
     except BaseException:
         await _undo(ctx, done)
-        await unreserve(ctx, found.case.id)
         raise
     return CorrectionOut(id=row, field=name, old=old, new=value), found.workflow
-
-
-async def unreserve(ctx: ClientContext, case_id: UUID) -> None:
-    """After a write that failed: the values reserved for it (`uniques.claim`) are free again."""
-    try:
-        async with ctx.db.begin() as conn:
-            await uniques.settle(conn, case_id)
-    except Exception:
-        _log.exception("correct: couldn't free the values reserved")
 
 
 def waits_on(node: Any, name: str) -> set[str]:

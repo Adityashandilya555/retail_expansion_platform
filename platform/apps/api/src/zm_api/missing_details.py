@@ -542,7 +542,7 @@ async def submit(ctx: ClientContext, user_id: UUID, md_id: UUID, values: Mapping
     names = tasks.flow_routing_names(mine.routing_vars, case_flow) if case_flow else set()
     sent = tasks.routing_values(names, merged, counts=tasks.count_names(mine.workflow))
     # one change of the case at a time (issue 477): a step under way is saved first
-    async with reassign.moving(ctx, case.id) as held:
+    async with reassign.moving(ctx, case.id) as held, uniques.reserving(held, case.id):
         ctx = handovers.on(ctx, held)
         async with uniques.said(ctx, user_id, merged):
             async with ctx.db.begin() as conn:  # what may refuse it, before the engine is touched
@@ -560,7 +560,6 @@ async def submit(ctx: ClientContext, user_id: UUID, md_id: UUID, values: Mapping
                     await _save(conn, case, md_id, user_id, merged)
             except BaseException:
                 await corrections._undo(ctx, done)
-                await corrections.unreserve(ctx, case.id)
                 raise
 
 
