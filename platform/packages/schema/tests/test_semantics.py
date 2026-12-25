@@ -1,4 +1,5 @@
 import copy
+import json
 from typing import Any
 
 import pytest
@@ -630,6 +631,100 @@ def test_a_date_that_comes_back_another_way_is_a_loop(two_flows: dict[str, Any])
     spec["map"] = {"old_end": "contract_end", "contract_end": "old_end"}
     paths = [e.path for e in validate(doc)]
     assert paths == [at, "date_rules[1].start_flow"]  # the two rules take turns
+
+
+def _date_ring(doc: dict[str, Any], *offsets: str) -> dict[str, Any]:
+    """Date rules that hand on the date they watch, from flow to flow and back to the first."""
+    doc = _with_date_rule(copy.deepcopy(doc))
+    rows = [[{"field": f}] for f in ("site_name", "contract_end")]
+    doc["forms"]["dated"] = {"sections": [{"key": "s", "title": "S", "rows": rows}]}
+    closure = doc["flows"][1] | {"start": {**doc["flows"][1]["start"], "form": "dated"}}
+    doc["flows"], doc["apps"] = [], {}
+    for i in range(len(offsets)):
+        flow = json.loads(json.dumps(closure).replace('"id": "', f'"id": "f{i}_'))
+        doc["flows"].append(flow | {"key": f"f{i}", "name": f"F{i}"})
+    doc["date_rules"] = [
+        {"key": f"r{i}", "flow": f"f{i}", "field": "contract_end", "offset": x,
+         "start_flow": f"f{(i + 1) % len(offsets)}", "copy_fields": ["contract_end"]}
+        for i, x in enumerate(offsets)
+    ]  # fmt: skip
+    return doc
+
+
+@pytest.mark.parametrize(
+    ("offsets", "endless"),
+    [
+        (["P0D"], True),
+        (["P1Y"], True),  # by itself it is always due again
+        (["P0D", "P0D"], True),
+        (["P0D", "P29D"], True),
+        (["P0D", "P30D"], False),
+        (["P0D", "P1M"], True),  # 28 days from a day in February
+        (["P0D", "P1Y"], False),
+        (["P1Y", "P0D"], False),
+        (["P1Y", "P12M"], True),
+        (["P11M", "P1Y"], True),
+        (["P1Y", "P365D"], True),
+        (["-P30D", "P0D"], False),
+        (["-P30D", "-P1D"], True),
+        (["-P1M", "P2D"], False),  # from 1 March: 30 days, never fewer
+        (["-P1M", "P1D"], True),
+        (["-P15D", "P15D"], False),
+        (["P0D", "P20D", "P40D"], False),  # each two are near, not all three
+        (["P0D", "P10D", "P20D"], True),
+        (["P0D", "P9999Y"], False),  # past the calendar's end: never due
+    ],
+)
+def test_date_rules_too_far_apart_to_be_due_together_are_no_loop(
+    two_flows: dict[str, Any], offsets: list[str], endless: bool
+) -> None:
+    """Greptile on #612: the worker skips what fell due 30 days ago, so the first is over once the
+    last is due."""
+    paths = [e.path for e in validate(_date_ring(two_flows, *offsets))]
+    assert paths == ([f"date_rules[{i}].start_flow" for i in range(len(offsets))] * endless)
+
+
+def test_a_ring_of_near_date_rules_inside_a_wider_one_is_a_loop(two_flows: dict[str, Any]) -> None:
+    doc = _date_ring(two_flows, "P0D", "P5D", "P1Y")
+    assert validate(doc) == []
+    doc["date_rules"].append({**doc["date_rules"][1], "key": "back", "start_flow": "f0"})
+    assert [e.path for e in validate(doc)] == [
+        "date_rules[0].start_flow",
+        "date_rules[3].start_flow",
+    ]
+
+
+def test_rules_on_two_dates_are_not_told_apart_by_their_offsets(two_flows: dict[str, Any]) -> None:
+    """One date may well be a year before the other: both rules are then due on the same day."""
+    doc = _date_ring(two_flows, "P0D", "P1Y")
+    doc["fields"]["old_end"] = {"type": "date", "label": "Old end"}
+    doc["forms"]["dated"]["sections"][0]["rows"].append([{"field": "old_end"}])
+    for rule in doc["date_rules"]:
+        rule["copy_fields"] = ["contract_end", "old_end"]
+    assert validate(doc) == []
+    doc["date_rules"][1]["field"] = "old_end"
+    assert len(validate(doc)) == 2
+    # but each date's own rules must be near
+    copied = ["contract_end", "old_end"]
+    rules = _date_ring(two_flows, "P0D", "P0D", "P1Y", "P1Y")
+    doc["flows"], doc["date_rules"] = rules["flows"], rules["date_rules"]
+    for i, rule in enumerate(doc["date_rules"]):
+        rule |= {"copy_fields": copied, "field": copied[i % 2]}
+    assert validate(doc) == []
+    doc["date_rules"][2]["offset"] = doc["date_rules"][3]["offset"] = "P3W"
+    assert len(validate(doc)) == 4
+
+
+def test_a_step_on_the_way_keeps_the_dates_apart(two_flows: dict[str, Any]) -> None:
+    """The date a step hands on is still the first one, whatever its name."""
+    doc = _date_ring(two_flows, "P0D", "P1Y", "P0D")
+    doc["date_rules"].pop()
+    spec = {"flow": "f0", "map": {"contract_end": "contract_end"}}
+    step = {"id": "again", "name": "Again", "start_case": spec}
+    doc["flows"][2]["stages"][0]["tasks"].append(step)
+    assert validate(doc) == []
+    doc["date_rules"][1]["offset"] = "P29D"
+    assert len(validate(doc)) == 2
 
 
 def _with_date_rule(doc: dict[str, Any], **rule: Any) -> dict[str, Any]:

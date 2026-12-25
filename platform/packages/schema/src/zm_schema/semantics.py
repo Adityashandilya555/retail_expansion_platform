@@ -5,6 +5,7 @@
 """
 
 import calendar
+import itertools
 import re
 from collections.abc import (
     Callable,
@@ -15,8 +16,10 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import date, timedelta
+from functools import lru_cache
 from typing import Any, Literal
 
 from jsonschema import Draft202012Validator
@@ -52,6 +55,7 @@ from zm_schema.models import (
     Breach,
     BriefPerson,
     Condition,
+    DateRule,
     Decision,
     DeptLevel,
     DueField,
@@ -407,6 +411,32 @@ def add_period(day: date, period: tuple[int, int, int, int]) -> date:
     month += 1
     last = calendar.monthrange(year, month)[1]
     return date(year, month, min(day.day, last)) + timedelta(days=sign * days)
+
+
+LOOKBACK_DAYS = 30
+"""The worker skips a date rule's due date this many days old, or older."""
+
+
+@lru_cache(maxsize=256)
+def due_together(offsets: frozenset[str]) -> list[frozenset[str]]:
+    """The largest groups of date-rule offsets that, counted from one date, the worker can act on
+    in the same days: none due so long after another that it skips that one by then. Months and
+    years vary, so days where they are shortest and longest are tried: all month ends (the other
+    days count as the 28th) of years beside 2000, a leap year, and 2100, which is none."""
+    if len(offsets) == 1:
+        return [offsets]
+    periods = {o: calendar_period(o) for o in offsets}
+    found = set[frozenset[str]]()
+    for y, m in itertools.product([*range(2000, 2005), *range(2096, 2105)], range(1, 13)):
+        for d in range(28, calendar.monthrange(y, m)[1] + 1):
+            due: dict[str, date] = {}
+            for o, period in periods.items():
+                with suppress(ValueError, OverflowError):  # no such year: never due
+                    due[o] = add_period(date(y, m, d), period)
+            for first in due.values():
+                late = first + timedelta(days=LOOKBACK_DAYS)
+                found.add(frozenset(o for o, x in due.items() if first <= x < late))
+    return [g for g in found if not any(g < other for other in found)]
 
 
 _DURATION = re.compile(r"^P(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$")
@@ -3104,7 +3134,7 @@ def semantic_errors(
     for path in case_loops(doc) if rules else []:
         if path.startswith("date_rules"):
             why = (
-                "the new case gets the same date, so it is due at once and opens the next, without"
+                "the new case gets the same date, so it is due as well and opens the next, without"
                 " end: don't copy the date"
             )
         elif path.endswith("for_each.flow"):
@@ -3611,10 +3641,22 @@ def stage_fills(doc: WorkflowV1, stage: Stage) -> set[str]:
     return out
 
 
+@dataclass(frozen=True)
+class Opens:
+    """A way a case opens another one (issue 487)."""
+
+    at: Hashable
+    to: Hashable
+    path: str
+    due: tuple[str, str] | None = None
+    """A date rule's: the date it watches, by the first case's field, and its offset."""
+
+
 def case_loops(doc: WorkflowV1) -> list[str]:
     """Issue 487: the paths of what makes cases open cases in a ring: start-case steps without a
     `limit`, schedules per case, and date rules that hand on the date they watch, so the copy is
-    due at once. A date a person fills in again is a renewal, however often."""
+    due as well. A date a person fills in again is a renewal, however often, and rules on one date
+    that are never due together (`due_together`) stop by themselves."""
 
     def opening(stages: Iterable[Stage | SubflowUse], base: str) -> Iterator[tuple[str, StartCase]]:
         for si, st in enumerate(stages):
@@ -3626,18 +3668,21 @@ def case_loops(doc: WorkflowV1) -> list[str]:
                 if isinstance(item, StartCaseStep) and item.start_case.limit is None:
                     yield join(path, "start_case.flow"), item.start_case
 
-    def ring(edges: Sequence[tuple[Hashable, Hashable, str]]) -> list[str]:
-        """The paths of the (from, to, path) that lie on a ring."""
+    def ring(edges: Collection[Opens]) -> list[Opens]:
+        """Those that lie on a ring."""
 
         def reach(at: Hashable) -> set[Hashable]:
             seen, todo = set[Hashable](), [at]
             while todo:
                 if (k := todo.pop()) not in seen:
                     seen.add(k)
-                    todo += [b for a, b, _ in edges if a == k]
+                    todo += [e.to for e in edges if e.at == k]
             return seen
 
-        return [path for a, b, path in edges if a in reach(b)]
+        return [e for e in edges if e.at in reach(e.to)]
+
+    def offset(rule: DateRule) -> str:
+        return rule.offset if PERIOD.fullmatch(rule.offset) else "P0D"  # refused elsewhere
 
     steps = [
         (f.key, path, s)
@@ -3651,12 +3696,16 @@ def case_loops(doc: WorkflowV1) -> list[str]:
         for fi, f in enumerate(doc.flows)
         if f.schedule is not None and f.schedule.for_each is not None
     ]
-    found = ring(
-        [(a, s.flow, path) for a, path, s in steps] + [(a, b, path) for a, b, _, path in schedules]
-    )
+    found = [
+        e.path
+        for e in ring(
+            [Opens(a, s.flow, path) for a, path, s in steps]
+            + [Opens(a, b, path) for a, b, _, path in schedules]
+        )
+    ]
     # each way a case opens another: from, to, what each field is copied from, path, and the date
-    # that must be there (a date rule's)
-    copies: list[tuple[str, str, dict[str, str], str, str | None]] = [
+    # rule when it is one
+    copies: list[tuple[str, str, dict[str, str], str, DateRule | None]] = [
         *((a, s.flow, s.map, path, None) for a, path, s in steps),
         *((a, b, {k: k for k in s.copy_fields}, path, None) for a, b, s, path in schedules),
         *(
@@ -3665,27 +3714,51 @@ def case_loops(doc: WorkflowV1) -> list[str]:
                 d.start_flow,
                 {k: k for k in d.copy_fields},
                 join("date_rules", i, "start_flow"),
-                d.field,
+                d,
             )
             for i, d in enumerate(doc.date_rules)
         ),
     ]
-    # followed with the fields the first case's dates are still in, whatever their name by then: a
-    # flow reached again with the same ones goes round for good
-    links: list[tuple[Hashable, Hashable, str]] = []
-    todo = [(d.flow, frozenset(doc.fields)) for d in doc.date_rules]
-    seen = set[tuple[str, frozenset[str]]]()
+    dates, more = set[str](), {d.field for d in doc.date_rules}
+    while more:  # the fields a watched date can come from
+        dates |= more
+        more = {m[k] for _, _, m, _, _ in copies for k in dates & m.keys()} - dates
+    # followed with which of the first case's dates each field still holds, whatever its name by
+    # then: a flow reached again with the same ones goes round for good
+    links = set[Opens]()
+    todo = [(d.flow, frozenset((k, k) for k in dates)) for d in doc.date_rules]
+    seen = set[tuple[str, frozenset[tuple[str, str]]]]()
     while todo:
         if (at := todo.pop()) in seen:
             continue
         seen.add(at)
-        for flow, opens, mapping, path, due in copies:
-            if flow == at[0] and (due is None or due in at[1]):
-                to = opens, frozenset(k for k, src in mapping.items() if src in at[1])
-                links.append((at, to, path))
+        held = dict(at[1])
+        for flow, opens, mapping, path, rule in copies:
+            if flow == at[0] and (rule is None or rule.field in held):
+                to = opens, frozenset((k, held[src]) for k, src in mapping.items() if src in held)
+                due = None if rule is None else (held[rule.field], offset(rule))
+                links.add(Opens(at, to, path, due))
                 todo.append(to)
-    found += [path for path in ring(links) if path.startswith("date_rules")]
-    return list(dict.fromkeys(found))
+    # a ring whose rules on one date are too far apart stops: look among those due together
+    tries, tried = [frozenset(ring(links))], set[frozenset[Opens]]()
+    while tries:
+        if (some := tries.pop()) in tried:
+            continue
+        tried.add(some)
+        by_date: dict[str, set[str]] = {}
+        for e in some:
+            if e.due is not None:
+                by_date.setdefault(e.due[0], set()).add(e.due[1])
+        for name, offsets in by_date.items():
+            if (groups := due_together(frozenset(offsets))) != [offsets]:
+                for g in groups:
+                    kept = [e for e in some if not e.due or e.due[0] != name or e.due[1] in g]
+                    tries.append(frozenset(ring(kept)))
+                break
+        else:
+            found += [e.path for e in some if e.due is not None]
+    order = {path: i for i, (*_, path, _) in enumerate(copies)}
+    return sorted(set(found), key=lambda p: order[p])
 
 
 def watch_warnings(doc: WorkflowV1) -> list[Error]:
