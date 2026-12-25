@@ -193,6 +193,11 @@ Answers saved on a step before it is submitted stay with the step; `set_draft_vi
 supervisors or its whole group see them, not only its holder.
 A step sent back opens with what was submitted on it before; `set_on_return` makes it open with the
 case's latest values or empty instead (e.g. a check that must be done afresh each time).
+A stage ends once every step in it is done. A step nobody should wait for ("photos are optional",
+"the next team can start without it") is `set_holds_stage` with `holds_stage: false`: the case goes on
+past it, and `at_stage_end` says what happens to it when the stage ends first (it stays open, closes,
+or the case waits for it at its end). The owner decides which, so ask when they didn't say. Such a
+step can't reject, send elsewhere or be waited for, and no rule reads what only it fills.
 
 A case can start by itself: `add_date_rule` (when a date field plus an offset comes due, start a case of another flow, e.g. a renewal 30 days before a contract ends; `update_date_rule`, `remove_date_rule`) and `set_schedule` (a flow starts every period, or once per case of another flow). The system starts them, so that flow can't give a step to its initiator.
 
