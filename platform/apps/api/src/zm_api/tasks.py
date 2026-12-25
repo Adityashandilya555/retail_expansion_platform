@@ -2305,11 +2305,12 @@ async def submit(
         raise Forbidden(view.read_only_reason)
     if not view.editable:
         raise NotFound("No such task")
-    from zm_api import missing_details, step_drafts  # they read this module
+    from zm_api import missing_details, rework, step_drafts  # they read this module
 
     await missing_details.refuse_if_missing(ctx, view.case, view.release.workflow)  # #424
     await refuse_if_unsaved(ctx, view.case.id, task_id)  # issue 446
     key = view.form_key
+    await rework.refuse_if_paused(ctx, view.case, view.release.workflow, key)
     merged, outcome, comment, uploads = await check(
         ctx, view, user_id, values, outcome, comment, reason
     )

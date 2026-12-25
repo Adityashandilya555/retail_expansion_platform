@@ -1,0 +1,25 @@
+id: 83-flow-if-a-step-is-reopened
+area: flow
+mode: edit
+start:
+  template: qsr
+turns:
+- |-
+  Sometimes we reopen a step after the site has moved on. If the store design is reopened while
+  Capex budget is being worked on, nobody may submit the capex until the design is done again. If
+  the statutory licences step itself is reopened, Legal's approvals on it stand: don't ask them
+  again. What starts when stays as it is.
+expect:
+# issue 550: what a reopened step does to the work started on it, and to its own approval
+- path: flows[].stages[key=capex].after[if_reopened=pause].stage
+  equals: store_design
+- path: flows[].stages[key=capex].after[]
+  count: 2
+- path: flows[].stages[key=statutory].tasks[id=qsr_licences].approval.if_reopened
+  equals: keep
+- path: flows[].stages[key=statutory].tasks[id=qsr_licences].approval.chain[]
+  count: 2
+- valid: true
+forbid:
+- remove_task
+keep_tasks: true

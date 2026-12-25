@@ -32,6 +32,7 @@ from zm_schema.blocks import (
     stage_steps,
     steps_in,
     tasks_in,
+    waiting_steps,
 )
 from zm_schema.connectors import PLACEHOLDER, input_fields
 from zm_schema.models import after_keys
@@ -49,7 +50,8 @@ class Imported:
     remaps: dict[str, str]
     """Old id → new id of every renamed id."""
     dropped: list[str] | None = None
-    """`show` keys left out because the target doesn't fill them before the stage."""
+    """What a stage copied alone left out: `show` keys the target doesn't fill before it, and what
+    its steps waited for in stages that didn't come (issue 548)."""
 
 
 @dataclass
@@ -331,6 +333,21 @@ def _rename_after(entry: Any, m: _Maps) -> Any:
     return out | ({"step": m.tasks.get(entry["step"], entry["step"])} if "step" in entry else {})
 
 
+def _own_triggers(stage: Doc) -> list[str]:
+    """Issue 548: a stage copied alone leaves the stages its steps wait for behind, so only the
+    triggers on its own steps stay. The steps that lost one."""
+    lost = []
+    for t in waiting_steps(stage):
+        kept = [a for a in t["after"] if set(after_keys([a])) == {stage["key"]}]
+        if len(kept) < len(t["after"]):
+            lost.append(t["id"])
+            t["after"] = kept
+        if not kept:
+            t.pop("if_not_met", None)
+            del t["after"]
+    return lost
+
+
 def _rename_stage(stage: Doc, m: _Maps, *, after: bool) -> Doc:
     """`stage` (a copy) with every id of `m` rewritten; `after` too when it names the pick's own
     stages (a flow's, a sub-flow's), not the draft's."""
@@ -342,6 +359,8 @@ def _rename_stage(stage: Doc, m: _Maps, *, after: bool) -> Doc:
         out["after"] = [_rename_after(k, m) for k in out.get("after", [])]
     for t in _tasks(out) if "tasks" in out else []:
         _rename_task(t, m)
+        if t.get("after"):  # issue 548
+            t["after"] = [_rename_after(a, m) for a in t["after"]]
     for step in steps_in(out.get("tasks")):
         if is_step(step):
             step["id"] = m.tasks.get(step["id"], step["id"])
@@ -575,6 +594,7 @@ def plan(doc: Doc, src: Doc, pick: Any, into: Any, prefix: str | None) -> Import
         entries = [copy.deepcopy(entry)]
         if "tasks" in entries[0]:
             dropped = _drop_show(doc, src, doc["flows"][target], entries[0], list(into.after))
+            dropped += [f"{t} (what it waited for)" for t in _own_triggers(entries[0])]
 
     # the sub-flows a pick uses come with it
     used: dict[str, Doc] = {}

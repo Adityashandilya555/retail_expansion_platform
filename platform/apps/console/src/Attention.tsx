@@ -48,7 +48,7 @@ function StartAnyway({ clientId, item }: { clientId: string; item: Item }) {
         params: { path: { client_id: clientId, instance: item.id } },
         body: { stage: item.start ?? "" },
       });
-      if (response.ok) notifyInfo("Started", `${item.stage} starts for ${item.case_code}.`);
+      if (response.ok) notifyInfo("Started", `${item.step ?? item.stage} starts for ${item.case_code}.`);
       else notifyError(error?.detail ?? "Couldn't start it."); // e.g. it started meanwhile, or the case is on hold
       await queries.invalidateQueries({ queryKey: ["attention", clientId] });
     } catch {
@@ -58,7 +58,7 @@ function StartAnyway({ clientId, item }: { clientId: string; item: Item }) {
     }
   };
   return (
-    <Button variant="default" size="compact-sm" loading={busy} onClick={() => void start()} aria-label={`Start ${item.stage} anyway: ${item.case_code}`}>
+    <Button variant="default" size="compact-sm" loading={busy} onClick={() => void start()} aria-label={`Start ${item.step ?? item.stage} anyway: ${item.case_code}`}>
       Start anyway
     </Button>
   );
@@ -98,7 +98,7 @@ export function Attention({ clientId }: { clientId: string }) {
             header: "What happened",
             render: (i) => (
               <>
-                {i.kind === "waiting" ? "Waits for someone to start it" : i.kind === "unsaved" ? `${i.step}: its details weren't saved` : i.step ? `${i.step} didn't finish` : "Couldn't start"}
+                {i.kind === "waiting" ? `${i.step ? `${i.step} waits` : "Waits"} for someone to start it` : i.kind === "unsaved" ? `${i.step}: its details weren't saved` : i.step ? `${i.step} didn't finish` : "Couldn't start"}
                 <Text size="sm" c="dimmed">
                   {i.message ?? "No message from the engine"}
                 </Text>

@@ -133,6 +133,50 @@ test("issue 261: a stage waiting on a rule step's job is continuing, then stuck"
   expect(await screen.findByText("Pick the approver couldn't run: waiting for an admin to retry it", {}, { timeout: 5000 })).toBeDefined();
 });
 
+test("issue 550: Repair reopens one step, and says what else changes and who is told", async () => {
+  const user = userEvent.setup();
+  const calls = drawPage(header(), {
+    path: PATH,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase({ can_repair: true }),
+      "GET /app/cases/MX-0001/repair/steps": () => [{ stage: "legal", stage_name: "Legal", step: "sign_loi", name: "Sign LOI" }],
+      "GET /app/cases/MX-0001/repair/preview": () => ({
+        cancels: [],
+        starts: [],
+        notes: ["Fit-out is paused: its open steps can't be submitted until Sign LOI in Legal is done again"],
+        told: ["Plan the fit-out: Asha"],
+      }),
+      "POST /app/cases/MX-0001/repair": () => ({ id: 1, case_code: "MX-0001", process_instance_id: "pi-2" }),
+    },
+  });
+  await user.click(await screen.findByRole("button", { name: "Repair" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Reopen a step" }));
+  const dialog = await screen.findByRole("dialog", { name: "Reopen a step: MX-0001" });
+  await user.click(await within(dialog).findByRole("combobox", { name: /Step/ }));
+  await user.click(await screen.findByRole("option", { name: "Sign LOI (Legal)" }));
+  expect(await within(dialog).findByText(/Fit-out is paused/)).toBeDefined();
+  expect(within(dialog).getByRole("list", { name: "Told" }).textContent).toBe("Plan the fit-out: Asha");
+  expect(within(dialog).queryByText("Stages that will start")).toBeNull();
+  await user.type(within(dialog).getByRole("textbox", { name: /Reason/ }), "Wrong rent");
+  await user.click(within(dialog).getByRole("button", { name: "Confirm" }));
+  await vi.waitFor(() => expect(calls.some((c) => c.method === "POST")).toBe(true));
+  const query = new URL(calls.find((c) => c.url.includes("/repair/preview"))?.url ?? "").searchParams;
+  expect(Object.fromEntries(query)).toEqual({ action: "step", stage: "legal", step: "sign_loi" });
+  const post = calls.find((c) => c.method === "POST");
+  expect(await post?.clone().json()).toEqual({ action: "step", stage: "legal", step: "sign_loi", reason: "Wrong rent" });
+});
+
+test("issue 550: with no step to reopen, Repair says what to do instead", async () => {
+  const user = userEvent.setup();
+  drawPage(header(), {
+    path: PATH,
+    routes: { "GET /app/cases/MX-0001": () => sampleCase({ can_repair: true }), "GET /app/cases/MX-0001/repair/steps": () => [] },
+  });
+  await user.click(await screen.findByRole("button", { name: "Repair" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Reopen a step" }));
+  expect(await screen.findByText(/No step can be reopened on its own now/)).toBeDefined();
+});
+
 test("S3-45: Repair shows what will be cancelled and needs a reason", async () => {
   const user = userEvent.setup();
   const sent: unknown[] = [];
