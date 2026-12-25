@@ -323,8 +323,28 @@ def test_a_notice_due_as_the_step_ends_is_not_lost(world: World) -> None:
     assert sorted(told(world, closed)) == [
         ("asha", "email", did),
         ("asha", "in_app", f"Deadline missed: Glance ({closed})"),
+        ("bina", "in_app", f"Deadline missed: Glance ({closed})"),
     ]
-    assert told(world, again) == [("asha", "in_app", f"Deadline missed: Glance ({again})")]
+    missed = f"Deadline missed: Glance ({again})"
+    assert sorted(told(world, again)) == [("asha", "in_app", missed), ("bina", "in_app", missed)]
+
+
+def fire(task_id: str) -> None:
+    """Run every timer of the step's process, as its deadlines would. Those that leave a step with
+    no holder go first: the engine promises no order among timers of one moment, and a person
+    assigned before that would lose the step again."""
+    with engine_client("qsr") as op:
+        instance = op.get(f"task/{task_id}").json()["processInstanceId"]
+        jobs = vault_sql(
+            "qsr",
+            "select id_ from operaton.act_ru_job where process_instance_id_ = %s"
+            " order by handler_cfg_ !~ '_esc[0-9]+$', handler_cfg_",
+            instance,
+        )
+        assert jobs
+        for (job,) in jobs:
+            ran = op.post(f"job/{job}/execute")
+            assert ran.status_code == 204, ran.text
 
 
 def handed_steps(w: World) -> tuple[str, dict[str, str]]:
@@ -349,7 +369,7 @@ def test_a_deadline_leaves_a_step_to_whom_it_was_handed_by_hand(world: World) ->
     for name, task_id in steps.items():
         if name != "Not Handed":
             world.call("asha", "POST", f"/app/tasks/{task_id}/escalate", json=why)
-    pass_deadline(steps["To Boss"], "timer-task-listener")
+    fire(steps["To Boss"])
     with engine_client("qsr") as op:
         held = {n: op.get(f"task/{t}").json()["assignee"] for n, t in steps.items()}
     assert held == dict.fromkeys(LATE) | {"Not Handed": str(world.users["asha"])}
@@ -367,17 +387,20 @@ def test_a_deadline_leaves_a_step_to_whom_it_was_handed_by_hand(world: World) ->
 
 
 def test_a_reassignment_after_a_hand_over_replaces_it(world: World) -> None:
-    """Issue 506: handed to Noor's role, then given to Asha by a supervisor: the deadline takes it
-    from her for its own person alone."""
+    """Issue 506: handed to Noor's role, then given to Noor by a supervisor: the deadline takes it
+    from her for its own person, who holds it. Her role is offered it still, for when he puts it
+    back: a deadline only takes away the groups the flow itself names."""
     _, steps = handed_steps(world)
     task_id = steps["To Boss"]
     why = {"target": {"role": "fixer"}, "reason": "Hers"}
     world.call("asha", "POST", f"/app/tasks/{task_id}/escalate", json=why)
     body = {"user_id": str(world.users["noor"]), "reason": "Noor herself"}
-    world.call("ravi", "POST", f"/app/tasks/{task_id}/reassign", json=body)
-    pass_deadline(task_id, "timer-task-listener")
+    world.call("ravi", "POST", f"/app/tasks/{task_id}/assignee", json=body)
+    fire(task_id)
     with engine_client("qsr") as op:
         assert op.get(f"task/{task_id}").json()["assignee"] == str(world.users["ravi"])
+        links = op.get(f"task/{task_id}/identity-links", params={"type": "candidate"}).json()
+        assert [(x["userId"], x["groupId"]) for x in links] == [(None, "role__fixer")]
 
 
 def test_two_hand_overs_at_once_the_second_changes_nothing(
