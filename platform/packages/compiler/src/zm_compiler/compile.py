@@ -23,6 +23,7 @@ from zm_schema.models import (
     AnyTrigger,
     Breach,
     Broadcast,
+    Calendar,
     Condition,
     Decision,
     DeptLevel,
@@ -344,6 +345,7 @@ def form_key(form_id: str) -> str:
 class _Compiler:
     def __init__(self, wf: WorkflowV1, client_slug: str, doc: dict) -> None:
         self.wf = wf
+        self.calendar = wf.org.calendar or Calendar()
         self.doc = doc
         """`wf` as JSON, for the rules shared with the API (`zm_schema.approvals.step_name`)."""
         self.slug = client_slug
@@ -524,7 +526,7 @@ class _Compiler:
         if sla is None:
             return {}
         due = (
-            f"${{{sla.due.field}}}"
+            f"${{empty {sla.due.field} ? null : {day_end(sla.due, self.calendar)}.toDate()}}"
             if isinstance(sla.due, DueField)
             else DORMANT
             if sla.count == "working"
@@ -557,7 +559,7 @@ class _Compiler:
         for i, e in enumerate(escalate):
             eid, (kind, who) = f"{tid}_esc{i}", targets[i]
             # a working-day one's index is in its seconds: all the worker can tell it by
-            when = f"{DORMANT}T{i}S" if sla.count == "working" else sla_timer(sla, e)
+            when = f"{DORMANT}T{i}S" if sla.count == "working" else sla_timer(sla, e, self.calendar)
             if e.action == "reassign":
                 # the task is the target's alone: no assignee, and none of the links it has by
                 # then (its own groups, and what escalations before this one added) can claim it
@@ -1418,7 +1420,7 @@ class _Compiler:
             **self.priority_args(t),
         )
         if t.sla is not None and (late := t.sla.on_breach) is not None:
-            timer = sla_timer(t.sla, late)
+            timer = sla_timer(t.sla, late, self.calendar)
             p.node(f"{tid}_breach", "boundary", "SLA breached", host=tid, timer=timer)
             if late.do == "outcome":  # issue 516: as if the button was pressed, its routes too
                 gated = len(t.outcomes) > 1 or bool(t.route)
@@ -1739,7 +1741,7 @@ class _Compiler:
             p.node(gw, "xor")
             p.flow(aid, gw)
             if sla is not None and (breach := sla.on_breach) is not None:
-                timer = sla_timer(sla, breach)
+                timer = sla_timer(sla, breach, self.calendar)
                 p.node(f"{aid}_breach", "boundary", "SLA breached", host=aid, timer=timer)
                 if breach.do in ("end_stage", "reject_case", "close_case"):
                     p.flow(f"{aid}_breach", self.rejected(breach.do))
@@ -1819,7 +1821,17 @@ DORMANT = "P3650D"
 (`zm_worker.working_days`): it never fires early, even with the worker down."""
 
 
-def sla_timer(sla: Sla, x: Escalation | Breach) -> str:
+def day_end(due: DueField, cal: Calendar) -> str:
+    """The end of the date's day in the client's timezone (issue 515), as `working_days.date_due`
+    of the worker works it out; that also moves a day off for `count: working`, by the holidays
+    the engine doesn't know."""
+    if not FIELD_KEY.fullmatch(due.field):
+        raise CompileError(f"due date {due.field!r} is not a field key")
+    zone = f"dateTime().getZone().forID('{cal.timezone}')"
+    return f"dateTime().parse({due.field}.concat('T{cal.day_end}Z')).withZoneRetainFields({zone})"
+
+
+def sla_timer(sla: Sla, x: Escalation | Breach, cal: Calendar) -> str:
     """When `x` happens, as the engine times it: a duration from the task's creation, an
     expression that reads the due date's field (issue 514; dormant while that is empty), or
     dormant for `count: working`."""
@@ -1829,9 +1841,7 @@ def sla_timer(sla: Sla, x: Escalation | Breach) -> str:
     if dated:
         assert isinstance(sla.due, DueField)
         name = sla.due.field
-        if not FIELD_KEY.fullmatch(name):
-            raise CompileError(f"due date {name!r} is not a field key")
-        at = f"dateTime().parse({name}).plusSeconds({seconds}).toDate()"
+        at = f"{day_end(sla.due, cal)}.plusSeconds({seconds}).toDate()"
         return f"${{empty {name} ? '{DORMANT}' : {at}}}"
     if x.after is not None and seconds == duration_seconds(x.after):
         return x.after  # counted from the opening: as written
