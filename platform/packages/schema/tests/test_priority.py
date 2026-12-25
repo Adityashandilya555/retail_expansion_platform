@@ -6,8 +6,8 @@ from typing import Any
 import pytest
 
 from zm_schema import WorkflowV1, validate
-from zm_schema.models import RuleTable
-from zm_schema.rules import look_up
+from zm_schema.models import RuleCell, RuleRow, RuleTable
+from zm_schema.rules import CELL_OPS, look_up
 
 from .test_uniques import DRAFT
 
@@ -77,6 +77,16 @@ def test_the_table_reads_what_a_case_of_the_flow_has(doc: dict[str, Any]) -> Non
     ]
 
 
+@pytest.mark.parametrize("person", ["initiator", "manager"])
+def test_the_table_cant_test_a_person(doc: dict[str, Any], person: str) -> None:
+    """Rule tables may (issue 498); a priority looked up with one would fail every list."""
+    doc["fields"]["manager"] = {"type": "user", "label": "Manager"}
+    doc["forms"]["codes"]["sections"][0]["rows"].append([{"field": "manager"}])
+    doc["rules"]["urgency"]["inputs"][0] = person
+    message = f"'urgency' reads who '{person}' is: a priority can't follow a person"
+    assert ("flows[0].priority.table.rule", message) in errors(doc)
+
+
 def test_who_may_set_it_exists(doc: dict[str, Any]) -> None:
     doc["flows"][0]["priority"]["set_by"] = [{"role": "cfo"}, {"department": "bd", "level": 9}]
     assert [p for p, _ in errors(doc)] == [
@@ -103,3 +113,39 @@ def test_a_case_matches_the_first_row_its_values_meet(
     table = RuleTable.model_validate(RULES["urgency"])
     row = look_up(table, values, {"city": "text", "rent": "currency"})
     assert (row or {}).get("level") == level
+
+
+def matches(op: str, value: Any, held: Any, ftype: str) -> bool:
+    """Whether one cell matches; built unchecked, as issue 498's ops may not be in the model yet."""
+    cell = RuleCell.model_construct(op=op, value=value)
+    row = RuleRow.model_construct(when=[cell], then={"level": "high"})
+    table = RuleTable.model_construct(inputs=["f"], rows=[row])
+    return look_up(table, {"f": held}, {"f": ftype}) is not None
+
+
+@pytest.mark.parametrize(
+    ("op", "value", "days"),
+    [
+        ("before", "2026-05-10", [9]),
+        ("on_or_before", "2026-05-10", [9, 10]),
+        ("after", "2026-05-10", [11]),
+        ("on_or_after", "2026-05-10", [10, 11]),
+        ("between", ["2026-05-10", "2026-05-11"], [10, 11]),
+    ],
+)
+def test_a_date_matches_as_in_the_engine(op: str, value: Any, days: list[int]) -> None:
+    """The date cells of issue 498, both ends of `between` included."""
+    assert [d for d in (9, 10, 11) if matches(op, value, f"2026-05-{d:02}", "date")] == days
+
+
+@pytest.mark.parametrize("blank", [None, ""])
+def test_an_empty_field_meets_only_any(blank: Any) -> None:
+    """`ne` and `not_in` included, as the compiled table's `not(null, …)` has it: what an empty
+    value means elsewhere (issue 492) changes no table's cell."""
+    ops = {**CELL_OPS, "date": ("any", "before", "after", "on_or_before", "on_or_after", "between")}
+    for ftype, op in [(t, o) for t, found in ops.items() if t != "user" for o in found]:
+        one: Any = "2026-05-10" if ftype == "date" else "a"
+        if ftype in ("number", "currency", "percent", "rating"):
+            one = 5
+        value = [one, one] if op in ("between", "in", "not_in") else one
+        assert matches(op, value, blank, ftype) is (op == "any"), (ftype, op)

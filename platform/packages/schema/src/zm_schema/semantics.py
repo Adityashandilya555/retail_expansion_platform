@@ -3188,7 +3188,12 @@ def semantic_errors(
                 err(join(pp, "table.output"), msg)
         fills, per_item = flow_fills(flow), each_fills(flow)
         for name in table.inputs:
-            if name in doc.fields and name not in fills:  # an unknown one is the table's own error
+            of = doc.fields.get(name)
+            # `look_up` has a case's values, not the departments a person's rows test (issue 498)
+            if name == "initiator" or (of is not None and of.type == "user"):
+                msg = f"'{ref.rule}' reads who '{name}' is: a priority can't follow a person"
+                err(join(pp, "table.rule"), msg)
+            elif of is not None and name not in fills:  # an unknown one is the table's own error
                 msg = f"'{ref.rule}' reads '{name}', which no step of '{flow.key}' fills"
                 err(join(pp, "table.rule"), msg)
             elif name in per_item:

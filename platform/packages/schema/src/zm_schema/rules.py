@@ -64,7 +64,9 @@ def look_up(
     table: RuleTable, values: Mapping[str, Any], types: Mapping[str, str]
 ) -> Mapping[str, Any] | None:
     """The outputs of the row a case's `values` match, as the engine's decision gives them (the
-    first; a `unique` table has no two); None when none does. `types`: each field's type."""
+    first; a `unique` table has no two); None when none does. An empty field meets only `any`.
+    `types`: each field's type. A row that tests a person can't be read here: `semantic_errors`
+    refuses such a table for a priority."""
 
     def met(key: str, cell: RuleCell) -> bool:
         if cell.op == "any":
