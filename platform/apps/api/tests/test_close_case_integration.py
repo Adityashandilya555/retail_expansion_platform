@@ -537,12 +537,17 @@ def test_a_case_of_another_flow_is_undone_from_the_stage_it_moved_to(
     assert any("Bd's cleanup ran" in n for n in plan["notes"]), plan
 
 
-def go_live(world: World, name: str, undoes: bool) -> None:
+def go_live(world: World, name: str, undoes: bool, side: bool = False) -> None:
     doc = workflow(undoes=True)
     launch = doc["flows"][0]
     launch["name"] = name
     if not undoes:
         del launch["stages"][0]["cleanup"][0]["undoes"]
+    if side:  # issue 507: the visit runs beside the stage, in the case's main process
+        visit, agree = launch["stages"][0]["tasks"]
+        visit["holds_stage"] = False
+        del visit["outcomes"]
+        agree["outcomes"] = [o for o in agree["outcomes"] if o.get("to") != "visit"]
     vault_sql("qsr", "update app.drafts set workflow = %s::jsonb", json.dumps(doc))
     world.call("owner", "POST", "/publish", json={})
 
@@ -577,6 +582,25 @@ def test_a_done_step_is_undone_once_after_a_move_to_a_release_that_undoes_it(
     move_up(world, code)
     world.call("asha", "POST", f"/app/cases/{code}/withdraw", json=WHY)
     refunded(world, code, "withdrawn")
+
+
+@pytest.mark.parametrize("moves", [False, True])
+@pytest.mark.parametrize("done", [False, True])
+def test_a_side_step_is_undone_once_it_is_done(world: World, moves: bool, done: bool) -> None:
+    go_live(world, "One", not moves, side=True)
+    code = world.start()
+    assert eventually(lambda: len(world.names(code)) == 2), world.names(code)
+    if done:
+        world.submit(code, "Visit")
+        assert eventually(lambda: world.names(code) == ["Agree"]), world.names(code)
+    if moves:
+        go_live(world, "Two", True, side=True)
+        move_up(world, code)
+    world.call("asha", "POST", f"/app/cases/{code}/withdraw", json=WHY)
+    if done:
+        refunded(world, code, "withdrawn")
+    assert eventually(lambda: engine_rows(code)[0] == 0), world.names(code)
+    assert cleaned(world, code) == (["bd"] if done else [])
 
 
 def test_a_step_that_jumped_elsewhere_is_not_undone_after_a_move(world: World) -> None:

@@ -271,7 +271,8 @@ async def passed(
     out: dict[str, str] = {}
     for ref in refs:
         for run in runs:
-            if run.get("processDefinitionKey") != f"{main_key}__{ref.stage}":
+            # a side step (issue 507) ran in the case's main process
+            if run.get("processDefinitionKey") not in (f"{main_key}__{ref.stage}", main_key):
                 continue
             mine = [
                 a
@@ -344,7 +345,8 @@ async def ever_done(
     for run in await operaton.history_instances(code):
         if run.get("rootProcessInstanceId") != main:
             continue
-        here = [x for x in steps if run.get("processDefinitionKey") == f"{main_key}__{x[0]}"]
+        ran = run.get("processDefinitionKey")  # a side step (issue 507): in the main process
+        here = [x for x in steps if ran in (main_key, f"{main_key}__{x[0]}")]
         if not (here := [x for x in here if x not in out]):
             continue
         acts = await operaton.history_activities(run["id"], "userTask")

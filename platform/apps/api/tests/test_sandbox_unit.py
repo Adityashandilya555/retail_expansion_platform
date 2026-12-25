@@ -196,6 +196,9 @@ def test_explain_reads_run_if_and_on_reject() -> None:
     assert "BD L1 (2 of 3, each a different person)" in sandbox.explain(wf, "f")
     approval["chain"] = [{"approver": who, "mode": "at_least", "of": 3}]
     assert "(? of 3, each a different person) (its count is missing)" in sandbox.explain(wf, "f")
+    flow["stages"][1]["tasks"][0] |= {"holds_stage": False, "at_stage_end": "move_to_case"}
+    beside = "doesn't hold the stage: the case completes only once it is done"  # issue 507
+    assert beside in sandbox.explain(wf, "f")
 
 
 def test_explain_reads_a_stages_cleanup() -> None:

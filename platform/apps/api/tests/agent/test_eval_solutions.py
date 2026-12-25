@@ -996,6 +996,18 @@ SOLUTIONS: dict[str, Calls] = {
             | {"send_back_to": ["qsr_licences"], "if_reopened": "keep"},
         ),
     ],
+    # issue 507: only the end of the case waits for the launch communications
+    "85-flow-a-step-nobody-waits-for": [
+        (
+            "set_holds_stage",
+            {
+                "flow": STORE,
+                "task": "nso_comms",
+                "holds_stage": False,
+                "at_stage_end": "move_to_case",
+            },
+        ),
+    ],
     "75-flow-deadline-actions": [
         (
             "set_sla",
@@ -1110,7 +1122,7 @@ SOLUTIONS: dict[str, Calls] = {
         ),
     ],
     # issue 525: a clean-up step that names the step it undoes
-    "85-flow-recover-the-advance": [
+    "88-flow-recover-the-advance": [
         (
             "set_flow_controls",
             {
