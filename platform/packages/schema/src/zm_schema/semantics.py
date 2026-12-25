@@ -1110,9 +1110,18 @@ def semantic_errors(
                 err(join(at, "field"), f"'{f.default_from.field}' is not another field")
             elif why := _cant_start(f, src, f.default_from.field):
                 err(join(at, "field"), why)
-            if f.default_from.edit == "locked" and (f.type == "user" or f.validate_ is not None):
-                what = "a person who left" if f.type == "user" else "a value its checks refuse"
-                err(join(at, "edit"), f"locked, nobody could put {what} right: make it editable")
+            if f.default_from.edit == "locked":
+                what = None
+                if f.type == "user":
+                    what = "a person who left"
+                elif f.options_from or (src and src.options_from):
+                    what = "an option its list no longer offers"
+                elif f.validate_ is not None:
+                    what = "a value its checks refuse"
+                if what:
+                    err(
+                        join(at, "edit"), f"locked, nobody could put {what} right: make it editable"
+                    )
         # a computed field without a formula (as before #53) shows no value
         if f.formula is not None and f.type != "computed":
             err(join(p, "formula"), "only a computed field has a formula")

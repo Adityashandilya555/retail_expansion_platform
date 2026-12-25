@@ -1490,7 +1490,8 @@ class NewField(_Edit):
     default_from: dict[str, Any] | None = None
     """Starts from another field's latest value (issue 475): `{"field": <a field of the same type
     an earlier step fills>, "edit": "editable" | "locked"}`; editable, a change is told as a
-    change; null = opens empty. line_items take `seed_from`."""
+    change. locked is refused for a user field, one with `options_from` and one with `validate`.
+    null = opens empty. line_items take `seed_from`."""
     formula: str = ""
     """computed: arithmetic over number, currency, percent and computed fields, and
     `sum(<line_items field>)`, of this form or filled by an earlier step, e.g. `sum(capex) * (1 +

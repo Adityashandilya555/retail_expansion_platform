@@ -128,7 +128,7 @@ shows under its input. A measured number (an area, a length, a duration, a head 
 Never ask again for what an earlier step filled. The same value, only to be read: the step's `show`.
 A value that may have moved since (rent at launch against the LOI's): a field with `default_from`
 that field, `editable`, so it opens filled and a change is told as one; `locked` when nobody may
-change it. No "changed?" question beside it: a rule compares the two fields. A difference or share
+change it (never a person, a field with options from a list or one with `validate`). No "changed?" question beside it: a rule compares the two fields. A difference or share
 of numbers from two steps is a `computed` field on the later one, never a copied field.
 
 Roles are named positions (CFO, Legal Head) a task or flow start can be given to; the client admin
