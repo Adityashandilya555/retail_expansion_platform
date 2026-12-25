@@ -9,6 +9,7 @@ import pytest
 
 from zm_compiler import CompileError, compile, process_key
 from zm_compiler.bpmn import ORIGIN_SET, Proc, set_var
+from zm_compiler.compile import UNASSIGN
 from zm_schema import migrate
 from zm_schema.versioning import upgrade
 
@@ -327,6 +328,13 @@ def _timeouts(root: ET.Element, task: str) -> dict[str, tuple[str, str]]:
     }
 
 
+VISIT_ENDS = (
+    "dateTime().parse(visit.concat('T23:59Z'))"
+    ".withZoneRetainFields(dateTime().getZone().forID('Asia/Kolkata'))"
+)
+"""Issue 515: the end of that day in the default calendar."""
+
+
 def test_due_date_from_a_duration_and_from_a_date_field() -> None:
     (t,) = [x for x in _bd().iter(f"{BPMN}userTask") if x.get("id") == "bd_small"]
     assert t.get(OP + "dueDate") == "P2D"
@@ -339,7 +347,7 @@ def test_due_date_from_a_duration_and_from_a_date_field() -> None:
     r = compile(doc(raw), "ec")
     root = ET.fromstring(r.bpmn["zm_ec__every__bd.bpmn"])
     (t,) = [x for x in root.iter(f"{BPMN}userTask") if x.get("id") == "bd_route"]
-    assert t.get(OP + "dueDate") == "${visit}"
+    assert t.get(OP + "dueDate") == f"${{empty visit ? null : {VISIT_ENDS}.toDate()}}"
     assert "visit" in r.routing_vars["bd_route"] or True
 
 
@@ -356,7 +364,7 @@ def test_reassign_unassigns_drops_the_original_candidates_then_adds() -> None:
     got = _timeouts(root, "bd_small")
     first = ["bd_small_esc0", "bd_small_esc0_del0", "bd_small_esc0_add"]
     assert list(got)[:3] == first
-    assert got["bd_small_esc0"] == ("P1D", "${task.setAssignee(null)}")
+    assert got["bd_small_esc0"] == ("P1D", UNASSIGN)
     assert got["bd_small_esc0_del0"] == ("P1D", "${task.deleteCandidateGroup('bd__L1')}")
     assert got["bd_small_esc0_add"] == ("P1D", "${task.addCandidateGroup('bd__L2')}")
 
@@ -793,8 +801,15 @@ def test_escalations_of_a_date_field_deadline_read_the_date() -> None:
         "bd_small_esc2_timer": "timeDuration",
         "bd_small_breach_timer": "timeDate",
     }
-    assert "parse(visit).plusSeconds(86400)" in when["bd_small_esc0_timer"][1]
-    assert "parse(visit).plusSeconds(-86400)" in when["bd_small_esc1_timer"][1]
+    assert f"{VISIT_ENDS}.plusSeconds(86400)" in when["bd_small_esc0_timer"][1]
+    assert f"{VISIT_ENDS}.plusSeconds(-86400)" in when["bd_small_esc1_timer"][1]
+
+
+def test_a_date_field_deadline_ends_with_the_clients_day() -> None:
+    raw = dated_sla({"field": "visit"})
+    raw["org"]["calendar"] = {"timezone": "Europe/London", "day_end": "18:00"}
+    xml = compile(doc(raw), "ec").bpmn["zm_ec__every__bd.bpmn"].decode()
+    assert "T18:00Z" in xml and "Europe/London" in xml and "T23:59Z" not in xml
 
 
 def test_a_reassign_drops_what_an_escalation_from_another_start_may_have_added() -> None:

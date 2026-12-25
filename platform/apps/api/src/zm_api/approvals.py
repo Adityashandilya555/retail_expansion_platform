@@ -81,18 +81,52 @@ def step_of(workflow: Mapping[str, Any], task_def_key: str) -> Step | None:
     return None
 
 
-def check_reason(step: Step | None, outcome: str | None, reason: str | None) -> None:
+def _button(
+    workflow: Mapping[str, Any], task_def_key: str, outcome: str | None
+) -> dict[str, Any] | None:
+    """The outcome button of a task (not an approval's step) that `outcome` names."""
+    for t, _ in _tasks(workflow):
+        if t["id"] == task_def_key:
+            return next((o for o in t.get("outcomes") or [] if o["id"] == outcome), None)
+    return None
+
+
+def reject_reasons(
+    workflow: Mapping[str, Any], task_def_key: str, outcome: str | None
+) -> list[dict[str, str]] | None:
+    """The reasons a decision may give, if it is a rejection: an approval's reject, or a button
+    that rejects the case (issue 552). None for any other decision."""
+    step = step_of(workflow, task_def_key)
+    if step is not None:
+        return step.reasons if outcome == "reject" else None
+    button = _button(workflow, task_def_key, outcome)
+    if button is None or button.get("to") != "@reject":
+        return None
+    return list(button.get("reject_reasons") or [])
+
+
+def rejects_case(workflow: Mapping[str, Any], task_def_key: str, outcome: str | None) -> bool:
+    """Whether the decision rejects the whole case (issue 552), as its release says."""
+    step = step_of(workflow, task_def_key)
+    if step is None:
+        return (_button(workflow, task_def_key, outcome) or {}).get("to") == "@reject"
+    on_reject = policy.on_reject(step.approval, workflow.get("schema_version"))
+    return outcome == "reject" and on_reject == "reject_case"
+
+
+def check_reason(
+    workflow: Mapping[str, Any], task_def_key: str, outcome: str | None, reason: str | None
+) -> None:
     """A rejection with reasons needs one of them; nothing else takes a reason (422)."""
-    if reason is not None and (step is None or outcome != "reject"):
+    reasons = reject_reasons(workflow, task_def_key, outcome)
+    if reason is not None and reasons is None:
         raise FormInvalid([FieldError(path="/reason", message="Only a rejection takes a reason")])
-    if step is None or outcome != "reject" or not step.reasons:
+    if not reasons:
         return
     if reason is None:
         raise FormInvalid([FieldError(path="/reason", message="Pick a reason")])
-    if reason not in {r["id"] for r in step.reasons}:
-        raise FormInvalid(
-            [FieldError(path="/reason", message="Not one of this approval's reasons")]
-        )
+    if reason not in {r["id"] for r in reasons}:
+        raise FormInvalid([FieldError(path="/reason", message="Not one of this step's reasons")])
 
 
 def goes_back_over(workflow: Mapping[str, Any], by: str, outcome: str | None, key: str) -> bool:
@@ -286,9 +320,10 @@ def outcome_label(
     return CONNECTOR_LABELS.get(outcome, outcome)
 
 
-def reason_label(workflow: Mapping[str, Any], task_def_key: str, reason: str | None) -> str | None:
+def reason_label(
+    workflow: Mapping[str, Any], task_def_key: str, outcome: str | None, reason: str | None
+) -> str | None:
     if reason is None:
         return None
-    step = step_of(workflow, task_def_key)
-    reasons = {r["id"]: r["label"] for r in (step.reasons if step else [])}
-    return reasons.get(reason, reason)
+    reasons = reject_reasons(workflow, task_def_key, outcome) or []
+    return next((r["label"] for r in reasons if r["id"] == reason), reason)

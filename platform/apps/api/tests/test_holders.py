@@ -11,7 +11,19 @@ from typing import Any
 
 import pytest
 
-from zm_api import cases, cases_routes, holders, preview, preview_mock, releases, scope, tasks
+from zm_api import (
+    approvals,
+    archives,
+    case_controls,
+    cases,
+    cases_routes,
+    holders,
+    preview,
+    preview_mock,
+    releases,
+    scope,
+    tasks,
+)
 from zm_api.context import Preview
 from zm_api.holders import Department, Holder, OpenStep
 from zm_compiler import ESCALATION_TASK
@@ -412,3 +424,24 @@ def test_the_preview_shows_who_holds_its_mock_cases_steps() -> None:
     assert any(len(p.open_steps) > len(p.open_tasks) for p in pages)
     ids = {s.id for p in pages for s in p.open_steps}
     assert {t.id for p in pages for t in p.open_tasks} <= ids
+
+
+def test_an_approval_steps_own_deadline_is_the_one_read() -> None:
+    """Issue 519: by the page, a hold, an archive and the readiness check alike."""
+    doc = workflow()
+    flow = doc["flows"][0]
+    plan = next(t for t in flow["stages"][0]["tasks"] if t["id"] == "plan")
+    chain = plan["approval"]["chain"]
+    plan["approval"]["sla"] = {"due": {"field": "opens"}}
+    up = {"after": "P1D", "to": "next_level", "top_level_to": "holders_manager"}
+    chain[0]["sla"] = {"due": "P1D", "count": "working", "escalate": [up]}
+    chain[1]["sla"] = {}  # none, whatever the approval's says
+    first, second, third = approvals.step_ids(plan)[:3]
+    slas = case_controls.task_slas(doc)
+    assert (slas[first]["due"], slas[second], slas[third]["due"]) == (
+        "P1D", {}, {"field": "opens"},
+    )  # fmt: skip
+    assert slas[first]["escalate"][0]["to"] == "holders_manager"  # finance L2 is its top
+    assert first not in archives.dated(doc) and third in archives.dated(doc)
+    assert holders.escalated_to(doc, flow, first, None, "Ravi", ()) == "Ravi"
+    assert holders.escalated_to(doc, flow, second, None, "Ravi", ()) is None

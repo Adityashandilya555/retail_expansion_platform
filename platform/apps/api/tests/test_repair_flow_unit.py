@@ -283,6 +283,12 @@ def test_reopen_restarts_at_the_stage_with_the_parallel_branches() -> None:
     assert earlier.starts == ["legal"]
 
 
+def test_a_rejected_case_reopens_as_a_closed_one_does() -> None:
+    """Issue 552: an approval's reject closed the case before, and a closed case can be reopened."""
+    found = plan(Engine(status="rejected:legal", history=CLOSED), "reopen", "legal")
+    assert found.starts == ["legal", "finance"]
+
+
 def test_reopen_guards() -> None:
     with pytest.raises(Conflict):
         plan(Engine(status="open"), "reopen", "legal")
@@ -595,23 +601,6 @@ def test_the_preview_notes_what_a_repair_means_for_the_cleanup(
     assert plan(Engine(status="closed:legal", history=CLOSED), "reopen", "legal").notes == []
 
 
-def test_moving_a_milestone_stage_back_warns_about_a_stage_that_already_started() -> None:
-    """Issue 410: the milestone's mark is never unset, so Fit-out keeps running."""
-    from zm_api import repair
-
-    ms = {"stage": "legal", "step": "sign_loi"}
-    stages = [
-        {"key": "bd", "name": "BD"},
-        {"key": "legal", "name": "Legal", "after": ["bd"]},
-        {"key": "fitout", "name": "Fit-out", "after": [ms]},
-    ]
-    said = "Fit-out has already started; moving Legal back won't stop it"
-    assert repair._milestone_notes(stages, "legal", {"fitout"}) == [said]
-    assert repair._milestone_notes(stages, "bd", {"fitout"}) == [said]  # before Legal too
-    assert repair._milestone_notes(stages, "legal", set()) == []  # Fit-out hasn't started
-    assert repair._milestone_notes(stages, "fitout", {"fitout"}) == []
-
-
 def test_a_move_keeps_a_stage_beside_the_target_running() -> None:
     """Audit of issue 410: Legal and Finance run beside each other. Cancelling Finance on a move
     to Legal would leave Design's join waiting for it for ever: by default it keeps running."""
@@ -653,3 +642,21 @@ def test_a_gated_or_early_stage_is_apart_and_starts_again_at_its_gate() -> None:
     assert repair._entry(stages, set(), "fitout") == "after_fitout"
     assert repair._entry(stages, {"launch"}, "launch") == "early_launch"
     assert repair._entry(stages, set(), "design") == "call_design"
+
+
+def test_a_move_to_a_stage_waiting_at_its_gate_leaves_no_gate_behind(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue 546: else the stage would start a second time once its triggers are met."""
+
+    class Waiting(Engine):
+        async def activity_instances(self, pid: str) -> dict:
+            tree = await super().activity_instances(pid)
+            gate = {"id": "after_design:1", "activityId": "after_design"}
+            tree["childActivityInstances"].append(gate)
+            return tree
+
+    found = asyncio.run(repair.plan(ctx(Waiting()), CASE, "move", "design"))
+    assert {"type": "cancel", "activityInstanceId": "after_design:1"} in found.instructions
+    found = asyncio.run(repair.plan(ctx(Waiting()), CASE, "move", "pe_budget"))
+    assert "after_design:1" not in str(found.instructions)

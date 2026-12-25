@@ -10,7 +10,7 @@ from zm_schema.semantics import start_rule_warnings
 
 WHO = [{"department": "legal", "level": 2}]
 DRAFT: dict[str, Any] = {
-    "schema_version": 7,
+    "schema_version": 9,
     "org": {
         "departments": [
             {"key": "bd", "name": "BD", "levels": [{"n": 1, "name": "Exec"}]},

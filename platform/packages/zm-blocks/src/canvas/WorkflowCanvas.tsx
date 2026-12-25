@@ -180,8 +180,10 @@ function Line({ id, sourceX: sx, sourceY: sy, targetX: tx, targetY: ty, sourcePo
     at = [Math.abs(out - into) > 900 ? into + Math.sign(out - into) * 320 : (out + into) / 2, data.gutter];
   } else {
     const [p, x, y] = getBezierPath({ sourceX: sx, sourceY: sy, targetX: tx, targetY: ty, sourcePosition, targetPosition });
-    path = p;
-    at = [x, y];
+    // several triggers between the same two stages (issue 549): each its own line
+    const [half, bend] = [(tx - sx) / 2, ((data?.shift ?? 0) * 4) / 3];
+    path = bend ? `M${sx},${sy} C${sx + half},${sy + bend} ${tx - half},${ty + bend} ${tx},${ty}` : p;
+    at = [x, y + (data?.shift ?? 0)];
   }
   return (
     <>

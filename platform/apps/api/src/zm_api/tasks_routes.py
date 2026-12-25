@@ -15,6 +15,7 @@ from zm_api import (
     preview,
     reassign,
     returned,
+    rework,
     step_drafts,
     taken,
     tasks,
@@ -381,7 +382,13 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
         view = await tasks.open_task(ctx, uid, task_id)  # 404 outside the user's scope (#56)
     # issue 446: an earlier step's values aren't written yet: the step waits for them
     saving = made_up is None and view.editable and await tasks.unsaved(ctx, view.case.id, task_id)
-    editable = view.editable and not saving
+    # issue 550: what its stage relied on was reopened
+    paused = (
+        await rework.paused(ctx, view.case, view.release.workflow, view.form_key)
+        if made_up is None and view.editable
+        else None
+    )
+    editable = view.editable and not saving and paused is None
     # the task's release's rules and the active one's (#56), read once with the task
     hidden = (
         view.hidden
@@ -460,7 +467,7 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
         task=_task(view.item),
         case=CaseOut(**view.case.__dict__),
         editable=editable,
-        read_only_reason=tasks.UNSAVED if saving else view.read_only_reason,
+        read_only_reason=tasks.UNSAVED if saving else paused or view.read_only_reason,
         form=FormOut(**(uniques.marked(view.form, view.unique) if editable else view.form)),
         show=show,
         show_labels=tasks.field_labels(view.release.workflow, fields),

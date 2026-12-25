@@ -17,16 +17,16 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from zm_api import archives, cases, junk, preview, releases, tasks, uniques
+from zm_api import archives, cases, junk, preview, releases, tasks, triggers, uniques
 from zm_api.brand import SESSION_TTL, BrandOut, brand_out
 from zm_api.context import ClientCtx, Preview, Viewer, client_router
 from zm_api.errors import Forbidden, NotFound
 from zm_api.releases import ReleaseRow
 from zm_api.tasks_routes import FormOut
+from zm_api.triggers import TriggerOut
 from zm_schema import WorkflowV1, audience, flat_stage_models, flat_stages, group_id
-from zm_schema.blocks import stage_steps, tasks_in
 from zm_schema.locale import flow_icon, locale_of, plural_label, timezone_of
-from zm_schema.models import Apps, NavItem, Page, after_keys
+from zm_schema.models import Apps, NavItem, Page
 from zm_schema.semantics import stage_tasks
 from zm_schema.uniques import rules_for
 from zm_schema.versioning import upgrade
@@ -54,9 +54,8 @@ class UiStage(BaseModel):
     """Days a case may spend in the stage before it shows as overdue (S2-29)."""
     after: list[str] = []
     """Stage keys that must finish first (the flow map's arrows, #53)."""
-    milestones: dict[str, str] | None = None
-    """#409: of those, the stages it waits on for one step only: stage key -> the step's name;
-    null: none."""
+    triggers: list[TriggerOut] | None = None
+    """What it waits for, an arrow of the flow map each (issue 549); null: nothing."""
     via: str | None = None
     """The sub-flow use holding the stage, or None (S3-54)."""
     via_name: str | None = None
@@ -222,41 +221,24 @@ def ui_stages(workflow: Mapping[str, Any], flow: Mapping[str, Any]) -> list[UiSt
     """A flow's stages with each sub-flow use expanded (S3-54). A use has no node of its own, so
     its arrows move to the stages: what ran `after` the use follows the sub-flow's last stages,
     and the sub-flow's first stages follow what the use followed."""
-    flat = flat_stages(workflow, flow)
-    uses = {e["key"]: e for e in flow["stages"] if "use" in e}
-
-    def exits(use: str) -> list[str]:
-        inner = [s for s in flat if s["via"] == use]
-        return [
-            s["key"]
-            for s in inner
-            if not any(s["key"] in after_keys(o.get("after", [])) for o in inner)
-        ]
-
-    names = {t["id"]: t["name"] for st in flat for t in tasks_in(stage_steps(st)) if "id" in t}
-
-    out = []
-    for s in flat:
-        refs = [a for a in s.get("after", []) if not isinstance(a, str)]
-        after = after_keys(s.get("after", []))
-        if not after and s["via"]:
-            after = uses[s["via"]].get("after", [])
-        resolved = [k for a in after for k in (exits(a) if a in uses else [a])]
-        out.append(
-            UiStage(
-                key=s["key"],
-                name=s["name"],
-                department=s["department"],
-                sla_days=s.get("sla_days"),
-                after=resolved,
-                milestones={a["stage"]: names.get(a["step"], a["step"]) for a in refs} or None,
-                via=s["via"],
-                via_name=s["via_name"],
-                short=s.get("short"),
-                icon=s.get("icon"),
-            )
+    waits = triggers.of_flow(workflow, flow)
+    return [
+        UiStage(
+            key=s["key"],
+            name=s["name"],
+            department=s["department"],
+            sla_days=s.get("sla_days"),
+            after=list(
+                dict.fromkeys(k for t in waits[s["key"]] for x in t.any or [t] for k in x.stages)
+            ),
+            triggers=waits[s["key"]] or None,
+            via=s["via"],
+            via_name=s["via_name"],
+            short=s.get("short"),
+            icon=s.get("icon"),
         )
-    return out
+        for s in flat_stages(workflow, flow)
+    ]
 
 
 def visible_ui(

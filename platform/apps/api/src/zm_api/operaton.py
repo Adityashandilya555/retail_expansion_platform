@@ -44,7 +44,7 @@ _TASK_FIELDS = (
     "tenantId",
 )
 _STAMP = "%Y-%m-%dT%H:%M:%S.000+0000"  # the format Operaton reads and writes
-_NOT_FOUND = re.compile(r"Cannot find \w+ with id|No \w+ found with id")
+_NOT_FOUND = re.compile(r"Cannot find \w+ with id|No \w+ found with id|execution \S+ doesn't exist")
 
 
 def time_of(value: str) -> datetime:
@@ -537,13 +537,17 @@ class OperatonClient:
             return None
         return found.get("value")
 
-    async def variable_names(self, instance_id: str) -> set[str]:
-        """`GET /process-instance/{id}/variables`: the names of the variables it holds."""
+    async def values(self, instance_id: str) -> Json:
+        """`GET /process-instance/{id}/variables`: the variables it holds, by name."""
         path = f"process-instance/{_id(instance_id)}/variables"
         found = await self._call(
             "variable_names", "GET", path, params={"deserializeValues": "false"}
         )
-        return set(found)
+        return {k: v.get("value") for k, v in found.items()}
+
+    async def variable_names(self, instance_id: str) -> set[str]:
+        """The names of the variables it holds."""
+        return set(await self.values(instance_id))
 
     async def set_variables(self, instance_id: str, values: Mapping[str, Any]) -> None:
         """`POST /process-instance/{id}/variables` with `modifications`: set (or replace) variables
@@ -551,6 +555,18 @@ class OperatonClient:
         path = f"process-instance/{_id(instance_id)}/variables"
         body = {"modifications": variables(values)}
         await self._call("set_variables", "POST", path, json=body)
+
+    async def delete_variables(self, instance_id: str, names: list[str]) -> None:
+        """`POST /process-instance/{id}/variables` with `deletions` (issue 550)."""
+        path = f"process-instance/{_id(instance_id)}/variables"
+        await self._call("delete_variables", "POST", path, json={"deletions": names})
+
+    async def set_variable(self, instance_id: str, name: str, value: Any) -> None:
+        """`PUT /process-instance/{id}/variables/{name}`: one variable, for a write that may end
+        the instance (issue 548), where `set_variables` fails: it runs a second command on it
+        (AbstractPatchVariablesCmd.java:49 at v2.2.2)."""
+        path = f"process-instance/{_id(instance_id)}/variables/{_id(name)}"
+        await self._call("set_variable", "PUT", path, json=variables({name: value})[name])
 
     async def modify(self, instance_id: str, instructions: list[Json], annotation: str) -> None:
         """`POST /process-instance/{id}/modification` (#243): cancel and start activities of a
@@ -845,6 +861,11 @@ class OperatonClient:
     async def history_task(self, task_id: str) -> list[Json]:
         return await self._call("history_task", "GET", "history/task", params={"taskId": task_id})
 
+    async def history_tasks_of(self, instance_id: str, key: str) -> list[Json]:
+        """`GET /history/task` of one step in one process instance: assignee, endTime (#516)."""
+        params = {"processInstanceId": instance_id, "taskDefinitionKey": key}
+        return await self._call("history_tasks_of", "GET", "history/task", params=params)
+
     async def history_variables(
         self, instance_ids: list[str], names: list[str], *, max_results: int = 20000
     ) -> list[Json]:
@@ -1010,6 +1031,12 @@ class OperatonClient:
             "sortOrder": "asc",
         }
         return await self._paged("identity_link_log_after", "history/identity-link-log", params)
+
+    async def identity_link_log_of(self, task_id: str) -> list[Json]:
+        """Every link added to or deleted from one task, oldest first: it outlives the task, whose
+        end deletes its links without an entry (#516)."""
+        params = {"taskId": task_id, "sortBy": "time", "sortOrder": "asc"}
+        return await self._paged("identity_link_log_of", "history/identity-link-log", params)
 
     async def tasks_follow_up_before(self, at: datetime) -> list[Json]:
         """Open tasks whose follow-up (#250) has passed: they are due back with their holder."""

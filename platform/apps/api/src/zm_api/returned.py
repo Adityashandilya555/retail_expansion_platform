@@ -30,7 +30,7 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import approvals, reassign, tasks
+from zm_api import approvals, reassign, step_drafts, tasks
 from zm_api.context import ClientContext
 from zm_schema import forms as form_rules
 
@@ -156,9 +156,9 @@ async def _sent_back(conn: AsyncConnection, view: tasks.TaskView, after: datetim
     repairs = (
         await conn.execute(
             text(
-                "select r.stage, r.reason, r.by_kind, r.at, u.name from app.case_repairs r"
-                " left join app.users u on u.id = r.by_user"
-                " where r.case_id = :c and r.action in ('move', 'reopen') and r.at > :at"
+                "select r.action, r.stage, r.reason, r.by_kind, r.at, r.effects, u.name"
+                " from app.case_repairs r left join app.users u on u.id = r.by_user"
+                " where r.case_id = :c and r.action <> 'skip' and r.at > :at"
                 " order by r.at desc, r.id desc"
             ),
             {"c": view.case.id, "at": after},
@@ -173,8 +173,15 @@ async def _sent_back(conn: AsyncConnection, view: tasks.TaskView, after: datetim
     flow = tasks._flow(wf, view.case.flow)
     stages = [s["key"] for s in flow["stages"]] if flow else []
     here = stages.index(view.item.stage) if view.item.stage in stages else -1
+    via = flow["stages"][here].get("via") if flow and here >= 0 else None
     for r in repairs:
-        if r.stage in stages[: here + 1]:  # moved to its stage, or to one before it
+        # moved to its stage, or to one before it; or, issue 550, it was reopened, comes again
+        # after the step that was, or its stage started again
+        if (
+            (r.action != "step" and r.stage in stages[: here + 1])
+            or key in r.effects.get("steps", [])
+            or (via or view.item.stage) in r.effects.get("started", [])
+        ):
             name = "Owner" if r.by_kind == "owner" else r.name or tasks.UNKNOWN_PERSON
             found.append(By(name, r.at, r.reason))
             break
@@ -231,12 +238,16 @@ async def for_view(ctx: ClientContext, user_id: UUID, view: tasks.TaskView) -> R
         return Returned(earlier=await _round_before(ctx, view, step))
     async with ctx.db.connect() as conn:
         sent = await _sent(conn, view, key)
-        if sent is None:
+        unsent = await step_drafts.unsent(conn, user_id, view, sent.created_at if sent else None)
+        if sent is None and unsent is None:
             return Returned()
-        by = await _sent_back(conn, view, sent.created_at)
+        by = await _sent_back(conn, view, (sent.created_at if sent else unsent.updated_at))
         mode = _on_return(view)
         if mode == "empty":
             return Returned(by=by)
+        saved = dict(unsent.values) if unsent else {}
+        if sent is None:
+            return Returned(await _own_files(ctx, user_id, view, _openable(view, saved)), by=by)
         # another item's too, inside a for-each: only the item's own submission tells
         shared = sorted(set(view.form["schema"].get("properties", {})) - tasks.each_filled(wf, key))
         latest = mode == "latest_values"
@@ -246,7 +257,7 @@ async def for_view(ctx: ClientContext, user_id: UUID, view: tasks.TaskView) -> R
             else await _since(conn, view, shared, sent.created_at)
         )
     before = {k: v for k, v in sent.values.items() if not latest or k not in shared}
-    answers = await _own_files(ctx, user_id, view, _openable(view, before | newer))
+    answers = await _own_files(ctx, user_id, view, _openable(view, before | newer | saved))
     return Returned(
         answers, Earlier(sent.name or tasks.UNKNOWN_PERSON, sent.created_at, latest), by
     )

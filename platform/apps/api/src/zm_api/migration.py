@@ -63,6 +63,7 @@ from zm_api import (
     recheck,
     releases,
     repair,
+    step_gates,
     tasks,
 )
 from zm_api.context import ClientContext, OwnerCtx, owner_router
@@ -70,10 +71,26 @@ from zm_api.drafts import OwnedClient
 from zm_api.errors import ApiError, Conflict, NotFound, UnprocessableContent
 from zm_api.operaton import Json, OperatonClient, OperatonError
 from zm_api.releases import ReleaseRow
-from zm_compiler.compile import milestone_flag
+from zm_api.step_gates import activities
+from zm_compiler.compile import (
+    GATE_TURN,
+    milestone_flag,
+    step_ref,
+    trigger_marks,
+    trigger_state,
+)
 from zm_schema import approvals as policy
-from zm_schema.blocks import is_block, steps_in, tasks_in
-from zm_schema.models import StepRef, after_key
+from zm_schema.blocks import blocks_in, is_block, steps_in, tasks_in
+from zm_schema.models import (
+    StepRef,
+    after_any,
+    after_key,
+    after_needs,
+    after_step,
+    after_triggers,
+    enough_words,
+)
+from zm_schema.models import gated as gated_stage
 from zm_schema.rules import var as rule_var
 
 log = logging.getLogger("zm_api.migration")
@@ -197,34 +214,18 @@ def parallel_renames(old: ReleaseRow, new: ReleaseRow) -> dict[str, dict[str, st
     return out
 
 
-def activities(tree: Mapping[str, Any]) -> list[Json]:
-    """Every activity an instance is in now, below its root (the process itself): activity
-    instances and transition instances (an asynchronous continuation waiting to run)."""
-    out: list[Json] = []
-    for child in tree.get("childActivityInstances") or []:
-        out.append(child)
-        out.extend(activities(child))
-    out.extend(tree.get("childTransitionInstances") or [])
-    return out
-
-
 # --- milestone gates (#410) -------------------------------------------------------------------
-# A stage that waits for a step of another (#409) waits at a gate of its own, `after_<stage>`,
+# A stage that waits for a step of another (#409), or says what a failed trigger does (issue 546),
+# waits at a gate of its own, `after_<stage>` (`early_<stage>` when a start rule may start it),
 # which the main process starts with the case. A case started on a release without that gate has
 # no token there, and a move can't add one: the stage would never start. So the move starts the
 # gate itself once Operaton moved the case, and marks the milestones the case passed already.
 
-_ENDED = ("done", "skipped")
-
 
 def gated(workflow: Mapping[str, Any], flow_key: str) -> dict[str, list[Any]]:
-    """The flow's stages that wait for a step (#409), each with its `after`."""
+    """The flow's stages that wait at a gate of their own, each with its `after`."""
     flow = next((f for f in workflow.get("flows", []) if f.get("key") == flow_key), {})
-    return {
-        s["key"]: s["after"]
-        for s in flow.get("stages", [])
-        if any(not isinstance(a, str) for a in s.get("after", []))
-    }
+    return {s["key"]: s["after"] for s in flow.get("stages", []) if gated_stage(s)}
 
 
 def to_open(
@@ -242,17 +243,24 @@ def to_open(
     return [
         k
         for k in gated(new, flow_key)
-        if k not in before and not {f"after_{k}", f"call_{k}"} & at and marks.get(k) is None
+        if k not in before
+        and not {f"after_{k}", f"early_{k}", f"call_{k}", f"unmet_{k}"} & at
+        and marks.get(k) is None
     ]
 
 
 async def passed(
-    operaton: OperatonClient, code: str, main_key: str, refs: Iterable[Mapping[str, Any]]
+    operaton: OperatonClient,
+    code: str,
+    main_key: str,
+    refs: Iterable[StepRef | Mapping[str, Any]],
+    loops: Mapping[str, str] | None = None,
 ) -> dict[str, str]:
     """The milestone marks (#409) a case already earned on a release without them: its step
     completed, nothing of it is open (neither the step, sent back, nor its approval chain), and,
     when the milestone names one, with that outcome. A skipped step, or one its chain rejected,
-    earns none: the gate then waits for the step's stage to end, as #409's does."""
+    earns none: the gate then waits for the step's stage to end, as #409's does. In a for-each
+    (`loops`: its block's key), a mark of success takes every item, one of `ended` any."""
     refs = [StepRef.model_validate(r) for r in refs]
     if not refs:
         return {}
@@ -274,30 +282,76 @@ async def passed(
             )
             if not done or any(not a.get("endTime") for a in mine):
                 continue
+            block = (loops or {}).get(ref.step)
+            each = ref.needs != "ended"
+            if (
+                block is not None
+                and each
+                and not await _every_item(operaton, run["id"], block, mine, ref)
+            ):
+                continue
             # each approval of its chain that ran: its last answer (the one its gateway read)
             chain = sorted({str(a["activityId"]) for a in mine} - {ref.step})
             names = [f"{x}_outcome" for x in chain]
             if ref.outcome is not None:
                 names.append(f"{ref.step}_outcome")
-            said = {}
-            if names:
-                said = {
-                    v.get("name"): v.get("value")
-                    for v in await operaton.history_variables([run["id"]], names)
-                }
-            if any(said.get(f"{x}_outcome") != "approve" for x in chain):
+            said: dict[str, set[Any]] = {}  # one answer, but for an item's in a for-each
+            for v in await operaton.history_variables([run["id"]], names) if names else []:
+                said.setdefault(str(v.get("name")), set()).add(v.get("value"))
+            if not all(_said(said, x, "approve", each) for x in chain):
                 continue  # rejected (or the case's chain ended otherwise): as #409's marker
-            if ref.outcome is not None and said.get(f"{ref.step}_outcome") != ref.outcome:
+            if ref.outcome is not None and not _said(said, ref.step, ref.outcome, each):
                 continue
             out[milestone_flag(ref)] = "true"
             break
     return out
 
 
-def newly_gated(old: ReleaseRow, new: ReleaseRow, flow_key: str) -> dict[str, list[Any]]:
-    """`gated` in `new` and not in `old`: the stages whose gate a case moving between them lacks."""
-    before = gated(old.workflow, flow_key)
-    return {k: a for k, a in gated(new.workflow, flow_key).items() if k not in before}
+def _said(said: Mapping[str, set[Any]], step: str, want: str, each: bool) -> bool:
+    """Whether a step's answer was `want`: in every item of a for-each, or in one."""
+    found = said.get(f"{step}_outcome", set())
+    return found == {want} if each else want in found
+
+
+async def _every_item(
+    operaton: OperatonClient, run: str, block: str, mine: list[Json], ref: StepRef
+) -> bool:
+    """Whether a for-each has ended with `ref`'s step done in each of its items."""
+    bodies = await operaton.history_activities(run, "multiInstanceBody")
+    whole = [a for a in bodies if a.get("activityId") == f"{block}#multiInstanceBody"]
+    subs = await operaton.history_activities(run, "subProcess")
+    items = {a["id"] for a in subs if a.get("activityId") == block}
+    did = {a.get("parentActivityInstanceId") for a in mine if a["activityId"] == ref.step}
+    ended = bool(whole) and all(a.get("endTime") and not a.get("canceled") for a in whole)
+    return ended and bool(items) and items <= did
+
+
+def new_triggers(old: ReleaseRow, new: ReleaseRow, flow_key: str) -> dict[str, list[Any]]:
+    """`gated` in `new`, where `old` has no such gate or one that opens on something else: a case
+    may lack the gate, or a step's mark, or wait at it for what the move just decided."""
+    was, now = _conditions(old.workflow, flow_key), _conditions(new.workflow, flow_key)
+    return {k: a for k, a in gated(new.workflow, flow_key).items() if was.get(k) != now[k]}
+
+
+def _conditions(workflow: Mapping[str, Any], flow_key: str) -> dict[str, tuple[Any, Any]]:
+    """Per gated stage, what its gate's condition is made of: each trigger with what it needs, and
+    what a failed one does."""
+    flow = next((f for f in workflow.get("flows", []) if f.get("key") == flow_key), {})
+    version = workflow.get("schema_version")
+
+    def made_of(e: Any) -> Any:
+        if (some := after_any(e)) is not None:  # issue 547
+            return frozenset(map(made_of, some[0])), some[1]
+        return *trigger_marks(e, version), after_needs(e, version)
+
+    return {
+        s["key"]: (
+            set(map(made_of, s["after"])),
+            s.get("if_not_met") or "wait",
+        )
+        for s in flow.get("stages", [])
+        if gated_stage(s)
+    }
 
 
 @dataclass(frozen=True)
@@ -310,6 +364,9 @@ class Gates:
     """The milestone marks it sets first, so a gate whose steps are done passes at once."""
     waiting: dict[str, list[Any]]
     """Per stage, the `after` entries it still waits for."""
+    failed: dict[str, list[Any]] = field(default_factory=dict)
+    """Per stage, the entries that can't be met any more (issue 546): its `if_not_met` decides.
+    Also of a gate the case waits at already, whose condition the new release changed."""
 
 
 async def gates(
@@ -323,21 +380,80 @@ async def gates(
 ) -> Gates:
     """`to_open` and `passed` for one case from the engine's state now (`main`: its main
     instance, `tree` its activities): reading it again after the gates started finds none."""
-    after = newly_gated(old, new, flow_key)
+    after = new_triggers(old, new, flow_key)
     if not after:
         return Gates([], {}, {})
-    read = {*after, *(after_key(e) for a in after.values() for e in a)}
-    marks = {k: await operaton.variable(main, f"m_{k}") for k in sorted(read)}
+    version = new.workflow.get("schema_version")
+    read = {*(f"m_{k}" for k in after), *(n for a in after.values() for e in a
+                                          for n in trigger_marks(e, version))}  # fmt: skip
+    held: dict[str, Any] = {k: await operaton.variable(main, k) for k in sorted(read)}
+    marks = {k: held[f"m_{k}"] for k in after}
     stages = to_open(old.workflow, new.workflow, flow_key, tree, marks)
-    refs = [e for k in stages for e in after[k] if not isinstance(e, str)]
-    flags = await passed(operaton, code, new.process_keys.get(flow_key, ""), refs)
+    refs = [
+        step_ref(e, version)
+        for k in after
+        if marks[k] is None
+        for e in after_triggers(after[k])
+        if after_step(e) and held[trigger_marks(e, version)[2]] is None
+    ]
+    flags = await passed(
+        operaton, code, new.process_keys.get(flow_key, ""), refs, loops(new.workflow)
+    )
+    held |= flags
+    found: dict[str, dict[str, list[Any]]] = {"open": {}, "failed": {}, "met": {}}
+    for k in (k for k in after if marks[k] is None):
+        for e in after[k]:
+            found[trigger_state(e, held, version)].setdefault(k, []).append(e)
+    waiting = {k: found["open"].get(k, []) for k in stages}
+    return Gates(stages, flags, waiting, found["failed"])
 
-    def met(e: Any) -> bool:
-        if isinstance(e, str):
-            return marks.get(e) in _ENDED
-        return milestone_flag(StepRef.model_validate(e)) in flags or marks.get(e["stage"]) in _ENDED
 
-    return Gates(stages, flags, {k: [e for e in after[k] if not met(e)] for k in stages})
+def new_step_gates(old: ReleaseRow, new: ReleaseRow, flow_key: str) -> dict[str, list[Json]]:
+    """Issue 548: per stage of `new` that changed, its steps with a trigger of their own. A case
+    in it may lack the marks they read, or wait at a gate for what the move just decided."""
+    flow = next((f for f in old.workflow.get("flows", []) if f.get("key") == flow_key), {})
+    was = {s["key"]: s for s in flow.get("stages", [])}
+    return {
+        k: steps
+        for k, (stage, steps) in step_gates.waiting(new.workflow, flow_key).items()
+        if was.get(k) != stage
+    }
+
+
+async def step_flags(
+    operaton: OperatonClient,
+    new: ReleaseRow,
+    flow_key: str,
+    code: str,
+    main: str,
+    waits: Mapping[str, list[Json]],
+) -> dict[str, str]:
+    """The marks `new_step_gates` read that the case earned on a release without them."""
+    version = new.workflow.get("schema_version")
+    refs = [
+        step_ref(a, version)
+        for steps in waits.values()
+        for t in steps
+        for a in after_triggers(t["after"])
+        if after_step(a)
+    ]
+    held = {n: await operaton.variable(main, n) for n in sorted(map(milestone_flag, refs))}
+    refs = [r for r in refs if held[milestone_flag(r)] is None]
+    return await passed(
+        operaton, code, new.process_keys.get(flow_key, ""), refs, loops(new.workflow)
+    )
+
+
+def loops(workflow: Mapping[str, Any]) -> dict[str, str]:
+    """Each step inside a for-each, and the block's key."""
+    return {
+        x["id"]: b["key"]
+        for f in workflow.get("flows", [])
+        for s in f.get("stages", [])
+        for b in blocks_in(s.get("tasks"))
+        if "for_each" in b
+        for x in steps_in(b["steps"])
+    }
 
 
 def gate_notes(workflow: Mapping[str, Any], flow_key: str, found: Gates) -> list[str]:
@@ -347,17 +463,33 @@ def gate_notes(workflow: Mapping[str, Any], flow_key: str, found: Gates) -> list
     stages = {s["key"]: s for s in flow.get("stages", [])}
 
     def words(e: Any) -> str:
-        if isinstance(e, str):
-            return str(stages.get(e, {}).get("name", e))
-        stage = stages.get(e["stage"], {})
+        if (some := after_any(e)) is not None:  # issue 547
+            return f"{enough_words(some[1])} ({', '.join(map(words, some[0]))})"
+        stage = stages.get(after_key(e), {})
+        name = str(stage.get("name", after_key(e)))
+        if not after_step(e):
+            return name
         step = next((t for t in tasks_in(stage.get("tasks")) if t["id"] == e["step"]), {})
-        said = f"{stage.get('name', e['stage'])}'s {step.get('name', e['step'])}"
+        said = f"{name}'s {step.get('name', e['step'])}"
         return said + (f" ({e['outcome']})" if e.get("outcome") else "")
 
     out = []
-    for k in found.stages:
+    for k in dict.fromkeys([*found.stages, *found.failed]):
         name = stages.get(k, {}).get("name", k)
+        how = stages.get(k, {}).get("if_not_met")
         waiting = [words(e) for e in found.waiting.get(k, [])]
+        failed = [words(e) for e in found.failed.get(k, [])]
+        if failed and how != "start":  # issue 546
+            why = f"{', '.join(failed)} can't succeed any more"
+            then = {
+                "skip": f"{name} will be skipped",
+                "wait": f"{name} will wait until someone starts it",
+                None: f"{name} will wait until someone starts it",
+            }
+            out.append(
+                f"{why}: {'the move rejects the case' if isinstance(how, dict) else then[how]}"
+            )
+            continue
         when = (
             f"once {', '.join(waiting)} {'is' if len(waiting) == 1 else 'are'} done"
             if waiting
@@ -374,20 +506,32 @@ async def open_gates(
     to `new`; returns the stages it opened. Idempotent: a gate started, or a stage started or
     marked, needs nothing, so a second call (a retried pass) opens nothing twice. One
     modification is one transaction: refused, it changes nothing."""
-    if not newly_gated(old, new, flow_key):  # most moves: no engine read
+    waits = new_step_gates(old, new, flow_key)
+    if not new_triggers(old, new, flow_key) and not waits:  # most moves: no engine read
         return []
     tree = await operaton.activity_instances(main)
     found = await gates(operaton, old, new, flow_key, code, main, tree)
+    first: dict[str, Any] = dict(found.flags)
+    first |= await step_flags(operaton, new, flow_key, code, main, waits)
+    # raised, so a gate the case already waits at reads its new condition now (issue 546)
+    first[GATE_TURN] = int(await operaton.variable(main, GATE_TURN) or 0) + 1
+    await operaton.set_variables(main, first)
+    if waits:
+        key = new.process_keys.get(flow_key, "")
+        await step_gates.wake(operaton, new.workflow, flow_key, key, main, moved=True)
     if not found.stages:
         return []
-    if found.flags:
-        await operaton.set_variables(main, found.flags)
+    flow = next(f for f in new.workflow["flows"] if f["key"] == flow_key)
+    early = {(r.get("opens") or {}).get("stage") for r in flow.get("start_rules") or []}
     starts: list[Json] = [
-        {"type": "startBeforeActivity", "activityId": f"after_{k}"} for k in found.stages
+        {
+            "type": "startBeforeActivity",
+            "activityId": f"early_{k}" if k in early else f"after_{k}",
+        }
+        for k in found.stages
     ]
-    await operaton.modify(
-        main, starts, f"Moved to v{new.version}: {', '.join(found.stages)} now wait for a step"
-    )
+    names = ", ".join(found.stages)
+    await operaton.modify(main, starts, f"Moved to v{new.version}: {names} now wait for a step")
     return found.stages
 
 
@@ -895,7 +1039,7 @@ async def _assess(
     if any(s.get("cleanup") for s in flow.get("stages", [])):  # issue 247
         status = str(await operaton.variable(case.process_instance_id, "case_status") or "")
         # its compensation is under way: nothing to map it to (`closed`: a person closed it, #526)
-        if status.startswith("clos"):
+        if status.startswith(("clos", "rejecting")):
             out.block(
                 "finishes",
                 "It is closing; it ends once its cleanup is done",
@@ -1823,18 +1967,27 @@ async def get_repair_stages(
     return await repair.stages(ctx, code)
 
 
+@routes.get(REPAIR + "/steps")
+async def get_repair_steps(
+    client_id: UUID, code: str, ctx: OwnedClient, owner: OwnerCtx
+) -> list[repair.RepairStepOut]:
+    """The steps of the case a repair can reopen now, one by one."""
+    return await repair.steps(ctx, owner.owner_id, "owner", code)
+
+
 @routes.get(REPAIR + "/preview")
 async def get_repair_preview(
     client_id: UUID,
     code: str,
     ctx: OwnedClient,
     owner: OwnerCtx,
-    action: Literal["move", "skip", "reopen"],
+    action: repair.Action,
     stage: str,
     branches: Annotated[list[str] | None, Query()] = None,
+    step: str | None = None,
 ) -> repair.RepairPreviewOut:
     """What a repair would cancel and start; changes nothing."""
-    return await repair.preview(ctx, owner.owner_id, "owner", code, action, stage, branches)
+    return await repair.preview(ctx, owner.owner_id, "owner", code, action, stage, branches, step)
 
 
 @routes.post(REPAIR)
