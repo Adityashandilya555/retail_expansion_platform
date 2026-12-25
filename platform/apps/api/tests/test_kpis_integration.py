@@ -211,7 +211,10 @@ def test_a_sum_reads_each_open_cases_latest_amount(seeded: dict[str, uuid.UUID])
             " select id, %s, %s::jsonb, release_version, %s from app.cases where id = %s",
             field, json.dumps(value), at - timedelta(minutes=minutes), case,
         )  # fmt: skip
-    sql("update app.cases set status_key = 'signed' where id = %s", seeded["b"])
+    sql(
+        "update app.cases set status_key = 'signed', status_label = 'LOI signed' where id = %s",
+        seeded["b"],
+    )
     for case in seeded.values():  # both run
         sql(
             "insert into operaton.act_hi_procinst (id_, proc_inst_id_, root_proc_inst_id_,"
@@ -243,7 +246,10 @@ def test_a_sum_reads_each_open_cases_latest_amount(seeded: dict[str, uuid.UUID])
     now = datetime.now(UTC)
     [out] = kpis.compute(wf, [kpi], facts.only(codes), now)
     assert (out.value, out.unit) == (300_000, "currency")
-    assert [(g.label, g.value) for g in out.groups] == [("Signed", 200_000), ("No status", 100_000)]
+    assert [(g.label, g.value) for g in out.groups] == [
+        ("LOI signed", 200_000),
+        ("No status", 100_000),
+    ]
 
 
 def test_only_zm_api_may_call_it() -> None:

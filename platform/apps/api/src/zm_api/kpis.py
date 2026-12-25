@@ -81,6 +81,8 @@ class CaseSpan:
     """The key of its business status now (#231)."""
     release: int | None = None
     """The release it is on."""
+    status_label: str | None = None
+    """What that status was called when the case got it, as the case list shows it."""
 
 
 @dataclass(frozen=True)
@@ -365,13 +367,10 @@ def split(
                 groups.setdefault(r.case, set()).add(d)
     elif by == "status":
         none = "No status"
-        names = {}  # grouped by label: two flows may use one key for different statuses
-        called = {
-            (f["key"], s["key"]): s["label"]
-            for f in workflow["flows"]
-            for s in f.get("statuses") or []
-        }
-        groups = {c.case: {called.get((c.flow, c.status), c.status)} for c in ix.cases if c.status}
+        # grouped by the label each case has: two flows may use one key for different statuses, and
+        # a release may have renamed or dropped one since
+        names = {}
+        groups = {c.case: {c.status_label or c.status} for c in ix.cases if c.status}
     else:
         none = "Not filled in"
         options = workflow["fields"][by["field"]].get("options") or []
@@ -633,7 +632,7 @@ async def load_facts(conn: AsyncConnection, fields: Collection[str] = ()) -> Fac
         await conn.execute(
             text(
                 "select c.code, v.flow_key, c.created_at, v.ended_at, c.archived_at, c.status_key,"
-                " c.release_version"
+                " c.release_version, c.status_label"
                 " from app.wh_v1_cases('-infinity') v join app.cases c on c.id = v.case_id"
                 " where c.deleting_at is null"
             )
@@ -654,7 +653,7 @@ async def load_facts(conn: AsyncConnection, fields: Collection[str] = ()) -> Fac
             values.setdefault((code, key), []).append((at, value))
     return Facts(
         deleted=[Counted(r[0], r[1], r[2], r[3]) for r in kept],
-        cases=[CaseSpan(r[0], r[1], r[2], r[3], r[4], r[5], r[6]) for r in spans],
+        cases=[CaseSpan(*r) for r in spans],
         runs=[Run(r[0], r[1], r[2], r[3], r[4], r[5]) for r in runs],
         pauses=await pauses.by_code(conn),
         values=values,
