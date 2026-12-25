@@ -13,10 +13,10 @@ from __future__ import annotations
 import itertools
 import math
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from graphlib import CycleError, TopologicalSorter
-from typing import Any
+from typing import Any, TypeGuard
 
 from zm_schema.conditions import LIST, NUMBER, TEXT, evaluate, fields_of, leaves
 from zm_schema.errors import Error, join
@@ -59,6 +59,7 @@ from zm_schema.models import (
     WorkflowV1,
     after_any,
     after_key,
+    after_keys,
     after_triggers,
 )
 from zm_schema.rules import default_row
@@ -74,6 +75,13 @@ from zm_schema.semantics import (
 
 TRIES = 4000
 """At most this many sets of sample values are tried for a rule; past it, it may hold."""
+
+STEPS = 3000
+"""At most this many places are tried to find a case that a route sends back for good (issue 487);
+past it, the route is left alone."""
+
+WORK = 20_000
+"""At most this many sets of values are tried in that search, all its places together."""
 
 Node = tuple[Any, ...]
 Guard = tuple[Any, ...]
@@ -108,6 +116,28 @@ def dead(doc: Mapping[str, Any]) -> Dead:
         return _Reach(wf).dead()
     except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
         return Dead()
+
+
+def endless(wf: WorkflowV1) -> Iterator[tuple[str, str]]:
+    """Issue 487: each route back no case gets out of, by the JSON path of its `to`, with the step
+    it goes back to. For a document with no other error."""
+    if not any(
+        isinstance(t, Task) and t.route
+        for f in [*wf.flows, *wf.subflows.values()]
+        for s in f.stages
+        if isinstance(s, Stage)
+        for t in _walk([*s.tasks, *s.cleanup])
+    ):
+        return
+    reach = _Reach(wf)
+    for u in reach.units:
+        at = {id(t): tp for t, tp, _ in stage_tasks(u.stage, u.at)}
+        for g in (u.graph, _Graph(u.stage.cleanup, [], reach.sets)):
+            for t in g.steps.values():
+                if isinstance(t, Task) and not t.outcomes:  # with buttons, a person picks the way
+                    for i, r in enumerate(t.route):
+                        if reach.endless(u, g, t, i):
+                            yield join(at[id(t)], "route", i, "to"), r.to
 
 
 Entry = Stage | SubflowUse | Task
@@ -361,6 +391,8 @@ class _Graph:
         """The steps in a for-each that may stop before its last item (`until`)."""
         self.never: set[Guard] | None = None
         """The guards no case passes; None until they are worked out."""
+        self.over: dict[Any, str] = {}
+        """Per for-each block, the list it goes through."""
         self.sets = sets
         self.all = sets.of(items)
         self.jumpable = {t.id for t in _walk(items) if isinstance(t, Task)}
@@ -399,6 +431,7 @@ class _Graph:
                 self._decision(it, after, given, beside, partners, shared=shared)
             elif isinstance(it, ForEachBlock):
                 end = ("lane", it.key, 0)
+                self.over[it.key] = it.for_each
                 self._edge(here, _entry(it.steps[0]))
                 f = self.sets.wf.fields.get(it.for_each)
                 guard = None
@@ -530,10 +563,8 @@ class _Graph:
             guard = ("route", t.id, "otherwise" if oid is None else f"{oid}:otherwise")
             self.guards[guard] = failed, _Place(do, given)
             self._edge(do, after if to is None else self._to(to), guard)
-        late = t.sla.on_breach if t.sla else None
-        if late is not None and late.do != "outcome":  # that one's way is its button's
-            to = self._straight(late.to) if late.to else END if late.do == "end_stage" else CLOSE
-            self._edge(do, to)
+        if (late := self.late(t)) is not None:
+            self._edge(do, late)
         if t.approval is None:
             return
         self._edge(appr, ms)
@@ -552,6 +583,13 @@ class _Graph:
         for at, breach in breaches(t):
             if at != "sla.on_breach" and breach.do in ("end_stage", "reject_case", "close_case"):
                 self._edge(appr, END if breach.do == "end_stage" else CLOSE)
+
+    def late(self, t: Task) -> Node | None:
+        """Where the task's own deadline sends the case; None: nowhere, or where a button does."""
+        late = t.sla.on_breach if t.sla else None
+        if late is None or late.do == "outcome":
+            return None
+        return self._straight(late.to) if late.to else END if late.do == "end_stage" else CLOSE
 
     def reach(
         self,
@@ -670,7 +708,9 @@ class _Unit:
     before: list[Stage]
     """The stages every case has finished (or skipped) when this one starts."""
     beside: frozenset[str]
-    """What stages that may run at the same time change."""
+    """What stages not surely over before this one change."""
+    during: frozenset[str]
+    """Of those, what may change while this one runs: not by stages that wait for it."""
     graph: _Graph
 
 
@@ -743,18 +783,22 @@ class _Reach:
                 self.own[id(t)], self.home[id(t)] = own, st
             ended = ancestors_ended(own, st.key, early) if st.key not in early else set()
             before = [s for k in ended if isinstance(s := own[k], Stage)]
-            others = [s for k, s in own.items() if k != st.key and k not in ended]
-            changed = self._changes(others)
+            others = {k: s for k, s in own.items() if k != st.key and k not in ended}
+            extra: frozenset[str] = frozenset()
             for f in users if scope.startswith("subflows.") else []:
-                changed |= self._changes(f.stages)  # what the calling flow does is not placed
+                extra |= self._changes(f.stages)  # what the calling flow does is not placed
             for f in users:
-                changed |= self.sets.of(b.step for b in f.broadcasts)
-            changed |= self.sets.of(w.then.add_step for w in st.watch if w.then.add_step)
+                extra |= self.sets.of(b.step for b in f.broadcasts)
+            extra |= self.sets.of(w.then.add_step for w in st.watch if w.then.add_step)
+            changed = extra | self._changes(others.values())
+            during = extra | self._changes(
+                s for k, s in others.items() if st.key not in ancestors_ended(own, k, early)
+            )
             given: list[tuple[Holds, frozenset[str]]] = []
             if st.run_if is not None:
                 given.append(((st.run_if, True), self.sets.of(st.tasks) | changed))
             graph = _Graph(st.tasks, given, self.sets)
-            unit = _Unit(st, join(base, si), scope, users, before, frozenset(changed), graph)
+            unit = _Unit(st, join(base, si), scope, users, before, changed, during, graph)
             self.units.append(unit)
             self.by_stage[id(st)] = unit
 
@@ -768,6 +812,71 @@ class _Reach:
                 steps = [w.then.add_step for w in s.watch if w.then.add_step]
                 out |= self.sets.of([*s.tasks, *steps])
         return out
+
+    def endless(self, u: _Unit, graph: _Graph, t: Task, route: int) -> bool:
+        """Whether a case this route sends back comes round again for good: nothing on the way
+        round, or beside it, changes what the rule reads (or the rules tried before it), and there
+        is no other way out. A button is one, and so is this step's deadline when it ends the
+        stage; a rule, or a watch that ends the stage, only when what it reads can change. Closing
+        the case is none. It takes a case to show it: a route that none is found to take, again
+        and again, is left alone.
+        """
+        at, do = _entry(t), ("do", t.id)
+        to = ("in", t.route[route].to)
+        order = list(graph.steps)
+        if to[1] not in graph.steps or order.index(to[1]) > order.index(t.id):
+            return False
+        self._prune(u, graph)
+        gone = ("route", t.id, route) in (graph.never or ()) or do not in graph.reach()
+        if gone or not self._run(u)[0]:
+            return False
+        if to != at and do not in graph.reach(to, pruned=False):
+            return False
+        # what a case passes on its way back to `t`, from the route or from its deadline
+        late = graph.late(t)
+        ahead = graph.reach(to, {do}, pruned=False)
+        if late is not None:
+            ahead = ahead | graph.reach(late, {do}, pruned=False)
+        loop = {n for n in ahead if do in graph.reach(n, pruned=False)} | {do}
+        if late is not None and late not in loop and END in graph.reach(late, pruned=False):
+            return False
+        inside = [s for n in loop if (s := graph.steps.get(n[1])) is not None]
+        changed = self.sets.of([*inside, *graph.partners[t.id]]) | u.during
+        changed -= {  # looked up again, the same inputs give the same answer
+            f"rule:{s.rule}"
+            for s in inside
+            if isinstance(s, RuleStep) and not changed & set(self.wf.rules[s.rule].inputs)
+        }
+
+        # where a person chooses, even when a route then takes the button (issue 496)
+        pressed = {("do", s.id) for s in inside if isinstance(s, Task) and s.outcomes}
+
+        def fixed(rules: Iterable[Condition]) -> bool:
+            found = [leaf for c in rules for leaf in leaves(c)]
+            reads = {n for x in found for n in _names(x)}
+            unknown = {n for n in reads if ":" not in n and n not in self.wf.fields}
+            return not (unknown or reads & changed or any(isinstance(x, LegacyRule) for x in found))
+
+        if any(w.then.end_stage and not fixed([w.when]) for w in u.stage.watch):
+            return False
+        if not fixed(r.when for r in t.route[: route + 1]):
+            return False
+        # ways out whose rules never change: they must not hold for the case that goes round
+        shut = [[(w.when, True)] for w in u.stage.watch if w.then.exits and fixed([w.when])]
+        for n in loop - {do}:
+            edges, step = graph.edges.get(n, []), graph.steps.get(n[1])
+            if _unmet(step, n) and not any(self.fails(step, a) for a in step.after):
+                edges = edges[1:]  # its trigger is always met
+            for b, g in edges:
+                if b in loop:
+                    continue
+                known = n not in pressed and g in graph.guards
+                if known and fixed(c for c, _ in graph.guards[g][0]):  # type: ignore[index]
+                    shut.append(graph.guards[g][0])  # type: ignore[index]
+                elif END in graph.reach(b, pruned=False):
+                    return False
+        holds = graph.guards["route", t.id, route][0]
+        return any(_Trip(self, u, f, graph, do, holds, shut).found() for f in u.users)
 
     # --- what is dead ---
 
@@ -1207,6 +1316,299 @@ class _Reach:
             for pick in itertools.product(*picks)
             if starts(pick)
         ]
+
+
+class _Trip:
+    """Looks for one case that starts and gets to a task's routes with `holds` true and none of
+    `shut` (issue 487). A field gets one value for the whole case, whenever a form fills it; the
+    value is picked when first needed. What it can't follow (a total, a computed or a sometimes
+    hidden field, a value a step beside may have filled) is no way there, so it may miss a case but
+    never makes one up."""
+
+    def __init__(
+        self,
+        r: _Reach,
+        u: _Unit,
+        flow: Flow,
+        graph: _Graph,
+        goal: Node,
+        holds: list[Holds],
+        shut: list[list[Holds]],
+    ) -> None:
+        self.r, self.u, self.goal, self.holds, self.shut = r, u, goal, holds, shut
+        self.flow = flow
+        entries = r.wf.subflows[u.scope[9:]].stages if u.scope[:9] == "subflows." else flow.stages
+        self.own = {s.key: s for s in entries}
+        before = sorted(u.before, key=lambda s: len(ancestors_ended(self.own, s.key, set())))
+        self.walks = [(r.by_stage[id(s)], r.by_stage[id(s)].graph) for s in before]
+        self.walks.append((u, u.graph))
+        if graph is not u.graph:  # its cleanup, once it has ended
+            self.walks.append((u, graph))
+        rules = [c for hs in (holds, *shut) for c, _ in hs]
+        rules += [c for _, g in self.walks for hs, _ in g.guards.values() for c, _ in hs]
+        for unit, _ in self.walks:
+            rules += [unit.stage.run_if] if unit.stage.run_if is not None else []
+            rules += [w.when for w in unit.stage.watch if w.then.exits]
+        found = [x for c in rules for x in leaves(c)]
+        self.tests = [x for x in found if isinstance(x, FieldCondition)]
+        for step in [x for _, g in self.walks for x in g.steps.values()]:
+            if isinstance(step, RuleStep):
+                for row in r.wf.rules[step.rule].rows:
+                    self.tests += self._cells(step.rule, row)
+        self.groups = [x for x in found if isinstance(x, InitiatorAtLeastRule | InitiatorInRule)]
+        self.picks: dict[str, list[Any]] = {}
+        self.work = WORK
+        self.odd = {  # not always asked for, or always left out: no telling what a case holds
+            k
+            for k, f in r.wf.fields.items()
+            if f.hidden or f.visible_if or f.required_if or f.type in ("computed", "lookup")
+        }
+        for form in r.wf.forms.values():
+            for s in form.sections:
+                if s.visible_if or s.required_if or s.hidden_below_level or s.visible_to:
+                    self.odd |= {c.field for row in s.rows for c in row}
+
+    def _cells(self, rule: str, row: Any) -> list[FieldCondition]:
+        inputs = self.r.wf.rules[rule].inputs
+        return [
+            FieldCondition(field=k, op=c.op, value=c.value)
+            for k, c in zip(inputs, row.when, strict=True)
+            if c.op != "any"
+        ]
+
+    def _picks(self, name: str) -> list[Any]:
+        """The values to try for a field, None: left empty; or for the initiator's groups."""
+        if name == "initiator_groups":
+            return self.r._groups(replace(self.u, users=[self.flow]), self.groups)
+        if name in self.odd:
+            return []
+        f = self.r.wf.fields[name]
+        checks = f.validate_
+        out = _samples(name, self.r.wf.fields, self.tests)
+        if f.options_from is not None or (checks and (checks.min_date or checks.max_date)):
+            out = []  # rows and days that move
+        elif f.type == "rating":
+            out = [v for v in out if v in (1, 2, 3, 4, 5)]
+        elif f.type == "percent":  # 0 to 100 unless it says so
+            low = checks.min if checks and checks.min is not None else 0
+            high = checks.max if checks and checks.max is not None else 100
+            out = [v for v in out if low <= v <= high]
+        elif f.type in TEXT and checks:
+            least, most = checks.min_length or 0, checks.max_length
+            # a pattern isn't run: this one may be broken, or take for ever
+            out = [v for v in out if least <= len(v) <= (most or len(v)) and not checks.pattern]
+        elif f.type in LIST:  # "…" stands for an option no rule names
+            real = [o.id for o in f.options or []]
+            spare = next((o for o in real if o not in _literals(self.tests, name)), None)
+            tried = [[spare if v == "\u2026" else v for v in x] for x in out]
+            out = [x for x in tried if all(v in real for v in x)]
+        return out if name in self.r.required else [None, *out]
+
+    def _reads(self, holds: Iterable[Holds]) -> list[str]:
+        """The fields (and the initiator's groups) the rules read; ValueError when one can't be
+        followed."""
+        out: list[str] = []
+        for x in (x for c, _ in holds for x in leaves(c)):
+            if isinstance(x, SumCondition | CountCondition | LegacyRule):
+                raise ValueError("not one it can follow")
+            if isinstance(x, InitiatorAtLeastRule | InitiatorInRule):
+                out.append("initiator_groups")
+            out += fields_of(x)
+        return out
+
+    def _known(
+        self, case: dict[str, Any], has: frozenset[str], murky: frozenset[str], names: list[str]
+    ) -> Iterator[dict[str, Any]]:
+        """`case` with a value for each of `names` a form filled already, in every way."""
+        if any(n in murky and n not in has for n in names):
+            return
+        new = [n for n in dict.fromkeys(names) if n in has and n not in case]
+        for n in new:
+            if n not in self.picks:
+                self.picks[n] = self._picks(n)
+        for values in itertools.product(*(self.picks[n] for n in new)):
+            self.work -= 1
+            if self.work < 0:
+                raise ValueError("too many values to try")
+            yield case | dict(zip(new, values, strict=True))
+
+    def _hold(self, holds: list[Holds], case: dict[str, Any], has: frozenset[str]) -> bool:
+        seen = {k: v for k, v in case.items() if k in has}
+        return all(evaluate(c, seen, self.r.types, self.r.levels) is want for c, want in holds)
+
+    def _met(self, entry: Entry, case: Mapping[str, Any]) -> bool | None:
+        """Whether the triggers of `entry` are met in this case; None: it can't tell."""
+        each = [self._one(entry, a, case) for a in entry.after]
+        return False if False in each else None if None in each else True
+
+    def _one(self, entry: Entry, a: Trigger | AnyTrigger, case: Mapping[str, Any]) -> bool | None:
+        if not self.r.fails(entry, a):
+            return True
+        if isinstance(a, AnyTrigger):
+            each = [self._one(entry, x, case) for x in a.any]
+            if each.count(True) >= a.at_least:
+                return True
+            return False if each.count(False) > len(each) - a.at_least else None
+        ended = case.get(f"{after_key(a)}_result")
+        return None if ended is None or isinstance(a, StepRef) else ended == "completed"
+
+    def found(self) -> bool:
+        try:
+            return self._found()
+        except (ValueError, OverflowError):  # a rule or a field it can't follow; a mistake shows
+            return False
+
+    def _found(self) -> bool:
+        r, last = self.r, len(self.walks) - 1
+        if last and self.walks[-1][0] is self.walks[-2][0]:  # a cleanup: does it ever run
+            if len(self.u.users) > 1 or not r._undone(self.u):
+                return False
+        for v, g in self.walks:
+            r._prune(v, g)
+        has = frozenset({"initiator_groups", *r.sets.form(self.flow.start.form)})
+        murky: frozenset[str] = frozenset()
+        if self.u.scope.startswith("subflows."):  # what the calling flow does before is not placed
+            murky |= r._changes(self.flow.stages)
+        earlier, walked = [self.u.stage.key], {v.stage.key for v, _ in self.walks}
+        for k in earlier:  # a sub-flow, or a stage that may be only partly done
+            entry = self.own[k]
+            steps = [t for _, t in _step_triggers(entry, "")]  # what they wait for too (548)
+            keys = after_keys(a for e in (entry, *steps) for a in e.after)
+            earlier += [a for a in dict.fromkeys(keys) if a in self.own and a not in earlier]
+        murky |= r._changes(self.own[k] for k in earlier if k not in walked)
+        # what the route reads first, so that a wrong value is dropped before the way there
+        needs = self._reads([h for hs in (self.holds, *self.shut) for h in hs])
+        every = frozenset(needs)
+        firsts = list(itertools.islice(self._known({}, every, frozenset(), needs), TRIES))
+        firsts.sort(key=lambda c: self._hold(self.holds, c, every))  # taken from the end
+        todo: list[Any] = [(0, ("begin",), c, has, murky) for c in firsts]
+        seen: set[Any] = set()
+        for _ in range(STEPS):
+            if not todo:
+                return False
+            i, node, case, has, murky = at = todo.pop()
+            if (key := (i, node, repr(sorted(case.items())), has, murky)) in seen:
+                continue
+            seen.add(key)
+            if node == self.goal and i == last:
+                if self._goes_round(case, has, murky):
+                    return True
+            todo += self._next(*at)
+        return False
+
+    def _goes_round(self, case: dict[str, Any], has: frozenset[str], murky: frozenset[str]) -> bool:
+        rules = [self.holds, *self.shut]
+        names = {n for hs in rules for c, _ in hs for x in leaves(c) for n in _names(x)}
+        tables = {n for n in names if n.startswith("rule:")}
+        if names & (murky - has) or tables - has:
+            return False
+        return self._hold(self.holds, case, has) and not any(
+            self._hold(hs, case, has) for hs in self.shut
+        )
+
+    def _next(
+        self, i: int, node: Node, case: dict[str, Any], has: frozenset[str], murky: frozenset[str]
+    ) -> Iterator[tuple[int, Node, dict[str, Any], frozenset[str], frozenset[str]]]:
+        """Where the case can go from `node`, with what it holds there."""
+        (u, graph), cleanup = self.walks[i], i > 0 and self.walks[i][0] is self.walks[i - 1][0]
+        result = f"{u.stage.key}_result"
+        if node == ("begin",):
+            met = cleanup or self._met(u.stage, case)
+            if not met and u.stage.if_not_met not in ("start", "wait"):
+                if met is False and u.stage.if_not_met == "skip" and i + 1 < len(self.walks):
+                    yield i + 1, ("begin",), case | {result: "skipped"}, has | {result}, murky
+                return
+            if u.stage.run_if is None or cleanup:
+                yield from self._enter(i, graph.first, case, has, murky)
+                return
+            for x in leaves(u.stage.run_if):
+                if isinstance(x, StageRule) and f"{x.stage}_result" not in has:
+                    return
+                if set(_names(x)) & (murky - has):
+                    return
+            for c in self._known(case, has, murky, self._reads([(u.stage.run_if, True)])):
+                if self._hold([(u.stage.run_if, True)], c, has):
+                    yield from self._enter(i, graph.first, c, has, murky)
+                elif i + 1 < len(self.walks) and self.walks[i + 1][0] is not u:
+                    yield i + 1, ("begin",), c | {result: "skipped"}, has | {result}, murky
+            return
+        step = graph.steps.get(node[1]) if len(node) > 1 else None
+        edges = graph.edges.get(node, [])
+        if step is not None and not isinstance(step, Task):
+            edges = edges[:1]  # it did what it is for
+        if isinstance(step, Task) and node[0] == "in" and step.after:
+            met = self._met(step, case)
+            if not met and step.if_not_met not in ("start", "wait"):
+                edges = edges[:1] if met is False and step.if_not_met == "skip" else []
+            elif _unmet(step, node):
+                edges = edges[1:]
+        if step is None and (items := graph.over.get(node[-1])) is not None:
+            if items not in has or items in case and case[items] is None:
+                edges = edges[1:]  # no item to go through
+        for to, g in edges:
+            if to == CLOSE or g in (graph.never or ()):
+                continue
+            holds = graph.guards[g][0] if g in graph.guards else []
+            if any(isinstance(x, SumCondition | CountCondition | LegacyRule)
+                   for c, _ in holds for x in leaves(c)):  # fmt: skip
+                continue
+            read = {n for c, _ in holds for x in leaves(c) for n in _names(x)}
+            if read & (murky - has):
+                continue
+            now, had, dim = case, has, murky
+            if isinstance(step, Task) and step.outcomes and node[0] == "do" and g is not None:
+                pressed = step.route[g[2]].outcome if isinstance(g[2], int) else g[2][:-10]
+                now, had = case | {f"{step.id}_outcome": pressed}, has | {f"{step.id}_outcome"}
+            if g is not None and g[0] == "not":  # what the lanes beside it fill
+                dim = murky | graph.all
+            for c in self._known(now, had, dim, self._reads(holds)):
+                if not self._hold(holds, c, had):
+                    continue
+                if to != END:
+                    yield from self._enter(i, to, c, had, dim)
+                elif i + 1 < len(self.walks):
+                    ended = "rejected" if node[0] == "appr" else "completed"
+                    exits = [w.when for w in u.stage.watch if w.then.exits]
+                    for d in self._known(c, had, dim, self._reads((w, True) for w in exits)):
+                        if not any(self._hold([(w, True)], d, had) for w in exits):
+                            yield i + 1, ("begin",), d | {result: ended}, had | {result}, dim
+
+    def _enter(
+        self, i: int, node: Node, case: dict[str, Any], has: frozenset[str], murky: frozenset[str]
+    ) -> Iterator[tuple[int, Node, dict[str, Any], frozenset[str], frozenset[str]]]:
+        """The case at `node`, with what is filled there."""
+        graph, sets = self.walks[i][1], self.r.sets
+        step = graph.steps.get(node[1]) if len(node) > 1 else None
+        if step is None or (isinstance(step, Task) and node[0] != "do"):
+            yield i, node, case, has, murky
+            return
+        murky |= sets.of(graph.partners[step.id])
+        fills = sets.of([step])
+        if isinstance(step, StartCaseStep) and step.start_case.wait:
+            for how in ("completed", "rejected", "withdrawn"):
+                name = f"{step.id}_outcome"
+                yield i, node, case | {name: how}, has | fills | {name}, murky
+            return
+        if not isinstance(step, RuleStep):
+            yield i, node, case, has | fills, murky
+            return
+        table = self.r.wf.rules[step.rule]
+        for c in self._known(case, has, murky, list(table.inputs)):
+            for row in table.rows:
+                if self._hold([(x, True) for x in self._cells(step.rule, row)], c, has):
+                    out = {f"{step.rule}__{o}": v for o, v in row.then.items()}
+                    yield i, node, c | out, has | fills | set(out), murky
+                    break
+
+
+def _unmet(step: Any, node: Node) -> TypeGuard[Task]:
+    """Whether the first edge from `node` is the way of a step whose trigger failed (issue 548)."""
+    return (
+        isinstance(step, Task)
+        and node[0] == "in"
+        and bool(step.after)
+        and (step.if_not_met == "skip" or isinstance(step.if_not_met, NotMetReject))
+    )
 
 
 def trigger_id(flow: str, stage: str, source: str, step: str, outcome: str | None) -> str:

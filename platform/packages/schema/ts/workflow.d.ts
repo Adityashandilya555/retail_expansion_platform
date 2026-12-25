@@ -1461,6 +1461,12 @@ export interface StartCase {
    * True: the stage waits until the opened case ends, then routes on `<step>_result`.
    */
   wait?: boolean;
+  /**
+   * At most this many cases of `flow` in one chain of cases that open each other (issue 487);
+   * needed where flows do. Past it the step opens none and the case goes on; with `wait` its result
+   * is `withdrawn`.
+   */
+  limit?: number | null;
 }
 /**
  * The steps once per item of a list (issue 218); the stage goes on once each item's steps

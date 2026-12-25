@@ -19,7 +19,15 @@ import json
 import logging
 import re
 from collections import Counter
-from collections.abc import Collection, Container, Iterable, Iterator, Mapping
+from collections.abc import (
+    Awaitable,
+    Callable,
+    Collection,
+    Container,
+    Iterable,
+    Iterator,
+    Mapping,
+)
 from dataclasses import dataclass, replace
 from dataclasses import field as dc_field
 from datetime import UTC, datetime
@@ -1197,6 +1205,7 @@ async def start_case(
     start_key: str | None = None,
     *,
     check_starter: bool = True,
+    record: Callable[[AsyncConnection, UUID], Awaitable[None]] | None = None,
 ) -> tuple[Case, bool]:
     """Start a case of `flow_key` on the active release, as its initiator. `check_starter=False`
     skips the starter-group check: a linked start (#223), where the parent flow's step is the
@@ -1204,16 +1213,19 @@ async def start_case(
     request's Idempotency-Key, #184), a repeat by the same user with the same values returns the
     case the first one started (other values: 409); the bool says whether this call started it.
     Requests with one key run one at a time: a retry sent while the first is still running (a
-    server slower than the browser's wait) waits for it, so it never starts a second process."""
+    server slower than the browser's wait) waits for it, so it never starts a second process.
+    `record` writes what else says of a new case, with its id, in the transaction that saves it."""
     if start_key is None:
-        return await _start_case(ctx, user_id, flow_key, values, None, check_starter)
+        return await _start_case(ctx, user_id, flow_key, values, None, check_starter, record=record)
     async with ctx.db.begin() as conn:
         # held until the first request's case is committed (its own transaction, below)
         await conn.execute(
             text("select pg_advisory_xact_lock(hashtext(:k))"),
             {"k": f"zm_start:{user_id}:{start_key}"},
         )
-        return await _start_case(ctx, user_id, flow_key, values, start_key, check_starter, conn)
+        return await _start_case(
+            ctx, user_id, flow_key, values, start_key, check_starter, conn, record
+        )
 
 
 async def _start_case(
@@ -1224,6 +1236,7 @@ async def _start_case(
     start_key: str | None,
     check_starter: bool = True,
     held: AsyncConnection | None = None,
+    record: Callable[[AsyncConnection, UUID], Awaitable[None]] | None = None,
 ) -> tuple[Case, bool]:
     async with ctx.db.connect() as conn:
         # before validation: the first request claimed the form's uploads, so a retry's values
@@ -1328,6 +1341,8 @@ async def _start_case(
                 await _insert_values(conn, row["id"], values, release.version, None)
                 await uniques.settle(conn, row["id"], locked=True)
                 await _claim(conn, row["id"], uploads, user_id)
+                if record is not None:
+                    await record(conn, row["id"])
         except (SQLAlchemyError, OSError, FileTaken) as e:
             try:  # don't leave a running case nobody can see
                 await ctx.operaton.delete_process_instance(instance["id"])
