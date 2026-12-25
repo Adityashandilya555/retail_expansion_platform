@@ -1361,11 +1361,15 @@ class RouteIn(_Args):
     when: dict[str, Any]
     """The rule, as a task's skip_if; it may also read the fields of the task's own form."""
     to: str
-    """A task of the same stage, `@close` (ends the case) or `@end` (ends the stage)."""
+    """A task of the same stage, or an ending as a button's: `@reject` (rejects the case), `@close`
+    (ends it as closed) or `@end` (ends the stage)."""
     label: str
+    """With `@reject` it is the reason the case's people read: "Score below 30"."""
     outcome: str | None = None
     """On a task with decision buttons, the id of the button this route follows: it is tried only
     once that button is chosen. Null on a task without buttons."""
+    sets_status: str | None = None
+    """With `@reject` or `@close`: a key of the flow's statuses the case then shows, or null."""
 
 
 class Routes(_Edit):
@@ -3949,6 +3953,7 @@ def set_routes(doc: Doc, a: Routes) -> Patch:
     routes = [
         {"when": _rule(r.when), "to": r.to, "label": r.label}
         | ({"outcome": r.outcome} if r.outcome is not None else {})
+        | ({"sets_status": r.sets_status} if r.sets_status is not None else {})
         for r in a.routes
     ]
     return _set(at, task, {"route": routes})
