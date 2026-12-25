@@ -765,7 +765,9 @@ def with_places(workflow: Mapping[str, Any], values: Mapping[str, Any]) -> dict[
     has no accounts, so the script names their place and the field holds a stand-in."""
     out = dict(values)
     for k in person_inputs(workflow) & values.keys():
-        if values[k] is not None:
+        if values[k] in (None, ""):  # cleared: nobody's groups, as `tasks.with_groups`
+            out |= {k: None, person_var(k): None}
+        else:
             out |= {k: f"sim-{k}", person_var(k): place_groups(values[k])}
     return out
 

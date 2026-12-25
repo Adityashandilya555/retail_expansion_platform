@@ -107,7 +107,11 @@ def test_a_script_names_a_person_by_their_place() -> None:
         "owner_groups": ",finance__L3,finance__L3__r_west,",
         "amount": 1,
     }
-    assert sandbox.with_places(doc, {"owner": None}) == {"owner": None}
+    # cleared: the groups of whoever it named before go too, as `with_groups` sends them (#624)
+    for cleared in (None, ""):
+        sent = sandbox.with_places(doc, {"owner": cleared})
+        assert sent == {"owner": None, "owner_groups": None}
+        assert tasks.routing_values(["owner", "owner_groups"], sent) == sent
     for wrong in ("a-user-id", {"department": "finance"}, {**place, "role": "cfo"}):
         with pytest.raises(BadRequest, match="a place in the org"):
             sandbox.with_places(doc, {"owner": wrong})
