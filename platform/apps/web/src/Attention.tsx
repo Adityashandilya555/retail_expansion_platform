@@ -22,8 +22,8 @@ const KEY = ["app", "admin", "attention"];
 const POLL_MS = 10_000;
 
 // issue 446: a step the engine took whose details failed to save; Retry saves them again
-// issue 546: a stage waiting for a step or stage that failed
-const what = (i: Item) => (i.kind === "waiting" ? "Waits for someone to start it" : i.kind === "unsaved" ? `${i.step}: its details weren't saved` : i.step ? `${i.step} didn't finish` : "Couldn't start");
+// issue 546: a stage (issue 548: or a step) waiting for a step or stage that failed
+const what = (i: Item) => (i.kind === "waiting" ? `${i.step ? `${i.step} waits` : "Waits"} for someone to start it` : i.kind === "unsaved" ? `${i.step}: its details weren't saved` : i.step ? `${i.step} didn't finish` : "Couldn't start");
 
 function Retry({ item }: { item: Item }) {
   const queries = useQueryClient();
@@ -59,7 +59,7 @@ function StartAnyway({ item }: { item: Item }) {
         params: { path: { instance: item.id } },
         body: { stage: item.start ?? "" },
       });
-      if (response.ok) notifyInfo("Started", `${item.stage} starts for ${item.case_code}.`);
+      if (response.ok) notifyInfo("Started", `${item.step ?? item.stage} starts for ${item.case_code}.`);
       else notifyError(error?.detail ?? "Couldn't start it."); // e.g. it started meanwhile, or the case is on hold
       await queries.invalidateQueries({ queryKey: KEY });
     } catch {
@@ -69,7 +69,7 @@ function StartAnyway({ item }: { item: Item }) {
     }
   };
   return (
-    <Button variant="default" size="compact-sm" loading={busy} onClick={() => void start()} aria-label={`Start ${item.stage} anyway: ${item.case_code}`}>
+    <Button variant="default" size="compact-sm" loading={busy} onClick={() => void start()} aria-label={`Start ${item.step ?? item.stage} anyway: ${item.case_code}`}>
       Start anyway
     </Button>
   );

@@ -966,6 +966,18 @@ export interface Task {
    * A key of the flow's `statuses`: the case shows it once the task completes (#231).
    */
   sets_status?: string | null;
+  /**
+   * What this step waits for once the case gets to it (issue 548), as a stage's `after`: steps
+   * or whole stages of the flow, its own stage's other steps too. The step before it in its lane
+   * still comes first: steps that wait only for their own triggers go in lanes of their own. Not in
+   * a for-each or a sub-flow, nor on a watch's, a cleanup or a broadcast step.
+   */
+  after?: (string | StageRef | StepRef | AnyTrigger)[];
+  /**
+   * What happens when a trigger in `after` can no longer be met, as a stage's: `skip` this step,
+   * `start` it anyway, `wait` for someone to start it, or reject the case.
+   */
+  if_not_met?: ("skip" | "start" | "wait") | NotMetReject | null;
 }
 export interface Outcome {
   id: string;
@@ -1991,6 +2003,18 @@ export interface Task1 {
    * A key of the flow's `statuses`: the case shows it once the task completes (#231).
    */
   sets_status?: string | null;
+  /**
+   * What this step waits for once the case gets to it (issue 548), as a stage's `after`: steps
+   * or whole stages of the flow, its own stage's other steps too. The step before it in its lane
+   * still comes first: steps that wait only for their own triggers go in lanes of their own. Not in
+   * a for-each or a sub-flow, nor on a watch's, a cleanup or a broadcast step.
+   */
+  after?: (string | StageRef | StepRef | AnyTrigger)[];
+  /**
+   * What happens when a trigger in `after` can no longer be met, as a stage's: `skip` this step,
+   * `start` it anyway, `wait` for someone to start it, or reject the case.
+   */
+  if_not_met?: ("skip" | "start" | "wait") | NotMetReject | null;
 }
 /**
  * Who may start work out of the normal order on one case, and when (#394): an on-demand

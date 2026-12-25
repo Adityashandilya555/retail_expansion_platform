@@ -83,7 +83,7 @@ from zm_schema import (
 )
 from zm_schema import approvals as policy
 from zm_schema import rules as rule_tables
-from zm_schema.blocks import blocks_in, is_step, stage_steps, tasks_in
+from zm_schema.blocks import blocks_in, is_step, stage_steps, tasks_in, waiting_steps
 from zm_schema.conditions import (
     FieldLeaf,
     comparable,
@@ -1087,6 +1087,10 @@ class StageAfter(_Edit):
     flow: str
     """Flow key, from get_overview."""
     stage: str
+    step: str | None = None
+    """A task of that stage: `after` is then what this step alone waits for, besides the steps in
+    front of it, so steps that start apart go in lanes of their own (`add_parallel`). It may wait
+    for steps of its own stage too. Null: the whole stage."""
     after: list[str | AfterStep | AfterAny]
     """What must happen first, all of it (several = they run in parallel); empty = none.
     `{any: [...], at_least: 2}` takes some of several, e.g. two of four quotes; mixed with others,
@@ -1098,11 +1102,11 @@ class StageAfter(_Edit):
     `show_unfilled`."""
     if_not_met: IfNotMet | None = None
     """What happens when one of them can't be any more (the step skipped or rejected, the stage
-    skipped or ended by a reject): `skip` this stage, `start` it anyway, `wait` until someone starts
-    it (Needs attention), or `{reason, sets_status}`: reject the case, with why and a business
-    status. Asked for when that can happen: the client decides it, so ask. The stage's `run_if`
-    not holding counts too ("only if Legal's score is above 50, else reject"). Null keeps what the
-    stage has."""
+    skipped or ended by a reject): `skip` this stage (or `step`), `start` it anyway, `wait` until
+    someone starts it (Needs attention), or `{reason, sets_status}`: reject the case, with why and
+    a business status. Asked for when that can happen: the client decides it, so ask. The stage's
+    `run_if` not holding counts too ("only if Legal's score is above 50, else reject"). Null keeps
+    what it has."""
 
 
 class TaskIn(_Edit):
@@ -1112,6 +1116,11 @@ class TaskIn(_Edit):
     task: NewTask
     before: str | None = None
     """Insert before this task of the stage; null = at its end."""
+    after: list[str | AfterStep | AfterAny] | None = None
+    """Steps or whole stages it waits for once the case gets to it, as `set_after` with `step`.
+    Null: only the step in front of it."""
+    if_not_met: IfNotMet | None = None
+    """What happens when one of `after` can't be any more, as in `set_after`."""
 
 
 class StepIn(_Edit):
@@ -3156,6 +3165,11 @@ def _runs_after(doc: Doc, flow: str, key: str) -> list[str] | None:
         return None
     return [
         f"stage '{s['key']}' runs after it" for s in stages if key in after_keys(s.get("after", []))
+    ] + [
+        f"step '{t['id']}' waits for it"  # issue 548
+        for s in stages
+        for t in waiting_steps(s)
+        if key in after_keys(t["after"])
     ]
 
 
@@ -3165,6 +3179,11 @@ def _use_unused(_: Doc, after: Doc, a: SubflowUseRef) -> None:
 
 def set_after(doc: Doc, a: StageAfter | StageChanges) -> Patch:
     at = _stage(doc, a.flow, a.stage)
+    if isinstance(a, StageAfter) and a.step is not None:  # issue 548
+        stage = JsonPointer(at).resolve(doc)
+        if a.step not in {t["id"] for t in tasks_in(stage.get("tasks"))}:
+            raise NotFound(f"No task '{a.step}' among the steps of stage '{a.stage}'")
+        at, _ = _task(doc, a.step)
     patch: Patch = []
     if a.after is not None:
         value = [_after(x) for x in a.after]
@@ -3192,6 +3211,9 @@ def _after(entry: str | AfterStage | AfterStep | AfterAny | AfterAnyStage) -> An
 
 def add_task(doc: Doc, a: TaskIn) -> Patch:
     value = a.task.model_dump(exclude_none=True)
+    if a.after:  # issue 548
+        value["after"] = [_after(x) for x in a.after]
+    value |= a.model_dump(include={"if_not_met"}, exclude_none=True)
     return [{"op": "add", "path": _insert_at(doc, a.flow, a.stage, a.before), "value": value}]
 
 
@@ -4749,9 +4771,11 @@ def brief(t: Doc) -> Doc:
         "route" if t.get("route") else "",
         "sla" if t.get("sla") or any(x.get("sla") for x in _approval_holders(t)) else "",
     ]
+    waits = {k: t[k] for k in ("after", "if_not_met") if t.get(k)}  # issue 548
     flags = ",".join(p for p in parts if p)
     more = {"rule": t["rule"]} if "rule" in t else {}  # a rule step (#228)
-    return {"id": t["id"], "name": t["name"], **more, **({"flags": flags} if flags else {})}
+    more |= waits | ({"flags": flags} if flags else {})
+    return {"id": t["id"], "name": t["name"], **more}
 
 
 def _stage_brief(s: Doc) -> Doc:
@@ -4923,7 +4947,7 @@ async def import_fragment(ctx: ClientContext, author: UUID, a: ImportFragment) -
     if first.remaps:
         detail += "; renamed " + ", ".join(f"{k}→{v}" for k, v in first.remaps.items())
     if first.dropped:
-        detail += "; dropped show: " + ", ".join(first.dropped)
+        detail += "; dropped: " + ", ".join(first.dropped)
     summary = f"Imported {what} from {name} into {a.into.flow}: {detail}"
     change = await drafts.apply_change(
         ctx,
@@ -6079,13 +6103,14 @@ TOOLS: dict[str, Tool] = {
         strict=False,
     ),
     "set_after": Tool(
-        "Set what must happen before a stage starts: whole stages, one step of another stage, or"
+        "Set what must happen before a stage, or one `step` of it, starts: whole stages, one step"
+        " of another stage, or"
         " any (or at least so many) of several;"
         " and what happens to it when that can't happen any more (`if_not_met`).",
         StageAfter,
         edit=set_after,
         summary=lambda a: (
-            f"{a.stage} starts after: "
+            f"{a.step or a.stage} starts after: "
             + (", ".join(map(after_words, map(_after, a.after))) or "the start")
         ),
         strict=False,
@@ -6095,6 +6120,7 @@ TOOLS: dict[str, Tool] = {
         TaskIn,
         edit=add_task,
         summary=lambda a: f"Added task: {a.task.name}",
+        strict=False,  # its triggers are past the API's cap of union parameters
     ),
     "add_step": Tool(
         "Add a step that is not a task to a stage: one that opens a case of another flow"

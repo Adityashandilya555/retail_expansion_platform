@@ -664,6 +664,30 @@ def test_a_case_its_failed_trigger_rejected_says_why_and_shows_its_status() -> N
     assert db.events[0]["payload"] == {"reason": "Not cleared"}
 
 
+def test_a_case_a_steps_failed_trigger_rejected_says_why() -> None:
+    """Issue 548: `<step>__unmet`, in the stage's own process."""
+    wf = copy.deepcopy(RAW)
+    flow = wf["flows"][0]
+    flow["statuses"] = [{"key": "dropped", "label": "Dropped"}]
+    [first] = flow["stages"]
+    [task, *_] = first["tasks"]
+    waits = {**task, "id": "waits", "after": [{"stage": "s", "step": task["id"]}]}
+    waits["if_not_met"] = {"reason": "Not cleared", "sets_status": "dropped"}
+    first["tasks"].append(waits)
+    db = Db(
+        WorkflowV1.model_validate(wf, context={"structural_only": True}).model_dump(mode="json")
+    )
+    engine = Engine()
+    ids = {"rootProcessInstanceId": "p1", "processInstanceId": "p1-s", "endTime": stamp(NOW)}
+    engine.unmet = [{"id": "u1", "activityId": "waits__unmet", **ids}]
+    cycle(db, engine)
+    assert [(e["kind"], e["stage"]) for e in db.events] == [
+        ("case_rejected", first["key"]),
+        ("status_changed:dropped", first["key"]),
+    ]
+    assert db.events[0]["payload"] == {"reason": "Not cleared"}
+
+
 def test_a_fired_watch_notifies_whom_it_names_once() -> None:
     """Issue 249: the watch's start event in history is one event, for the watch's recipients
     only (not the flow's rules)."""
