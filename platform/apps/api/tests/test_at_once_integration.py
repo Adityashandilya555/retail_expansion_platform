@@ -53,20 +53,36 @@ def workflow() -> dict[str, Any]:
         "area": {"type": "number", "label": "Area", "unit": "sq_ft"},
         "remark": {"type": "text", "label": "Remark", "on_conflict": "last_wins"},
     }
-    rows = [[{"field": "area"}], [{"field": "remark"}]]
-    doc["forms"]["survey"] = {"sections": [{"key": "survey", "title": "Survey", "rows": rows}]}
+    for dept in ("design", "budget"):
+        doc["fields"][f"cost_{dept}"] = {"type": "number", "label": f"Cost of {dept}"}
+        rows = [[{"field": f}] for f in ("area", "remark", f"cost_{dept}", "total")]
+        doc["forms"][f"survey_{dept}"] = {
+            "sections": [{"key": "survey", "title": "Survey", "rows": rows}]
+        }
+    # issue 480: each fills one part of it, and a big one is explained
+    formula = "cost_design + cost_budget"
+    doc["fields"]["total"] = {"type": "computed", "label": "Total", "formula": formula}
     lanes = [
         [
             {
                 "id": f"at_{dept}",
                 "name": f"Survey by {dept}",
-                "form": "survey",
+                "form": f"survey_{dept}",
                 "performer": {"department": dept, "level": 1},
             }
         ]
         for dept in ("design", "budget")
     ]
-    doc["flows"][0]["stages"][0]["tasks"] = [{"key": "both", "lanes": lanes}]
+    explain = {
+        "id": "explain",
+        "name": "Explain",
+        "form": "remark",
+        "performer": {"department": "legal", "level": 3},
+        "skip_if": {"field": "total", "op": "lte", "value": 100},
+    }
+    rows = [[{"field": "remark"}]]
+    doc["forms"]["remark"] = {"sections": [{"key": "remark", "title": "Remark", "rows": rows}]}
+    doc["flows"][0]["stages"][0]["tasks"] = [{"key": "both", "lanes": lanes}, explain]
     return doc
 
 
@@ -385,6 +401,76 @@ def test_a_correction_waits_for_a_submission_with_no_clear_answer(
     assert saved(code) == [(1200,), (1500,), (1300,)]
 
 
+def total(code: str) -> Any:
+    return vault_sql(
+        "pilot",
+        "select v.value from app.case_values v join app.cases c on c.id = v.case_id"
+        " where c.code = %s and v.field = 'total' order by v.at desc, v.id desc limit 1",
+        code,
+    )[0][0]
+
+
+def told(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """The total of each completion the engine is sent."""
+    out: list[Any] = []
+    complete = OperatonClient.complete
+
+    async def noted(op: OperatonClient, task_id: str, values: dict[str, Any]) -> None:
+        out.append(values.get("total"))
+        await complete(op, task_id, values)
+
+    monkeypatch.setattr(OperatonClient, "complete", noted)
+    return out
+
+
+@pytest.mark.parametrize("first", ["asha", "finn"])
+def test_two_steps_that_feed_one_total_at_once_route_by_both(
+    world: World, monkeypatch: pytest.MonkeyPatch, first: str
+) -> None:
+    """Issue 480: the second waits for the first to be saved, so the engine gets the whole total."""
+    code = world.start()
+    steps = {who: world.step(who, code) for who in ("asha", "finn")}
+    costs = {"asha": {"cost_design": 90}, "finn": {"cost_budget": 60}}
+    second = "finn" if first == "asha" else "asha"
+    sums = told(monkeypatch)
+
+    async def race() -> list[Any]:
+        slow = Slowly(monkeypatch)
+        async with Stack() as stack:
+            ctx = await stack.ctx(world.slug)
+            one = asyncio.create_task(sent(ctx, world, first, steps[first], **costs[first]))
+            await asyncio.wait_for(slow.sending.wait(), 20)
+            other = asyncio.create_task(sent(ctx, world, second, steps[second], **costs[second]))
+            return await asyncio.gather(one, other)
+
+    assert [s.status for s in asyncio.run(race())] == ["committed"] * 2
+    assert sums == [None, 150] and total(code) == 150
+    assert world.step("sup", code)["task"]["name"] == "Explain"
+
+
+def test_a_total_waits_for_the_step_whose_save_failed(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The engine has the first one, the case hasn't: the second would send a total without it."""
+    code = world.start()
+    asha, finn = world.step("asha", code), world.step("finn", code)
+    sums = told(monkeypatch)
+
+    async def fails(*_: Any) -> Any:
+        raise RuntimeError("no database")
+
+    with monkeypatch.context() as m:
+        m.setattr(tasks, "commit", fails)
+        taken = world.submit("asha", asha, {}, cost_design=90)
+        assert taken.status_code == 200 and taken.json()["status"] == "completed", taken.text
+        refused = world.submit("finn", finn, {}, cost_budget=60)
+    assert refused.status_code == 409 and refused.json()["detail"] == tasks.UNSAVED
+    asyncio.run(reconcile_all(older_than=0))
+    assert world.submit("finn", finn, {}, cost_budget=60).status_code == 200
+    assert sums == [None, 150] and total(code) == 150
+    assert world.step("sup", code)["task"]["name"] == "Explain"
+
+
 def test_many_changes_of_one_case_at_once_all_end(world: World) -> None:
     """More of them than the client has connections: whoever holds the lock needs no other one."""
     code = world.start()
@@ -427,11 +513,11 @@ def test_a_value_hidden_from_them_is_guarded_and_never_told(world: World) -> Non
     Last in the file: it publishes."""
     code = world.start()
     doc = workflow()
-    doc["forms"]["survey"]["sections"][0]["visible_to"] = ["legal:3"]
-    doc["forms"]["survey"]["sections"][0]["rows"] = [[{"field": "area"}]]
-    doc["forms"]["survey"]["sections"].append(
-        {"key": "more", "title": "More", "rows": [[{"field": "remark"}]]}
-    )
+    for dept in ("design", "budget"):
+        sections = doc["forms"][f"survey_{dept}"]["sections"]
+        area, *others = sections[0]["rows"]
+        sections[0] |= {"visible_to": ["legal:3"], "rows": [area]}
+        sections.append({"key": "more", "title": "More", "rows": others})
 
     async def republish() -> None:
         vault_sql("pilot", "update app.drafts set workflow = %s::jsonb", json.dumps(doc))

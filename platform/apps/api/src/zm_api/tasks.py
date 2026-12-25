@@ -790,11 +790,10 @@ async def follow(
     fields of the form as the sender saw it. One left out of `values` was blank; when this step
     had answered it before and a formula reads it, that answer is cleared (null), so that no
     formula, here or on a later submit, reads what the form no longer shows.
-    What is saved is worked out under the case's row lock: two steps of one case submitted in the
-    same instant would each miss the other's value (`_followed` does it again at commit).
-    ponytail: the engine gets a submission's routing values before its commit, so a computed one
-    may still miss a step submitted in the same instant. To close that, hold one lock on the case
-    from here until the commit."""
+    Two steps of one case submitted in the same instant don't miss each other's value: a submission
+    holds the case's lock (`reassign.moving`) from here until it is saved, so what the engine gets
+    is what is saved. `_followed` works it out again at commit, for one the reconciler settles
+    later, and for an event's or a connector's value, which doesn't wait for that lock."""
     if release is None:
         release = (
             await conn.execute(

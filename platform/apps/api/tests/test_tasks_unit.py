@@ -869,10 +869,18 @@ def test_a_submit_does_all_of_it_within_the_cases_lock(monkeypatch: pytest.Monke
         return "saved"
 
     monkeypatch.setattr(tasks, "commit", saved)
+
+    async def follow(conn: Any, case: Any, key: str, values: Any, *_: Any) -> Any:
+        assert ctx.db.locked  # the computed fields a rule reads (issue 480)
+        did.append("follow")
+        return values
+
+    monkeypatch.setattr(tasks, "follow", follow)
     for name in ("refuse_if_unsaved", "check", "_send", "commit"):
         within(name)
     asyncio.run(tasks.submit(ctx, uuid.UUID(int=1), "t1", {}, idempotency_key="k"))
-    assert did == ["refuse_if_unsaved", "check", "_send", "commit"] and not ctx.db.locked
+    assert did == ["refuse_if_unsaved", "check", "follow", "_send", "commit"]
+    assert not ctx.db.locked
 
 
 @pytest.mark.parametrize("status", ["pending", "completed"])
