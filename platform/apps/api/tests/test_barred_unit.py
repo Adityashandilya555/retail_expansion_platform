@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from zm_api import barred, errors, hooks, reassign, releases, tasks, unreachable
+from zm_api import barred, cases, comments, errors, hooks, reassign, releases, tasks, unreachable
 from zm_api.errors import NotFound
 
 from .test_tasks_unit import _with_approval
@@ -74,10 +74,16 @@ class World:
         history: list[tuple[str, uuid.UUID]] | None = None,
         holder: uuid.UUID | None = None,
         groups: list[str] | None = None,
+        takes: Any = None,
+        sees: Any = "all",
+        values: dict[str, Any] | None = None,
     ) -> None:
+        """`takes`: the flow's `reassign.by`; `sees`: the cases a CFO sees; `values`: the case's."""
         more = {} if if_all_barred is None else {"if_all_barred": if_all_barred}
         self.wf, self.tid = _with_approval(chain, **more)
-        self.wf["org"]["roles"] = [{"key": "cfo", "name": "CFO"}]
+        self.wf["org"]["roles"] = [{"key": "cfo", "name": "CFO", "sees": sees}]
+        if takes is not None:
+            self.wf["flows"][0]["reassign"] = {"by": takes}
         self.key = f"{self.tid}__appr_bd_L2" if chain is CHAIN else f"{self.tid}__appr_by_boss"
         if chain is not CHAIN and "department" in chain[0]["approver"]:
             self.key = f"{self.tid}__appr_bd_L2"
@@ -128,6 +134,22 @@ class World:
         async def tell(_conn: Any, *a: Any) -> None:
             self.told.append({"to": a[-1]})
 
+        members = {
+            uid: comments.Member(
+                NAMES[uid], levels, frozenset(roles), False, {}, dict.fromkeys(roles, frozenset())
+            )
+            for uid, (levels, roles) in everyone.items()
+        }
+        self.directories = 0
+
+        async def directory(*_: Any) -> comments.Directory:
+            self.directories += 1
+            return comments.Directory(members, frozenset(by for _, by in history or [("", SAM)]),
+                                      self.wf)  # fmt: skip
+
+        mp.setattr(comments, "_directory", directory)
+        mp.setattr(comments, "_latest", gives(values or {}))
+        mp.setattr(cases, "_reached", gives(set()))
         mp.setattr(tasks, "decisions", gives(seen))
         mp.setattr(tasks, "decisions_of", gives({case.id: seen}))
         mp.setattr(tasks, "person", person)
@@ -282,6 +304,81 @@ def test_allow_with_a_reason_lets_them_approve_only_when_nobody_else_can(
     ana = w.view(ANA)  # she did none of it: no reason asked
     assert ana.editable and not ana.own_work
     assert comment not in ana.form["schema"]["required"]
+
+
+CFO_TAKES = [{"role": "cfo"}]
+IN_PUNE = [{"role": "cfo", "when": {"field": "city", "op": "eq", "value": "Pune"}}]
+
+
+def test_nobody_approves_their_own_work_while_the_policy_lets_someone_else_take_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue 503: Cora is no candidate, but the flow's `reassign.by` names her, so she may take the
+    free step and approve it: Sam may not, and it isn't one nobody can do."""
+    w = World(monkeypatch, "allow_with_reason", people=CORA, takes=CFO_TAKES)
+    view = w.view(SAM)
+    assert not view.editable and view.read_only_reason == tasks.SELF_APPROVAL and not view.own_work
+    monkeypatch.setattr(cases, "visible", _async(True))
+    assert w.view(CFO).editable and not w.view(CFO).own_work
+
+    w = World(monkeypatch, {"department": "legal", "level": 2}, people=CORA, takes=CFO_TAKES)
+    assert asyncio.run(barred.stuck(w.ctx)) == [] and w.pass_() == 0
+    assert w.view(SAM).read_only_reason == tasks.SELF_APPROVAL
+    monkeypatch.setattr(unreachable, "held", _held({"bd__L1", "bd__L2"}))
+    assert asyncio.run(unreachable.causes(w.ctx)) == []
+
+
+@pytest.mark.parametrize(
+    "world",
+    [
+        {"takes": CFO_TAKES, "history": [("", SAM), ("", CFO)]},  # she did the work too
+        {"takes": IN_PUNE, "values": {"city": "Delhi"}},
+        {"takes": IN_PUNE},  # not known yet: a policy never admits on a guess
+        {"takes": CFO_TAKES, "sees": "own"},  # the case isn't in her scope
+        {"takes": [{"department": "legal", "level": 2}]},  # names nobody active
+        {"takes": "same_or_above"},  # they hand it on, never take it
+        {},
+    ],
+    ids=["barred too", "condition false", "condition unknown", "case unseen", "nobody", "reads",
+         "no policy"],
+)  # fmt: skip
+def test_someone_the_policy_doesnt_let_take_this_step_changes_nothing(
+    monkeypatch: pytest.MonkeyPatch, world: dict[str, Any]
+) -> None:
+    w = World(monkeypatch, "allow_with_reason", people=CORA, **world)
+    view = w.view(SAM)
+    assert view.editable and view.own_work
+    w = World(monkeypatch, None, people=CORA, **world)
+    assert [s.task["id"] for s in asyncio.run(barred.stuck(w.ctx))] == ["t"]
+    assert (w.view(SAM).read_only_reason or "").startswith(barred.WHY)
+
+
+def test_the_policys_condition_is_read_on_the_case(monkeypatch: pytest.MonkeyPatch) -> None:
+    w = World(monkeypatch, "allow_with_reason", people=CORA, takes=IN_PUNE, values={"city": "Pune"})
+    assert w.view(SAM).read_only_reason == tasks.SELF_APPROVAL
+
+
+def test_a_step_someone_holds_cant_be_taken_by_the_policys_people(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`tasks.may_open`: they take a free step only, so the fallback still gets this one."""
+    chain = [{"approver": {"from_field": "boss"}}]
+    more: dict[str, Any] = {"people": CORA, "chain": chain, "holder": SAM, "groups": []}
+    w = World(monkeypatch, "allow_with_reason", takes=CFO_TAKES, **more)
+    assert w.view(SAM).own_work
+    monkeypatch.setattr(cases, "visible", _async(True))
+    monkeypatch.setattr(reassign, "_memberships", _async({}))
+    assert not w.view(CFO).editable
+    w = World(monkeypatch, {"role": "cfo"}, takes=CFO_TAKES, **more)
+    assert w.pass_() == 1
+
+
+def test_the_policys_people_are_looked_up_only_for_a_step_its_own_cant_do(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    w = World(monkeypatch, "allow_with_reason", people=ANA_L2 | CORA, takes=CFO_TAKES)
+    assert asyncio.run(barred.stuck(w.ctx)) == [] and not w.view(SAM).editable
+    assert w.directories == 0
 
 
 def test_the_refusal_before_the_engine_is_told_reads_the_step_again(

@@ -2,7 +2,8 @@
 
 Separation of duties (#217) keeps whoever did the work, or decided another step of the chain, from
 an approval; whoever decided one instance of an N-of-M step is kept from its others (issue 218).
-When that is everyone who could take an open step, the approval's `if_all_barred` says what then:
+When that is everyone who could take an open step, its own people and whoever the flow's
+`reassign` policy lets take it (issue 501), the approval's `if_all_barred` says what then:
 
 - A role or a level: the worker offers the step to it too (`fall_back`, once a minute), and takes
   it from a barred person it was assigned to. The step's own people stay candidates, so someone who
@@ -24,7 +25,17 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import approvals, escalate, hooks, notifications, org_moves, reassign, tasks
+from zm_api import (
+    approvals,
+    comments,
+    escalate,
+    hooks,
+    notifications,
+    org_moves,
+    reassign,
+    takeover,
+    tasks,
+)
 from zm_api.context import ClientContext
 from zm_api.errors import ApiError, Conflict
 from zm_api.operaton import Json
@@ -59,6 +70,28 @@ def _could(task: Json, links: list[Json], held: Mapping[UUID, set[str]]) -> set[
     return {uid for uid, groups in held.items() if groups & offered or str(uid) in named}
 
 
+async def _takers(
+    ctx: ClientContext, workflow: Mapping[str, Any], task: Json, case: tasks.Case
+) -> set[UUID]:
+    """The active people the flow's `reassign` policy lets take the step, as `tasks.open_task`
+    does: while nobody holds it, whoever a list of the policy names on this case, if they see the
+    case. A few reads, whatever the number of people."""
+    flow = tasks._flow(workflow, case.flow)
+    if task.get("assignee") is not None or not (flow or {}).get("reassign"):
+        return set()
+    key, fields = task["taskDefinitionKey"], takeover.reads(workflow, flow)
+    values = await comments._latest(ctx, case, fields) if fields else {}
+    named = {
+        uid
+        for uid, p in (await comments._directory(ctx, case)).people.items()
+        if reassign.standing(
+            workflow, flow, key, p.levels, p.roles, facts=takeover.Facts(values, p.holdings)
+        )
+        == "takes"
+    }
+    return named & (await comments._mentionable_ids(ctx, case)).keys() if named else set()
+
+
 async def refusal(
     ctx: ClientContext,
     user_id: UUID,
@@ -79,6 +112,8 @@ async def refusal(
     links = await ctx.operaton.identity_links(task["id"])
     could = _could(task, links, _groups_of(await reassign.people(ctx)))
     step = approvals.step_of(workflow, key)
+    if step is not None and could and could <= out:
+        could |= await _takers(ctx, workflow, task, case)
     if step is not None and could and could <= out:
         if step.approval.get("if_all_barred") != ALLOW or not (could & kept) - decided:
             to = _fallback(step.approval)
@@ -169,6 +204,8 @@ async def stuck(ctx: ClientContext) -> list[Stuck]:
             continue
         links = await ctx.operaton.identity_links(item.id)
         could = _could(task, links, held)
+        if could and could <= barred:
+            could |= await _takers(ctx, workflow, task, case)
         if not could or not could <= barred:
             continue
         if step.approval.get("if_all_barred") == ALLOW and (could & kept) - decided:
