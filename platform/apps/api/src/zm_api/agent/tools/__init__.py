@@ -84,7 +84,7 @@ from zm_schema import (
 )
 from zm_schema import approvals as policy
 from zm_schema import rules as rule_tables
-from zm_schema.blocks import blocks_in, is_step, stage_steps, tasks_in
+from zm_schema.blocks import blocks_in, is_step, stage_steps, tasks_in, waiting_steps
 from zm_schema.conditions import (
     FieldLeaf,
     comparable,
@@ -111,6 +111,7 @@ from zm_schema.models import (
     Icon,
     Id,
     IfNotMet,
+    IfReopened,
     KpiWhere,
     NotifyRule,
     RuleTable,
@@ -322,6 +323,12 @@ class CalendarIn(_Edit):
     region_field: str | None
     """With regions set: the `select` field (options = the region keys) saying a case's region,
     so a regional holiday moves only its cases' deadlines. Null: holidays are company-wide."""
+    day_end: str | None
+    """When a deadline read from a date field ends on its day, `HH:MM` in the timezone, e.g.
+    `18:00`. Null: `23:59`, the whole day."""
+    date_on_day_off: Literal["next", "previous", "keep"] | None
+    """With `count: working`, where such a deadline goes when its date is a day off: the `next`
+    working day (null), the `previous` one, or it stays (`keep`)."""
 
 
 class LocaleIn(_Edit):
@@ -914,6 +921,11 @@ class AfterStep(_Args):
     needs: TriggerNeeds = "success"
     """`success`: the step was done and approved, the whole stage completed. `ended`: also once the
     stage is over without it (skipped, rejected)."""
+    if_reopened: IfReopened | None = None
+    """When a repair reopens that step (or whole stage) after this stage started: `keep_going`
+    (what a step's does when null) and tell whoever holds its steps; `pause`: they can't be
+    submitted until it is done again; `restart`: cancel them and start again then, with the earlier
+    answers."""
 
 
 class AfterAny(_Args):
@@ -1121,6 +1133,10 @@ class StageAfter(_Edit):
     flow: str
     """Flow key, from get_overview."""
     stage: str
+    step: str | None = None
+    """A task of that stage: `after` is then what this step alone waits for, besides the steps in
+    front of it, so steps that start apart go in lanes of their own (`add_parallel`). It may wait
+    for steps of its own stage too. Null: the whole stage."""
     after: list[str | AfterStep | AfterAny]
     """What must happen first, all of it (several = they run in parallel); empty = none.
     `{any: [...], at_least: 2}` takes some of several, e.g. two of four quotes; mixed with others,
@@ -1132,11 +1148,11 @@ class StageAfter(_Edit):
     `show_unfilled`."""
     if_not_met: IfNotMet | None = None
     """What happens when one of them can't be any more (the step skipped or rejected, the stage
-    skipped or ended by a reject): `skip` this stage, `start` it anyway, `wait` until someone starts
-    it (Needs attention), or `{reason, sets_status}`: reject the case, with why and a business
-    status. Asked for when that can happen: the client decides it, so ask. The stage's `run_if`
-    not holding counts too ("only if Legal's score is above 50, else reject"). Null keeps what the
-    stage has."""
+    skipped or ended by a reject): `skip` this stage (or `step`), `start` it anyway, `wait` until
+    someone starts it (Needs attention), or `{reason, sets_status}`: reject the case, with why and
+    a business status. Asked for when that can happen: the client decides it, so ask. The stage's
+    `run_if` not holding counts too ("only if Legal's score is above 50, else reject"). Null keeps
+    what it has."""
 
 
 class TaskIn(_Edit):
@@ -1146,6 +1162,11 @@ class TaskIn(_Edit):
     task: NewTask
     before: str | None = None
     """Insert before this task of the stage; null = at its end."""
+    after: list[str | AfterStep | AfterAny] | None = None
+    """Steps or whole stages it waits for once the case gets to it, as `set_after` with `step`.
+    Null: only the step in front of it."""
+    if_not_met: IfNotMet | None = None
+    """What happens when one of `after` can't be any more, as in `set_after`."""
 
 
 class StepIn(_Edit):
@@ -1425,6 +1446,9 @@ class ApprovalChain(_Edit):
     this stage, as rejected: later stages decide with their run_if, so a vendor rejected at KYC
     doesn't stop the site work) or a task id of the same stage (sends it back there to rework).
     Needs allow_reject unless `reject_case` or `close_case`."""
+    if_reopened: Literal["re_approve", "keep"] | None = None
+    """When a repair reopens the task after it was approved: `re_approve` (the default) asks the
+    approvers again, `keep` lets the approval stand. Null keeps what the task has."""
 
 
 class SlaIn(_Edit):
@@ -2475,6 +2499,10 @@ def set_calendar(doc: Doc, a: CalendarIn) -> Patch:
     value: dict[str, Any] = {"timezone": a.timezone, "weekly_off": a.weekly_off}
     if a.region_field is not None:
         value["region_field"] = a.region_field
+    if a.day_end is not None:
+        value["day_end"] = a.day_end
+    if a.date_on_day_off is not None:
+        value["date_on_day_off"] = a.date_on_day_off
     return [{"op": "add", "path": "/org/calendar", "value": value}]
 
 
@@ -3187,6 +3215,11 @@ def _runs_after(doc: Doc, flow: str, key: str) -> list[str] | None:
         return None
     return [
         f"stage '{s['key']}' runs after it" for s in stages if key in after_keys(s.get("after", []))
+    ] + [
+        f"step '{t['id']}' waits for it"  # issue 548
+        for s in stages
+        for t in waiting_steps(s)
+        if key in after_keys(t["after"])
     ]
 
 
@@ -3196,6 +3229,11 @@ def _use_unused(_: Doc, after: Doc, a: SubflowUseRef) -> None:
 
 def set_after(doc: Doc, a: StageAfter | StageChanges) -> Patch:
     at = _stage(doc, a.flow, a.stage)
+    if isinstance(a, StageAfter) and a.step is not None:  # issue 548
+        stage = JsonPointer(at).resolve(doc)
+        if a.step not in {t["id"] for t in tasks_in(stage.get("tasks"))}:
+            raise NotFound(f"No task '{a.step}' among the steps of stage '{a.stage}'")
+        at, _ = _task(doc, a.step)
     patch: Patch = []
     if a.after is not None:
         value = [_after(x) for x in a.after]
@@ -3223,6 +3261,9 @@ def _after(entry: str | AfterStage | AfterStep | AfterAny | AfterAnyStage) -> An
 
 def add_task(doc: Doc, a: TaskIn) -> Patch:
     value = a.task.model_dump(exclude_none=True)
+    if a.after:  # issue 548
+        value["after"] = [_after(x) for x in a.after]
+    value |= a.model_dump(include={"if_not_met"}, exclude_none=True)
     return [{"op": "add", "path": _insert_at(doc, a.flow, a.stage, a.before), "value": value}]
 
 
@@ -4002,6 +4043,8 @@ def set_approval_chain(doc: Doc, a: ApprovalChain) -> Patch:
             value["send_back_to"] = a.send_back_to[0]
         elif a.send_back_to:
             value["send_back_to"] = a.send_back_to
+        if again := value.pop("if_reopened") or old.get("if_reopened"):
+            value["if_reopened"] = again
         if sla := task.get("approval", {}).get("sla"):
             value["sla"] = sla  # replacing the chain keeps its SLA (#219)
         if sets := task.get("approval", {}).get("sets_status"):
@@ -4780,9 +4823,11 @@ def brief(t: Doc) -> Doc:
         "route" if t.get("route") else "",
         "sla" if t.get("sla") or any(x.get("sla") for x in _approval_holders(t)) else "",
     ]
+    waits = {k: t[k] for k in ("after", "if_not_met") if t.get(k)}  # issue 548
     flags = ",".join(p for p in parts if p)
     more = {"rule": t["rule"]} if "rule" in t else {}  # a rule step (#228)
-    return {"id": t["id"], "name": t["name"], **more, **({"flags": flags} if flags else {})}
+    more |= waits | ({"flags": flags} if flags else {})
+    return {"id": t["id"], "name": t["name"], **more}
 
 
 def _stage_brief(s: Doc) -> Doc:
@@ -4954,7 +4999,7 @@ async def import_fragment(ctx: ClientContext, author: UUID, a: ImportFragment) -
     if first.remaps:
         detail += "; renamed " + ", ".join(f"{k}→{v}" for k, v in first.remaps.items())
     if first.dropped:
-        detail += "; dropped show: " + ", ".join(first.dropped)
+        detail += "; dropped: " + ", ".join(first.dropped)
     summary = f"Imported {what} from {name} into {a.into.flow}: {detail}"
     change = await drafts.apply_change(
         ctx,
@@ -5754,14 +5799,16 @@ TOOLS: dict[str, Tool] = {
         strict=False,
     ),
     "set_calendar": Tool(
-        "Set the client's working week (issue 257): its timezone, the weekly days off and, with"
-        " regions, the field giving a case's region. An SLA with `count: working` counts its"
-        " days on working days only, skipping these days and the holidays the client admin keeps"
-        " on the Holidays page; dates people see are in this timezone.",
+        "Set the client's working week (issue 257): its timezone, the weekly days off, when the"
+        " working day ends and, with regions, the field giving a case's region. It replaces the"
+        " calendar: send every part. An SLA with `count: working` counts its days on working"
+        " days only, skipping these days and the holidays the client admin keeps on the Holidays"
+        " page; dates people see are in this timezone.",
         CalendarIn,
         edit=set_calendar,
         summary=lambda a: (
             f"Set the calendar: {a.timezone}, off {', '.join(a.weekly_off) or 'none'}"
+            + (f", the day ends at {a.day_end}" if a.day_end else "")
         ),
         strict=False,
     ),
@@ -6108,13 +6155,14 @@ TOOLS: dict[str, Tool] = {
         strict=False,
     ),
     "set_after": Tool(
-        "Set what must happen before a stage starts: whole stages, one step of another stage, or"
+        "Set what must happen before a stage, or one `step` of it, starts: whole stages, one step"
+        " of another stage, or"
         " any (or at least so many) of several;"
         " and what happens to it when that can't happen any more (`if_not_met`).",
         StageAfter,
         edit=set_after,
         summary=lambda a: (
-            f"{a.stage} starts after: "
+            f"{a.step or a.stage} starts after: "
             + (", ".join(map(after_words, map(_after, a.after))) or "the start")
         ),
         strict=False,
@@ -6124,6 +6172,7 @@ TOOLS: dict[str, Tool] = {
         TaskIn,
         edit=add_task,
         summary=lambda a: f"Added task: {a.task.name}",
+        strict=False,  # its triggers are past the API's cap of union parameters
     ),
     "add_step": Tool(
         "Add a step that is not a task to a stage: one that opens a case of another flow"

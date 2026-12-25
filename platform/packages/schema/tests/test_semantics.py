@@ -1029,6 +1029,10 @@ def test_working_day_sla_and_the_calendar(minimal: dict[str, Any]) -> None:
     assert validate(minimal) == []
     minimal["org"]["calendar"] = {"timezone": "Asia/Kolkata", "weekly_off": ["sat", "sun"]}
     assert validate(minimal) == []
+    for end in ("24:00", "6pm", "9:00"):  # issue 515
+        minimal["org"]["calendar"]["day_end"] = end
+        assert [e.path for e in validate(minimal)] == ["org.calendar.day_end"], end
+    minimal["org"]["calendar"]["day_end"] = "18:00"
     minimal["org"]["calendar"]["weekly_off"] = ["sun", "sun"]
     assert [e.path for e in validate(minimal)] == ["org.calendar.weekly_off"]
     minimal["org"]["calendar"] = {"timezone": "Mars/Base"}
