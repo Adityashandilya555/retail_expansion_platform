@@ -57,7 +57,7 @@ class Engine(test_reminders.Engine):
 
     def __init__(self, day: str) -> None:
         self.day, self.fail, self.links = day, False, []
-        due = f"{day}T00:00:00.000+0000"
+        due = f"{day}T18:29:00.000+0000"  # the end of the day in India
         super().__init__(
             [
                 test_reminders.task(
@@ -102,7 +102,7 @@ def release(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("CLIENT_APP_BASE_URL", "https://app.x.test")
 
 
-def a_pass(db: Db, engine: Engine, day: int, hour: int = 4) -> tuple[Counter[str], list[str]]:
+def a_pass(db: Db, engine: Engine, day: int, hour: int = 19) -> tuple[Counter[str], list[str]]:
     """What the worker's pass did in December, and the idempotency keys of the mails it sent."""
     now, keys = datetime(2026, 12, day, hour, tzinfo=UTC), []
 

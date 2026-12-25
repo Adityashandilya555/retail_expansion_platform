@@ -182,6 +182,12 @@ class Calendar(_Model):
     region_field: str | None = None
     """With regions set: a `select` field whose option ids are the region keys; a regional
     holiday then moves only the deadlines of cases in that region. None: company-wide only."""
+    day_end: Annotated[str, StringConstraints(pattern=r"^([01][0-9]|2[0-3]):[0-5][0-9]$")] = "23:59"
+    """Issue 515: when a deadline read from a date field ends on its day, in `timezone`, e.g.
+    "18:00"."""
+    date_on_day_off: Literal["next", "previous", "keep"] = "next"
+    """Issue 515: with `count: working`, where a deadline's date that is a day off goes: the working
+    day after it, the one before, or nowhere."""
 
 
 LANGUAGE_TAG = r"^[a-z]{2,3}(-[A-Z][a-z]{3})?(-([A-Z]{2}|[0-9]{3}))?$"
@@ -749,7 +755,7 @@ class _SlaModel(_Model):
 
 class DueField(_SlaModel):
     field: str
-    """A `date` field: the task is due on that date."""
+    """A `date` field: the task is due on that date, when the day ends (`Calendar.day_end`)."""
 
 
 def _escalate_tag(v: Any) -> str | None:

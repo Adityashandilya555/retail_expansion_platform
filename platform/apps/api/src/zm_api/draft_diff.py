@@ -181,7 +181,9 @@ LABELS: dict[str, str] = {
     "country": "country",
     "counts": "cases counted",
     "currency": "currency",
+    "date_on_day_off": "a deadline's date on a day off",
     "date_rules": "date rules",
+    "day_end": "end of the day",
     "delegable": "may be delegated",
     "department": "department",
     "departments": "departments",
@@ -544,6 +546,11 @@ SAID = {
 }
 NOT_MET = {"skip": "skip it", "start": "start anyway", "wait": "wait for someone to start it"}
 """A stage's `if_not_met` (issue 546)."""
+DAY_OFF = {
+    "next": "the next working day",
+    "previous": "the working day before",
+    "keep": "stays",
+}
 DAYS = {
     "mon": "Monday",
     "tue": "Tuesday",
@@ -731,6 +738,8 @@ class Words:
             return self._group(s)
         if prop == "if_not_met":
             return NOT_MET.get(s, s)
+        if prop == "date_on_day_off":
+            return DAY_OFF.get(s, s)
         if prop == "weekly_off":
             return DAYS.get(s, s)
         if s in SAID:

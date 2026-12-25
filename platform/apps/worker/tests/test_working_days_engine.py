@@ -9,6 +9,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
@@ -19,7 +20,7 @@ from zm_compiler import compile
 from zm_schema import WorkflowV1
 from zm_worker import working_days as wd
 
-from .test_working_days import Db, from_due
+from .test_working_days import IST, Db, from_due
 
 pytestmark = pytest.mark.integration
 REST = f"http://localhost:{os.environ.get('OPERATON_PILOT_PORT', '8080')}/engine-rest"
@@ -60,6 +61,23 @@ async def _case(workflow: dict[str, Any], day: str, check: Callable[..., Awaitab
             await rest.delete(f"/deployment/{made.json()['id']}", params={"cascade": "true"})
 
 
+class Mine:
+    """The engine, seeing one case only: others may be on it."""
+
+    def __init__(self, op: OperatonClient, mine: dict[str, str]) -> None:
+        self.op, self.mine = op, mine
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.op, name)
+
+    async def all_jobs(self, query: dict[str, Any]) -> list[dict[str, Any]]:
+        return await self.op.all_jobs({**query, **self.mine})
+
+    async def all_tasks(self, query: dict[str, Any]) -> list[dict[str, Any]]:
+        only = {"processInstanceId": self.mine["processInstanceId"]}
+        return await self.op.all_tasks({**query, **only})
+
+
 @pytest.mark.parametrize("count", ["calendar", "working"])
 def test_a_corrected_date_moves_the_due_and_its_escalations(
     monkeypatch: pytest.MonkeyPatch, count: str
@@ -76,26 +94,14 @@ def test_a_corrected_date_moves_the_due_and_its_escalations(
 
     monkeypatch.setattr(releases, "release_for_task", lookup)
     # a Wednesday some weeks ahead: neither it nor the next day meets the weekend
-    day = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+    day = datetime.now(IST).replace(hour=23, minute=59, second=0, microsecond=0)
     day += timedelta(days=21 + (2 - day.weekday()) % 7)
 
     async def check(rest: httpx.AsyncClient, task: dict[str, Any]) -> None:
         op = OperatonClient(REST, auth=AUTH, client="test")
         mine = {"processInstanceId": task["processInstanceId"], "timers": "true"}
 
-        class Mine:
-            """The engine, seeing this case only: others may be on it."""
-
-            def __getattr__(self, name: str) -> Any:
-                return getattr(op, name)
-
-            async def all_jobs(self, query: dict[str, Any]) -> list[dict[str, Any]]:
-                return await op.all_jobs({**query, **mine})
-
-            async def all_tasks(self, query: dict[str, Any]) -> list[dict[str, Any]]:
-                return await op.all_tasks({**query, "processInstanceId": mine["processInstanceId"]})
-
-        ctx = SimpleNamespace(db=Db(), operaton=Mine(), client=SimpleNamespace(slug="p"))
+        ctx = SimpleNamespace(db=Db(), operaton=Mine(op, mine), client=SimpleNamespace(slug="p"))
 
         async def late() -> list[timedelta]:
             """How long after the day each escalation timer fires."""
@@ -126,3 +132,105 @@ def test_a_corrected_date_moves_the_due_and_its_escalations(
         await op.aclose()
 
     asyncio.run(_case(workflow, f"{day:%Y-%m-%d}", check))
+
+
+def _lookup(monkeypatch: pytest.MonkeyPatch, workflow: dict[str, Any]) -> None:
+    async def lookup(ctx: Any, definition: str) -> SimpleNamespace:
+        return SimpleNamespace(version=1, workflow=workflow)
+
+    monkeypatch.setattr(releases, "release_for_task", lookup)
+
+
+def test_a_date_on_a_sunday_is_due_on_monday_when_the_day_ends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue 515, in a timezone with summer time: the engine sets the day's end, the worker moves
+    it off the weekend, and an escalation a day after counts from there."""
+    workflow = from_due("working", {"field": "inspection_date"})
+    london = {"timezone": "Europe/London", "weekly_off": ["sat", "sun"], "day_end": "18:00"}
+    workflow["org"]["calendar"] = london
+    _lookup(monkeypatch, workflow)
+
+    for month in (1, 7):
+        sunday = datetime(2028, month, 9, 18, tzinfo=ZoneInfo("Europe/London"))
+        assert sunday.weekday() == 6
+        monday = sunday + timedelta(days=1)
+
+        async def check(
+            rest: httpx.AsyncClient,
+            task: dict[str, Any],
+            sunday: datetime = sunday,
+            monday: datetime = monday,
+        ) -> None:
+            assert _at(task["due"]) == sunday  # what the engine makes of it
+            op = OperatonClient(REST, auth=AUTH, client="test")
+            mine = {"processInstanceId": task["processInstanceId"], "timers": "true"}
+            ctx = SimpleNamespace(
+                db=Db(), operaton=Mine(op, mine), client=SimpleNamespace(slug="p")
+            )
+            assert await wd.follow_dates(ctx) == {"date_followed": 1}
+            await wd.adjust(ctx)
+            assert _at((await op.get_task(task["id"]))["due"]) == monday
+            jobs = await op.all_jobs({**mine, "activityId": "check"})
+            assert {_at(j["dueDate"]) for j in jobs} == {monday + timedelta(days=1)}
+            assert await wd.follow_dates(ctx) == {}
+            await op.aclose()
+
+        asyncio.run(_case(workflow, f"{sunday:%Y-%m-%d}", check))
+
+
+def test_a_step_is_not_overdue_on_its_due_day(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Issue 515: due today, in a timezone where it is about noon now. Neither the engine nor the
+    worker's pass has it late, and its breach at the due date hasn't ended it."""
+    ahead = 12 - datetime.now(UTC).hour
+    zone = f"Etc/GMT{-ahead:+d}"  # named the other way round: Etc/GMT-5 is UTC+5
+    today = datetime.now(ZoneInfo(zone))
+    assert today.hour == 12
+    workflow = from_due("calendar", {"field": "inspection_date"})
+    workflow["org"]["calendar"] = {"timezone": zone}
+    sla = workflow["flows"][0]["stages"][0]["tasks"][0]["sla"]
+    sla |= {"escalate": [], "on_breach": {"after": "PT0S", "do": "close_case"}}
+    _lookup(monkeypatch, workflow)
+
+    async def check(rest: httpx.AsyncClient, task: dict[str, Any]) -> None:
+        end = today.replace(hour=23, minute=59, second=0, microsecond=0)
+        assert _at(task["due"]) == end
+        op = OperatonClient(REST, auth=AUTH, client="test")
+        mine = {"processInstanceId": task["processInstanceId"], "timers": "true"}
+        ctx = SimpleNamespace(db=Db(), operaton=Mine(op, mine), client=SimpleNamespace(slug="p"))
+        assert await wd.follow_dates(ctx) == {}  # the worker agrees with the engine
+        (breach,) = await op.all_jobs({**mine, "activityId": "check_breach"})
+        assert _at(breach["dueDate"]) == end
+        for moment, late in ((datetime.now(UTC), 0), (end + timedelta(minutes=1), 1)):
+            before = f"{moment.astimezone(UTC):%Y-%m-%dT%H:%M:%S}.000+0000"
+            found = await op.all_tasks(
+                {"processInstanceId": mine["processInstanceId"], "dueBefore": before}
+            )
+            assert len(found) == late
+        await op.aclose()
+
+    asyncio.run(_case(workflow, f"{today:%Y-%m-%d}", check))
+
+
+def test_a_breach_at_a_date_kept_on_a_sunday_fires_on_that_sunday(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue 515, `date_on_day_off: keep`: the breach and the due date are one moment."""
+    workflow = from_due("working", {"field": "inspection_date"})
+    workflow["org"]["calendar"] = {"weekly_off": ["sun"], "date_on_day_off": "keep"}
+    sla = workflow["flows"][0]["stages"][0]["tasks"][0]["sla"]
+    sla |= {"escalate": [], "on_breach": {"after": "PT0S", "do": "close_case"}}
+    _lookup(monkeypatch, workflow)
+    sunday = datetime(2028, 1, 9, 23, 59, tzinfo=IST)
+
+    async def check(rest: httpx.AsyncClient, task: dict[str, Any]) -> None:
+        op = OperatonClient(REST, auth=AUTH, client="test")
+        mine = {"processInstanceId": task["processInstanceId"], "timers": "true"}
+        ctx = SimpleNamespace(db=Db(), operaton=Mine(op, mine), client=SimpleNamespace(slug="p"))
+        assert await wd.follow_dates(ctx) == {}
+        await wd.adjust(ctx)
+        (breach,) = await op.all_jobs({**mine, "activityId": "check_breach"})
+        assert _at(task["due"]) == _at(breach["dueDate"]) == sunday
+        await op.aclose()
+
+    asyncio.run(_case(workflow, f"{sunday:%Y-%m-%d}", check))

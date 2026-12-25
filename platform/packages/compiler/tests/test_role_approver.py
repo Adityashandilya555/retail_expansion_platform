@@ -139,3 +139,21 @@ def test_each_approval_step_runs_its_own_deadline() -> None:
     assert "deleteCandidateGroup('role__business_admin')" in admin and "cfo" not in admin
     assert ">P7D<" in top and "addCandidateGroup('role__cfo')" in top and "L4" not in top
     assert xml.count(b"_breach_timer") == 1 and b'id="bd_task__appr_legal_L3_breach"' in xml
+
+
+def test_a_steps_own_date_deadline_ends_with_the_clients_day() -> None:
+    """Issues 515 and 519: its due date and its breach read the client's calendar."""
+    data = own_deadlines()
+    data["org"]["calendar"] = {"timezone": "Europe/London", "day_end": "18:00"}
+    data["fields"]["by_day"] = {"type": "date", "label": "By", "required": True}
+    rows = data["forms"][data["flows"][0]["start"]["form"]]["sections"][0]["rows"]
+    rows.append([{"field": "by_day"}])
+    chain = data["flows"][0]["stages"][0]["tasks"][0]["approval"]["chain"]
+    chain[-1]["sla"]["due"] = {"field": "by_day"}
+    assert validate(data) == []
+    xml = compile(doc(data), "t").bpmn["zm_t__store_launch__bd.bpmn"]
+    due = _tasks(xml)["bd_task__appr_legal_L3"].get(OP + "dueDate") or ""
+    late = xml.decode().split('id="bd_task__appr_legal_L3_breach"')[1].split("boundaryEvent>")[0]
+    for said in (due, late):
+        assert "T18:00Z" in said and "Europe/London" in said, said
+    assert f"plusSeconds({9 * 86400})" in late

@@ -394,6 +394,16 @@ export interface Calendar {
    * holiday then moves only the deadlines of cases in that region. None: company-wide only.
    */
   region_field?: string | null;
+  /**
+   * Issue 515: when a deadline read from a date field ends on its day, in `timezone`, e.g.
+   * "18:00".
+   */
+  day_end?: string;
+  /**
+   * Issue 515: with `count: working`, where a deadline's date that is a day off goes: the working
+   * day after it, the one before, or nowhere.
+   */
+  date_on_day_off?: "next" | "previous" | "keep";
 }
 /**
  * How the client writes money, numbers, dates and addresses: set by the agent (`set_locale`)
@@ -1154,7 +1164,7 @@ export interface Sla {
 }
 export interface DueField {
   /**
-   * A `date` field: the task is due on that date.
+   * A `date` field: the task is due on that date, when the day ends (`Calendar.day_end`).
    */
   field: string;
 }
