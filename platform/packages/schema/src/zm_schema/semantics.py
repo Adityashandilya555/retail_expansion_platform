@@ -3661,8 +3661,8 @@ def start_rule_warnings(doc: WorkflowV1) -> list[Error]:
 
 class _Opened:
     """What each stage of a flow has surely waited for once it opens, if those in `early` may have
-    started early (issue 551). A milestone counts as its stage: what to wait for is its author's
-    choice."""
+    started early (issue 551). A milestone counts as its stage, whose other steps it is its
+    author's choice not to wait for, and as what that stage waited for up to the step."""
 
     def __init__(self, doc: WorkflowV1, flow: Flow, early: Collection[str]) -> None:
         self.own = {st.key: st for st in flow.stages}
@@ -3670,15 +3670,29 @@ class _Opened:
         self.done: dict[str, set[str]] = {k: {k} for k in self.own}
         """What is surely done once the stage is: its steps may have waited too (issue 548)."""
         passed = {k: self._passed(doc, st) for k, st in self.own.items()}
+        entries: list[Stage | SubflowUse | Task] = [*self.own.values()]
+        entries += [t for st in flow.stages if isinstance(st, Stage) for t in _walk_steps(st.tasks)]
+        steps = {
+            (a.stage, a.step): self._passed(doc, self.own[a.stage], a.step)
+            for x in entries
+            for a in after_triggers(x.after)
+            if isinstance(a, StepRef) and a.stage in self.own
+        }
+        self.reached: dict[tuple[str, str], set[str]] = {at: set() for at in steps}
+        """The same once a step that something waits for is."""
         while True:
             before = {k: self._waited(st) for k, st in self.own.items()}
             done = {
                 k: {k}.union(before[k] if k not in early else (), *map(self._waited, passed[k]))
                 for k in self.own
             }
-            if (before, done) == (self.before, self.done):
+            reached = {
+                (k, s): {k}.union(before[k] if k not in early else (), *map(self._waited, waits))
+                for (k, s), waits in steps.items()
+            }
+            if (before, done, reached) == (self.before, self.done, self.reached):
                 break
-            self.before, self.done = before, done
+            self.before, self.done, self.reached = before, done, reached
         self.chosen = {
             k: set().union(*(self._waited(t) for t, _, _ in stage_tasks(st, "")))
             if isinstance(st, Stage)
@@ -3692,30 +3706,40 @@ class _Opened:
         out = set[str]()
         for a in entry.after:
             triggers, need = after_any(a) or ([a], 1)
-            each = Counter(x for t in triggers for x in self.done.get(after_key(t), ()))
-            spare = len(triggers) - need  # behind more than these: behind one that was met
             on = ("start", "wait", "skip") if isinstance(entry, Task) else ("start", "wait")
+            each = Counter(x for t in triggers for x in self._over(t, entry.if_not_met in on))
+            spare = len(triggers) - need  # behind more than these: behind one that was met
             if entry.if_not_met in on:  # or it goes on once too many have failed
                 spare = max(spare, need - 1)
             out |= {x for x, n in each.items() if n > spare}
         return out
 
+    def _over(self, a: Trigger, goes_on: bool) -> set[str]:
+        """What is surely done once a trigger is met or, if `goes_on`, can't be any more."""
+        done = self.done.get(after_key(a), set())
+        if not isinstance(a, StepRef):
+            return done
+        reached = self.reached.get((a.stage, a.step), set())
+        return reached & done if goes_on or a.needs == "ended" else reached
+
     @staticmethod
-    def _passed(doc: WorkflowV1, st: Stage | SubflowUse) -> list[Task]:
-        """The steps with a trigger of their own that no case gets through the stage without."""
+    def _passed(doc: WorkflowV1, st: Stage | SubflowUse, step: str | None = None) -> list[Task]:
+        """The steps with a trigger of their own that no case gets through the stage without; to
+        `step`'s going on, when one is named."""
         if not isinstance(st, Stage) or not any(t.after for t in _walk_steps(st.tasks)):
             return []
-        if st.run_if is not None or st.if_not_met == "skip":  # it may be left out
-            return []
-        if any(w.then.end_stage for w in st.watch):
-            return []
+        if step is None:
+            if st.run_if is not None or st.if_not_met == "skip":  # it may be left out
+                return []
+            if any(w.then.end_stage for w in st.watch):
+                return []
         from zm_schema.reach import END, _Graph, _Sets
 
-        g = _Graph(st.tasks, [], _Sets(doc))
+        g, goal = _Graph(st.tasks, [], _Sets(doc)), END if step is None else ("ms", step)
         return [
             t
             for t in _walk_steps(st.tasks)
-            if t.after and END not in g.reach(None, {("in", t.id), *g.beside[t.id]}, pruned=False)
+            if t.after and goal not in g.reach(None, {("in", t.id), *g.beside[t.id]}, pruned=False)
         ]
 
 

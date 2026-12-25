@@ -164,17 +164,20 @@ def test_the_early_read_warning_sees_a_rule_tables_inputs_and_a_from_field_perfo
 
 
 def after(
-    early: list[str], steps: dict[str, dict[str, Any]] | None = None, **stages: list[Any]
+    early: list[str],
+    steps: dict[str, dict[str, Any]] | None = None,
+    more: dict[str, list[Any]] | None = None,
+    **stages: list[Any],
 ) -> list[str]:
     """The warnings of a flow of one-step stages, each with its `after`; those in `early` have a
-    start rule. `steps`: more of a stage's step."""
+    start rule. `steps`: more of a stage's step; `more`: what comes after it."""
     doc = draft(*(STAGE_RULE | {"key": f"{s}_now", "opens": {"stage": s}} for s in early))
     flow = doc["flows"][0]
     flow["broadcasts"] = []
     flow["stages"] = [
         {"key": key, "name": key, "department": "bd", "after": waits, "tasks": [
             {"id": f"{key}_step", "name": key, "performer": {"department": "bd", "level": 1},
-             **(steps or {}).get(key, {})}]}
+             **(steps or {}).get(key, {})}, *(more or {}).get(key, [])]}
         for key, waits in stages.items()
     ]  # fmt: skip
     for rule in flow["start_rules"]:
@@ -279,6 +282,66 @@ def test_a_step_that_waits_itself_holds_the_later_stage_back() -> None:
     # not one that may go on without a
     [warning] = after(["b"], {"b": {"after": [some("a", "x")]}}, a=[], x=[], b=["a"], c=["b"])
     assert "lets 'c' open" in warning
+
+
+def at(stage: str, step: str, **how: Any) -> dict[str, Any]:
+    return {"stage": stage, "step": step, **how}
+
+
+def then(id: str, *waits: Any, **more: Any) -> dict[str, Any]:
+    step = {"id": id, "name": id, "performer": {"department": "bd", "level": 1}, **more}
+    return step | ({"after": list(waits)} if waits else {})
+
+
+def test_a_milestone_counts_only_the_waits_before_it() -> None:
+    """Greptile on #610: b's second step waits for a, so its first opens c with a still open."""
+    more = {"b": [then("b2", "a"), then("b3")]}
+    for step, warned in (("b_step", 1), ("b2", 0), ("b3", 0)):
+        found = after(["b"], None, more, a=[], b=["a"], c=[at("b", step)])
+        assert len(found) == warned, step
+        # the same one stage on, and for a step of c that waits
+        assert len(after(["b"], None, more, a=[], b=["a"], c=[at("b", step)], d=["c"])) == warned
+        assert len(after(["b"], None, more, a=[], b=["a"], c=[some(at("b", step))])) == warned
+    assert (
+        "stage 'b' lets 'c' open without waiting for 'a':"
+        in after(["b"], None, more, a=[], b=["a"], c=[at("b", "b_step")])[0]
+    )
+    assert after(["b"], None, more, a=[], b=["a"], c=["b"]) == []  # the whole stage
+
+
+def test_what_a_milestones_stage_waited_for_still_counts() -> None:
+    """Only b starts early: x can't, so its milestone comes after a."""
+    more = {"x": [then("x2")]}
+    assert after(["b"], None, more, a=[], b=["a"], x=["a"], c=["b", at("x", "x_step")]) == []
+    [warning] = after(["b"], None, more, a=[], b=["a"], x=["b"], c=[at("x", "x_step")])
+    assert "lets 'x', 'c' open" in warning
+
+
+def test_a_milestone_past_a_wait_only_some_cases_take_is_warned() -> None:
+    """The wait must be on every way to the step: not in one branch, or in a lane beside it."""
+    branch = {"when": {"initiator_at_least": {"department": "bd", "level": 1}}, "label": "Yes"}
+    choice = {"key": "d", "name": "D", "branches": [{**branch, "steps": [then("b2", "a")]}]}
+    lanes = {"key": "p", "lanes": [[then("b2", "a")], [then("b3")]]}
+    for block, step, warned in (
+        (choice, "b4", 1),
+        (choice, "b2", 0),
+        (lanes, "b3", 1),
+        (lanes, "b2", 0),
+        (lanes, "b4", 0),  # the lanes join first
+    ):
+        found = after(["b"], None, {"b": [block, then("b4")]}, a=[], b=["a"], c=[at("b", step)])
+        assert len(found) == warned, (block["key"], step)
+
+
+def test_a_milestone_that_its_stages_end_also_meets_counts_no_wait_the_stage_may_miss() -> None:
+    """b may end by its first step's button, before b2 waited for a."""
+    out = {"outcomes": [{"id": "ok", "label": "OK"}, {"id": "x", "label": "X", "to": "@end"}]}
+    more = {"b": [then("b2", "a")]}
+
+    def found(**how: Any) -> int:
+        return len(after(["b"], {"b": out}, more, a=[], b=["a"], c=[at("b", "b2", **how)]))
+
+    assert found(needs="ended") == 1
 
 
 def test_a_field_a_stage_of_an_any_fills_is_still_named() -> None:
