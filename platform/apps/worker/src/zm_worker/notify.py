@@ -51,9 +51,10 @@ from zm_api.context import ClientContext
 from zm_api.errors import ApiError, NotFound
 from zm_api.operaton import OperatonError, time_of
 from zm_api.words import deadline_words
-from zm_compiler.compile import UNMET
+from zm_compiler.compile import STEP_UNMET, UNMET
 from zm_schema import approvals as policy
 from zm_schema import flat_stages, group_id, role_group
+from zm_schema.blocks import tasks_in
 from zm_schema.models import Escalation, Sla
 from zm_schema.semantics import sla_offset, watch_of_start
 from zm_worker import invites, reminders, working_days
@@ -272,7 +273,8 @@ async def _case_ends(ctx: ClientContext, now: datetime, out: Counter[str]) -> No
     """The main process's `completed_end` event finished; its withdraw event's end (issue 220);
     a main instance deleted from outside; a stage's `rejected_<stage>` or `closed_<stage>` boundary,
     which fires as the case is rejected (issue 552) or closed (issue 516), before any cleanup, or
-    the `unmet_<stage>` event before it, when a stage's failed trigger rejects it (issue 546)."""
+    the `unmet_<stage>` event before it, when a stage's failed trigger rejects it (issue 546), or
+    the `<step>__unmet` of a step's own (issue 548)."""
     since = await _since(ctx, "case_completed", now)
     done = await ctx.operaton.history_activities_after(
         finished_after=since, activity_type="noneEndEvent", activity_id="completed_end"
@@ -291,7 +293,8 @@ async def _case_ends(ctx: ClientContext, now: datetime, out: Counter[str]) -> No
         for a in await ctx.operaton.history_activities_after(
             finished_after=rejected_since, activity_type="intermediateNoneThrowEvent"
         )
-        if a["activityId"].startswith(UNMET) and not a.get("canceled")
+        if (a["activityId"].startswith(UNMET) or a["activityId"].endswith(STEP_UNMET))
+        and not a.get("canceled")
     ]
     cases = await _cases(
         ctx,
@@ -315,8 +318,7 @@ async def _case_ends(ctx: ClientContext, now: datetime, out: Counter[str]) -> No
                 at = time_of(row[end]) if row.get(end) else None
                 stage, how = None, {}
                 if rows is unmet:
-                    stage = row["activityId"].removeprefix(UNMET)
-                    how = _if_not_met(case, stage)
+                    stage, how = _if_not_met(case, row["activityId"])
                 elif rows is rejected or rows is closed:
                     stage = row["activityId"].split("_", 1)[1]
                 if not await notifications.emit(
@@ -349,14 +351,22 @@ async def _case_ends(ctx: ClientContext, now: datetime, out: Counter[str]) -> No
                     out["events"] += 1
 
 
-def _if_not_met(case: Mapping[str, Any], stage: str) -> Mapping[str, Any]:
-    """The `if_not_met` that rejected a case (issue 546): its reason and status, or {}."""
+def _if_not_met(case: Mapping[str, Any], event: str) -> tuple[str | None, Mapping[str, Any]]:
+    """The stage whose `if_not_met` rejected a case at `event` (issue 546), or a step of it whose
+    own did (issue 548), with its reason and status, or {}."""
     workflow = case["workflow"] or {}
+    if event.endswith(STEP_UNMET):
+        step = event.removesuffix(STEP_UNMET)
+        held = tasks.stage_of(workflow, step) or {}
+        own = next((t for t in tasks_in(held.get("tasks")) if t["id"] == step), {})
+        found = own.get("if_not_met")
+        return held.get("key"), found if isinstance(found, dict) else {}
+    stage = event.removeprefix(UNMET)
     flow = tasks._flow(workflow, case["flow_key"]) or {}
     raw = next((f for f in workflow.get("flows", []) if f["key"] == case["flow_key"]), {})
     entries = [*raw.get("stages", []), *flow.get("stages", [])]  # a sub-flow's use, its stages
     found = next((s for s in entries if s["key"] == stage), {}).get("if_not_met")
-    return found if isinstance(found, dict) else {}
+    return stage, found if isinstance(found, dict) else {}
 
 
 async def _target_users(
@@ -396,14 +406,15 @@ async def _field_users(ctx: ClientContext, case_id: UUID, field: str) -> list[st
 
 
 def _sla(workflow: Mapping[str, Any], flow_key: str, task_key: str) -> tuple[dict, Any, int]:
-    """The task definition, its SLA (an approval step's is the approval's) and the step's index
+    """The task definition, its SLA (an approval step's own or the approval's) and the step's index
     in the chain (-1: the task itself)."""
     step = approvals.step_of(workflow, task_key)
     if step is not None:
-        return step.task, (step.approval.get("sla") or None), step.ids.index(task_key)
+        i = step.ids.index(task_key)
+        return step.task, policy.task_sla(workflow, step.task, i) or None, i
     flow = tasks._flow(workflow, flow_key)
     found = next((t for t in tasks._flow_tasks(flow or {"stages": []}) if t["id"] == task_key), {})
-    return found, found.get("sla"), -1
+    return found, policy.task_sla(workflow, found) or None, -1
 
 
 async def _fired(
@@ -791,6 +802,9 @@ def title(
         return f"{code} is now {label or kind.split(':', 1)[1]}"
     if kind == "deadline_action":
         return _late_words(workflow, case, event)
+    if kind == notifications.STEP_REOPENED:
+        did, why = event["payload"], REOPENED[event["payload"]["how"]]
+        return f"{did['of']} was reopened: {did['reason']}. {name} ({code}) {why}"
     stage = (_stage({**case, "workflow": workflow}, event["stage"] or "") or {}).get("name", "")
     return {
         "task_assigned": f"New task: {name} ({code})",
@@ -817,6 +831,14 @@ def title(
         + ", ".join((event["payload"] or {}).get("fields") or [])
         + f" ({code})",
     }.get(kind, f"{code}: {kind}")
+
+
+REOPENED = {
+    "keep_going": "goes on: check whether this changes it",
+    "pause": "is paused until it is done again",
+    "restart": "starts again, with its earlier answers, once it is done again",
+}
+"""What a reopened step means for one that started on it (issue 550), by `rework.How`."""
 
 
 LATE = {
@@ -931,6 +953,8 @@ async def _wanted(
         pairs = [({"user": payload["user"]}, "in_app"), ({"user": payload["user"]}, "email")]
     elif kind == reassign.HELP_CANCELLED:  # #553: the colleague whose question was withdrawn
         pairs = [({"user": payload["user"]}, "in_app")]
+    elif kind == notifications.STEP_REOPENED:  # issue 550: whoever has the step it touches
+        pairs = [("performer", "in_app")]
     elif kind == unreachable.KIND:  # #423: the client admins, whatever the flow's rules
         pairs = [({"client_admins": True}, "in_app"), ({"client_admins": True}, "email")]
     elif kind == missing_details.OPENED:  # #424: the people it is asked of

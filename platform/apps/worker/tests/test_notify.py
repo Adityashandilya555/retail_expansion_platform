@@ -664,6 +664,30 @@ def test_a_case_its_failed_trigger_rejected_says_why_and_shows_its_status() -> N
     assert db.events[0]["payload"] == {"reason": "Not cleared"}
 
 
+def test_a_case_a_steps_failed_trigger_rejected_says_why() -> None:
+    """Issue 548: `<step>__unmet`, in the stage's own process."""
+    wf = copy.deepcopy(RAW)
+    flow = wf["flows"][0]
+    flow["statuses"] = [{"key": "dropped", "label": "Dropped"}]
+    [first] = flow["stages"]
+    [task, *_] = first["tasks"]
+    waits = {**task, "id": "waits", "after": [{"stage": "s", "step": task["id"]}]}
+    waits["if_not_met"] = {"reason": "Not cleared", "sets_status": "dropped"}
+    first["tasks"].append(waits)
+    db = Db(
+        WorkflowV1.model_validate(wf, context={"structural_only": True}).model_dump(mode="json")
+    )
+    engine = Engine()
+    ids = {"rootProcessInstanceId": "p1", "processInstanceId": "p1-s", "endTime": stamp(NOW)}
+    engine.unmet = [{"id": "u1", "activityId": "waits__unmet", **ids}]
+    cycle(db, engine)
+    assert [(e["kind"], e["stage"]) for e in db.events] == [
+        ("case_rejected", first["key"]),
+        ("status_changed:dropped", first["key"]),
+    ]
+    assert db.events[0]["payload"] == {"reason": "Not cleared"}
+
+
 def test_a_fired_watch_notifies_whom_it_names_once() -> None:
     """Issue 249: the watch's start event in history is one event, for the watch's recipients
     only (not the flow's rules)."""
@@ -1262,3 +1286,34 @@ def test_a_handover_tells_the_first_holder(sees_the_case: dict[str, bool]) -> No
             (BEN, "Reassigned after its SLA: Check (T-001)"),
         ]
     )
+
+
+def test_a_reopened_steps_notice_names_it_and_why() -> None:
+    """Issue 550."""
+    did = {"of": "A1 in Legal", "reason": "Wrong rent"}
+    event = {"kind": "step_reopened", "task_key": "check", "stage": None}
+    case = {"code": "T-001", "flow_key": "f"}
+    for how, says in notify.REOPENED.items():
+        said = notify.title(workflow(), case, {**event, "payload": did | {"how": how}}, EXEC)
+        assert said == f"A1 in Legal was reopened: Wrong rent. Check (T-001) {says}"
+
+
+def test_a_late_approval_step_is_read_with_its_own_deadline() -> None:
+    """Issue 519: the step's own, with `next_level` at the top going to `top_level_to`."""
+    raw = copy.deepcopy(RAW)
+    task = raw["flows"][0]["stages"][0]["tasks"][0]
+    top = max(lv["n"] for lv in raw["org"]["departments"][0]["levels"])
+    up = {"after": "P1D", "to": "next_level", "top_level_to": {"role": "cfo"}}
+    bd = {"department": "bd", "level": top}
+    task["approval"] = {
+        "chain": [{"approver": {"role": "cfo"}}, {"approver": bd, "sla": {"escalate": [up]}}],
+        "sla": {"due": "P9D"},
+    }
+    flow = raw["flows"][0]["key"]
+    _, chains, i = notify._sla(raw, flow, f"{task['id']}__appr_role_cfo")
+    assert (chains, i) == ({"due": "P9D"}, 0)
+    task_def, own, i = notify._sla(raw, flow, f"{task['id']}__appr_bd_L{top}")
+    assert i == 1 and [e["to"] for e in own["escalate"]] == [{"role": "cfo"}]
+    case = {"id": uuid.uuid4(), "created_by": ANA, "workflow": raw}
+    to = asyncio.run(notify._target_users(None, case, own["escalate"][0]["to"], task_def, i))  # type: ignore[arg-type]
+    assert to == ({"role__cfo"}, set())

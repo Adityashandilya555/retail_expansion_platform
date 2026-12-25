@@ -1,16 +1,19 @@
 """#409: a stage waits for one step of another (a milestone): a marker on the step's way on
 sets a flag on the case's main instance, and the stage's own gate waits for it."""
 
+import re
 from html import unescape
 from typing import Any
 
 import pytest
 
 from zm_compiler import compile
+from zm_compiler.compile import trigger_marks, trigger_state
 
-from .conftest import TWO_STAGE, doc, handed_over, milestones, triggers
+from .conftest import TWO_STAGE, doc, handed_over, milestones, some_of, triggers
 
 MAIN = "zm_t__store_launch.bpmn"
+TITLE = {"reason": "No title"}
 LEGAL = "zm_t__store_launch__legal.bpmn"
 MARK = (
     "execution.getProcessEngineServices().getRuntimeService().setVariable("
@@ -157,6 +160,54 @@ def test_an_older_trigger_in_a_for_each_is_marked_by_its_first_item() -> None:
     assert "getVariable('zm_ok_a1__items') == nrOfInstances ? " in xml
 
 
+def _gate(data: dict[str, Any], key: str = "b") -> str:
+    """The condition a stage's own gate waits for."""
+    found = re.search(
+        f'id="after_{key}".*?<bpmn:condition[^>]*>(.*?)</bpmn:condition>', main_of(data), re.S
+    )
+    assert found is not None
+    return found[1]
+
+
+def test_enough_of_several_triggers_open_the_stage() -> None:
+    """Issue 547: a count of the met ones; the failed ones count for `if_not_met`."""
+    met = [f"({_is(f'zm_ok_a{i}', 'true')})" for i in (1, 2, 3, 4)]
+    two = f"({' + '.join(f'({m} ? 1 : 0)' for m in met)} >= 2)"
+    assert two in _gate(some_of(2, "wait"))
+    over = f"({_is('m_a', 'done')} || {_is('m_a', 'skipped')})"
+    three = f"({' + '.join(f'(({over} && !{m}) ? 1 : 0)' for m in met)} >= 3)"
+    for how in ("skip", "start", TITLE):
+        gate = _gate(some_of(2, how))
+        assert two in gate and three in gate, how
+    assert f"({' || '.join(met)})" in _gate(some_of(1, "wait"))
+    assert f"({' && '.join(met)})" in _gate(some_of(4, "wait"))
+
+
+def test_a_nested_any_is_one_of_the_things_all_needed() -> None:
+    data = triggers("wait")
+    b = data["flows"][0]["stages"][1]
+    b["after"] = [
+        b["after"][0],
+        {"any": [{"stage": "a", "step": "a2"}, {"stage": "a", "step": "a3"}]},
+    ]
+    a3 = f"({_is('zm_ok_a3', 'true')})"
+    assert f"({A1} && ({A2} || {a3}))" in _gate(data)
+
+
+def test_a_stored_trigger_of_several_is_read_from_the_case() -> None:
+    entry = {
+        "any": ["a", {"stage": "c", "step": "s"}, {"stage": "d", "needs": "ended"}],
+        "at_least": 2,
+    }
+    marks = trigger_marks(entry, 9)
+    assert {"m_a", "a_result", "m_c", "zm_ok_s", "m_d"} <= set(marks)
+    assert trigger_state(entry, {}, 9) == "open"
+    assert trigger_state(entry, {"m_a": "done"}, 9) == "open"
+    assert trigger_state(entry, {"m_a": "done", "zm_ok_s": "true"}, 9) == "met"
+    assert trigger_state(entry, {"m_a": "skipped", "m_c": "done"}, 9) == "failed"
+    assert trigger_state(entry, {"m_a": "skipped", "zm_ok_s": "true"}, 9) == "open"
+
+
 # --- issue 483: what a trigger's step filled ------------------------------------------------------
 
 A = "zm_t__store_launch__a.bpmn"
@@ -199,3 +250,22 @@ def test_a_step_says_which_of_its_shown_fields_may_not_be_filled_yet() -> None:
     schema = compile(doc(data), "t").forms["b1"].schema
     assert schema["x-zm-show"] == ["score", "note"]
     assert schema["x-zm-show-unfilled"] == ["note"]
+
+
+def test_an_approval_that_stands_is_passed_only_when_a_repair_says_so() -> None:
+    """Issue 550: `if_reopened: keep` puts a way round the approval after the step, taken on the
+    flag a repair sets; without it the process is as it was."""
+    data = triggers("skip")
+    plain = compile(doc(data), "t").bpmn["zm_t__store_launch__a.bpmn"].decode()
+    assert "__kept" not in plain and "zm_keep_" not in plain
+    a2 = data["flows"][0]["stages"][0]["tasks"][0]["lanes"][1][0]
+    a2["approval"] = a2["approval"] | {"if_reopened": "keep"}
+    xml = unescape(compile(doc(data), "t").bpmn["zm_t__store_launch__a.bpmn"].decode())
+    assert 'id="a2__kept"' in xml and "zm_keep_a2" in xml and "a1__kept" not in xml
+
+
+def test_a_plain_trigger_with_if_reopened_waits_at_its_own_gate() -> None:
+    data = triggers("skip")
+    again = {"stage": "b", "needs": "ended", "if_reopened": "restart"}
+    data["flows"][0]["stages"][2]["after"] = [again]
+    assert 'id="after_c"' in main_of(data)

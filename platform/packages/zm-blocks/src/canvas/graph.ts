@@ -19,16 +19,33 @@ export type Step = {
   wait?: { until?: string; after?: string; event?: string; on_timeout?: string | Jump };
   integration?: { connector: string; on_error?: Jump };
   rule?: string;
+  /** Its own triggers (issue 548), as the document says them. */
+  after?: After;
+  if_not_met?: IfNotMet | null;
 };
 type Block = { key: string; name?: string; lanes?: Item[][]; branches?: { label: string; when?: unknown; steps: Item[] }[]; otherwise?: Item[]; for_each?: string; steps?: Item[] };
 export type Item = Step | Block;
 /** What a stage does when what it waits for can't happen any more (issue 546). */
 type IfNotMet = "skip" | "start" | "wait" | { reason: string; sets_status?: string | null };
-/** `after` holds stage keys; a milestone (issue 409) waits only for steps of its stage: `steps` maps that stage to them. */
-export type Stage = { key: string; name: string; short?: string; icon?: string; department: string; after: string[]; steps?: Record<string, string[]>; if_not_met?: IfNotMet | null; tasks: Item[]; sla_days?: number; run_if?: unknown };
+/** `after` holds stage keys; a milestone (issue 409) waits only for steps of its stage: `steps` maps that stage to them.
+ * `some` (issue 547): those of them of which a number is enough. */
+export type Stage = { key: string; name: string; short?: string; icon?: string; department: string; after: string[]; steps?: Record<string, string[]>; some?: Some[]; if_not_met?: IfNotMet | null; tasks: Item[]; sla_days?: number; run_if?: unknown };
 /** `needs` (issue 546) `ended`: also met once that stage is over, however it went. */
-type After = (string | { stage: string; step?: string; outcome?: string | null; needs?: "success" | "ended" })[];
-const waitedFor = (after: After) => [...new Set(after.map((a) => (typeof a === "string" ? a : a.stage)))];
+type Trigger = string | { stage: string; step?: string; outcome?: string | null; needs?: "success" | "ended" };
+type After = (Trigger | { any: Trigger[]; at_least?: number })[];
+/** `stages`: one, or a sub-flow's last ones, all of them needed. */
+type Some = { at_least: number; any: { stages: string[]; step?: string }[] };
+const isAny = (a: After[number]): a is { any: Trigger[]; at_least?: number } => typeof a !== "string" && "any" in a;
+const place = (a: Trigger) => (typeof a === "string" ? { stage: a } : { stage: a.stage, ...(a.step ? { step: a.step } : {}) });
+/** What a stage's `after` says, as the canvas reads it. */
+function waitedFor(after: After): Waits {
+  const steps: Record<string, string[]> = {};
+  for (const a of after) if (typeof a !== "string" && !isAny(a) && a.step) (steps[a.stage] ??= []).push(a.step);
+  const some = after.filter(isAny).map((a) => ({ at_least: a.at_least ?? 1, any: a.any.map(place).map(({ stage, ...t }) => ({ stages: [stage], ...t })) }));
+  const all = after.flatMap((a) => (isAny(a) ? a.any : [a])).map((a) => place(a).stage);
+  return { after: [...new Set(all)], ...(Object.keys(steps).length ? { steps } : {}), ...(some.length ? { some } : {}) };
+}
+type Waits = Pick<Stage, "after" | "steps" | "some">;
 type RawStage = Omit<Stage, "after" | "steps"> & { after?: After };
 export type Flow = {
   key: string;
@@ -66,19 +83,18 @@ export function read(doc: Record<string, unknown>): Workflow {
     date_rules: raw.date_rules ?? [],
     flows: (raw.flows ?? []).map((f) => {
       const last = new Map<string, string[]>(); // a use's key → its last stages
-      const waits = (s: RawStage): Stage => {
-        const after = s.after ?? [];
-        const steps: Record<string, string[]> = {};
-        for (const a of after) if (typeof a !== "string" && a.step) (steps[a.stage] ??= []).push(a.step);
-        return { ...s, after: waitedFor(after), ...(Object.keys(steps).length ? { steps } : {}), tasks: s.tasks ?? [] };
-      };
+      const waits = (s: RawStage): Stage => ({ ...s, ...waitedFor(s.after ?? []), tasks: s.tasks ?? [] });
       const stages = (f.stages ?? []).flatMap((s): Stage[] => {
         if (!("use" in s)) return [waits(s)];
         const own = (raw.subflows?.[s.use]?.stages ?? []).map(waits);
         last.set(s.key, own.filter((x) => !own.some((y) => y.after.includes(x.key))).map((x) => x.key));
-        return own.map((x) => (x.after.length ? x : { ...x, after: waitedFor(s.after ?? []), if_not_met: s.if_not_met }));
+        return own.map((x) => (x.after.length ? x : { ...x, ...waitedFor(s.after ?? []), if_not_met: s.if_not_met }));
       });
-      return { ...f, start: { performers: f.start?.performers ?? [], form: f.start?.form ?? "" }, stages: stages.map((s) => ({ ...s, after: s.after.flatMap((k) => last.get(k) ?? [k]) })) };
+      return { ...f, start: { performers: f.start?.performers ?? [], form: f.start?.form ?? "" }, stages: stages.map((s) => ({
+        ...s,
+        after: s.after.flatMap((k) => last.get(k) ?? [k]),
+        ...(s.some && { some: s.some.map((g) => ({ ...g, any: g.any.map((t) => ({ ...t, stages: t.stages.flatMap((k) => last.get(k) ?? [k]) })) })) }),
+      })) };
     }),
   };
 }
@@ -164,7 +180,11 @@ export function describeStep(wf: Workflow, flow: Flow, s: Step): Row[] {
   const name = (id: string) =>
     id === "@reject" ? "rejects the case" : id === "@close" ? "closes the case" : id === "@end" ? "ends the stage" : `goes to “${flow.stages.flatMap((x) => steps(x.tasks)).find((x) => x.id === id)?.name ?? id}”`;
   const due = s.sla?.due;
+  // shortcut: a shared sub-flow it waits for is shown by its key, until a step names one often
+  const waits = s.after?.length ? waitedFor(s.after) : undefined;
   return rows([
+    ["Starts after", waits && startsAfter(flow, waits)],
+    ["If that can't happen", !!waits && !!s.if_not_met && notMet(s.if_not_met)],
     ["Done by", system(s) ? "The system" : s.performer && who(wf, s.performer)],
     ["Approved by", approvers.map((a) => approver(wf, a.approver)).join("\n")],
     ["Opens", s.start_case && `A new ${wf.flows.find((f) => f.key === s.start_case?.flow)?.case_label ?? s.start_case.flow}`],
@@ -180,19 +200,34 @@ export function describeStep(wf: Workflow, flow: Flow, s: Step): Row[] {
   ]);
 }
 /** What `s` waits for in stage `k`: its name, and for a milestone (issue 409) its steps, e.g. "Legal (Sign LOI)". */
-export function waitsFor(flow: Flow, s: Stage, k: string): string {
+export function waitsFor(flow: Flow, s: Waits, k: string, waited = s.steps?.[k]): string {
   const other = flow.stages.find((x) => x.key === k);
-  const waited = s.steps?.[k];
-  if (waited === undefined) return other?.name ?? k;
+  if (!waited?.length) return other?.name ?? k;
   const name = (step: string) => (other && steps(other.tasks).find((t) => t.id === step)?.name) ?? step;
   return `${other?.name ?? k} (${waited.map(name).join(", ")})`;
 }
+const enough = (n: number) => (n === 1 ? "any of" : `at least ${n} of`);
+const inSome = (s: Waits, k: string) => (s.some ?? []).filter((g) => g.any.some((t) => t.stages.includes(k)));
+/** A line per trigger of `s` on stage `k` (issue 549), with its words: the step, that some are enough; none for the whole stage. */
+const triggersOn = (flow: Flow, s: Stage, k: string): (string | undefined)[] => {
+  const tasks = steps(flow.stages.find((x) => x.key === k)?.tasks ?? []);
+  const name = (step: string) => tasks.find((t) => t.id === step)?.name ?? step;
+  const some = (s.some ?? []).flatMap((g) => g.any.filter((t) => t.stages.includes(k)).map((t) => `${enough(g.at_least)} ${g.any.length}${t.step ? `: ${name(t.step)}` : ""}`));
+  const all = [...(s.steps?.[k] ?? []).map(name), ...some];
+  return all.length ? all : [undefined];
+};
+/** All `s` starts after, in words: "Finance, at least 2 of (Legal (Sign LOI), Design)". */
+const startsAfter = (flow: Flow, s: Waits) =>
+  [
+    ...s.after.filter((k) => s.steps?.[k] || !inSome(s, k).length).map((k) => waitsFor(flow, s, k)),
+    ...(s.some ?? []).map((g) => `${enough(g.at_least)} (${g.any.map((t) => t.stages.map((k) => waitsFor(flow, s, k, t.step ? [t.step] : [])).join(" and ")).join(", ")})`),
+  ].join(", ");
 const NOT_MET = { skip: "It is skipped", start: "It starts anyway", wait: "It waits until someone starts it" };
 const notMet = (how: IfNotMet) => (typeof how === "string" ? NOT_MET[how] : `The case is rejected: ${how.reason}`);
 export const describeStage = (wf: Workflow, flow: Flow, s: Stage): Row[] =>
   rows([
     ["Department", department(wf, s.department)],
-    ["Starts after", s.after.map((k) => waitsFor(flow, s, k)).join(", ") || "The start form"],
+    ["Starts after", startsAfter(flow, s) || "The start form"],
     ["If that can't happen", !!s.if_not_met && notMet(s.if_not_met)],
     ["Steps", steps(s.tasks).map((t) => t.name).join("\n")],
     ["Deadline", s.sla_days !== undefined && `${s.sla_days} days`],
@@ -303,7 +338,7 @@ export type BoxData = {
   linked?: boolean;
   change?: Change;
 };
-export type Link = { id: string; from: string; to: string; label?: string; kind: "next" | "over" | "part" | "flow"; lift?: number; change?: Change; gutter?: number };
+export type Link = { id: string; from: string; to: string; label?: string; kind: "next" | "over" | "part" | "flow"; lift?: number; shift?: number; change?: Change; gutter?: number };
 
 const TILE = 96;
 const WIDE = 232;
@@ -357,14 +392,14 @@ export function layout(wf: Workflow, level: Level, open: Set<string>, changes: D
     return { boxes, links };
   }
 
-  const link = (from: { id: string; label?: string }[], to: { id: string; label?: string }[]) => {
+  const link = (from: { id: string; label?: string; nth?: number; shift?: number }[], to: { id: string; label?: string }[]) => {
     for (const a of from)
       for (const b of to) {
-        const id = `${a.id}>${b.id}`;
+        const id = `${a.id}>${b.id}${a.nth ? `#${a.nth}` : ""}`;
         if (links.some((l) => l.id === id)) continue; // two empty branches lead to the same step
         const gone = [a, b].some((x) => changes.get(x.id) === "removed");
         const label = [a.label, b.label].filter(Boolean).join(", ") || undefined;
-        links.push({ id, from: a.id, to: b.id, label, kind: "next", change: changes.get(b.id) === "added" ? "added" : gone ? "removed" : undefined });
+        links.push({ id, from: a.id, to: b.id, label, kind: "next", ...(a.shift && { shift: a.shift }), change: changes.get(b.id) === "added" ? "added" : gone ? "removed" : undefined });
       }
   };
   /** A sequence of steps from (x, y = its middle): what it drew, how wide and tall it is. */
@@ -506,7 +541,10 @@ export function layout(wf: Workflow, level: Level, open: Set<string>, changes: D
     }
     for (const d of drawn) {
       const before = d.stage.after.map((k) => drawn.find((x) => x.stage.key === k)).filter((x) => !!x);
-      link(before.length ? before.flatMap((b) => b.tails) : [{ id: start }], d.heads);
+      link(before.length ? before.flatMap((b) => {
+        const needs = triggersOn(flow, d.stage, b.stage.key);
+        return needs.flatMap((n, i) => b.tails.map((t) => ({ id: t.id, nth: i, shift: (i - (needs.length - 1) / 2) * 34, label: [t.label, n].filter(Boolean).join(", ") || undefined })));
+      }) : [{ id: start }], d.heads);
     }
   }
   // links between flows run in the space between two lanes
