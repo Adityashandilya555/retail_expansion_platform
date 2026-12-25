@@ -3149,7 +3149,8 @@ export interface ListColumn {
 export interface RuleTable {
   name: string;
   /**
-   * Field keys, filled before every `rule` step of the table.
+   * Field keys, filled before every `rule` step of the table, or `initiator`: whoever started
+   * the case.
    *
    * @minItems 1
    */
@@ -3166,6 +3167,11 @@ export interface RuleTable {
    * @minItems 1
    */
   rows: [RuleRow, ...RuleRow[]];
+  /**
+   * Who is asked when no row matches (issue 498): the case stops at the rule step until one of
+   * them gives the outputs. Null: it goes on with none, and every condition on them is false.
+   */
+  ask?: LevelPerformer | null;
 }
 export interface RuleOutput {
   key: string;
@@ -3192,14 +3198,44 @@ export interface RuleRow {
 }
 /**
  * A test of one input: a #214 op (which ones suit which field type:
- * `zm_schema.rules.CELL_OPS`) or `any`; never free FEEL.
+ * `zm_schema.rules.CELL_OPS`), `is` for a person, or `any`; never free FEEL.
  */
 export interface RuleCell {
-  op?: "any" | "eq" | "ne" | "gt" | "gte" | "lt" | "lte" | "between" | "in" | "not_in" | "is_true" | "is_false";
+  op?:
+    | "any"
+    | "eq"
+    | "ne"
+    | "gt"
+    | "gte"
+    | "lt"
+    | "lte"
+    | "between"
+    | "in"
+    | "not_in"
+    | "is_true"
+    | "is_false"
+    | "before"
+    | "after"
+    | "on_or_before"
+    | "on_or_after"
+    | "is";
   /**
-   * As a condition's: absent for `any` and the `is_*` ops.
+   * As a condition's: absent for `any` and the `is_*` ops. Two dates may bound `between`.
    */
-  value?: number | number | string | (number | number)[] | string[] | null;
+  value?: PersonIs | number | number | string | (number | number)[] | string[] | null;
+}
+/**
+ * What a rule table asks of a person (issue 498). It holds when one of their departments
+ * fits all of it, so someone in Finance L1 and Legal L3 isn't "Finance L3".
+ */
+export interface PersonIs {
+  department?: string | null;
+  level?: number | null;
+  /**
+   * Higher levels fit too.
+   */
+  or_above?: boolean;
+  region?: string | null;
 }
 /**
  * Something another system tells the platform about a case (issue 244), by webhook

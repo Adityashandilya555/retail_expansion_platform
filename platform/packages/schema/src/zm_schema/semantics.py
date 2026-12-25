@@ -181,11 +181,6 @@ REGION_GROUP = re.compile(r"^[a-zA-Z0-9_-]{1,40}__L[1-9][0-9]*__r_[a-z][a-z0-9]{
 ROLE_GROUP = re.compile(r"^role__[a-z][a-z0-9_]{0,39}$")
 
 
-def role_group(key: str) -> str:
-    """Operaton candidate group for a role, e.g. `role__cfo`."""
-    return f"role__{key}"
-
-
 @dataclass(frozen=True)
 class Place:
     """Where a task sits in its stage's blocks (#215): the sequences from the stage's own down
@@ -265,7 +260,8 @@ STEP_GATE_ENDS = ("__after", "__met", "__unmet")
 def clashes_with_node_ids(key: str, task_ids: Iterable[str]) -> bool:
     """True when a block key could equal a BPMN node id the compiler makes (#215): the start and
     end events, a task's gateway (`<task>_gw`) or skip gateway (`<task>_skip`), a start-case
-    step's wait (`<step>_wait`, #223), a connector's refusal (`<step>__refused`, #245), the
+    step's wait (`<step>_wait`, #223), a connector's refusal (`<step>__refused`, #245), who a
+    rule step asks (`<step>__ask`, issue 498), the
     `__appr_`, `__split`, `__join`, `__lane`, `__b` and `__fe_` ids of approvals and blocks, a
     route's end of the case (`<task>__ends_<n>`, issue 495), a
     watch's `watch__<key>` (issue 249) and a waiting step's gate (`STEP_GATE_ENDS`)."""
@@ -274,7 +270,10 @@ def clashes_with_node_ids(key: str, task_ids: Iterable[str]) -> bool:
         or key.endswith(RESERVED_KEY_ENDS)
         or any(part in key for part in RESERVED_KEY_PARTS)
         or key.endswith(STEP_GATE_ENDS)
-        or any(key in (f"{t}_gw", f"{t}_skip", f"{t}_wait", f"{t}__refused") for t in task_ids)
+        or any(
+            key in (f"{t}_gw", f"{t}_skip", f"{t}_wait", f"{t}__refused", f"{t}__ask")
+            for t in task_ids
+        )
     )
 
 
@@ -1032,10 +1031,13 @@ def semantic_errors(
                 err(join(path, "rule"), f"unknown rule table '{a.rule}'")
             elif out is None or out.type != "group":
                 err(join(path, "output"), f"'{a.output}' is not a group output of '{a.rule}'")
-            elif rule_tables.default_row(table) is None:
+            elif rule_tables.default_row(table) is None and table.ask is None:
                 # the engine's candidate groups can't be empty: no match, a skipped step or a
-                # migrated case falls back to the default row's group
-                msg = f"'{a.rule}' picks an approver: give it a default row, every cell 'any'"
+                # migrated case falls back to the default row's group, or to who is asked
+                msg = (
+                    f"'{a.rule}' picks an approver: give it a default row, every cell 'any',"
+                    " or who to ask (`ask`)"
+                )
                 err(join(path, "rule"), msg)
 
     def region_field_problems(key: str, *, routes: bool = True) -> list[str]:
@@ -1547,17 +1549,21 @@ def semantic_errors(
                 err("org.calendar.region_field", problem)
 
     # ── rule tables (#228) ──
-    org_groups = {group_id(d, n) for d, ns in levels.items() for n in ns}
-    org_groups |= {role_group(k) for k in role_keys}
+    org_groups = rule_tables.org_groups(doc.org)
     for rk, table in doc.rules.items():
         rp = join("rules", rk)
         check_text(table.name, join(rp, "name"))
-        for problem in rule_tables.table_problems(table, doc.fields, org_groups):
+        for problem in rule_tables.table_problems(table, doc.fields, doc.org):
             if not problem.warning:
                 err(join(rp, problem.path), problem.message)
         for ii, key in enumerate(table.inputs):
-            if rules and key in unreadable:
+            if rules and key in unreadable and key in doc.fields:
                 err(join(rp, "inputs", ii), f"'{key}' {UNREADABLE_WHY}: rename the field")
+            name = rule_tables.person_var(key)
+            if rule_tables.input_type(key, doc.fields) == "user" and name in doc.fields:
+                err(join(rp, "inputs", ii), f"'{name}' is a field key too: rename one")
+        if table.ask is not None:
+            check_dept_level(table.ask, join(rp, "ask"))
         for oi, o in enumerate(table.outputs):
             if (name := rule_tables.var(rk, o.key)) in doc.fields:
                 err(join(rp, "outputs", oi, "key"), f"'{name}' is a field key too: rename one")
@@ -2300,6 +2306,9 @@ def semantic_errors(
     """What is filled and decided once each step has gone on (issue 483)."""
     flow_keys: set[str] = set()
     task_seen: dict[str, str] = {}
+    asking: dict[str, str] = {}
+    """Each node the compiler adds for a rule step whose table asks someone (issue 498) → the
+    step's id: the ask's task and form, and the gateway before it."""
     stage_keys_all: set[str] = set()
     sub_filled: dict[str, set[str]] = {}
     sub_tasks: dict[str, set[str]] = {}  # a sub-flow's task ids: decided once its use is done
@@ -2444,6 +2453,8 @@ def semantic_errors(
                     tasks_by_stage.setdefault(stage.key, set()).add(f"rule:{item.rule}")
                     if item.rule not in doc.rules:
                         err(join(ip, "rule"), f"unknown rule table '{item.rule}'")
+                    elif doc.rules[item.rule].ask is not None:
+                        asking |= {f"{item.id}__ask": item.id, f"{item.id}_gw": item.id}
                 if isinstance(item, WaitStep):  # issue 220: its id names its timer event
                     check_text(item.name, join(ip, "name"))
                     starts.add(item.id)
@@ -3117,6 +3128,10 @@ def semantic_errors(
         if not isinstance(flow, Flow):
             sub_filled[str(ref)] = set().union(*filled_by_stage.values())
             sub_tasks[str(ref)] = set().union(*tasks_by_stage.values())
+
+    for made, step in asking.items():
+        if made in task_seen:
+            err(task_seen[made], f"'{made}' is reserved for rule step '{step}': pick another id")
 
     # ── whoever fills a form sees its required fields (#56) ──
     # A section hidden from the person doing the step drops out of their form, required fields
@@ -4385,6 +4400,17 @@ def _always_held(doc: WorkflowV1, form_id: str | None) -> list[str]:
 
 STAGE_SHORT = 12
 """The longest `Stage.short`: a longer name with no short one crowds a case card's stage strip."""
+
+
+def table_warnings(doc: WorkflowV1) -> list[Error]:
+    """What the client's rule tables leave to chance (issues 228 and 498): rows no case reaches,
+    and combinations of inputs no row covers. Advice, not an error."""
+    return [
+        Error(join("rules", key, p.path), p.message)
+        for key, table in doc.rules.items()
+        for p in rule_tables.table_problems(table, doc.fields, doc.org)
+        if p.warning
+    ]
 
 
 def page_warnings(doc: WorkflowV1) -> list[Error]:

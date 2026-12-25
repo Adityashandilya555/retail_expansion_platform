@@ -54,9 +54,8 @@ from zm_api.people import client_admin
 from zm_api.releases import ReleaseRow
 from zm_schema.blocks import stage_steps, tasks_in
 from zm_schema.forms import hidden_fields
-from zm_schema.groups import level_groups
+from zm_schema.groups import level_groups, role_group
 from zm_schema.models import Calendar, Weekday
-from zm_schema.semantics import role_group
 from zm_schema.uniques import rules_for
 
 START = "start"
@@ -584,7 +583,11 @@ async def submit(ctx: ClientContext, user_id: UUID, md_id: UUID, values: Mapping
                 await tasks.refuse_if_on_the_way(conn, case.id, merged)
                 await tasks._hold(conn, uploads)
                 await uniques.claim(conn, case.id, merged)
-            sent = tasks.routing_values(names, merged, counts=tasks.count_names(mine.workflow))
+            sent = tasks.routing_values(
+                names,
+                await tasks.groups_too(ctx, mine.workflow, merged),
+                counts=tasks.count_names(mine.workflow),
+            )
             done = corrections._Done()
             try:
                 if sent:  # no transaction is open meanwhile

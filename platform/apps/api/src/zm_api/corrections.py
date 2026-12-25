@@ -386,7 +386,8 @@ async def preview(
     value = await _validated(ctx, found, name, value)
     changed = {name: value, **_recomputed(found, name, value)}
     counts = tasks.count_names(found.workflow)
-    names = set(tasks.routing_values(_routing_names(found), changed, counts=counts))
+    with_people = await tasks.groups_too(ctx, found.workflow, changed)
+    names = set(tasks.routing_values(_routing_names(found), with_people, counts=counts))
     flow = tasks._flow(found.workflow, found.case.flow)
     if not names or flow is None:
         return CorrectionPreviewOut(routing=False, already_ran=[], warning=None)
@@ -490,7 +491,9 @@ async def _correct(
         await tasks.refuse_if_on_the_way(conn, found.case.id, written)
         await uniques.claim(conn, found.case.id, written)
     sent = tasks.routing_values(
-        _routing_names(found), written, counts=tasks.count_names(found.workflow)
+        _routing_names(found),
+        await tasks.groups_too(ctx, found.workflow, written),
+        counts=tasks.count_names(found.workflow),
     )
     done = _Done()
     try:

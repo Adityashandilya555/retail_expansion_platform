@@ -37,6 +37,7 @@ from zm_schema.blocks import (
 from zm_schema.connectors import PLACEHOLDER, input_fields
 from zm_schema.forms import limits_from
 from zm_schema.models import after_keys
+from zm_schema.rules import INITIATOR
 
 Doc = dict[str, Any]
 _PUBLISH_MARKS = ("since", "required_from_version")
@@ -248,7 +249,11 @@ class _Needs:
             return
         self.rules.append(key)
         for name in table["inputs"]:
-            self.field(name)
+            if name != INITIATOR:
+                self.field(name)
+        self.level(table.get("ask") or {})  # issue 498: who it asks, and the people its rows name
+        for cell in (c for row in table["rows"] for c in row["when"] if c.get("op") == "is"):
+            self.level(cell["value"])
         groups = {o["key"] for o in table["outputs"] if o["type"] == "group"}
         for row in table["rows"]:
             for g in (str(row["then"].get(o, "")) for o in groups):

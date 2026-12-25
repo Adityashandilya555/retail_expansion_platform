@@ -323,7 +323,7 @@ async def history(ctx: ClientContext, uid: UUID, code: str, field: str | None) -
                 details.append(d)
     flow_def = tasks._flow(workflow, case.flow)
     steps = {t["id"]: t["name"] for t in tasks._flow_tasks(flow_def)} if flow_def else {}
-    labels = tasks.field_labels(workflow, defs.keys())
+    labels = tasks.field_labels(workflow, {*defs, *(v.field for v in values)})
     found = merge(
         values,
         subs,

@@ -1280,7 +1280,12 @@ class _Reach:
     def _outputs(self, u: _Unit, graph: _Graph | None, x: RuleOutputRule, node: Node) -> list[Any]:
         table = self.wf.rules[x.rule]
         given = list(dict.fromkeys(r.then.get(x.output) for r in table.rows))
-        sure = default_row(table) is not None and self._did(
+        if table.ask is not None:  # issue 498: a person can give any value
+            out = next((o for o in table.outputs if o.key == x.output), None)
+            if out is None or out.type not in ("yes_no", "select"):
+                raise ValueError("any value")
+            given = [True, False] if out.type == "yes_no" else [o.id for o in out.options]
+        sure = (default_row(table) is not None or table.ask is not None) and self._did(
             u, graph, node, lambda s: isinstance(s, RuleStep) and s.rule == x.rule
         )
         return given if sure or None in given else [None, *given]

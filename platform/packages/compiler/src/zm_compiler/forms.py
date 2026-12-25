@@ -8,6 +8,7 @@ from typing import Any
 from zm_compiler.release import FormSpec
 from zm_schema import picks
 from zm_schema.countries import INDIA, address_rules
+from zm_schema.forms import percent_checks
 from zm_schema.models import FieldDef, Form, ListSource, Outcome, WorkflowV1
 from zm_schema.semantics import many_files
 
@@ -19,24 +20,6 @@ STATES = list(INDIA.regions)
 """India's 28 states and 8 union territories (S3-55); other countries: `zm_schema.countries`."""
 ANSWERS = {"yes": "Yes", "no": "No", "na": "N/A"}
 """A yes_no's and a checklist item's answers, as the form shows them."""
-PERCENT = {"min": 0, "max": 100}
-"""A percent's bounds when its `validate` sets none (S3-55)."""
-
-
-def percent_checks(checks: dict[str, Any] | None) -> dict[str, Any]:
-    """A percent's checks with the 0-100 default for each bound `validate` leaves unset, when the
-    bound it sets allows it: `{min: 150}` stays as it is, `{max: -5}` gets no `min: 0`, and
-    `{min: -10}` (a rent cut) gets `max: 100` (S3-55)."""
-    out = dict(checks or {})
-    # one another field gives (issue 480) isn't known here: it leaves the other's default
-    low, high = (
-        x if isinstance(x := out.get(k), int | float) else PERCENT[k] for k in ("min", "max")
-    )
-    if "min" not in out and high >= PERCENT["min"]:
-        out["min"] = PERCENT["min"]
-    if "max" not in out and low <= PERCENT["max"]:
-        out["max"] = PERCENT["max"]
-    return out
 
 
 def _region(country: str) -> dict[str, Any]:

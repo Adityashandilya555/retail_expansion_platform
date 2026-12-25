@@ -45,13 +45,15 @@ import itertools
 import math
 from collections.abc import Callable, Collection, Iterator, Mapping
 from dataclasses import dataclass, field
+from datetime import date, timedelta
 from typing import Any
 
 from zm_schema.approvals import step_ids
+from zm_schema.conditions import ISO_DATE
 from zm_schema.errors import join
-from zm_schema.models import FieldDef, RuleTable, Stage, WorkflowV1, after_places
+from zm_schema.models import FieldDef, Org, PersonIs, RuleTable, Stage, WorkflowV1, after_places
 from zm_schema.reach import dead, trigger_id
-from zm_schema.rules import table_problems
+from zm_schema.rules import INITIATOR, fits, places, table_problems
 from zm_schema.semantics import stage_fills, watch_start, watched_fields
 from zm_schema.versioning import SchemaVersionError, upgrade
 
@@ -512,8 +514,14 @@ def _rule_rows(doc: Doc, flow: str, key: str) -> list[PathDef]:
     table = _dict(_dict(doc.get("rules")).get(key))
     inputs = [i for i in _list(table.get("inputs")) if isinstance(i, str)]
     fields = _dict(doc.get("fields"))
-    types = [_str(_dict(fields.get(i)).get("type")) or "" for i in inputs]
-    options = [_options(fields.get(i)) for i in inputs]
+    types = [
+        "user" if i == INITIATOR else _str(_dict(fields.get(i)).get("type")) or "" for i in inputs
+    ]
+    people = _people(doc)
+    options = [
+        people if t == "user" else _options(fields.get(i))
+        for i, t in zip(inputs, types, strict=True)
+    ]
     rows = [[_dict(c) for c in _list(_dict(r).get("when"))] for r in _list(table.get("rows"))]
     first = table.get("hit", "first") == "first"
     hidden = _hidden(doc, key)
@@ -542,6 +550,21 @@ def _rule_rows(doc: Doc, flow: str, key: str) -> list[PathDef]:
     return out
 
 
+def _org(doc: Doc) -> Org | None:
+    """The draft's org; None when it isn't valid yet."""
+    try:
+        return Org.model_validate(doc.get("org"))
+    except ValueError:
+        return None
+
+
+def _people(doc: Doc) -> list[dict[str, Any]]:
+    """Every place a person can have in the org, as `test_rule_table` takes one (issue 498)."""
+    if (org := _org(doc)) is None:
+        return []
+    return [{"department": d, "level": n} | ({"region": r} if r else {}) for d, n, r in places(org)]
+
+
 def _options(f: Any) -> list[str] | None:
     """A select's option ids; None when they come from a data list (`options_from`)."""
     f = _dict(f)
@@ -555,8 +578,8 @@ def _hidden(doc: Doc, key: str) -> set[int]:
     try:
         table = RuleTable.model_validate(_dict(doc.get("rules")).get(key))
         fields = _dict(doc.get("fields"))
-        typed = {i: FieldDef.model_validate(fields[i]) for i in table.inputs}
-        found = table_problems(table, typed, set())
+        typed = {i: FieldDef.model_validate(fields[i]) for i in table.inputs if i != INITIATOR}
+        found = table_problems(table, typed, _org(doc))
     except (KeyError, TypeError, ValueError):
         return set()
     return {int(p.path[5:-1]) for p in found if p.warning and p.path.startswith("rows[")}
@@ -567,7 +590,7 @@ def _row_values(
     n: int,
     earlier: list[list[Mapping[str, Any]]],
     types: list[str],
-    options: list[list[str] | None],
+    options: list[list[Any] | None],
 ) -> tuple[list[Any], bool]:
     """Values matching row `n` and, in a `first` table, no earlier row; False with the plain
     values when none found does."""
@@ -589,7 +612,7 @@ def _number(x: Any) -> bool:
 
 
 def _candidates(
-    cell: Mapping[str, Any], ftype: str, options: list[str] | None, column: list[Any]
+    cell: Mapping[str, Any], ftype: str, options: list[Any] | None, column: list[Any]
 ) -> list[Any]:
     """Values matching `cell`, the plain one first: its value, a range's low end, the bound past
     `gt` / `lt`, then every other bound in the column (and one past it) that the cell matches."""
@@ -598,6 +621,8 @@ def _candidates(
         return [None]
     if op in ("is_true", "is_false"):
         return [op == "is_true"]
+    if op == "is":
+        return [p for p in options or [] if _hits(cell, p)] or [None]
     if op in ("eq", "in") and ftype not in ("number", "currency", "percent", "rating", "computed"):
         return list(x) if isinstance(x, list) else [x]
     if op in ("ne", "not_in"):
@@ -606,23 +631,35 @@ def _candidates(
             left = [o for o in options or [] if o not in named]
             return left or [None]
         return [f"{next(iter(named))}-other"]
+    movable = _number(x) or _day(x)
     plain = {
-        "eq": x, "gte": x, "lte": x,
-        "gt": _past(x, 1) if _number(x) else x, "lt": _past(x, -1) if _number(x) else x,
+        "eq": x, "gte": x, "lte": x, "on_or_after": x, "on_or_before": x,
+        **dict.fromkeys(("gt", "after"), _past(x, 1) if movable else x),
+        **dict.fromkeys(("lt", "before"), _past(x, -1) if movable else x),
     }.get(op, x[0] if isinstance(x, list) and x else x)  # fmt: skip
     bounds: list[Any] = []
     for c in column:
         v = _dict(c).get("value")
         for b in v if isinstance(v, list) else [v]:
-            if _number(b):
+            if _number(b) or _day(b):
                 bounds += [b, _past(b, -1), _past(b, 1)]
     more = [b for b in dict.fromkeys(bounds) if b != plain and _hits(cell, b)]
     return [v for v in (plain, *more) if _hits(cell, v)] or [plain]
 
 
-def _past(x: float, step: int) -> float:
+def _day(x: Any) -> bool:
+    return isinstance(x, str) and ISO_DATE.match(x) is not None
+
+
+def _past(x: Any, step: int) -> Any:
     """A number past `x` (one more or less), even where adding 1 rounds back to `x` (a float
-    beyond 2**53): then the next representable float that way."""
+    beyond 2**53): then the next representable float that way; the day after or before a date, or
+    the date itself when there is none (the calendar's first and last day)."""
+    if isinstance(x, str):
+        try:
+            return (date.fromisoformat(x) + timedelta(days=step)).isoformat()
+        except (OverflowError, ValueError):  # ValueError: no such day, in a draft not valid yet
+            return x
     y = x + step
     return y if y != x else math.nextafter(x, math.inf * step)
 
@@ -648,14 +685,19 @@ def _hits(cell: Mapping[str, Any], v: Any) -> bool:
         return v in _list(x)
     if op == "not_in":
         return v not in _list(x)
-    if not _number(v):
+    if op == "is":
+        return isinstance(v, Mapping) and fits(
+            PersonIs.model_validate(x), (v.get("department"), v.get("level"), v.get("region"))
+        )
+    if not _number(v) and not _day(v):
         return False
     try:
         if op == "between":
             return bool(x[0] <= v <= x[1])
-        return bool(
-            {"gt": v > x, "gte": v >= x, "lt": v < x, "lte": v <= x}.get(op, False)
-        )  # fmt: skip
+        return bool({
+            "gt": v > x, "gte": v >= x, "lt": v < x, "lte": v <= x,
+            "after": v > x, "on_or_after": v >= x, "before": v < x, "on_or_before": v <= x,
+        }.get(op, False))  # fmt: skip
     except (TypeError, IndexError, KeyError):
         return False
 

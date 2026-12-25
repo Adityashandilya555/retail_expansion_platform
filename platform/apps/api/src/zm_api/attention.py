@@ -113,9 +113,10 @@ def where(
     if activity.startswith("call_"):
         key = activity.removeprefix("call_")
         return names.get(key, key), None
-    # a step's own elements: its approval steps, a wait's event, timeout and follow-up, the timer
-    # that closes the case when it's late (a step may itself be called `data_breach`)
-    owner = re.split(r"__(?:appr_|event$|timeout$|remind$)", activity)[0]
+    # a step's own elements: its approval steps, a wait's event, timeout and follow-up, who
+    # a rule step asks, the timer that closes the case when it's late (a step may itself be called
+    # `data_breach`)
+    owner = re.split(r"__(?:appr_|event$|timeout$|remind$|ask$)", activity)[0]
     for step in (owner, owner.removesuffix("_breach")):
         for s in stages:
             for i in steps_in(stage_steps(s)):

@@ -369,7 +369,7 @@ def test_a_table_is_read_at_its_latest_run_and_evaluated_once() -> None:
             return [{"who": {"value": "latest"}}]
 
     rule = recheck.Rule("rule_table", "t", "finance", {"inputs": ["ca_amount"]}, {"rule": "x"})
-    new = SimpleNamespace(process_keys={FLOW: f"p__{FLOW}"}, deployment_id="dep")
+    new = SimpleNamespace(process_keys={FLOW: f"p__{FLOW}"}, deployment_id="dep", workflow={})
     for _ in range(2):
         got = asyncio.run(recheck.tables(Tables(), new, FLOW, "MX-1", [rule], {"ca_amount": 1}))  # type: ignore[arg-type]
         assert got == {"t": ("who: latest", "who: latest")}

@@ -432,7 +432,10 @@ async def _start_values(
         **dict.fromkeys(names),
         **{n: tasks.rows_value(n, None) for n in names & counts},
         **tasks.routing_values(
-            names, values, encode=tasks.encodes_lists(release.workflow), counts=counts
+            names,
+            await tasks.groups_too(ctx, release.workflow, values),
+            encode=tasks.encodes_lists(release.workflow),
+            counts=counts,
         ),
         **tasks.initiator_up(
             release.workflow, flow, [g for g in str(groups or "").split(",") if g]

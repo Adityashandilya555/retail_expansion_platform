@@ -1,6 +1,9 @@
 """Rule tables (issue 228): the validator's checks of a table, its rule steps and their readers."""
 
 import copy
+import itertools
+import random
+import warnings
 from typing import Any
 
 import pytest
@@ -8,7 +11,9 @@ import pytest
 from zm_schema import migrate, validate
 from zm_schema.conditions import evaluate
 from zm_schema.models import RuleOutputRule, RuleTable, WorkflowV1
-from zm_schema.rules import table_problems, uses
+from zm_schema.paths import _hits
+from zm_schema.rules import gaps, places, table_problems, uses
+from zm_schema.semantics import table_warnings
 
 from .conftest import load_valid
 
@@ -76,8 +81,8 @@ def test_a_shadowed_row_in_a_first_table_is_a_warning_not_an_error(doc: dict[str
     t["rows"] = [t["rows"][2], t["rows"][0]]  # the catch-all first: row 2 is never reached
     assert validate(doc) == []
     model = RuleTable.model_validate(t)
-    fields = migrate(doc).fields
-    [problem] = table_problems(model, fields, {"finance__L2", "finance__L3"})
+    wf = migrate(doc)
+    [problem] = table_problems(model, wf.fields, wf.org)
     assert problem.warning and problem.path == "rows[1]"
     assert problem.message == "row 2 is never reached: row 1 matches every case it does"
 
@@ -201,13 +206,15 @@ def test_uses_lists_every_reader_but_the_table_itself(doc: dict[str, Any]) -> No
 
 
 def test_an_input_of_a_type_no_cell_tests_is_an_error_not_a_crash(doc: dict[str, Any]) -> None:
-    """A date input is reported once; its cells aren't checked against ops it has none of."""
-    doc["fields"]["start"] = {"type": "date", "label": "Start"}
+    """A date range is reported once; its cells aren't checked against ops it has none of."""
+    doc["fields"]["start"] = {"type": "date_range", "label": "Start"}
     t = table(doc)
     t["inputs"].append("start")
     for row in t["rows"]:
         row["when"].append({"op": "gt", "value": 1})
-    assert "rules.approver_matrix.inputs[3]: a rule table can't test a date field" in messages(doc)
+    assert "rules.approver_matrix.inputs[3]: a rule table can't test a date_range field" in (
+        messages(doc)
+    )
 
 
 def test_a_table_that_picks_an_approver_needs_a_default_row(doc: dict[str, Any]) -> None:
@@ -216,7 +223,7 @@ def test_a_table_that_picks_an_approver_needs_a_default_row(doc: dict[str, Any])
     table(doc)["rows"].pop()
     assert messages(doc) == [
         "flows[0].stages[0].tasks[1].approval.chain[0].approver.rule: 'approver_matrix' picks an"
-        " approver: give it a default row, every cell 'any'"
+        " approver: give it a default row, every cell 'any', or who to ask (`ask`)"
     ]
 
 
@@ -227,4 +234,251 @@ def test_zm_row_is_reserved_for_the_matched_row(doc: dict[str, Any]) -> None:
         row["then"]["zm_row"] = 42
     assert "rules.approver_matrix.outputs[1].key: 'zm_row' is reserved for the matched row" in (
         messages(doc)
+    )
+
+
+# --- issue 498: dates, people, what no row covers, who is asked ----------------------------------
+
+
+def gaps_in(doc: dict[str, Any]) -> list[str]:
+    assert messages(doc) == []
+    fix = ": add a row, a default row (every cell 'any') or who to ask (`ask`)"
+    found = [e for e in table_warnings(migrate(doc)) if e.path == "rules.t.rows"]
+    assert all(e.message.startswith("no row covers ") and e.message.endswith(fix) for e in found)
+    return [e.message.removeprefix("no row covers ").removesuffix(fix) for e in found]
+
+
+def lone(doc: dict[str, Any], inputs: list[str], *whens: list[Any], **more: Any) -> dict[str, Any]:
+    """The fixture with a second table `t` nothing reads, a row per `whens`."""
+    rows = [{"when": w, "then": {"band": f"b{i}"}} for i, w in enumerate(whens)]
+    outputs = [{"key": "band", "type": "text"}]
+    doc["rules"]["t"] = {"name": "T", "inputs": inputs, "outputs": outputs, "rows": rows} | more
+    return doc["rules"]["t"]
+
+
+def c(op: str = "any", value: Any = None) -> dict[str, Any]:
+    return {"op": op} if value is None else {"op": op, "value": value}
+
+
+def test_the_draft_names_the_combination_no_row_covers(doc: dict[str, Any]) -> None:
+    """The acceptance criterion: region × amount with no row for North above 50 L."""
+    lakh50 = c("lte", 5_000_000)
+    t = lone(doc, ["region", "amount"], [c("eq", "south"), c()], [c("eq", "north"), lakh50])
+    assert gaps_in(doc) == ["Region North, Amount (INR) above 5,000,000"]
+    # somebody to ask, or a default row, settles it
+    t["ask"] = {"department": "finance", "level": 2}
+    assert gaps_in(doc) == []
+    del t["ask"]
+    t["rows"].append({"when": [c(), c()], "then": {"band": "rest"}})
+    assert gaps_in(doc) == []
+
+
+def test_dates_are_an_input_and_days_have_no_gap_between_them(doc: dict[str, Any]) -> None:
+    doc["fields"]["signed"] = {"type": "date", "label": "Signed on"}
+    t = lone(
+        doc,
+        ["signed"],
+        [c("between", ["2026-04-01", "2027-03-31"])],
+        [c("on_or_after", "2027-04-01")],  # the day after: nothing in between
+    )
+    assert gaps_in(doc) == ["Signed on up to 2026-03-31"]
+    t["rows"][0]["when"] = [c("before", "2027-03-31")]
+    assert gaps_in(doc) == ["Signed on 2027-03-31"]
+    t["rows"][0]["when"] = [c("between", ["2027-03-31", "2026-04-01"])]
+    t["rows"][1]["when"] = [c("after", "31/03/2027")]
+    assert messages(doc) == [
+        "rules.t.rows[0].when[0]: 'between' needs low <= high",
+        "rules.t.rows[1].when[0]: 'after' on a date field needs a date as YYYY-MM-DD",
+    ]
+
+
+def test_whoever_started_the_case_or_a_picked_person_is_an_input(doc: dict[str, Any]) -> None:
+    doc["fields"]["owner"] = {"type": "user", "label": "Site owner"}
+    finance_up = {"department": "finance", "level": 2, "or_above": True}
+    t = lone(
+        doc,
+        ["initiator", "owner"],
+        [c("is", finance_up), c()],
+        [c("is", {"department": "bd"}), c()],
+        [c(), c("is", {"level": 1})],
+    )
+    assert gaps_in(doc) == [
+        "whoever started it in Finance L1 or Management, Site owner in Finance L2 or Finance L3"
+        " or Management L2"
+    ]
+    t["hit"] = "unique"  # someone in Finance and BD would match two rows
+    assert messages(doc) == [
+        "rules.t.hit: someone in two departments can match two rows: use hit first"
+    ]
+    t["hit"] = "first"
+    for wrong, why in (
+        (c("is", {"department": "legal"}), "no such department, level or region"),
+        (c("is", {}), "'is' needs a department, a level or a region"),
+        (c("eq", "finance"), "'eq' doesn't suit a user field"),
+    ):
+        t["rows"][0]["when"][0] = wrong
+        assert len(messages(doc)) == 1 and why in messages(doc)[0], messages(doc)
+    t["rows"][0]["when"][0] = c()
+    doc["fields"]["owner"]["multiple"] = True
+    assert "'owner' can hold several" in messages(doc)[0]
+
+
+def test_regions_are_part_of_a_membership_only_when_a_row_asks(doc: dict[str, Any]) -> None:
+    doc["org"]["regions"] = [{"key": "west", "name": "West"}, {"key": "east", "name": "East"}]
+    lone(
+        doc,
+        ["initiator"],
+        [c("is", {"department": "finance"})],
+        [c("is", {"department": "management"})],
+        [c("is", {"department": "bd", "region": "west"})],
+    )
+    assert gaps_in(doc) == [
+        "whoever started it in Business development L1 (no region) or Business development L1"
+        " (East)"
+    ]
+
+
+def test_who_is_asked_exists_and_stands_in_for_an_approver_tables_default_row(
+    doc: dict[str, Any],
+) -> None:
+    table(doc)["rows"].pop()
+    table(doc)["ask"] = {"department": "finance", "level": 9}
+    assert messages(doc) == ["rules.approver_matrix.ask.level: department 'finance' has no level 9"]
+    table(doc)["ask"]["level"] = 2
+    assert messages(doc) == []
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_a_combination_is_named_exactly_when_no_row_matches_it(
+    doc: dict[str, Any], seed: int
+) -> None:
+    """Against brute force: over every value a small table can hold, one is in a leftover piece
+    exactly when no row matches it."""
+    rng = random.Random(seed)
+    cells = {
+        "region": [c(), c("eq", "north"), c("ne", "north"), c("in", ["north", "south"])],
+        "stars": [c(), c("lte", 2), c("gt", 2), c("between", [2, 4]), c("eq", 5)],
+        "initiator": [
+            c(),
+            c("is", {"department": "finance"}),
+            c("is", {"level": 2, "or_above": True}),
+        ],
+    }
+    doc["fields"]["stars"] = {"type": "rating", "label": "Stars"}
+    rows = [[rng.choice(v) for v in cells.values()] for _ in range(rng.randint(1, 6))]
+    t = lone(doc, list(cells), *rows)
+    model = migrate(doc)
+    table_, people = model.rules["t"], places(model.org)
+    found = 0
+    for region, stars, who in itertools.product(("north", "south"), range(1, 6), people):
+        value = (region, stars, {"department": who[0], "level": who[1]})
+        found += not any(all(map(_hits, r["when"], value)) for r in t["rows"])
+    default = any(all(x["op"] == "any" for x in r) for r in rows)
+    said = gaps(table_, model.fields, model.org)
+    assert bool(said) == (found > 0), (rows, said)
+    assert not (default and said)
+
+
+def crowded(doc: dict[str, Any], *last: list[Any]) -> dict[str, Any]:
+    """Table `t`: 60 random rows on four amounts, then `last`; more pieces than the check
+    keeps when it takes them in order."""
+    rng = random.Random(1)
+    keys = [f"n{i}" for i in range(4)]
+    doc["fields"] |= {k: {"type": "number", "label": k.upper()} for k in keys}
+
+    def wide() -> dict[str, Any]:
+        low = rng.randint(0, 300)
+        return c("between", [low, low + rng.randint(200, 700)])
+
+    return lone(doc, keys, *([wide() for _ in keys] for _ in range(60)), *last)
+
+
+def test_a_large_table_whose_last_rows_cover_everything_has_no_gaps(doc: dict[str, Any]) -> None:
+    """The review of issue 498: the check gave up on it halfway and said it had gaps."""
+    rest = [c()] * 3
+    t = crowded(doc, [c("lt", 500), *rest], [c("gte", 500), *rest])
+    assert gaps_in(doc) == []
+    t["rows"][-1]["when"][0] = c("gt", 500)  # the 60 rows leave most of 500 itself
+    model = migrate(doc)
+    found = gaps(model.rules["t"], model.fields, model.org)
+    assert found and all(g.startswith("N0 500") for g in found[:5])
+
+
+def test_a_table_too_large_to_check_is_not_said_to_have_gaps(doc: dict[str, Any]) -> None:
+    t = crowded(doc)
+    model = migrate(doc)
+    assert gaps(model.rules["t"], model.fields, model.org) is None
+    assert messages(doc) == []
+    [said] = [e.message for e in table_warnings(model) if e.path == "rules.t.rows"]
+    assert said.startswith("the table is too large to check") and "no row covers " not in said
+    t["ask"] = {"department": "finance", "level": 2}
+    assert not [e for e in table_warnings(migrate(doc)) if e.path == "rules.t.rows"]
+
+
+def test_a_limit_that_is_not_a_number_is_left_out_of_what_an_input_can_hold(
+    doc: dict[str, Any],
+) -> None:
+    """Issue 480 lets `min` and `max` name another field, whose value isn't known here."""
+    limits = {"min": 0, "max": 100}
+    doc["fields"]["area"] = {"type": "number", "label": "Area", "validate": limits}
+    doc["fields"]["share"] = {"type": "percent", "label": "Share", "validate": limits}
+    lone(doc, ["area", "share"], [c("lte", 50), c()])
+    model = migrate(doc)
+    assert gaps(model.rules["t"], model.fields, model.org) == ["Area above 50 up to 100"]
+    for key in ("area", "share"):
+        checks = model.fields[key].validate_
+        assert checks is not None
+        object.__setattr__(checks, "max", {"field": "amount"})
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # pydantic: not a number
+        assert gaps(model.rules["t"], model.fields, model.org) == ["Area above 50"]
+
+
+def test_a_draft_that_reads_an_output_its_table_lost_is_still_checked(doc: dict[str, Any]) -> None:
+    """Greptile on #620: with `ask` too, the bad reference is told, and nothing breaks on it."""
+    from zm_schema.paths import paths
+
+    t = table(doc)
+    t["outputs"].append({"key": "fast", "type": "yes_no"})
+    for row in t["rows"]:
+        row["then"]["fast"] = True
+    t["ask"] = {"department": "finance", "level": 2}
+    reads = {"rule": "approver_matrix", "output": "fast", "is": True}
+    stage(doc)[1]["skip_if"] = reads
+    assert messages(doc) == [] and paths(doc)
+    t["outputs"][-1]["key"] = "quick"
+    assert any("fast" in m for m in messages(doc))
+    assert paths(doc)
+
+
+def test_a_fractional_bound_on_a_rating_ends_on_the_next_whole_star(doc: dict[str, Any]) -> None:
+    doc["fields"]["stars"] = {"type": "rating", "label": "Stars"}
+    t = lone(doc, ["stars"], [c("lte", 3)], [c("gt", 2.5)], hit="unique")
+    overlap = ["rules.t.rows[1]: rows 1 and 2 overlap: a case can match both (hit unique)"]
+    assert messages(doc) == overlap  # 3 matches both
+    t["rows"][1]["when"] = [c("gte", 2.5)]
+    assert messages(doc) == overlap
+    t["rows"][0]["when"] = [c("lt", 2.5)]
+    assert gaps_in(doc) == []  # up to 2, and from 3
+    t["rows"][0]["when"] = [c("lte", 1.5)]
+    assert gaps_in(doc) == ["Stars 2"]
+
+
+def test_the_calendars_ends_are_days_like_any_other(doc: dict[str, Any]) -> None:
+    doc["fields"]["signed"] = {"type": "date", "label": "Signed on"}
+    t = lone(doc, ["signed"], [c("on_or_before", "9999-12-31")])
+    assert gaps_in(doc) == []  # there is no day after it to name
+    t["rows"][0]["when"] = [c("on_or_after", "0001-01-01")]
+    assert gaps_in(doc) == []
+
+
+@pytest.mark.parametrize("taken", ["pick_approver__ask", "pick_approver_gw"])
+def test_a_steps_id_cant_be_one_an_asking_rule_step_adds(doc: dict[str, Any], taken: str) -> None:
+    task = next(t for s in doc["flows"][0]["stages"] for t in s["tasks"] if "rule" not in t)
+    task["id"] = taken
+    assert not any("reserved" in m for m in messages(doc))  # the table asks nobody
+    table(doc)["ask"] = {"department": "finance", "level": 2}
+    assert any(
+        m.endswith(f"'{taken}' is reserved for rule step 'pick_approver': pick another id")
+        for m in messages(doc)
     )

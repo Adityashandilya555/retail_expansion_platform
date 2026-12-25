@@ -8,6 +8,7 @@ check (`zm_api.migration`) against a fake Operaton. `test_migration.py` runs it 
 
 import asyncio
 import copy
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
@@ -521,7 +522,20 @@ def test_a_rule_approver_falls_back_to_its_tables_default_row() -> None:
     path = Path(__file__).parents[3] / "packages/schema/tests/valid/rule_tables.json"
     wf = json.loads(path.read_text())
     assert migration._rule_approvers(wf, wf["flows"][0]) == {
-        "approver_matrix__level": ("Capex approver matrix", "finance__L2")
+        "approver_matrix__level": ("Capex approver matrix", "finance__L2, the default row")
+    }
+    table = wf["rules"]["approver_matrix"]
+    table["rows"].pop()  # issue 498: no default row, so whoever the table asks
+    table["ask"] = {"department": "finance", "level": 3}
+    assert migration._rule_approvers(wf, wf["flows"][0]) == {
+        "approver_matrix__level": ("Capex approver matrix", "finance__L3, who it asks")
+    }
+    table["ask"] |= {"level": 1, "or_above": True}  # every level it asks, as the compiler's
+    assert migration._rule_approvers(wf, wf["flows"][0]) == {
+        "approver_matrix__level": (
+            "Capex approver matrix",
+            "finance__L1 or finance__L2 or finance__L3, who it asks",
+        )
     }
     assert migration._rule_approvers(wf, None) == {}
 
@@ -567,6 +581,63 @@ def test_a_new_for_each_gets_its_count_on_the_move_and_says_so() -> None:
     found = assess(FakeOperaton(), new=release(2, doc), counts={"site_name_count": 3})
     assert found.counts == {"site_name_count": 3}
     assert any("once per item" in n and "3 now" in n for n in found.notes), found.notes
+
+
+class GroupsOperaton(FakeOperaton):
+    """What each instance holds of `owner_groups`."""
+
+    def __init__(self, held: dict[str, str]) -> None:
+        super().__init__()
+        self.held = held
+
+    async def variable(self, instance: str, name: str) -> Any:
+        return self.held.get(instance) if name == "owner_groups" else None
+
+
+THEN, NOW = ",finance__L3,", ",bd__L1,"
+
+
+@pytest.mark.parametrize(
+    ("held", "now", "counts", "saved"),
+    [
+        # saved when the owner was filled: a later change of department doesn't change it
+        ({"p1": THEN, "s1": THEN}, NOW, THEN, {"p1", "s1"}),
+        # filled in the running stage, whose value the case has only when it ends
+        ({"s1": THEN}, NOW, THEN, {"s1"}),
+        ({"p1": ",legal__L1,", "s1": THEN}, NOW, THEN, {"p1", "s1"}),
+        ({}, NOW, NOW, set()),  # nothing saved: from their memberships now
+        ({"p1": THEN}, None, None, set()),  # the owner was cleared since
+    ],
+)
+def test_a_move_keeps_the_groups_a_person_had_when_they_were_picked(
+    held: dict[str, str], now: str | None, counts: str | None, saved: set[str]
+) -> None:
+    doc = live(matrix_retail())
+    doc["fields"]["owner"] = {"type": "user", "label": "Owner"}
+    doc["rules"] = {"who": {"name": "Who", "inputs": ["owner"], "outputs": [], "rows": []}}
+    start = "start:store_launch"
+
+    def kept(old: ReleaseRow) -> tuple[Any, set[str]]:
+        values, names = asyncio.run(
+            migration._keep_groups(
+                GroupsOperaton(held),  # type: ignore[arg-type]
+                old,
+                release(2, doc),
+                "store_launch",
+                ["p1", "s1"],
+                {"owner_groups": now},
+            )
+        )
+        return values["owner_groups"], {i for i, n in names.items() if n == {"owner_groups"}}
+
+    old = replace(release(1, doc), routing_vars={start: ["owner_groups"]})
+    assert kept(old) == (counts, saved)
+    # the old release doesn't send them: what an instance still holds may be someone else's
+    assert kept(release(1, doc)) == (now, set())
+
+
+def test_a_plain_step_named_like_an_ask_keeps_its_place() -> None:
+    assert migration._position([{"id": "a"}, {"id": "legal__ask"}], "legal__ask") == 1
 
 
 class DoneOperaton(FakeOperaton):

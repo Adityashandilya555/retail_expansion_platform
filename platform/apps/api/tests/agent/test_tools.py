@@ -4886,7 +4886,7 @@ def test_test_rule_table_evaluates_on_the_sandbox_and_answers_the_row(
     assert result["ok"], result
     assert result["summary"] == "Row 1 matched in rule table 'rent'"
     assert result["data"] == {
-        "row": 1, "outputs": {"level": "management__L1"}, "proved": ["rule:rent:1"]
+        "row": 1, "outputs": {"level": "management__L1"}, "uncovered": [], "proved": ["rule:rent:1"]
     }  # fmt: skip
     assert seen == {
         "files": ["zm_held__rule__rent.dmn"],
@@ -4894,6 +4894,51 @@ def test_test_rule_table_evaluates_on_the_sandbox_and_answers_the_row(
         "values": values,
         "deleted": "dep-1",
     }
+
+
+def test_a_table_over_dates_and_people_is_tested_and_its_gaps_named(
+    held: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue 498: a person is given as their place; what no row covers comes back in words."""
+    seen: list[Doc] = []
+
+    async def test_rule(*args: Any) -> Doc:
+        seen.append({"values": args[4], "people": args[5]})
+        return {"row": None, "outputs": {}}
+
+    async def aclose() -> None: ...
+
+    monkeypatch.setattr(sandbox, "client", lambda *_: SimpleNamespace(aclose=aclose))
+    monkeypatch.setattr(sandbox, "test_rule", test_rule)
+    lead = {"op": "is", "value": {"department": "bd", "level": 2, "or_above": True}}
+    kiosk = {"op": "eq", "value": "kiosk"}
+    table = {
+        **RENT_TABLE,
+        "inputs": ["store_model", "initiator"],
+        "rows": [
+            {"when": [kiosk, {"op": "any"}], "then": {"level": "management__L1"}},
+            {"when": [{"op": "ne", "value": "kiosk"}, lead], "then": {"level": "management__L1"}},
+        ],
+    }
+    result = call(held, "set_rule_table", sent("set_rule_table", {"key": "rent", "table": table}))
+    assert result["ok"] and "no row covers" in result["summary"], result
+    said = result["summary"]
+    table["ask"] = {"department": "management", "level": 1}  # covered: the case stops and asks
+    result = call(held, "set_rule_table", sent("set_rule_table", {"key": "rent", "table": table}))
+    assert result["ok"] and "no row covers" not in result["summary"], result
+    values = {"store_model": "mall", "initiator": {"department": "bd", "level": 1}}
+    result = call(held, "test_rule_table", {"key": "rent", "values": values})
+    assert result["ok"], result
+    assert result["summary"].startswith("No row matched: the case waits for management L1")
+    assert result["data"]["uncovered"] and result["data"]["uncovered"][0] in said
+    assert seen == [{"values": values, "people": {"initiator"}}]
+    # a table too large to check isn't said to leave nothing, or something
+    monkeypatch.setattr("zm_schema.rules.MAX_PIECES", 0)
+    data = call(held, "test_rule_table", {"key": "rent", "values": values})
+    assert data["data"]["uncovered"] is None and "too large to check" in data["summary"]
+    # a level the table tests or asks can't be dropped unseen
+    said = refused(held, "remove_department", {"key": "management"})
+    assert "rule table 'rent'" in said
 
 
 def _rent_step(held: SimpleNamespace) -> None:

@@ -1222,7 +1222,7 @@ async def start_imported(
         **dict.fromkeys(names),
         **tasks.routing_values(
             names,
-            p.values,
+            await tasks.groups_too(ctx, release.workflow, p.values),
             encode=tasks.encodes_lists(release.workflow),
             counts=tasks.count_names(release.workflow),
         ),

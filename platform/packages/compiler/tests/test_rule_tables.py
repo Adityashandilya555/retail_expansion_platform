@@ -122,3 +122,85 @@ def test_the_rule_step_and_the_approval_it_picks_share_the_stage_process() -> No
     main = r.bpmn["zm_pilot__capex.bpmn"].decode()
     assert "businessRuleTask" in stage and "approver_matrix__level" in stage
     assert "businessRuleTask" not in main and "approver_matrix__level" not in main
+
+
+def test_dates_and_people_are_read_as_feel_reads_them() -> None:
+    """Issue 498: a date is compared as one; a person's cell looks for one of their groups."""
+    d = rule_doc()
+    d["fields"] |= {
+        "signed": {"type": "date", "label": "Signed"},
+        "owner": {"type": "user", "label": "Owner"},
+    }
+    d["forms"]["request"]["sections"][0]["rows"] += [[{"field": "signed"}], [{"field": "owner"}]]
+    d["org"]["regions"] = [{"key": "west", "name": "West"}]
+    t = d["rules"]["approver_matrix"]
+    t["inputs"] = ["signed", "initiator", "owner"]
+    lead = {"op": "is", "value": {"department": "finance", "level": 2, "or_above": True}}
+    west = {"op": "is", "value": {"department": "bd", "region": "west"}}
+    t["rows"] = [
+        {"when": [w, a, b], "then": {"level": "finance__L2"}}
+        for w, a, b in (
+            ({"op": "between", "value": ["2026-04-01", "2027-03-31"]}, lead, {"op": "any"}),
+            ({"op": "after", "value": "2027-03-31"}, {"op": "any"}, west),
+            ({"op": "any"}, {"op": "any"}, {"op": "any"}),
+        )
+    ]
+    r = compile(migrate(d), "pilot")
+    root = ET.fromstring(r.bpmn["zm_pilot__rule__approver_matrix.dmn"])
+    inputs = [e.findtext(f"{DMN}inputExpression/{DMN}text") for e in root.iter(f"{DMN}input")]
+    assert inputs == ["date(signed)", "initiator_groups", "owner_groups"]
+    rows = [
+        [e.findtext(f"{DMN}text") for e in x.iter(f"{DMN}inputEntry")]
+        for x in root.iter(f"{DMN}rule")
+    ]
+    assert rows == [
+        [
+            '[date("2026-04-01")..date("2027-03-31")]',
+            'contains(?, ",finance__L2,") or contains(?, ",finance__L3,")',
+            "",
+        ],
+        ['> date("2027-03-31")', "", 'contains(?, ",bd__L1__r_west,")'],
+        ["", "", ""],
+    ]
+    # the person's groups reach the engine with the form that names them, not the person
+    assert r.routing_vars["start:capex"][2:] == ["signed", "owner_groups"]
+
+
+def test_a_table_that_asks_waits_for_a_person_who_gives_its_outputs() -> None:
+    d = rule_doc()
+    t = d["rules"]["approver_matrix"]
+    t["rows"].pop()  # no default row: small amounts match nothing
+    t["ask"] = {"department": "finance", "level": 2, "or_above": True}
+    r = compile(migrate(d), "pilot")
+    root = ET.fromstring(r.bpmn["zm_pilot__capex__approval.bpmn"])
+    ask = next(x for x in root.iter(f"{BPMN}userTask") if x.get("id") == "pick_approver__ask")
+    assert ask.get(f"{OPERATON}candidateGroups") == "finance__L2,finance__L3"
+    into = next(f for f in root.iter(f"{BPMN}sequenceFlow") if f.get("targetRef") == ask.get("id"))
+    assert into.findtext(f"{BPMN}conditionExpression") == (
+        "${execution.getVariable('approver_matrix__level') == null}"
+    )
+    schema = r.forms["pick_approver__ask"].schema
+    assert schema["required"] == ["approver_matrix__level"]
+    level = schema["properties"]["approver_matrix__level"]
+    assert level["title"] == "Level" and "finance__L3" in level["enum"]
+    assert schema["x-zm-show"] == ["region", "category", "amount"]
+    assert r.routing_vars["pick_approver__ask"] == ["approver_matrix__level"]
+    # an approval the case reaches with nobody chosen goes to who would have been asked
+    approval = next(x for x in root.iter(f"{BPMN}userTask") if "__appr_" in x.get("id", ""))
+    assert "'finance__L2,finance__L3'" in approval.get(f"{OPERATON}candidateGroups", "")
+
+
+def test_who_is_asked_sees_the_people_the_table_read_and_their_groups() -> None:
+    d = rule_doc()
+    d["fields"]["owner"] = {"type": "user", "label": "Owner"}
+    d["forms"]["request"]["sections"][0]["rows"].append([{"field": "owner"}])
+    t = d["rules"]["approver_matrix"]
+    t["inputs"] += ["initiator", "owner"]
+    for row in t["rows"]:
+        row["when"] += [{"op": "any"}, {"op": "is", "value": {"department": "finance"}}]
+    t["ask"] = {"department": "finance", "level": 2}
+    schema = compile(migrate(d), "pilot").forms["pick_approver__ask"].schema
+    assert schema["x-zm-show"] == [
+        *("region", "category", "amount"),
+        *("initiator", "initiator_groups", "owner", "owner_groups"),
+    ]
