@@ -7364,7 +7364,7 @@
                 "type": "null"
               }
             ],
-            "description": "The department's or the option's key, a status's label (its key is its flow's own); null for\nthe cases of none.",
+            "description": "The department's or the option's key, a status's or a reason's label (its key is its flow's\nor its decision's own); null for the cases of none.",
             "title": "Key"
           },
           "label": {
@@ -7465,6 +7465,21 @@
       },
       "KpiValue": {
         "properties": {
+          "cases": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "With `?cases=true`: the codes of the cases it counts that the user may see, for a list of\nthem; null for a duration.",
+            "title": "Cases"
+          },
           "departments": {
             "default": [],
             "description": "`department` view: the names of the user's departments it is counted over.",
@@ -7486,9 +7501,21 @@
             "description": "The unit of a `number` or `computed` field, e.g. `sq_ft`.",
             "title": "Field Unit"
           },
+          "flow": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The only flow it counts; null: every flow.",
+            "title": "Flow"
+          },
           "groups": {
             "default": [],
-            "description": "A KPI split by department, status or a select field (`by`): the value per group as the cases\nstand now, the largest first. A case in two departments is in both.",
+            "description": "A KPI split by department, status, a select field or the reason picked (`by`): the value per\ngroup as the cases stand now, the largest first. A case in two departments is in both.",
             "items": {
               "$ref": "#/components/schemas/KpiGroupValue"
             },
@@ -7502,6 +7529,12 @@
           "label": {
             "title": "Label",
             "type": "string"
+          },
+          "others": {
+            "default": 0,
+            "description": "With `?cases=true`: how many more it counts (a wider `scope`'s, or deleted for good).",
+            "title": "Others",
+            "type": "integer"
           },
           "previous": {
             "anyOf": [
@@ -7565,6 +7598,8 @@
               "count",
               "open",
               "overdue",
+              "rejected",
+              "closed",
               "stage_duration",
               "sum",
               "average"
@@ -7593,7 +7628,7 @@
                 "type": "null"
               }
             ],
-            "description": "Over the range: cases (`count`), or days (`duration`, `stage_duration`, rounded to 0.1);\nfor `open` and `overdue`, how many are now; `sum` and `average`, of the field over the open\ncases, or over those that reached the KPI's `to` in the range. Null: an `average` with nothing\nto average (a `sum` of nothing is 0).",
+            "description": "Over the range (the KPI's own `range` if it has one): cases (`count`; `rejected` and\n`closed`, those that ended so), or days (`duration`, `stage_duration`, rounded to 0.1); for\n`open` and `overdue`, how many are now; `sum` and `average`, of the field over the open\ncases, or over those that reached the KPI's `to` in the range. Null: an `average` with nothing\nto average (a `sum` of nothing is 0).",
             "title": "Value"
           }
         },
@@ -20530,7 +20565,7 @@
     },
     "/app/kpis": {
       "get": {
-        "description": "The active release's KPIs the user may see (each KPI's `visible_to`; without one, every\nuser; one that reads a field, only who sees the field, and without the cases whose own release\nhides it from them), those named in `keys` only when given,\nover `range`: `12m` is this month and the 11\nbefore, `8w` this week and the 7 before, months and weeks in `tz`, else the client's\n(`org.calendar.timezone`, DEFAULT_TIMEZONE unset). Over whose cases (`scope`) is what the\nclient's `kpi_scope` allows, 403 otherwise: `viewer` (the default), `mine` only, the cases the\nuser's scope admits (S3-D4), as their case list; `client`, every case only; `switchable`, any of\n`mine` (the default), `department` (the cases that reached one of the user's departments) and\n`client`. A KPI's own `scope` pins it. Counts, durations and totals only, from the client's\nstage history and the fields its KPIs name, read at most once per 5 minutes per client and cut\nto the user on every request: nothing of one user's is kept. Under a preview token (S2-08): the\ndraft's KPIs over the mock cases' history (S3-42), cut to the persona as its case list is.",
+        "description": "The active release's KPIs the user may see (each KPI's `visible_to`; without one, every\nuser; one that reads a field, only who sees the field, and without the cases whose own release\nhides it from them), those named in `keys` only when given, over `range`: `12m` is this month\nand the 11 before, `8w` this week and the 7 before (a KPI's own `range` wins, but for its\nseries), months and weeks in `tz`, else the client's\n(`org.calendar.timezone`, DEFAULT_TIMEZONE unset). Over whose cases (`scope`) is what the\nclient's `kpi_scope` allows, 403 otherwise: `viewer` (the default), `mine` only, the cases the\nuser's scope admits (S3-D4), as their case list; `client`, every case only; `switchable`, any of\n`mine` (the default), `department` (the cases that reached one of the user's departments) and\n`client`. A KPI's own `scope` pins it. Counts, durations and totals only, from the client's\nstage history and the fields its KPIs name, read at most once per 5 minutes per client and cut\nto the user on every request: nothing of one user's is kept. Under a preview token (S2-08): the\ndraft's KPIs over the mock cases' history (S3-42), cut to the persona as its case list is.",
         "operationId": "get_kpis_app_kpis_get",
         "parameters": [
           {
@@ -20602,6 +20637,18 @@
               ],
               "description": "mine, department or client; none: the client's default.",
               "title": "Scope"
+            }
+          },
+          {
+            "description": "Also the cases each counts, to list them.",
+            "in": "query",
+            "name": "cases",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Also the cases each counts, to list them.",
+              "title": "Cases",
+              "type": "boolean"
             }
           }
         ],

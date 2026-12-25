@@ -2278,18 +2278,36 @@ class ByField(_Model):
     """A `select` field: a figure per option."""
 
 
+class KpiWhere(_Model):
+    field: str
+    """A `select` field."""
+    value: str
+    """The option a case must hold."""
+
+
 class Kpi(_Model):
     """A number the client app shows (blueprint §12), computed in the client's database from
     stage milestones and field values: never SQL. `count`: cases reaching `to` (its first
     completed run) in the period; `duration`: days from `from` starting to `to` completing, per
     case reaching `to`; `open`: cases still running at the period's end; `overdue`: of those,
-    cases longer in an open stage than its `sla_days`; `stage_duration`: days a stage run takes,
-    overall and per stage; `sum`, `average` (issue 457): `field` added up or averaged over the
-    cases open at the period's end, or with `to` over those reaching it in the period."""
+    cases longer in an open stage than its `sla_days`; `rejected`, `closed` (issue 458): cases that
+    ended that way in the period, a withdrawn one being closed; `stage_duration`: days a stage run
+    takes, overall and per stage; `sum`, `average` (issue 457): `field` added up or averaged over
+    the cases open at the period's end, or with `to` over those reaching it in the period."""
 
     key: Id
     label: Text
-    type: Literal["duration", "count", "open", "overdue", "stage_duration", "sum", "average"]
+    type: Literal[
+        "duration",
+        "count",
+        "open",
+        "overdue",
+        "rejected",
+        "closed",
+        "stage_duration",
+        "sum",
+        "average",
+    ]
     from_: str | None = Field(default=None, alias="from")
     """Stage key the measurement starts at (`duration` only)."""
     to: str | None = None
@@ -2297,9 +2315,20 @@ class Kpi(_Model):
     field: str | None = None
     """The number `sum` and `average` read, a case's latest value (one without counts for
     neither). Only people whose level sees the field get the KPI, as for `by`'s."""
-    by: Literal["department", "status"] | ByField | None = None
-    """`sum`, `average`: also a figure per department the case is in now (a case in two counts in
-    both), per business status, or per option of a select field."""
+    by: Literal["department", "status", "reason"] | ByField | None = None
+    """Every type but the durations: also a figure per department the case is in now (a case in two
+    counts in both; for `rejected` and `closed`, the one that decided it), per business status, per
+    option of a select field, or per reason picked (`rejected` and `closed`)."""
+    where: KpiWhere | None = None
+    """Every type but the durations: only the cases holding this option (issue 458). As for
+    `field`, only people whose level sees it get the KPI."""
+    reason: str | None = None
+    """`rejected`, `closed`: only the cases ended with this reason, the id of one of the
+    `reject_reasons` of the flow."""
+    range: Annotated[str, StringConstraints(pattern=r"^[1-9][0-9]?[mw]$")] | None = None
+    """The period of its number: `1m` is this month, `3m` this month and the 2 before, `4w` this
+    week and the 3 before; null: the one the page asks for (12 months). A series still covers the
+    page's."""
     flow: str | None = None
     """Only this flow's cases; null: every flow's."""
     per: Literal["month", "week"] | None = None

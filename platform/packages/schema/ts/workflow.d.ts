@@ -2883,14 +2883,15 @@ export interface Focal {
  * stage milestones and field values: never SQL. `count`: cases reaching `to` (its first
  * completed run) in the period; `duration`: days from `from` starting to `to` completing, per
  * case reaching `to`; `open`: cases still running at the period's end; `overdue`: of those,
- * cases longer in an open stage than its `sla_days`; `stage_duration`: days a stage run takes,
- * overall and per stage; `sum`, `average` (issue 457): `field` added up or averaged over the
- * cases open at the period's end, or with `to` over those reaching it in the period.
+ * cases longer in an open stage than its `sla_days`; `rejected`, `closed` (issue 458): cases that
+ * ended that way in the period, a withdrawn one being closed; `stage_duration`: days a stage run
+ * takes, overall and per stage; `sum`, `average` (issue 457): `field` added up or averaged over
+ * the cases open at the period's end, or with `to` over those reaching it in the period.
  */
 export interface Kpi {
   key: string;
   label: string;
-  type: "duration" | "count" | "open" | "overdue" | "stage_duration" | "sum" | "average";
+  type: "duration" | "count" | "open" | "overdue" | "rejected" | "closed" | "stage_duration" | "sum" | "average";
   /**
    * Stage key the measurement starts at (`duration` only).
    */
@@ -2905,10 +2906,27 @@ export interface Kpi {
    */
   field?: string | null;
   /**
-   * `sum`, `average`: also a figure per department the case is in now (a case in two counts in
-   * both), per business status, or per option of a select field.
+   * Every type but the durations: also a figure per department the case is in now (a case in two
+   * counts in both; for `rejected` and `closed`, the one that decided it), per business status, per
+   * option of a select field, or per reason picked (`rejected` and `closed`).
    */
-  by?: ("department" | "status") | ByField | null;
+  by?: ("department" | "status" | "reason") | ByField | null;
+  /**
+   * Every type but the durations: only the cases holding this option (issue 458). As for
+   * `field`, only people whose level sees it get the KPI.
+   */
+  where?: KpiWhere | null;
+  /**
+   * `rejected`, `closed`: only the cases ended with this reason, the id of one of the
+   * `reject_reasons` of the flow.
+   */
+  reason?: string | null;
+  /**
+   * The period of its number: `1m` is this month, `3m` this month and the 2 before, `4w` this
+   * week and the 3 before; null: the one the page asks for (12 months). A series still covers the
+   * page's.
+   */
+  range?: string | null;
   /**
    * Only this flow's cases; null: every flow's.
    */
@@ -2940,6 +2958,16 @@ export interface ByField {
    * A `select` field: a figure per option.
    */
   field: string;
+}
+export interface KpiWhere {
+  /**
+   * A `select` field.
+   */
+  field: string;
+  /**
+   * The option a case must hold.
+   */
+  value: string;
 }
 /**
  * When a case's date field falls due, start a case of another flow (issue 246).
