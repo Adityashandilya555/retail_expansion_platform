@@ -114,6 +114,10 @@ ENDS_CASE = ("reject_case", "close_case")
 """The `on_reject`s that end the whole case, so set no stage result."""
 
 
+ENDINGS = ("@reject", "@close")
+"""The `to`s of a button or a route that end the whole case."""
+
+
 def send_back_outcome(task_id: str) -> str:
     """The outcome of sending an approval back to one of several targets (#52)."""
     return f"send_back__{task_id}"
@@ -373,6 +377,12 @@ STEP_UNMET = "__unmet"
 def step_unmet(step_id: str) -> str:
     """The event a case passes when a step's failed trigger rejects it (issue 548)."""
     return f"{step_id}{STEP_UNMET}"
+
+
+def route_end(step_id: str, route: int) -> str:
+    """The event a case passes when a step's route ends it (issue 495): nobody chose that, so the
+    engine's history is what tells which route did, and so why."""
+    return f"{step_id}__ends_{route}"
 
 
 def over_flag(block: str, lane: int) -> str:
@@ -1011,7 +1021,7 @@ class _Compiler:
         """How a step of `stage` can end the case. A catch for a reject only where one can
         happen, so a draft that rejects no case compiles as before issue 552."""
         rejects = any(
-            any(o.to == "@reject" for o in t.outcomes)
+            any(x.to == "@reject" for x in [*t.outcomes, *t.route])
             or (t.approval and t.approval.allow_reject and t.approval.on_reject == "reject_case")
             or any(b.do == "reject_case" for _, b in breaches(t))  # issue 516
             or (t.after and isinstance(t.if_not_met, NotMetReject))  # issue 548
@@ -1778,13 +1788,20 @@ class _Compiler:
         tid, outs, routes = t.id, t.outcomes, t.route
         p.node(tid + "_gw", "xor")
         p.flow(tid, tid + "_gw")
+
+        def way(i: int, to: str) -> str | End:
+            if to not in ENDINGS:
+                return target(to)
+            p.flow(p.node(route_end(tid, i), "throw", routes[i].label), target(to))
+            return route_end(tid, i)
+
         for o in outs:
             # issue 496: the button's routes first, in order; the engine takes the first way that
             # holds, so the button's own is what is left
             for i, r in enumerate(routes):
                 if r.outcome == o.id:
                     c = f"${{{tid}_outcome == '{o.id}' && ({self.cond(r.when)})}}"
-                    p.flow(tid + "_gw", target(r.to), c, r.label, hint=f"{tid}_r{i}")
+                    p.flow(tid + "_gw", way(i, r.to), c, r.label, hint=f"{tid}_r{i}")
             p.flow(
                 tid + "_gw",
                 target(o.to),
@@ -1795,7 +1812,7 @@ class _Compiler:
         if routes and not outs:
             conds = [self.cond(r.when) for r in routes]
             for i, (r, c) in enumerate(zip(routes, conds, strict=True)):
-                p.flow(tid + "_gw", target(r.to), f"${{{c}}}", r.label, hint=f"{tid}_r{i}")
+                p.flow(tid + "_gw", way(i, r.to), f"${{{c}}}", r.label, hint=f"{tid}_r{i}")
             p.flow(tid + "_gw", after, name="Otherwise", default=True)
 
     @staticmethod

@@ -1084,22 +1084,24 @@ def _task(
         out.append(f"{pad}  waits for {', '.join(map(after_words, t['after']))}{fails}")
     if t.get("skip_if"):
         out.append(f"{pad}  skipped if {rule_words(t['skip_if'], fields, names, steps)}")
-    for o in t.get("outcomes") or []:
-        to = o.get("to")
-        where = {
+
+    def goes(to: Any) -> str:
+        return {
             None: "goes on",
             "@reject": "rejects the case",
             "@close": "closes the case",
             "@end": "ends the stage",
         }.get(to, f"goes to {steps.get(to, to)}")
+
+    for o in t.get("outcomes") or []:
         mine = [r for r in t.get("route") or [] if r.get("outcome") == o["id"]]  # issue 496
         for r in mine:
             when = rule_words(r["when"], fields, names, steps)
-            out.append(f"{pad}  [{o['label']}] if {when}: goes to {steps.get(r['to'], r['to'])}")
-        out.append(f"{pad}  [{o['label']}] {'otherwise ' if mine else ''}{where}")
+            out.append(f"{pad}  [{o['label']}] if {when}: {goes(r['to'])}")
+        out.append(f"{pad}  [{o['label']}] {'otherwise ' if mine else ''}{goes(o.get('to'))}")
     for r in t.get("route") or [] if not t.get("outcomes") else []:
         when = rule_words(r["when"], fields, names, steps)
-        out.append(f"{pad}  if {when}: goes to {steps.get(r['to'], r['to'])}")
+        out.append(f"{pad}  if {when}: {goes(r['to'])}")
     approval = t.get("approval")
     if approval:
         approvers = []
