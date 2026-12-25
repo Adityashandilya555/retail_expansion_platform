@@ -1609,12 +1609,6 @@
             "title": "Can Close",
             "type": "boolean"
           },
-          "can_correct": {
-            "default": false,
-            "description": "The user may correct a submitted value: `POST /app/cases/{code}/fields/{field}/correct`.",
-            "title": "Can Correct",
-            "type": "boolean"
-          },
           "can_hold": {
             "default": false,
             "title": "Can Hold",
@@ -1744,7 +1738,7 @@
             "type": "integer"
           },
           "sections": {
-            "description": "The start form of the newer of the active release and the case's own, as the user sees\nit, filled with the case's values; a removed field shows while the case has a value for it.\nA value whose field that form no longer places comes last, in the section `_other`.",
+            "description": "The start form of the newer of the active release and the case's own, as the user sees\nit, filled with the case's values; a removed field shows while the case has a value for it.\nThen what each step filled in, in a section `step.<task id>` (issue 476), a field on two forms\nonce. A value whose field none of them places comes last, in the section `_other`: one that is\non no form at all (a connector or an event wrote it) only for a client admin, or when the case\npage has a `case_fields` block that names `_other`.",
             "items": {
               "$ref": "#/components/schemas/SectionOut"
             },
@@ -3776,7 +3770,7 @@
       "CorrectionPreviewOut": {
         "properties": {
           "already_ran": {
-            "description": "Names of the finished stages whose routing read the field.",
+            "description": "Names of the stages a rule of which already went by the old value: finished ones, those it\nskipped, and an open one past such a rule.",
             "items": {
               "type": "string"
             },
@@ -5899,6 +5893,12 @@
       },
       "FieldOut": {
         "properties": {
+          "can_correct": {
+            "default": false,
+            "description": "The user may correct this value: `POST /app/cases/{code}/fields/{field}/correct`.",
+            "title": "Can Correct",
+            "type": "boolean"
+          },
           "key": {
             "title": "Key",
             "type": "string"
@@ -5907,6 +5907,18 @@
             "description": "The label in the release the sections follow: a renamed field shows its new one.",
             "title": "Label",
             "type": "string"
+          },
+          "named_only": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set when the field is on no form and the user is no client admin: show it only in a block\nwhose `sections` names `_other`.",
+            "title": "Named Only"
           },
           "property": {
             "anyOf": [
@@ -19257,7 +19269,7 @@
     },
     "/app/cases/{code}/history": {
       "get": {
-        "description": "Who changed `field`, from what and when; without `field`, every field the user can see,\nmerged by time. 404 out of the user's scope, 403 for a field hidden from them.",
+        "description": "Who changed `field`, from what and when; without `field`, every field the user can see,\nmerged by time. 404 out of the user's scope, 403 for a field hidden from them, or on no form\nwhere the case page doesn't show it to them (`sections`).",
         "operationId": "get_history_app_cases__code__history_get",
         "parameters": [
           {

@@ -340,6 +340,37 @@ PolicyPerformer = Annotated[
 """Who a flow policy names: a department level (with `or_above`) or a role's holders."""
 
 
+class CorrectOnly(_Model):
+    """The fields an entry of `correct_by` reaches (issue 476): all that any of these names."""
+
+    fields: list[str] = []
+    forms: list[str] = []
+    """The fields on these forms: a step's, or the start form."""
+    departments: list[str] = []
+    """The fields on the forms these departments fill in: their steps', and the start form of a
+    flow they start."""
+
+
+class CorrectLevel(LevelPerformer):
+    """A department level (that level and above) that may correct values."""
+
+    only: CorrectOnly | None = None
+    """Unset: every field."""
+
+
+class CorrectRole(RolePerformer):
+    """A role whose holders may correct values."""
+
+    only: CorrectOnly | None = None
+    """Unset: every field."""
+
+
+CorrectEntry = Annotated[
+    Annotated[CorrectLevel, Tag("LevelPerformer")] | Annotated[CorrectRole, Tag("RolePerformer")],
+    Discriminator(_performer_tag),
+]
+
+
 ControlPerformer = Annotated[
     Annotated[LevelPerformer, Tag("LevelPerformer")]
     | Annotated[RolePerformer, Tag("RolePerformer")]
@@ -1892,8 +1923,9 @@ class Flow(_Model):
     reassign: ReassignPolicy | None = None
     """Who may see, take, reassign and release this flow's steps besides the people they are for
     (#232, issue 501). Unset: `level_above`, and level 2 and above of the department see them."""
-    correct_by: list[PolicyPerformer] | None = None
-    """Who may correct a submitted value (#260). Unset: client admins only."""
+    correct_by: list[CorrectEntry] | None = None
+    """Who may correct a submitted value (#260), each entry any field or only some (issue 476).
+    Unset: client admins, any field."""
     taken_visible_to: list[TakenVisibleTo] | None = None
     """Who sees "Taken by <name>" on a step someone else has, until it ends (issue 500). A status
     only: it opens nothing, whatever `reassign` says. Unset: both; `[]`: nobody."""

@@ -560,6 +560,27 @@ class ReassignPolicy(_Args):
     """Other people for one stage, one step, or every approval; a step's beats its stage's."""
 
 
+class CorrectOnly(_Args):
+    """All that any of these names; give at least one."""
+
+    fields: list[str] = []
+    forms: list[str] = []
+    """The fields on these forms, a step's or the start form."""
+    departments: list[str] = []
+    """The fields on the forms these departments' steps fill, and the start form of a flow they
+    start: "Finance corrects only what Finance filled in"."""
+
+
+class CorrectLevel(LevelPerformer):
+    only: CorrectOnly | None = None
+    """Which values they may correct; left out: every one they can see."""
+
+
+class CorrectRole(RolePerformer):
+    only: CorrectOnly | None = None
+    """As a level's `only`."""
+
+
 class EscalateLevel(_Args):
     department: str
     level: int
@@ -576,8 +597,9 @@ class FlowPolicy(_Edit):
     reassign: ReassignPolicy | None = None
     """Who may see, take, reassign and release a step that isn't theirs; unset: `level_above`,
     with a reason. Replaced whole."""
-    correct_by: list[LevelPerformer | RolePerformer] | None = None
-    """Who may correct a submitted value; unset: client admins only."""
+    correct_by: list[CorrectLevel | CorrectRole] | None = None
+    """Who may correct a submitted value of any step, each maybe `only` some fields; unset: client
+    admins, any value."""
     escalate_to: list[Literal["next_level"] | EscalateLevel | RolePerformer] | None = None
     """Who a person may escalate an open step to by hand, with a reason (the step stays open):
     `next_level` (the level above the step's), a department level, or a role; unset: nobody."""
@@ -2103,7 +2125,8 @@ def _blocks_naming(
 
 
 def _blocks_drawing(doc: Doc, field: str) -> list[str]:
-    """The blocks that draw the field with its whole start-form section (`case_fields`), by page.
+    """The blocks that draw the field with its whole start-form section, or with what the step that
+    fills it filled in (`case_fields`, whose `_steps` is every step's, issue 476), by page.
     No use of the field (`_field_uses`): once removed, it leaves new cases' sections by itself and
     still shows the values older cases have (`cases.sections`)."""
     first = doc["flows"][0]["key"] if doc.get("flows") else None
@@ -2113,6 +2136,12 @@ def _blocks_drawing(doc: Doc, field: str) -> list[str]:
             for s in doc["forms"].get(f["start"].get("form"), {}).get("sections", [])
             if any(c["field"] == field for row in s["rows"] for c in row)
         ]
+        + [
+            "_steps"
+            for st in flat_stages(doc, f)
+            for t in tasks_in(stage_steps(st))
+            if field in _form_fields(doc, t.get("form"))
+        ][:1]
         for f in doc.get("flows", [])
     }
     return [
@@ -2920,7 +2949,9 @@ def set_flow_policy(doc: Doc, a: FlowPolicy) -> Patch:
             dumped = (
                 _step_policy(value)
                 if isinstance(value, ReassignPolicy)
-                else [v if isinstance(v, str) else v.model_dump() for v in value]
+                else [
+                    v if isinstance(v, str) else v.model_dump(exclude_defaults=True) for v in value
+                ]
             )
             patch.append({"op": "add", "path": f"{at}/{key}", "value": dumped})
         elif key in current:

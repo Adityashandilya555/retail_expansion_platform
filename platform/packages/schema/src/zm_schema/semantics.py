@@ -31,6 +31,7 @@ from zm_schema.conditions import (
     value_problem,
 )
 from zm_schema.connectors import CONNECTORS, NO_TEXT, placeholders
+from zm_schema.correct import reached
 from zm_schema.errors import Error, join
 from zm_schema.forms import pattern_problem
 from zm_schema.groups import group_id
@@ -216,6 +217,13 @@ def broadcast_message(flow_key: str, key: str, stage_key: str) -> str:
 
 WATCH_PREFIX = "watch__"
 """The start of a watch's BPMN node ids (issue 249), reserved in step ids and block keys."""
+CORRECT_WHY = {
+    "fields": "has the field '{}'",
+    "forms": "is '{}'",
+    "departments": "is filled in by department '{}'",
+}
+"""What a name in a `correct_by` entry's `only` reaches nothing by (issue 476)."""
+
 RESERVED_KEY_PARTS = (
     "__appr_",
     "__split",
@@ -2123,6 +2131,24 @@ def semantic_errors(
             seen.add((x.stage, x.step, x.only))
             check_by(x.by, join(xp, "by"))
 
+    def check_correct_by(flow: Flow, at: str) -> None:
+        """Each entry names a level or a role that may act, and `only` (issue 476) fields, forms and
+        departments that reach a field a form of the flow holds."""
+        for ei, entry in enumerate(flow.correct_by or []):
+            check_performer(entry, join(at, ei))
+            if entry.only is None:
+                continue
+            only = entry.only.model_dump()
+            if not any(only.values()):
+                err(join(at, ei, "only"), "name a field, a form or a department")
+            whole = doc.model_dump(by_alias=True, include={"subflows", "forms"})
+            mine = flow.model_dump(by_alias=True)
+            for kind, names in only.items():
+                for ni, name in enumerate(names):
+                    if not reached(whole, mine, {kind: [name]}):
+                        why = f"no form of flow '{flow.key}' {CORRECT_WHY[kind].format(name)}"
+                        err(join(at, ei, "only", kind, ni), why)
+
     def check_broadcasts(flow: Flow, fp: str, own: set[str], start_fields: set[str]) -> None:
         """Issue 248: a broadcast's step opens at any moment its stage runs, in a sequence of its
         own: it reads only the start form's fields, and it can't jump, route, skip or need an
@@ -2201,6 +2227,8 @@ def semantic_errors(
                 check_performer(perf, join(fp, "start.performers", pi))
             for ri, perf in enumerate(flow.repair_by or []):  # #511: levels or roles
                 check_performer(perf, join(fp, "repair_by", ri))
+            if rules:
+                check_correct_by(flow, join(fp, "correct_by"))
             for kind, control in (
                 ("withdraw", flow.controls.withdraw if flow.controls else None),
                 ("hold", flow.controls.hold if flow.controls else None),

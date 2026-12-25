@@ -164,7 +164,13 @@ def _policy_entries(flow: Doc) -> list[Doc]:
 
 
 def _rename_policy(flow: Doc, m: "_Maps") -> None:
-    """The fields, stages and tasks a flow's `reassign` policy names, as the draft has them."""
+    """The fields, stages and tasks a flow's `reassign` policy names, and the fields and forms its
+    `correct_by` does, as the draft has them."""
+    for p in _performers(flow.get("correct_by")):
+        only = p.get("only") or {}
+        for key, names in (("fields", m.fields), ("forms", m.forms)):
+            if key in only:
+                only[key] = [names.get(k, k) for k in only[key]]
     for p in _policy_entries(flow):
         if p.get("when") is not None:
             p["when"] = _sub(p["when"], m.fields)
@@ -302,6 +308,14 @@ class _Needs:
     def flow_policy(self, flow: Doc) -> None:
         for p in _performers(flow.get("repair_by")) + _performers(flow.get("correct_by")):
             self.performer(p)
+            only = p.get("only") or {}  # issue 476: what a `correct_by` entry reaches
+            for names, need in (
+                ("fields", self.field),
+                ("forms", self.form),
+                ("departments", self.department),
+            ):
+                for key in only.get(names, []):
+                    need(key)
         for p in _policy_entries(flow):  # issue 501: with the fields its condition reads
             self.performer(p)
             self.rule(p.get("when"))

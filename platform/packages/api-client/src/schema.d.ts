@@ -1276,7 +1276,8 @@ export interface paths {
         /**
          * Get History
          * @description Who changed `field`, from what and when; without `field`, every field the user can see,
-         *     merged by time. 404 out of the user's scope, 403 for a field hidden from them.
+         *     merged by time. 404 out of the user's scope, 403 for a field hidden from them, or on no form
+         *     where the case page doesn't show it to them (`sections`).
          */
         get: operations["get_history_app_cases__code__history_get"];
         put?: never;
@@ -5204,12 +5205,6 @@ export interface components {
              */
             can_close: boolean;
             /**
-             * Can Correct
-             * @description The user may correct a submitted value: `POST /app/cases/{code}/fields/{field}/correct`.
-             * @default false
-             */
-            can_correct: boolean;
-            /**
              * Can Hold
              * @default false
              */
@@ -5320,7 +5315,10 @@ export interface components {
              * Sections
              * @description The start form of the newer of the active release and the case's own, as the user sees
              *     it, filled with the case's values; a removed field shows while the case has a value for it.
-             *     A value whose field that form no longer places comes last, in the section `_other`.
+             *     Then what each step filled in, in a section `step.<task id>` (issue 476), a field on two forms
+             *     once. A value whose field none of them places comes last, in the section `_other`: one that is
+             *     on no form at all (a connector or an event wrote it) only for a client admin, or when the case
+             *     page has a `case_fields` block that names `_other`.
              */
             sections: components["schemas"]["SectionOut"][];
             /** Stages */
@@ -6176,7 +6174,8 @@ export interface components {
         CorrectionPreviewOut: {
             /**
              * Already Ran
-             * @description Names of the finished stages whose routing read the field.
+             * @description Names of the stages a rule of which already went by the old value: finished ones, those it
+             *     skipped, and an open one past such a rule.
              */
             already_ran: string[];
             /**
@@ -7005,6 +7004,12 @@ export interface components {
         };
         /** FieldOut */
         FieldOut: {
+            /**
+             * Can Correct
+             * @description The user may correct this value: `POST /app/cases/{code}/fields/{field}/correct`.
+             * @default false
+             */
+            can_correct: boolean;
             /** Key */
             key: string;
             /**
@@ -7012,6 +7017,12 @@ export interface components {
              * @description The label in the release the sections follow: a renamed field shows its new one.
              */
             label: string;
+            /**
+             * Named Only
+             * @description Set when the field is on no form and the user is no client admin: show it only in a block
+             *     whose `sections` names `_other`.
+             */
+            named_only?: boolean | null;
             /**
              * Property
              * @description The field's JSON-schema property in the case's own release (type, options, bounds), for an

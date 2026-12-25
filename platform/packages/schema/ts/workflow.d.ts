@@ -540,9 +540,10 @@ export interface Flow {
    */
   reassign?: ReassignPolicy | null;
   /**
-   * Who may correct a submitted value (#260). Unset: client admins only.
+   * Who may correct a submitted value (#260), each entry any field or only some (issue 476).
+   * Unset: client admins, any field.
    */
-  correct_by?: (LevelPerformer | RolePerformer)[] | null;
+  correct_by?: (CorrectLevel | CorrectRole)[] | null;
   /**
    * Who sees "Taken by <name>" on a step someone else has, until it ends (issue 500). A status
    * only: it opens nothing, whatever `reassign` says. Unset: both; `[]`: nobody.
@@ -1848,6 +1849,49 @@ export interface PolicyException {
    */
   only?: ("approvals" | "work") | null;
   by: ("level_above" | "same_or_above") | (PolicyLevel | PolicyRole)[];
+}
+/**
+ * A department level (that level and above) that may correct values.
+ */
+export interface CorrectLevel {
+  department: string;
+  level: number;
+  /**
+   * Higher levels of the same department may also do the task.
+   */
+  or_above?: boolean;
+  /**
+   * Unset: every field.
+   */
+  only?: CorrectOnly | null;
+}
+/**
+ * The fields an entry of `correct_by` reaches (issue 476): all that any of these names.
+ */
+export interface CorrectOnly {
+  fields?: string[];
+  /**
+   * The fields on these forms: a step's, or the start form.
+   */
+  forms?: string[];
+  /**
+   * The fields on the forms these departments fill in: their steps', and the start form of a
+   * flow they start.
+   */
+  departments?: string[];
+}
+/**
+ * A role whose holders may correct values.
+ */
+export interface CorrectRole {
+  /**
+   * A role of org.roles: whoever holds it when the task is created.
+   */
+  role: string;
+  /**
+   * Unset: every field.
+   */
+  only?: CorrectOnly | null;
 }
 /**
  * Start a case of the flow every period (issue 246), by the system user.
