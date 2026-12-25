@@ -35,10 +35,10 @@ function written(value: number, unit: KpiValue["unit"] | undefined) {
   return { currency: unit === "currency", decimals, compact: unit !== "days" && !thousands };
 }
 
-/** Null without a previous value. More finished is good, more days or more overdue isn't, and more open, or more of an
+/** Null without a value or a previous one (an average of nothing is null). More finished is good, more days or more overdue isn't, and more open, or more of an
  * amount (issue 457), is neither. */
 function change(k: KpiValue): Change | null {
-  if (k.previous == null) return null;
+  if (k.value == null || k.previous == null) return null;
   const amount = k.type === "sum" || k.type === "average";
   const to = amount ? 100 : 10; // an amount to the paisa, as the API rounds it
   const d = Math.round((k.value - k.previous) * to) / to;
@@ -54,10 +54,10 @@ export function over(kpi: KpiValue | undefined, cases: string): string | null {
   return null;
 }
 
-/** One figure as a metric card draws it. `value` undefined: still loading. */
+/** One figure as a metric card draws it. `value` undefined: still loading; null: there is none (an average of nothing). */
 export type Metric = {
   label: string;
-  value: number | undefined;
+  value: number | null | undefined;
   /** The count is a minimum (more cases than the API sends). */
   plus?: boolean;
   /** What the figure is in; a plain number unless given. */
@@ -70,7 +70,7 @@ export type Metric = {
   wide?: string | null;
   delta?: Change | null;
   /** One point per month or week, oldest first (a KPI with `per`). */
-  series?: number[];
+  series?: (number | null)[];
   /** An icon's name (the stages' set), for a card that shows one. */
   icon: string;
   /** The tile it draws. */
@@ -131,8 +131,9 @@ const iconOf = (name: string) => {
 };
 const TINT = { true: TONE_COLORS.success, false: TONE_COLORS.warning };
 
-/** A figure in what it is in: 6, 55.0 days, ₹6L, 12.5 %, 1,250 sq ft. */
-function Figure({ value, unit, fieldUnit, headline = false }: { value: number; unit?: Metric["unit"]; fieldUnit?: string | null; headline?: boolean }) {
+/** A figure in what it is in: 6, 55.0 days, ₹6L, 12.5 %, 1,250 sq ft; an em dash alone when there is none. */
+function Figure({ value, unit, fieldUnit, headline = false }: { value: number | null; unit?: Metric["unit"]; fieldUnit?: string | null; headline?: boolean }) {
+  if (value === null) return <Num value={null} {...(headline && { ff: "heading" as const })} />;
   const word = unit === "days" ? "days" : unit === "percent" ? "%" : fieldUnit ? unitWord(fieldUnit, value) : null;
   return (
     <>
@@ -194,7 +195,7 @@ export function MetricCard({ metric, icon = false, on = false }: { metric: Metri
             {plus && "+"}
           </Text>
         )}
-        {series && series.length > 1 && (
+        {series && series.filter((n) => n !== null).length > 1 && (
           <Box component="span" display="block" h={32} flex={1} miw={0} maw={180}>
             <Suspense fallback={null}>
               <LazySparkline data={series} />

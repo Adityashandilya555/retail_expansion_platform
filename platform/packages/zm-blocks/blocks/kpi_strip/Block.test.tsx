@@ -324,6 +324,19 @@ test("issue 458: without a table to list them, or in a link to a figure the user
   await waitFor(() => expect(codes()).toEqual(["MX-0001", "MX-0002", "MX-0003"]));
 });
 
+test("an average of nothing is an em dash, with no change and no unit; a sum of nothing is 0", async () => {
+  const period = (m: number) => `2026-${m}-01`;
+  const rent = { key: "rent", label: "Rent", type: "average", unit: "currency", field_unit: null, value: null, previous: 500000, series: [{ period: period(10), value: 1 }, { period: period(11), value: null }], stages: [], groups: [], ...MINE };
+  const area = { ...rent, key: "area", label: "Area", unit: "number", field_unit: "sq_ft", value: 1250, previous: null, series: [] };
+  const token = { ...rent, key: "token", label: "Token", type: "sum", value: 0, previous: 0, series: [] };
+  const values = [rent, area, token];
+  drawPage(stripOnly(values.map((v) => ({ kind: "kpi", kpi: v.key }))), { routes: { "GET /app/kpis": () => values } });
+  await waitFor(() => expect(card(/^Rent$/).textContent).toBe("Rent—"));
+  expect(card(/^Area$/).textContent).toBe("Area1,250 sq ft");
+  expect(card(/^Token$/).textContent).toContain("₹0");
+  await expectNoAxeViolations();
+});
+
 test("a kpi tile needs its kpi", () => {
   vi.spyOn(console, "error").mockImplementation(() => {});
   drawPage(stripOnly([{ kind: "kpi" }, { kind: "open_cases" }]));

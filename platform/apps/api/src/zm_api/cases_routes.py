@@ -374,7 +374,7 @@ async def list_cases(
     mock cases of the draft (S3-42)."""
     if isinstance(uid, Preview):
         view = await preview.open_view(ctx, uid)
-        return [CaseRow(**_row(r)) for r in preview.list_cases(view, flow, status)]
+        return [CaseRow(**_row(r)) for r in preview.list_cases(view, flow, status, status_key)]
     found, truncated = await cases.list_cases(ctx, uid, flow, status, status_key)
     if truncated:
         response.headers["X-Truncated"] = "true"

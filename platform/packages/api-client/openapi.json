@@ -7380,8 +7380,16 @@
             "type": "string"
           },
           "value": {
-            "title": "Value",
-            "type": "number"
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null: an `average` with nothing to average then.",
+            "title": "Value"
           }
         },
         "required": [
@@ -7524,7 +7532,7 @@
                 "type": "null"
               }
             ],
-            "description": "The same over the period before, of the same length: the months (or weeks) before the\nrange, the last of them only as far as now is into the current one, so a partial month is\ncompared with the same part of a month (for `open` and `overdue`: at that point). Null unless\nthe KPI compares (`compare: previous_period`).",
+            "description": "The same over the period before, of the same length: the months (or weeks) before the\nrange, the last of them only as far as now is into the current one, so a partial month is\ncompared with the same part of a month (for `open` and `overdue`: at that point). Null unless\nthe KPI compares (`compare: previous_period`), and for an `average` with nothing to average\nthen.",
             "title": "Previous"
           },
           "scope": {
@@ -7555,7 +7563,7 @@
             "type": "array"
           },
           "series": {
-            "description": "One point per month or week of the range, oldest first, 0 where nothing happened; empty\nunless the KPI has `per`. The last point is the current, partial, month or week.",
+            "description": "One point per month or week of the range, oldest first, 0 where nothing happened (an\n`average`: null); empty unless the KPI has `per`. The last point is the current, partial,\nmonth or week.",
             "items": {
               "$ref": "#/components/schemas/KpiPoint"
             },
@@ -7599,9 +7607,16 @@
             "type": "string"
           },
           "value": {
-            "description": "Over the range (the KPI's own `range` if it has one): cases (`count`; `rejected` and\n`closed`, those that ended so), or days (`duration`, `stage_duration`, rounded to 0.1); for\n`open` and `overdue`, how many are now; `sum` and `average`, of the field over the open\ncases, or over those that reached the KPI's `to` in the range.",
-            "title": "Value",
-            "type": "number"
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Over the range (the KPI's own `range` if it has one): cases (`count`; `rejected` and\n`closed`, those that ended so), or days (`duration`, `stage_duration`, rounded to 0.1); for\n`open` and `overdue`, how many are now; `sum` and `average`, of the field over the open\ncases, or over those that reached the KPI's `to` in the range. Null: an `average` with nothing\nto average (a `sum` of nothing is 0).",
+            "title": "Value"
           }
         },
         "required": [

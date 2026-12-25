@@ -30,7 +30,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 from uuid import NAMESPACE_URL, UUID, uuid5
 
-from zm_api import cases, kpis, tasks
+from zm_api import approvals, cases, kpis, notifications, tasks
 from zm_compiler.forms import percent_checks
 from zm_schema import approvals as policy
 from zm_schema import formula, group_id, picks, role_group
@@ -371,6 +371,8 @@ class MockCase:
     events: list[cases.Event] = field(default_factory=list)
     involved: frozenset[UUID] = frozenset()
     """Who started it, submitted in it or holds a step of it: an `own` scope's cases."""
+    status_key: str | None = None
+    """Its business status (#231), where the flow has them and something in the case set one."""
 
 
 @dataclass(frozen=True)
@@ -673,6 +675,70 @@ def _activity(
     return sorted(events, key=lambda e: e.at), open_steps
 
 
+def _ending(workflow: Mapping[str, Any], step: Mapping[str, Any]) -> str | None:
+    """The outcome of `step` that ends the case, if it has one."""
+    if found := approvals.step_of(workflow, step["id"]):
+        ends = found.approval.get("on_reject", "reject_case") in ("reject_case", "close_case")
+        return "reject" if ends and found.approval.get("allow_reject", True) else None
+    ends_at = ("@close", "@reject")
+    return next((o["id"] for o in step.get("outcomes") or [] if o.get("to") in ends_at), None)
+
+
+def _business_status(
+    workflow: Mapping[str, Any],
+    flow: Mapping[str, Any],
+    stages: list[Mapping[str, Any]],
+    plan: _Plan,
+    events: list[cases.Event],
+) -> str | None:
+    """The status the case shows: the last one its stages' starts and ends and its submitted steps
+    set, as live (`notifications.effects` and the worker's stage edges).
+    shortcut: a mock step has no outcome, so each is taken to have gone on (an approval approved,
+    the first button that goes on to a later step); in the stage a case closed in, the last one
+    that can end the case did, and those after it never came. Watch and cleanup steps set none."""
+    if not flow.get("statuses"):
+        return None
+    submitted = {e.task: e.at for e in events if e.kind == "submitted"}
+    sets: list[tuple[datetime, str]] = []
+    for s in stages:
+        k = s["key"]
+        if k not in plan.start:
+            continue
+        edges = s.get("sets_status") or {}
+        at = plan.at(plan.start[k])
+        found = [(at, edges.get("start"))]
+        steps = [
+            step for t in tasks_in(s.get("tasks")) for step in (t, *_approval_steps(workflow, t))
+        ]
+        ids = [step["id"] for step in steps]
+        chosen = [
+            next(
+                (
+                    o["id"]
+                    for o in step.get("outcomes") or []
+                    if (o.get("to") or "@end") in ("@end", *ids[i + 1 :])
+                ),
+                "approve",
+            )
+            for i, step in enumerate(steps)
+        ]
+        if k == plan.closed:
+            able = [(i, end) for i, step in enumerate(steps) if (end := _ending(workflow, step))]
+            if able:
+                i, end = able[-1]
+                chosen = [*chosen[:i], end]
+        for step, outcome in zip(steps, chosen, strict=False):
+            if step["id"] not in submitted:
+                continue
+            at = max(at, submitted[step["id"]])  # a stage's steps follow each other
+            does = notifications.effects(workflow, flow["key"], step["id"], outcome)
+            found.append((at, does.status))
+        if k in plan.end and k != plan.closed:
+            found.append((plan.at(plan.end[k]), edges.get("end")))
+        sets += [(t, key) for t, key in found if key]
+    return sorted(sets, key=lambda x: x[0])[-1][1] if sets else None
+
+
 def _case(
     slug: str, seed: int, workflow: Mapping[str, Any], flow: Mapping[str, Any], i: int,
     group: dict[Group, list[Person]], now: datetime,
@@ -729,6 +795,7 @@ def _case(
         open=open_steps,
         events=[created_event, *events],
         involved=frozenset(involved),
+        status_key=_business_status(workflow, flow, stages, plan, events),
     )
 
 
@@ -741,7 +808,16 @@ def _facts(found: list[MockCase]) -> kpis.Facts:
         ends = [s.ended_at for s in c.stages if s.ended_at]
         ended = None if c.status == "open" or not ends else max(ends)
         how = None if c.status == "open" else c.status
-        spans.append(kpis.CaseSpan(c.code, c.flow, c.created_at, ended, end_state=how))
+        spans.append(
+            kpis.CaseSpan(
+                c.code,
+                c.flow,
+                c.created_at,
+                ended,
+                status=c.status_key,
+                end_state=how,
+            )
+        )
         for s in c.stages:
             if s.started_at is not None:
                 end_state = {"done": "completed", "closed": "closed"}.get(s.state)

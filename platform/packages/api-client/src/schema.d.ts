@@ -7593,8 +7593,11 @@ export interface components {
              * @description The first day of the month, or the Monday of the week, in the request's `tz`.
              */
             period: string;
-            /** Value */
-            value: number;
+            /**
+             * Value
+             * @description Null: an `average` with nothing to average then.
+             */
+            value: number | null;
         };
         /** KpiScopeIn */
         KpiScopeIn: {
@@ -7663,7 +7666,8 @@ export interface components {
              * @description The same over the period before, of the same length: the months (or weeks) before the
              *     range, the last of them only as far as now is into the current one, so a partial month is
              *     compared with the same part of a month (for `open` and `overdue`: at that point). Null unless
-             *     the KPI compares (`compare: previous_period`).
+             *     the KPI compares (`compare: previous_period`), and for an `average` with nothing to average
+             *     then.
              */
             previous: number | null;
             /**
@@ -7686,8 +7690,9 @@ export interface components {
             scopes: ("mine" | "department" | "client")[];
             /**
              * Series
-             * @description One point per month or week of the range, oldest first, 0 where nothing happened; empty
-             *     unless the KPI has `per`. The last point is the current, partial, month or week.
+             * @description One point per month or week of the range, oldest first, 0 where nothing happened (an
+             *     `average`: null); empty unless the KPI has `per`. The last point is the current, partial,
+             *     month or week.
              */
             series: components["schemas"]["KpiPoint"][];
             /**
@@ -7712,9 +7717,10 @@ export interface components {
              * @description Over the range (the KPI's own `range` if it has one): cases (`count`; `rejected` and
              *     `closed`, those that ended so), or days (`duration`, `stage_duration`, rounded to 0.1); for
              *     `open` and `overdue`, how many are now; `sum` and `average`, of the field over the open
-             *     cases, or over those that reached the KPI's `to` in the range.
+             *     cases, or over those that reached the KPI's `to` in the range. Null: an `average` with nothing
+             *     to average (a `sum` of nothing is 0).
              */
-            value: number;
+            value: number | null;
         };
         /** LastRelease */
         LastRelease: {
