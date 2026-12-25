@@ -5093,9 +5093,11 @@
           ]
         },
         "to": {
+          "description": "A task id in the same stage, or an ending as a button's (issue 495): `@reject`, `@close` or\n`@end`.",
           "type": "string"
         },
         "label": {
+          "description": "With `@reject` it is why the case was rejected, as its people read it: nobody is asked.",
           "maxLength": 200,
           "minLength": 1,
           "type": "string"
@@ -5112,6 +5114,19 @@
           ],
           "default": null,
           "description": "The decision button this route follows (issue 496): once it is chosen, its routes are tried\nin order, and when none holds the case goes where the button leads. Required on a task with\n`outcomes`, not allowed on one without."
+        },
+        "sets_status": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "With `@reject` or `@close`: a key of the flow's `statuses` the case then shows (wins over the\nbutton's and the task's)."
         }
       },
       "required": [

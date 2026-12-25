@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from zm_api import approvals, tasks
 from zm_api.context import ClientContext
+from zm_compiler.compile import ENDINGS, route_end
 from zm_schema import approvals as policy
 
 STEP_MOVED = ("step_taken", "step_released", "step_reassigned")
@@ -87,12 +88,15 @@ def effects(
     task_def_key: str,
     outcome: str | None,
     ends: bool = True,
+    route: Mapping[str, Any] | None = None,
 ) -> Effects:
     """The status and events of a decision on `task_def_key` (a task, or one of an approval's
     steps) with `outcome`. An outcome's `sets_status` wins over its task's; an approval sets
     `approved` only on the last step of its chain, `rejected` and `sent_back` on any. Issue 218:
     an approve that doesn't end its N-of-M step (`ends` False) sets nothing, nor does one item's
-    approval inside a for-each: it doesn't approve the case."""
+    approval inside a for-each: it doesn't approve the case. `route`: the task's route that then
+    ended the case (`route_that_ended`); its `sets_status` wins, and it is a rejection as a
+    button's is."""
     step = approvals.step_of(workflow, task_def_key)
     if step is not None:
         sets = step.approval.get("sets_status") or {}
@@ -113,9 +117,34 @@ def effects(
     if task is None:
         return Effects()
     chosen = next((o for o in task.get("outcomes") or [] if o["id"] == outcome), None)
-    status = (chosen or {}).get("sets_status") or task.get("sets_status")
-    closes = chosen is not None and chosen.get("to") in ("@close", "@reject")
-    return Effects(status, ["rejected"] if closes else [])
+    sets = (x.get("sets_status") for x in (route, chosen, task) if x)
+    closes = route is not None or (chosen is not None and chosen.get("to") in ENDINGS)
+    return Effects(next(filter(None, sets), None), ["rejected"] if closes else [])
+
+
+async def route_that_ended(
+    ctx: ClientContext,
+    workflow: Mapping[str, Any],
+    flow_key: str,
+    task_key: str,
+    *,
+    task_id: str | None = None,
+    instance: str | None = None,
+) -> dict[str, Any] | None:
+    """The route of the step that ended the case (issue 495), as the engine took it in the stage's
+    process: `instance`, or the one of `task_id`. None, and nothing read, for a step with no such
+    route.
+    shortcut: in a for-each, another item's submission saved only after the case ended counts as
+    ended by it too; compare the times if a second notice ever matters."""
+    routes = (_task(workflow, flow_key, task_key) or {}).get("route") or []
+    ways = {route_end(task_key, i): r for i, r in enumerate(routes) if r["to"] in ENDINGS}
+    if ways and task_id is not None:
+        found = await ctx.operaton.history_task(task_id)
+        instance = found[0]["processInstanceId"] if found else None
+    if not ways or instance is None:
+        return None
+    passed = await ctx.operaton.history_activities(instance, "intermediateNoneThrowEvent")
+    return next((ways[a["activityId"]] for a in passed if a["activityId"] in ways), None)
 
 
 async def emit(
@@ -253,6 +282,7 @@ async def record_commit(
     outcome: str | None,
     actor: UUID,
     at: datetime | None = None,
+    route: Mapping[str, Any] | None = None,
 ) -> None:
     """A committed decision's status and events, in the commit's transaction."""
     at = at or datetime.now(UTC)
@@ -263,13 +293,14 @@ async def record_commit(
         if policy.mode(link) != "one":
             seen = await tasks.decisions_in(conn, case_id)
             ends = approvals.ends_step(step, task_def_key, seen, submission_id)
-    found = effects(workflow, flow_key, task_def_key, outcome, ends)
+    found = effects(workflow, flow_key, task_def_key, outcome, ends, route)
     stage = tasks.stage_of(workflow, task_def_key)
     where: dict[str, Any] = {
         "task_id": task_id,
         "task_key": task_def_key,
         "stage": stage["key"] if stage else None,
-        "actor": actor,
+        # a route's rule decided, not the sender, so they are told too (nobody is of their own act)
+        "actor": actor if route is None else None,
         "payload": {"outcome": outcome},
         "at": at,
     }

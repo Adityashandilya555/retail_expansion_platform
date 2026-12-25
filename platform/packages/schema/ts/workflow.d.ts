@@ -1314,7 +1314,14 @@ export interface Route {
     | StageRule
     | RuleOutputRule
     | LegacyRule;
+  /**
+   * A task id in the same stage, or an ending as a button's (issue 495): `@reject`, `@close` or
+   * `@end`.
+   */
   to: string;
+  /**
+   * With `@reject` it is why the case was rejected, as its people read it: nobody is asked.
+   */
   label: string;
   /**
    * The decision button this route follows (issue 496): once it is chosen, its routes are tried
@@ -1322,6 +1329,11 @@ export interface Route {
    * `outcomes`, not allowed on one without.
    */
   outcome?: string | null;
+  /**
+   * With `@reject` or `@close`: a key of the flow's `statuses` the case then shows (wins over the
+   * button's and the task's).
+   */
+  sets_status?: string | null;
 }
 export interface PriorityRule {
   when:

@@ -572,7 +572,14 @@ async def _breached(ctx: ClientContext, now: datetime, out: Counter[str]) -> Non
         if not (breach := sla.get("on_breach")):
             continue
         at, do, outcome = time_of(a["endTime"]), breach["do"], breach.get("outcome")
-        pressed = notifications.effects(workflow, flow, key, outcome if do == "outcome" else None)
+        route = None
+        if do == "outcome":  # issue 495: the button's routes were tried, and one may end the case
+            route = await notifications.route_that_ended(
+                ctx, workflow, flow, key, instance=a["processInstanceId"]
+            )
+        pressed = notifications.effects(
+            workflow, flow, key, outcome if do == "outcome" else None, route=route
+        )
         # shortcut: of a for-each's items late in the same moment, the closest one's holder; the
         # history has no link from the boundary to its task
         held = await ctx.operaton.history_tasks_of(a["processInstanceId"], key)

@@ -15,7 +15,7 @@ from uuid import uuid4
 import httpx
 import pytest
 
-from zm_api import attention, cases, repair, sandbox, step_gates, tasks
+from zm_api import attention, cases, notifications, repair, sandbox, step_gates, tasks
 from zm_api.errors import Conflict
 from zm_api.operaton import OperatonClient
 
@@ -69,8 +69,15 @@ def world(rest: httpx.Client) -> Iterator[Callable[..., SimpleNamespace]]:
     """Two releases with these settings of b2, and a case of the first; gone afterwards."""
     made: list[Any] = []
 
-    def make(v1: dict[str, Any], v2: dict[str, Any] | None = None) -> SimpleNamespace:
-        found = releases(rest, doc(**v1), doc(**(v2 or v1)))
+    def make(
+        v1: dict[str, Any],
+        v2: dict[str, Any] | None = None,
+        change: Callable[[dict[str, Any]], None] | None = None,
+    ) -> SimpleNamespace:
+        drafts = doc(**v1), doc(**(v2 or v1))
+        for d in drafts if change else ():
+            change(d)
+        found = releases(rest, *drafts)
         made.append(found)
         w = next(found)
         params = {"deploymentId": w.old.deployment_id, "key": w.old.process_keys["store_launch"]}
@@ -85,9 +92,10 @@ def world(rest: httpx.Client) -> Iterator[Callable[..., SimpleNamespace]]:
         assert started.status_code == 200, started.text
         w.main, w.main_key = started.json()["id"], w.old.process_keys["store_launch"]
         eventually(lambda: open_keys(rest, w.key), lambda k: {"a1", "a2", "b1"} <= set(k))
-        gate = {"activityIdIn": ["b2__after"], "businessKey": w.key}
-        eventually(lambda: rest.post("/process-instance", json=gate).json())
-        assert open_keys(rest, w.key) == ["a1", "a2", "b1"]
+        if "after" in v1:
+            gate = {"activityIdIn": ["b2__after"], "businessKey": w.key}
+            eventually(lambda: rest.post("/process-instance", json=gate).json())
+            assert open_keys(rest, w.key) == ["a1", "a2", "b1"]
         return w
 
     yield make
@@ -251,6 +259,34 @@ def test_a_case_its_steps_trigger_rejected_says_why(
     complete(w.rest, w.key, "b1", b1_outcome="no")
     opens(w)
     assert ask(told) == [("rejected", "b", "b2", "B2", None, "No title")]
+
+
+@pytest.mark.parametrize("to", ["@reject", "@close"])
+def test_a_route_that_ends_the_case_is_found_and_says_why(
+    world: Any, monkeypatch: pytest.MonkeyPatch, to: str
+) -> None:
+    """Issue 495: b1's Yes is followed by a rule that ends the case; nobody gave a reason."""
+    w = world({}, change=lambda d: d["flows"][0]["stages"][1]["tasks"][0]["lanes"][0][0].update(
+        route=[{"when": {"initiator_at_least": {"department": "bd", "level": 1}}, "to": to,
+                "label": "Too low", "outcome": "yes"}]))  # fmt: skip
+    find = {"businessKey": w.key, "processDefinitionKey": f"{w.main_key}__b"}
+    [stage] = w.rest.post("/process-instance", json=find).json()
+
+    async def told(engine: OperatonClient) -> tuple[Any, ...]:
+        ctx, workflow = context(engine, w, monkeypatch), w.old.workflow
+        route = await notifications.route_that_ended(
+            ctx, workflow, "store_launch", "b1", instance=stage["id"]
+        )
+        ended = {"case_status": "rejected:b"}
+        acts = await engine.history_activities(w.main)
+        found = await cases.step_rejection(ctx, workflow, workflow["flows"][0], ended, acts)
+        return route and route["label"], [(e.kind, e.stage, e.task, e.by, e.reason) for e in found]
+
+    assert ask(told) == (None, [])
+    complete(w.rest, w.key, "b1", b1_outcome="yes")
+    opens(w)
+    why = [("rejected", "b", "b1", None, "Too low")] if to == "@reject" else []
+    assert ask(told) == ("Too low", why)
 
 
 @pytest.mark.parametrize("ref", [A1, B1], ids=["another stage's step", "a step beside it"])
