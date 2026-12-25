@@ -48,14 +48,20 @@ from pydantic import BaseModel, ConfigDict, StringConstraints
 from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
 
-from zm_api import cases, holders, hooks, notifications, rework, tasks, uniques
+from zm_api import cases, holders, hooks, notifications, rework, step_gates, tasks, uniques
 from zm_api.context import ClientContext
 from zm_api.errors import Conflict, FieldError, Forbidden, NotFound, UnprocessableContent
 from zm_api.operaton import Json, OperatonError, variables
 from zm_compiler import process_key
-from zm_compiler.compile import kept_flag, subflow_process_key, unruled_node
+from zm_compiler.compile import (
+    kept_flag,
+    step_gate,
+    step_go_flag,
+    subflow_process_key,
+    unruled_node,
+)
 from zm_schema import flat_stages
-from zm_schema.blocks import tasks_in
+from zm_schema.blocks import tasks_in, waiting_steps
 from zm_schema.models import after_keys, gated
 
 _log = logging.getLogger(__name__)
@@ -324,12 +330,14 @@ async def _redo(
     approval an earlier repair let stand is asked for again there."""
     stages = _entries(workflow, case.flow)
     found = rework.Redo([], [])
-    if any(map(gated, stages)):
+    if any(gated(s) or waiting_steps(s) for s in stages):
         held = await ctx.operaton.values(case.process_instance_id)
         version = workflow.get("schema_version")
         found = rework.redo(stages, version, held, steps, whole, running, done)
+        found = await _redo_steps(ctx, case, workflow, found, held, steps, whole, running, done)
     again = whole | {e.stage for e in found.effects if e.how == "restart"}
-    flags = [
+    flags = [step_go_flag(t["id"]) for s in stages if s["key"] in again for t in waiting_steps(s)]
+    flags += [
         kept_flag(t["id"])
         for s in flat_stages(workflow, _raw(workflow, case.flow))
         if (s["via"] or s["key"]) in again
@@ -337,6 +345,44 @@ async def _redo(
         if (t.get("approval") or {}).get("if_reopened") == "keep"
     ]
     return rework.Redo(found.effects, [*found.marks, *flags])
+
+
+async def _redo_steps(
+    ctx: ClientContext,
+    case: tasks.Case,
+    workflow: Mapping[str, Any],
+    found: rework.Redo,
+    held: Mapping[str, Any],
+    steps: Mapping[str, set[str]],
+    whole: set[str],
+    running: set[str],
+    done: set[str],
+) -> rework.Redo:
+    """`found` with what becomes of the steps whose own trigger (issue 548) is no longer met: one
+    still at its gate waits again, one past it keeps going."""
+    again = whole | {e.stage for e in found.effects if e.how == "restart"}
+    effects = list(found.effects)
+    for s in _entries(workflow, case.flow):
+        k = s["key"]
+        if k in again or k not in running | done | steps.keys():
+            continue
+        lost = rework.lost_steps(s, workflow, case.flow, held, found.marks, steps.get(k, set()))
+        if not lost:
+            continue
+        passed, live = {t["id"] for t, _ in lost}, set[str]()
+        mine = await _processes(ctx, case, workflow, s)
+        if not mine and k not in done:  # it is about to start
+            passed = set()
+        for i in mine:
+            events = await ctx.operaton.history_activities(i, "intermediateConditional")
+            last = {a["activityId"]: a for a in events}
+            passed = {t for t in passed if _finished(last.get(step_gate(t), {}))}
+            found_tasks = await ctx.operaton.all_tasks({"processInstanceId": i})
+            live |= {t["taskDefinitionKey"] for t in found_tasks}
+        for t, e in lost:
+            how = "waits" if t["id"] not in passed else "keep_going" if live & e.tasks else "done"
+            effects.append(replace(e, how=how))
+    return replace(found, effects=effects)
 
 
 def _again(
@@ -352,7 +398,9 @@ def _again(
     keys = {e.stage for e in redo.effects if e.how == "restart"}
     cut = [r for r in running if r[1] in keys]
     waiting = _waiting(tree)
-    nodes = {unruled_node(e.stage): e.stage for e in redo.effects if e.how == "waits"}
+    nodes = {
+        unruled_node(e.stage): e.stage for e in redo.effects if e.how == "waits" and not e.tasks
+    }
     past = [
         (str(a["id"]), nodes[a["activityId"]])
         for a in tree.get("childActivityInstances", [])
@@ -402,6 +450,7 @@ def _what(
             (t, e)
             for e in redo.effects
             for t in by_stage.get(e.stage, [])
+            if not e.tasks or t["taskDefinitionKey"] in e.tasks
             # one started again has a new task: only whoever had taken the old one lost it
             if e.how in ("keep_going", "pause") or (e.how == "restart" and t.get("assignee"))
         ],
@@ -607,7 +656,11 @@ async def _plan_step(
     redo = await _redo(
         ctx, case, workflow, {} if found.get("via") else {stage: again}, set(), on, done - on
     )
-    cut, restarts = _again(redo, _entries(workflow, case.flow), _early(flow), running, tree)
+    entries = _entries(workflow, case.flow)
+    if not found.get("via"):
+        raw = next(s for s in entries if s["key"] == stage)
+        redo = replace(redo, marks=[*redo.marks, *rework.lanes_open_again(raw, step)])
+    cut, restarts = _again(redo, entries, _early(flow), running, tree)
     by_stage = _by_stage(workflow, open_tasks)
     cancelled, cancels = _cancelled(cut, by_stage)
     names = [t["name"] for t in plan.again]
@@ -980,7 +1033,21 @@ async def repair(
         if found.restarts and not await _restart(ctx, case, found.restarts, annotation):
             found = _paused_instead(found)
         row = await _record(conn, case, found, body, actor, kind)
+    await _wake(ctx, case, now)
+    # #231: notify
     return RepairOut(id=row, case_code=case.code, process_instance_id=now)
+
+
+async def _wake(ctx: ClientContext, case: tasks.Case, main: str) -> None:
+    """Issue 548: a stage skipped marks it on the case's main process, which a step waiting in
+    another stage's process doesn't see by itself."""
+    async with ctx.db.connect() as conn:
+        workflow = (await tasks._workflows(conn, [case.release_version]))[case.release_version]
+    key = process_key(ctx.client.slug, case.flow)
+    try:
+        await step_gates.wake(ctx.operaton, workflow, case.flow, key, main)
+    except (OperatonError, NotFound):  # the repair is done and recorded: the next mark wakes them
+        _log.exception("%s: its waiting steps weren't woken after a repair", case.code)
 
 
 async def _restart(
@@ -1004,7 +1071,7 @@ def _paused_instead(found: Plan) -> Plan:
     def pause(e: rework.Effect) -> rework.Effect:
         return replace(e, how="pause") if e.how == "restart" else e
 
-    lost = [e for e in found.redo.effects if e.how in ("restart", "waits")]
+    lost = [e for e in found.redo.effects if e.how in ("restart", "waits") and not e.tasks]
     paused = [{"stage": e.stage, "after": e.after} for e in lost]
     started = [k for k in found.effects.get("started", []) if k not in {e.stage for e in lost}]
     return replace(

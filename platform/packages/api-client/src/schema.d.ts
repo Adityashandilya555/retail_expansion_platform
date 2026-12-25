@@ -224,8 +224,8 @@ export interface paths {
         put?: never;
         /**
          * Post Start
-         * @description Start a stage whose trigger can't be met any more (issue 546). `instance` is the item's
-         *     id.
+         * @description Start a stage (issue 546) or a step (issue 548) whose trigger can't be met any more.
+         *     `instance` is the item's id.
          */
         post: operations["post_start_app_admin_attention__instance__start_post"];
         delete?: never;
@@ -2995,7 +2995,7 @@ export interface paths {
         put?: never;
         /**
          * Owner Start
-         * @description Start a stage whose trigger can't be met any more, for the client.
+         * @description Start a stage or a step whose trigger can't be met any more, for the client.
          */
         post: operations["owner_start_owner_clients__client_id__attention__instance__start_post"];
         delete?: never;
@@ -4860,9 +4860,9 @@ export interface components {
             /**
              * Kind
              * @description `unsaved` (issue 446): the engine took the step but its details weren't saved; `id` is the
-             *     submission's. Retry saves them again. `waiting` (issue 546): the stage's trigger can't be met
-             *     any more and someone has to start it; `id` is the process instance that waits, `start` the
-             *     stage.
+             *     submission's. Retry saves them again. `waiting` (issue 546): the stage's trigger, or the
+             *     `step`'s own (issue 548), can't be met any more and someone has to start it; `id` is the process
+             *     instance that waits, `start` the stage or step.
              * @default incident
              * @enum {string}
              */
@@ -4885,7 +4885,8 @@ export interface components {
             stage: string | null;
             /**
              * Start
-             * @description `waiting`: the key of the stage to start with `POST …/attention/{id}/start`.
+             * @description `waiting`: the key of the stage, or the id of the step, to start with
+             *     `POST …/attention/{id}/start`.
              */
             start?: string | null;
             /**

@@ -6714,6 +6714,47 @@
           ],
           "default": null,
           "description": "A key of the flow's `statuses`: the case shows it once the task completes (#231)."
+        },
+        "after": {
+          "default": [],
+          "description": "What this step waits for once the case gets to it (issue 548), as a stage's `after`: steps\nor whole stages of the flow, its own stage's other steps too. The step before it in its lane\nstill comes first: steps that wait only for their own triggers go in lanes of their own. Not in\na for-each or a sub-flow, nor on a watch's, a cleanup or a broadcast step.",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/$defs/StageRef"
+              },
+              {
+                "$ref": "#/$defs/StepRef"
+              },
+              {
+                "$ref": "#/$defs/AnyTrigger"
+              }
+            ]
+          },
+          "type": "array"
+        },
+        "if_not_met": {
+          "anyOf": [
+            {
+              "enum": [
+                "skip",
+                "start",
+                "wait"
+              ],
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/NotMetReject"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "What happens when a trigger in `after` can no longer be met, as a stage's: `skip` this step,\n`start` it anyway, `wait` for someone to start it, or reject the case."
         }
       },
       "required": [

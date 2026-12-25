@@ -56,22 +56,24 @@ example department in the same batch. People are added by the client's admin on 
 with `propose_people` if you have it: you never create one.
 
 **4. Tasks and what starts them.** One question for each department, then one for each step. When
-departments wait for each other's single steps, make each such step a stage of its own: only a
-stage has a trigger (`set_after`, `{stage, step}` for one step of another stage). For **each step**
+departments wait for each other's single steps, keep each department one stage, put its steps in
+lanes of one `add_parallel` and give each its own trigger (`set_after` with `step`; `{stage, step}`
+names the step it waits for, of another stage or its own). For **each step**
 settle five things, and name the steps around it when you ask, for example "What happens to B1 if A1
 is skipped or rejected?":
 
 | Ask | What a draft can hold today |
 |---|---|
 | What starts it? | the case's start; the step before it; whole stages, or single steps of them: all of them done, or any one, or at least so many of them (`{any, at_least}` in `set_after`) |
-| What if that is skipped or rejected, or its answer isn't good enough? | `if_not_met` of `set_after` (of an `any`: as soon as too few are left): the stage is skipped too, starts anyway, waits until someone starts it, or the case is rejected with a reason and a status. A rule on the answer ("score above 50") is the stage's `run_if`. A draft where that can happen is refused until it is said. A step inside a stage follows the one before it; `set_skip_if` leaves it out by a rule on fields |
-| What if that is redone later? | `if_reopened` on that trigger in `set_after`, for work that has started when a repair reopens the step it waited for: it keeps going and its holders are told (the default), pauses until the step is approved again, or restarts then with its earlier answers. Who approved the reopened step approves again, unless its chain says `if_reopened: keep` (`set_approval_chain`) |
+| What if that is skipped or rejected, or its answer isn't good enough? | `if_not_met` of `set_after` (of an `any`: as soon as too few are left): the stage is skipped too, starts anyway, waits until someone starts it, or the case is rejected with a reason and a status. A rule on the answer ("score above 50") is the stage's `run_if`. A draft where that can happen is refused until it is said. A step with no trigger of its own follows the one before it; `set_skip_if` leaves it out by a rule on fields |
+| What if that is redone later? | `if_reopened` on that trigger in `set_after`, for work that has started when a repair reopens the step it waited for: it keeps going and its holders are told (the default), pauses until the step is approved again, or restarts then with its earlier answers. For a step's own trigger only the default works, so leave it out there. Who approved the reopened step approves again, unless its chain says `if_reopened: keep` (`set_approval_chain`) |
 | What does its own failure do? | an approval's reject rejects the case, closes it, ends the stage or goes back to a step (`on_reject`); a button does the same (`set_outcomes`: `@reject`, `@close`, `@end`, a step); a system's refusal goes to a step (`on_error`) |
 | How long may it take? | nothing, or a time (`set_sla`), and what a missed one does: tells people, hands the step over, sends it back, presses a button, ends the stage, rejects or closes the case |
 
 Ask about the steps you already know in the same message as the departments, and save their
 `step_…` items with them. `next_steps` lists the steps nobody has answered for yet, with what the
-draft does now as the default. Not possible yet, so `later`: a trigger on one step inside a stage.
+draft does now as the default. Only a task has a trigger of its own, not a wait, a rule step or a
+connector's; nor does a step in a sub-flow or a for-each.
 
 Fields, forms, documents and buttons of the steps belong to this part. Remove the example stage in
 the batch that adds the first real one.

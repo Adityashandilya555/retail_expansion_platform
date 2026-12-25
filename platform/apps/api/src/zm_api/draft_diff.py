@@ -467,6 +467,7 @@ UNSET_WORDS: dict[tuple[type[BaseModel], str], str] = {
     (m.Kpi, "flow"): "every flow",
     (m.Stage, "if_not_met"): "not said",
     (m.SubflowUse, "if_not_met"): "not said",
+    (m.Task, "if_not_met"): "not said",
     (m.Kpi, "scope"): "as the KPIs",
     (m.Integration, "on_error"): "waits for a person",
     (m.FieldDef, "pick_from"): "the default",
@@ -545,7 +546,7 @@ SAID = {
     "client": "every case",
 }
 NOT_MET = {"skip": "skip it", "start": "start anyway", "wait": "wait for someone to start it"}
-"""A stage's `if_not_met` (issue 546)."""
+"""A stage's `if_not_met` (issue 546), or a step's (issue 548)."""
 DAY_OFF = {
     "next": "the next working day",
     "previous": "the working day before",

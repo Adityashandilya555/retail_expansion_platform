@@ -25,6 +25,7 @@ A pause is a fact of the repair (`app.case_repairs.effects`), read with the mark
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
+from itertools import pairwise
 from typing import Any, Literal
 
 from sqlalchemy import text
@@ -36,13 +37,17 @@ from zm_api.operaton import Json
 from zm_compiler.compile import (
     go_flag,
     kept_flag,
+    lanes_read,
     milestone_flag,
+    over_flag,
+    step_gate,
     step_ref,
+    step_unmet,
     trigger_marks,
     trigger_state,
 )
-from zm_schema.blocks import is_block, sequences, steps_in, tasks_in
-from zm_schema.models import after_key, after_reopened, after_step, after_triggers, gated
+from zm_schema.blocks import is_block, sequences, steps_in, tasks_in, waiting_steps
+from zm_schema.models import Stage, after_key, after_reopened, after_step, after_triggers, gated
 
 BODY = "#multiInstanceBody"
 """The engine's suffix of the activity that holds a for-each's, or an N-of-M step's, instances."""
@@ -71,7 +76,7 @@ def _ids(item: Mapping[str, Any]) -> set[str]:
     if is_block(item):
         inside = set().union(*(_ids(x) for seq in sequences(item) for x in seq), set())
         return {item["key"], f"{item['key']}__join", *inside} if "key" in item else inside
-    waits = {item["id"], f"{item['id']}_wait"}
+    waits = {item["id"], f"{item['id']}_wait", step_gate(item["id"]), step_unmet(item["id"])}
     return waits | set(approvals.step_ids(item) if item.get("approval") else ())
 
 
@@ -196,6 +201,8 @@ class Effect:
     """What it relied on, in words: "Sign LOI in Legal"."""
     after: list[Any] = field(default_factory=list)
     """The `after` entries no longer met."""
+    tasks: frozenset[str] = frozenset()
+    """For one step of the stage, by its own trigger (issue 548): its task and approval steps."""
 
     @property
     def words(self) -> str:
@@ -228,6 +235,55 @@ def words(trigger: Any, stages: Mapping[str, Mapping[str, Any]]) -> str:
     return f"{next(found, {}).get('name', trigger['step'])} in {name}"
 
 
+def _unmet(
+    entries: Iterable[Any], held: Mapping[str, Any], now: Mapping[str, Any], version: Any
+) -> list[Any]:
+    """Those met by the marks `held` and no longer by those left, `now`."""
+    return [
+        a
+        for a in entries
+        if trigger_state(a, held, version) == "met" and trigger_state(a, now, version) != "met"
+    ]
+
+
+def lost_steps(
+    stage: Mapping[str, Any],
+    workflow: Mapping[str, Any],
+    flow: str,
+    held: Mapping[str, Any],
+    marks: Iterable[str],
+    again: set[str],
+) -> list[tuple[Mapping[str, Any], Effect]]:
+    """The steps of `stage` whose own trigger (issue 548) isn't met without `marks`, but those that
+    come `again` anyway; the caller says how each goes on."""
+    version, gone, out = workflow.get("schema_version"), set(marks), []
+    now = {k: v for k, v in held.items() if k not in gone}
+    names = {s["key"]: s for f in workflow["flows"] if f["key"] == flow for s in f["stages"]}
+    for t in waiting_steps(stage):
+        if t["id"] in again or not (lost := _unmet(t["after"], held, now, version)):
+            continue
+        hit = _unmet(after_triggers(lost), held, now, version)
+        of = " and ".join(dict.fromkeys(words(x, names) for x in hit))
+        ids = {t["id"], *(approvals.step_ids(t) if t.get("approval") else ())}
+        name = f"{t.get('name', t['id'])} in {stage.get('name', stage['key'])}"
+        out.append((t, Effect(stage["key"], name, "waits", of, lost, frozenset(ids))))
+    return out
+
+
+def lanes_open_again(stage: Mapping[str, Any], step: str) -> list[str]:
+    """The marks of the ended lanes `step` is in (issue 548): once it is open again, a step beside
+    it that waits for one of theirs may still get it."""
+    if not waiting_steps(stage):
+        return []
+    read, path = lanes_read(Stage.model_validate(stage)), _path(stage["tasks"], step) or []
+    out = []
+    for (outer, i), (inner, _) in pairwise(path):
+        lane = next(n for n, q in enumerate(sequences(outer[i])) if q is inner)
+        if (outer[i].get("key"), lane) in read:
+            out.append(over_flag(outer[i]["key"], lane))
+    return out
+
+
 def redo(
     stages: list[Mapping[str, Any]],
     version: Any,
@@ -245,7 +301,8 @@ def redo(
     while True:
         back = set()
         for s in stages:
-            for t in after_triggers(s.get("after") or []):
+            after = [a for x in (s, *waiting_steps(s)) for a in x.get("after") or []]
+            for t in after_triggers(after):
                 k = after_key(t)
                 if k in whole:
                     back |= set(trigger_marks(t, version))
@@ -257,20 +314,9 @@ def redo(
             k = s["key"]
             if not gated(s) or k in whole or (k in found and found[k].how == "restart"):
                 continue
-            lost = [
-                a
-                for a in s["after"]
-                if trigger_state(a, held, version) == "met"
-                and trigger_state(a, now, version) != "met"
-            ]
-            if not lost:
+            if not (lost := _unmet(s["after"], held, now, version)):
                 continue
-            hit = [
-                t
-                for t in after_triggers(lost)
-                if trigger_state(t, held, version) == "met"
-                and trigger_state(t, now, version) != "met"
-            ]
+            hit = _unmet(after_triggers(lost), held, now, version)
             how: Any = "done" if k in done else "waits"
             if k in running:
                 how = max((after_reopened(t) or "keep_going" for t in hit), key=RANK.__getitem__)

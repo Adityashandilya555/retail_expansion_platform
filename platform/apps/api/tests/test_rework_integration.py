@@ -3,6 +3,7 @@ scripts/dev-up.sh. Engine only, no vault, as in test_repair_apart_integration.py
 kept in memory. `test_rework_vault_integration.py` does it over HTTP, with the vault."""
 
 import asyncio
+import time
 import uuid
 from collections.abc import Iterator
 from contextlib import asynccontextmanager
@@ -460,6 +461,64 @@ def test_moving_a_whole_stage_back_follows_the_setting_too(start: Any, how: str)
     assert c.paused("b1") is None
     # the end's join held no old token of A's: the case completes
     assert c.finish().count("s3") == 1
+
+
+def step_doc() -> dict[str, Any]:
+    """Issue 548: A, whose A3 waits for A1 beside it and B0, and B beside A, whose B1 waits for A1
+    and A2."""
+    d = doc()
+    on = {k: {"stage": k[0], "step": k} for k in ("a1", "a2", "b0")}
+    a3 = task("a3", after=[on["a1"], on["b0"]], if_not_met="skip")
+    b1 = task("b1", after=[on["a1"], on["a2"]], if_not_met="skip")
+    d["flows"][0]["stages"] = [
+        stage("a", {"key": "p", "lanes": [[task("a1")], [task("a2")], [a3], [task("a4")]]}),
+        stage("b", {"key": "q", "lanes": [[task("b0")], [b1]]}),
+    ]
+    d["subflows"] = {}
+    return d
+
+
+def test_a_step_waiting_for_a_reopened_step_waits_again(start: Any) -> None:
+    c = start(step_doc())
+    c.opens("a1", "a2", "a4", "b0")
+    c.done("a1")  # its lane ends too, which A3 reads
+    said = c.do("step", "a", "a1").notes
+    # neither had started, nor was any of their triggers but this one met
+    assert sum("hasn't started: it waits until A1 in A is done again" in n for n in said) == 2
+    c.done("a2", "b0")
+    time.sleep(1)
+    c.opens("a1", "a4")  # neither opened, nor skipped
+    c.done("a1")
+    c.opens("a3", "a4", "b1")
+    assert sorted(c.finish()) == ["a3", "a4", "b1"]
+
+
+def test_a_step_that_started_on_a_reopened_step_keeps_going(start: Any) -> None:
+    c = start(step_doc())
+    c.done("a1", "a2")
+    c.opens("a4", "b0", "b1")
+    told = c.do("step", "a", "a1")
+    assert "B1 in B has already started and keeps going" in told.notes
+    assert [t.split(":")[0] for t in told.told] == ["B1"]  # not B0, which didn't wait for it
+    c.opens("a1", "a4", "b0", "b1")
+    c.done("b1", "a1", "b0")
+    c.opens("a3", "a4")
+    c.done("a3")
+    assert "B1 in B has finished and stays as it is" in c.do("step", "a", "a2").notes
+    assert sorted(c.finish()) == ["a2", "a4"]
+
+
+def test_a_whole_stage_moved_back_takes_its_steps_marks_back(start: Any) -> None:
+    c = start(step_doc())
+    c.done("a1")
+    c.do("move", "a", restart_running=True)
+    c.opens("a1", "a2", "a4", "b0")
+    c.done("a2", "b0")
+    time.sleep(1)
+    c.opens("a1", "a4")
+    c.done("a1")
+    c.opens("a3", "a4", "b1")
+    c.finish()
 
 
 def test_a_finished_stage_moved_back_beside_another_still_completes(start: Any) -> None:
