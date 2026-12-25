@@ -754,6 +754,27 @@ def test_a_value_stays_taken_while_its_cancelled_submission_may_still_land(
         assert (holds(code, "ca"), holds(other, "ca")) == ([False], [False])
 
 
+def test_a_step_handed_on_again_and_again_can_still_be_submitted(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Greptile on #614: the fifth was refused, and only submitting ends the four before it."""
+
+    async def lost(*_: Any) -> None:
+        raise OperatonError("complete", None, None)
+
+    code, other = world.start()["code"], world.start()["code"]
+    task = world.task("asha", code)
+    for n in range(5):
+        with monkeypatch.context() as mp:
+            mp.setattr(OperatonClient, "complete", lost)
+            world.submit("asha", task, 503, values={"ca_code": f"CA-70{n}"})
+        world.call("asha", "POST", f"/app/tasks/{task}/unclaim", 200)
+    world.start(422, ca_code="CA-703")  # each may still land
+    world.submit("asha", task, values={"ca_code": "CA-709"})
+    assert holds(code, "ca") == [False]
+    world.submit("asha", world.task("asha", other), values={"ca_code": "CA-703"})
+
+
 def test_a_publish_keeps_what_a_waiting_step_reserved(world: World) -> None:
     code = world.start()["code"]
     sub = reserve(world, code, {"ca_code": "P1"})

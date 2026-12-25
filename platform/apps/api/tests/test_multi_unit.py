@@ -324,7 +324,7 @@ def test_a_parallel_completion_is_tried_again_after_an_optimistic_lock() -> None
                 raise lost
 
     asyncio.run(tasks._complete(SimpleNamespace(operaton=Engine()), sub, {"a": 1}))  # type: ignore[arg-type]
-    assert calls == [("t", {"a": 1, "zm_submission": "s"})] * 2
+    assert calls == [("t", {"a": 1, "zm:submission": "s"})] * 2
 
     class Refusing:
         async def complete(self, task_id: str, _values: Any) -> None:

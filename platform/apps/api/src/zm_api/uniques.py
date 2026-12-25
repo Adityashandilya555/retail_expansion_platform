@@ -27,11 +27,10 @@ A transaction holds `RULES` once. Never take it on a second connection while the
 import hashlib
 import json
 import logging
-from collections.abc import AsyncIterator, Collection, Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-from itertools import permutations
 from typing import Annotated, Any
 from uuid import UUID
 
@@ -171,42 +170,45 @@ _WAITING = (
 """A submission the engine is still taking: its values are not the case's yet, and may never be."""
 
 
-async def _waiting(conn: AsyncConnection, case_id: UUID | None) -> list[dict[str, Any]]:
-    """The values of the case's submissions the engine is still taking."""
+Waiting = tuple[str, Mapping[str, Any]]
+"""One of them: its engine task and its values."""
+
+
+async def _waiting(conn: AsyncConnection, case_id: UUID | None) -> list[Waiting]:
+    """The case's submissions the engine is still taking."""
     if case_id is None:
         return []
     rows = await conn.execute(
         text(
-            f'select "values" from app.submissions where case_id = :c and {_WAITING}'
-            " order by created_at, id"
+            f'select operaton_task_id as t, "values" as v from app.submissions'
+            f" where case_id = :c and {_WAITING} order by created_at, id"
         ),
         {"c": case_id},
     )
-    return list(rows.scalars())
+    return [(r.t, r.v) for r in rows]
 
 
-MANY = 4
-"""More steps of one case than this, all changing one rule's fields at once, are not worked out."""
-
-
-def _reachable(
-    rule: Rule, saved: Mapping[str, Any], waiting: Iterable[Mapping[str, Any]]
-) -> list[str] | None:
+def _reachable(rule: Rule, saved: Mapping[str, Any], waiting: Iterable[Waiting]) -> list[str]:
     """Every value of the rule the case may end up with, the present one first: each waiting
-    submission is saved whole or not at all, in any order. None when too many wait."""
-    parts = [{f: w[f] for f in rule.fields if f in w} for w in waiting]
-    parts = [p for p in parts if p]
-    if len(parts) > MANY:
-        return None
-    found: dict[str, None] = {}
-    for n in range(len(parts) + 1):
-        for order in permutations(parts, n):
-            after = dict(saved)
-            for p in order:
-                after |= p
-            if (value := fingerprint(rule, after)) is not None:
-                found[value] = None
-    return list(found)
+    submission is saved whole or not at all, in any order, and at most one of a task's (each
+    hand-over may leave one more, issue 506). Worked out from the last one saved backwards: one
+    before it matters only for fields it doesn't have, so the rule's few fields bound the work,
+    not how many wait."""
+    tries: dict[str, list[dict[str, Any]]] = {}
+    for task, values in waiting:
+        part = {f: values[f] for f in rule.fields if f in values}
+        if part and part not in tries.setdefault(task, []):
+            tries[task].append(part)
+
+    def ends(later: dict[str, Any], left: dict[str, list[dict[str, Any]]]) -> Iterator[str | None]:
+        yield fingerprint(rule, {**saved, **later})
+        for task, parts in left.items():
+            rest = {t: p for t, p in left.items() if t != task}
+            for part in parts:
+                if part.keys() - later.keys():
+                    yield from ends({**part, **later}, rest)
+
+    return list(dict.fromkeys(v for v in ends({}, tries) if v is not None))
 
 
 def _counts(rule: Rule, row: Any) -> bool:
@@ -314,7 +316,7 @@ async def recheck(conn: AsyncConnection, case_id: UUID, state: str | None = None
 def _wanted(
     rules: Iterable[Rule],
     saved: Mapping[str, Any],
-    waiting: Sequence[Mapping[str, Any]],
+    waiting: Iterable[Waiting],
     values: Mapping[str, Any],
 ) -> list[tuple[Rule, str]]:
     """Each rule `values` touches, with every value the case may then hold. In one order, so two
@@ -322,10 +324,7 @@ def _wanted(
     out = []
     for rule in rules:
         if any(f in values for f in rule.fields):
-            found = _reachable(rule, saved, waiting)
-            if found is None:
-                raise Conflict("Other steps of this case are still being saved; try again")
-            out += [(rule, v) for v in found]
+            out += [(rule, v) for v in _reachable(rule, saved, waiting)]
     return sorted(out, key=lambda x: (x[0].id, x[1]))
 
 
@@ -417,7 +416,7 @@ async def settle(
     for rule in rules:
         possible = _reachable(rule, saved, waiting)
         held = [m for m in mine if m.rule == rule.id]
-        old = [m.id for m in held if possible is not None and m.fingerprint not in possible]
+        old = [m.id for m in held if m.fingerprint not in possible]
         old = [] if reserved else old  # one of them may be a value that isn't saved yet
         if old:
             await conn.execute(
@@ -754,11 +753,14 @@ async def scan(conn: AsyncConnection, rules: Iterable[Rule]) -> list[Found]:
     what it holds, so a value it has given up is no clash for the owner to settle."""
     from zm_api.lookups import CASE_STATUS_SQL, ENDING_SQL
 
-    waiting: dict[UUID, list[dict[str, Any]]] = {}
+    waiting: dict[UUID, list[Waiting]] = {}
     for w in await conn.execute(
-        text(f'select case_id, "values" as v from app.submissions where {_WAITING}')
+        text(
+            f'select case_id, operaton_task_id as t, "values" as v from app.submissions'
+            f" where {_WAITING}"
+        )
     ):
-        waiting.setdefault(w.case_id, []).append(w.v)
+        waiting.setdefault(w.case_id, []).append((w.t, w.v))
     out = []
     for rule in rules:
         rows = await conn.execute(
@@ -779,8 +781,6 @@ async def scan(conn: AsyncConnection, rules: Iterable[Rule]) -> list[Found]:
             if _counts(rule, r):
                 saved = r.found or {}
                 values = _reachable(rule, saved, waiting.get(r.id, ()))
-                if values is None:
-                    raise Conflict(f"Steps of {r.code} are still being saved; publish again")
                 held += [Held(r.id, r.code, v) for v in values]
         out.append(Found(rule, held))
     return out
