@@ -2639,6 +2639,59 @@
         "title": "ChangedFlow",
         "type": "object"
       },
+      "ChangedValue": {
+        "description": "A field someone saved another value of since the form was opened (issue 477).",
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "by_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who saved it; null when nobody signed in did.",
+            "title": "By Name"
+          },
+          "field": {
+            "title": "Field",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "saved": {
+            "description": "The case's value now, and `yours`, the one sent: people by name.",
+            "title": "Saved"
+          },
+          "seen": {
+            "description": "Sent back as the submit's `seen` of the field, it confirms replacing exactly this value.",
+            "title": "Seen",
+            "type": "integer"
+          },
+          "yours": {
+            "title": "Yours"
+          }
+        },
+        "required": [
+          "field",
+          "label",
+          "saved",
+          "yours",
+          "by_name",
+          "at",
+          "seen"
+        ],
+        "title": "ChangedValue",
+        "type": "object"
+      },
       "CheckOut": {
         "properties": {
           "passable": {
@@ -10449,6 +10502,21 @@
       "Problem": {
         "description": "Problem details (RFC 9457), the body of every error response.",
         "properties": {
+          "changed": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ChangedValue"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What a submit would replace unseen (409 `value_changed`); otherwise null.",
+            "title": "Changed"
+          },
           "code": {
             "anyOf": [
               {
@@ -10535,7 +10603,8 @@
           "request_id",
           "errors",
           "code",
-          "engine"
+          "engine",
+          "changed"
         ],
         "title": "Problem",
         "type": "object"
@@ -13323,6 +13392,21 @@
       },
       "StepDraftIn": {
         "properties": {
+          "seen": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "integer"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The task detail's `seen` as the form was opened (issue 477): kept with these answers, so the\nform opened again still tells a value someone else saved before this save.",
+            "title": "Seen"
+          },
           "values": {
             "additionalProperties": true,
             "description": "The fields that changed since the last save; null clears one. A field left out keeps what was\nsaved.",
@@ -13547,6 +13631,21 @@
             ],
             "description": "A rejection's reason id, when the approval lists reasons (#52): required then, and only\nwith `reject`.",
             "title": "Reason"
+          },
+          "seen": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "integer"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The task detail's `seen` as the form was opened (issue 477): 409 `value_changed`, with both\nvalues in `changed`, when this would replace a value saved since; sent again with each one's\n`seen`, it replaces it. A field hidden from the user is never in `changed`: when only such a one\nwas saved since, a plain 409. Left out: not compared.",
+            "title": "Seen"
           },
           "values": {
             "additionalProperties": true,
@@ -13985,6 +14084,15 @@
             "description": "True while an earlier step's details are still being saved (issue 446): the step waits for\nthem (`editable` is false and `read_only_reason` says so), instead of a form missing them.",
             "title": "Saving",
             "type": "boolean"
+          },
+          "seen": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "default": {},
+            "description": "What the form's fields held as it was opened (issue 477), to send back with the submit. A\nfield with no value yet is left out, and so is one whose answer here was typed before someone\nsaved the case's: the form doesn't show theirs, so submitting asks. `*` stands for the fields\nhidden from the user, all at once: it changes when any of them is saved, and says no more.",
+            "title": "Seen",
+            "type": "object"
           },
           "show": {
             "additionalProperties": true,
@@ -22544,7 +22652,7 @@
     },
     "/hooks/{client}/{event}": {
       "post": {
-        "description": "A delivery of an event from another system (issue 244). Authenticated by the event's\nsecret: `X-Zm-Signature: sha256=<HMAC-SHA256 of \"<X-Zm-Timestamp>.<X-Zm-Delivery>.<body>\",\nhex>` with a Unix `X-Zm-Timestamp` within five minutes, or `Authorization: Bearer <secret>`.\n`X-Zm-Delivery` names the delivery (else the body's SHA-256): sent again, it is ignored. 503:\nthe engine was unavailable, send it again.",
+        "description": "A delivery of an event from another system (issue 244). Authenticated by the event's\nsecret: `X-Zm-Signature: sha256=<HMAC-SHA256 of \"<X-Zm-Timestamp>.<X-Zm-Delivery>.<body>\",\nhex>` with a Unix `X-Zm-Timestamp` within five minutes, or `Authorization: Bearer <secret>`.\n`X-Zm-Delivery` names the delivery (else the body's SHA-256): sent again, it is ignored. 503:\nthe engine was unavailable, or the case is being changed right now: send it again.",
         "operationId": "receive_hooks__client___event__post",
         "parameters": [
           {

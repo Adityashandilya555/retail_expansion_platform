@@ -1579,6 +1579,9 @@ class NewField(_Edit):
     """number, computed: what a measured value is in, from list_field_types' `units` (`sq_ft`,
     `months`…), shown after the value ("1,200 sq ft"); never put a unit in the label. "" = none
     (and for any other type)."""
+    on_conflict: Literal["refuse", "last_wins"] = "refuse"
+    """When someone else saved another value while the step was open: `refuse` shows both and asks
+    before replacing theirs; `last_wins` replaces it unasked (a remark, a running count)."""
     validate_: dict[str, Any] | None = Field(default=None, alias="validate")
     """Checks on the value, null = none: `min`, `max` (number, currency, percent), `min_length`,
     `max_length`, `pattern` with its `message` (text, e.g. `{"pattern":
@@ -1650,6 +1653,9 @@ class FieldChanges(_Edit):
     """number, computed: what a measured value is in, from list_field_types' `units` (`sq_ft`,
     `months`…), shown after the value ("1,200 sq ft"); never put a unit in the label. "" = none
     (sending "" removes it)."""
+    on_conflict: Literal["refuse", "last_wins"]
+    """When someone else saved another value while the step was open: `refuse` (as unset) shows
+    both and asks before replacing theirs; `last_wins` replaces it unasked."""
     validate_: dict[str, Any] | None = Field(alias="validate")
     """Checks on the value, null = none: `min`, `max` (number, currency, percent), `min_length`,
     `max_length`, `pattern` with its `message` (text, e.g. `{"pattern":
@@ -4448,6 +4454,8 @@ def add_field(doc: Doc, a: NewField) -> Patch:
     ):
         if not field[empty]:
             del field[empty]
+    if a.on_conflict == "refuse":  # as unset
+        del field["on_conflict"]
     return _new_field(doc, a.key, field)
 
 
@@ -4474,6 +4482,8 @@ def update_field(doc: Doc, a: FieldChanges) -> Patch:
     values = a.model_dump(exclude={"key", "validate_", "visible_if", "required_if", *PICKS})
     for unset in ("seed_from", "formula", "help", "unit"):  # "" = none: removed, never empty
         values[unset] = values[unset] or None
+    if a.on_conflict == "refuse":  # as unset
+        values["on_conflict"] = None
     return _set(_field(doc, a.key), doc["fields"][a.key], values | _field_rules(a) | _picks_from(a))
 
 

@@ -62,7 +62,7 @@ test("?tab=tasks&task=<id> opens the DD checklist inline; submitting removes it 
   expect(screen.getByRole("table", { name: "Decision history" })).toBe(history); // same table: no reload
   await waitFor(() => expect(location()).toBe(`${PATH}?tab=tasks`)); // the router may apply it a moment later
   expect(await screen.findByText("Fill DD checklist is done.")).toBeDefined(); // the toast
-  expect(sent).toEqual({ draft_version: 0, values: { dd_title_doc: true } });
+  expect(sent).toEqual({ draft_version: 0, seen: {}, values: { dd_title_doc: true } });
   const post = calls.find((c) => c.method === "POST");
   expect(post?.headers.get("Idempotency-Key")).toMatch(/^[0-9a-f-]{36}$/);
 });
@@ -203,7 +203,7 @@ test("a document slot uploads for the task, lists the case's versions and submit
   expect(listed.map((c) => new URL(c.url).searchParams.get("field"))).toEqual(["dd_report", "dd_report"]);
 
   await user.click(screen.getByRole("button", { name: "Submit" }));
-  await waitFor(() => expect(sent).toEqual({ draft_version: 0, values: { dd_report: DD_VALUE } }));
+  await waitFor(() => expect(sent).toEqual({ draft_version: 0, seen: {}, values: { dd_report: DD_VALUE } }));
 });
 
 test("a workspace without Storage: the slot says uploads aren't available", async () => {
@@ -245,7 +245,7 @@ test("a user field picks from the people the API lists for this task, and sends 
   await user.click(picker);
   await user.click(await screen.findByRole("option", { name: /Asha Rao/ }));
   await user.click(screen.getByRole("button", { name: "Submit" }));
-  await waitFor(() => expect(sent).toEqual({ draft_version: 0, values: { design_exec: "u-asha" } }));
+  await waitFor(() => expect(sent).toEqual({ draft_version: 0, seen: {}, values: { design_exec: "u-asha" } }));
   const people = calls.find((c) => new URL(c.url).pathname === "/app/fields/design_exec/people");
   expect(new URL(people?.url ?? "").searchParams.get("task_id")).toBe("t-alloc");
 });
@@ -542,6 +542,7 @@ test("S2-11: an approval step shows the chain's progress and sends a rejection's
       values: { qsr_licences__appr_legal_L3_outcome: "reject", qsr_licences__appr_legal_L3_comment: "Title is disputed" },
       reason: "title",
       draft_version: 0,
+      seen: {},
     }),
   );
   const table = await screen.findByRole("table", { name: "Decision history" });
@@ -639,6 +640,52 @@ test("a 202 says the step was taken and its details are being saved; a 409 says 
   await user.click(screen.getByRole("button", { name: "Submit" }));
   expect(await screen.findByText("Taken; its details are being saved")).toBeDefined();
   await waitFor(() => expect(location()).toBe(`${PATH}?tab=tasks`));
+});
+
+test("a value saved since the step was opened is shown beside mine, and replaced only when I say so (issue 477)", async () => {
+  const newer = (seen: number) =>
+    Response.json(
+      {
+        type: "about:blank",
+        title: "Conflict",
+        status: 409,
+        detail: "Someone saved another value since you opened this step",
+        code: "value_changed",
+        changed: [{ field: "dd_title_doc", label: "Title document clear", saved: false, yours: true, by_name: "Asha Rao", at: "2026-12-24T09:00:00Z", seen }],
+      },
+      { status: 409 },
+    );
+  const answers = [newer(7), newer(7), newer(8), committed];
+  const sent: unknown[] = [];
+  drawPage(tasksPage, {
+    path: open,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase(),
+      "GET /app/tasks/t-dd": () => ({ ...sampleTask, seen: { dd_title_doc: 3, note: 4 } }),
+      "POST /app/tasks/t-dd/submit": async (r) => {
+        sent.push(((await r.json()) as { seen: unknown }).seen);
+        return answers.shift();
+      },
+    },
+  });
+  const user = userEvent.setup();
+  const form = await screen.findByRole("group", { name: "Fill DD checklist" });
+  await user.click(within(within(form).getByRole("radiogroup", { name: "Title document clear" })).getByRole("radio", { name: "Yes" }));
+  await user.click(screen.getByRole("button", { name: "Submit" }));
+
+  const both = within(await screen.findByRole("dialog", { name: "Changed since you opened this step" })).getByRole("group", { name: "Title document clear" });
+  expect(both.textContent).toMatch(/Saved by Asha Rao, .*: No/);
+  expect(both.textContent).toContain("Yours: Yes");
+  await user.click(screen.getByRole("button", { name: "Go back" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(sent).toEqual([{ dd_title_doc: 3, note: 4 }]); // nothing replaced, and the form is still open
+
+  await user.click(screen.getByRole("button", { name: "Submit" }));
+  await user.click(await screen.findByRole("button", { name: "Replace with mine" }));
+  await waitFor(() => expect(sent).toHaveLength(3));
+  await user.click(await screen.findByRole("button", { name: "Replace with mine" })); // changed once more: asked again
+  await waitFor(() => expect(location()).toBe(`${PATH}?tab=tasks`));
+  expect(sent.slice(2)).toEqual([{ dd_title_doc: 7, note: 4 }, { dd_title_doc: 8, note: 4 }]);
 });
 
 test("Release gives a held step back, and an error from the API shows", async () => {
@@ -1042,5 +1089,5 @@ test("issue 481: an approver sees the clash and must say why both may have the v
   await expectNoAxeViolations();
   await user.type(why, "Same landlord");
   await user.click(approve);
-  await waitFor(() => expect(sent).toEqual([{ draft_version: 0, values: { qsr_licences__appr_legal_L3_outcome: "approve" }, clash_reason: "Same landlord" }]));
+  await waitFor(() => expect(sent).toEqual([{ draft_version: 0, seen: {}, values: { qsr_licences__appr_legal_L3_outcome: "approve" }, clash_reason: "Same landlord" }]));
 });

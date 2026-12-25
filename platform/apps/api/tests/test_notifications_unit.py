@@ -111,7 +111,10 @@ class Db:
         self.sql.append(sql)
         if "from app.submissions s join app.cases" in sql:
             row = SimpleNamespace(
-                flow_key="f", release_version=1, task_def_key=self.task_key, workflow=self.workflow
+                flow_key="f",
+                operaton_task_id="t1",
+                task_def_key=self.task_key,
+                workflow=self.workflow,
             )
             return SimpleNamespace(one_or_none=lambda: row)
         if "update app.cases set status_key" in sql:

@@ -2475,6 +2475,11 @@ export interface FieldDef {
    */
   options_from?: OptionsFrom | null;
   /**
+   * When someone else saved another value after a step's form was opened (issue 477): `refuse`
+   * shows both and asks before replacing theirs; with `last_wins` the last submit's stands.
+   */
+  on_conflict?: "refuse" | "last_wins";
+  /**
    * number, computed: what the value measures, shown after it ("1,200 sq ft", "3 years"),
    * issue 339. Display only: the value stays a plain number and is never converted.
    */

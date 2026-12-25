@@ -125,6 +125,8 @@ class FakeConn:
         self.open = True
         text_ = str(sql)
         self.db.log.append(("sql", text_.split("(")[0].split(" from ")[0][:40], params))
+        if text_.startswith("select values from app.submissions"):
+            return self.db.on_the_way
         # `scalar_one`: the case's lock, free
         return SimpleNamespace(
             scalar_one_or_none=lambda: ASHA, scalar_one=lambda: True, all=lambda: []
@@ -152,6 +154,7 @@ class FakeDb:
     def __init__(self) -> None:
         self.conns: list[FakeConn] = []
         self.log: list[tuple] = []
+        self.on_the_way: list[Any] = []  # what the case's unsettled submissions write
 
     def _new(self, transaction: bool) -> FakeConn:
         self.conns.append(conn := FakeConn(self, transaction))

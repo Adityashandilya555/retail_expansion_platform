@@ -140,6 +140,21 @@ def test_however_many_wait_the_next_submission_is_not_refused() -> None:
     assert len(uniques._reachable(ca, {}, steps)) == 30
 
 
+def test_the_same_outcome_is_worked_out_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Greptile on #623: 30 steps waiting, six for each of a rule's five fields, had it look at a
+    million orders of 32 outcomes while the request waited."""
+    five, looked = rule(*"abcde"), []
+
+    def counted(*a: Any) -> str | None:
+        looked.append(a)
+        assert len(looked) <= 32, "an outcome is worked out again"
+        return fingerprint(*a)
+
+    monkeypatch.setattr(uniques, "fingerprint", counted)
+    waiting = [(f"t{n}", {"abcde"[n % 5]: "1"}) for n in range(30)]
+    assert len(uniques._reachable(five, dict.fromkeys("abcde", "0"), waiting)) == 32
+
+
 def test_a_person_cannot_probe_values_without_limit(monkeypatch: pytest.MonkeyPatch) -> None:
     """The check tells whether a value exists, in cases the person may not see too."""
 

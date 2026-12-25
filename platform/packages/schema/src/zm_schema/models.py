@@ -2164,6 +2164,9 @@ class FieldDef(_Model):
     """lookup: may pick a case of the flow the field is used in."""
     options_from: OptionsFrom | None = None
     """select, multi_select: options from a list's active rows instead of `options` (S3-56)."""
+    on_conflict: Literal["refuse", "last_wins"] = "refuse"
+    """When someone else saved another value after a step's form was opened (issue 477): `refuse`
+    shows both and asks before replacing theirs; with `last_wins` the last submit's stands."""
     unit: Unit | None = None
     """number, computed: what the value measures, shown after it ("1,200 sq ft", "3 years"),
     issue 339. Display only: the value stays a plain number and is never converted."""

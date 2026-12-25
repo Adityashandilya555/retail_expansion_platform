@@ -15,8 +15,10 @@ the step on meanwhile decides what becomes of it:
   A cancelled one is looked at, and keeps its unique values, until the step has ended.
 
 Handing on, taking, submitting and retrying hold the case's one lock (`reassign.moving`), so each
-sees the step as the one before left it. The engine's own timers don't hold it: a retry compares the
-step with whose it was when it was submitted (`Submission.assignment`).
+sees the step as the one before left it. So do the writers of its values: a submission from its
+checks until it is saved, a correction and a missing detail (issue 477). The engine's own timers
+don't hold it: a retry compares the step with whose it was when it was submitted
+(`Submission.assignment`).
 
 A completion is never applied twice. A submission has one row per `Idempotency-Key`, a task one live
 submission, and the engine completes a task once. A lost answer is read from the task's history."""
@@ -177,7 +179,7 @@ async def handing(
 async def cancel(conn: AsyncConnection, task_ids: Iterable[str], only: UUID | None = None) -> None:
     """Cancel the unsettled submissions of the tasks and keep their answers as drafts, in the
     caller's transaction, once the engine handed the steps on (or did so by itself). `only`: that
-    submission, for a caller outside `reassign.moving`: the new holder may have sent theirs."""
+    submission, for one that finds its own step handed on: the new holder may have sent theirs."""
     rows = (
         await conn.execute(
             text(
@@ -251,25 +253,13 @@ _CANCELLED = (  # while another one waits for the engine's answer, that comes fi
 )
 
 
-async def catch_up(ctx: ClientContext, case_id: UUID) -> None:
-    """`landed`, for a step about to be submitted: the case's other values come first. Takes the
-    lock only if there is something to look at."""
-    async with ctx.db.connect() as conn:
-        found = await cancelled_cases(conn, case_id)
-    if found:
-        async with reassign.moving(ctx, case_id) as held:
-            await landed(ctx, held, case_id)
-
-
-async def cancelled_cases(conn: AsyncConnection, only: UUID | None = None) -> list[UUID]:
-    """The cases `landed` has something to look at in (`only`: whether that one is), not one being
-    deleted."""
+async def cancelled_cases(conn: AsyncConnection) -> list[UUID]:
+    """The cases `landed` has something to look at in, not one being deleted."""
     found = await conn.execute(
         text(
             f"select distinct s.case_id {_CANCELLED} and not exists (select 1 from app.cases c"
             " where c.id = s.case_id and c.deleting_at is not null)"
-            " and (cast(:only as uuid) is null or s.case_id = cast(:only as uuid))"
         ),
-        {"why": HANDED_ON, "only": only},
+        {"why": HANDED_ON},
     )
     return list(found.scalars())

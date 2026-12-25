@@ -2616,6 +2616,15 @@
           "default": null,
           "description": "select, multi_select: options from a list's active rows instead of `options` (S3-56)."
         },
+        "on_conflict": {
+          "default": "refuse",
+          "description": "When someone else saved another value after a step's form was opened (issue 477): `refuse`\nshows both and asks before replacing theirs; with `last_wins` the last submit's stands.",
+          "enum": [
+            "refuse",
+            "last_wins"
+          ],
+          "type": "string"
+        },
         "unit": {
           "anyOf": [
             {

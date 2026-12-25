@@ -11,7 +11,16 @@ from typing import Any
 import pytest
 
 from zm_api import cases, corrections, field_history, holders, lookups, tasks, team
-from zm_api.errors import FieldError, Forbidden, FormInvalid, NotFound, UnprocessableContent
+from zm_api.errors import (
+    Conflict,
+    FieldError,
+    Forbidden,
+    FormInvalid,
+    NotFound,
+    UnprocessableContent,
+)
+
+from .conftest import lock_free
 
 CASE = tasks.Case(
     id=uuid.uuid4(),
@@ -156,6 +165,8 @@ class FakeConn:
         if "for update" in sql:
             self.db.locked = True
             return Result([None])  # not archived (#555)
+        if "from app.submissions" in sql:
+            return Result([SimpleNamespace(values=v) for v in self.db.on_the_way])
         if "limit 1" in sql:
             return _Rows([self.db.fresh.get(params["f"], self.db.values.get(params["f"]))])
         if "insert into app.case_values" in sql:
@@ -177,6 +188,8 @@ class FakeDb:
         self.locked = False
         self.fresh: dict[str, Any] = {}
         """What another correction wrote since this one read (field → value)."""
+        self.on_the_way: list[dict[str, Any]] = []
+        """What each submission that isn't saved yet writes."""
 
     @asynccontextmanager
     async def connect(self) -> Any:
@@ -243,6 +256,7 @@ def world(
     people: set[str] | None = None,
 ) -> Any:
     db = FakeDb({"rent": 120000, "double": 240000, "name": "A"}, workflow(correct_by), admin)
+    lock_free(monkeypatch)
 
     async def by_code(conn: Any, codes: Any) -> dict:
         return {"MX-0001": CASE} if found else {}
@@ -1024,8 +1038,6 @@ def test_a_suspended_instance_gets_the_variable_too(monkeypatch: pytest.MonkeyPa
 def test_the_case_row_is_locked_and_a_value_changed_meanwhile_is_409(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from zm_api.errors import Conflict
-
     ctx = world(monkeypatch)
     run(ctx, "rent", 12000)
     assert ctx.db.locked  # the case row is locked before the value is re-read
@@ -1040,6 +1052,21 @@ def test_the_case_row_is_locked_and_a_value_changed_meanwhile_is_409(
     assert ctx.db.writes == []
     assert engine.vars[("pi-1", "rent")] == engine.vars[("pi-2", "rent")] == 120000
     assert engine.vars[("pi-1", "double")] == 240000
+
+
+def test_a_field_a_step_is_still_saving_isnt_corrected(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Issue 477: the engine took the step, or may have; saved later, its value would replace the
+    corrected one. Also one the correction recomputes."""
+    for values in ({"rent": 99}, {"double": 5, "name": "B"}):
+        engine = Engine()
+        ctx = world(monkeypatch, engine=engine)
+        ctx.db.on_the_way.append(values)
+        with pytest.raises(Conflict, match="still being saved"):
+            run(ctx, "rent", 12000)
+        assert ctx.db.writes == [] and engine.calls == []
+    ctx = world(monkeypatch)
+    ctx.db.on_the_way.append({"name": "B"})
+    assert run(ctx, "rent", 12000).new == 12000
 
 
 def test_a_corrected_date_moves_the_wait_timers_that_read_it() -> None:

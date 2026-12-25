@@ -8,7 +8,9 @@ and may submit its files (`app.files.uploaded_by` stays who uploaded each).
 - **Save** (`save`): only whoever holds the step. It sends the fields that changed (null clears
   one) with the version it read; when someone saved in between it is 409 `draft_changed`, and
   nothing is written. A field left out keeps what was saved, so someone the form hides a section
-  from, or who fills only part of it, never blanks the rest.
+  from, or who fills only part of it, never blanks the rest. `saved` also holds the case's value
+  the form was opened with (`seen`, issue 477): a save that lands after someone else's doesn't mean
+  its writer saw theirs.
 - **A colleague's answer** (`delegation`) goes into the draft too, so it outlives the question.
 - **A submission cancelled** because the step was handed on (`handovers`, issue 506) leaves its
   answers here (`keep`), for the new holder to review and submit.
@@ -60,7 +62,7 @@ MAX_BYTES = 512 * 1024
 class Row:
     version: int
     values: dict[str, Any]
-    saved: dict[str, dict[str, str]]
+    saved: dict[str, dict[str, Any]]
     files: list[str]
     updated_at: datetime
     updated_by: UUID
@@ -119,8 +121,12 @@ async def unsent(
 
 
 def _merged(
-    before: Row | None, values: Mapping[str, Any], by: UUID, at: datetime
-) -> tuple[dict[str, Any], dict[str, dict[str, str]]]:
+    before: Row | None,
+    values: Mapping[str, Any],
+    by: UUID,
+    at: datetime,
+    seen: Mapping[str, int] | None,
+) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
     """The draft's values and who saved each, with `values` over them: only a field whose value
     changed is `by`'s."""
     out = dict(before.values) if before else {}
@@ -131,6 +137,8 @@ def _merged(
         # one cleared before any save is kept as null, so a value seeded into the form stays cleared
         out[field] = value
         saved[field] = {"by": str(by), "at": at.isoformat()}
+        if seen is not None:  # null: the case had no value yet, or theirs was already out of date
+            saved[field]["seen"] = seen.get(field)
     return out, saved
 
 
@@ -140,6 +148,7 @@ async def _write(
     user_id: UUID,
     before: Row | None,
     values: Mapping[str, Any],
+    seen: Mapping[str, int] | None = None,
     *,
     capped: bool = True,
     typed: datetime | None = None,
@@ -148,7 +157,10 @@ async def _write(
     row when nothing changed. `capped`: 422 when they are too long.
     `typed`: when they were given, if before now."""
     at = datetime.now(UTC)
-    merged, saved = _merged(before, values, user_id, typed or at)
+    if seen is not None:  # a hidden field's is the one for all of them (`tasks.known`)
+        told = {k: tasks.UNNAMED if k in view.hidden else k for k in values}
+        seen = {k: seen[m] for k, m in told.items() if m in seen}
+    merged, saved = _merged(before, values, user_id, typed or at, seen)
     if before is not None and merged == before.values:
         return before
     if capped and len(json.dumps(merged)) > MAX_BYTES:
@@ -187,7 +199,12 @@ async def _write(
 
 
 async def save(
-    ctx: ClientContext, user_id: UUID, task_id: str, values: Mapping[str, Any], version: int
+    ctx: ClientContext,
+    user_id: UUID,
+    task_id: str,
+    values: Mapping[str, Any],
+    version: int,
+    seen: Mapping[str, int] | None = None,
 ) -> "Shown":
     """Save the changed fields of the step I hold over version `version` of its draft (0: none
     yet). 409 when nobody holds it, someone else does, or the draft is at another version; 422 for
@@ -223,7 +240,7 @@ async def save(
                 raise Conflict(CHANGED, code=CHANGED_CODE)
             if (asked := await _asked_for(conn, task_id, user_id)) is not None:
                 kept = {k: v for k, v in kept.items() if k in (*asked, f"{view.form_key}_comment")}
-            row = await _write(conn, view, user_id, _row(found) if found else None, kept)
+            row = await _write(conn, view, user_id, _row(found) if found else None, kept, seen)
     except tasks.FileTaken:
         raise Conflict(tasks.FILE_GONE) from None
     return await _shown(ctx, user_id, view, row)
@@ -269,7 +286,11 @@ async def refuse_if_changed(conn: AsyncConnection, task_id: str, version: int) -
 
 
 async def add_answer(
-    conn: AsyncConnection, view: tasks.TaskView, user_id: UUID, values: Mapping[str, Any]
+    conn: AsyncConnection,
+    view: tasks.TaskView,
+    user_id: UUID,
+    values: Mapping[str, Any],
+    seen: Mapping[str, int] | None = None,
 ) -> dict[str, Any]:
     """A colleague's checked answer, over the draft, in the transaction that stores it with their
     question: they hold the step, so there is no version to compare. It may be part of the form
@@ -282,7 +303,7 @@ async def add_answer(
     kept = tasks.without_computed(view.release.forms[view.form_key], values)
     if before is None and not kept:
         return {}
-    row = await _write(conn, view, user_id, before, kept)
+    row = await _write(conn, view, user_id, before, kept, seen)
     me = str(user_id)
     return {
         k: v
@@ -392,6 +413,16 @@ class SavedField:
     by: UUID
     by_name: str
     at: datetime
+    seen: int | None = None
+    """What `tasks.known` said of the case's value as the form was opened, null without one
+    (issue 477)."""
+    knows: bool = False
+    """Whether the save told `seen`; else only `at` says what may have been seen."""
+
+    def saw(self, known: int, at: datetime) -> bool:
+        """Whether whoever typed this answer had the case's value, `known` and saved `at`, on the
+        form."""
+        return self.seen == known if self.knows else at <= self.at
 
 
 @dataclass(frozen=True)
@@ -476,7 +507,11 @@ async def _shown(ctx: ClientContext, user_id: UUID, view: tasks.TaskView, row: R
         saved_by_name=names.get(str(row.updated_by), unknown),
         fields={
             k: SavedField(
-                UUID(s["by"]), names.get(s["by"], unknown), datetime.fromisoformat(s["at"])
+                UUID(s["by"]),
+                names.get(s["by"], unknown),
+                datetime.fromisoformat(s["at"]),
+                s.get("seen"),
+                "seen" in s,
             )
             for k, s in saved.items()
         },

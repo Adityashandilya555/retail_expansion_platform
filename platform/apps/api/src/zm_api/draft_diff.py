@@ -277,6 +277,7 @@ LABELS: dict[str, str] = {
     "on": "when",
     "on_breach": "when overdue",
     "on_clash": "on a clash",
+    "on_conflict": "when someone else changed it meanwhile",
     "on_error": "when refused",
     "on_reject": "a reject",
     "on_return": "opens with, when it comes back",
