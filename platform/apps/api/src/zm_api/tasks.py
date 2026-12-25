@@ -731,10 +731,10 @@ def recomputed(
     """The computed fields that follow `values`, what step `key` submits, over the case's latest
     ones (`current`), issue 475: those on its own form that read what an earlier step filled,
     which `with_computed` leaves out, and those another step has recorded that read one of
-    `values`, itself or through another. One a form's rule hides stays empty. `blank`: the fields
-    the sender's form showed without an answer: its own computed fields read them as empty, as it
-    showed them, whatever another step recorded. Inside a for-each `current` may be another item's
-    (issue 218), so nothing is read from it or written there."""
+    `values`, itself or through another. One that a form's rule hides by now is cleared. `blank`:
+    the fields the sender's form showed without an answer: its own computed fields read them as
+    empty, as it showed them, whatever another step recorded. Inside a for-each `current` may be
+    another item's (issue 218), so nothing is read from it or written there."""
     props = as_one_form(forms.values())["schema"]["properties"]
     reads = {k: _reads(p) for k, p in props.items() if p.get("x-zm-formula")}
     if not reads:
@@ -746,21 +746,29 @@ def recomputed(
     own = reads.keys() & forms.get(key, {}).get("schema", {}).get("properties", {}).keys()
     mine, items = each_filled(workflow, key), _items_fields(workflow)
 
-    def after(now: Mapping[str, Any], known: Container[str] = ()) -> dict[str, Any]:
-        """The computed fields some form shows, over `now`; `known`: those `now` already has."""
+    def after(
+        now: Mapping[str, Any], changed: Collection[str], known: Container[str] = ()
+    ) -> dict[str, Any]:
+        """The computed fields some form shows, over `now`; `known`: those `now` already has. One
+        that reads a `changed` field and no form shows any more is empty, for what reads it too;
+        one that can't be worked out (it reads one without a formula) is left out."""
         shown: set[str] = set()
+        placed: set[str] = set()
         for f in forms.values():
             if on := reads.keys() & f["schema"].get("properties", {}).keys():
+                placed |= on
                 shown |= on - form_rules.hidden_fields(f["schema"], now)
+        gone = {k for k in placed - shown if k not in known and taken[k] & set(changed)}
+        cleared = {k: None for k in sorted(gone) if current.get(k) is not None}
         live = {
             k: p if k not in reads or (k in shown and k not in known) else {}
             for k, p in props.items()
         }
-        found = with_computed({"schema": {"properties": live}}, now)
-        return {k: found[k] for k in sorted(shown) if k not in known}
+        found = with_computed({"schema": {"properties": live}}, {**now, **cleared})
+        return cleared | {k: found[k] for k in sorted(shown) if k not in known and k in found}
 
     sent = {**values, **dict.fromkeys(blank)}
-    first = after({**current, **sent})
+    first = after({**current, **sent}, sent)
     ours = {
         k: v
         for k, v in first.items()
@@ -770,7 +778,7 @@ def recomputed(
     done = {**values, **ours}
     theirs = {
         k: v
-        for k, v in after({**current, **done}, known=own).items()
+        for k, v in after({**current, **done}, done, known=own).items()
         if k in current and k not in items and taken[k] & done.keys() and v != current[k]
     }
     return ours | theirs

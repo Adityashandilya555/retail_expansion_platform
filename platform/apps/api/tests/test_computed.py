@@ -142,6 +142,39 @@ def test_an_earlier_step_changes_only_what_reads_it_and_what_is_shown() -> None:
     assert found == {"variance": -106.0}
 
 
+def test_a_result_no_form_shows_any_more_is_cleared() -> None:
+    """Greptile on #619: a rule that hides it leaves no old value for later rules to read."""
+    workflow, forms = case_forms()
+    hidden = {"field": "budget", "op": "gt", "value": 90}
+    forms["t2"]["schema"]["properties"]["variance"]["x-zm-visible-if"] = hidden
+    case = {"budget": 100, "budget_gst": 118.0, "actual": 130, "variance": 12.0, "double": 24.0}
+    found = tasks.recomputed(workflow, forms, "t1", {"budget": 50, "budget_gst": 59.0}, case)
+    assert found == {"variance": None, "double": None}
+    # on its own step too, and shown again it is worked out
+    own = {"actual": 118}
+    assert tasks.recomputed(workflow, forms, "t2", own, case | {"budget": 50}) == {
+        "variance": None,
+        "double": None,
+    }
+    again = tasks.recomputed(
+        workflow, forms, "t1", {"budget": 100, "budget_gst": 118.0}, case | dict.fromkeys(found)
+    )
+    assert again == {"variance": 12.0, "double": 24.0}
+    # one nothing changed of is left as it is
+    assert tasks.recomputed(workflow, forms, "sync", {"other": 1}, case | {"budget": 50}) == {}
+
+
+def test_a_formula_over_an_older_field_without_one_is_left_as_it_was() -> None:
+    """Greptile on #622: computed fields from before formulas are still read (#53)."""
+    workflow, forms = case_forms()
+    props = forms["t1"]["schema"]["properties"]
+    props["free"] = {"type": "number", "x-zm-type": "computed"}
+    props["total"] = {**props["free"], "x-zm-formula": "free * 2"}
+    case = {"budget": 100, "budget_gst": 118.0, "free": 3, "total": 6}
+    found = tasks.recomputed(workflow, forms, "t1", {"budget": 50, "budget_gst": 59.0}, case)
+    assert found == {}
+
+
 def test_another_items_value_is_never_read() -> None:
     """Inside a for-each the case's latest value may be another item's (issue 218)."""
     workflow, forms = case_forms(for_each="sites")
