@@ -435,6 +435,23 @@ def test_a_limit_that_is_not_a_number_is_left_out_of_what_an_input_can_hold(
         assert gaps(model.rules["t"], model.fields, model.org) == ["Area above 50"]
 
 
+def test_a_draft_that_reads_an_output_its_table_lost_is_still_checked(doc: dict[str, Any]) -> None:
+    """Greptile on #620: with `ask` too, the bad reference is told, and nothing breaks on it."""
+    from zm_schema.paths import paths
+
+    t = table(doc)
+    t["outputs"].append({"key": "fast", "type": "yes_no"})
+    for row in t["rows"]:
+        row["then"]["fast"] = True
+    t["ask"] = {"department": "finance", "level": 2}
+    reads = {"rule": "approver_matrix", "output": "fast", "is": True}
+    stage(doc)[1]["skip_if"] = reads
+    assert messages(doc) == [] and paths(doc)
+    t["outputs"][-1]["key"] = "quick"
+    assert any("fast" in m for m in messages(doc))
+    assert paths(doc)
+
+
 def test_a_fractional_bound_on_a_rating_ends_on_the_next_whole_star(doc: dict[str, Any]) -> None:
     doc["fields"]["stars"] = {"type": "rating", "label": "Stars"}
     t = lone(doc, ["stars"], [c("lte", 3)], [c("gt", 2.5)], hit="unique")
