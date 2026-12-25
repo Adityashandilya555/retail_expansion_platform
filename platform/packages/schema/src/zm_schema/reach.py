@@ -1396,8 +1396,9 @@ class _Trip:
         elif f.type == "rating":
             out = [v for v in out if v in (1, 2, 3, 4, 5)]
         elif f.type == "percent":  # 0 to 100 unless it says so
-            low = checks.min if checks and checks.min is not None else 0
-            high = checks.max if checks and checks.max is not None else 100
+            # a limit another field gives (issue 480) isn't known here
+            low = checks.min if checks and isinstance(checks.min, int | float) else 0
+            high = checks.max if checks and isinstance(checks.max, int | float) else 100
             out = [v for v in out if low <= v <= high]
         elif f.type in TEXT and checks:
             least, most = checks.min_length or 0, checks.max_length
