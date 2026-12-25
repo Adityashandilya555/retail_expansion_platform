@@ -304,6 +304,34 @@ def test_a_computed_limit_is_as_sure_as_what_an_earlier_step_gives_it() -> None:
     assert "step 'a' is skipped" in skipped
 
 
+def test_a_limit_the_same_form_may_leave_empty_is_warned_of() -> None:
+    """Greptile on #622: while `amount` is blank, `cost` takes anything. Advice: the owner may
+    mean it, as for a date after an optional one."""
+
+    def told(limit: str = "amount", cost: Any = None, **amount: Any) -> list[str]:
+        fields = {
+            "cost": {"type": "currency", "validate": {"max": {"field": limit}}, **(cost or {})},
+            "due": {"type": "computed", "formula": "amount * 2"},
+            "amount": amount,
+        }
+        doc = build([step("a", "cost")], **fields)
+        rows = doc["forms"]["cost"]["sections"][0]["rows"]
+        rows += [[{"field": k}] for k in ("amount", "due", "size")]
+        doc["forms"] = {k: doc["forms"][k] for k in ("size", "cost")}
+        return warnings(doc)
+
+    assert told() == told("due") == []
+    [blank] = told(required=False)
+    assert "the limit of 'cost' on step 'a' reads 'amount', which may be empty" in blank
+    assert "it is optional in step 'a'" in blank
+    [through] = told("due", required=False)
+    assert "reads 'due'" in through and "computed from 'amount'" in through
+    # shown together, or not at all: whenever `cost` is asked for, `amount` is there
+    [hidden] = told(visible_if=SKIP)
+    assert "it isn't always shown" in hidden
+    assert told(cost={"visible_if": SKIP}, visible_if=SKIP) == []
+
+
 def test_a_locked_field_is_filled_when_the_one_it_starts_from_is() -> None:
     """Issue 475: nobody can clear it; an editable one, somebody can."""
     read = step("b", show=["agreed"])

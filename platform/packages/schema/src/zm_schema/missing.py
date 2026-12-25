@@ -545,7 +545,20 @@ class _Check:
             for k in asked
         }
         cleared = st.cleared | {(k, hidden) for k in asked if hidden in real[k]}
-        return replace(sent, ways={**out, **real}, cleared=cleared)
+        filled = replace(sent, ways={**out, **real}, cleared=cleared)
+        for k in sorted(asked):  # issue 480: a limit given on the same form, where `k` is shown
+            f = self.doc.fields[k]
+            shown = [[c for c in (s.visible_if, f.visible_if) if c is not None] for s in placed[k]]
+            for bound, ref in limits_from(f.validate_).items():
+                if ref not in asked:
+                    continue
+                at = join("fields", k, "validate", bound, "field")
+                fix = ". While it is empty, nothing limits the answer"
+                reader = f"the limit of '{k}' on {where} reads"
+                for conds in shown:
+                    here = self._learn(filled, [x for c in conds for x in self.facts(c, True)])
+                    self._say(here, ref, at, reader, fix, False)
+        return filled
 
     def surely(self, st: State, keys: Iterable[str]) -> State:
         keys = [k for k in keys if k in self.types]
