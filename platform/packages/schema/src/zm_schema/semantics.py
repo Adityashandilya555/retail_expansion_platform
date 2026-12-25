@@ -3773,13 +3773,30 @@ class _Opened:
             if (before, done, reached) == (self.before, self.done, self.reached):
                 break
             self.before, self.done, self.reached = before, done, reached
-        self.chosen = {
-            k: set().union(*(self._waited(t) for t, _, _ in stage_tasks(st, "")))
-            if isinstance(st, Stage)
-            else set[str]()
-            for k, st in self.own.items()
-        }
-        """What a step of the stage waits for itself."""
+        self.chosen = {k: self._held(doc, st) for k, st in self.own.items()}
+        """What the stage's own steps surely wait for before it ends, once it opens."""
+
+    def _held(self, doc: WorkflowV1, st: Stage | SubflowUse) -> set[str]:
+        """What no case gets through the stage without waiting for: every way through it has a step
+        that does, if not the same one. Whether the stage may be left out doesn't matter: then it
+        doesn't open at all."""
+        if not isinstance(st, Stage) or any(w.then.end_stage for w in st.watch):
+            return set()
+        waits = {t.id: found for t in _walk_steps(st.tasks) if (found := self._waited(t))}
+        if not waits:
+            return set()
+        from zm_schema.reach import END, _Graph, _Sets
+
+        g = _Graph(st.tasks, [], _Sets(doc))
+        out = set[str]()
+        # the steps of one lane together: the lanes beside it wait for it
+        for beside in {g.beside[s] for s in waits}:
+            lane = {s: found for s, found in waits.items() if g.beside[s] == beside}
+            for work in set().union(*lane.values()):
+                gates = {("in", s) for s, found in lane.items() if work in found}
+                if END not in g.reach(None, gates | beside, pruned=False):
+                    out.add(work)
+        return out
 
     def _waited(self, entry: Stage | SubflowUse | Task) -> set[str]:
         """Of an `any` (issue 547) only what enough of its triggers share."""

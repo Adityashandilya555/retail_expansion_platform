@@ -293,6 +293,49 @@ def then(id: str, *waits: Any, **more: Any) -> dict[str, Any]:
     return step | ({"after": list(waits)} if waits else {})
 
 
+RULE = {"field": "amount", "op": "gt", "value": 5}
+
+
+def choice(*steps: Any, otherwise: tuple[Any, ...] = (), **more: Any) -> dict[str, Any]:
+    branch = {"label": "Big", "when": RULE, "steps": list(steps)}
+    return {
+        "key": "size",
+        "name": "Size",
+        "branches": [branch],
+        "otherwise": list(otherwise),
+    } | more
+
+
+@pytest.mark.parametrize(
+    ("stage", "warned"),
+    [
+        ([choice(then("c2", "a"))], True),  # the other branch goes round it
+        ([choice(then("c2", "a"), mode="all")], True),
+        ([choice(then("c2", "a"), otherwise=(then("c3"),))], True),
+        ([choice(then("c2", "a"), otherwise=(then("c3", "a"),))], False),  # both wait
+        ([choice(then("c2", "a"), otherwise=(then("c3", "x"),))], True),  # not for one
+        ([{"key": "both", "lanes": [[then("c2", "a")], [then("c3")]]}], False),
+        ([{"key": "both", "lanes": [[choice(then("c2", "a"))], [then("c3")]]}], True),
+        # an optional wait in each lane: a case may go round both
+        ([{"key": "both", "lanes": [
+            [choice(then("c2", "a"))], [choice(then("c3", "a"), key="size2")]]}], True),
+        ([then("c2", "a", skip_if=RULE)], False),  # it waits, then asks its rule
+        ([then("c2", "a", if_not_met="skip")], False),
+        # a button that ends the stage before the step that waits
+        ([then("c2", outcomes=[{"id": "on", "label": "On"},
+                                       {"id": "end", "label": "End", "to": "@end"}]),
+                  then("c3", "a")], True),
+    ],
+)  # fmt: skip
+def test_only_a_wait_the_later_stage_surely_reaches_hides_the_warning(
+    stage: list[Any], warned: bool
+) -> None:
+    """Greptile on #610: c's step that waits for a may be on a branch the case never takes."""
+    found = after(["b"], None, {"c": stage}, a=[], x=[], b=["a"], c=["b"])
+    assert len(found) == warned
+    assert all("stage 'b' lets 'c' open without waiting for 'a':" in w for w in found)
+
+
 def test_a_milestone_counts_only_the_waits_before_it() -> None:
     """Greptile on #610: b's second step waits for a, so its first opens c with a still open."""
     more = {"b": [then("b2", "a"), then("b3")]}
