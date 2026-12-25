@@ -920,7 +920,10 @@ class Entered:
     async def history_activities(self, instance: str, kind: str = "callActivity") -> list[Json]:
         if instance == "bd":
             return self.visits if kind == "userTask" else []
-        return {"callActivity": self.calls, "task": [{"activityId": x} for x in self.starts]}[kind]
+        # no side step (issue 507) ran in it, so it has no user tasks
+        none: dict[str, list[Json]] = {"userTask": [], "multiInstanceBody": []}
+        starts = [{"activityId": x} for x in self.starts]
+        return (none | {"callActivity": self.calls, "task": starts})[kind]
 
     async def history_detail(self, instance: str) -> list[Json]:
         if instance == "main":  # the engine can't be asked for one variable's
