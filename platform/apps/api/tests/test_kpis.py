@@ -952,6 +952,21 @@ def test_a_previews_cases_have_the_status_their_stages_and_steps_set() -> None:
     assert {c.status_key for c in preview_mock.dataset("p", plain, 1, NOW.date()).cases} == {None}
 
 
+def test_a_preview_splits_counted_cases_by_status_and_closed_ones_by_department() -> None:
+    """Issue 458: not all of them under "No status" or "No department"."""
+    wf = _with_statuses()
+    made = preview_mock.dataset("pilot", wf, 1, date(2026, 12, 7), per_flow=200)
+
+    def groups(**kpi_: Any) -> dict[str | None, float]:
+        [out] = kpis.compute(wf, [{"key": "k", "label": "K", **kpi_}], made.facts, NOW)
+        assert out.value == sum(g.value for g in out.groups)
+        return {g.label: g.value for g in out.groups}
+
+    assert {"Scouting", "Titled", "Cleared"} <= groups(type="open", by="status").keys()
+    closed = groups(type="closed", by="department")
+    assert "Legal" in closed and "No department" not in closed
+
+
 def test_a_previews_case_list_shows_and_filters_by_the_status(
     preview_api: TestClient,  # noqa: F811
     preview_state: dict[str, Any],  # noqa: F811

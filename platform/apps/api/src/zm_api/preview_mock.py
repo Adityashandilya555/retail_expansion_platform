@@ -816,6 +816,7 @@ def _facts(found: list[MockCase]) -> kpis.Facts:
                 ended,
                 status=c.status_key,
                 end_state=how,
+                ended_in=next((s.key for s in c.stages if s.state == "closed"), None),
             )
         )
         for s in c.stages:
