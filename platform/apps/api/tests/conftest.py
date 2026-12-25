@@ -2,7 +2,8 @@
 
 import time
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
@@ -11,7 +12,7 @@ import jwt
 import pytest
 from cryptography.fernet import Fernet
 
-from zm_api import secrets
+from zm_api import handovers, reassign, secrets
 from zm_api.registry import Client
 
 JWT_SECRET = "test-jwt-secret-0123456789abcdef0123456789abcdef"
@@ -23,6 +24,17 @@ QSR_URL = "http://operaton-qsr.test:8080/engine-rest"
 def env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SECRETS_ENCRYPTION_KEY", Fernet.generate_key().decode())
     monkeypatch.setenv("JWT_SECRET", JWT_SECRET)
+
+
+def lock_free(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The case's lock is free, and what runs within it uses the test's own fake database."""
+
+    @asynccontextmanager
+    async def moving(*_: Any) -> AsyncIterator[None]:
+        yield None
+
+    monkeypatch.setattr(reassign, "moving", moving)
+    monkeypatch.setattr(handovers, "on", lambda ctx, held: ctx)
 
 
 @pytest.fixture(autouse=True)

@@ -9,7 +9,7 @@ import argparse
 import asyncio
 import json
 import uuid
-from collections.abc import Iterator
+from collections.abc import Coroutine, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any
@@ -19,10 +19,14 @@ from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
 
-from zm_api import users
+from zm_api import corrections, delegation, reassign, tasks, users
+from zm_api.context import ClientContext
+from zm_api.errors import ApiError, Conflict, ServiceUnavailable
 from zm_api.main import create_app
+from zm_api.operaton import OperatonClient, OperatonError
 from zm_api.publish import publish
 from zm_api.releases import cache_clear
+from zm_worker.reconcile import reconcile_all
 
 from .conftest import bearer, eventually, token
 from .test_people import workflow as people_workflow
@@ -189,9 +193,7 @@ def test_the_second_step_must_confirm_a_different_value(world: World) -> None:
 
     confirmed = world.submit("finn", finn, {"area": change["seen"]}, area=1500, remark="fine")
     assert confirmed.status_code == 200, confirmed.text
-    saved = "select v.value from app.case_values v join app.cases c on c.id = v.case_id"
-    saved += " where c.code = %s and v.field = 'area' order by v.id"
-    assert vault_sql("pilot", saved, code) == [(1200,), (1500,)]
+    assert saved(code) == [(1200,), (1500,)]
 
 
 def test_the_same_value_needs_no_confirming(world: World) -> None:
@@ -220,8 +222,8 @@ def test_answers_saved_before_the_change_dont_hide_it(world: World) -> None:
     path = f"/app/tasks/{finn['task']['id']}"
     assert world.http.post(f"{path}/claim", headers=world.auth("finn")).status_code == 200
     draft = {"values": {"area": 700}, "version": 0}
-    saved = world.http.patch(f"{path}/draft", json=draft, headers=world.auth("finn"))
-    assert saved.status_code == 200, saved.text
+    kept = world.http.patch(f"{path}/draft", json=draft, headers=world.auth("finn"))
+    assert kept.status_code == 200, kept.text
     assert world.submit("asha", asha, {}, area=800).status_code == 200
     reopened = world.step("finn", code)
     assert (reopened["prefill"], reopened["seen"]) == ({"area": 700}, {})
@@ -236,11 +238,188 @@ def test_an_autosave_after_the_change_doesnt_hide_it(world: World) -> None:
     assert world.http.post(f"{path}/claim", headers=world.auth("finn")).status_code == 200
     assert world.submit("asha", asha, {}, area=800).status_code == 200
     draft = {"values": {"area": 700}, "version": 0, "seen": finn["seen"]}
-    saved = world.http.patch(f"{path}/draft", json=draft, headers=world.auth("finn"))
-    assert saved.status_code == 200, saved.text
+    kept = world.http.patch(f"{path}/draft", json=draft, headers=world.auth("finn"))
+    assert kept.status_code == 200, kept.text
     reopened = world.step("finn", code)
     assert (reopened["prefill"], reopened["seen"]) == ({"area": 700}, {})
     assert world.submit("finn", reopened, reopened["seen"], area=700).status_code == 409
+
+
+def saved(code: str) -> list[tuple[Any]]:
+    """The values the case's area had, the oldest first."""
+    return vault_sql(
+        "pilot",
+        "select v.value from app.case_values v join app.cases c on c.id = v.case_id"
+        " where c.code = %s and v.field = 'area' order by v.at, v.id",
+        code,
+    )
+
+
+def corrected(ctx: ClientContext, code: str, area: int) -> Coroutine[Any, Any, Any]:
+    body = corrections.CorrectionIn(value=area, reason="Measured again")
+    return corrections.correct(ctx, uuid.uuid4(), "owner", code, "area", body)
+
+
+def sent(ctx: ClientContext, world: World, who: str, step: Any, **values: Any) -> Any:
+    return tasks.submit(
+        ctx,
+        uuid.UUID(world.ids[who]),
+        step["task"]["id"],
+        values,
+        idempotency_key=str(uuid.uuid4()),
+        seen=step["seen"],
+    )
+
+
+class Slowly:
+    """The engine completes a step only once someone else waits for the case's lock."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.sending, waits = asyncio.Event(), asyncio.Event()
+        complete, moving = OperatonClient.complete, reassign.moving
+
+        async def slowly(op: OperatonClient, task_id: str, values: dict[str, Any]) -> None:
+            self.sending.set()
+            await asyncio.wait_for(waits.wait(), 20)
+            await complete(op, task_id, values)
+
+        def locks(ctx: ClientContext, case_id: uuid.UUID) -> Any:
+            if self.sending.is_set():
+                waits.set()
+            return moving(ctx, case_id)
+
+        monkeypatch.setattr(OperatonClient, "complete", slowly)
+        monkeypatch.setattr(reassign, "moving", locks)
+
+
+def test_a_correction_during_a_submit_is_never_lost(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The engine is completing Budget's step, which writes 1,500, when Design's 1,200 is corrected.
+    The correction comes after it, so it learns of the 1,500 instead of being written over."""
+    code = world.start()
+    asha, finn = world.step("asha", code), world.step("finn", code)
+    assert world.submit("asha", asha, {}, area=1200).status_code == 200
+    finn = world.step("finn", code)
+
+    async def race() -> list[Any]:
+        slow = Slowly(monkeypatch)
+        async with Stack() as stack:
+            ctx = await stack.ctx(world.slug)
+            submit = asyncio.create_task(sent(ctx, world, "finn", finn, area=1500))
+            await asyncio.wait_for(slow.sending.wait(), 20)
+            correct = asyncio.create_task(corrected(ctx, code, 1300))
+            return await asyncio.gather(submit, correct, return_exceptions=True)
+
+    submit, correct = asyncio.run(race())
+    assert submit.status == "committed", submit
+    assert isinstance(correct, Conflict) and "changed meanwhile" in str(correct), correct
+    assert saved(code) == [(1200,), (1500,)]
+
+
+def test_a_submit_during_a_correction_learns_of_it(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    code = world.start()
+    asha, finn = world.step("asha", code), world.step("finn", code)
+    assert world.submit("asha", asha, {}, area=1200).status_code == 200
+    finn = world.step("finn", code)
+    writing, waits = asyncio.Event(), asyncio.Event()
+    send, moving = corrections._validated, reassign.moving
+
+    async def slowly(*args: Any) -> Any:
+        writing.set()
+        await asyncio.wait_for(waits.wait(), 20)
+        return await send(*args)
+
+    def locks(ctx: ClientContext, case_id: uuid.UUID) -> Any:
+        if writing.is_set():
+            waits.set()
+        return moving(ctx, case_id)
+
+    async def race() -> list[Any]:
+        monkeypatch.setattr(corrections, "_validated", slowly)
+        monkeypatch.setattr(reassign, "moving", locks)
+        async with Stack() as stack:
+            ctx = await stack.ctx(world.slug)
+            correct = asyncio.create_task(corrected(ctx, code, 1300))
+            await asyncio.wait_for(writing.wait(), 20)
+            submit = asyncio.create_task(sent(ctx, world, "finn", finn, area=1500))
+            return await asyncio.gather(correct, submit, return_exceptions=True)
+
+    correct, submit = asyncio.run(race())
+    assert correct.new == 1300, correct
+    assert isinstance(submit, Conflict) and submit.code == "value_changed", submit
+    assert submit.changed is not None and submit.changed[0].saved == 1300
+    assert saved(code) == [(1200,), (1300,)]
+
+
+def test_a_correction_waits_for_a_submission_with_no_clear_answer(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The engine may have taken it: once settled, its value would replace the corrected one."""
+    code = world.start()
+    asha, finn = world.step("asha", code), world.step("finn", code)
+    assert world.submit("asha", asha, {}, area=1200).status_code == 200
+    complete = OperatonClient.complete
+
+    async def lost(op: OperatonClient, task_id: str, values: dict[str, Any]) -> None:
+        await complete(op, task_id, values)
+        raise OperatonError("complete", None, None)
+
+    with monkeypatch.context() as m:
+        m.setattr(OperatonClient, "complete", lost)
+        seen = world.step("finn", code)["seen"]
+        assert world.submit("finn", finn, seen, area=1500).status_code == 503
+
+    async def correct(area: int) -> Any:
+        async with Stack() as stack:
+            return await corrected(await stack.ctx(world.slug), code, area)
+
+    with pytest.raises(Conflict, match="still being saved"):
+        asyncio.run(correct(1300))
+    assert saved(code) == [(1200,)]
+    asyncio.run(reconcile_all(older_than=0))
+    assert saved(code) == [(1200,), (1500,)]
+    assert asyncio.run(correct(1300)).old == 1500
+    assert saved(code) == [(1200,), (1500,), (1300,)]
+
+
+def test_many_changes_of_one_case_at_once_all_end(world: World) -> None:
+    """More of them than the client has connections: whoever holds the lock needs no other one."""
+    code = world.start()
+    asha, finn = world.step("asha", code), world.step("finn", code)
+    path = f"/app/tasks/{finn['task']['id']}/claim"
+    assert world.http.post(path, headers=world.auth("finn")).status_code == 200
+    assert world.submit("asha", asha, {}, area=1200).status_code == 200
+    finn = world.step("finn", code)
+
+    async def all_of_them() -> list[Any]:
+        async with Stack() as stack:
+            ctx = await stack.ctx(world.slug)
+            uid, task_id = uuid.UUID(world.ids["finn"]), finn["task"]["id"]
+            return await asyncio.wait_for(
+                asyncio.gather(
+                    *(sent(ctx, world, "finn", finn, area=1500) for _ in range(4)),
+                    *(corrected(ctx, code, 1300 + n) for n in range(4)),
+                    *(delegation.unclaim(ctx, uid, task_id) for _ in range(2)),
+                    return_exceptions=True,
+                ),
+                90,
+            )
+
+    done = asyncio.run(all_of_them())
+    assert all(not isinstance(x, BaseException) or isinstance(x, ApiError) for x in done), done
+    assert not any(isinstance(x, ServiceUnavailable) for x in done), done
+    changed = [x for x in done if not isinstance(x, BaseException)]
+    assert changed
+    # each value saved is one that said so, and one of each kind at most replaced what it had read
+    submits = [x for x in done[:4] if not isinstance(x, BaseException)]
+    fixes = [x for x in done[4:8] if not isinstance(x, BaseException)]
+    assert len(submits) <= 1
+    assert sorted(v for (v,) in saved(code)) == sorted(
+        [1200, *(1500 for _ in submits), *(x.new for x in fixes)]
+    )
 
 
 def test_a_value_hidden_from_them_is_guarded_and_never_told(world: World) -> None:
@@ -266,8 +445,8 @@ def test_a_value_hidden_from_them_is_guarded_and_never_told(world: World) -> Non
     path = f"/app/tasks/{finn['task']['id']}"
     assert world.http.post(f"{path}/claim", headers=world.auth("finn")).status_code == 200
     draft = {"values": {"area": 1500}, "version": 0, "seen": finn["seen"]}
-    saved = world.http.patch(f"{path}/draft", json=draft, headers=world.auth("finn"))
-    assert saved.status_code == 200, saved.text
+    kept = world.http.patch(f"{path}/draft", json=draft, headers=world.auth("finn"))
+    assert kept.status_code == 200, kept.text
     assert world.submit("asha", asha, asha["seen"], area=81234).status_code == 200
 
     for seen in ({}, finn["seen"]):

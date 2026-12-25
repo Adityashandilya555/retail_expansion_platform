@@ -11,8 +11,10 @@ the step on meanwhile decides what becomes of it:
   hand-over that is put back leaves the submission as it was.
 
 Handing on, taking, submitting and retrying hold the case's one lock (`reassign.moving`), so each
-sees the step as the one before left it. The engine's own timers don't hold it: a retry compares the
-step with whose it was when it was submitted (`Submission.assignment`).
+sees the step as the one before left it. So do the writers of its values: a submission from its
+checks until it is saved, a correction and a missing detail (issue 477). The engine's own timers
+don't hold it: a retry compares the step with whose it was when it was submitted
+(`Submission.assignment`).
 
 A completion is never applied twice. A submission has one row per `Idempotency-Key`, a task one live
 submission, and the engine completes a task once. A lost answer is read from the task's history."""
@@ -151,7 +153,7 @@ async def handing(
 async def cancel(conn: AsyncConnection, task_ids: Iterable[str], only: UUID | None = None) -> None:
     """Cancel the unsettled submissions of the tasks and keep their answers as drafts, in the
     caller's transaction, once the engine handed the steps on (or did so by itself). `only`: that
-    submission, for a caller outside `reassign.moving`: the new holder may have sent theirs."""
+    submission, for one that finds its own step handed on: the new holder may have sent theirs."""
     rows = (
         await conn.execute(
             text(

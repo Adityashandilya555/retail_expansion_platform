@@ -813,6 +813,9 @@ async def _reassign(
         return  # done already
     for m, t in held:
         await handovers.refuse_if_moved(ctx, m.view.task, m.view.offered, t)
+    if fields:  # these steps' own unsettled submissions are cancelled with the hand-over
+        await tasks.refuse_if_on_the_way(conn, case.id, fields, [t["id"] for _, t in held])
+        await conn.rollback()
     for _, t in held:
         await ctx.operaton.hand(t["id"], new)
         done.moved.append(t)

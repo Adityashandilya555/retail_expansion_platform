@@ -19,7 +19,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import IntegrityError
 
-from zm_api import errors, handovers, missing_details, reassign, scope, tasks, team, uniques
+from zm_api import errors, handovers, missing_details, reassign, scope, tasks, team
 from zm_api.context import Resolver
 from zm_api.errors import FieldError, FormInvalid, NotFound
 from zm_api.main import create_app
@@ -445,6 +445,16 @@ class FakeEngine:
             raise self.error
 
 
+class Within:
+    """The connection of the case's lock, for what is stubbed."""
+
+    @asynccontextmanager
+    async def begin(self) -> Any:
+        yield self
+
+    async def rollback(self) -> None: ...
+
+
 @pytest.fixture
 def ledger(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]]:
     """What the reconciler wrote, instead of a database."""
@@ -461,7 +471,7 @@ def ledger(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]]:
 
     @asynccontextmanager
     async def moving(ctx: Any, case_id: uuid.UUID) -> Any:
-        yield None
+        yield Within()
 
     async def pending(conn: Any, sid: uuid.UUID) -> bool:
         return True
@@ -670,7 +680,8 @@ class FakeDb:
         self.row, self.stuck = row, stuck
         self.status = "pending"  # what a hand-over left of the submission (issue 506)
         self.free = True  # the case's lock
-        self.rows: dict[uuid.UUID, str] = {}  # each submission's status, for one taken back
+        self.locked = False
+        self.inserted = 0
 
     def _conn(self) -> Any:
         db = self
@@ -679,14 +690,8 @@ class FakeDb:
             async def execute(self, stmt: Any, params: Any = None) -> Any:
                 sql = str(stmt)
                 if "advisory" in sql:
+                    db.locked = db.free and "unlock" not in sql
                     return SimpleNamespace(scalar_one=lambda: db.free)
-                if sql.startswith("update app.submissions set status = 'failed'"):
-                    found = params["id"] if db.rows.get(params["id"]) == "pending" else None
-                    if found:
-                        db.rows[found] = "failed"
-                    return SimpleNamespace(scalar_one_or_none=lambda: found)
-                if sql.startswith("delete from app.submissions"):
-                    return db.rows.pop(params["id"])
                 if sql.startswith("select status"):
                     return SimpleNamespace(scalar_one_or_none=lambda: db.status)
                 if "exists" in sql:
@@ -694,8 +699,13 @@ class FakeDb:
                 if "idempotency_key = :v" in sql:
                     rows = SimpleNamespace(one_or_none=lambda: None)
                     return SimpleNamespace(mappings=lambda: rows)
+                db.inserted += 1
                 rows = SimpleNamespace(one=lambda: db.row)
                 return SimpleNamespace(mappings=lambda: rows)
+
+            @asynccontextmanager
+            async def begin(self) -> Any:
+                yield self
 
             async def commit(self) -> None: ...
 
@@ -814,23 +824,15 @@ def test_a_submit_that_meets_a_hand_over_sends_nothing_and_leaves_a_draft(
     assert engine.calls == [] and kept == [(["t1"], ctx.db.row["id"])]  # not the new holder's
 
 
-@pytest.mark.parametrize("handed", [False, True])
-def test_a_submit_on_a_busy_case_is_taken_back_so_the_same_key_works_again(
-    monkeypatch: pytest.MonkeyPatch, handed: bool
+def test_a_submit_on_a_busy_case_records_nothing_so_the_same_key_works_again(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """409 after the wait, with nothing sent and no failed row left under the key. When whoever we
-    waited for handed the step on, it says so: they keep the answers as a draft."""
+    """409 after the wait: nothing was looked at, recorded or sent."""
     ctx, engine = _submit_world(monkeypatch, stuck=False)
-    rows = {ctx.db.row["id"]: "failed" if handed else "pending"}
-    ctx.db.rows, freed = rows, []
-
-    async def release(conn: Any, sid: uuid.UUID) -> None:
-        freed.append(rows[sid])  # reads the row, which must still be there, marked failed
 
     async def commit(ctx: Any, sid: uuid.UUID) -> Any:
         return "saved"
 
-    monkeypatch.setattr(uniques, "release", release)
     monkeypatch.setattr(tasks, "commit", commit)
 
     def send() -> Any:
@@ -839,13 +841,59 @@ def test_a_submit_on_a_busy_case_is_taken_back_so_the_same_key_works_again(
     with monkeypatch.context() as m:
         m.setattr(reassign, "LOCK_WAIT", 0.0)
         ctx.db.free = False
-        with pytest.raises(errors.Conflict, match="draft" if handed else "Try again"):
+        with pytest.raises(errors.Conflict, match="Try again"):
             send()
-    assert engine.calls == []
-    assert (rows, freed) == (({ctx.db.row["id"]: "failed"}, []) if handed else ({}, ["failed"]))
-    if not handed:
-        ctx.db.free = True
-        assert send() == "saved" and engine.calls == ["complete"]
+    assert engine.calls == [] and ctx.db.inserted == 0
+    ctx.db.free = True
+    assert send() == "saved" and engine.calls == ["complete"] and ctx.db.inserted == 1
+
+
+def test_a_submit_does_all_of_it_within_the_cases_lock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Issue 477: from the checks that read the case to the values saved, on the lock's own
+    connection, so a correction or another submission comes wholly before or after."""
+    ctx, engine = _submit_world(monkeypatch, stuck=False)
+    did: list[str] = []
+
+    def within(name: str) -> None:
+        real = getattr(tasks, name)
+
+        async def noted(c: Any, *a: Any, **k: Any) -> Any:
+            assert ctx.db.locked and c.db is not ctx.db, name
+            did.append(name)
+            return await real(c, *a, **k)
+
+        monkeypatch.setattr(tasks, name, noted)
+
+    async def saved(*_: Any) -> Any:
+        return "saved"
+
+    monkeypatch.setattr(tasks, "commit", saved)
+    for name in ("refuse_if_unsaved", "check", "_send", "commit"):
+        within(name)
+    asyncio.run(tasks.submit(ctx, uuid.UUID(int=1), "t1", {}, idempotency_key="k"))
+    assert did == ["refuse_if_unsaved", "check", "_send", "commit"] and not ctx.db.locked
+
+
+@pytest.mark.parametrize("status", ["pending", "completed"])
+def test_reconcile_saves_within_the_cases_lock(
+    ledger: list, monkeypatch: pytest.MonkeyPatch, status: str
+) -> None:
+    held: list[bool] = []
+
+    @asynccontextmanager
+    async def moving(ctx: Any, case_id: uuid.UUID) -> Any:
+        held.append(True)
+        yield Within()
+        held.clear()
+
+    async def commit(ctx: Any, sid: uuid.UUID) -> None:
+        assert held
+        ledger.append(("commit",))
+
+    monkeypatch.setattr(reassign, "moving", moving)
+    monkeypatch.setattr(tasks, "commit", commit)
+    assert settle(FakeEngine(None, DONE), submission(status=status)) == "committed"
+    assert ledger[-1] == ("commit",) and not held
 
 
 def test_a_case_with_an_unsaved_step_refuses_every_other_submit_before_the_engine(
@@ -874,8 +922,9 @@ def test_a_step_the_engine_gave_no_clear_answer_for_holds_up_the_others() -> Non
     ctx: Any = SimpleNamespace(db=SimpleNamespace(connect=connect))
     assert asyncio.run(tasks.unsaved(ctx, uuid.UUID(int=2), "t2")) is True
     [(sql, params)] = seen
-    assert "status = 'pending' and last_error is not null and operaton_task_id <> :t" in sql
-    assert params == {"c": uuid.UUID(int=2), "t": "t2"}
+    assert "status = 'pending' and (:alone or last_error is not null)" in sql
+    assert "operaton_task_id <> :t" in sql
+    assert params == {"c": uuid.UUID(int=2), "t": "t2", "alone": False}
 
 
 def test_retry_commit_ignores_ids_that_arent_a_waiting_save() -> None:

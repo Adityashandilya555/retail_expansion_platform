@@ -563,6 +563,7 @@ def test_nobody_takes_a_step_in_the_middle_of_a_hand_over(
 
         yield SimpleNamespace(execute=execute)
 
+    monkeypatch.setattr(handovers, "on", lambda ctx, held: ctx)
     monkeypatch.setattr(tasks, "open_task", open_task)
     monkeypatch.setattr(tasks, "check", checked)
     monkeypatch.setattr(tasks, "_set_status", set_status)
@@ -597,7 +598,7 @@ def test_nobody_takes_a_step_in_the_middle_of_a_hand_over(
             if lock.locked():
                 waits.set()
             async with lock:
-                yield SimpleNamespace(rollback=nothing, begin=begin)
+                yield SimpleNamespace(rollback=nothing, begin=begin, execute=nothing)
 
         monkeypatch.setattr(engine, "delete_candidate_group", paused)
         monkeypatch.setattr(reassign, "moving", moving)
