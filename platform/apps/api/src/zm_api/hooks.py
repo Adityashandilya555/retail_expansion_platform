@@ -59,7 +59,7 @@ from zm_api.operaton import OperatonError
 from zm_compiler import event_message
 from zm_compiler.forms import field_schema
 from zm_schema.blocks import steps_in
-from zm_schema.forms import submission_errors
+from zm_schema.forms import limits_from, submission_errors
 from zm_schema.locale import locale_of
 from zm_schema.models import FieldDef
 
@@ -102,16 +102,24 @@ def event_def(workflow: Mapping[str, Any], key: str) -> dict[str, Any] | None:
 
 
 def check_values(
-    workflow: Mapping[str, Any], event: Mapping[str, Any], values: Mapping[str, Any]
+    workflow: Mapping[str, Any],
+    event: Mapping[str, Any],
+    values: Mapping[str, Any],
+    given: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Only the event's fields, each as its field's type allows (422 otherwise)."""
-    return check_fields(workflow, [s["field"] for s in event.get("sets", [])], values)
+    return check_fields(workflow, [s["field"] for s in event.get("sets", [])], values, given=given)
 
 
 def check_fields(
-    workflow: Mapping[str, Any], keys: list[str], values: Mapping[str, Any], required: bool = False
+    workflow: Mapping[str, Any],
+    keys: list[str],
+    values: Mapping[str, Any],
+    required: bool = False,
+    given: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Only those fields, each as its type allows; with `required`, every one of them."""
+    """Only those fields, each as its type allows; with `required`, every one of them. `given`:
+    the case's values their limits read (`limits`)."""
     defs = workflow.get("fields", {})
     extra = sorted(set(values) - set(keys))
     country = locale_of(workflow).country
@@ -121,10 +129,23 @@ def check_fields(
     schema = {"type": "object", "properties": {k: v for k, v in props.items() if v is not None}}
     schema["required"] = keys if required else []
     errors = [FieldError(path=f"/{k}", message="Not a field of this step") for k in extra]
-    errors += [FieldError(**e) for e in submission_errors(schema, dict(values))]
+    errors += [FieldError(**e) for e in submission_errors(schema, dict(values), given=given)]
     if errors:
         raise FormInvalid(sorted(errors, key=lambda e: e.path))
     return {k: values[k] for k in keys if k in values}
+
+
+async def limits(
+    ctx: ClientContext, case: tasks.Case, workflow: Mapping[str, Any]
+) -> dict[str, Any]:
+    """The case's latest value of each field that limits another (issue 480); not of one a
+    for-each fills, which may be another item's (issue 218)."""
+    defs = workflow.get("fields", {}).values()
+    reads = {x for f in defs for x in limits_from(f.get("validate") or {}).values()}
+    if not (reads := reads - tasks._items_fields(workflow)):
+        return {}
+    async with ctx.db.connect() as conn:
+        return await tasks.latest_values(conn, case.id, sorted(reads))
 
 
 def mapped(event: Mapping[str, Any], payload: Any) -> dict[str, Any]:
@@ -251,6 +272,8 @@ async def _deliver(
     """`deliver` within `reassign.moving`, on its connection."""
     key = f"event:{event_key}"
     async with uniques.said(ctx, who, values), ctx.db.begin() as conn:
+        await uniques._hold_case(conn, case.id)  # what the case has stays as `follow` reads it
+        values = await tasks.follow(conn, case, key, values)
         submission = await tasks.save_step(
             conn, case, key=key, source=source, form_key=key, values=values, by=by
         )
@@ -311,7 +334,8 @@ async def settle(
     elif case is not None:
         ev = event_def(workflow, event_key)  # the case's own release, which may be older
         try:
-            fit = check_values(workflow, ev, values) if ev is not None else None
+            known = await limits(ctx, case, workflow)
+            fit = check_values(workflow, ev, values, known) if ev is not None else None
         except FormInvalid:
             fit = None
         reason = "The case's release doesn't take these values"
@@ -446,7 +470,7 @@ async def mark_received(
     if not admin and not departments & set(me.levels):
         raise Forbidden("You can't mark this event received")
     tasks.refuse_archived(case)
-    values = check_values(workflow, ev, body.values)
+    values = check_values(workflow, ev, body.values, await limits(ctx, case, workflow))
     source = f"event:{event_key}:{uuid4()}"
     if not await deliver(ctx, case, event_key, values, user_id, source, user_id):
         raise Conflict(NOTHING_WAITS)

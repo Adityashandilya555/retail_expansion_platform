@@ -158,6 +158,25 @@
           "description": "Whoever submitted the task may approve it too (#217); off: separation of duties.",
           "type": "boolean"
         },
+        "if_all_barred": {
+          "anyOf": [
+            {
+              "const": "allow_with_reason",
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/RoleApprover"
+            },
+            {
+              "$ref": "#/$defs/DeptLevel"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Issue 503: when everyone who could take an approval step did the work themselves or decided\nanother step of it: a role or a level gets the step too, or `allow_with_reason` lets whoever did\nthe work decide with a written reason. Null: it waits for a client admin."
+        },
         "send_back_to": {
           "anyOf": [
             {
@@ -1528,6 +1547,38 @@
       "title": "CloseControl",
       "type": "object"
     },
+    "ColumnChecks": {
+      "additionalProperties": false,
+      "description": "A table's checks on each of its rows (issue 479), by column.",
+      "properties": {
+        "label": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ValueChecks"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A text: `min_length`, `max_length`, `pattern` with its `message`."
+        },
+        "amount": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ValueChecks"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A number: `min`, `max`."
+        }
+      },
+      "title": "ColumnChecks",
+      "type": "object"
+    },
     "CorrectLevel": {
       "additionalProperties": false,
       "description": "A department level (that level and above) that may correct values.",
@@ -1819,6 +1870,30 @@
         "branches"
       ],
       "title": "Decision",
+      "type": "object"
+    },
+    "DefaultFrom": {
+      "additionalProperties": false,
+      "description": "Where a field's value starts from (issue 475).",
+      "properties": {
+        "field": {
+          "description": "A field of its kind that an earlier step fills.",
+          "type": "string"
+        },
+        "edit": {
+          "default": "editable",
+          "description": "`editable`: the form opens with that field's latest value, and it may be changed. `locked`:\nit is that value, as it stands when the step is submitted; while the case has none, it is\nfilled in by hand. Not for a user field, nor one with `options_from` or `validate`.",
+          "enum": [
+            "editable",
+            "locked"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "field"
+      ],
+      "title": "DefaultFrom",
       "type": "object"
     },
     "DeleteControl": {
@@ -2356,6 +2431,18 @@
           "default": null,
           "description": "line_items: an earlier line_items field whose rows (labels and amounts) a new list starts\nwith, when the case has it; else `template_rows`."
         },
+        "default_from": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DefaultFrom"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Starts from the latest value of another field, one an earlier step fills (issue 475). Not\nfor line_items (`seed_from`), lookups, documents, computed and info fields."
+        },
         "formula": {
           "anyOf": [
             {
@@ -2368,7 +2455,7 @@
             }
           ],
           "default": null,
-          "description": "computed: arithmetic over this form's number, currency, percent and computed fields and\n`sum(<line_items field>)` (zm_schema.formula); the API computes it on start and submit."
+          "description": "computed: arithmetic over number, currency, percent and computed fields and\n`sum(<line_items field>)` (zm_schema.formula), of its form or filled by an earlier step (issue\n475). The API computes it on start and submit, and again when a step it reads is submitted\nagain."
         },
         "since": {
           "anyOf": [
@@ -2700,6 +2787,9 @@
               "type": "number"
             },
             {
+              "$ref": "#/$defs/FieldRef"
+            },
+            {
               "type": "null"
             }
           ],
@@ -2713,6 +2803,9 @@
             },
             {
               "type": "number"
+            },
+            {
+              "$ref": "#/$defs/FieldRef"
             },
             {
               "type": "null"
@@ -2804,7 +2897,49 @@
             }
           ],
           "default": null,
-          "description": "What a value that fails `pattern` is told, e.g. \"Enter a 15-character GSTIN\"."
+          "description": "What a value that fails `pattern` (or `must_be`) is told, e.g. \"Enter a 15-character\nGSTIN\"."
+        },
+        "must_be": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The answers it accepts (issue 479); the field is required, now or by a rule. yes_no: `yes`\nor `no`. select: option ids. checklist: what every item is answered, of `yes`, `no`, `na`\n(`[\"yes\"]`: all ticked). multi_select: the options that must be ticked. On a step with decision\nbuttons it holds for every button, one that rejects included."
+        },
+        "min_rows": {
+          "anyOf": [
+            {
+              "maximum": 1000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "line_items: the fewest rows, once it has any: an optional table may still be left empty, so\nmake the field `required` too when there must be some."
+        },
+        "columns": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ColumnChecks"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "line_items: checks on each row's label and amount."
         }
       },
       "title": "FieldValidate",
@@ -3040,11 +3175,21 @@
         },
         "statuses": {
           "default": [],
-          "description": "The business statuses a case of this flow passes through, set by `sets_status` (#231).",
+          "description": "The business statuses a case of this flow passes through, set by `sets_status` (#231), the\nlowest rank first.",
           "items": {
             "$ref": "#/$defs/StatusDef"
           },
           "type": "array"
+        },
+        "status_from": {
+          "default": "highest_rank",
+          "description": "Which status a case shows when several departments set one (issue 465). `highest_rank`: the\none furthest down `statuses`; a lower one set later doesn't replace it, until a repair moves or\nreopens the case. `last_change`: the last one set. `per_department`: the last one of each\ndepartment, side by side; its main status is the highest rank.",
+          "enum": [
+            "last_change",
+            "highest_rank",
+            "per_department"
+          ],
+          "type": "string"
         },
         "controls": {
           "anyOf": [
@@ -3855,6 +4000,30 @@
           ],
           "default": null,
           "description": "Only this flow's cases; null: every flow's."
+        },
+        "status": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "`open` and `overdue` only: just the cases whose business status is this one (issue 465)."
+        },
+        "status_of": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Whose `status`: a department's key; null: the case's main status."
         },
         "per": {
           "anyOf": [
@@ -6465,6 +6634,15 @@
           "default": null,
           "description": "Days a case may spend in this stage; longer shows it as overdue (S2-29)."
         },
+        "sla_count": {
+          "default": "calendar",
+          "description": "Issue 520: what `sla_days` counts, as a step's `sla.count`: every day, or the client's\nworking days (`org.calendar`, holidays skipped).",
+          "enum": [
+            "calendar",
+            "working"
+          ],
+          "type": "string"
+        },
         "run_if": {
           "anyOf": [
             {
@@ -6703,6 +6881,20 @@
           "default": false,
           "description": "True: the stage waits until the opened case ends, then routes on `<step>_result`.",
           "type": "boolean"
+        },
+        "limit": {
+          "anyOf": [
+            {
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "At most this many cases of `flow` in one chain of cases that open each other (issue 487);\nneeded where flows do. Past it the step opens none and the case goes on; with `wait` its result\nis `withdrawn`."
         }
       },
       "required": [
@@ -7463,6 +7655,135 @@
         "fields"
       ],
       "title": "UniqueRule",
+      "type": "object"
+    },
+    "ValueChecks": {
+      "additionalProperties": false,
+      "description": "Checks on one value: a field's, or a table column's in each row.",
+      "properties": {
+        "min": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "$ref": "#/$defs/FieldRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "number, currency, percent: the least value."
+        },
+        "max": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "$ref": "#/$defs/FieldRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "min_length": {
+          "anyOf": [
+            {
+              "maximum": 10000,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "text, textarea: the fewest characters."
+        },
+        "max_length": {
+          "anyOf": [
+            {
+              "maximum": 10000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "pattern": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "text: a regular expression the whole value matches, e.g. `[0-9]{2}[A-Z]{5}[0-9]{4}`; no\nlook-arounds, back-references or nested repeats (RE2-safe)."
+        },
+        "min_date": {
+          "anyOf": [
+            {
+              "pattern": "^(today|[+-]?P\\d{1,4}[DWMY])$",
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/FieldRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "date: the earliest day."
+        },
+        "max_date": {
+          "anyOf": [
+            {
+              "pattern": "^(today|[+-]?P\\d{1,4}[DWMY])$",
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/FieldRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "message": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "What a value that fails `pattern` (or `must_be`) is told, e.g. \"Enter a 15-character\nGSTIN\"."
+        }
+      },
+      "title": "ValueChecks",
       "type": "object"
     },
     "WaitFor": {

@@ -17,6 +17,7 @@ import caseTableManifest from "../blocks/case_table/manifest.json";
 import caseTableManifestV2 from "../blocks/case_table/manifest.v2.json";
 import caseTableManifestV3 from "../blocks/case_table/manifest.v3.json";
 import caseTableManifestV4 from "../blocks/case_table/manifest.v4.json";
+import caseTableManifestV5 from "../blocks/case_table/manifest.v5.json";
 import { CaseTasks } from "../blocks/case_tasks/Block";
 import caseTasksManifest from "../blocks/case_tasks/manifest.json";
 import caseTasksManifestV2 from "../blocks/case_tasks/manifest.v2.json";
@@ -82,13 +83,14 @@ export type LayoutEntry = { manifest: LayoutManifest; Layout: ComponentType<Layo
 export const blocks: BlockRegistry = {
   // v2 adds `view: panel` (S3-40)
   task_inbox: { 1: { manifest: taskInboxManifest, Block: TaskInbox }, 2: { manifest: taskInboxManifestV2, Block: TaskInbox } },
-  // v2 adds `tabs` (S3-36), v3 `view: cards` and `subtitle_fields` (S3-40), v4 `filters` (issue 256); older versions stay for
-  // releases placed on them (D14), drawn by the same block
+  // v2 adds `tabs` (S3-36), v3 `view: cards` and `subtitle_fields` (S3-40), v4 `filters` (issue 256), v5
+  // `status_of` (issue 465); older versions stay for releases placed on them (D14), drawn by the same block
   case_table: {
     1: { manifest: caseTableManifest, Block: CaseTable },
     2: { manifest: caseTableManifestV2, Block: CaseTable },
     3: { manifest: caseTableManifestV3, Block: CaseTable },
     4: { manifest: caseTableManifestV4, Block: CaseTable },
+    5: { manifest: caseTableManifestV5, Block: CaseTable },
   },
   case_header: { 1: { manifest: caseHeaderManifest, Block: CaseHeader } },
   case_fields: { 1: { manifest: caseFieldsManifest, Block: CaseFields } },

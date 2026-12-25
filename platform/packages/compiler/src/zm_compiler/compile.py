@@ -14,7 +14,7 @@ from zm_compiler.conditions import fields_read, juel
 from zm_compiler.dmn import decision_key, dmn
 from zm_compiler.forms import build_form
 from zm_compiler.release import FormSpec, Group, Release
-from zm_schema import WorkflowV1, flat_stage_models, group_id, role_group, validate
+from zm_schema import WorkflowV1, flat_stage_models, formula, group_id, role_group, validate
 from zm_schema.approvals import approver_levels, manager_var, step_ids, step_name, up_var
 from zm_schema.blocks import count_var, steps_in, sum_var
 from zm_schema.groups import level_groups, region_group
@@ -753,6 +753,19 @@ class _Compiler:
                 out += [c.field for c in row if c.field not in out]
         return out
 
+    def filled(self, fields: Iterable[str]) -> list[str]:
+        """`fields`, then each computed field that reads one of them, itself or through another:
+        the API works it out again with them, on whichever form it is (issue 475)."""
+        out = list(fields)
+        reads = {
+            k: set().union(*formula.references(formula.parse(f.formula)))
+            for k, f in self.wf.fields.items()
+            if f.type == "computed" and f.formula
+        }
+        for _ in reads:  # enough passes for any chain
+            out += [k for k, r in reads.items() if k not in out and not r.isdisjoint(out)]
+        return out
+
     def sla_args(
         self, sla: Sla | None, tid: str, next_group: str | None, groups: list[str]
     ) -> dict[str, object]:
@@ -904,7 +917,7 @@ class _Compiler:
         rule_fields = self.rule_fields(flow)
         self.routing[f"start:{flow.key}"] = (
             ["initiator", "initiator_groups"]
-            + [f for f in self.form_fields(flow.start.form) if f in rule_fields]
+            + [f for f in self.filled(self.form_fields(flow.start.form)) if f in rule_fields]
             + self.counts(flow.start.form, rule_fields)
         )
         return p
@@ -1630,7 +1643,7 @@ class _Compiler:
         as a failure that is out of tries is."""
         sid, it = step.id, step.integration
         p.node(sid, "external", step.name, topic=connector_topic(it.connector))
-        self.routing[sid] = _read(it.outputs.values(), rule_fields)
+        self.routing[sid] = _read(self.filled(it.outputs.values()), rule_fields)
         p.flow(sid, nxt)
         if it.on_error is not None:
             error = connector_error(it.connector)
@@ -1881,7 +1894,7 @@ class _Compiler:
             show=list(t.show),
             unfilled=t.show_unfilled,
         )
-        routing = [f for f in self.form_fields(t.form) if f in rule_fields]
+        routing = [f for f in self.filled(self.form_fields(t.form)) if f in rule_fields]
         routing += self.counts(t.form, rule_fields)
         if t.outcomes:
             routing += [f"{tid}_outcome", f"{tid}_comment"]
@@ -1980,10 +1993,10 @@ class _Compiler:
 
     def event_values(self, event: str | None) -> list[str]:
         """The variables an event sets (issue 244): as a form's (D5), those a rule reads,
-        a person's groups too (issue 498)."""
+        a person's groups too (issue 498), and the computed fields that follow them (issue 475)."""
         read = {f for fl in self.wf.flows for f in self.rule_fields(fl)}
         sets = next((e.sets for e in self.wf.events if e.key == event), [])
-        return _read((s.field for s in sets), read)
+        return _read(self.filled(s.field for s in sets), read)
 
     def milestone(self, p: Proc, t: Task, nxt: str) -> str:
         """#409: a step another stage waits for (or a cleanup step undoes, issue 525) goes on
@@ -2696,5 +2709,13 @@ def compile(wf: WorkflowV1, client_slug: str, *, rules: bool = True) -> Release:
             f.key: f.controls.model_dump(mode="json", include={"junk", "delete"})
             for f in wf.flows
             if f.controls and (f.controls.junk or f.controls.delete)
+        },
+        if_all_barred={
+            t.id: t.approval.model_dump(mode="json", include={"if_all_barred"})
+            for holder in [*wf.flows, *wf.subflows.values()]
+            for stage in holder.stages
+            if isinstance(stage, Stage)
+            for t in _tasks(stage)
+            if t.approval and t.approval.if_all_barred
         },
     )

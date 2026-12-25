@@ -59,7 +59,7 @@ export default function MissingDetailsPage() {
         </Anchor>
       </Group>
       {r.status === "open" ? (
-        <ZmForm key={r.id} schema={r.form.schema as FormSchema} layout={r.form.layout as ZmFormProps["layout"]} onSubmit={submit} files={files} loadPeople={loadPeople} checkUnique={checkUnique} submitLabel="Save details" />
+        <ZmForm key={r.id} schema={r.form.schema as FormSchema} layout={r.form.layout as ZmFormProps["layout"]} values={r.prefill} given={r.given} onSubmit={submit} files={files} loadPeople={loadPeople} checkUnique={checkUnique} submitLabel="Save details" />
       ) : (
         <Alert title={r.status === "done" ? "Already filled in" : "Waived for this site"}>{r.reason ?? "Nothing more is needed here."}</Alert>
       )}

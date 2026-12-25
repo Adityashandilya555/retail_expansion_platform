@@ -25,6 +25,7 @@ import sentry_sdk
 
 from zm_api import (
     archives,
+    barred,
     case_controls,
     client_setup,
     junk,
@@ -84,6 +85,9 @@ async def reconcile_all(older_than: float = 120.0) -> dict[str, Counter[str]]:
                     out[row.slug] += await reminders.send(ctx, mail)
                     # issue 256: a held task's holder's manager, when its escalation is due
                     out[row.slug] += await reminders.escalate_to_managers(ctx)
+                    # issue 503: an approval everyone is barred from goes to its fallback, before
+                    # anyone is told of it
+                    out[row.slug] += await barred.fall_back(ctx)
                     # #423: the client admins hear of steps no one can take, once a day a cause
                     out[row.slug] += await unreachable.announce(ctx)
                     # the bell fills without mail; mail rows wait until there is a sender (#231)

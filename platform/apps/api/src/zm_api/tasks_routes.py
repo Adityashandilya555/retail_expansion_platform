@@ -149,8 +149,13 @@ class TaskDetail(_Model):
     339. A field without one is left out."""
     prefill: dict[str, Any] = {}
     """Starting values for the form (#53): a line_items field with `x-zm-seed-from` gets the
-    rows the case recorded for that field, when the user may see it. Over them, on a step that came
-    back, its earlier answers (issue 474), and over those the ones saved since."""
+    rows the case recorded for that field, when the user may see it, and one with
+    `x-zm-default-from` that field's latest value (issue 475). Over them, on a step that came
+    back, its earlier answers (issue 474), and over those the ones saved since; a locked field
+    (`readOnly` in the form) always has the other field's value."""
+    given: dict[str, Any] = {}
+    """The latest values of the earlier steps' fields that the form's formulas (issue 475) and
+    limits (issue 480) read, those the user may see: the form computes and checks with them."""
     approval: ApprovalOut | None = None
     """Only on an approval step (#52)."""
     clashes: list[ClashOut] = []
@@ -435,9 +440,19 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
     if guarded:  # read first: whatever is saved from here on is newer
         async with ctx.db.connect() as conn:
             held = await tasks.newest(conn, view.case.id, guarded)
-    if seeds and made_up is None:
-        found = await tasks.shown_values(ctx, view.case.id, sorted(set(seeds.values())), defs)
+    reads = tasks.read_elsewhere(view.form) - unsure
+    given: dict[str, Any] = {}
+    locked: dict[str, Any] = {}
+    needs = {*seeds.values(), *tasks.starts_from(view.form), *reads}
+    if needs and made_up is None:
+        async with ctx.db.connect() as conn:
+            found = await tasks.latest_values(conn, view.case.id, sorted(needs))
+        if returned.on_return(view) == "empty":  # not with what this step was given before
+            found = {k: v for k, v in found.items() if k not in view.form["schema"]["properties"]}
         prefill = {k: found[src] for k, src in seeds.items() if isinstance(found.get(src), list)}
+        opens, locked = tasks.starting(view.form, found, unsure)
+        prefill |= opens
+        given = {k: found[k] for k in sorted(reads & found.keys())}
     asked = draft = None
     came = returned.Returned()
     if made_up is None:
@@ -450,6 +465,7 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
         draft = await step_drafts.for_view(ctx, uid, view)
         if draft is not None:  # issue 478: over both, a cleared field stays cleared
             prefill = {k: v for k, v in (prefill | draft.values).items() if v is not None}
+        prefill |= locked  # issue 475: over whatever was saved or answered before
         if not view.editable or (draft is not None and not draft.visible):  # read-only: by name
             prefill = await returned.named(ctx, view, prefill)
     # an answer the form opens with that isn't the case's newest (an earlier round's, a
@@ -475,6 +491,7 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
         seen[tasks.UNNAMED] = known[min(secret)]
     # the form key is the step id (`zm:<id>`; preview tasks carry only that)
     step = approvals.step_of(view.release.workflow, view.form_key)
+    form = tasks.with_locked(view.form, locked)
     approval = None
     if step is not None:
         wf = view.release.workflow
@@ -513,12 +530,13 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
         case=CaseOut(**view.case.__dict__),
         editable=editable,
         read_only_reason=tasks.UNSAVED if saving else paused or view.read_only_reason,
-        form=FormOut(**(uniques.marked(view.form, view.unique) if editable else view.form)),
+        form=FormOut(**(uniques.marked(form, view.unique) if editable else form)),
         show=show,
         show_labels=tasks.field_labels(view.release.workflow, fields),
         show_types=tasks.field_types(view.release.workflow, fields),
         show_units=tasks.field_units(view.release.workflow, fields),
         prefill=prefill,
+        given=given,
         approval=approval,
         clashes=clashes,
         seen=seen,

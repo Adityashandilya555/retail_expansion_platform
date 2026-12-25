@@ -29,6 +29,7 @@ def field(key: str, type_: str, label: str, required: bool = True) -> Op:
     empty: Doc = {
         "template_rows": [],
         "seed_from": "",
+        "default_from": None,
         "formula": "",
         "help": "",
         "unit": "",

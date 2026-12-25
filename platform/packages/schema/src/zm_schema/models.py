@@ -1056,6 +1056,10 @@ class Approval(_Model):
     """Approvers in order; each can approve, reject (if allowed) or send back."""
     allow_self: bool = False
     """Whoever submitted the task may approve it too (#217); off: separation of duties."""
+    if_all_barred: Literal["allow_with_reason"] | RoleApprover | DeptLevel | None = None
+    """Issue 503: when everyone who could take an approval step did the work themselves or decided
+    another step of it: a role or a level gets the step too, or `allow_with_reason` lets whoever did
+    the work decide with a written reason. Null: it waits for a client admin."""
     send_back_to: str | list[str] | None = None
     """Where Send back goes: a task of the stage (default: the approved task itself), or several
     (#52, S3-D6), each a choice the approver makes (outcome `send_back__<task>`)."""
@@ -1177,6 +1181,10 @@ class StartCase(_Model):
     """Child start-form field <- field of this case filled before the step."""
     wait: bool = False
     """True: the stage waits until the opened case ends, then routes on `<step>_result`."""
+    limit: Annotated[int, Field(ge=1, le=100)] | None = None
+    """At most this many cases of `flow` in one chain of cases that open each other (issue 487);
+    needed where flows do. Past it the step opens none and the case goes on; with `wait` its result
+    is `withdrawn`."""
 
 
 class TimeoutTo(_Model):
@@ -1751,6 +1759,9 @@ class Stage(_Model):
     """Its steps, in order. Empty only in a draft (issue 536): Publish refuses a stage with none."""
     sla_days: Annotated[int, Field(ge=1)] | None = None
     """Days a case may spend in this stage; longer shows it as overdue (S2-29)."""
+    sla_count: Literal["calendar", "working"] = "calendar"
+    """Issue 520: what `sla_days` counts, as a step's `sla.count`: every day, or the client's
+    working days (`org.calendar`, holidays skipped)."""
     run_if: Condition | None = None
     """The stage runs only when this holds (#216); else it is skipped (result `skipped`) and its
     successors go on, unless `if_not_met` says to wait or to reject the case. It reads what the
@@ -1963,7 +1974,13 @@ class Flow(_Model):
     schedule: Schedule | None = None
     """Cases of this flow start by themselves, every period (issue 246)."""
     statuses: list[StatusDef] = []
-    """The business statuses a case of this flow passes through, set by `sets_status` (#231)."""
+    """The business statuses a case of this flow passes through, set by `sets_status` (#231), the
+    lowest rank first."""
+    status_from: Literal["last_change", "highest_rank", "per_department"] = "highest_rank"
+    """Which status a case shows when several departments set one (issue 465). `highest_rank`: the
+    one furthest down `statuses`; a lower one set later doesn't replace it, until a repair moves or
+    reopens the case. `last_change`: the last one set. `per_department`: the last one of each
+    department, side by side; its main status is the highest rank."""
     controls: FlowControls | None = None
     """Withdraw, hold and close a running case (issue 220, issue 526). Unset: none of them."""
     notify: list[NotifyRule] | None = None
@@ -2007,16 +2024,18 @@ class DocumentRule(_Model):
 
 
 DateBound = Annotated[str, StringConstraints(pattern=r"^(today|[+-]?P\d{1,4}[DWMY])$")] | FieldRef
-"""`today`, an offset from today (`P30D`, `-P1Y`: days, weeks, months or years) or `{field}`, a
-date field of the same form."""
+"""`today`, an offset from today (`P30D`, `-P1Y`: days, weeks, months or years) or `{field}`,
+another date field: of the same form, or one an earlier step surely fills."""
+NumberBound = Number | FieldRef
+"""A number or `{field}`, another number field (a computed one too), as for a date."""
 
 
-class FieldValidate(_Model):
-    """Checks on a value (#221), in the form and, authoritatively, in the API."""
+class ValueChecks(_Model):
+    """Checks on one value: a field's, or a table column's in each row."""
 
-    min: Number | None = None
+    min: NumberBound | None = None
     """number, currency, percent: the least value."""
-    max: Number | None = None
+    max: NumberBound | None = None
     min_length: Annotated[int, Field(ge=0, le=10000)] | None = None
     """text, textarea: the fewest characters."""
     max_length: Annotated[int, Field(ge=1, le=10000)] | None = None
@@ -2027,7 +2046,32 @@ class FieldValidate(_Model):
     """date: the earliest day."""
     max_date: DateBound | None = None
     message: Text | None = None
-    """What a value that fails `pattern` is told, e.g. "Enter a 15-character GSTIN"."""
+    """What a value that fails `pattern` (or `must_be`) is told, e.g. "Enter a 15-character
+    GSTIN"."""
+
+
+class ColumnChecks(_Model):
+    """A table's checks on each of its rows (issue 479), by column."""
+
+    label: ValueChecks | None = None
+    """A text: `min_length`, `max_length`, `pattern` with its `message`."""
+    amount: ValueChecks | None = None
+    """A number: `min`, `max`."""
+
+
+class FieldValidate(ValueChecks):
+    """Checks on a value (#221), in the form and, authoritatively, in the API."""
+
+    must_be: Annotated[list[str], Field(min_length=1)] | None = None
+    """The answers it accepts (issue 479); the field is required, now or by a rule. yes_no: `yes`
+    or `no`. select: option ids. checklist: what every item is answered, of `yes`, `no`, `na`
+    (`["yes"]`: all ticked). multi_select: the options that must be ticked. On a step with decision
+    buttons it holds for every button, one that rejects included."""
+    min_rows: Annotated[int, Field(ge=1, le=1000)] | None = None
+    """line_items: the fewest rows, once it has any: an optional table may still be left empty, so
+    make the field `required` too when there must be some."""
+    columns: ColumnChecks | None = None
+    """line_items: checks on each row's label and amount."""
 
 
 class PickFrom(_Model):
@@ -2138,6 +2182,17 @@ class OptionsFrom(_Model):
     option's id), and the API checks it against the list's active rows at submit."""
 
 
+class DefaultFrom(_Model):
+    """Where a field's value starts from (issue 475)."""
+
+    field: str
+    """A field of its kind that an earlier step fills."""
+    edit: Literal["editable", "locked"] = "editable"
+    """`editable`: the form opens with that field's latest value, and it may be changed. `locked`:
+    it is that value, as it stands when the step is submitted; while the case has none, it is
+    filled in by hand. Not for a user field, nor one with `options_from` or `validate`."""
+
+
 class FieldDef(_Model):
     type: FieldType
     label: Text
@@ -2149,9 +2204,14 @@ class FieldDef(_Model):
     seed_from: str | None = None
     """line_items: an earlier line_items field whose rows (labels and amounts) a new list starts
     with, when the case has it; else `template_rows`."""
+    default_from: DefaultFrom | None = None
+    """Starts from the latest value of another field, one an earlier step fills (issue 475). Not
+    for line_items (`seed_from`), lookups, documents, computed and info fields."""
     formula: Annotated[str, StringConstraints(min_length=1, max_length=500)] | None = None
-    """computed: arithmetic over this form's number, currency, percent and computed fields and
-    `sum(<line_items field>)` (zm_schema.formula); the API computes it on start and submit."""
+    """computed: arithmetic over number, currency, percent and computed fields and
+    `sum(<line_items field>)` (zm_schema.formula), of its form or filled by an earlier step (issue
+    475). The API computes it on start and submit, and again when a step it reads is submitted
+    again."""
     since: Annotated[int, Field(ge=1)] | None = None
     """Release version that added the field (additive versioning, S2-25); publish sets it."""
     required_from_version: Annotated[int, Field(ge=1)] | None = None
@@ -2369,6 +2429,10 @@ class Kpi(_Model):
     page's."""
     flow: str | None = None
     """Only this flow's cases; null: every flow's."""
+    status: str | None = None
+    """`open` and `overdue` only: just the cases whose business status is this one (issue 465)."""
+    status_of: str | None = None
+    """Whose `status`: a department's key; null: the case's main status."""
     per: Literal["month", "week"] | None = None
     """A series of one point per month or week over the range; null: the value only."""
     compare: Literal["previous_period"] | None = None
