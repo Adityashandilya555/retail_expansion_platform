@@ -9,8 +9,9 @@ from unittest.mock import patch
 
 import pytest
 
-from zm_schema import validate
+from zm_schema import WorkflowV1, validate
 from zm_schema.forms import _bound, limits_from, misfits, pattern_problem, submission_errors
+from zm_schema.semantics import limit_warnings
 
 WF = json.loads(
     (Path(__file__).parents[2] / "compiler" / "tests" / "fixtures" / "form_rules.json").read_text()
@@ -103,6 +104,29 @@ def test_a_limit_names_another_field_of_its_kind(
 ) -> None:
     found = errors(lambda d: d["fields"][field].update(validate={bound: {"field": ref}}))
     assert f"fields.{field}.validate.{bound}.field: {why}" in found
+
+
+def test_limits_no_value_fits_are_warned_of_only_when_that_is_certain() -> None:
+    """0advia on #622: the check of `min` against `max` compared two plain numbers only."""
+
+    def said(least: Any, most: Any, **checks: Any) -> list[str]:
+        doc = json.loads(json.dumps(WF))
+        for key, own in (("least", least), ("most", most)):
+            doc["fields"][key] = {"type": "number", "label": key, "validate": own}
+        doc["fields"]["turnover"]["validate"] = checks
+        wf = WorkflowV1.model_validate(doc, context={"structural_only": True})
+        return [str(w) for w in limit_warnings(wf)]
+
+    least, most = {"field": "least"}, {"field": "most"}
+    [w] = said({"min": 200}, None, min=least, max=100)
+    assert w.startswith("fields.turnover.validate.min") and "at least 200" in w
+    assert len(said(None, {"max": 100}, min=200, max=most)) == 1
+    assert len(said({"min": 200}, {"max": 100}, min=least, max=most)) == 1
+    # may still leave one: an ordinary set-up, said nothing of
+    assert said(None, None, min=least, max=100) == []
+    assert said({"max": 500}, {"min": 1}, min=least, max=most) == []
+    assert said({"min": 100}, None, min=least, max=100) == []
+    assert said({"min": 200}, None, min=least) == []
 
 
 def test_a_limit_from_an_earlier_step(minimal: dict[str, Any]) -> None:

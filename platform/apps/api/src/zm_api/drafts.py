@@ -60,6 +60,7 @@ from zm_schema.missing import MAY_BE_EMPTY, missing_values
 from zm_schema.models import Decision, FieldType, ForEachBlock, Parallel, RuleStep
 from zm_schema.semantics import (
     Place,
+    limit_warnings,
     page_warnings,
     stage_items,
     stage_tasks,
@@ -675,6 +676,7 @@ async def draft_warnings(ctx: ClientContext) -> list[FieldError]:
         watch_warnings(wf)
         + start_rule_warnings(wf)
         + page_warnings(wf)
+        + limit_warnings(wf)
         + missing_values(wf)
         + gap_errors(wf)
     )

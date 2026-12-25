@@ -3722,6 +3722,28 @@ def _reads(node: Any, doc: WorkflowV1) -> set[str]:
     return out
 
 
+def limit_warnings(doc: WorkflowV1) -> list[Error]:
+    """Issue 480: a number's limits that leave no value, whatever the fields they name hold: the
+    least a field's own `min` lets it be is more than the greatest the other limit can be. Only
+    what is certain is said; two plain numbers are an error already. Advice, not an error."""
+
+    def edge(bound: object, name: str) -> float | None:
+        if isinstance(bound, FieldRef):
+            other = doc.fields.get(bound.field)
+            bound = getattr(other.validate_, name) if other and other.validate_ else None
+        return bound if isinstance(bound, int | float) else None
+
+    out: list[Error] = []
+    for key, f in doc.fields.items():
+        if f.validate_ is None or not {"min", "max"} & limits_from(f.validate_).keys():
+            continue
+        low, high = edge(f.validate_.min, "min"), edge(f.validate_.max, "max")
+        if low is not None and high is not None and low > high:
+            msg = f"no value fits '{key}': its min is at least {low:g}, its max at most {high:g}"
+            out.append(Error(join("fields", key, "validate.min"), msg))
+    return out
+
+
 STAGE_SHORT = 12
 """The longest `Stage.short`: a longer name with no short one crowds a case card's stage strip."""
 
