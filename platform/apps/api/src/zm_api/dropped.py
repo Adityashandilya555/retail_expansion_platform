@@ -344,6 +344,9 @@ async def change_flow(
                 ),
                 {"f": flow_key, "v": release.version, "c": case.id},
             )
+            await conn.execute(  # the old flow's (issue 465)
+                text("delete from app.case_statuses where case_id = :c"), {"c": case.id}
+            )
             # its values count under the new flow's unique rules (#481), or the move is refused
             await conn.execute(
                 text("delete from app.unique_values where case_id = :c"), {"c": case.id}

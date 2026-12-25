@@ -121,6 +121,7 @@ export const sampleUi: AppUi = {
       unique_fields: [],
       start_form: null,
       statuses: [],
+      status_from: "highest_rank",
       document_fields: [
         { key: "loi_file", label: "Signed LOI", type: "document" },
         { key: "dd_report", label: "DD report", type: "document" },
@@ -191,6 +192,7 @@ function row(code: string, site: string, city: string, states: StageOut["state"]
     on_hold: false,
     hidden: [],
     holders: [],
+    statuses: [],
     created_at: AT,
     release_version: 1,
     ...over,

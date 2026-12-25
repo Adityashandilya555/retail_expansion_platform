@@ -358,6 +358,8 @@ LABELS: dict[str, str] = {
     "stat": "summed up by",
     "state": "state",
     "status": "status",
+    "status_from": "which status shows",
+    "status_of": "whose status",
     "statuses": "case statuses",
     "step": "step",
     "steps": "steps",

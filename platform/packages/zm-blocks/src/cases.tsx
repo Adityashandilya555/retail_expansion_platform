@@ -222,18 +222,28 @@ export function FieldValue({ flow, field, value, property, type, unit, caseCode 
 }
 
 /** A flow's cases (`GET /app/cases`): case_table and kpi_strip on one page share this request.
- * `truncated`: more matched than the newest 500 the API sends, so counts over `rows` are minimums. */
-export function useCases(flow: string | undefined, status?: string | null, enabled = true) {
+ * `truncated`: more matched than the newest 500 the API sends, so counts over `rows` are minimums.
+ * `statusOf`: whose business status `status` is, a department's (`*`: any one's) instead of the main one. */
+export function useCases(flow: string | undefined, status?: string | null, enabled = true, statusOf?: string) {
   const api = useBlocksApi();
   return useQuery({
     enabled,
-    queryKey: ["app", "cases", flow ?? null, status ?? null],
+    queryKey: ["app", "cases", flow ?? null, status ?? null, (status && statusOf) || null],
     queryFn: async () => {
-      const { data, response } = await api.GET("/app/cases", { params: { query: { flow, status_key: status ?? undefined } } });
+      const { data, response } = await api.GET("/app/cases", { params: { query: { flow, status_key: status ?? undefined, status_of: status ? statusOf : undefined } } });
       if (!data) throw new Error(`GET /app/cases answered ${response.status}`);
       return { rows: data, truncated: response.headers.get("X-Truncated") === "true" };
     },
   });
+}
+
+/** The business statuses a case shows (issue 465): department `of`'s own, else each department's ("Design:
+ * Drawings") when the flow shows them side by side, else its main one. */
+export function businessStatuses(c: CaseRow, flow: Flow | undefined, of?: string): string[] {
+  const own = c.statuses ?? [];
+  if (of) return own.filter((s) => s.department === of).map((s) => s.label);
+  if (flow?.status_from === "per_department" && own.length > 0) return own.map((s) => `${s.name}: ${s.label}`);
+  return c.status_label ? [c.status_label] : [];
 }
 
 /** Whole days since `at`, without the seconds the case stood still (archived while it ran, issue 555, or on hold, issue 521). */

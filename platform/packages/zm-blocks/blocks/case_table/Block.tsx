@@ -23,6 +23,7 @@ import {
   stagesOf,
   startFieldText,
   tileKey,
+  businessStatuses,
   tileOf,
   trackerStages,
   useCases,
@@ -36,8 +37,8 @@ import { StartCase } from "../../src/StartCase";
 // the cards view (S3-40) loads only when a page asks for it
 const CaseCards = lazy(() => import("./CaseCards").then((m) => ({ default: m.CaseCards })));
 
-/** `props` as manifest.v4.json allows them (v1 has no `tabs`, v2 no `view` or `subtitle_fields`, v3 no
- * `filters`; the renderer has already validated them). */
+/** `props` as manifest.v5.json allows them (v1 has no `tabs`, v2 no `view` or `subtitle_fields`, v3 no
+ * `filters`, v4 no `status_of`; the renderer has already validated them). */
 type Props = {
   flow?: string;
   columns?: string[];
@@ -46,6 +47,7 @@ type Props = {
   view?: "table" | "cards";
   subtitle_fields?: string[];
   filters?: string[];
+  status_of?: string;
 };
 
 /** What a `filters` dropdown (v4, issue 256) matches a case's field by: a lookup's pick by its id,
@@ -85,7 +87,8 @@ function sortable(flow: FlowOf, key: string, value: unknown): number | string {
  * kpi_strip tiles count them; the stage filter (`?stage=`) is chips with counts for a short flow and
  * a searchable Stage dropdown of the stages holding the tab's cases for a long one; a case counts
  * and filters under every stage it is open in (parallel lanes). The `status_label` column
- * and a status Select (`?status=<key>`) show the business status (S3-33). A kpi_strip tile picked in
+ * and a status Select (`?status=<key>`) show the business status (S3-33): what the flow's `status_from` shows, or the
+ * department `status_of` names (issue 465). A kpi_strip tile picked in
  * the URL (`?kpi=`, #94) shows the cases it counts instead of the tab and stage filter, so the table
  * and the tile agree; the table's own `stages` still apply. A picked `kpi` tile (issue 458) shows the cases the API
  * says it counts, and how many of them aren't here. A user who may start the flow gets
@@ -103,13 +106,14 @@ export function CaseTable({ props, ui }: BlockProps) {
     view = "table",
     subtitle_fields: subtitleFields = [],
     filters = [],
+    status_of: statusOf,
   } = props as Props;
   const columns = chosen ?? ["code", "title", "stage", "status", "open_tasks"];
   const flow = flowOf(ui, flowKey);
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const [search, setSearch] = useState("");
-  const cases = useCases(flow?.key, params.get("status"));
+  const cases = useCases(flow?.key, params.get("status"), true, statusOf ?? (flow?.status_from === "per_department" ? "*" : undefined));
   const asked = kpiTileOf(params.get("kpi"));
   const kpis = useKpis(asked ? [asked.kpi] : [], asked?.view, true);
   if (!flow) throw new Error("the release has no flow");
@@ -260,6 +264,7 @@ export function CaseTable({ props, ui }: BlockProps) {
     return days > 0 && <Text size="xs" c="dimmed">{`+ ${days} paused`}</Text>;
   };
   const order = (c: CaseRow) => flow.stages.findIndex((s) => s.key === currentStage(c)?.key);
+  const ownerName = all.flatMap((c) => c.statuses ?? []).find((s) => s.department === statusOf)?.name;
   const known: Record<string, Column<CaseRow>> = {
     code: { key: "code", header: "Code", render: (c) => <Code style={{ whiteSpace: "nowrap" }}>{c.code}</Code>, sortValue: (c) => c.code },
     title: { key: "title", header: label, render: (c) => c.title, sortValue: (c) => c.title },
@@ -280,7 +285,23 @@ export function CaseTable({ props, ui }: BlockProps) {
       render: (c) => <CaseStatus c={c} flow={flow} />,
       sortValue: (c) => c.status,
     },
-    status_label: { key: "status_label", header: "Business status", render: (c) => c.status_label ?? "—", sortValue: (c) => c.status_label ?? "" },
+    status_label: {
+      key: "status_label",
+      header: statusOf ? `${ownerName ?? "Business"} status` : "Business status",
+      render: (c) => {
+        const said = businessStatuses(c, flow, statusOf);
+        return said.length > 0 ? (
+          <Stack component="span" gap={2}>
+            {said.map((x) => (
+              <span key={x}>{x}</span>
+            ))}
+          </Stack>
+        ) : (
+          "—"
+        );
+      },
+      sortValue: (c) => businessStatuses(c, flow, statusOf).join(", "),
+    },
     age: { key: "age", header: "Days in stage", align: "right", render: (c) => <><Num value={daysIn(c)} />{onHold(c)}</>, sortValue: (c) => daysIn(c) ?? -1 },
     open_tasks: { key: "open_tasks", header: "Open tasks", align: "right", render: (c) => <Num value={c.open_tasks} />, sortValue: (c) => c.open_tasks },
     my_tasks: { key: "my_tasks", header: "My tasks", align: "right", render: (c) => <Num value={c.my_tasks} />, sortValue: (c) => c.my_tasks },

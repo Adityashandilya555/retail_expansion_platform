@@ -92,6 +92,7 @@ def test_s3_40_presentation_blocks_name_stages_and_kpis_of_the_document(
                 {"block": "trend_chart", "props": {"measure": {"stage_done": "gone"}}},
                 {"block": "trend_chart", "props": {"measure": {"kpi": "nope"}}},
                 {"block": "case_table", "props": {"subtitle_fields": ["site_name"]}},
+                {"block": "case_table", "props": {"status_of": "ghosts"}},
             ],
         },
     }
@@ -105,6 +106,8 @@ def test_s3_40_presentation_blocks_name_stages_and_kpis_of_the_document(
         f"apps.pages[0].regions.main[0].props.measure.stage_done: {main}:"
         f" 'gone' is not a stage of flow '{flow}'",
         f"apps.pages[0].regions.main[1].props.measure.kpi: {main}: 'nope' is not a KPI",
+        "apps.pages[0].regions.main[3].props.status_of: page 'home', region 'main': block"
+        " 'case_table': 'ghosts' is not a department",
     ]
     home["regions"]["hero"][0]["props"]["tiles"] = [{"kind": "in_stage", "stage": stages[0]}]
     home["regions"]["main"] = [

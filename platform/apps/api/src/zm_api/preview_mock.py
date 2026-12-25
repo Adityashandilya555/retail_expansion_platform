@@ -357,6 +357,16 @@ class MockTask:
     """Its candidate groups, as the engine holds them for its case."""
 
 
+@dataclass(frozen=True)
+class MockStatus:
+    """A business status the case was given: a department's, or its main one (None)."""
+
+    at: datetime
+    department: str | None
+    key: str
+    label: str
+
+
 @dataclass
 class MockCase:
     code: str
@@ -371,8 +381,12 @@ class MockCase:
     events: list[cases.Event] = field(default_factory=list)
     involved: frozenset[UUID] = frozenset()
     """Who started it, submitted in it or holds a step of it: an `own` scope's cases."""
-    status_key: str | None = None
-    """Its business status (#231), where the flow has them and something in the case set one."""
+    statuses: list[MockStatus] = field(default_factory=list)
+
+    @property
+    def status_key(self) -> str | None:
+        """Its business status (#231), where something in the case set one."""
+        return next((s.key for s in reversed(self.statuses) if s.department is None), None)
 
 
 @dataclass(frozen=True)
@@ -684,29 +698,27 @@ def _ending(workflow: Mapping[str, Any], step: Mapping[str, Any]) -> str | None:
     return next((o["id"] for o in step.get("outcomes") or [] if o.get("to") in ends_at), None)
 
 
-def _business_status(
+def _statuses(
     workflow: Mapping[str, Any],
     flow: Mapping[str, Any],
     stages: list[Mapping[str, Any]],
     plan: _Plan,
     events: list[cases.Event],
-) -> str | None:
-    """The status the case shows: the last one its stages' starts and ends and its submitted steps
-    set, as live (`notifications.effects` and the worker's stage edges).
+) -> list[MockStatus]:
+    """The statuses its stages' starts and ends and its submitted steps set, by the live rule
+    (`notifications.effects`, the worker's stage edges, and issue 465 for whose each is).
     shortcut: a mock step has no outcome, so each is taken to have gone on (an approval approved,
     the first button that goes on to a later step); in the stage a case closed in, the last one
     that can end the case did, and those after it never came. Watch and cleanup steps set none."""
-    if not flow.get("statuses"):
-        return None
     submitted = {e.task: e.at for e in events if e.kind == "submitted"}
-    sets: list[tuple[datetime, str]] = []
+    sets: list[tuple[datetime, str | None, str | None]] = []
     for s in stages:
         k = s["key"]
         if k not in plan.start:
             continue
-        edges = s.get("sets_status") or {}
+        edges, own = s.get("sets_status") or {}, s.get("department")
         at = plan.at(plan.start[k])
-        found = [(at, edges.get("start"))]
+        sets.append((at, own, edges.get("start")))
         steps = [
             step for t in tasks_in(s.get("tasks")) for step in (t, *_approval_steps(workflow, t))
         ]
@@ -732,11 +744,21 @@ def _business_status(
                 continue
             at = max(at, submitted[step["id"]])  # a stage's steps follow each other
             does = notifications.effects(workflow, flow["key"], step["id"], outcome)
-            found.append((at, does.status))
+            whose = notifications.department_of(workflow, flow["key"], step["id"])
+            sets.append((at, whose, does.status))
         if k in plan.end and k != plan.closed:
-            found.append((plan.at(plan.end[k]), edges.get("end")))
-        sets += [(t, key) for t, key in found if key]
-    return sorted(sets, key=lambda x: x[0])[-1][1] if sets else None
+            sets.append((plan.at(plan.end[k]), own, edges.get("end")))
+    out: list[MockStatus] = []
+    main: str | None = None
+    for at, whose, key in sorted(sets, key=lambda x: x[0]):
+        label = notifications.status_label(workflow, flow["key"], key) if key else None
+        if key is None or label is None:
+            continue
+        if main not in (notifications.outranked_by(workflow, flow["key"], key) or ()):
+            main = key
+            out.append(MockStatus(at, None, key, label))
+        out.append(MockStatus(at, whose, key, label))
+    return out
 
 
 def _case(
@@ -794,8 +816,8 @@ def _case(
         initiator=initiator,
         open=open_steps,
         events=[created_event, *events],
+        statuses=_statuses(workflow, flow, stages, plan, events),
         involved=frozenset(involved),
-        status_key=_business_status(workflow, flow, stages, plan, events),
     )
 
 
@@ -825,7 +847,11 @@ def _facts(workflow: Mapping[str, Any], found: list[MockCase]) -> kpis.Facts:
             if s.started_at is not None:
                 end_state = {"done": "completed", "closed": "closed"}.get(s.state)
                 runs.append(kpis.Run(c.code, c.flow, s.key, s.started_at, s.ended_at, end_state))
-    return kpis.Facts(spans, runs, values=values)
+    statuses: dict[tuple[str, str | None], list[tuple[datetime, str]]] = {}
+    for c in found:
+        for x in c.statuses:
+            statuses.setdefault((c.code, x.department), []).append((x.at, x.key))
+    return kpis.Facts(spans, runs, values=values, statuses=statuses)
 
 
 def _make(

@@ -1,8 +1,8 @@
 """Case status and notifications (#231), the API side.
 
 A case's business status (`app.cases.status_*`) is set here when a decision commits and by the
-worker for a stage's start and end (`zm_worker.notify`); an update applies only if it isn't older
-than the one standing (`set_case_status`), so a late worker read never overwrites a newer set here.
+worker for a stage's start and end (`zm_worker.notify`); each counts from when it happened
+(`set_case_status`), so a late worker read never overwrites a newer set here.
 
 Everything worth telling someone goes through `app.events`, an outbox unique by `dedupe`: the
 commit emits `approved`, `rejected`, `sent_back` and `status_changed:<key>` inside its own
@@ -13,7 +13,7 @@ told. The worker turns events into `app.notifications` rows (the bell
 and the mail), by the release's `Flow.notify` rules. This module also serves the bell.
 """
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -54,6 +54,25 @@ def status_label(workflow: Mapping[str, Any], flow_key: str, key: str) -> str | 
     flow = next((f for f in workflow.get("flows", []) if f["key"] == flow_key), None)
     found = next((s for s in (flow or {}).get("statuses", []) if s["key"] == key), None)
     return None if found is None else found["label"]
+
+
+def outranked_by(workflow: Mapping[str, Any], flow_key: str, key: str) -> list[str] | None:
+    """The statuses `key` doesn't replace as a case's main one: those of a higher rank, further down
+    the flow's `statuses` (issue 465); None when the last one set shows, whatever its rank."""
+    flow = tasks._flow(workflow, flow_key) or {}
+    if flow.get("status_from") == "last_change":
+        return None
+    order = [s["key"] for s in flow.get("statuses", [])]
+    return order[order.index(key) + 1 :] if key in order else []
+
+
+def department_of(workflow: Mapping[str, Any], flow_key: str, task_def_key: str) -> str | None:
+    """Whose work a task's status is about (issue 465): the department doing the task, whoever
+    approves it; for one a role or a person does, its stage's."""
+    task = _task(workflow, flow_key, task_def_key.partition("__appr_")[0])
+    stage = tasks.stage_of(workflow, task_def_key) or {}
+    own = ((task or {}).get("performer") or {}).get("department")
+    return own or stage.get("department")
 
 
 def _task(workflow: Mapping[str, Any], flow_key: str, task_id: str) -> dict[str, Any] | None:
@@ -165,18 +184,103 @@ async def emit(
     return new is not None
 
 
+def in_main_history(
+    key: str,
+    at: datetime,
+    over: Sequence[str] | None,
+    given: Sequence[tuple[int, str, datetime]],
+    repairs: Sequence[datetime],
+) -> tuple[list[int], bool] | None:
+    """Where a status set `at` belongs among a case's main ones, whenever it is read (issue 465).
+    `given`: those so far (id, key, at), oldest first; `over`: `outranked_by`; `repairs`: when the
+    case was moved or reopened, each of which starts the ranking afresh. None: a higher rank stood
+    then. Else the ids of the later ones it outranks, and whether it is the last one now."""
+    since = max((r for r in repairs if r <= at), default=None)
+    until = min((r for r in repairs if r > at), default=None)
+    stood = [k for _, k, t in given if t <= at and (since is None or t >= since)]
+    if stood and stood[-1] in (over or ()):
+        return None
+    later = [(i, k, t) for i, k, t in given if t > at]
+    beaten = [
+        i
+        for i, k, t in later
+        if over is not None and k not in (key, *over) and (until is None or t < until)
+    ]
+    return beaten, len(beaten) == len(later)
+
+
 async def set_case_status(
-    conn: AsyncConnection, case_id: UUID, key: str, label: str, at: datetime
+    conn: AsyncConnection,
+    case_id: UUID,
+    workflow: Mapping[str, Any],
+    flow_key: str,
+    key: str,
+    label: str,
+    at: datetime,
+    department: str | None,
 ) -> bool:
-    """Show the case as `label`, unless a newer status stands (`status_at` after `at`)."""
-    done = await conn.execute(
-        text(
-            "update app.cases set status_key = :k, status_label = :l, status_at = :at"
-            " where id = :c and (status_at is null or status_at <= :at)"
-        ),
-        {"k": key, "l": label, "at": at, "c": case_id},
+    """`department`'s work gave the case the status `label` at `at`, however late it is read:
+    whether what the case shows changed, which with `per_department` is that department's own
+    status. Its main statuses are kept as if each had been read in time (`in_main_history`); a
+    department's own is always its last (issue 465)."""
+    values = {"k": key, "l": label, "at": at, "c": case_id}
+    row = text(
+        "insert into app.case_statuses (case_id, department, key, label, at)"
+        " values (:c, :d, :k, :l, :at)"
     )
-    return bool(done.rowcount)
+    # one at a time per case; not `for update`, which a parallel step's new rows would block
+    await conn.execute(
+        text("select 1 from app.cases where id = :c for no key update"), {"c": case_id}
+    )
+    given = await conn.execute(
+        text(
+            "select id, key, at from app.case_statuses where case_id = :c and department is null"
+            " order by at, id"
+        ),
+        {"c": case_id},
+    )
+    repairs = await conn.execute(
+        text("select at from app.case_repairs where case_id = :c and action <> 'skip'"),
+        {"c": case_id},
+    )
+    placed = in_main_history(
+        key,
+        at,
+        outranked_by(workflow, flow_key, key),
+        [(r.id, r.key, r.at) for r in given],
+        [r.at for r in repairs],
+    )
+    beaten, shows = placed or ([], False)
+    if beaten:
+        await conn.execute(
+            text("delete from app.case_statuses where id = any(:ids)"), {"ids": beaten}
+        )
+    if placed is not None:
+        await conn.execute(row, values | {"d": None})
+    if shows:
+        await conn.execute(
+            text(
+                "update app.cases set status_key = :k, status_label = :l, status_at = :at"
+                " where id = :c"
+            ),
+            values,
+        )
+    if department is None:
+        return shows
+    flow = tasks._flow(workflow, flow_key) or {}
+    if flow.get("status_from") == "per_department":
+        # its last one, ordered as `cases.department_statuses` reads it
+        found = await conn.execute(
+            text(
+                "select key, at from app.case_statuses where case_id = :c and department = :d"
+                " order by at desc, id desc limit 1"
+            ),
+            {"c": case_id, "d": department},
+        )
+        last = found.one_or_none()
+        shows = last is None or (last.at <= at and last.key != key)
+    await conn.execute(row, values | {"d": department})
+    return shows
 
 
 async def record_commit(
@@ -218,7 +322,16 @@ async def record_commit(
     if (
         found.status
         and label is not None
-        and await set_case_status(conn, case_id, found.status, label, at)
+        and await set_case_status(
+            conn,
+            case_id,
+            workflow,
+            flow_key,
+            found.status,
+            label,
+            at,
+            department_of(workflow, flow_key, task_def_key),
+        )
     ):
         kinds.append(f"status_changed:{found.status}")
     for kind in kinds:
