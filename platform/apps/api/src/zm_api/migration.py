@@ -1967,18 +1967,27 @@ async def get_repair_stages(
     return await repair.stages(ctx, code)
 
 
+@routes.get(REPAIR + "/steps")
+async def get_repair_steps(
+    client_id: UUID, code: str, ctx: OwnedClient, owner: OwnerCtx
+) -> list[repair.RepairStepOut]:
+    """The steps of the case a repair can reopen now, one by one."""
+    return await repair.steps(ctx, owner.owner_id, "owner", code)
+
+
 @routes.get(REPAIR + "/preview")
 async def get_repair_preview(
     client_id: UUID,
     code: str,
     ctx: OwnedClient,
     owner: OwnerCtx,
-    action: Literal["move", "skip", "reopen"],
+    action: repair.Action,
     stage: str,
     branches: Annotated[list[str] | None, Query()] = None,
+    step: str | None = None,
 ) -> repair.RepairPreviewOut:
     """What a repair would cancel and start; changes nothing."""
-    return await repair.preview(ctx, owner.owner_id, "owner", code, action, stage, branches)
+    return await repair.preview(ctx, owner.owner_id, "owner", code, action, stage, branches, step)
 
 
 @routes.post(REPAIR)

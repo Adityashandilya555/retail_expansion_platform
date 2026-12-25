@@ -796,6 +796,12 @@ export interface StageRef {
    * or skipped).
    */
   needs?: "success" | "ended";
+  /**
+   * What a repair back to that stage does to this one, once started (issue 550). Null: this
+   * stage is cancelled and runs again after it; one with a gate of its own (it waits for a step or
+   * an `any`, or has `if_not_met`) keeps going, as `keep_going`.
+   */
+  if_reopened?: ("keep_going" | "pause" | "restart") | null;
 }
 /**
  * A milestone (#409): a step of another stage of the flow, in a stage's `after`. The stage
@@ -812,6 +818,10 @@ export interface StepRef {
    * rejected step holds nothing up.
    */
   needs?: "success" | "ended";
+  /**
+   * What reopening that step does to this stage, once started (issue 550); null: `keep_going`.
+   */
+  if_reopened?: ("keep_going" | "pause" | "restart") | null;
 }
 /**
  * Several triggers in an `after`, of which some are enough (issue 547): `{any: [a, b]}`, any
@@ -1032,6 +1042,12 @@ export interface Approval {
    * `{to: <task>}` sends it back to a task of the stage.
    */
   on_reject?: ("reject_case" | "close_case" | "end_stage") | RejectTo;
+  /**
+   * What happens to an approval already given when a repair reopens the step, or an earlier one
+   * it follows (issue 550): `re_approve` asks for it again; `keep` lets it stand. A repair of the
+   * whole stage always asks again.
+   */
+  if_reopened?: "re_approve" | "keep";
   /**
    * Applies to every approval step of the chain (#219) without an `sla` of its own.
    */

@@ -205,6 +205,15 @@
           "default": "reject_case",
           "description": "What a reject does (#216): `reject_case` (issue 552; the default since v8, `close_case`\nbefore) ends the whole case as rejected; `close_case` ends it as closed, a neutral stop;\n`end_stage` ends this stage with the result `rejected` (later stages decide with `run_if`);\n`{to: <task>}` sends it back to a task of the stage."
         },
+        "if_reopened": {
+          "default": "re_approve",
+          "description": "What happens to an approval already given when a repair reopens the step, or an earlier one\nit follows (issue 550): `re_approve` asks for it again; `keep` lets it stand. A repair of the\nwhole stage always asks again.",
+          "enum": [
+            "re_approve",
+            "keep"
+          ],
+          "type": "string"
+        },
         "sla": {
           "anyOf": [
             {
@@ -5976,6 +5985,23 @@
             "ended"
           ],
           "type": "string"
+        },
+        "if_reopened": {
+          "anyOf": [
+            {
+              "enum": [
+                "keep_going",
+                "pause",
+                "restart"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "What a repair back to that stage does to this one, once started (issue 550). Null: this\nstage is cancelled and runs again after it; one with a gate of its own (it waits for a step or\nan `any`, or has `if_not_met`) keeps going, as `keep_going`."
         }
       },
       "required": [
@@ -6324,6 +6350,23 @@
             "ended"
           ],
           "type": "string"
+        },
+        "if_reopened": {
+          "anyOf": [
+            {
+              "enum": [
+                "keep_going",
+                "pause",
+                "restart"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "What reopening that step does to this stage, once started (issue 550); null: `keep_going`."
         }
       },
       "required": [

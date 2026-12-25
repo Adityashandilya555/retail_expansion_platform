@@ -5481,6 +5481,20 @@ def test_set_after_says_what_each_trigger_needs_and_what_happens_if_it_cant_be(
     assert stage(held.doc, "extra")["after"] == [] and "if_not_met" not in stage(held.doc, "extra")
 
 
+def test_what_a_reopened_step_does_is_said_on_the_trigger_and_the_approval(
+    held: SimpleNamespace,
+) -> None:
+    """Issue 550: `set_after` takes `if_reopened`; a new chain keeps the approval's."""
+    on = {"stage": "pe_budget", "if_reopened": "pause"}
+    args = {"flow": "store_launch", "stage": "project", "after": [on]}
+    assert call(held, "set_after", sent("set_after", args))["ok"]
+    assert stage(held.doc, "project")["after"] == [on]
+    chain = ARGS["set_approval_chain"]
+    assert call(held, "set_approval_chain", {**chain, "if_reopened": "keep"})["ok"]
+    assert call(held, "set_approval_chain", sent("set_approval_chain", chain))["ok"]
+    assert task(held.doc, chain["task_id"])["approval"]["if_reopened"] == "keep"
+
+
 def test_every_way_through_is_listed_until_a_run_takes_it(
     held: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:

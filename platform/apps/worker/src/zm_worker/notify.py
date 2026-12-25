@@ -802,6 +802,9 @@ def title(
         return f"{code} is now {label or kind.split(':', 1)[1]}"
     if kind == "deadline_action":
         return _late_words(workflow, case, event)
+    if kind == notifications.STEP_REOPENED:
+        did, why = event["payload"], REOPENED[event["payload"]["how"]]
+        return f"{did['of']} was reopened: {did['reason']}. {name} ({code}) {why}"
     stage = (_stage({**case, "workflow": workflow}, event["stage"] or "") or {}).get("name", "")
     return {
         "task_assigned": f"New task: {name} ({code})",
@@ -828,6 +831,14 @@ def title(
         + ", ".join((event["payload"] or {}).get("fields") or [])
         + f" ({code})",
     }.get(kind, f"{code}: {kind}")
+
+
+REOPENED = {
+    "keep_going": "goes on: check whether this changes it",
+    "pause": "is paused until it is done again",
+    "restart": "starts again, with its earlier answers, once it is done again",
+}
+"""What a reopened step means for one that started on it (issue 550), by `rework.How`."""
 
 
 LATE = {
@@ -942,6 +953,8 @@ async def _wanted(
         pairs = [({"user": payload["user"]}, "in_app"), ({"user": payload["user"]}, "email")]
     elif kind == reassign.HELP_CANCELLED:  # #553: the colleague whose question was withdrawn
         pairs = [({"user": payload["user"]}, "in_app")]
+    elif kind == notifications.STEP_REOPENED:  # issue 550: whoever has the step it touches
+        pairs = [("performer", "in_app")]
     elif kind == unreachable.KIND:  # #423: the client admins, whatever the flow's rules
         pairs = [({"client_admins": True}, "in_app"), ({"client_admins": True}, "email")]
     elif kind == missing_details.OPENED:  # #424: the people it is asked of

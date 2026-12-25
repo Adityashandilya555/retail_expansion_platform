@@ -1278,7 +1278,8 @@ class Event:
     """`reassigned`: who holds it now. `help_asked`: the colleague asked; `help_answered`: who had
     asked (issue 500)."""
     action: str | None = None
-    """`repaired` (#243): `move`, `skip` or `reopen`; `stage` is its target. `reassigned`:
+    """`repaired` (#243): `move`, `skip`, `reopen` or `step`; `stage` is its target, and `label`
+    the step reopened (issue 550). `reassigned`:
     `later_steps` when its person field changed too (issue 499). `escalated` (issue 463):
     `handover` when a missed deadline gave the step to `to_name` alone."""
     reason: str | None = None
@@ -1966,7 +1967,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
         repairs = (
             await conn.execute(
                 text(
-                    "select r.action, r.stage, r.reason, r.by_user, r.cancelled, r.at,"
+                    "select r.action, r.stage, r.step, r.reason, r.by_user, r.cancelled, r.at,"
                     " r.by_kind, b.name as by_name from app.case_repairs r"
                     " left join app.users b on b.id = r.by_user"
                     " where r.case_id = :c order by r.at, r.id"
@@ -2282,6 +2283,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
                     by=r.by_user,
                     by_name=r.by_name or ("Owner" if r.by_kind == "owner" else None),
                     action=r.action,
+                    label=task_name(workflow, r.step) if r.step else None,
                     reason=r.reason,
                 )
                 for r in repairs

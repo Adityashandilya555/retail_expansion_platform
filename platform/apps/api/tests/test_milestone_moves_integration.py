@@ -137,7 +137,7 @@ def releases(rest: httpx.Client, *drafts: dict[str, Any]) -> Iterator[SimpleName
                 process_keys=release.process_keys,
             )
         )
-    yield SimpleNamespace(rest=rest, old=rows[0], new=rows[1])
+    yield SimpleNamespace(rest=rest, old=rows[0], new=rows[-1])
     for d in made:
         rest.delete(f"/deployment/{d}", params={"cascade": "true"})
 

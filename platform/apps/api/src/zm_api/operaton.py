@@ -537,13 +537,17 @@ class OperatonClient:
             return None
         return found.get("value")
 
-    async def variable_names(self, instance_id: str) -> set[str]:
-        """`GET /process-instance/{id}/variables`: the names of the variables it holds."""
+    async def values(self, instance_id: str) -> Json:
+        """`GET /process-instance/{id}/variables`: the variables it holds, by name."""
         path = f"process-instance/{_id(instance_id)}/variables"
         found = await self._call(
             "variable_names", "GET", path, params={"deserializeValues": "false"}
         )
-        return set(found)
+        return {k: v.get("value") for k, v in found.items()}
+
+    async def variable_names(self, instance_id: str) -> set[str]:
+        """The names of the variables it holds."""
+        return set(await self.values(instance_id))
 
     async def set_variables(self, instance_id: str, values: Mapping[str, Any]) -> None:
         """`POST /process-instance/{id}/variables` with `modifications`: set (or replace) variables
@@ -551,6 +555,11 @@ class OperatonClient:
         path = f"process-instance/{_id(instance_id)}/variables"
         body = {"modifications": variables(values)}
         await self._call("set_variables", "POST", path, json=body)
+
+    async def delete_variables(self, instance_id: str, names: list[str]) -> None:
+        """`POST /process-instance/{id}/variables` with `deletions` (issue 550)."""
+        path = f"process-instance/{_id(instance_id)}/variables"
+        await self._call("delete_variables", "POST", path, json={"deletions": names})
 
     async def set_variable(self, instance_id: str, name: str, value: Any) -> None:
         """`PUT /process-instance/{id}/variables/{name}`: one variable, for a write that may end

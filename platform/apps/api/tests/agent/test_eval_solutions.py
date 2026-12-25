@@ -966,6 +966,15 @@ SOLUTIONS: dict[str, Calls] = {
             },
         ),
     ],
+    # issue 550: the design reopened pauses Capex budget; Legal's approvals stand
+    "83-flow-if-a-step-is-reopened": [
+        waits(STORE, "capex", "statutory", {"stage": "store_design", "if_reopened": "pause"}),
+        (
+            "set_approval_chain",
+            approve("qsr_licences", by("legal", 2), by("legal", 3), on_reject="reject_case")[1]
+            | {"send_back_to": ["qsr_licences"], "if_reopened": "keep"},
+        ),
+    ],
     "75-flow-deadline-actions": [
         (
             "set_sla",

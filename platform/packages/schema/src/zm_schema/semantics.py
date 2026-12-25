@@ -107,6 +107,7 @@ from zm_schema.models import (
     after_key,
     after_keys,
     after_places,
+    after_reopened,
     after_step,
     after_triggers,
     after_words,
@@ -1903,6 +1904,10 @@ def semantic_errors(
                     " outside the block")  # fmt: skip
         else:
             for n, a in after_places(t.after):
+                if after_reopened(a) not in (None, "keep_going"):  # issue 550
+                    err(join(at, *n, "if_reopened"), "a step with a trigger of its own keeps going"
+                        " when that is reopened: leave `if_reopened` out, or give the trigger to"
+                        " its stage")  # fmt: skip
                 if isinstance(a, StepRef):
                     check_step_ref(stage, a, waited_with(t, n[0]), join(at, *n), own, flow, t)
                 elif after_key(a) == stage.key:
@@ -2211,6 +2216,11 @@ def semantic_errors(
                     beside = waited_with(stage, at[0])
                     check_step_ref(stage, a, beside, join(sp, "after", *at), dict(own), flow, stage)
             check_after(stage, sp, keys, label, status_keys)
+            if not isinstance(flow, Flow):
+                for at, a in after_places(stage.after):
+                    if after_reopened(a):
+                        msg = "a repair can't move back inside a sub-flow: leave `if_reopened` out"
+                        err(join(sp, "after", *at, "if_reopened"), msg)
             if stage.sets_status is not None:
                 check_status(stage.sets_status.start, status_keys, join(sp, "sets_status.start"))
                 check_status(stage.sets_status.end, status_keys, join(sp, "sets_status.end"))

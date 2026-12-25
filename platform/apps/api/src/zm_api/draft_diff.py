@@ -221,6 +221,7 @@ LABELS: dict[str, str] = {
     "icon": "icon",
     "id": "key",
     "if_not_met": "if what it waits for can't happen",
+    "if_reopened": "when the step is reopened",
     "images": "pictures",
     "in_kpis": "counted in past figures",
     "inputs": "inputs",
@@ -622,6 +623,17 @@ def _plain(key: str) -> str:
     return key.replace("_", " ")
 
 
+def _reopened(ref: m.StepRef | m.StageRef) -> str:
+    """What reopening a trigger does to the stage it started (issue 550)."""
+    does = {
+        "keep_going": "goes on",
+        "pause": "is paused",
+        "restart": "starts again",
+    }
+    how = ref.if_reopened
+    return f", {does.get(how, how)} if that is reopened" if how else ""
+
+
 def _clip(s: str, size: int) -> str:
     s = " ".join(s.split())
     return s if len(s) <= size else s[: size - 1].rstrip() + "…"
@@ -781,10 +793,10 @@ class Words:
         if isinstance(value, m.StepRef):
             chose = f" ({_plain(value.outcome)})" if value.outcome else ""
             late = " (or once that stage ends)" if value.needs == "ended" else ""
-            return f"{raw['step']} in {raw['stage']}{chose}{late}"
+            return f"{raw['step']} in {raw['stage']}{chose}{late}{_reopened(value)}"
         if isinstance(value, m.StageRef):
             late = " (however it ends)" if value.needs == "ended" else ""
-            return f"{raw['stage']}{late}"
+            return f"{raw['stage']}{late}{_reopened(value)}"
         if isinstance(value, m.NotMetReject):
             status = f", status {raw['sets_status']}" if value.sets_status else ""
             return f"reject the case (“{_clip(value.reason, 60)}”){status}"

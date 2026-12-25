@@ -128,6 +128,8 @@ def test_an_any_that_is_met_without_the_circle_is_no_loop() -> None:
         (stage("b", step("b1", of("a", "nope"))), "has no step 'nope'"),
         (stage("b", step("b1", "nope")), "unknown stage 'nope'"),
         (stage("b", step("b1", "a", of("a", "a1"))), "in `after` already"),
+        (stage("b", step("b1", of("a", "a1") | {"if_reopened": "pause"})), "keeps going"),
+        (stage("b", step("b1", of("a", "a1") | {"if_reopened": "restart"})), "keeps going"),
         (stage("b", step("b1"), cleanup=[step("b2", "a")]), "a cleanup step"),
         (
             stage(

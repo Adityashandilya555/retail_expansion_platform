@@ -350,6 +350,13 @@ def go_flag(stage_key: str) -> str:
     return f"zm_go_{stage_key}"
 
 
+def kept_flag(task_id: str) -> str:
+    """The variable of a stage's process by which a repair lets a step's approval stand
+    (issue 550): `true` until the step is sent, `kept` once it went on so, `false` when it is to
+    be asked."""
+    return f"zm_keep_{task_id}"
+
+
 def step_go_flag(step_id: str) -> str:
     """The same for a step (issue 548), on its stage's own instance."""
     return f"zm_open_{step_id}"
@@ -1575,6 +1582,13 @@ class _Compiler:
         approval_ids = self.approval_ids(t)
         done = self.milestone(p, t, nxt)
         after = self.approval_entry(t, approval_ids, 0) if approval_ids else done
+        if t.approval is not None and t.approval.if_reopened == "keep":
+            # issue 550: a repair that reopens the step sets the flag when it was approved
+            asked, after = after, p.node(f"{tid}__kept", "xor", "Approved before?")
+            again = ("take", set_var(kept_flag(tid), "kept"))
+            kept = f"${{{_is(kept_flag(tid), 'true')}}}"
+            p.flow(after, done, kept, "Approval kept", listeners=[again])
+            p.flow(after, asked, name="Ask", default=True)
 
         def target(to: str | None) -> str | End:
             if to is None:
@@ -1618,6 +1632,11 @@ class _Compiler:
             who = {key: f"${{empty {var} ? {nobody} : {var}}}"}
             give = f"${{empty {var} ? task.addCandidateGroup('{group}') : null}}"
             listeners, own = {"task_listeners": [("create", give)]}, [group]
+        if t.approval is not None and t.approval.if_reopened == "keep":
+            # sent back to it, not reopened: what was kept is asked again
+            flag = kept_flag(tid)
+            reset = f"execution.setVariable('{flag}', 'false')"
+            listeners["listeners"] = [("start", f"${{{_is(flag, 'kept')} ? {reset} : null}}")]
         next_group = None
         if isinstance(perf, LevelPerformer):
             next_group = group_id(perf.department, perf.level + 1)
@@ -2111,12 +2130,11 @@ def concurrent(
     """#394: the stages (and sub-flow uses) of one unit each may run beside: neither waits for
     the other, as compiled (a stage in `early` waits for none of its `after`; one waiting for a
     step, #409, runs beside that step's stage, and one waiting for an `any`, issue 547, beside
-    each stage in it). Counting too many beside is safe: a drop of a
+    each stage in it). A gated stage waits for none of them either: a repair may run one again
+    beside it (issue 550). Counting too many beside is safe: a drop of a
     name the stage doesn't fill only keeps the case's own value."""
     preds = {
-        s.key: set()
-        if s.key in early
-        else {after_key(a) for a in s.after if not isinstance(a, StepRef | AnyTrigger)}
+        s.key: set() if s.key in early or gated(s) else {after_key(a) for a in s.after}
         for s in stages
     }
 

@@ -5272,6 +5272,7 @@
                   "move",
                   "skip",
                   "reopen",
+                  "step",
                   "keep",
                   "filled",
                   "waived",
@@ -11296,7 +11297,8 @@
             "enum": [
               "move",
               "skip",
-              "reopen"
+              "reopen",
+              "step"
             ],
             "title": "Action",
             "type": "string"
@@ -11323,6 +11325,17 @@
           "stage": {
             "title": "Stage",
             "type": "string"
+          },
+          "step": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Step"
           }
         },
         "required": [
@@ -11368,7 +11381,7 @@
           },
           "notes": {
             "default": [],
-            "description": "What the repair means for the stages' cleanup (issue 247), and the stages that waited for\na step of the stage moved back to and have started, which it doesn't stop (issue 410).",
+            "description": "What else the repair means: for the stages' cleanup (issue 247), and for each stage that\nrelied on what comes again (issue 550): it keeps going, is paused, starts again or waits.",
             "items": {
               "type": "string"
             },
@@ -11381,6 +11394,15 @@
               "type": "string"
             },
             "title": "Starts",
+            "type": "array"
+          },
+          "told": {
+            "default": [],
+            "description": "Who is told of it (issue 550), one line per open step.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Told",
             "type": "array"
           }
         },
@@ -11407,6 +11429,35 @@
           "name"
         ],
         "title": "RepairStageOut",
+        "type": "object"
+      },
+      "RepairStepOut": {
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "stage": {
+            "description": "The stage it is in, by key: `stage` of the repair.",
+            "title": "Stage",
+            "type": "string"
+          },
+          "stage_name": {
+            "title": "Stage Name",
+            "type": "string"
+          },
+          "step": {
+            "title": "Step",
+            "type": "string"
+          }
+        },
+        "required": [
+          "step",
+          "name",
+          "stage",
+          "stage_name"
+        ],
+        "title": "RepairStepOut",
         "type": "object"
       },
       "RequestedFlow": {
@@ -19571,7 +19622,7 @@
     },
     "/app/cases/{code}/repair": {
       "post": {
-        "description": "Move the case to a stage, skip a running stage or reopen a closed case, with a reason that\nthe case's activity shows. 422 with the engine's message when it refuses, and nothing is\nrecorded.",
+        "description": "Move the case to a stage, skip a running stage, reopen one step or reopen a closed case,\nwith a reason that the case's activity shows. 422 with the engine's message when it refuses,\nand nothing is recorded.",
         "operationId": "post_repair_app_cases__code__repair_post",
         "parameters": [
           {
@@ -19624,7 +19675,7 @@
     },
     "/app/cases/{code}/repair/preview": {
       "get": {
-        "description": "What a repair would cancel (open tasks) and start; changes nothing. 403 unless the user\nmay repair the case (the flow's `repair_by`), 409 when the case or stage isn't in a state\nthe action needs.",
+        "description": "What a repair would cancel (open tasks) and start, and who is told; changes nothing.\n403 unless the user may repair the case (the flow's `repair_by`), 409 when the case, stage or\nstep isn't in a state the action needs.",
         "operationId": "preview_repair_app_cases__code__repair_preview_get",
         "parameters": [
           {
@@ -19644,7 +19695,8 @@
               "enum": [
                 "move",
                 "skip",
-                "reopen"
+                "reopen",
+                "step"
               ],
               "title": "Action",
               "type": "string"
@@ -19677,6 +19729,22 @@
               ],
               "title": "Branches"
             }
+          },
+          {
+            "in": "query",
+            "name": "step",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Step"
+            }
           }
         ],
         "responses": {
@@ -19702,6 +19770,53 @@
           }
         },
         "summary": "Preview Repair",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/cases/{code}/repair/steps": {
+      "get": {
+        "description": "The steps a repair can reopen now, one by one. 403 unless the user may repair the case.",
+        "operationId": "get_repair_steps_app_cases__code__repair_steps_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/RepairStepOut"
+                  },
+                  "title": "Response Get Repair Steps App Cases  Code  Repair Steps Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Repair Steps",
         "tags": [
           "app"
         ]
@@ -24141,7 +24256,8 @@
               "enum": [
                 "move",
                 "skip",
-                "reopen"
+                "reopen",
+                "step"
               ],
               "title": "Action",
               "type": "string"
@@ -24173,6 +24289,22 @@
                 }
               ],
               "title": "Branches"
+            }
+          },
+          {
+            "in": "query",
+            "name": "step",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Step"
             }
           }
         ],
@@ -24256,6 +24388,63 @@
           }
         },
         "summary": "Get Repair Stages",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/cases/{code}/repair/steps": {
+      "get": {
+        "description": "The steps of the case a repair can reopen now, one by one.",
+        "operationId": "get_repair_steps_owner_clients__client_id__cases__code__repair_steps_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/RepairStepOut"
+                  },
+                  "title": "Response Get Repair Steps Owner Clients  Client Id  Cases  Code  Repair Steps Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Repair Steps",
         "tags": [
           "owner"
         ]

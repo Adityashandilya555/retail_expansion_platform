@@ -109,6 +109,7 @@ from zm_schema.models import (
     Icon,
     Id,
     IfNotMet,
+    IfReopened,
     NotifyRule,
     RuleTable,
     StatusDef,
@@ -880,6 +881,11 @@ class AfterStep(_Args):
     needs: TriggerNeeds = "success"
     """`success`: the step was done and approved, the whole stage completed. `ended`: also once the
     stage is over without it (skipped, rejected)."""
+    if_reopened: IfReopened | None = None
+    """When a repair reopens that step (or whole stage) after this stage started: `keep_going`
+    (what a step's does when null) and tell whoever holds its steps; `pause`: they can't be
+    submitted until it is done again; `restart`: cancel them and start again then, with the earlier
+    answers."""
 
 
 class AfterAny(_Args):
@@ -1400,6 +1406,9 @@ class ApprovalChain(_Edit):
     this stage, as rejected: later stages decide with their run_if, so a vendor rejected at KYC
     doesn't stop the site work) or a task id of the same stage (sends it back there to rework).
     Needs allow_reject unless `reject_case` or `close_case`."""
+    if_reopened: Literal["re_approve", "keep"] | None = None
+    """When a repair reopens the task after it was approved: `re_approve` (the default) asks the
+    approvers again, `keep` lets the approval stand. Null keeps what the task has."""
 
 
 class SlaIn(_Edit):
@@ -3993,6 +4002,8 @@ def set_approval_chain(doc: Doc, a: ApprovalChain) -> Patch:
             value["send_back_to"] = a.send_back_to[0]
         elif a.send_back_to:
             value["send_back_to"] = a.send_back_to
+        if again := value.pop("if_reopened") or old.get("if_reopened"):
+            value["if_reopened"] = again
         if sla := task.get("approval", {}).get("sla"):
             value["sla"] = sla  # replacing the chain keeps its SLA (#219)
         if sets := task.get("approval", {}).get("sets_status"):
