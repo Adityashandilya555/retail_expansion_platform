@@ -149,6 +149,7 @@ LABELS: dict[str, str] = {
     "apps": "pages",
     "archive": "archive",
     "ask": "question",
+    "at_stage_end": "when its stage ends",
     "before": "before",
     "block": "block",
     "branches": "branches",
@@ -218,6 +219,7 @@ LABELS: dict[str, str] = {
     "hidden_below_level": "hidden below",
     "hit": "which row wins",
     "hold": "hold",
+    "holds_stage": "its stage waits for it",
     "icon": "icon",
     "id": "key",
     "if_not_met": "if what it waits for can't happen",
@@ -529,6 +531,11 @@ REFS: dict[str, tuple[str, ...]] = {
 }
 NAMED = {*REFS, "initiator_in", "output"}
 """The settings of a spoken value (`SPOKEN`) read as a name."""
+AT_STAGE_END = {
+    "stay_open": "it stays open until the case ends",
+    "close": "it closes too",
+    "move_to_case": "the case waits for it before it completes",
+}
 SAID = {
     "@reject": "rejecting the case",
     "@close": "closing the case",
@@ -743,6 +750,8 @@ class Words:
             return self._group(s)
         if prop == "if_not_met":
             return NOT_MET.get(s, s)
+        if prop == "at_stage_end":
+            return AT_STAGE_END.get(s, s)
         if prop == "date_on_day_off":
             return DAY_OFF.get(s, s)
         if prop == "weekly_off":

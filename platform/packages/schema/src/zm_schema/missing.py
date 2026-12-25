@@ -548,7 +548,10 @@ class _Check:
         for i, it in enumerate(items):
             p = join(base, i)
             if isinstance(it, Task):
-                st = self.task(it, p, st, run)
+                done = self.task(it, p, st, run)
+                if not it.holds_stage:  # issue 507
+                    done = _either([(done, ""), (st, f"step '{it.id}' may still be open")])
+                st = done
             elif isinstance(it, Parallel):
                 lanes = [(lane, join(p, "lanes", n)) for n, lane in enumerate(it.lanes)]
                 st = _together(self.lanes(lanes, [st] * len(lanes), run))
