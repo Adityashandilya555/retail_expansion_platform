@@ -22,7 +22,11 @@ export type Step = {
   /** Its own triggers (issue 548), as the document says them. */
   after?: After;
   if_not_met?: IfNotMet | null;
+  /** False: its stage doesn't wait for it (issue 507), and what happens to it when the stage ends. */
+  holds_stage?: boolean;
+  at_stage_end?: keyof typeof AT_STAGE_END;
 };
+const AT_STAGE_END = { stay_open: "it stays open until the case ends", close: "it closes too", move_to_case: "the case waits for it before it completes" };
 type Block = { key: string; name?: string; lanes?: Item[][]; branches?: { label: string; when?: unknown; steps: Item[] }[]; otherwise?: Item[]; for_each?: string; steps?: Item[] };
 export type Item = Step | Block;
 /** What a stage does when what it waits for can't happen any more (issue 546). */
@@ -197,6 +201,7 @@ export function describeStep(wf: Workflow, flow: Flow, s: Step): Row[] {
     ["Can also go", jumps(s).slice((s.outcomes ?? []).filter((o) => o.to).length).map((j) => `${j.label}: ${name(j.to)}`).join("\n")],
     ["Due", due && (typeof due === "string" ? `In ${period(due)}` : `By “${fieldName(wf, due.field)}”`)],
     ["Skipped", !!s.skip_if && "When its condition is met"],
+    ["Holds its stage", s.holds_stage === false && `No. When the stage ends, ${AT_STAGE_END[s.at_stage_end ?? "stay_open"]}`],
   ]);
 }
 /** What `s` waits for in stage `k`: its name, and for a milestone (issue 409) its steps, e.g. "Legal (Sign LOI)". */
