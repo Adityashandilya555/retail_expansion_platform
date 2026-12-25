@@ -147,8 +147,8 @@ test("S3-55: a corrected step-form date range or percent reads by its type, not 
       key: "lease",
       title: "Lease",
       fields: [
-        { key: "lock_in", label: "Lease lock-in", type: "date_range", value: { from: "2027-05-01", to: "2030-04-30" }, since: null },
-        { key: "escalation", label: "Rent escalation", type: "percent", value: 7.5, since: null, property: { type: "number", "x-zm-type": "percent" } },
+        { key: "lock_in", label: "Lease lock-in", type: "date_range", value: { from: "2027-05-01", to: "2030-04-30" }, since: null, can_correct: false },
+        { key: "escalation", label: "Rent escalation", type: "percent", value: 7.5, since: null, can_correct: false, property: { type: "number", "x-zm-type": "percent" } },
       ],
     },
   ];
@@ -227,6 +227,7 @@ test("issue 248: an escalation names its step, target, actor and reason; a broad
     events: [
       { kind: "created", at: "2026-10-18T09:00:00Z", by: "u-bd2", by_name: null },
       { kind: "escalated", at: "2026-10-19T09:00:00Z", stage: "legal", task: "legal_dd_checklist", task_name: "Fill DD checklist", by: "u-l1", by_name: "Legal Executive", to_name: "Legal L3", reason: "Landlord silent" },
+      { kind: "escalated", at: "2026-10-19T09:30:00Z", stage: "legal", task: "legal_dd_checklist", task_name: "Fill DD checklist", by: "u-l1", by_name: "Legal Executive", to_name: "Business admin", reason: "Over my limit", action: "handover" },
       { kind: "broadcast", at: "2026-10-19T10:00:00Z", stage: "legal", by_name: "Owner", label: "Re-check FSSAI" },
       { kind: "held", at: "2026-10-19T11:00:00Z", by: "u-a", by_name: "Admin", reason: "City freeze" },
     ],
@@ -235,6 +236,7 @@ test("issue 248: an escalation names its step, target, actor and reason; a broad
   expect(titles(await items())).toEqual([
     "Site created",
     "Fill DD checklist escalated to Legal L3 by Legal Executive: Landlord silent",
+    "Fill DD checklist handed over to Business admin by Legal Executive: Over my limit", // issue 506
     "Re-check FSSAI sent to Legal by Owner",
     "Put on hold: City freeze",
   ]);

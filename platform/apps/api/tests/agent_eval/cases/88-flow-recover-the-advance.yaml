@@ -1,0 +1,20 @@
+id: 88-flow-recover-the-advance
+area: flow
+mode: edit
+start:
+  template: qsr
+turns:
+- The BD Head may withdraw a store at any time. The architect gets an advance as soon as the store
+  layout is done, so when a store is withdrawn after that, BD must recover the advance, even while
+  the layout is still being reviewed. If the layout was never done there is nothing to recover.
+expect:
+- path: flows[key=store_launch].controls.withdraw.who[department=bd&level=2]
+# issue 525: it names the step it undoes, so it doesn't wait for the review to end
+- path: flows[key=store_launch].stages[key=store_design].cleanup[]
+  count: 1
+- path: flows[key=store_launch].stages[key=store_design].cleanup[].undoes
+  equals: qsr_layout
+- valid: true
+forbid:
+- remove_task
+keep_tasks: true

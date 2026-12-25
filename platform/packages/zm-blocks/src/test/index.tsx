@@ -211,7 +211,6 @@ export function sampleCase(over: Partial<CaseDetail> = {}): CaseDetail {
     ...first,
     stages: first.stages.map((s) => (s.key === "design" ? { ...s, triggers: DESIGN.map((t, i) => ({ ...t, state: i === 0 ? ("met" as const) : ("open" as const) })) } : s)),
     can_repair: false,
-    can_correct: false,
     can_withdraw: false,
     can_set_priority: false,
     priority_by_hand: false,
@@ -228,8 +227,8 @@ export function sampleCase(over: Partial<CaseDetail> = {}): CaseDetail {
         key: "site",
         title: "Site",
         fields: [
-          { key: "site_name", label: "Site name", type: "text", value: "Indiranagar", since: null },
-          { key: "city", label: "City", type: "text", value: "Bengaluru", since: null },
+          { key: "site_name", label: "Site name", type: "text", value: "Indiranagar", since: null, can_correct: false },
+          { key: "city", label: "City", type: "text", value: "Bengaluru", since: null, can_correct: false },
         ],
       },
     ],
@@ -297,6 +296,7 @@ export const sampleTask: TaskDetail = {
   show_types: { loi_file: "document" },
   show_units: {},
   prefill: {},
+  seen: {},
 };
 
 // --- an API that answers from fixtures --------------------------------------------------------

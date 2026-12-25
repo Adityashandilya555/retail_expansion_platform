@@ -271,6 +271,22 @@ def test_who_takes_over_a_step_reads_with_its_condition() -> None:
     assert any("only work" in x and "Legal L1 or above" in x for x in new), new
 
 
+def test_who_may_correct_reads_with_what_they_may_correct() -> None:
+    """Issue 476."""
+
+    def policy(only: dict[str, Any]) -> dict[str, Any]:
+        draft = template()
+        legal = {"department": "legal", "level": 1}
+        draft["flows"][0]["correct_by"] = [legal | ({"only": only} if only else {})]
+        return draft
+
+    (line,) = said(policy({}), policy({"departments": ["legal"]}))["people"]
+    assert line.endswith("Legal L1 or above → Legal L1 or above (only what Legal fills in)"), line
+    (line,) = said(policy({"fields": ["city"]}), policy({"forms": ["start"]}))["people"]
+    start = f"the form “start of {template()['flows'][0]['name']}”"
+    assert line.endswith(f"(only City) → Legal L1 or above (only {start})"), line
+
+
 def test_who_may_be_picked_reads_as_people() -> None:
     draft = template()
     draft["org"]["roles"] = [{"key": "cfo", "name": "CFO", "department": "legal"}]
@@ -426,6 +442,21 @@ def test_a_roles_reach_and_a_deadlines_start_read_as_words(controlled: dict[str,
     assert any("may do to a case they see" in x for x in lines["people"])
     [line] = lines["deadlines"]
     assert "counted from when it was created" in line
+
+
+def test_a_kpis_split_reads_as_a_split() -> None:
+    """Issue 457: `by` elsewhere says who may reassign."""
+    draft = template()
+    draft["kpis"].append({"key": "x", "label": "Rent", "type": "sum", "field": "monthly_rent"})
+    live = copy.deepcopy(draft)
+    draft["kpis"][-1]["by"] = {"field": "city"}
+    [line] = said(live, draft)["pages"]
+    assert line == "KPI “Rent”: split by: City (was not set)"
+    live = copy.deepcopy(draft)
+    draft["kpis"][-1] |= {"where": {"field": "city", "value": "pune"}, "range": "1m"}
+    lines = said(live, draft)["pages"]
+    assert any("only cases where: City is pune" in x for x in lines), lines
+    assert any("period: 1m" in x for x in lines), lines
 
 
 def test_an_approval_steps_own_deadline_reads_as_words(controlled: dict[str, Any]) -> None:

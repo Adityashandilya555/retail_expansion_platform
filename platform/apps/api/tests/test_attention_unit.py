@@ -12,7 +12,7 @@ from typing import Any
 import httpx
 import pytest
 
-from zm_api import attention, connections, hooks, tasks
+from zm_api import attention, connections, hooks, reassign, tasks
 from zm_api.errors import Conflict, FormInvalid, NotFound
 from zm_api.operaton import OperatonClient
 
@@ -339,6 +339,11 @@ def by_hand(engine: Engine, monkeypatch: pytest.MonkeyPatch, held: bool = False)
     async def is_held(conn: Any, case_id: Any) -> bool:
         return held
 
+    @asynccontextmanager
+    async def moving(ctx: Any, case_id: Any) -> Any:
+        yield None  # nobody else is changing the case
+
+    monkeypatch.setattr(reassign, "moving", moving)
     monkeypatch.setattr(connections, "save_run", save_run)
     monkeypatch.setattr(hooks, "_held", is_held)
     c.do = lambda **values: asyncio.run(attention.do_by_hand(c, "i1", ASHA, values))

@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from zm_api import delegation, reassign, releases, scope, tasks
+from zm_api import delegation, handovers, reassign, releases, scope, tasks
 from zm_api.errors import (
     Conflict,
     Forbidden,
@@ -56,12 +56,21 @@ class Conn:
         self.db.log.append((" ".join(text_.split()), params))
         return Result(next((r for k, r in self.db.answers.items() if k in text_), []))
 
+    async def commit(self) -> None: ...
+
+    async def rollback(self) -> None: ...
+
+    @asynccontextmanager
+    async def begin(self) -> Any:
+        yield self
+
 
 class Db:
     """Answers a statement by a fragment of its text, and keeps every one with its parameters."""
 
     def __init__(self, answers: dict[str, list[Any]] | None = None) -> None:
-        self.answers = dict(answers or {})
+        # the case's lock is free, and nobody submitted anything (issue 506)
+        self.answers = {"pg_try_advisory_lock": [True], **(answers or {})}
         self.log: list[tuple[str, Any]] = []
 
     def answer(self, fragment: str, rows: list[Any]) -> None:
@@ -82,11 +91,15 @@ class Db:
 class Engine:
     """Records each call; `fail` names calls that raise, `links` are a task's identity links."""
 
+    opened: dict[str, Any] = {}
+    """The task `opens` shows: as it was looked at, unless a test changes it meanwhile."""
+
     def __init__(self, held: list[dict] | None = None, fail: dict[str, Exception] | None = None):
         self.calls: list[tuple] = []
         self.held = held or []
         self.fail = fail or {}
         self.links: list[dict] = [{"groupId": "finance__L1"}]
+        self.local: dict[tuple[str, str], Any] = {}
 
     def _do(self, *call: Any) -> None:
         self.calls.append(call)
@@ -120,6 +133,15 @@ class Engine:
 
     async def set_owner(self, task_id: str, user_id: str) -> None:
         self._do("owner", task_id, user_id)
+
+    async def get_task(self, task_id: str) -> dict:
+        return next((t for t in self.held if t["id"] == task_id), self.opened)
+
+    async def task_variable(self, task_id: str, name: str) -> Any:
+        return self.local.get((task_id, name))
+
+    async def set_task_local(self, task_id: str, values: dict[str, Any]) -> None:
+        self.local |= {(task_id, k): v for k, v in values.items()}
 
     async def all_tasks(self, query: Any) -> list[dict]:
         return self.held
@@ -155,6 +177,7 @@ def view(
         form_key=key,
         form={"schema": {"properties": {"note": {}}}},
         hidden=frozenset(),
+        offered=frozenset({("finance__L1", None)}),
     )
 
 
@@ -202,6 +225,7 @@ def opens(monkeypatch: pytest.MonkeyPatch, shown: Any) -> None:
         return shown
 
     monkeypatch.setattr(tasks, "open_task", open_task)
+    monkeypatch.setattr(Engine, "opened", shown.task)
 
 
 def waiting(**changes: Any) -> Any:
@@ -316,6 +340,19 @@ def test_a_barred_approver_cannot_claim_the_step(
     with pytest.raises(Forbidden, match="someone else must approve"):
         run(delegation.claim(ctx_of(Db(), engine), ASHA, "t1"))
     assert engine.calls == []
+
+
+def test_a_claim_of_a_step_handed_over_meanwhile_is_409(
+    monkeypatch: pytest.MonkeyPatch, people: dict
+) -> None:
+    """Issue 506: Bob had the step open when an escalation took it from his group. His claim waits
+    for the hand-over's lock, then finds it offered to others."""
+    db, engine = Db(), Engine()
+    engine.links = [{"groupId": "role__cfo"}]
+    opens(monkeypatch, view(me=BOB))
+    with pytest.raises(Conflict, match="changed hands"):
+        run(delegation.claim(ctx_of(db, engine), BOB, "t1"))
+    assert engine.calls == [] and db.ran("pg_try_advisory_lock") and not db.ran("insert into")
 
 
 def test_a_claim_lost_to_someone_else_is_409(monkeypatch: pytest.MonkeyPatch, people: dict) -> None:
@@ -596,20 +633,18 @@ def test_delegating_needs_the_holder_and_no_chains(
 def test_a_row_that_cannot_be_written_takes_the_task_back(
     monkeypatch: pytest.MonkeyPatch, people: dict
 ) -> None:
-    class Failing(Db):
-        @asynccontextmanager
-        async def begin(self) -> Any:
-            raise RuntimeError("db down")
-            yield  # pragma: no cover
+    async def down(*_: Any) -> None:
+        raise RuntimeError("db down")
 
+    monkeypatch.setattr(delegation, "_insert", down)
     engine = Engine()
     opens(monkeypatch, view(assignee=ASHA))
     with pytest.raises(RuntimeError):
-        run(delegation.delegate(ctx_of(Failing(), engine), ASHA, "t1", BOB))
+        run(delegation.delegate(ctx_of(Db(), engine), ASHA, "t1", BOB))
     assert engine.calls == [("delegate", "t1", str(BOB)), ("resolve", "t1")]
     stuck = Engine(fail={"resolve": RuntimeError("engine down")})  # the undo failing is logged
     with pytest.raises(RuntimeError, match="db down"):
-        run(delegation.delegate(ctx_of(Failing(), stuck), ASHA, "t1", BOB))
+        run(delegation.delegate(ctx_of(Db(), stuck), ASHA, "t1", BOB))
 
 
 def test_the_task_shows_its_delegation_to_the_two_people_in_it() -> None:
@@ -740,8 +775,8 @@ def test_away_sweep_delegates_then_returns(monkeypatch: pytest.MonkeyPatch) -> N
     assert (row["o"], row["d"], row["kind"], row["t"]) == (ASHA, CAT, "away", "t1")
 
     # the window is over: the away delegation still pending goes back
-    db2 = Db({"d.kind = 'away'": [SimpleNamespace(id=5, operaton_task_id="t1")]})
-    engine2 = Engine()
+    db2 = Db({"d.kind = 'away'": [away_row(5, "t1")], **still_open(5)})
+    engine2 = Engine([covered("t1")])
     out = run(delegation.sweep_away(ctx_of(db2, engine2)))
     assert out == {"returned": 1} and engine2.calls == [("resolve", "t1")]
     assert db2.ran("set resolved_at = now()") == [{"id": 5}]
@@ -773,15 +808,67 @@ async def _conn(conn: Any) -> Any:
     yield conn
 
 
+def away_row(id_: int, task_id: str) -> Any:
+    return SimpleNamespace(id=id_, operaton_task_id=task_id, case_id=uuid.uuid4(), delegate=CAT)
+
+
+def still_open(id_: int) -> dict[str, list[Any]]:
+    """The delegation as it is read again within the case's lock."""
+    return {"resolved_at is null order by id": [waiting(id=id_, kind="away", delegate=CAT)]}
+
+
+def covered(task_id: str, assignee: uuid.UUID | None = CAT) -> dict[str, Any]:
+    return task_row(task_id) | {"assignee": assignee and str(assignee)}
+
+
+@pytest.mark.parametrize("by", ["a person", "a deadline", "busy"])
+def test_the_sweep_takes_no_step_back_from_whom_it_was_handed_to_meanwhile(
+    monkeypatch: pytest.MonkeyPatch, by: str
+) -> None:
+    """Greptile on #614: Asha is back, but her step was handed on since the sweep looked. The
+    engine's `resolve` would give it to her whoever has it."""
+    db = Db({"d.kind = 'away'": [away_row(5, "t1")]})
+    engine = Engine([covered("t1", None)])
+    if by == "a deadline":  # it leaves the question open, which is over all the same
+        db.answers |= still_open(5)
+    if by == "busy":
+        monkeypatch.setattr(reassign, "LOCK_WAIT", 0.0)
+        db.answer("pg_try_advisory_lock", [False])
+    out = run(delegation.sweep_away(ctx_of(db, engine)))
+    assert engine.calls == []
+    assert out == ({"returned": 1} if by == "a deadline" else {"skipped": 1})
+    assert db.ran("set resolved_at = now()") == ([{"id": 5}] if by == "a deadline" else [])
+
+
+@pytest.mark.parametrize("by", ["a person", "a deadline"])
+def test_a_colleagues_late_answer_takes_the_step_from_nobody(
+    monkeypatch: pytest.MonkeyPatch, people: dict, by: str
+) -> None:
+    """Greptile on #614: the step was handed on while Bob's answer was being checked."""
+    db, engine = Db({"resolved_at is null order by id": [waiting()]}), Engine()
+
+    async def check(*_: Any, **__: Any) -> tuple:
+        if by == "a person":  # who closes the question
+            db.answer("resolved_at is null order by id", [])
+        else:
+            engine.held = [task_row("t1") | {"assignee": str(CAT)}]
+        return {"note": "ok"}, None, None, []
+
+    monkeypatch.setattr(tasks, "check", check)
+    opens(monkeypatch, view(assignee=BOB, me=BOB))
+    with pytest.raises(handovers.HandedOn, match="changed hands"):
+        run(delegation.submit_as_delegate(ctx_of(db, engine), BOB, "t1", {"note": "ok"}))
+    assert engine.calls == [] and not db.ran("update app.task_delegations")
+    assert not db.ran("insert into")
+
+
 def test_the_sweep_survives_a_task_done_meanwhile_and_counts_failures(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    over = [
-        SimpleNamespace(id=1, operaton_task_id="gone"),
-        SimpleNamespace(id=2, operaton_task_id="broken"),
-    ]
-    engine = Engine(fail={"resolve": NotFound("No such task")})
-    out = run(delegation.sweep_away(ctx_of(Db({"d.kind = 'away'": over}), engine)))
+    over, rows = [away_row(1, "gone"), away_row(1, "broken")], still_open(1)
+    held = [covered("gone"), covered("broken")]
+    engine = Engine(held, fail={"resolve": NotFound("No such task")})
+    out = run(delegation.sweep_away(ctx_of(Db({"d.kind = 'away'": over, **rows}), engine)))
     assert out == {"returned": 2}  # gone meanwhile: nothing left to give back
 
     class Flaky(Engine):
@@ -789,7 +876,7 @@ def test_the_sweep_survives_a_task_done_meanwhile_and_counts_failures(
             if task_id == "broken":
                 raise RuntimeError("engine down")
 
-    out = run(delegation.sweep_away(ctx_of(Db({"d.kind = 'away'": over}), Flaky())))
+    out = run(delegation.sweep_away(ctx_of(Db({"d.kind = 'away'": over, **rows}), Flaky(held))))
     assert out == {"returned": 1, "failed": 1}
     window = SimpleNamespace(user_id=ASHA, cover=CAT, by_user=ASHA)
     db = Db({"select user_id, cover, by_user": [window]})
@@ -797,6 +884,31 @@ def test_the_sweep_survives_a_task_done_meanwhile_and_counts_failures(
     ctx = sweep_world(monkeypatch, db, bad, ["t1"])
     assert run(delegation.sweep_away(ctx)) == {"failed": 1}
     assert not db.ran("insert into app.task_delegations")
+
+
+def test_a_step_handed_on_since_it_was_looked_at_stays_where_it_is(
+    monkeypatch: pytest.MonkeyPatch, people: dict
+) -> None:
+    """Issue 506: Bob got Asha's step meanwhile. Her release or question, the away sweep and her
+    leaving take it from nobody."""
+    window = SimpleNamespace(user_id=ASHA, cover=CAT, by_user=ASHA)
+    db, engine = Db({"select user_id, cover, by_user": [window]}), Engine()
+    ctx = sweep_world(monkeypatch, db, engine, ["t1"])
+    opens(monkeypatch, view(assignee=ASHA))
+
+    async def bobs(task_id: str) -> dict:
+        return {"id": task_id, "assignee": str(BOB)}
+
+    monkeypatch.setattr(engine, "get_task", bobs)
+    for call in (
+        delegation.unclaim(ctx, ASHA, "t1"),
+        delegation.delegate(ctx, ASHA, "t1", CAT),
+    ):
+        with pytest.raises(Conflict, match="changed hands"):
+            run(call)
+    assert run(delegation.sweep_away(ctx)) == {"skipped": 1}
+    assert run(delegation.hand_over(ctx, ASHA, CAT, CAT)) == 0
+    assert engine.calls == [] and not db.ran("insert into")
 
 
 # --- leaving -------------------------------------------------------------------------------------
@@ -825,6 +937,46 @@ def test_a_leavers_steps_go_back_to_their_group_or_to_a_person(
     ] * 2
     assert {e["payload"]["user"] for e in told} == {None, str(BOB)}
     assert run(delegation.hand_over(ctx_of(db, Engine()), ASHA, None, CAT)) == 0
+
+
+def busy_case(monkeypatch: pytest.MonkeyPatch, busy: str) -> None:
+    """Someone else is changing the case of step `busy` for longer than anyone waits."""
+    handing = handovers.handing
+
+    def one(ctx: Any, case_id: Any, task_ids: list[str]) -> Any:
+        monkeypatch.setattr(reassign, "LOCK_WAIT", 0.0)
+        ctx.db.answer("pg_try_advisory_lock", [task_ids != [busy]])
+        return handing(ctx, case_id, task_ids)
+
+    monkeypatch.setattr(handovers, "handing", one)
+
+
+def test_a_leavers_step_on_a_busy_case_is_reported_and_the_others_move(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """It isn't left with someone who is gone without a word: 409, and sent again it moves."""
+    db, engine = Db(), Engine()
+    ctx = sweep_world(monkeypatch, db, engine, ["t1", "t2"])
+    with monkeypatch.context() as m:
+        busy_case(m, "t1")
+        with pytest.raises(reassign.Busy, match="Try again"):
+            run(delegation.hand_over(ctx, ASHA, None, CAT))
+    assert engine.calls == [("unclaim", "t2")]
+    db.answer("pg_try_advisory_lock", [True])
+    assert run(delegation.hand_over(ctx, ASHA, None, CAT)) == 2
+
+
+def test_the_sweep_leaves_a_busy_case_to_the_next_pass(monkeypatch: pytest.MonkeyPatch) -> None:
+    window = SimpleNamespace(user_id=ASHA, cover=CAT, by_user=ASHA)
+    db, engine = Db({"select user_id, cover, by_user": [window]}), Engine()
+    ctx = sweep_world(monkeypatch, db, engine, ["t1"])
+    with monkeypatch.context() as m:
+        busy_case(m, "t1")
+        assert run(delegation.sweep_away(ctx)) == {"skipped": 1}
+    # nothing says it was delegated, so the next pass finds it again
+    assert engine.calls == [] and not db.ran("insert into app.task_delegations")
+    db.answer("pg_try_advisory_lock", [True])
+    assert run(delegation.sweep_away(ctx)) == {"delegated": 1}
 
 
 # --- the team's steps ----------------------------------------------------------------------------

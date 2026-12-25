@@ -17,7 +17,7 @@ activity (S2-29, which carries no values); field values hide what the user's lev
 
 import asyncio
 import logging
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Collection, Container, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
@@ -49,9 +49,9 @@ from zm_api.step_gates import waiting
 from zm_api.triggers import TriggerOut
 from zm_api.words import deadline_words
 from zm_compiler import ESCALATION_TASK
-from zm_compiler.compile import route_end, step_unmet, unruled_node
+from zm_compiler.compile import cleanup_marks, route_end, step_unmet, unruled_node
 from zm_schema import approvals as policy
-from zm_schema import flat_stages, group_id
+from zm_schema import audience, flat_stages, group_id
 from zm_schema.blocks import stage_steps, steps_in, tasks_in
 from zm_schema.models import PriorityLevel, after_keys
 from zm_schema.uniques import rules_for
@@ -365,6 +365,45 @@ def page_fields(ui: Mapping[str, Any], workflow: Mapping[str, Any], flow_key: st
                 found = props.get(prop) or []
                 out |= dict.fromkeys([found] if isinstance(found, str) else found)
     return [f for f in out if f in workflow.get("fields", {})]  # not a built-in column
+
+
+def formless(
+    workflow: Mapping[str, Any], forms: Mapping[str, Any], start_form: Mapping[str, Any] | None
+) -> set[str]:
+    """The fields of a case's release that none of its forms holds, nor `start_form` (the one its
+    page draws): what only a connector, an event or an import writes. No form's rules hide them."""
+    held: set[str] = set()
+    for form in [*forms.values(), *([start_form] if start_form else [])]:
+        held |= set(form["schema"].get("properties", {}))
+        held |= {c["field"] for s in form["layout"] for row in s["rows"] for c in row}
+    return set(workflow.get("fields", {})) - held
+
+
+def names_other(
+    ui: Mapping[str, Any], flow_key: str, levels: Mapping[str, int], roles: Collection[str]
+) -> bool:
+    """The case page this user gets for the flow (`ui.visible_ui`, then the shell's `casePageFor`)
+    has a `case_fields` block that names Other details."""
+    nav = ui.get("nav") or []
+    menu = {n["page"] for n in nav if audience.admits(n.get("visible_to"), levels, roles)}
+    kept = {n["page"] for n in nav} - menu  # in the menu, but not in theirs: they don't get it
+    page = next(
+        (
+            p
+            for p in ui.get("pages") or []
+            if p.get("layout") == "case"
+            and p.get("flow") == flow_key
+            and p["key"] not in kept
+            and audience.admits(p.get("visible_to"), levels, roles)
+        ),
+        {},
+    )
+    return any(
+        ref["block"] == "case_fields"
+        and "_other" in ((ref.get("props") or {}).get("sections") or [])
+        for refs in (page.get("regions") or {}).values()
+        for ref in refs
+    )
 
 
 def unique_fields(workflow: Mapping[str, Any], flow_key: str) -> list[str]:
@@ -977,6 +1016,23 @@ async def with_inner_activities(
     return [*activities, *inner]
 
 
+async def without_idle_cleanups(
+    ctx: ClientContext, activities: list[Json], stages: Iterable[Mapping[str, Any]]
+) -> list[Json]:
+    """`activities` without the ended clean-ups that opened no step: one that names the steps it
+    undoes (issue 525) runs at every close, and has nothing to do when none of them was done. By
+    what its process did, as the stage of an imported or moved case may never have run here."""
+    named = {f"cleanup-{s['key']}" for s in stages if cleanup_marks(s)}
+    out: list[Json] = []
+    for a in activities:
+        run = a.get("calledProcessInstanceId")
+        if a.get("activityId") in named and a.get("endTime") and run:
+            if not await ctx.operaton.history_activities(str(run), "userTask"):
+                continue
+        out.append(a)
+    return out
+
+
 SAME_MOMENT = timedelta(seconds=5)
 """How far apart the engine may date what one of its transactions did."""
 
@@ -1202,7 +1258,8 @@ class OpenTask:
     item: str | None = None
     """Inside a for-each block, the item it is for (issue 218)."""
     can_escalate: bool = False
-    """The flow lets its steps be escalated by hand and the case is open (issue 248)."""
+    """The flow lets its steps be escalated by hand and the case is open (issue 248); where that
+    hands the step on (issue 506), only for who may do it or may reassign it."""
 
 
 @dataclass
@@ -1288,8 +1345,8 @@ class Event:
     """`repaired` (#243): `move`, `skip`, `reopen` or `step`; `stage` is its target, and `label`
     the step reopened (issue 550). `reassigned`:
     `later_steps` when its person field changed too (issue 499). `escalated` (issue 463):
-    `handover` when a missed deadline gave the step to `to_name` alone. `priority`: `by_rule` when
-    someone gave the case back to its flow's rule."""
+    `handover` when a missed deadline, or a person (issue 506), gave the step to `to_name` alone.
+    `priority`: `by_rule` when someone gave the case back to its flow's rule."""
     reason: str | None = None
     """`repaired`, `corrected`: why, as the person wrote it."""
     field: str | None = None
@@ -1632,9 +1689,6 @@ class CaseDetail:
     started_from: LinkedCase | None = None
     linked: list[LinkedCase] = field(default_factory=list)
     started_automatically: AutoStart | None = None
-    can_correct: bool = False
-    """The user may correct a submitted value (#260): `corrections.may_correct`, whatever the
-    field."""
     can_withdraw: bool = False
     """The user may withdraw the open case (issue 220): `case_controls.may`."""
     withdraw_reason_required: bool = False
@@ -1753,6 +1807,10 @@ def sections(
     defs: Mapping[str, Any],
     known: Mapping[str, Any],
     properties: Mapping[str, Any] | None = None,
+    *,
+    steps: Iterable[tuple[str, str, Mapping[str, Any]]] = (),
+    correctable: Collection[str] = (),
+    named_only: Collection[str] = (),
 ) -> list[Section]:
     """A form as the user sees it (`tasks.visible_form`), filled with the case's values and
     labelled from `defs`, its release's fields (S2-25): a renamed field shows its new label, and
@@ -1761,19 +1819,26 @@ def sections(
     whose field the form no longer places is listed last, in an `_other` section (section keys
     are ids, so it can't clash with one). `properties`: the case's own release's JSON-schema
     property of each field, from any of its forms (`release_properties`); each cell carries its
-    own as `property` (none for a document or computed field, or one that release lacks)."""
+    own as `property` (none for a document or computed field, or one that release lacks).
+    `steps` (`step_forms`): after the start form's sections, what each step filled in, in a section
+    `step.<task id>` (issue 476). `correctable`: the fields the user may correct; a cell says so
+    where `corrections.correct` takes one, so not for a field without a `property`.
+    `named_only`: the fields to show only in a block that names Other details."""
     props = form["schema"].get("properties", {})
 
     def cell(f: str) -> dict[str, Any]:
         d = defs.get(f, {})  # every published field, unless deleted before S2-25's rules
-        return {
+        prop = _property(properties, f)
+        out = {
             "key": f,
             "label": d.get("label", f),
             "type": d.get("type"),
             "value": values.get(f),
             "since": None if f in known else d.get("since"),
-            "property": _property(properties, f),
+            "property": prop,
+            "can_correct": prop is not None and f in correctable,
         } | ({"unit": d["unit"]} if d.get("unit") else {})  # issue 339
+        return out | ({"named_only": True} if f in named_only else {})
 
     out = []
     for s in form["layout"]:
@@ -1785,9 +1850,31 @@ def sections(
         ]
         out.append(Section(key=s["key"], title=s["title"], fields=[cell(f) for f in cells]))
     placed = {f["key"] for s in out for f in s.fields}
+    for key, name, step in steps:
+        on = dict.fromkeys(c["field"] for s in step["layout"] for row in s["rows"] for c in row)
+        if mine := [f for f in on if f in values and f not in placed]:
+            out.append(Section(key=f"step.{key}", title=name, fields=[cell(f) for f in mine]))
+            placed.update(mine)
     if rest := [f for f in values if f not in placed]:
         out.append(Section(key="_other", title="Other details", fields=[cell(f) for f in rest]))
     return out
+
+
+def step_forms(
+    flow_def: Mapping[str, Any],
+    forms: Mapping[str, Any],
+    levels: Mapping[str, int],
+    newly: Collection[str],
+    done: Container[str],
+) -> list[tuple[str, str, dict[str, Any]]]:
+    """(task id, name, form as the user sees it) of each of the flow's steps, the submitted ones
+    (`done`) first: a field on two forms belongs to the step that filled it, not a skipped one."""
+    steps = [*tasks._flow_tasks(flow_def), *(b["step"] for b in flow_def.get("broadcasts") or [])]
+    return [
+        (t["id"], t["name"], tasks.visible_form(forms[t["id"]], levels, newly))
+        for t in sorted(steps, key=lambda t: t["id"] not in done)
+        if t["id"] in forms
+    ]
 
 
 def _assigned_from(flow_def: Mapping[str, Any], t: tasks.TaskItem) -> str | None:
@@ -1809,9 +1896,9 @@ def _step_key(t: tasks.TaskItem) -> str:
 
 
 async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
-    """One case: values by start-form section, stages with times, the open tasks the user can
-    see, its decisions and its activity. Another client's code doesn't exist here: 404, like an
-    unknown one.
+    """One case: values by start-form section, then by step, stages with times, the open tasks the
+    user can see, its decisions and its activity. Another client's code doesn't exist here: 404,
+    like an unknown one.
     The sections follow the start form of the newer of the active release and the case's own
     (S2-25): today's labels and fields, with the values the case recorded on its own release.
     A case outside the user's scope (#56) is 404 too."""
@@ -1864,8 +1951,10 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
         start = release.forms.get(f"start:{case.flow}")
         paged = [] if active is None else page_fields(active.ui, active.workflow, case.flow)
         may_see, unseen = row_fields(start, release.workflow, me.levels, paged, newly)
-        values = (await _latest_values(conn, [case.id], may_see)).get(case.id, {})
         defs = release.workflow.get("fields", {})  # the case's release recorded the values
+        blind = unseen_fields(start, release.workflow, me.levels, newly)
+        every = may_see | (defs.keys() - blind)
+        values = (await _latest_values(conn, [case.id], every)).get(case.id, {})
         names = await tasks.names_of(conn, tasks.person_ids(defs, values))
         decisions = (
             await conn.execute(
@@ -1962,8 +2051,12 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
                 text(
                     "select e.kind, e.task_key, e.at, e.payload ->> 'group' as to_group,"
                     " e.payload ->> 'deadline' as deadline, e.payload -> 'to' as told,"
-                    " e.payload ->> 'action' as action, u.name as to_name"
+                    " e.payload ->> 'action' as action, u.name as to_name,"
+                    # issue 506: by hand, a step handed to its target
+                    " e.actor, b.name as by_name, e.payload ->> 'reason' as reason,"
+                    " e.payload ->> 'label' as label"
                     " from app.events e left join app.users u on u.id::text = e.payload ->> 'user'"
+                    " left join app.users b on b.id = e.actor"
                     " where e.case_id = :c and e.task_key is not null and (e.kind = 'escalated'"
                     " or (e.kind = 'deadline_action' and e.payload ->> 'do' = 'notify'))"
                     " order by e.at, e.id"
@@ -2033,6 +2126,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
         )
     ).get(case.process_instance_id, {})
     activities = [a for i in ids for a in await ctx.operaton.history_activities(i)]
+    activities = await without_idle_cleanups(ctx, activities, stored["stages"])
     if uses := uses_of(flow_def):
         variables = await with_sub_flow_marks(ctx, variables, activities, workflow, stored)
         activities = await with_inner_activities(ctx, activities, uses)
@@ -2043,6 +2137,11 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
     # a rollback, lacks fields the case has) and still has the flow; else the case's own
     now = newer if newer is not None and key in newer.forms else release
     repaired = repair.repaired_states(repairs)
+    # a value on no form shows to client admins, else only where the case page names Other details
+    loose = set() if admin else formless(workflow, forms, now.forms.get(key))
+    named = active is not None and names_other(active.ui, case.flow, me.levels, me.roles)
+    kept_back = set() if named else loose
+    untold = hidden | (kept_back - set(paged))  # as `field_history.unseen` has it
     row = CaseRow(
         code=case.code,
         flow=case.flow,
@@ -2054,7 +2153,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
             ),
             still,
         ),
-        fields=shown,
+        fields={k: v for k, v in shown.items() if k in may_see},
         open_tasks=0,
         my_tasks=0,
         created_at=case.created_at,
@@ -2116,6 +2215,12 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
                 seen.setdefault(item.id, item)
     mine_ids = {t.id for t in mine}
     known = await reassign.facts(ctx, user_id, workflow, flow_def, case.id)
+    note = escalate.action_of(workflow, case.flow) == "note"
+    movable = {
+        t.id
+        for t in seen.values()
+        if reassign.may_reassign(workflow, flow_def, _step_key(t), me.levels, me.roles, facts=known)
+    }
     open_tasks = [
         OpenTask(
             t.id,
@@ -2123,20 +2228,17 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
             t.stage,
             _assignee_shown(flow_def, t, hidden),
             t.id in mine_ids or t.id in takes,
-            reassign.may_reassign(
-                workflow, flow_def, _step_key(t), me.levels, me.roles, facts=known
-            )
-            and _assigned_from(flow_def, t) not in hidden,
+            t.id in movable and _assigned_from(flow_def, t) not in hidden,
             t.item,
             row.status == "open"
             and not row.on_hold
             and bool(flow_def.get("escalate_to"))
+            and (note or t.id in mine_ids | takes | movable)
             and (t.form_key or "") != f"zm:{ESCALATION_TASK}",
         )
         for t in seen.values()
     ]
     # issue 463: every open step, as the list tells who holds it; a helper isn't the holder
-    blind = unseen_fields(start, workflow, me.levels, newly)
     steps = await holders.lines(ctx, code, workflow, flow_def, blind, me.levels)
     held_by = {s.id: s.holder.user_id for s in steps}
     for t in open_tasks:
@@ -2151,8 +2253,6 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
         started_from=started_from,
         linked=linked,
         started_automatically=auto,
-        can_correct=live
-        and corrections.may_correct(workflow, case.flow, me.levels, me.roles, bool(admin)),
         can_withdraw=live and row.status == "open" and controlled("withdraw"),
         withdraw_reason_required=bool(
             (case_controls.control_of(workflow, case.flow, "withdraw") or {}).get("reason_required")
@@ -2182,10 +2282,19 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
             # `newly` also when `now` is the case's own release: a field the active release hides is
             # dropped from the layout, not drawn blank
             tasks.visible_form(now.forms[key], me.levels, newly),
-            {k: v for k, v in shown.items() if k in start_props(start)},
+            {k: v for k, v in shown.items() if k not in kept_back},
             now.workflow.get("fields", {}),
             workflow.get("fields", {}),
             release_properties(forms),
+            steps=step_forms(
+                flow_def, forms, me.levels, newly, {d.task_def_key for d in decisions}
+            ),
+            correctable=corrections.correctable(
+                workflow, case.flow, me.levels, me.roles, bool(admin)
+            )
+            if live
+            else (),
+            named_only=loose,
         )
         if start
         else [],
@@ -2295,8 +2404,12 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
                     stage=(tasks.stage_of(workflow, e.task_key) or {}).get("key"),
                     task=e.task_key,
                     task_name=task_name(workflow, e.task_key),
+                    by=e.actor,
+                    by_name=e.by_name,
+                    reason=e.reason,
                     action=e.action,
-                    to_name=holders.escalated_to(
+                    to_name=e.label
+                    or holders.escalated_to(
                         workflow, flow_def, e.task_key, e.to_group, e.to_name, blind
                     )
                     if e.kind == "escalated"
@@ -2353,8 +2466,8 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
                     reason=c.reason,
                     field=c.field,
                     label=tasks.field_labels(workflow, [c.field])[c.field],
-                    old=None if c.field in hidden else c.old,
-                    new=None if c.field in hidden else c.new,
+                    old=None if c.field in untold else c.old,
+                    new=None if c.field in untold else c.new,
                 )
                 for c in fixes
             ],

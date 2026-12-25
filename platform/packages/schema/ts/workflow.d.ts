@@ -540,9 +540,10 @@ export interface Flow {
    */
   reassign?: ReassignPolicy | null;
   /**
-   * Who may correct a submitted value (#260). Unset: client admins only.
+   * Who may correct a submitted value (#260), each entry any field or only some (issue 476).
+   * Unset: client admins, any field.
    */
-  correct_by?: (LevelPerformer | RolePerformer)[] | null;
+  correct_by?: (CorrectLevel | CorrectRole)[] | null;
   /**
    * Who sees "Taken by <name>" on a step someone else has, until it ends (issue 500). A status
    * only: it opens nothing, whatever `reassign` says. Unset: both; `[]`: nobody.
@@ -579,6 +580,12 @@ export interface Flow {
    * escalated by hand (and the flow's stage processes compile without the escalation event).
    */
   escalate_to?: ["next_level" | DeptLevel | RolePerformer, ...("next_level" | DeptLevel | RolePerformer)[]] | null;
+  /**
+   * What that does to the step (issue 506). `note`: nothing, the target answers its task with a
+   * note. `add`: the target may do the step too, and `reassign`: only the target may (both as an
+   * SLA's escalation); whoever held it lets go of it, and no task is opened.
+   */
+  escalate_action?: "note" | "add" | "reassign";
   /**
    * Steps the console or a client admin may send to many running cases at once (issue 248).
    */
@@ -784,11 +791,13 @@ export interface Stage {
    * Steps that undo this stage's work if the case closes (or is rejected or withdrawn) after the
    * stage finished, e.g. refund a deposit (issue 247). Each stage's steps run in order; the cleanup
    * of every finished stage opens at the same time, and the case ends once all are done. A stage
-   * still running at the close gets none; a stage an `end_stage` reject ended did finish, so it
-   * gets its cleanup; a stage that ran twice (moved back) gets it twice. A flow's own stages
-   * only, and a cleanup step can't close the case or end a stage.
+   * still running at the close gets only the steps that name a step it did (`undoes`, issue 525);
+   * a stage an `end_stage` reject ended did finish, so it gets its cleanup; a stage that ran twice
+   * (moved back) gets it twice, or once where a step has `undoes`. A flow's own stages
+   * only, and a cleanup step can't close the case or end a stage. It is a step like any other: a
+   * `skip_if` leaves it out when there is nothing to undo, e.g. no token was paid (issue 524).
    */
-  cleanup?: Task[];
+  cleanup?: CleanupTask[];
 }
 /**
  * A whole stage in another's `after`, saying what it needs (issue 546); its bare key is the
@@ -1649,6 +1658,102 @@ export interface WatchNotice {
   to: "performer" | "initiator" | "holders_manager" | DeptLevel | RolePerformer | FieldPerformer;
   channel: "email" | "in_app";
 }
+/**
+ * A step that undoes a stage's work once the case closes (issue 247).
+ */
+export interface CleanupTask {
+  id: string;
+  name: string;
+  performer: LevelPerformer | InitiatorPerformer | FieldAssignee | PeopleFromFieldPerformer | RolePerformer;
+  form?: string | null;
+  /**
+   * Read-only fields from earlier steps shown on this task.
+   */
+  show?: string[];
+  /**
+   * Those of `show` that may not be filled yet when this step opens, e.g. by a step of a stage
+   * still running beside (issue 483): each reads "Not filled yet" until it is. Without this,
+   * `show` takes only fields filled before.
+   */
+  show_unfilled?: string[];
+  outcomes?: Outcome[];
+  approval?: Approval | null;
+  skip_if?:
+    | (
+        | FieldCondition
+        | SumCondition
+        | CountCondition
+        | AllOf
+        | AnyOf
+        | NotOf
+        | InitiatorAtLeastRule
+        | InitiatorInRule
+        | OutcomeRule
+        | StageRule
+        | RuleOutputRule
+        | LegacyRule
+      )
+    | null;
+  route?: Route[];
+  /**
+   * Due date, reminders, escalation and breach of the performer's step (#219).
+   */
+  sla?: Sla | null;
+  /**
+   * None: Operaton's default, 50 (#250).
+   */
+  priority?: ("low" | "normal" | "high" | "urgent") | PriorityRule | null;
+  /**
+   * False: nobody may ask a colleague to help with this step (#232).
+   */
+  delegable?: boolean;
+  /**
+   * Who sees the answers saved but not submitted yet (issue 478): `holder` only whoever holds the
+   * step, `holder_and_supervisors` also those who may reassign it, `step_group` also the people the
+   * step is offered to.
+   */
+  draft_visible_to?: "holder" | "holder_and_supervisors" | "step_group";
+  /**
+   * What the form opens with when the step comes back to be done again (issue 474):
+   * `previous_answers` what was last submitted on it, `latest_values` what the case holds now for
+   * its fields, `empty` nothing.
+   */
+  on_return?: "previous_answers" | "latest_values" | "empty";
+  /**
+   * A key of the flow's `statuses`: the case shows it once the task completes (#231).
+   */
+  sets_status?: string | null;
+  /**
+   * What this step waits for once the case gets to it (issue 548), as a stage's `after`: steps
+   * or whole stages of the flow, its own stage's other steps too. The step before it in its lane
+   * still comes first: steps that wait only for their own triggers go in lanes of their own. Not in
+   * a for-each or a sub-flow, nor on a watch's, a cleanup or a broadcast step.
+   */
+  after?: (string | StageRef | StepRef | AnyTrigger)[];
+  /**
+   * What happens when a trigger in `after` can no longer be met, as a stage's: `skip` this step,
+   * `start` it anyway, `wait` for someone to start it, or reject the case.
+   */
+  if_not_met?: ("skip" | "start" | "wait") | NotMetReject | null;
+  /**
+   * False: a side step (issue 507). The case goes on past it as it opens, and its stage ends
+   * without it.
+   */
+  holds_stage?: boolean;
+  /**
+   * What happens to a side step still open when its stage ends: it may still be done until the
+   * case ends (`stay_open`), it is closed (`close`), or the case waits for it before it completes
+   * (`move_to_case`).
+   */
+  at_stage_end?: "stay_open" | "close" | "move_to_case";
+  /**
+   * The step of the stage it undoes, e.g. the payment its refund gives back (issue 525): it
+   * opens if that step was done, whether or not the stage had finished. Done: it went its normal
+   * way on (its approval passed); in a for-each, for any item. Null: it opens if the stage had
+   * finished.
+   */
+  undoes?: string | null;
+}
 export interface SubflowUse {
   /**
    * The key of a `subflows` entry.
@@ -1755,6 +1860,49 @@ export interface PolicyException {
    */
   only?: ("approvals" | "work") | null;
   by: ("level_above" | "same_or_above") | (PolicyLevel | PolicyRole)[];
+}
+/**
+ * A department level (that level and above) that may correct values.
+ */
+export interface CorrectLevel {
+  department: string;
+  level: number;
+  /**
+   * Higher levels of the same department may also do the task.
+   */
+  or_above?: boolean;
+  /**
+   * Unset: every field.
+   */
+  only?: CorrectOnly | null;
+}
+/**
+ * The fields an entry of `correct_by` reaches (issue 476): all that any of these names.
+ */
+export interface CorrectOnly {
+  fields?: string[];
+  /**
+   * The fields on these forms: a step's, or the start form.
+   */
+  forms?: string[];
+  /**
+   * The fields on the forms these departments fill in: their steps', and the start form of a
+   * flow they start.
+   */
+  departments?: string[];
+}
+/**
+ * A role whose holders may correct values.
+ */
+export interface CorrectRole {
+  /**
+   * A role of org.roles: whoever holds it when the task is created.
+   */
+  role: string;
+  /**
+   * Unset: every field.
+   */
+  only?: CorrectOnly | null;
 }
 /**
  * Start a case of the flow every period (issue 246), by the system user.
@@ -2360,6 +2508,11 @@ export interface FieldDef {
    */
   options_from?: OptionsFrom | null;
   /**
+   * When someone else saved another value after a step's form was opened (issue 477): `refuse`
+   * shows both and asks before replacing theirs; with `last_wins` the last submit's stands.
+   */
+  on_conflict?: "refuse" | "last_wins";
+  /**
    * number, computed: what the value measures, shown after it ("1,200 sq ft", "3 years"),
    * issue 339. Display only: the value stays a plain number and is never converted.
    */
@@ -2771,24 +2924,53 @@ export interface Focal {
 }
 /**
  * A number the client app shows (blueprint §12), computed in the client's database from
- * stage milestones: never SQL. `count`: cases reaching `to` (its first completed run) in the
- * period; `duration`: days from `from` starting to `to` completing, per case reaching `to`;
- * `open`: cases still running at the period's end; `overdue`: of those, cases longer in an
- * open stage than its `sla_days`; `stage_duration`: days a stage run takes, overall and per
- * stage.
+ * stage milestones and field values: never SQL. `count`: cases reaching `to` (its first
+ * completed run) in the period; `duration`: days from `from` starting to `to` completing, per
+ * case reaching `to`; `open`: cases still running at the period's end; `overdue`: of those,
+ * cases longer in an open stage than its `sla_days`; `rejected`, `closed` (issue 458): cases that
+ * ended that way in the period, a withdrawn one being closed; `stage_duration`: days a stage run
+ * takes, overall and per stage; `sum`, `average` (issue 457): `field` added up or averaged over
+ * the cases open at the period's end, or with `to` over those reaching it in the period.
  */
 export interface Kpi {
   key: string;
   label: string;
-  type: "duration" | "count" | "open" | "overdue" | "stage_duration";
+  type: "duration" | "count" | "open" | "overdue" | "rejected" | "closed" | "stage_duration" | "sum" | "average";
   /**
    * Stage key the measurement starts at (`duration` only).
    */
   from?: string | null;
   /**
-   * Stage key the measurement ends at (`count`, `duration`).
+   * Stage key the measurement ends at (`count`, `duration`; optional for `sum`, `average`).
    */
   to?: string | null;
+  /**
+   * The number `sum` and `average` read, a case's latest value (one without counts for
+   * neither). Only people whose level sees the field get the KPI, as for `by`'s.
+   */
+  field?: string | null;
+  /**
+   * Every type but the durations: also a figure per department the case is in now (a case in two
+   * counts in both; for `rejected` and `closed`, the one that decided it), per business status, per
+   * option of a select field, or per reason picked (`rejected` and `closed`).
+   */
+  by?: ("department" | "status" | "reason") | ByField | null;
+  /**
+   * Every type but the durations: only the cases holding this option (issue 458). As for
+   * `field`, only people whose level sees it get the KPI.
+   */
+  where?: KpiWhere | null;
+  /**
+   * `rejected`, `closed`: only the cases ended with this reason, the id of one of the
+   * `reject_reasons` of the flow.
+   */
+  reason?: string | null;
+  /**
+   * The period of its number: `1m` is this month, `3m` this month and the 2 before, `4w` this
+   * week and the 3 before; null: the one the page asks for (12 months). A series still covers the
+   * page's.
+   */
+  range?: string | null;
   /**
    * Only this flow's cases; null: every flow's.
    */
@@ -2814,6 +2996,22 @@ export interface Kpi {
    * `kpi_scope`.
    */
   scope?: ("viewer" | "client") | null;
+}
+export interface ByField {
+  /**
+   * A `select` field: a figure per option.
+   */
+  field: string;
+}
+export interface KpiWhere {
+  /**
+   * A `select` field.
+   */
+  field: string;
+  /**
+   * The option a case must hold.
+   */
+  value: string;
 }
 /**
  * When a case's date field falls due, start a case of another flow (issue 246).

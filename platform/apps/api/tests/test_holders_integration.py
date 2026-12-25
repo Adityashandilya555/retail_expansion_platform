@@ -43,6 +43,7 @@ PEOPLE: dict[str, list[tuple[str, int]]] = {
     "bina": [("design", 1)],
     "finn": [("budget", 1)],
     "sup": [("legal", 3)],
+    "mira": [],  # the Business admin
 }
 START = {"store_name": "Koramangala", "city": "Bengaluru"}
 
@@ -86,6 +87,9 @@ def workflow() -> dict[str, Any]:
         "due": "P2D",
         "escalate": [{"after": "P1D", "from": "created", "to": "next_level"}],
     }
+    doc["org"]["roles"] = [{"key": "business_admin", "name": "Business admin"}]
+    doc["flows"][0]["escalate_to"] = [{"role": "business_admin"}]
+    doc["flows"][0]["escalate_action"] = "reassign"  # issue 506
     return doc
 
 
@@ -171,6 +175,9 @@ def world() -> Iterator[World]:
                     department,
                     level,
                 )
+        vault_sql(
+            "pilot", "insert into app.role_holders values (%s, 'business_admin')", ids["mira"]
+        )
 
         async def setup() -> tuple[uuid.UUID, str]:
             client_id, slug = await register("pilot", "pilot")
@@ -332,3 +339,50 @@ def test_an_automatic_escalation_shows_when_and_to_whom(world: World) -> None:
     (raised,) = [e for e in events if e["kind"] == "escalated"]
     assert (raised["to_name"], raised["by"], raised["action"]) == ("Budget · L2", None, None)
     assert before <= datetime.fromisoformat(raised["at"]) <= datetime.now(UTC)
+
+
+def test_a_step_handed_over_by_hand_is_taken_and_finished_by_the_role(world: World) -> None:
+    """Issue 506, the acceptance criterion: Finance hands its step over to Business admin, whose
+    holder takes and finishes it. It is no longer Finance's, and one line tells who and why."""
+    code = world.start()
+    costing = world.step("finn", code)
+    world.post("finn", costing, "claim")
+    (offered,) = world.get("finn", f"/app/tasks/{costing}/escalate")
+    assert (offered["label"], offered["action"]) == ("Business admin", "reassign")
+    inbox = f"/app/tasks?case={code}"
+    assert world.get("mira", inbox) == []
+
+    to = {"role": "business_admin"}
+    world.post("finn", costing, "escalate", target=to, reason="Over my limit")
+    with engine_client("pilot") as op:
+        links = op.get(f"task/{costing}/identity-links").json()
+        assert [(x["type"], x["groupId"]) for x in links] == [("candidate", "role__business_admin")]
+        # no "Escalation" task beside it
+        open_now = op.get("task", params={"processInstanceBusinessKey": code}).json()
+        assert len(open_now) == 2
+    (row,) = [r for r in world.get("sup", "/app/cases") if r["code"] == code]
+    offered_to = [(h["state"], h["group"]) for h in row["holders"]]
+    assert ("not_taken", "Role: Business admin") in offered_to
+    assert world.get("finn", inbox) == []
+    gone = world.http.post(f"/app/tasks/{costing}/claim", headers=world.auth("finn"))
+    assert gone.status_code in (403, 404)
+
+    assert world.step("mira", code) == costing
+    world.post("mira", costing, "claim")
+    headers = {**world.auth("mira"), "Idempotency-Key": f"hand-over-{costing}"}
+    url = f"/app/tasks/{costing}/submit"
+    sent = world.http.post(url, json={"values": {"fssai_no": "10019022000001"}}, headers=headers)
+    assert sent.status_code == 200, sent.text
+    with engine_client("pilot") as op:
+        (done,) = op.get("history/task", params={"taskId": costing}).json()
+    assert (done["assignee"], done["deleteReason"]) == (world.ids["mira"], "completed")
+
+    async def worker_pass() -> None:
+        async with Stack() as stack:
+            await notify.poll(await stack.ctx(world.slug), datetime.now(UTC), Counter())
+
+    asyncio.run(worker_pass())  # reads the engine's log: what a person did isn't the SLA's
+    events = world.get("sup", f"/app/cases/{code}")["events"]
+    (raised,) = [e for e in events if e["kind"] == "escalated"]
+    assert (raised["by_name"], raised["to_name"]) == ("Finn", "Business admin")
+    assert (raised["action"], raised["reason"]) == ("handover", "Over my limit")

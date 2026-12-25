@@ -40,7 +40,14 @@ def rule(field: str, op: str, value: Any = None) -> Doc:
 
 def field(key: str, type: str, label: str, options: tuple[str, ...] = ()) -> tuple[str, Doc]:
     made = [{"id": o.lower(), "label": o} for o in options]
-    empty = {"template_rows": [], "seed_from": "", "formula": "", "help": "", "unit": ""}
+    empty = {
+        "template_rows": [],
+        "seed_from": "",
+        "formula": "",
+        "help": "",
+        "unit": "",
+        "on_conflict": "refuse",
+    }
     rules = dict.fromkeys(("validate", "visible_if", "required_if", "lookup", "options_from"))
     rules["pick_from"] = None
     args = {"key": key, "type": type, "label": label, "required": True, "options": made}
@@ -1067,6 +1074,86 @@ SOLUTIONS: dict[str, Calls] = {
                     "remind": ["P2D"],
                     "count": "working",
                 },
+            },
+        ),
+    ],
+    # issue 524: the clean-up step takes a document, a deadline and a condition by its id
+    "87-flow-recover-the-token": [
+        (
+            "set_outcomes",
+            {
+                "task_id": "qsr_layout_review",
+                "outcomes": [
+                    {"id": "approve", "label": "Approve", "to": None, "comment_required": False},
+                    {
+                        "id": "send_back",
+                        "label": "Send back",
+                        "to": "qsr_layout",
+                        "comment_required": True,
+                    },
+                    {
+                        "id": "drop",
+                        "label": "Drop the store",
+                        "to": "@close",
+                        "comment_required": True,
+                    },
+                ],
+            },
+        ),
+        batch(
+            "Recover the token",
+            field("token_paid", "currency", "Token paid"),
+            form("qsr_site_brief", "monthly_rent", "carpet_area", "token_paid"),
+            (
+                "set_cleanup",
+                {
+                    "flow": "store_launch",
+                    "stage": "site_hunt",
+                    "steps": [
+                        {
+                            "id": "recover_token",
+                            "name": "Recover the token",
+                            "performer": {"department": "bd", "level": 1, "or_above": False},
+                            "form": None,
+                            "show": ["token_paid"],
+                        }
+                    ],
+                },
+            ),
+            slot("recover_token", "token_receipt", "Receipt"),
+            ("set_sla", {"task_id": "recover_token", "on": "task", "sla": {"due": "P7D"}}),
+            (
+                "set_skip_if",
+                {"task_id": "recover_token", "condition": rule("token_paid", "eq", 0)},
+            ),
+        ),
+    ],
+    # issue 525: a clean-up step that names the step it undoes
+    "88-flow-recover-the-advance": [
+        (
+            "set_flow_controls",
+            {
+                "flow": STORE,
+                "withdraw": {"who": [who("bd", 2)], "reason_required": True},
+                "hold": None,
+                "close": None,
+            },
+        ),
+        (
+            "set_cleanup",
+            {
+                "flow": STORE,
+                "stage": "store_design",
+                "steps": [
+                    {
+                        "id": "recover_advance",
+                        "name": "Recover the architect's advance",
+                        "performer": {"department": "bd", "level": 1, "or_above": False},
+                        "form": None,
+                        "show": [],
+                        "undoes": "qsr_layout",
+                    }
+                ],
             },
         ),
     ],

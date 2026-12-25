@@ -86,7 +86,8 @@ export function CaseActivity({ ui, page }: BlockProps) {
     // issue 463: one its SLA made has nobody behind it; the person is left out for whoever may not know them
     if (e.kind === "escalated" && !e.by)
       return `${e.task_name ?? e.task} ${e.action === "handover" ? "handed over" : "escalated"} automatically${e.to_name ? ` to ${e.to_name}` : ""}`;
-    if (e.kind === "escalated") return `${e.task_name ?? e.task} escalated to ${e.to_name ?? "the next level"}${e.by_name ? ` by ${e.by_name}` : ""}${e.reason ? `: ${e.reason}` : ""}`;
+    // issue 506: by hand, a flow may hand the step over instead of asking for a note
+    if (e.kind === "escalated") return `${e.task_name ?? e.task} ${e.action === "handover" ? "handed over" : "escalated"} to ${e.to_name ?? "the next level"}${e.by_name ? ` by ${e.by_name}` : ""}${e.reason ? `: ${e.reason}` : ""}`;
     // issue 558: by a person, with a reason, or (nobody in `by`) by a value the flow's rule reads
     if (e.kind === "priority") {
       const level = (v: unknown) => PRIORITY[v as PriorityLevel][1];
