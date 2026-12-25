@@ -935,7 +935,7 @@ def test_a_completion_that_lands_after_the_hand_over_is_saved(
 
     async def lands() -> None:
         async with Stack() as stack:
-            ctx = await stack.ctx("pilot")
+            ctx = await stack.ctx(world.slugs["pilot"])
             await ctx.operaton.complete(*late[0])
 
     asyncio.run(lands())
