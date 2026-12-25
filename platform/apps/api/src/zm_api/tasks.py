@@ -619,8 +619,8 @@ def visible_form(
 
 def with_documents(form: Mapping[str, Any], named: Any) -> dict[str, Any]:
     """The form asking only for the documents `named`, the value of the field its step takes them
-    from (`documents_from`, issue 557): each of those is required. As drawn while that field was
-    never filled."""
+    from (`documents_from`, issue 557): each of those is shown and needs a file, whatever hides it
+    otherwise. As drawn while that field was never filled."""
     schema = dict(form["schema"])
     asks = schema.get("x-zm-documents-from")
     if asks is None or named is None:
@@ -631,11 +631,23 @@ def with_documents(form: Mapping[str, Any], named: Any) -> dict[str, Any]:
         kept = [k for k in schema.get("required", []) if k not in drop]
         more = [k for k in named if k in schema["properties"] and k not in kept]
         schema["required"] = kept + more
+        for k in schema["properties"].keys() & named:
+            p = {x: v for x, v in schema["properties"][k].items() if x != "x-zm-visible-if"}
+            if p.get("type") == "array":  # one with several files
+                p["minItems"] = max(1, p.get("minItems", 0))
+            schema["properties"][k] = p
     if "x-zm-show" in schema:
         schema["x-zm-show"] = [k for k in schema["x-zm-show"] if k not in drop]
     layout = []
     for s in form["layout"]:
         rows = [[c for c in row if c["field"] not in drop] for row in s["rows"]]
+        if "visible_if" in s:  # those asked for are shown without it, in a section of their own
+            asked = [[c for c in row if c["field"] in named] for row in rows]
+            if any(asked):
+                shown = {k: v for k, v in s.items() if k != "visible_if"}
+                key = f"{s['key']}__asked"
+                layout.append({**shown, "key": key, "rows": [row for row in asked if row]})
+                rows = [[c for c in row if c["field"] not in named] for row in rows]
         if any(rows):
             layout.append({**s, "rows": [row for row in rows if row]})
     schema["x-zm-layout"] = layout
