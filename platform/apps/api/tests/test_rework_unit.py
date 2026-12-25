@@ -103,6 +103,16 @@ def test_a_step_that_cannot_be_reopened_alone_is_refused_with_why() -> None:
     ]
 
 
+def test_a_step_is_reopened_while_a_later_rule_step_asks_someone() -> None:
+    """Issue 498: no row matched, so the case waits at the rule step's own task."""
+    a = {"tasks": [step("one"), {"id": "pick", "name": "Pick", "rule": "matrix"}]}
+    at = {"childActivityInstances": [{"id": "pick:1", "activityId": "pick__ask"}]}
+    assert rework.plan_step(a, "one", at).instructions == [
+        {"type": "startBeforeActivity", "activityId": "one"},
+        {"type": "cancel", "activityInstanceId": "pick:1"},
+    ]
+
+
 # --- paused --------------------------------------------------------------------------------------
 
 

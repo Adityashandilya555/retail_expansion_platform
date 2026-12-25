@@ -4746,6 +4746,10 @@ def test_a_table_over_dates_and_people_is_tested_and_its_gaps_named(
     assert result["summary"].startswith("No row matched: the case waits for management L1")
     assert result["data"]["uncovered"] and result["data"]["uncovered"][0] in said
     assert seen == [{"values": values, "people": {"initiator"}}]
+    # a table too large to check isn't said to leave nothing, or something
+    monkeypatch.setattr("zm_schema.rules.MAX_PIECES", 0)
+    data = call(held, "test_rule_table", {"key": "rent", "values": values})
+    assert data["data"]["uncovered"] is None and "too large to check" in data["summary"]
     # a level the table tests or asks can't be dropped unseen
     said = refused(held, "remove_department", {"key": "management"})
     assert "rule table 'rent'" in said

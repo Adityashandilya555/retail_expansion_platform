@@ -5343,7 +5343,10 @@ async def test_rule_table(ctx: ClientContext, a: RuleTableTry) -> Result:
     if not found["row"] and (ask := wf.rules[a.key].ask):
         above = " or above" if ask.or_above else ""
         said += f": the case waits for {ask.department} L{ask.level}{above}"
-    return _ok(f"{said} in rule table '{a.key}'", {**found, "uncovered": left, "proved": took})
+    said += f" in rule table '{a.key}'"
+    if left is None:  # `uncovered` is null: not known, rather than none
+        said += f"; {rule_tables.UNCHECKED}"
+    return _ok(said, {**found, "uncovered": left, "proved": took})
 
 
 async def test_condition(ctx: ClientContext, a: ConditionTry) -> Result:

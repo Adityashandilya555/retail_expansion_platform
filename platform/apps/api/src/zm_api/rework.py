@@ -76,7 +76,9 @@ def _ids(item: Mapping[str, Any]) -> set[str]:
     if is_block(item):
         inside = set().union(*(_ids(x) for seq in sequences(item) for x in seq), set())
         return {item["key"], f"{item['key']}__join", *inside} if "key" in item else inside
-    waits = {item["id"], f"{item['id']}_wait", step_gate(item["id"]), step_unmet(item["id"])}
+    # `__ask`: who a rule step asks when no row matches (issue 498)
+    waits = {item["id"], f"{item['id']}_wait", f"{item['id']}__ask"}
+    waits |= {step_gate(item["id"]), step_unmet(item["id"])}
     return waits | set(approvals.step_ids(item) if item.get("approval") else ())
 
 
