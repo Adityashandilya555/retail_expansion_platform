@@ -55,6 +55,26 @@ test("a field the site's release didn't have reads — with the release that add
   expect(value("Frontage (ft)")).toBe("—"); // empty, but the site's release had it: no hint
 });
 
+test("a value on no form shows only in a block that names Other details (issue 476)", async () => {
+  const other = (named_only: boolean) => () =>
+    sampleCase({
+      sections: [
+        ...sampleCase().sections,
+        { key: "_other", title: "Other details", fields: [{ key: "score", label: "Credit score", type: "number", value: 712, since: null, can_correct: false, named_only }] },
+      ],
+    });
+  const draw = async (props: Record<string, unknown>, named_only: boolean) => {
+    cleanup();
+    drawPage(overview(props), { path: PATH, routes: { "GET /app/cases/MX-0001": other(named_only) } });
+    await screen.findByText(props.sections ? "Credit score" : "Site name");
+    return screen.queryByText("Credit score") !== null;
+  };
+  expect(await draw({}, true)).toBe(false);
+  expect(screen.queryByText("Other details")).toBeNull();
+  expect(await draw({ sections: ["_other"] }, true)).toBe(true);
+  expect(await draw({}, false)).toBe(true); // a client admin
+});
+
 test("`sections` keeps only those sections; no values says so", async () => {
   drawPage(overview({ sections: ["documents"] }), { path: PATH, routes: { "GET /app/cases/MX-0001": withDocuments } });
   await screen.findByText("Signed LOI");

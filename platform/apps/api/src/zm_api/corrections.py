@@ -159,7 +159,7 @@ async def _load(ctx: ClientContext, actor: UUID, kind: Kind, code: str, name: st
             raise Forbidden("You can't correct this field")
         if me is not None:
             start = release.forms.get(f"start:{case.flow}")
-            if name in await field_history.hidden_for(conn, workflow, start, me.levels):
+            if name in await field_history.unseen(conn, release, case.flow, start, actor, me):
                 raise Forbidden("You can't see this field")
         rows = await conn.execute(
             text(

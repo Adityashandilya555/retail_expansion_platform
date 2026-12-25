@@ -19,7 +19,9 @@ export function CaseFields({ props, ui, page }: BlockProps) {
   return (
     <WithCase ui={ui} page={page}>
       {(c) => {
-        const shown = c.sections.filter((s) => s.fields.length > 0 && (!sections || sections.includes(s.key.startsWith("step.") ? STEPS : s.key)));
+        // a value on no form shows to a user who is no client admin only where `sections` names Other details
+        const mine = sections?.includes("_other") ? c.sections : c.sections.map((s) => ({ ...s, fields: s.fields.filter((f) => !f.named_only) }));
+        const shown = mine.filter((s) => s.fields.length > 0 && (!sections || sections.includes(s.key.startsWith("step.") ? STEPS : s.key)));
         if (shown.length === 0)
           return (
             <Text size="sm" c="dimmed">

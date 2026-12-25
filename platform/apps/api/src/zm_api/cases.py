@@ -45,7 +45,7 @@ from zm_api.errors import NotFound
 from zm_api.holders import Holder
 from zm_api.operaton import Json, time_of, time_or_none
 from zm_compiler import ESCALATION_TASK
-from zm_schema import group_id
+from zm_schema import audience, group_id
 from zm_schema.blocks import stage_steps, steps_in, tasks_in
 from zm_schema.models import after_keys
 from zm_schema.uniques import rules_for
@@ -281,6 +281,45 @@ def page_fields(ui: Mapping[str, Any], workflow: Mapping[str, Any], flow_key: st
                 found = props.get(prop) or []
                 out |= dict.fromkeys([found] if isinstance(found, str) else found)
     return [f for f in out if f in workflow.get("fields", {})]  # not a built-in column
+
+
+def formless(
+    workflow: Mapping[str, Any], forms: Mapping[str, Any], start_form: Mapping[str, Any] | None
+) -> set[str]:
+    """The fields of a case's release that none of its forms holds, nor `start_form` (the one its
+    page draws): what only a connector, an event or an import writes. No form's rules hide them."""
+    held: set[str] = set()
+    for form in [*forms.values(), *([start_form] if start_form else [])]:
+        held |= set(form["schema"].get("properties", {}))
+        held |= {c["field"] for s in form["layout"] for row in s["rows"] for c in row}
+    return set(workflow.get("fields", {})) - held
+
+
+def names_other(
+    ui: Mapping[str, Any], flow_key: str, levels: Mapping[str, int], roles: Collection[str]
+) -> bool:
+    """The case page this user gets for the flow (`ui.visible_ui`, then the shell's `casePageFor`)
+    has a `case_fields` block that names Other details."""
+    nav = ui.get("nav") or []
+    menu = {n["page"] for n in nav if audience.admits(n.get("visible_to"), levels, roles)}
+    kept = {n["page"] for n in nav} - menu  # in the menu, but not in theirs: they don't get it
+    page = next(
+        (
+            p
+            for p in ui.get("pages") or []
+            if p.get("layout") == "case"
+            and p.get("flow") == flow_key
+            and p["key"] not in kept
+            and audience.admits(p.get("visible_to"), levels, roles)
+        ),
+        {},
+    )
+    return any(
+        ref["block"] == "case_fields"
+        and "_other" in ((ref.get("props") or {}).get("sections") or [])
+        for refs in (page.get("regions") or {}).values()
+        for ref in refs
+    )
 
 
 def unique_fields(workflow: Mapping[str, Any], flow_key: str) -> list[str]:
@@ -1537,6 +1576,7 @@ def sections(
     *,
     steps: Iterable[tuple[str, str, Mapping[str, Any]]] = (),
     correctable: Collection[str] = (),
+    named_only: Collection[str] = (),
 ) -> list[Section]:
     """A form as the user sees it (`tasks.visible_form`), filled with the case's values and
     labelled from `defs`, its release's fields (S2-25): a renamed field shows its new label, and
@@ -1548,13 +1588,14 @@ def sections(
     own as `property` (none for a document or computed field, or one that release lacks).
     `steps` (`step_forms`): after the start form's sections, what each step filled in, in a section
     `step.<task id>` (issue 476). `correctable`: the fields the user may correct; a cell says so
-    where `corrections.correct` takes one, so not for a field without a `property`."""
+    where `corrections.correct` takes one, so not for a field without a `property`.
+    `named_only`: the fields to show only in a block that names Other details."""
     props = form["schema"].get("properties", {})
 
     def cell(f: str) -> dict[str, Any]:
         d = defs.get(f, {})  # every published field, unless deleted before S2-25's rules
         prop = _property(properties, f)
-        return {
+        out = {
             "key": f,
             "label": d.get("label", f),
             "type": d.get("type"),
@@ -1563,6 +1604,7 @@ def sections(
             "property": prop,
             "can_correct": prop is not None and f in correctable,
         } | ({"unit": d["unit"]} if d.get("unit") else {})  # issue 339
+        return out | ({"named_only": True} if f in named_only else {})
 
     out = []
     for s in form["layout"]:
@@ -1845,6 +1887,11 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
     # a rollback, lacks fields the case has) and still has the flow; else the case's own
     now = newer if newer is not None and key in newer.forms else release
     repaired = repair.repaired_states(repairs)
+    # a value on no form shows to client admins, else only where the case page names Other details
+    loose = set() if admin else formless(workflow, forms, now.forms.get(key))
+    named = active is not None and names_other(active.ui, case.flow, me.levels, me.roles)
+    kept_back = set() if named else loose
+    untold = hidden | (kept_back - set(paged))  # as `field_history.unseen` has it
     row = CaseRow(
         code=case.code,
         flow=case.flow,
@@ -1963,7 +2010,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
             # `newly` also when `now` is the case's own release: a field the active release hides is
             # dropped from the layout, not drawn blank
             tasks.visible_form(now.forms[key], me.levels, newly),
-            shown,
+            {k: v for k, v in shown.items() if k not in kept_back},
             now.workflow.get("fields", {}),
             workflow.get("fields", {}),
             release_properties(forms),
@@ -1975,6 +2022,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
             )
             if live
             else (),
+            named_only=loose,
         )
         if start
         else [],
@@ -2118,8 +2166,8 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
                     reason=c.reason,
                     field=c.field,
                     label=tasks.field_labels(workflow, [c.field])[c.field],
-                    old=None if c.field in hidden else c.old,
-                    new=None if c.field in hidden else c.new,
+                    old=None if c.field in untold else c.old,
+                    new=None if c.field in untold else c.new,
                 )
                 for c in fixes
             ],

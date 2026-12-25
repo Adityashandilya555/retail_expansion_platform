@@ -1314,6 +1314,45 @@ def test_the_case_page_lists_what_each_step_filled_and_what_may_be_corrected() -
     assert [f["key"] for s in found for f in s.fields if f["can_correct"]] == ["rent"]
 
 
+def test_a_field_on_no_form_is_told_from_one_a_form_holds() -> None:
+    """Issue 476: only what no form of the case's release, nor the start form shown, places."""
+    form = {"schema": {"properties": {"rent": {}}}, "layout": []}
+    drawn = {"schema": {"properties": {}}, "layout": [{"rows": [[{"field": "total"}]]}]}
+    wf = {"fields": dict.fromkeys(["rent", "total", "score"], {})}
+    assert cases.formless(wf, {"t": form}, drawn) == {"score"}
+    assert cases.formless(wf, {"t": form}, None) == {"total", "score"}
+
+
+def _page(sections: list[str] | None, **page: Any) -> dict[str, Any]:
+    props = {} if sections is None else {"sections": sections}
+    regions = {"overview": [{"block": "case_fields", "props": props}]}
+    return {"key": "p", "layout": "case", "flow": "f", "regions": regions} | page
+
+
+@pytest.mark.parametrize(
+    ("pages", "named"),
+    [
+        ([], False),
+        ([_page(None)], False),
+        ([_page(["_steps"])], False),
+        ([_page(["_steps", "_other"])], True),
+        ([_page(["_other"], flow="g")], False),
+        ([_page(["_other"], visible_to=["legal:2"])], False),  # not a page this user gets
+        ([_page(["_other"], visible_to=["role:cfo"])], True),
+        ([_page(None), _page(["_other"])], False),  # the shell draws the flow's first case page
+    ],
+)
+def test_other_details_is_named_by_the_users_own_case_page(pages: list, named: bool) -> None:
+    assert cases.names_other({"pages": pages}, "f", {"legal": 1}, {"cfo"}) is named
+
+
+def test_a_case_page_in_a_menu_the_user_doesnt_get_names_nothing_for_them() -> None:
+    nav = [{"page": "p", "label": "Cases", "visible_to": ["legal:2"]}]
+    ui = {"pages": [_page(["_other"])], "nav": nav}
+    assert not cases.names_other(ui, "f", {"legal": 1}, set())
+    assert cases.names_other(ui, "f", {"legal": 2}, set())
+
+
 def test_a_field_carries_its_unit_from_the_release() -> None:
     """Issue 339: a computed field has no property, so its unit comes on its own ("3 years")."""
     defs = {

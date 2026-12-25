@@ -4,6 +4,7 @@ what is written, against a fake database and a fake engine."""
 import asyncio
 import uuid
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -729,17 +730,24 @@ class _Rows(list):
         return self[0] if self else None
 
 
-def test_the_case_detail_carries_can_correct_and_the_corrected_events(
+def case_page(
     monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from datetime import UTC, datetime
+    at: datetime,
+    *,
+    admin: bool = True,
+    forms: dict[str, Any] | None = None,
+    ui: dict[str, Any] | None = None,
+    saved: dict[str, Any] | None = None,
+) -> cases.CaseDetail:
+    """`cases.get_case` of a corrected, escalated and reassigned case, against a fake database."""
 
     wf = workflow()
     wf["org"] = {"departments": [{"key": "management", "name": "Management", "levels": [{"n": 1}]}]}
     wf["flows"][0] |= {"name": "Flow", "case_label": "Site", "start": {"form": "s"}}
     for st in wf["flows"][0]["stages"]:
         st["name"] = st["key"]
-    at = datetime(2026, 10, 18, 9, tzinfo=UTC)
+        for t in tasks.tasks_in(st["tasks"]):
+            t["name"] = t["id"]
     fixes = [
         SimpleNamespace(
             field="rent",
@@ -773,7 +781,7 @@ def test_the_case_detail_carries_can_correct_and_the_corrected_events(
         ),
     ]
     answers = {
-        "is_client_admin": [True],
+        "is_client_admin": [admin],
         "value_corrections": fixes,
         "case_repairs": [],
         "case_migrations": [],
@@ -814,7 +822,9 @@ def test_the_case_detail_carries_can_correct_and_the_corrected_events(
         async def execute(self, stmt: Any, params: Any = None) -> _Rows:
             sql = str(stmt)
             if "from app.releases where version" in sql:
-                return _Rows([SimpleNamespace(workflow=wf, forms={}, ui={}, active=True)])
+                return _Rows(
+                    [SimpleNamespace(workflow=wf, forms=forms or {}, ui=ui or {}, active=True)]
+                )
             return _Rows(next(v for k, v in answers.items() if k in sql))
 
     class Db:
@@ -835,7 +845,7 @@ def test_the_case_detail_carries_can_correct_and_the_corrected_events(
         return SimpleNamespace(admits=lambda code: True)
 
     async def values(conn: Any, ids: Any, fields: Any) -> dict:
-        return {}
+        return {CASE.id: {k: v for k, v in (saved or {}).items() if k in fields}}
 
     async def names(conn: Any, ids: Any) -> dict:
         return {}
@@ -872,7 +882,14 @@ def test_the_case_detail_carries_can_correct_and_the_corrected_events(
 
     monkeypatch.setattr(team, "find", no_team)
     ctx: Any = SimpleNamespace(db=Db(), operaton=Engine())
-    detail = asyncio.run(cases.get_case(ctx, ASHA, "MX-0001"))
+    return asyncio.run(cases.get_case(ctx, ASHA, "MX-0001"))
+
+
+def test_the_case_detail_carries_can_correct_and_the_corrected_events(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    at = datetime(2026, 10, 18, 9, tzinfo=UTC)
+    detail = case_page(monkeypatch, at)
     assert detail.can_repair is False
     fixed = [e for e in detail.events if e.kind == "corrected"]
     assert [(e.field, e.label, e.old, e.new, e.reason, e.by_name) for e in fixed] == [
@@ -886,6 +903,63 @@ def test_the_case_detail_carries_can_correct_and_the_corrected_events(
     (raised,) = [e for e in detail.events if e.kind == "escalated"]
     assert (raised.at, raised.task, raised.action, raised.by) == (at, "gone", "handover", None)
     assert raised.to_name == "legal · L2"
+
+
+def _blocks(*blocks: dict[str, Any]) -> dict[str, Any]:
+    page = {"key": "p", "layout": "case", "flow": "f", "regions": {"overview": list(blocks)}}
+    return {"pages": [page]}
+
+
+NAMES_OTHER = {"block": "case_fields", "props": {"sections": ["_other"]}}
+
+
+@pytest.mark.parametrize(
+    ("admin", "ui", "other", "flagged", "told"),
+    [
+        (False, {}, [], [], False),
+        (False, _blocks({"block": "case_fields"}), [], [], False),
+        (True, {}, ["rent"], [], True),
+        # sent to everyone, for the block that names the section and no other
+        (False, _blocks(NAMES_OTHER, {"block": "case_fields"}), ["rent"], ["rent"], True),
+    ],
+)
+def test_a_value_on_no_form_reaches_only_who_may_see_other_details(
+    monkeypatch: pytest.MonkeyPatch, admin: bool, ui: dict, other: list, flagged: list, told: bool
+) -> None:
+    """Issue 476: `rent` is on no form here (a connector wrote it); `name` is on the start form,
+    `photo` on a step's. The timeline keeps its corrections' values from the same people."""
+    forms = {
+        "start:f": _form({"name": {"type": "string", "x-zm-type": "text"}}, []),
+        "t1": _form({k: {} for k in ("photo", "owner", "vendor", "double")}, []),
+    }
+    at = datetime(2026, 10, 18, 9, tzinfo=UTC)
+    saved = {"name": "A", "rent": 7}
+    detail = case_page(monkeypatch, at, admin=admin, ui=ui, forms=forms, saved=saved)
+    cells = [f for s in detail.sections if s.key == "_other" for f in s.fields]
+    # `name` is on a form with no layout here: Other details, as before, for everyone
+    assert [f["key"] for f in cells if f["key"] != "name"] == other
+    assert "name" in {f["key"] for f in cells}
+    assert [f["key"] for f in cells if f.get("named_only")] == flagged
+    rent = [(e.old, e.new) for e in detail.events if e.kind == "corrected" and e.field == "rent"]
+    assert rent == ([(1, 2), (2, 3)] if told else [(None, None), (None, None)])
+    assert "rent" not in detail.row.fields
+
+
+def test_a_value_the_case_page_keeps_back_cant_be_read_by_correcting_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A preview answers for the old value, so who may correct any field but isn't shown this one
+    is refused, as for a hidden field."""
+    ctx = world(monkeypatch, correct_by=[{"department": "bd", "level": 1}], levels={"bd": 1})
+    ctx.db.workflow["fields"]["score"] = {"type": "number", "label": "Score"}
+
+    async def unseen(*_: Any) -> set[str]:
+        return {"score"}
+
+    monkeypatch.setattr(field_history, "unseen", unseen)
+    with pytest.raises(Forbidden, match="can't see"):
+        run(ctx, "score", 1)
+    assert run(ctx, "rent", 1).new == 1
 
 
 def test_a_user_field_goes_through_the_people_check(monkeypatch: pytest.MonkeyPatch) -> None:

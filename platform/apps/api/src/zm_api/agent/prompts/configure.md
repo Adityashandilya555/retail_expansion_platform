@@ -243,6 +243,10 @@ afterwards with `set_page` and `place_block`, using blocks and props from `list_
   step, or the group it waits for, and brings filters by department, person and not taken.
 - On a case page `case_tasks` also lists the steps other people have, to read only. Leave `open_steps`
   unset unless the owner wants fewer: `own_department` or `mine`.
+- `case_fields` shows a value that is on no form (what a connector or an event wrote) only to client
+  admins, under Other details. For everyone who opens the case page, name `_other` in its `sections`,
+  and only when the owner wants that: no form's level rules hide such a value. Name `_steps` and the
+  start form's sections too, or the block shows nothing else.
 In a manifest, `x-zm-holds` says what a string prop names and `x-zm-or` the other values it takes.
 Use keys the draft has: a `field` is any field the block's flow fills, a `start_field` only one on
 its start form. A name that doesn't exist is refused with the nearest one: check that it is the
