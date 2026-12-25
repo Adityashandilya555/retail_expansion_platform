@@ -2547,7 +2547,67 @@ export interface FieldValidate {
   min_date?: string | FieldRef | null;
   max_date?: string | FieldRef | null;
   /**
-   * What a value that fails `pattern` is told, e.g. "Enter a 15-character GSTIN".
+   * What a value that fails `pattern` (or `must_be`) is told, e.g. "Enter a 15-character
+   * GSTIN".
+   */
+  message?: string | null;
+  /**
+   * The answers it accepts (issue 479); the field is required, now or by a rule. yes_no: `yes`
+   * or `no`. select: option ids. checklist: what every item is answered, of `yes`, `no`, `na`
+   * (`["yes"]`: all ticked). multi_select: the options that must be ticked. On a step with decision
+   * buttons it holds for every button, one that rejects included.
+   */
+  must_be?: [string, ...string[]] | null;
+  /**
+   * line_items: the fewest rows, once it has any: an optional table may still be left empty, so
+   * make the field `required` too when there must be some.
+   */
+  min_rows?: number | null;
+  /**
+   * line_items: checks on each row's label and amount.
+   */
+  columns?: ColumnChecks | null;
+}
+/**
+ * A table's checks on each of its rows (issue 479), by column.
+ */
+export interface ColumnChecks {
+  /**
+   * A text: `min_length`, `max_length`, `pattern` with its `message`.
+   */
+  label?: ValueChecks | null;
+  /**
+   * A number: `min`, `max`.
+   */
+  amount?: ValueChecks | null;
+}
+/**
+ * Checks on one value: a field's, or a table column's in each row.
+ */
+export interface ValueChecks {
+  /**
+   * number, currency, percent: the least value.
+   */
+  min?: number | null;
+  max?: number | null;
+  /**
+   * text, textarea: the fewest characters.
+   */
+  min_length?: number | null;
+  max_length?: number | null;
+  /**
+   * text: a regular expression the whole value matches, e.g. `[0-9]{2}[A-Z]{5}[0-9]{4}`; no
+   * look-arounds, back-references or nested repeats (RE2-safe).
+   */
+  pattern?: string | null;
+  /**
+   * date: the earliest day.
+   */
+  min_date?: string | FieldRef | null;
+  max_date?: string | FieldRef | null;
+  /**
+   * What a value that fails `pattern` (or `must_be`) is told, e.g. "Enter a 15-character
+   * GSTIN".
    */
   message?: string | null;
 }

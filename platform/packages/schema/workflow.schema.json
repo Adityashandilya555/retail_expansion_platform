@@ -1547,6 +1547,38 @@
       "title": "CloseControl",
       "type": "object"
     },
+    "ColumnChecks": {
+      "additionalProperties": false,
+      "description": "A table's checks on each of its rows (issue 479), by column.",
+      "properties": {
+        "label": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ValueChecks"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A text: `min_length`, `max_length`, `pattern` with its `message`."
+        },
+        "amount": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ValueChecks"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A number: `min`, `max`."
+        }
+      },
+      "title": "ColumnChecks",
+      "type": "object"
+    },
     "CorrectLevel": {
       "additionalProperties": false,
       "description": "A department level (that level and above) that may correct values.",
@@ -2823,7 +2855,49 @@
             }
           ],
           "default": null,
-          "description": "What a value that fails `pattern` is told, e.g. \"Enter a 15-character GSTIN\"."
+          "description": "What a value that fails `pattern` (or `must_be`) is told, e.g. \"Enter a 15-character\nGSTIN\"."
+        },
+        "must_be": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The answers it accepts (issue 479); the field is required, now or by a rule. yes_no: `yes`\nor `no`. select: option ids. checklist: what every item is answered, of `yes`, `no`, `na`\n(`[\"yes\"]`: all ticked). multi_select: the options that must be ticked. On a step with decision\nbuttons it holds for every button, one that rejects included."
+        },
+        "min_rows": {
+          "anyOf": [
+            {
+              "maximum": 1000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "line_items: the fewest rows, once it has any: an optional table may still be left empty, so\nmake the field `required` too when there must be some."
+        },
+        "columns": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ColumnChecks"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "line_items: checks on each row's label and amount."
         }
       },
       "title": "FieldValidate",
@@ -7438,6 +7512,129 @@
         "fields"
       ],
       "title": "UniqueRule",
+      "type": "object"
+    },
+    "ValueChecks": {
+      "additionalProperties": false,
+      "description": "Checks on one value: a field's, or a table column's in each row.",
+      "properties": {
+        "min": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "number, currency, percent: the least value."
+        },
+        "max": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "min_length": {
+          "anyOf": [
+            {
+              "maximum": 10000,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "text, textarea: the fewest characters."
+        },
+        "max_length": {
+          "anyOf": [
+            {
+              "maximum": 10000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "pattern": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "text: a regular expression the whole value matches, e.g. `[0-9]{2}[A-Z]{5}[0-9]{4}`; no\nlook-arounds, back-references or nested repeats (RE2-safe)."
+        },
+        "min_date": {
+          "anyOf": [
+            {
+              "pattern": "^(today|[+-]?P\\d{1,4}[DWMY])$",
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/FieldRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "date: the earliest day."
+        },
+        "max_date": {
+          "anyOf": [
+            {
+              "pattern": "^(today|[+-]?P\\d{1,4}[DWMY])$",
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/FieldRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "message": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "What a value that fails `pattern` (or `must_be`) is told, e.g. \"Enter a 15-character\nGSTIN\"."
+        }
+      },
+      "title": "ValueChecks",
       "type": "object"
     },
     "WaitFor": {

@@ -128,3 +128,53 @@ test.each(["light", "dark"] as const)("axe passes (%s)", async (scheme) => {
   const { container } = render({}, scheme);
   await expectNoAxeViolations(container);
 });
+
+const CHECKED: FormSchema = {
+  type: "object",
+  required: ["kyc"],
+  properties: {
+    kyc: { type: "boolean", title: "KYC complete", "x-zm-type": "yes_no", "x-zm-validate": { must_be: ["yes"], message: "Finish the KYC first" } },
+    capex: { ...FORM.properties.capex, "x-zm-validate": { min_rows: 2, columns: { amount: { min: 0 } } } },
+  },
+};
+const CHECKED_LAYOUT = [{ key: "s", title: "Budget", rows: [[{ field: "kyc" }], [{ field: "capex" }]] }];
+
+test("issue 479: KYC complete must be Yes: No is refused with the field's message", async () => {
+  const { user, onSubmit } = render({ schema: CHECKED, layout: CHECKED_LAYOUT });
+  await user.click(screen.getByRole("radio", { name: "No" }));
+  await user.click(screen.getByRole("button", { name: "Submit" }));
+  expect(await screen.findByText("Finish the KYC first")).toBeDefined();
+  expect(onSubmit).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("radio", { name: "Yes" }));
+  await user.click(screen.getByRole("button", { name: "Submit" }));
+  await waitFor(() => expect(onSubmit).toHaveBeenCalledWith({ kyc: true }));
+});
+
+test("issue 479: a table row that breaks a check shows the error at its own box, and takes the focus", async () => {
+  // the untouched "Civil" row isn't sent, so the row sent first is the second one drawn
+  const { user, onSubmit, container } = render({ schema: CHECKED, layout: CHECKED_LAYOUT, values: { kyc: true, capex: [{ label: "Civil" }, { label: "MEP", amount: -500 }, { label: "Signage", amount: 20 }] } });
+  await user.click(screen.getByRole("button", { name: "Submit" }));
+  const bad = await waitFor(() => {
+    const box = screen.getByLabelText<HTMLInputElement>("Amount 2");
+    expect(box.getAttribute("aria-invalid")).toBe("true");
+    return box;
+  });
+  expect(screen.getAllByText("At least 0")).toHaveLength(1);
+  expect(bad.closest("td")?.textContent).toContain("At least 0");
+  expect(document.activeElement).toBe(bad);
+  expect(screen.getByLabelText("Amount 1").getAttribute("aria-invalid")).not.toBe("true");
+  await expectNoAxeViolations(container);
+  // fixed: the error goes as it is typed over, and the form is sent
+  await user.clear(bad);
+  await user.type(bad, "500");
+  expect(screen.queryByText("At least 0")).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Submit" }));
+  await waitFor(() => expect(onSubmit).toHaveBeenCalledWith({ kyc: true, capex: [{ label: "MEP", amount: 500 }, { label: "Signage", amount: 20 }] }));
+});
+
+test("issue 479: too few rows is said once, over the table", async () => {
+  const { user, onSubmit } = render({ schema: CHECKED, layout: CHECKED_LAYOUT, values: { kyc: true, capex: [{ label: "Signage", amount: 20 }] } });
+  await user.click(screen.getByRole("button", { name: "Submit" }));
+  expect(await screen.findByText("Add at least 2 rows")).toBeDefined();
+  expect(onSubmit).not.toHaveBeenCalled();
+});

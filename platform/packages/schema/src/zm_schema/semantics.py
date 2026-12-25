@@ -67,7 +67,6 @@ from zm_schema.models import (
     FieldDef,
     FieldPerformer,
     FieldRef,
-    FieldValidate,
     Flow,
     ForEachBlock,
     Form,
@@ -119,6 +118,7 @@ from zm_schema.models import (
     TimeoutTo,
     Trigger,
     UniqueRule,
+    ValueChecks,
     WaitStep,
     Watch,
     WorkflowV1,
@@ -155,6 +155,8 @@ AMOUNTS = ("sum", "average")
 ENDINGS = ("rejected", "closed")
 """The KPI types that count cases ended early (issue 458)."""
 """What a computed field's formula may read as a number (#53)."""
+CHOICE_TYPES = {"yes_no", "select", "multi_select", "checklist"}
+"""Field types a `must_be` can hold to certain answers (issue 479)."""
 # Operaton group ids, widened by our image (S1-02, platform/infra/operaton/default.yml).
 GROUP_ID = re.compile(r"^[a-zA-Z0-9_-]+$")
 TERMINALS = {"@reject", "@close", "@end"}
@@ -849,17 +851,21 @@ def semantic_errors(
             at = join("brief.items", i, "people", j)
             brief_person_errors(doc, who, at, err)
 
-    def check_validate(ftype: str, v: FieldValidate, path: str) -> None:
-        """A field's checks suit its type (#221); bounds in order; a pattern RE2-safe."""
+    def check_validate(ftype: str, v: ValueChecks, path: str) -> None:
+        """A field's (or a table column's) checks suit its type (#221); bounds in order; a
+        pattern RE2-safe."""
         allowed = {
             "min": NUMBER_TYPES - {"computed"},
             "max": NUMBER_TYPES - {"computed"},
             "min_length": {"text", "textarea"},
             "max_length": {"text", "textarea"},
             "pattern": {"text", "textarea"},
-            "message": {"text", "textarea"},
+            "message": {"text", "textarea"} | CHOICE_TYPES,
             "min_date": {"date"},
             "max_date": {"date"},
+            "must_be": CHOICE_TYPES,
+            "min_rows": {"line_items"},
+            "columns": {"line_items"},
         }
         for name in sorted(v.model_fields_set):
             if getattr(v, name) is not None and ftype not in allowed[name]:
@@ -870,8 +876,31 @@ def semantic_errors(
                 err(join(path, lo), f"{lo} is more than {hi}")
         if v.pattern is not None and (problem := pattern_problem(v.pattern)):
             err(join(path, "pattern"), problem)
-        if v.message is not None and v.pattern is None:
-            err(join(path, "message"), "a message is for a pattern")
+        if v.message is not None and v.pattern is None and getattr(v, "must_be", None) is None:
+            err(join(path, "message"), "a message is for a pattern or a must_be")
+        columns = getattr(v, "columns", None)
+        for name, kind in (("label", "text"), ("amount", "number")):  # issue 479
+            if (checks := getattr(columns, name, None)) is not None:
+                check_validate(kind, checks, join(path, "columns", name))
+
+    def check_must_be(f: FieldDef, must: list[str], path: str) -> None:
+        """Issue 479: the accepted answers are ones the field has, and it can't be left blank."""
+        if f.type not in CHOICE_TYPES:
+            return  # said already
+        if f.options_from is not None:
+            err(path, "its options come from a list, which can change: use `options`")
+            return
+        can = {"yes_no": ["yes", "no"], "checklist": ["yes", "no", "na"]}.get(
+            f.type, [o.id for o in f.options or []]
+        )
+        for i, answer in enumerate(must):
+            if answer not in can:
+                err(join(path, i), f"'{answer}' is not one of its answers: {', '.join(can)}")
+        if not f.required and f.required_if is None:
+            err(
+                path,
+                "make the field `required` (or give it a `required_if`): left blank, it would pass",
+            )
 
     def check_text(text: str, path: str) -> None:
         if any(e in text for e in EXPRESSION):
@@ -1166,6 +1195,8 @@ def semantic_errors(
             err(join(p, "document.min_files"), "min_files is more than max_files")
         if f.validate_ is not None:
             check_validate(f.type, f.validate_, join(p, "validate"))
+            if f.validate_.must_be is not None:
+                check_must_be(f, f.validate_.must_be, join(p, "validate.must_be"))
         if f.pick_from is not None:
             if f.type != "user":
                 err(join(p, "pick_from"), "only a user field has pick_from")
@@ -4166,6 +4197,63 @@ def _reads(node: Any, doc: WorkflowV1) -> set[str]:
     elif isinstance(node, list):
         for v in node:
             out |= _reads(v, doc)
+    return out
+
+
+def must_be_warnings(doc: WorkflowV1) -> list[Error]:
+    """Buttons that end the case or send it back, on a step whose form takes only certain answers
+    (issue 479): every button submits the form, so whoever answers otherwise can't press them
+    either. Advice, not an error. Only for a field that is always asked for and required, and beside
+    a button that goes on: else the owner may well mean it."""
+    out: list[Error] = []
+    units: list[tuple[str, Flow | Subflow]] = [
+        (join("flows", fi), f) for fi, f in enumerate(doc.flows)
+    ] + [(join("subflows", k), sub) for k, sub in doc.subflows.items()]
+    for fp, unit in units:
+        # each step, its path, and what a button of it can send the case back to
+        steps: list[tuple[Task, str, set[str]]] = []
+        for si, st in enumerate(unit.stages):
+            done: set[str] = set()
+            if not isinstance(st, Stage):
+                continue
+            for t, tp, _ in stage_tasks(st, join(fp, "stages", si)):
+                done.add(t.id)
+                steps.append((t, tp, set(done)))
+        for bi, b in enumerate(unit.broadcasts if isinstance(unit, Flow) else ()):
+            steps.append((b.step, join(fp, "broadcasts", bi, "step"), {b.step.id}))
+        for t, tp, done in steps:
+            back = [oi for oi, o in enumerate(t.outcomes) if o.to in ENDS_CASE or o.to in done]
+            held = [f"'{doc.fields[k].label}'" for k in _always_held(doc, t.form)]
+            if not held or len(back) == len(t.outcomes):
+                continue
+            for oi in back:
+                msg = (
+                    f"step '{t.id}': its form takes only certain answers for {', '.join(held)}, so"
+                    f" whoever answers otherwise can't press '{t.outcomes[oi].label}' either. If"
+                    " they should, drop the field's must_be, or ask it on a step after this one"
+                )
+                out.append(Error(join(tp, "outcomes", oi), msg))
+    return out
+
+
+def _always_held(doc: WorkflowV1, form_id: str | None) -> list[str]:
+    """The fields of a form that everyone who submits it must give an answer `must_be` accepts,
+    where there is another answer to give."""
+    form = doc.forms.get(form_id or "")
+    out = []
+    for s in form.sections if form else []:
+        if s.visible_if:  # hidden from some people: whoever fills the form sees it (#56)
+            continue
+        for key in (c.field for row in s.rows for c in row):
+            f = doc.fields.get(key)
+            must = f.validate_.must_be if f and f.validate_ else None
+            if f is None or not must or not f.required or f.visible_if or f.hidden:
+                continue
+            every = {"yes_no": {"yes", "no"}, "checklist": {"yes", "no", "na"}}.get(
+                f.type, {o.id for o in f.options or []}
+            )
+            if f.type == "multi_select" or every - set(must):
+                out.append(key)
     return out
 
 

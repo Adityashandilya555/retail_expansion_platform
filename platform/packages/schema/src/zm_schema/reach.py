@@ -746,12 +746,13 @@ class _Reach:
 
     def _required(self) -> set[str]:
         """The fields a form that holds them never leaves empty. Not a checklist: a required one
-        is answered for every item, and with no item answered `yes` a rule reads it as empty."""
+        is answered for every item, and with no item answered `yes` a rule reads it as empty,
+        unless each must be."""
         out = {
             k
             for k, f in self.wf.fields.items()
             if f.required and not f.hidden and f.visible_if is None
-            and f.type not in ("checklist", "info", "computed", "lookup")
+            and (f.type not in ("checklist", "info", "computed", "lookup") or _all_ticked(f))
         }  # fmt: skip
         for form in self.wf.forms.values():
             for s in form.sections:
@@ -1673,6 +1674,12 @@ def _literals(tests: Iterable[FieldCondition], key: str | None) -> list[Any]:
     return list(dict.fromkeys(v for v in out if v is not None))
 
 
+def _all_ticked(f: FieldDef) -> bool:
+    """A checklist whose every item must be answered yes (issue 479)."""
+    must = f.validate_.must_be if f.validate_ else None
+    return f.type == "checklist" and set(must or ()) == {"yes"}
+
+
 def _samples(
     key: str, fields: Mapping[str, FieldDef], tests: Sequence[FieldCondition]
 ) -> list[Any]:
@@ -1700,8 +1707,9 @@ def _samples(
         days = [date.fromisoformat(v) for v in named if isinstance(v, str)] or [date(2026, 1, 1)]
         near = {d + timedelta(days=n) for d in days for n in range(-room, room + 1)}
         return [d.isoformat() for d in sorted(near)]
+    must = (f.validate_.must_be if f.validate_ else None) or []  # issue 479
     if f.type == "yes_no":
-        return [True, False]
+        return [v for v in (True, False) if not must or ("yes" if v else "no") in must]
     if f.type in TEXT:
         if paired or len(named) > 4:
             raise ValueError("too many texts")
@@ -1712,13 +1720,17 @@ def _samples(
     if f.type == "select":
         if f.options_from is not None:
             return [*named, "\u2026"]
-        return [o.id for o in f.options or []]
+        return [o.id for o in f.options or [] if not must or o.id in must]
     if f.type in LIST:
+        if f.type == "checklist":  # its `must` says answers, not items
+            if must and "yes" not in must:
+                return []  # nobody may tick one: it reads as empty, which the caller tries
+            must = [o.id for o in f.options or []] if _all_ticked(f) else []
         if len(named) > 6:
             raise ValueError("too many options")
         some = [list(c) for n in range(1, len(named) + 1)
                 for c in itertools.combinations(named, n)]  # fmt: skip
-        return [["\u2026"], *some]
+        return [[*must, "\u2026"], *([*must, *c] for c in some)]
     if f.type == "document":
         return [{"key": "k", "sha256": "s"}]
     return ["\u2026"]  # a person: only whether it is filled is read
