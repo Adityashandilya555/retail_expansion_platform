@@ -559,6 +559,17 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         "empty",
     ),
     (
+        "set_holds_stage",
+        {
+            "flow": "store_launch",
+            "task": "launch_confirm",
+            "holds_stage": False,
+            "at_stage_end": "close",
+        },
+        lambda d: [task(d, "launch_confirm")[k] for k in ("holds_stage", "at_stage_end")],
+        [False, "close"],
+    ),  # fmt: skip
+    (
         "set_statuses",
         {
             "flow": "store_launch",
@@ -3772,6 +3783,28 @@ def test_set_on_return(held: SimpleNamespace) -> None:
     assert call(held, "set_on_return", default)["summary"] == "Nothing changed"
 
 
+def test_set_holds_stage(held: SimpleNamespace) -> None:
+    """Issue 507: the defaults aren't written, and an edit of the task keeps the setting."""
+    args = {"flow": "store_launch", "task": "nso_comms", "holds_stage": False}
+    side = sent("set_holds_stage", {**args, "at_stage_end": "move_to_case"})
+    assert call(held, "set_holds_stage", side)["ok"]
+    was = task(held.doc, "nso_comms")
+    assert (was["holds_stage"], was["at_stage_end"]) == (False, "move_to_case")
+    assert "side:move_to_case" in tools.brief(was)["flags"]
+    who = {"department": "nso", "level": 1, "or_above": True}
+    same = {"name": "Tell people", "performer": who, "form": was["form"], "show": []}
+    changed = sent("update_task", {**same, "task_id": "nso_comms"})
+    assert call(held, "update_task", changed)["ok"]
+    assert task(held.doc, "nso_comms")["holds_stage"] is False
+    stays = sent("set_holds_stage", {**args, "at_stage_end": "stay_open"})
+    assert call(held, "set_holds_stage", stays)["ok"]
+    assert "at_stage_end" not in task(held.doc, "nso_comms")
+    holds = sent("set_holds_stage", {**args, "holds_stage": True, "at_stage_end": "close"})
+    assert call(held, "set_holds_stage", holds)["ok"]
+    assert "holds_stage" not in task(held.doc, "nso_comms")
+    assert call(held, "set_holds_stage", holds)["summary"] == "Nothing changed"
+
+
 def two_flows_with_kyc(held: SimpleNamespace) -> None:
     """The draft with a `kyc` sub-flow (one stage) used by two flows, `site` and `vendor`."""
     doc = held.doc
@@ -5218,6 +5251,18 @@ def test_a_route_on_a_task_with_decision_buttons_names_its_button(held: SimpleNa
     assert "route" not in task(held.doc, "legal_licensing")
     buttons = {"task_id": "legal_licensing", "outcomes": [button]}
     assert call(held, "set_outcomes", sent("set_outcomes", buttons))["ok"]
+
+
+def test_a_route_can_reject_the_case_with_a_status(held: SimpleNamespace) -> None:
+    """Issue 495: a route takes a button's endings; one that sets no status stores no key."""
+    held.doc["flows"][0]["statuses"] = [{"key": "small", "label": "Too small"}]
+    low = {"when": BIG, "to": "@reject", "label": "Too small", "sets_status": "small"}
+    over = {"when": BIG, "to": "@end", "label": "Enough"}
+    routes = {"task_id": "legal_licensing", "routes": [low, over]}
+    assert call(held, "set_routes", sent("set_routes", routes))["ok"]
+    assert task(held.doc, "legal_licensing")["route"] == [low, over]
+    said = tools.sandbox.explain(held.doc, "store_launch")
+    assert ": rejects the case" in said and ": ends the stage" in said
 
 
 def test_renumbering_and_uses_read_levels_in_any_rule(held: SimpleNamespace) -> None:

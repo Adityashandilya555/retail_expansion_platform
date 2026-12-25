@@ -1083,11 +1083,17 @@ class Approval(_Model):
 class Route(_Model):
     when: Rule
     to: str
+    """A task id in the same stage, or an ending as a button's (issue 495): `@reject`, `@close` or
+    `@end`."""
     label: Text
+    """With `@reject` it is why the case was rejected, as its people read it: nobody is asked."""
     outcome: Id | None = None
     """The decision button this route follows (issue 496): once it is chosen, its routes are tried
     in order, and when none holds the case goes where the button leads. Required on a task with
     `outcomes`, not allowed on one without."""
+    sets_status: Id | None = None
+    """With `@reject` or `@close`: a key of the flow's `statuses` the case then shows (wins over the
+    button's and the task's)."""
 
 
 class Task(_Model):
@@ -1129,6 +1135,13 @@ class Task(_Model):
     if_not_met: "IfNotMet | None" = None
     """What happens when a trigger in `after` can no longer be met, as a stage's: `skip` this step,
     `start` it anyway, `wait` for someone to start it, or reject the case."""
+    holds_stage: bool = True
+    """False: a side step (issue 507). The case goes on past it as it opens, and its stage ends
+    without it."""
+    at_stage_end: Literal["stay_open", "close", "move_to_case"] = "stay_open"
+    """What happens to a side step still open when its stage ends: it may still be done until the
+    case ends (`stay_open`), it is closed (`close`), or the case waits for it before it completes
+    (`move_to_case`)."""
 
 
 class Parallel(_Model):
@@ -1387,7 +1400,8 @@ class WatchThen(_Model):
     """What a watch does when its rule starts to hold: exactly one of these."""
 
     add_step: Task | None = None
-    """A step that opens at once beside the stage's own (its stage waits for it too). A stage's
+    """A step that opens at once beside the stage's own (its stage waits for it too, unless
+    its `holds_stage` is false). A stage's
     watch only; its outcomes and routes stay within it (no `to` a task, no `@end`)."""
     notify: list[WatchNotice] | None = Field(default=None, min_length=1)
     close_case: Literal[True] | None = None

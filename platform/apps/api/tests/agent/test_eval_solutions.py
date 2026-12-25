@@ -823,6 +823,27 @@ SOLUTIONS: dict[str, Calls] = {
             },
         ),
     ],
+    # issue 495: the data rejects the case, with a status of its own, and nobody is asked
+    "84-flow-reject-by-the-data": [
+        (
+            "set_statuses",
+            {"flow": STORE, "statuses": [{"key": "too_small", "label": "Too small"}]},
+        ),
+        (
+            "set_routes",
+            {
+                "task_id": "qsr_site_brief",
+                "routes": [
+                    {
+                        "when": rule("carpet_area", "lt", 300),
+                        "to": "@reject",
+                        "label": "Carpet area under 300 sq ft",
+                        "sets_status": "too_small",
+                    }
+                ],
+            },
+        ),
+    ],
     # issue 483: Capex budget reads what its trigger filled, and Legal's number when it comes
     "76-flow-read-the-triggers-values": [
         (
@@ -973,6 +994,18 @@ SOLUTIONS: dict[str, Calls] = {
             "set_approval_chain",
             approve("qsr_licences", by("legal", 2), by("legal", 3), on_reject="reject_case")[1]
             | {"send_back_to": ["qsr_licences"], "if_reopened": "keep"},
+        ),
+    ],
+    # issue 507: only the end of the case waits for the launch communications
+    "85-flow-a-step-nobody-waits-for": [
+        (
+            "set_holds_stage",
+            {
+                "flow": STORE,
+                "task": "nso_comms",
+                "holds_stage": False,
+                "at_stage_end": "move_to_case",
+            },
         ),
     ],
     "75-flow-deadline-actions": [

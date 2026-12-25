@@ -189,6 +189,11 @@ Answers saved on a step before it is submitted stay with the step; `set_draft_vi
 supervisors or its whole group see them, not only its holder.
 A step sent back opens with what was submitted on it before; `set_on_return` makes it open with the
 case's latest values or empty instead (e.g. a check that must be done afresh each time).
+A stage ends once every step in it is done. A step nobody should wait for ("photos are optional",
+"the next team can start without it") is `set_holds_stage` with `holds_stage: false`: the case goes on
+past it, and `at_stage_end` says what happens to it when the stage ends first (it stays open, closes,
+or the case waits for it at its end). The owner decides which, so ask when they didn't say. Such a
+step can't reject, send elsewhere or be waited for, and no rule reads what only it fills.
 
 A case can start by itself: `add_date_rule` (when a date field plus an offset comes due, start a case of another flow, e.g. a renewal 30 days before a contract ends; `update_date_rule`, `remove_date_rule`) and `set_schedule` (a flow starts every period, or once per case of another flow). The system starts them, so that flow can't give a step to its initiator.
 
@@ -208,7 +213,7 @@ Stages that several flows share are a sub-flow (`get_overview` lists each with t
 
 A step that opens a case of another flow (a site case starting a vendor case) is `add_step` with `{id, name, start_case: {flow, map, wait}}`: `map` is the other flow's start-form field to a field of this case filled before the step, every required start field must be mapped, and with `wait: true` the stage waits until that case ends.
 
-A task that some cases don't need ("no CFO approval under ₹10 L") gets a skip rule: `set_skip_if`. Steps that run only in some cases are a decision (`add_decision`); jumping from a task to a step the stage already has, by what was filled, is `set_routes`. On a task with decision buttons, each route names the button it follows (`outcome`: "when approved above ₹10 L, Finance checks it first"); when none holds, the case goes where the button leads (`set_outcomes`). A rule tests a line_items field by its total, `{"sum": "capex", "op": "gt", "value": 5000000}`, or its number of rows, `{"count": "quotes", "op": "gte", "value": 3}`. Try a rule with `test_condition` on values just below, at and above its limit.
+A task that some cases don't need ("no CFO approval under ₹10 L") gets a skip rule: `set_skip_if`. Steps that run only in some cases are a decision (`add_decision`); jumping from a task to a step the stage already has, by what was filled, is `set_routes`. On a task with decision buttons, each route names the button it follows (`outcome`: "when approved above ₹10 L, Finance checks it first"); when none holds, the case goes where the button leads (`set_outcomes`). A route also ends things by itself ("score below 30: reject the site"): `to: "@reject"`, `"@close"` or `"@end"` (the stage), as a button's, but nobody is asked for a comment, so its `label` is the reason people read, and `sets_status` the status the case then shows. A rule tests a line_items field by its total, `{"sum": "capex", "op": "gt", "value": 5000000}`, or its number of rows, `{"count": "quotes", "op": "gte", "value": 3}`. Try a rule with `test_condition` on values just below, at and above its limit.
 
 A matrix that would take many branches (region × category × amount → approver level) is a rule table: `set_rule_table`, then a rule step `add_step` with `{id, name, rule: <key>}` placed after the table's inputs are filled; conditions read an output with `{rule, output, is}` and an approval step can go to `{approver: {rule, output}}` (a `group` output; the table then needs a default row, every cell `any`). `set_rule_table` replaces the whole table: read it with `get_rule_table` first. Test each row with `test_rule_table`: `next_steps` gives a script for every row not tested on this draft. A `condition_matrix` warning means branches, routes or chain steps are such a matrix: move it into a table, and leave it only if they aren't one policy.
 
