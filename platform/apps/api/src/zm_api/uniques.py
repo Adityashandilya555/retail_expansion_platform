@@ -27,7 +27,7 @@ A transaction holds `RULES` once. Never take it on a second connection while the
 import hashlib
 import json
 import logging
-from collections.abc import AsyncIterator, Collection, Iterable, Iterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Collection, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -172,6 +172,8 @@ _WAITING = (
 
 Waiting = tuple[str, Mapping[str, Any]]
 """One of them: its engine task and its values."""
+Part = tuple[tuple[str, str], ...]
+"""What one says of a rule's fields: each field and its value as JSON."""
 
 
 async def _waiting(conn: AsyncConnection, case_id: UUID | None) -> list[Waiting]:
@@ -192,23 +194,32 @@ def _reachable(rule: Rule, saved: Mapping[str, Any], waiting: Iterable[Waiting])
     """Every value of the rule the case may end up with, the present one first: each waiting
     submission is saved whole or not at all, in any order, and at most one of a task's (each
     hand-over may leave one more, issue 506). Worked out from the last one saved backwards: one
-    before it matters only for fields it doesn't have, so the rule's few fields bound the work,
-    not how many wait."""
-    tries: dict[str, list[dict[str, Any]]] = {}
+    before it matters only for the fields it adds, so tasks that would add the same are one choice,
+    and what is left to choose from is looked at once for each outcome so far."""
+    # ponytail: many steps that each fill one field of the rule differently multiply; a case has
+    # a few steps open. Reserve field by field if one ever has dozens.
+    tries: dict[str, set[Part]] = {}
     for task, values in waiting:
-        part = {f: values[f] for f in rule.fields if f in values}
-        if part and part not in tries.setdefault(task, []):
-            tries[task].append(part)
-
-    def ends(later: dict[str, Any], left: dict[str, list[dict[str, Any]]]) -> Iterator[str | None]:
-        yield fingerprint(rule, {**saved, **later})
-        for task, parts in left.items():
-            rest = {t: p for t, p in left.items() if t != task}
-            for part in parts:
-                if part.keys() - later.keys():
-                    yield from ends({**part, **later}, rest)
-
-    return list(dict.fromkeys(v for v in ends({}, tries) if v is not None))
+        part = tuple(sorted((f, json.dumps(values[f])) for f in rule.fields if f in values))
+        tries.setdefault(task, set()).add(part)
+    todo: list[tuple[Part, list[set[Part]]]] = [((), list(tries.values()))]
+    seen, found = set(), dict[str, None]()
+    while todo:
+        later, tasks = todo.pop()
+        have = {f for f, _ in later}
+        adds = ({tuple(x for x in part if x[0] not in have) for part in t} - {()} for t in tasks)
+        left = sorted(sorted(t) for t in adds if t)
+        if (state := (later, json.dumps(left))) in seen:
+            continue
+        seen.add(state)
+        value = fingerprint(rule, {**saved, **{f: json.loads(v) for f, v in later}})
+        if value is not None:
+            found[value] = None
+        for n, task in enumerate(left):
+            if n == 0 or task != left[n - 1]:
+                rest = [set(t) for t in left[:n] + left[n + 1 :]]
+                todo += [(tuple(sorted(later + part)), rest) for part in task]
+    return list(found)
 
 
 def _counts(rule: Rule, row: Any) -> bool:
