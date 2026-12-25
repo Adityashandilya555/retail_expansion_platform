@@ -52,6 +52,16 @@ def test_an_incomplete_or_too_large_request_is_refused(body: dict[str, Any]) -> 
         dropped.DroppedCasesIn.model_validate(body)
 
 
+@pytest.mark.parametrize(
+    ("status", "cleaning"),
+    [("closing:legal", True), ("rejecting:legal", True), ("closing", True), ("open", False),
+     ("rejected:legal", False), ("closed", False)],
+)  # fmt: skip
+def test_a_rejects_cleanup_is_a_cleanup(status: str, cleaning: bool) -> None:
+    """Issue 552: a case that is rejecting is closed again only by skipping its clean-up."""
+    assert endings._closing(status) is cleaning
+
+
 def test_a_closed_case_reads_closing_while_its_cleanup_is_open() -> None:
     step = {"activityId": "cleanup-bd", "endTime": None}
     assert cases._cleaning("closed", [step]) == "closing"

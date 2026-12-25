@@ -58,6 +58,35 @@ def needed(link: Mapping[str, Any]) -> int:
     return int(link.get("of") or 1) if mode(link) == "all" else 1
 
 
+def task_sla(
+    workflow: Mapping[str, Any], task: Mapping[str, Any], i: int | None = None
+) -> Mapping[str, Any]:
+    """The deadline settings of `task`'s own step, or of step `i` of its approval's chain: the
+    step's own, else the approval's (issue 519), as `semantics.sla_at` reads them; {} for none."""
+    at, sla = task.get("performer") or {}, task.get("sla")
+    if i is not None:
+        approval = task["approval"]
+        link = approval["chain"][i]
+        own = link.get("sla")
+        at, sla = dept_level(link) or {}, approval.get("sla") if own is None else own
+    sla = sla or {}
+    if "department" not in at or not any(e.get("top_level_to") for e in sla.get("escalate") or []):
+        return sla
+    levels = {
+        lv["n"]
+        for d in workflow["org"]["departments"]
+        if d["key"] == at["department"]
+        for lv in d["levels"]
+    }
+    if at["level"] + 1 in levels:
+        return sla
+    escalate = [
+        {**e, "to": e.get("top_level_to") or e["to"]} if e["to"] == "next_level" else e
+        for e in sla["escalate"]
+    ]
+    return {**sla, "escalate": escalate}
+
+
 def up_var(n: int) -> str:
     """The case variable holding the group `n` levels above the initiator, set at case start."""
     return f"initiator_up_{n}"
@@ -143,6 +172,16 @@ def allows_self(approval: Mapping[str, Any], schema_version: int | None) -> bool
     return bool(approval.get("allow_self", False))
 
 
+REJECT_CASE_FROM = 8
+"""The schema version whose approvals reject the case unless they say otherwise (issue 552)."""
+
+
+def on_reject(approval: Mapping[str, Any], schema_version: int | None) -> Any:
+    """What a reject of a raw `approval` does: one left out closed the case before v8."""
+    default = "reject_case" if (schema_version or 1) >= REJECT_CASE_FROM else "close_case"
+    return approval.get("on_reject") or default
+
+
 def start_department(flow: Mapping[str, Any]) -> str | None:
     """The one department the flow's level starters belong to; None when there's none or more."""
     found = {
@@ -174,8 +213,8 @@ def relative_ups(
     `sure`: only those of steps that will certainly run, so a case that has nobody to send them
     to is refused at start. A step is sure when it has no `when`, its task has no `skip_if`, and
     nothing in its stage can jump past it: no `route`, and no outcome going forward (`@end`, or a
-    later task; `@close` and a send-back end or repeat the case, they skip nothing), and it is not
-    inside a decision block's branch (#215), which may not run."""
+    later task; `@reject`, `@close` and a send-back end or repeat the case, they skip nothing), and
+    it is not inside a decision block's branch (#215), which may not run."""
     ups: set[int] = set()
     for stage in flat_stages(workflow, flow):
         # a watch's step (issue 249) runs only if its rule ever holds, a cleanup step (issue 247)

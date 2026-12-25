@@ -5,7 +5,7 @@ import asyncio
 import uuid
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -120,3 +120,25 @@ def test_another_cases_pick_keeps_the_code_alone() -> None:
     bare = {**pick, "label": "F-1"}
     want = {"a": bare, "rows": [{"b": bare}, other], "c": row, "d": "F-1"}
     assert junk._unlabel(value, "F-1") == want
+
+
+@pytest.mark.parametrize(
+    ("status", "result"),
+    [("rejected:legal", "rejected"), ("closed:legal", "rejected"), ("completed", "completed"),
+     ("closed", "withdrawn"), ("withdrawn", "withdrawn")],
+)  # fmt: skip
+def test_a_waiting_stage_is_told_how_the_junked_case_ended(
+    monkeypatch: pytest.MonkeyPatch, status: str, result: str
+) -> None:
+    class Db:
+        async def __aenter__(self) -> "Db":
+            return self
+
+        async def __aexit__(self, *_: Any) -> None: ...
+
+        async def execute(self, *_: Any) -> Any:
+            return SimpleNamespace(first=lambda: (1,))
+
+    monkeypatch.setattr(junk.endings, "_status", lambda *_: asyncio.sleep(0, status))
+    ctx: Any = SimpleNamespace(db=SimpleNamespace(connect=Db))
+    assert asyncio.run(junk._result(ctx, cast(Any, SimpleNamespace(id=uuid.uuid4())))) == result

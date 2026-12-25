@@ -110,6 +110,7 @@ def test_ids_inside_the_stage_are_renamed_with_their_references() -> None:
                                 "performer": {"initiator": True},
                                 "outcomes": [{"id": "o", "to": "a"}],
                                 "approval": {"chain": [], "send_back_to": ["a"]},
+                                "sla": {"on_breach": {"do": "send_back", "to": "a"}},
                             },
                         ],
                     }
@@ -136,6 +137,7 @@ def test_ids_inside_the_stage_are_renamed_with_their_references() -> None:
     assert a["route"] == [{"when": "p_amt > 5 and p_amt < who", "to": "p_b", "label": "x"}]
     assert a["skip_if"] == "p_amt == 0"
     assert b["outcomes"][0]["to"] == "p_a" and b["approval"]["send_back_to"] == ["p_a"]
+    assert b["sla"]["on_breach"]["to"] == "p_a"  # issue 516
     assert out.remaps == {"amt": "p_amt", "frm": "p_frm", "s": "p_s", "a": "p_a", "b": "p_b"}
 
 
@@ -258,7 +260,7 @@ def test_a_stage_showing_earlier_fields_drops_them_and_says_so(held: SimpleNames
     assert result["ok"], result
     (t,) = stage(held.doc["flows"][0] and {"flows": held.doc["flows"]}, "statutory")["tasks"]
     assert "show" not in t
-    assert result["summary"].endswith("dropped show: store_name")
+    assert result["summary"].endswith("dropped: store_name")
     assert "store_name" not in held.doc["fields"]
 
 
@@ -763,3 +765,29 @@ def test_a_copied_flows_step_policy_reads_the_renamed_fields_stages_and_steps() 
     assert policy["by"][0]["when"]["field"] == "x_amount"
     assert (only["fields"], only["forms"]) == (["x_amount"], ["x_pay"])
     assert [x.get("stage") or x.get("step") for x in policy["exceptions"]] == ["x_legal", "x_sign"]
+
+
+def test_the_triggers_of_an_any_are_renamed_too() -> None:
+    """Issue 547."""
+    maps = SimpleNamespace(stages={"a": "a_2"}, tasks={"sign": "sign_2"})
+    entry = {"any": ["a", {"stage": "a", "step": "sign"}, "b"], "at_least": 2}
+    assert fragments._rename_after(entry, maps) == {
+        "any": ["a_2", {"stage": "a_2", "step": "sign_2"}, "b"],
+        "at_least": 2,
+    }
+
+
+def test_a_stage_copied_alone_keeps_only_the_triggers_on_its_own_steps() -> None:
+    """Issue 548: what its steps waited for in other stages doesn't come along."""
+    own, other = {"stage": "b", "step": "b1"}, {"stage": "a", "step": "a1"}
+    stage = {"key": "b", "tasks": [
+        {"id": "b1", "after": [other], "if_not_met": "skip"},
+        {"id": "b2", "after": [own, "a"], "if_not_met": "skip"},
+        {"id": "b3", "after": [own]},
+    ]}  # fmt: skip
+    assert fragments._own_triggers(stage) == ["b1", "b2"]
+    assert stage["tasks"] == [
+        {"id": "b1"},
+        {"id": "b2", "after": [own], "if_not_met": "skip"},
+        {"id": "b3", "after": [own]},
+    ]

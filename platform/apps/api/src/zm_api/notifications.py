@@ -30,6 +30,9 @@ from zm_schema import approvals as policy
 STEP_MOVED = ("step_taken", "step_released", "step_reassigned")
 """A step changed hands (issue 500): `payload.user` lost it (null: nobody held it), `payload.to` has
 it now."""
+STEP_REOPENED = "step_reopened"
+"""A repair reopened what a step's stage started on (issue 550): `payload.of` names it, `how` is
+what became of the stage (`rework.How`), `reason` why; `user` held the step (null: nobody)."""
 HELP = ("help_asked", "help_answered")
 """A colleague was asked, or answered (issue 500): `payload.user` is the one to tell."""
 
@@ -92,7 +95,7 @@ def effects(
         return Effects()
     chosen = next((o for o in task.get("outcomes") or [] if o["id"] == outcome), None)
     status = (chosen or {}).get("sets_status") or task.get("sets_status")
-    closes = chosen is not None and chosen.get("to") == "@close"
+    closes = chosen is not None and chosen.get("to") in ("@close", "@reject")
     return Effects(status, ["rejected"] if closes else [])
 
 

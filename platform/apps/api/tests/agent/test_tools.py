@@ -400,6 +400,32 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         ["nso", {"stage": "project", "step": "prj_accept"}],
     ),
     (
+        "set_after",  # issue 547: any one of two, and two of three
+        {
+            "flow": "store_launch",
+            "stage": "launch",
+            "after": [
+                "nso",
+                {
+                    "any": ["pe_budget", {"stage": "project", "step": "prj_accept"}],
+                    "at_least": 1,
+                },
+            ],
+        },
+        lambda d: stage(d, "launch")["after"],
+        ["nso", {"any": ["pe_budget", {"stage": "project", "step": "prj_accept"}]}],
+    ),
+    (
+        "set_after",
+        {
+            "flow": "store_launch",
+            "stage": "launch",
+            "after": [{"any": ["nso", "project", "pe_budget"], "at_least": 2}],
+        },
+        lambda d: stage(d, "launch")["after"],
+        [{"any": ["nso", "project", "pe_budget"], "at_least": 2}],
+    ),
+    (
         "add_watch",
         {
             "flow": "store_launch",
@@ -743,6 +769,7 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
                 }
             ],
             "allow_reject": False,
+            "on_reject": "close_case",
             "allow_self": False,
         },
     ),
@@ -1423,7 +1450,13 @@ ARGS["import_fragment"] = {
 }
 # issue 257, last so the seeded fuzz draws the same faults for every other tool:
 # test_set_calendar_sets_the_working_week runs it
-CALENDAR = {"timezone": "Asia/Kolkata", "weekly_off": ["sat", "sun"], "region_field": None}
+CALENDAR = {
+    "timezone": "Asia/Kolkata",
+    "weekly_off": ["sat", "sun"],
+    "region_field": None,
+    "day_end": None,
+    "date_on_day_off": None,
+}
 ARGS["set_calendar"] = sent("set_calendar", CALENDAR)
 
 # Arguments the schema takes but the draft doesn't: each comes back ok=false, changing nothing.
@@ -1802,6 +1835,8 @@ def test_the_overview_and_the_diff_cover_the_calendar_and_the_organisation(
         "timezone": "Asia/Kolkata",
         "weekly_off": ["sun"],
         "region_field": None,
+        "day_end": "23:59",
+        "date_on_day_off": "next",
     }
     assert data["locale"] == {"currency": "INR", "number_format": "en-IN", "country": "IN"}
     held.doc["org"]["calendar"] = {"weekly_off": ["fri"]}  # a 6-day week
@@ -1984,6 +2019,24 @@ def test_a_malformed_flow_key_keeps_validate_draft_and_next_steps_answering(
     assert steps["gaps"][0]["severity"] == "error"
 
 
+def test_show_unfilled_shows_what_a_step_still_open_may_fill(held: SimpleNamespace) -> None:
+    """Issue 483: Legal and Finance run at once."""
+    late = {"task_id": "fin_ca_entry", "show": ["loi_file", "dd_notes"], "show_unfilled": []}
+    refused = call(held, "set_show", sent("set_show", late))
+    assert not refused["ok"] and "show_unfilled" in json.dumps(refused)
+    late["show_unfilled"] = ["dd_notes"]
+    assert call(held, "set_show", sent("set_show", late))["ok"]
+    assert task(held.doc, "fin_ca_entry")["show_unfilled"] == ["dd_notes"]
+    # another edit of the step keeps the mark while the field is shown, and drops it with it
+    now = task(held.doc, "fin_ca_entry")
+    args = {**ARGS["update_task"], **{k: now[k] for k in ("name", "performer", "form")}}
+    args |= {"task_id": "fin_ca_entry", "show": now["show"]}
+    assert call(held, "update_task", args)["ok"]
+    assert task(held.doc, "fin_ca_entry")["show_unfilled"] == ["dd_notes"]
+    assert call(held, "update_task", {**args, "show": ["loi_file"]})["ok"]
+    assert "show_unfilled" not in task(held.doc, "fin_ca_entry")
+
+
 def test_update_task_sets_every_value_so_a_form_or_shown_fields_can_be_cleared(
     held: SimpleNamespace,
 ) -> None:
@@ -2084,6 +2137,15 @@ def test_set_sla_changes_one_part_and_says_it_in_words(held: SimpleNamespace) ->
         "escalates 1 working day 4 hours after it opens to bd L2;"
         " hands over when due to the initiator"
     )
+    # issue 516: a deadline that only tells, and one that ends the step
+    said = change(
+        escalate=[{"after": "PT0S", "to": "holders_manager", "action": "notify"}],
+        on_breach={"after": "P30D", "do": "reject_case", "reason": "No LOI"},
+    )
+    assert said == (
+        "tells the holder's manager when due; rejects the case 30 working days after due (No LOI)"
+    )
+    change(on_breach=None)
     assert change(remind=None, escalate=None) == "no reminders; no escalation"
     assert task(held.doc, "bd_upload_loi")["sla"] == {"due": "P5D", "count": "working"}
 
@@ -2367,11 +2429,31 @@ def test_set_approval_chain_takes_send_back_choices_and_reject_reasons() -> None
         doc, tools.ApprovalChain.model_validate({**args, "send_back_to": ["fc_send", "fc_actuals"]})
     )
     assert several[0]["value"]["send_back_to"] == ["fc_send", "fc_actuals"]
-    assert "on_reject" not in several[0]["value"]  # close_case: the default, left out
+    assert several[0]["value"]["on_reject"] == "close_case"  # written: left out, it rejects
+
+
+def test_set_outcomes_takes_a_button_that_rejects_the_case(held: SimpleNamespace) -> None:
+    """Issue 552: `@reject` with its reasons; a button without any stores no empty list."""
+    title = {"id": "title", "label": "Title not clear"}
+    failed = {"id": "failed", "label": "Failed", "to": "@reject", "comment_required": True}
+    clear = {"id": "clear", "label": "Clear", "to": None, "comment_required": False}
+    args = {"task_id": "bd_review_draft", "outcomes": [clear, failed | {"reject_reasons": [title]}]}
+    assert call(held, "set_outcomes", sent("set_outcomes", args))["ok"]
+    [task] = [
+        t
+        for s in held.doc["flows"][0]["stages"]
+        for t in s["tasks"]
+        if t.get("id") == "bd_review_draft"
+    ]
+    assert task["outcomes"][1]["reject_reasons"] == [title]
+    assert "reject_reasons" not in task["outcomes"][0]
+    long = failed | {"reject_reasons": [{"id": "title", "label": "x" * 201}]}
+    args = {"task_id": "bd_review_draft", "outcomes": [clear, long]}
+    assert not call(held, "set_outcomes", sent("set_outcomes", args))["ok"]
 
 
 def test_set_approval_chain_says_what_a_reject_does() -> None:
-    """Issue 216: end_stage as it is, a task id as a rework loop `{to}`."""
+    """Issue 216: end_stage (and issue 552's ends) as it is, a task id as a rework loop `{to}`."""
     doc = matrix_retail()
     args = {
         "draft_sha256": "x",
@@ -2381,7 +2463,11 @@ def test_set_approval_chain_says_what_a_reject_does() -> None:
         "allow_reject": True,
         "reject_reasons": [],
     }
-    for on_reject, stored in (("end_stage", "end_stage"), ("fc_send", {"to": "fc_send"})):
+    for on_reject, stored in (
+        ("reject_case", "reject_case"),
+        ("end_stage", "end_stage"),
+        ("fc_send", {"to": "fc_send"}),
+    ):
         a = tools.ApprovalChain.model_validate({**args, "on_reject": on_reject})
         assert tools.set_approval_chain(doc, a)[0]["value"]["on_reject"] == stored
 
@@ -2407,6 +2493,30 @@ def test_update_stage_sets_and_removes_run_if(held: SimpleNamespace) -> None:
     result = call(held, "update_stage", sent("update_stage", {**args, "run_if": {}}))
     assert result["ok"], result
     assert "run_if" not in held.doc["flows"][0]["stages"][1]
+
+
+def test_a_stage_takes_its_full_trigger_as_it_is_added_and_changed(held: SimpleNamespace) -> None:
+    """Issue 549: no `set_after` needed to put a step, an `any` or `if_not_met` right."""
+    two = [{"stage": "project", "step": "prj_accept"}, {"stage": "nso", "needs": "success"}]
+    added = {**ARGS["add_stage"], "after": two, "if_not_met": "skip"}
+    result = call(held, "add_stage", sent("add_stage", added))
+    assert result["ok"], result
+    new = stage(held.doc, "handover")
+    assert new["after"] == [{"stage": "project", "step": "prj_accept"}, "nso"]
+    assert new["if_not_met"] == "skip"
+
+    def change(**args: Any) -> Doc:
+        given = {"flow": "store_launch", "stage": "handover", **args}
+        result = call(held, "update_stage", sent("update_stage", given))
+        assert result["ok"], result
+        return stage(held.doc, "handover")
+
+    some = [{"any": ["nso", {"stage": "project", "step": "prj_accept"}], "at_least": 1}]
+    assert change(after=some)["after"] == [{"any": [two[0], "nso"][::-1]}]
+    now = change(name="Hand-over", if_not_met="wait")  # null `after` keeps it
+    assert (now["name"], len(now["after"]), now["if_not_met"]) == ("Hand-over", 1, "wait")
+    now = change(after=[])
+    assert now["after"] == [] and "if_not_met" not in now
 
 
 def test_update_stage_sets_and_removes_short_and_icon(held: SimpleNamespace) -> None:
@@ -3717,6 +3827,27 @@ def test_update_subflow_adds_a_step_for_both_flows(held: SimpleNamespace) -> Non
     assert kept["ok"] and len(held.doc["subflows"]["kyc"]["stages"]) == 2
 
 
+def test_a_subflow_keeps_what_its_stages_wait_for(held: SimpleNamespace) -> None:
+    """Issue 546: the upgrade to v9 writes `{stage, needs: ended}` in a sub-flow too; sent back as
+    read, it is kept, also where a flow uses the sub-flow."""
+    two_flows_with_kyc(held)
+    ended = {"stage": "id_check", "needs": "ended"}
+    first = {**copy.deepcopy(SUB_STAGE)}
+    aml = {"id": "kyc_aml", "name": "Screen", "performer": MANAGER, "form": None, "show": []}
+    second = {"key": "aml", "name": "AML screen", "department": "legal", "after": [ended],
+              "tasks": [aml]}  # fmt: skip
+    plain = second | {"key": "last", "after": [{"stage": "aml"}], "tasks": [aml | {"id": "kyc_x"}]}
+    args = {"key": "kyc", "name": None, "stages": [first, second, plain]}
+    result = call(held, "update_subflow", sent("update_subflow", args))
+    assert result["ok"], result
+    assert [s["after"] for s in held.doc["subflows"]["kyc"]["stages"]] == [[], [ended], ["aml"]]
+    use = {"flow": "store_launch", "subflow": "kyc", "key": "again",
+           "after": [{"stage": "closure", "needs": "ended"}]}  # fmt: skip
+    tools_edit = tools.use_subflow(held.doc, tools.SubflowUseIn.model_validate(
+        {**use, "draft_sha256": "x"}))  # fmt: skip
+    assert tools_edit[0]["value"]["after"] == use["after"]
+
+
 def test_add_use_and_remove_subflow(held: SimpleNamespace) -> None:
     new = {
         "key": "kyc",
@@ -5007,6 +5138,11 @@ def test_set_calendar_sets_the_working_week(held: SimpleNamespace) -> None:
     assert call(held, "set_calendar", sent("set_calendar", CALENDAR))["ok"]
     want = {"timezone": "Asia/Kolkata", "weekly_off": ["sat", "sun"]}
     assert held.doc["org"]["calendar"] == want
+    ends = {"day_end": "18:00", "date_on_day_off": "previous"}  # issue 515
+    assert call(held, "set_calendar", sent("set_calendar", {**CALENDAR, **ends}))["ok"]
+    assert held.doc["org"]["calendar"] == {**want, **ends}
+    late = {**CALENDAR, "day_end": "24:00"}
+    assert call(held, "set_calendar", sent("set_calendar", late))["ok"] is False
     named = {**CALENDAR, "region_field": "nope"}
     assert call(held, "set_calendar", sent("set_calendar", named))["ok"] is False  # not a field
     bad = {**CALENDAR, "timezone": "Mars/Base"}
@@ -5328,6 +5464,63 @@ def test_watch_event_and_broadcast_paths_have_scripts_and_a_run_proves_them(
     assert not {"watch:bud_high", "event:signed", "broadcast:store_launch:fssai:legal"} & left
 
 
+def test_set_after_says_what_each_trigger_needs_and_what_happens_if_it_cant_be(
+    held: SimpleNamespace,
+) -> None:
+    """Issue 546: a stage that can end rejected is refused until the stage after it says what it
+    does then; `if_not_met` stays when it isn't sent, and goes with the last trigger."""
+
+    def after(*entries: Any, **more: Any) -> Doc:
+        args = {"flow": "store_launch", "stage": "project", "after": list(entries), **more}
+        return call(held, "set_after", sent("set_after", args))
+
+    def project() -> Doc:
+        return {k: v for k, v in stage(held.doc, "project").items() if k in ("after", "if_not_met")}
+
+    ends = sent("add_watch", _exit_args("stage"))
+    refusal = call(held, "add_watch", ends)
+    assert not refusal["ok"] and "pe_budget" in str(refusal["errors"])
+    assert "if_not_met" in str(refusal["errors"])
+    how = {"reason": "No budget", "sets_status": None}
+    assert after("pe_budget", if_not_met=how)["ok"]
+    assert project() == {"after": ["pe_budget"], "if_not_met": {"reason": "No budget"}}
+    assert call(held, "add_watch", ends)["ok"]
+    assert after({"stage": "pe_budget"})["ok"]
+    assert project() == {"after": ["pe_budget"], "if_not_met": {"reason": "No budget"}}
+    shown = next(
+        s
+        for s in call(held, "get_overview", {})["data"]["flows"][0]["stages"]
+        if s["key"] == "project"
+    )
+    assert shown["if_not_met"] == {"reason": "No budget"}
+    assert after({"stage": "pe_budget", "needs": "ended"}, if_not_met="skip")["ok"]
+    assert project()["after"] == [{"stage": "pe_budget", "needs": "ended"}]
+    assert "name the step too" in str(after({"stage": "pe_budget", "outcome": "approve"}))
+    # the last trigger gone, on a stage that reads nothing of the ones before
+    who = {"department": "bd", "level": 1, "or_above": False}
+    x = {"id": "x", "name": "X", "performer": who}
+    extra = {"key": "extra", "name": "Extra", "department": "bd", "after": ["pe_budget"]}
+    extra |= {"if_not_met": "skip", "tasks": [x]}
+    held.doc["flows"][0]["stages"].append(extra)
+    none = {"flow": "store_launch", "stage": "extra", "after": []}
+    assert call(held, "set_after", sent("set_after", none))["ok"]
+    assert stage(held.doc, "extra")["after"] == [] and "if_not_met" not in stage(held.doc, "extra")
+
+
+def test_what_a_reopened_step_does_is_said_on_the_trigger_and_the_approval(
+    held: SimpleNamespace,
+) -> None:
+    """Issue 550: `set_after` takes `if_reopened`; a new chain keeps the approval's."""
+    on = {"stage": "pe_budget", "if_reopened": "pause"}
+    args = {"flow": "store_launch", "stage": "project", "after": [on]}
+    assert call(held, "set_after", sent("set_after", args))["ok"]
+    assert stage(held.doc, "project")["after"] == [on]
+    chain = ARGS["set_approval_chain"]
+    assert call(held, "set_approval_chain", {**chain, "if_reopened": "keep"})["ok"]
+    assert call(held, "set_approval_chain", sent("set_approval_chain", chain))["ok"]
+    assert task(held.doc, chain["task_id"])["approval"]["if_reopened"] == "keep"
+
+
 def test_every_way_through_is_listed_until_a_run_takes_it(
     held: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -5344,7 +5537,15 @@ def test_every_way_through_is_listed_until_a_run_takes_it(
             "add_task",
             {"flow": "store_launch", "stage": "store_design", "before": None, "task": boq},
         ),
-        ("set_after", {"flow": "store_launch", "stage": "capex", "after": ["statutory", ref]}),
+        (
+            "set_after",
+            {
+                "flow": "store_launch",
+                "stage": "capex",
+                "after": ["statutory", ref],
+                "if_not_met": "start",
+            },
+        ),
         ("set_skip_if", {"task_id": "qsr_layout_review", "condition": drive}),
     ]:
         result = call(held, tool, sent(tool, args))
@@ -5458,6 +5659,7 @@ def test_add_flow_brings_its_pages_and_one_undo_takes_them_all(held: SimpleNames
                             {"kind": "open_cases", "label": "Active"},
                             {"kind": "awaiting_me"},
                             {"kind": "done", "label": "Completed"},
+                            {"kind": "rejected", "label": "Rejected"},
                             {"kind": "closed", "label": "Closed"},
                         ],
                         "view": "cards",
@@ -6029,10 +6231,18 @@ def _exit_args(ends: str | None, **more: Any) -> Doc:
     } | more
 
 
+def _project_waits(held: SimpleNamespace) -> None:
+    """Issue 546: Budget may end rejected, so the stage after it says what it needs."""
+    after = [{"stage": "pe_budget", "needs": "ended"}]
+    args = {"flow": "store_launch", "stage": "project", "after": after}
+    assert call(held, "set_after", sent("set_after", args))["ok"]
+
+
 @pytest.mark.parametrize(("ends", "then"), [("case", "close_case"), ("stage", "end_stage")])
 def test_add_watch_can_end_the_case_or_the_stage(
     held: SimpleNamespace, ends: str, then: str
 ) -> None:
+    _project_waits(held)
     result = call(held, "add_watch", sent("add_watch", _exit_args(ends)))
     assert result["ok"], result
     [watch] = [w for w in stage(held.doc, "pe_budget")["watch"] if w["key"] == "civil_gone"]
@@ -6047,6 +6257,7 @@ def test_a_watch_with_ends_and_a_step_is_refused(held: SimpleNamespace) -> None:
 
 def test_update_watch_turns_a_step_into_an_exit(held: SimpleNamespace) -> None:
     _watching(held.doc)
+    _project_waits(held)
     args = _exit_args("stage", key="civil_high", when=None, repeat=None)
     assert call(held, "update_watch", sent("update_watch", args))["ok"]
     assert stage(held.doc, "pe_budget")["watch"][0]["then"] == {"end_stage": True}
@@ -6194,3 +6405,115 @@ def test_naming_who_deletes_needs_the_owners_word_and_a_client_never_does() -> N
         tool.edit(doc, tool.args.model_validate(nobody))
     assert tool.edit(doc, tool.args.model_validate({**args, "delete": None})) == []
     assert "set_junk" not in flow_requests.TOOLS
+
+
+def test_a_step_gets_its_own_triggers(held: SimpleNamespace) -> None:
+    """Issue 548: as it is added, or later, and what is refused."""
+    task = {"id": "call_press", "name": "Call the press", "performer": MANAGER, "form": None}
+    accept = {"stage": "project", "step": "prj_accept"}
+    at = {"flow": "store_launch", "stage": "launch"}
+    mine = lambda: next(t for t in stage(held.doc, "launch")["tasks"] if t["id"] == "call_press")  # noqa: E731
+    args = {**at, "task": task | {"show": []}, "before": None}
+    args |= {"after": ["nso", {**accept, "outcome": None}], "if_not_met": "skip"}
+    assert call(held, "add_task", sent("add_task", args))["ok"]
+    assert (mine()["after"], mine()["if_not_met"]) == (["nso", accept], "skip")
+
+    some = {**at, "step": "call_press", "after": [{"any": ["nso", accept], "at_least": 1}]}
+    result = call(held, "set_after", sent("set_after", some))
+    assert result["ok"] and result["summary"].startswith("call_press starts after: ")
+    assert (mine()["after"], mine()["if_not_met"]) == ([{"any": ["nso", accept]}], "skip")
+    assert "after" in call(held, "get_task", {"task_id": "call_press"})["data"]
+
+    none = {**at, "step": "call_press", "after": []}
+    assert call(held, "set_after", sent("set_after", none))["ok"]
+    assert "if_not_met" not in mine()
+    gone = {**at, "step": "nope", "after": ["nso"]}
+    assert "No task 'nope'" in call(held, "set_after", sent("set_after", gone))["summary"]
+    itself = {**at, "step": "call_press", "after": ["launch"]}
+    refused = call(held, "set_after", sent("set_after", itself))
+    assert "can't wait for its own stage" in str(refused["errors"])
+
+
+@pytest.mark.parametrize(
+    ("before", "own", "after", "kept", "dropped"),
+    [
+        ("ABA", 3, "CABA", 4, False),
+        ("ABA", 3, "BA", 2, False),
+        ("ABA", 1, "BA", None, True),  # never moves to the A that stays
+        ("AB", 2, "CAB", 3, False),
+        ("AB", 1, "ABA", 1, False),
+        ("AB", 1, "BA", 2, False),
+        ("ABA", 1, "AB", 1, False),
+        ("ABA", 1, "A", None, True),  # either A may be the one that stays
+        ("ABA", 1, "B", None, False),  # their approver went, as asked
+    ],
+)
+def test_a_new_chain_keeps_an_approvers_own_deadline_or_says_so(
+    held: SimpleNamespace, before: str, own: int, after: str, kept: int | None, dropped: bool
+) -> None:
+    """Issue 519: a repeated approver is not matched by the place in the chain."""
+    link = {"mode": "one", "of": 1, "k": 1, "approver": None, "when": None}
+    who = {
+        "A": {**link, "department": "bd", "level": 1},
+        "B": {**link, "department": "bd", "level": 2},
+        "C": {**link, "department": "legal", "level": 1},
+    }
+
+    def chain(names: str) -> Doc:
+        steps = [who[n] for n in names]
+        return {**ARGS["set_approval_chain"], "task_id": "fc_send", "chain": steps}
+
+    assert call(held, "set_approval_chain", chain(before))["ok"]
+    late = {"task_id": "fc_send", "on": "approval", "approval_step": own, "sla": {"due": "P9D"}}
+    assert call(held, "set_sla", {**ARGS["set_sla"], **late})["ok"]
+    done = call(held, "set_approval_chain", chain(after))
+    assert done["ok"], done
+    steps = task(held.doc, "fc_send")["approval"]["chain"]
+    has = [i for i, s in enumerate(steps, 1) if s.get("sla")]
+    assert has == ([] if kept is None else [kept])
+    assert (f"dropped the own deadline of approval {own} (" in done["summary"]) is dropped, done
+
+
+def test_set_sla_gives_one_approval_step_its_own(held: SimpleNamespace) -> None:
+    """Issue 519: it starts as a copy of the chain's, survives a new chain, and null drops it."""
+    link = {"mode": "one", "of": 1, "k": 1, "approver": None, "when": None}
+    chain = [{**link, "department": "bd", "level": n} for n in (1, 2)]
+    approval = {**ARGS["set_approval_chain"], "task_id": "fc_send", "chain": chain}
+    assert call(held, "set_approval_chain", approval)["ok"]
+    whole = {**ARGS["set_sla"], "task_id": "fc_send", "on": "approval"}
+    shared = call(held, "set_sla", {**whole, "sla": {"due": "P2D", "remind": ["PT4H"]}})
+    assert shared["ok"], shared
+    second = {**whole, "approval_step": 2}
+    up = {"after": "P1D", "from": "due", "to": "next_level"}
+
+    refused = call(held, "set_sla", {**second, "sla": {"escalate": [up]}})
+    assert refused["ok"] is False and "approval 2 of step 'fc_send'" in str(refused)
+    up["top_level_to"] = "holders_manager"
+    done = call(held, "set_sla", {**second, "sla": {"escalate": [up]}})
+    assert done["ok"], done
+    assert done["summary"].endswith(
+        "approval 2 (escalates 1 day after due to the next level"
+        " (at the top level: the holder's manager))"
+    )
+
+    def steps() -> list[Doc]:
+        return task(held.doc, "fc_send")["approval"]["chain"]
+
+    own = {"due": "P2D", "remind": ["PT4H"], "escalate": [up]}
+    assert [s.get("sla") for s in steps()] == [None, own]
+    # the approver who stays keeps theirs, wherever they are now
+    assert call(held, "set_approval_chain", {**approval, "chain": chain[::-1]})["ok"]
+    assert [s.get("sla") for s in steps()] == [own, None]
+    first = {**whole, "approval_step": 1}
+    none = dict.fromkeys(("due", "remind", "escalate"))
+    assert call(held, "set_sla", {**first, "sla": none})["ok"]
+    assert steps()[0]["sla"] == {}  # no deadline at all, whatever the chain's says
+    assert call(held, "set_sla", {**first, "sla": None})["ok"]
+    assert "sla" not in steps()[0]
+
+    for args, why in (
+        ({**whole, "approval_step": 3}, "has 2 step(s)"),
+        ({**second, "on": "task"}, "goes with on: approval"),
+    ):
+        no = call(held, "set_sla", {**args, "sla": {"due": "P1D"}})
+        assert no["ok"] is False and why in no["summary"]

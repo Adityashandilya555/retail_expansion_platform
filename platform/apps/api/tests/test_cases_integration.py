@@ -555,6 +555,7 @@ def test_the_activity_is_created_then_stage_runs_and_submissions_in_order(world:
     keys |= {"action", "reason"}  # repair events (#243): always present, null on the others
     keys |= {"field", "label", "old", "new"}  # correction events (#260): likewise
     keys |= {"outcome", "connector"}  # sla_breach (#219), a connector's step (#245)
+    keys |= {"deadline"}  # what a deadline did, in words (issue 516): likewise
     assert all(set(e) == keys for e in a["events"])
 
 

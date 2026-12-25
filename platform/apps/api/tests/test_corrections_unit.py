@@ -790,8 +790,24 @@ def case_page(
         "case_escalations": [],
         "from app.events": [  # issue 463: what the SLA escalated by itself
             SimpleNamespace(
-                task_key="gone", at=at, to_group="legal__L2", action="handover", to_name=None
-            )
+                kind="escalated",
+                task_key="gone",
+                at=at,
+                to_group="legal__L2",
+                action="handover",
+                to_name=None,
+                deadline="2 days after it was due",
+            ),
+            SimpleNamespace(  # issue 516: a deadline that only told someone
+                kind="deadline_action",
+                task_key="gone",
+                at=at,
+                to_group=None,
+                action=None,
+                to_name=None,
+                told="holders_manager",
+                deadline="when it was due",
+            ),
         ],
         "case_broadcasts": [],
         "from app.missing_details d": [],  # #424
@@ -823,7 +839,11 @@ def case_page(
             sql = str(stmt)
             if "from app.releases where version" in sql:
                 return _Rows(
-                    [SimpleNamespace(workflow=wf, forms=forms or {}, ui=ui or {}, active=True)]
+                    [
+                        SimpleNamespace(
+                            version=1, workflow=wf, forms=forms or {}, ui=ui or {}, active=True
+                        )
+                    ]
                 )
             return _Rows(next(v for k, v in answers.items() if k in sql))
 

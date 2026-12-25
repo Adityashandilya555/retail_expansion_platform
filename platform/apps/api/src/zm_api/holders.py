@@ -30,6 +30,7 @@ from zm_api.context import ClientContext
 from zm_api.operaton import Json
 from zm_compiler import ESCALATION_TASK
 from zm_schema import approvals as policy
+from zm_schema import group_id, role_group
 from zm_schema.groups import REGION_SEP
 
 HolderState = Literal["taken", "not_taken", "hidden"]
@@ -229,10 +230,11 @@ class Line:
 
 
 def _sla(workflow: Mapping[str, Any], flow: Mapping[str, Any], key: str) -> Mapping[str, Any]:
-    """The step's SLA, an approval step's being its approval's; {} without one."""
+    """The step's SLA, an approval step's its own or its approval's; {} without one."""
     step = approvals.step_of(workflow, key)
-    found = step.approval if step is not None else reassign._step_def(flow, key)
-    return (found or {}).get("sla") or {}
+    if step is not None:
+        return policy.task_sla(workflow, step.task, step.ids.index(key))
+    return policy.task_sla(workflow, reassign._step_def(flow, key) or {})
 
 
 def line_of(
@@ -282,6 +284,23 @@ def _escalation_fields(workflow: Mapping[str, Any], flow: Mapping[str, Any], key
     """The person fields the step's SLA escalates it to."""
     targets = [e["to"] for e in _sla(workflow, flow, key).get("escalate") or []]
     return {t["from_field"] for t in targets if isinstance(t, Mapping) and "from_field" in t}
+
+
+def told_words(workflow: Mapping[str, Any], to: Any) -> str | None:
+    """Whom a deadline only told (issue 516), as its rule says it, never a person's name; None for
+    a person field, whose name the viewer may not know."""
+    if isinstance(to, str):
+        return {
+            "performer": "whoever has the step",
+            "holders_manager": "the holder's manager",
+            "initiator": "whoever started the case",
+            "next_level": "the next level",
+        }.get(to)
+    if "role" in to:
+        return escalate.group_label(workflow, role_group(to["role"]))
+    if "department" in to:
+        return escalate.group_label(workflow, group_id(to["department"], to["level"]))
+    return None
 
 
 def escalated_to(

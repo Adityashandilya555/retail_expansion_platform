@@ -79,7 +79,7 @@ function sortable(flow: FlowOf, key: string, value: unknown): number | string {
 }
 
 /** case_table v1 (S1-25, #92) and v2 (S3-36): a flow's cases, e.g. the Sites list. A row opens the
- * case page. Tabs with counts (`?tab=`, default Active / Completed / Closed) split the cases as
+ * case page. Tabs with counts (`?tab=`, default Active / Completed / Rejected / Closed) split the cases as
  * kpi_strip tiles count them; the stage filter (`?stage=`) is chips with counts for a short flow and
  * a searchable Stage dropdown of the stages holding the tab's cases for a long one; a case counts
  * and filters under every stage it is open in (parallel lanes). The `status_label` column
@@ -130,6 +130,7 @@ export function CaseTable({ props, ui }: BlockProps) {
       awaiting_me: at ? `Awaiting me in ${at}` : "Awaiting me",
       overdue: at ? `Overdue in ${at}` : "Overdue",
       done: at ? `Past ${at}` : "Completed",
+      rejected: at ? `Rejected in ${at}` : "Rejected",
       closed: at ? `Closed in ${at}` : "Closed",
     };
     return t.label ?? named[t.kind];
@@ -139,12 +140,15 @@ export function CaseTable({ props, ui }: BlockProps) {
   const scoped = all.filter((c) => inTableScope(c, only));
   /** Hidden on every case: nothing to sort or filter by. */
   const unseen = (key: string) => all.length > 0 && all.every((c) => isHidden(c, key));
-  const inTab = scoped.filter((c) => !tab || inTile(tab, c, flow));
+  // issue 552: a page made before the Rejected tab shows its rejected cases under Closed
+  const closedToo = !tabs.some((t) => t.kind === "rejected");
+  const inOne = (t: Tab, c: CaseRow) => inTile(t, c, flow) || (closedToo && t.kind === "closed" && inTile({ ...t, kind: "rejected" }, c, flow));
+  const inTab = scoped.filter((c) => !tab || inOne(tab, c));
   const inView = tile ? scoped.filter((c) => inTile(tile, c, flow)) : inTab;
   // stage counts are the tab's, even under a picked tile: picking a stage clears the tile and shows them.
   // A case counts under every stage it is open in (parallel lanes), so they can add up past the tab's.
   const held = new Map<string, number>();
-  for (const c of inTab) for (const key of stagesOf(c.stages)) held.set(key, (held.get(key) ?? 0) + 1);
+  for (const c of inTab) for (const key of stagesOf(c)) held.set(key, (held.get(key) ?? 0) + 1);
   const counted = (key: string) => `${stageName(key)} (${held.get(key) ?? 0}${plus})`;
   // issue 256: one dropdown per listed field, of the values the tab's cases hold
   const fieldFilters = filters
@@ -206,7 +210,7 @@ export function CaseTable({ props, ui }: BlockProps) {
   };
   const rows = inView.filter(
     (c) =>
-      (tile || picked.length === 0 || stagesOf(c.stages).some((key) => picked.includes(key))) &&
+      (tile || picked.length === 0 || stagesOf(c).some((key) => picked.includes(key))) &&
       heldAsPicked(c) &&
       fieldFilters.every((f) => !f.chosen || filterValue(c.fields[f.key]) === f.chosen) &&
       (!term || c.code.toLowerCase().includes(term) || c.title.toLowerCase().includes(term) || searched.some((key) => found(c, key))),
@@ -236,10 +240,15 @@ export function CaseTable({ props, ui }: BlockProps) {
 
   /** Whole days in the stage the case is overdue in, else in its current stage. */
   const daysIn = (c: CaseRow): number | null => {
-    const stage = ageStage(c, flow);
-    return stage?.started_at ? daysSince(stage.started_at, stage.paused_seconds) : null;
+    const s = ageStage(c, flow);
+    return s?.started_at ? daysSince(s.started_at, s.paused_seconds) : null;
   };
-  const order = (c: CaseRow) => flow.stages.findIndex((s) => s.key === currentStage(c.stages)?.key);
+  /** "+ 10 paused" under the days: what they leave out (issue 521). */
+  const onHold = (c: CaseRow) => {
+    const days = Math.floor((ageStage(c, flow)?.paused_seconds ?? 0) / 86_400);
+    return days > 0 && <Text size="xs" c="dimmed">{`+ ${days} paused`}</Text>;
+  };
+  const order = (c: CaseRow) => flow.stages.findIndex((s) => s.key === currentStage(c)?.key);
   const known: Record<string, Column<CaseRow>> = {
     code: { key: "code", header: "Code", render: (c) => <Code style={{ whiteSpace: "nowrap" }}>{c.code}</Code>, sortValue: (c) => c.code },
     title: { key: "title", header: label, render: (c) => c.title, sortValue: (c) => c.title },
@@ -248,7 +257,7 @@ export function CaseTable({ props, ui }: BlockProps) {
       header: "Stage",
       render: (c) => (
         <Stack gap={2} miw={160}>
-          <Text size="sm">{currentStage(c.stages)?.name ?? "—"}</Text>
+          <Text size="sm">{currentStage(c)?.name ?? "—"}</Text>
           <StageTracker compact stages={trackerStages(c.stages)} label={`${c.code} stages`} />
         </Stack>
       ),
@@ -261,7 +270,7 @@ export function CaseTable({ props, ui }: BlockProps) {
       sortValue: (c) => c.status,
     },
     status_label: { key: "status_label", header: "Business status", render: (c) => c.status_label ?? "—", sortValue: (c) => c.status_label ?? "" },
-    age: { key: "age", header: "Days in stage", align: "right", render: (c) => <Num value={daysIn(c)} />, sortValue: (c) => daysIn(c) ?? -1 },
+    age: { key: "age", header: "Days in stage", align: "right", render: (c) => <><Num value={daysIn(c)} />{onHold(c)}</>, sortValue: (c) => daysIn(c) ?? -1 },
     open_tasks: { key: "open_tasks", header: "Open tasks", align: "right", render: (c) => <Num value={c.open_tasks} />, sortValue: (c) => c.open_tasks },
     my_tasks: { key: "my_tasks", header: "My tasks", align: "right", render: (c) => <Num value={c.my_tasks} />, sortValue: (c) => c.my_tasks },
     holders: {
@@ -366,7 +375,7 @@ export function CaseTable({ props, ui }: BlockProps) {
         <ScrollArea scrollbars="x" type="auto" offsetScrollbars="x">
           <Tabs.List style={{ flexWrap: "nowrap" }}>
             {tabs.map((t) => {
-              const n = `${scoped.filter((c) => inTile(t, c, flow)).length}${plus}`;
+              const n = `${scoped.filter((c) => inOne(t, c)).length}${plus}`;
               return (
                 // the count is part of the tab's own text ("Active 30"), so its accessible name is
                 // exactly what it shows: no separate label that could differ from it (axe

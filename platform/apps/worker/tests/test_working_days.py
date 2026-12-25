@@ -14,7 +14,8 @@ import pytest
 from zm_api import pauses, releases
 from zm_api.errors import NotFound
 from zm_schema import WorkflowV1
-from zm_schema.models import Calendar
+from zm_schema.approvals import step_ids
+from zm_schema.models import Calendar, Reminder, Sla
 from zm_schema.versioning import upgrade
 from zm_worker import working_days as wd
 
@@ -86,6 +87,48 @@ def test_a_year_of_holidays_is_refused() -> None:
     every = [(date(2026, 1, 1) + timedelta(days=i), None) for i in range(800)]
     with pytest.raises(ValueError, match="no working day"):
         wd.add(ist(2026, 1, 1, 9, 0), "P1D", cal(every))
+
+
+# ── issue 515: a deadline that is a date ──
+
+
+def test_a_date_is_due_when_its_day_ends_in_the_clients_timezone() -> None:
+    thursday, sunday = date(2026, 12, 17), date(2026, 12, 13)
+    assert wd.date_due(thursday, "calendar", cal()) == ist(2026, 12, 17, 23, 59)
+    assert wd.date_due(sunday, "calendar", cal()) == ist(2026, 12, 13, 23, 59)
+    london = cal(timezone="Europe/London", day_end="18:00")
+    for month, utc_hour in ((1, 18), (7, 17)):  # winter and summer time
+        due = wd.date_due(date(2027, month, 14), "working", london)
+        assert due == datetime(2027, month, 14, utc_hour, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(("where", "day"), [("next", 15), ("previous", 11), ("keep", 13)])
+def test_a_date_on_a_day_off_goes_where_the_calendar_says(where: str, day: int) -> None:
+    """Sunday the 13th, with the weekend off and Monday a holiday."""
+    off = [(date(2026, 12, 14), None)]
+    calendar = cal(off, weekly_off=["sat", "sun"], day_end="18:00", date_on_day_off=where)
+    due = wd.date_due(date(2026, 12, 13), "working", calendar)
+    assert due == ist(2026, 12, day, 18, 0)
+
+
+def test_a_reminder_before_a_moved_date_counts_working_days() -> None:
+    """Due on Sunday, so Monday: a day before that is Friday."""
+    due = wd.date_due(date(2026, 12, 13), "working", cal())
+    assert due == ist(2026, 12, 14, 23, 59)
+    assert wd.subtract(due, "P1D", cal()) == ist(2026, 12, 11, 23, 59)
+
+
+@pytest.mark.parametrize("zero", [{"after": "PT0S"}, {"before": "P0D"}])
+@pytest.mark.parametrize(("where", "day"), [("next", 14), ("previous", 11), ("keep", 13)])
+def test_what_happens_as_the_step_falls_due_does_so_on_a_day_off_too(
+    zero: dict[str, str], where: str, day: int
+) -> None:
+    """No time from the due date is the due date: on the kept Sunday, not the Monday after."""
+    calendar = cal(weekly_off=["sat", "sun"], date_on_day_off=where)
+    due = wd.date_due(date(2026, 12, 13), "working", calendar)
+    sla = Sla.model_validate({"due": {"field": "d"}, "count": "working"})
+    assert wd.moment(sla, Reminder.model_validate(zero), None, due, calendar) == due
+    assert due == ist(2026, 12, day, 23, 59)
 
 
 # ── what the compiler made dormant ──
@@ -210,7 +253,7 @@ class Db:
         if "app.sla_notices" in sql or "update app.events" in sql:  # test_moved_dates.py
             return SimpleNamespace()
         if "app.case_pauses" in sql:  # issue 555: no case was ever archived
-            return []
+            return SimpleNamespace(all=list)
         assert "insert into app.sla_adjusted" in sql
         self.adjusted.setdefault((p["i"], p["k"]), p["d"])
         return SimpleNamespace()
@@ -252,6 +295,9 @@ class Engine:
 
     async def all_tasks(self, query: dict[str, Any]) -> list[dict[str, Any]]:
         return [t for t in self.tasks.values() if t["due"] > query["dueAfter"]]
+
+    async def process_instances(self, ids: list[str]) -> list[dict[str, Any]]:
+        return [{"id": i, "businessKey": "T-1"} for i in ids]
 
     async def job_definition(self, definition_id: str) -> dict[str, Any]:
         return self.definitions[definition_id]
@@ -408,10 +454,7 @@ class Dated(Engine):
     def __init__(self, created: datetime, day: str | None) -> None:
         super().__init__(created)
         self.day, self.recalculated = day, []
-        self.tasks["t1"]["due"] = self.midnight()
-
-    def midnight(self) -> str | None:
-        return self.day and f"{self.day}T00:00:00.000+0000"
+        self.tasks["t1"]["due"] = day and f"{day}T18:29:00.000+0000"  # 23:59 in India
 
     async def all_tasks(self, query: dict[str, Any]) -> list[dict[str, Any]]:
         after = query.get("dueAfter", "")
@@ -456,24 +499,49 @@ def test_moving_the_date_a_week_moves_the_due_and_its_timers(
 ) -> None:
     engine = dated(monkeypatch, "2026-12-17")  # a Thursday
     run(Db(), engine, FRIDAY)
-    assert engine.jobs["j_esc"]["dueDate"] == stamp(datetime(2026, 12, 18, tzinfo=UTC))
+    assert engine.jobs["j_esc"]["dueDate"] == stamp(ist(2026, 12, 18, 23, 59))
     breach = engine.jobs["j_breach"]["dueDate"]
     assert follow(engine) == Counter()  # nothing moved: nothing touched
     engine.day = "2026-12-24"
     assert follow(engine) == Counter(date_followed=1)
     assert sorted(engine.recalculated) == ["j_breach", "j_esc"]
-    assert engine.tasks["t1"]["due"] == "2026-12-24T00:00:00.000+0000"
+    assert engine.tasks["t1"]["due"] == stamp(ist(2026, 12, 24, 23, 59))
     run(Db(), engine, FRIDAY)
-    assert engine.jobs["j_esc"]["dueDate"] == stamp(datetime(2026, 12, 25, tzinfo=UTC))
+    assert engine.jobs["j_esc"]["dueDate"] == stamp(ist(2026, 12, 25, 23, 59))
     assert engine.jobs["j_breach"]["dueDate"] == breach  # counted from the opening: as it was
     assert follow(engine) == Counter()
+
+
+def test_the_pass_moves_a_date_on_a_sunday_to_monday(monkeypatch: pytest.MonkeyPatch) -> None:
+    engine = dated(monkeypatch, "2026-12-20")
+    assert follow(engine) == Counter(date_followed=1)
+    run(Db(), engine, FRIDAY)
+    assert engine.tasks["t1"]["due"] == stamp(ist(2026, 12, 21, 23, 59))
+    assert engine.jobs["j_esc"]["dueDate"] == stamp(ist(2026, 12, 22, 23, 59))
+    assert follow(engine) == Counter()  # settled
+
+
+def test_a_release_from_before_day_ends_has_its_timers_moved_too(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its expressions read midnight UTC: recalculating would fire them before the due date."""
+    wf = from_due("calendar", {"field": "inspection_date"})
+    monkeypatch.setattr(releases, "release_for_task", release_of(wf))
+    engine = Dated(FRIDAY, "2026-12-17")
+    engine.tasks["t1"]["due"] = "2026-12-17T00:00:00.000+0000"
+    old = "${empty d ? 'P3650D' : dateTime().parse(d).plusSeconds(86400).toDate()}"
+    engine.definitions[engine.jobs["j_esc"]["jobDefinitionId"]]["jobConfiguration"] = f"DATE: {old}"
+    assert follow(engine) == Counter(date_followed=1)
+    assert engine.tasks["t1"]["due"] == stamp(ist(2026, 12, 17, 23, 59))
+    assert engine.jobs["j_esc"]["dueDate"] == stamp(ist(2026, 12, 18, 23, 59))
+    assert "j_esc" not in engine.recalculated
 
 
 def test_a_date_that_could_not_be_followed_is_tried_again(monkeypatch: pytest.MonkeyPatch) -> None:
     engine = dated(monkeypatch, "2026-12-17")
     engine.day, engine.fail = "2026-12-24", 1
     assert follow(engine) == Counter(date_failed=1)
-    assert engine.tasks["t1"]["due"] == "2026-12-17T00:00:00.000+0000"  # moved last, so retried
+    assert engine.tasks["t1"]["due"] == stamp(ist(2026, 12, 17, 23, 59))  # moved last, so retried
     assert follow(engine) == Counter(date_followed=1)
 
 
@@ -486,11 +554,56 @@ def test_a_step_with_no_date_yet_stays_dormant(monkeypatch: pytest.MonkeyPatch) 
     assert follow(engine) == Counter(date_followed=1)
 
 
-def stood_still(monkeypatch: pytest.MonkeyPatch, end: datetime | None) -> None:
+# ── issue 521: a hold that paused the clock ──
+
+
+def on_hold(monkeypatch: pytest.MonkeyPatch, *spans: tuple[datetime, datetime | None]) -> None:
     async def still(*_: Any) -> dict[str, list[pauses.Pause]]:
-        return {"p1": [pauses.Pause(FRIDAY, end)]}
+        return {"p1": [pauses.Pause(*s) for s in spans]}
 
     monkeypatch.setattr(pauses, "of_instances", still)
+
+
+def test_working_time_and_forward_keep_the_time_left() -> None:
+    fri, mon = ist(2026, 12, 11, 17, 0), ist(2026, 12, 14, 17, 0)
+    assert wd.working_time(fri, mon, cal()) == timedelta(days=1)  # 7 h of Friday, 17 h of Monday
+    assert wd.working_time(ist(2026, 12, 12), ist(2026, 12, 14), cal()) == timedelta()
+    assert wd.forward(mon, timedelta(days=1), cal()) == ist(2026, 12, 15, 17, 0)
+    assert wd.forward(mon, timedelta(), cal()) == mon
+
+
+def test_working_day_deadlines_move_by_the_working_time_held(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Opened on Friday 17:00, held from Monday 17:00 to Thursday 17:00 (3 working days): the due
+    Tuesday 17:00 had one working day left, so it is Friday 17:00."""
+    held = (ist(2026, 12, 14, 17, 0), ist(2026, 12, 17, 17, 0))
+    engine = Engine(FRIDAY)
+    on_hold(monkeypatch, held)
+    assert run(Db(), engine, held[1]) == Counter(timer_adjusted=2, due_adjusted=1)
+    assert engine.tasks["t1"]["due"] == stamp(ist(2026, 12, 18, 17, 0))
+    assert engine.jobs["j_breach"]["dueDate"] == stamp(ist(2026, 12, 21, 17, 0))  # one more
+
+
+def test_two_holds_add_up_and_one_before_the_step_opened_doesnt_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    before = (ist(2026, 12, 1), ist(2026, 12, 9))
+    one = (ist(2026, 12, 14, 9, 0), ist(2026, 12, 15, 9, 0))
+    two = (ist(2026, 12, 15, 12, 0), ist(2026, 12, 16, 12, 0))
+    engine = Engine(FRIDAY)
+    on_hold(monkeypatch, before, one, two)
+    run(Db(), engine, two[1])
+    assert engine.tasks["t1"]["due"] == stamp(ist(2026, 12, 17, 17, 0))  # Tuesday + 2
+
+
+def test_a_case_whose_resume_isnt_recorded_yet_is_left_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine = Engine(FRIDAY)
+    db = Db()
+    on_hold(monkeypatch, (FRIDAY, None))
+    assert run(db, engine, FRIDAY) == Counter() and db.adjusted == {}
 
 
 def test_a_real_date_stays_after_an_archive_and_the_rest_moves_on(
@@ -498,14 +611,14 @@ def test_a_real_date_stays_after_an_archive_and_the_rest_moves_on(
 ) -> None:
     """Issue 555 with 514: a week away moves what counts from the opening, not from the date."""
     engine = dated(monkeypatch, "2026-12-24")
-    stood_still(monkeypatch, FRIDAY + timedelta(days=7))
+    on_hold(monkeypatch, (FRIDAY, FRIDAY + timedelta(days=7)))
     run(Db(), engine, FRIDAY + timedelta(days=7))
-    assert engine.jobs["j_esc"]["dueDate"] == stamp(datetime(2026, 12, 25, tzinfo=UTC))
+    assert engine.jobs["j_esc"]["dueDate"] == stamp(ist(2026, 12, 25, 23, 59))
     assert engine.jobs["j_breach"]["dueDate"] == stamp(ist(2026, 12, 23, 17, 0))  # was the 16th
 
 
 def test_a_case_that_is_away_waits_for_its_restore(monkeypatch: pytest.MonkeyPatch) -> None:
-    stood_still(monkeypatch, None)
+    on_hold(monkeypatch, (FRIDAY, None))
     engine = Engine(FRIDAY)
     assert run(Db(), engine, FRIDAY + timedelta(days=1)) == Counter()
 
@@ -516,3 +629,27 @@ def test_following_a_date_leaves_a_timer_a_restore_moved(monkeypatch: pytest.Mon
     engine.day = "2026-12-24"
     assert follow(engine) == Counter(date_followed=1)
     assert engine.recalculated == ["j_esc"]
+
+
+def test_each_approval_step_has_its_own_deadline() -> None:
+    """Issue 519: its reminders, timers and escalations; at the top `next_level` is
+    `top_level_to`, here the worker's own to do, so the engine times nothing for it."""
+    raw = upgrade(copy.deepcopy(WORKFLOW))
+    task = raw["flows"][0]["stages"][0]["tasks"][1]
+    up = {"after": "P1D", "to": "next_level", "top_level_to": "holders_manager"}
+    level = {"department": "bd", "level": 1}
+    task["approval"] = {
+        "chain": [
+            {"approver": level},
+            {"approver": level | {"level": 2}, "sla": {"due": "P5D", "escalate": [up]}},
+            {"approver": level, "sla": {}},
+        ],
+        "sla": {"due": "P1D", "count": "working", "escalate": [up]},
+    }
+    found = wd.plan(WorkflowV1.model_validate(raw))
+    first, top, none = step_ids("plain", task["approval"]["chain"])
+    assert [found.slas[k].due for k in (first, top, none)] == ["P1D", "P5D", None]
+    assert [found.slas[k].count for k in (first, top)] == ["working", "calendar"]
+    assert found.slas[first].escalate[0].to == "next_level"
+    assert found.slas[top].escalate[0].by_worker
+    assert [k for k in found.timers if k.startswith("plain__appr")] == [f"{first}_esc0"]

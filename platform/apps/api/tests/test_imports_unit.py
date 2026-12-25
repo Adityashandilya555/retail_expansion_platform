@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 from openpyxl.utils import get_column_letter
 
-from zm_api import imports
+from zm_api import imports, tasks
 from zm_api.errors import UnprocessableContent
 from zm_schema.models import Department, Region
 
@@ -64,6 +64,33 @@ def test_a_stage_waiting_for_a_step_gets_a_token_at_its_gate() -> None:
     assert imports.stage_tokens(GATED, ["legal"]) == (["call_legal", "after_fit"], ["bd"])
     # Legal doesn't lead to Fit-out: both end the case, so a done Legal gives the end its token
     assert imports.stage_tokens(GATED, ["fit"]) == (["call_fit", "join_end"], ["bd", "legal"])
+
+
+def test_a_started_case_holds_the_marks_of_the_steps_behind_it() -> None:
+    """Issue 546: without its step's mark, the trigger of a stage still ahead would read as failed
+    and `if_not_met` would skip it, or reject the case."""
+    stages = [
+        {"key": "legal", "tasks": [{"id": "sign_loi"}]},
+        {"key": "design", "tasks": []},
+        {"key": "fit", "after": [GATED[2]["after"][0], "design"], "if_not_met": "skip"},
+        {"key": "open", "after": ["fit"], "if_not_met": "wait"},
+    ]
+    rule = {"key": "now", "opens": {"stage": "open"}}
+    workflow = {"flows": [{"key": "f", "stages": stages, "start_rules": [rule]}]}
+    workflow["schema_version"] = 9
+    before, done = imports.stage_tokens(imports.flow_stages(workflow, "f"), ["design"])
+    # each gate at the element its stage compiles to (#394: one a start rule opens has its own);
+    # no stage follows Legal, so the end waits for its token
+    assert before == ["call_design", "after_fit", "early_open", "join_end"] and done == ["legal"]
+    assert imports.done_marks(workflow, "f", done) == {
+        "m_legal": "done",
+        "zm_ok_sign_loi": "true",
+        "zm_gate": 0,
+    }
+    stages[2]["after"] = [{"any": stages[2]["after"]}]  # issue 547
+    assert imports.done_marks(workflow, "f", done)["zm_ok_sign_loi"] == "true"
+    stages[1]["tasks"] = [{"id": "draw", "after": stages[2].pop("after")}]  # issue 548: a step
+    assert imports.done_marks(workflow, "f", done)["zm_ok_sign_loi"] == "true"
 
 
 STATUSES = {
@@ -255,7 +282,7 @@ def test_formula_fields_are_computed_from_the_mapped_values() -> None:
 
 def test_a_computed_field_is_never_taken_from_the_sheet() -> None:
     """Review of #346: a value mapped onto a computed field is replaced by its formula, and a column
-    mapped onto a field a sheet can't fill (computed, user, document) refuses the row."""
+    mapped onto a field a sheet can't fill (computed, lookup, document) refuses the row."""
     planned = imports.plan_cases(
         matrix_retail(), "store_launch", MAPPING, HEADERS, [site(1, "Legal")], set()
     )
@@ -264,7 +291,7 @@ def test_a_computed_field_is_never_taken_from_the_sheet() -> None:
     imports.with_formulas(forms, planned)
     assert planned[0].values["rent_per_sqft"] == 220
     wf = matrix_retail()
-    wf["fields"]["owner"] = {"type": "user", "label": "Owner"}
+    wf["fields"]["owner"] = {"type": "lookup", "label": "Owner"}
     mapping = MAPPING.model_copy(update={"columns": {**MAPPING.columns, "Owner": "owner"}})
     rows = [site(1, "Legal", Owner="anyone")]
     (got,) = imports.plan_cases(wf, "store_launch", mapping, [*HEADERS, "Owner"], rows, set())
@@ -481,7 +508,9 @@ def test_the_template_has_a_column_per_start_field_and_maps_itself() -> None:
     # uploaded again, every column maps with no guessing
     found = imports.suggest_cases(release.workflow, headers, "store_launch")
     assert (found.id_column, found.status_column) == ("ID", "Status")
-    assert sorted(found.columns.values()) == sorted(["site_name", "city", "address", "store_model"])
+    people = ["design_exec", "pe_exec", "project_exec"]  # who does a later step (issue 530)
+    starts = ["site_name", "city", "address", "store_model"]
+    assert sorted(found.columns.values()) == sorted([*starts, *people])
     assert {k: d.ended for k, d in found.dates.items()} == {
         s["key"]: f"{s['name']} done" for s in stages
     }
@@ -707,3 +736,91 @@ def test_a_field_in_a_section_shown_only_by_a_rule_is_not_required_on_import() -
     release = ui_release(workflow=matrix_retail())
     release.forms["start:store_launch"] = {"schema": schema}
     assert imports.start_required(release, "store_launch") == ["site_name"]
+
+
+# --- person columns and steps with nobody (issue 530) ---------------------------------------------
+
+STAFF = [
+    tasks.Active(uuid.UUID(int=1), "Asha Rao", "asha@x.test", ["project:1"], []),
+    tasks.Active(uuid.UUID(int=2), "Ravi Das", "ravi@x.test", ["project:2:west"], ["pm"]),
+    tasks.Active(uuid.UUID(int=3), "Ravi Das", "ravi.d@x.test", ["project:1:east"], []),
+    tasks.Active(uuid.UUID(int=4), "Lee", "lee@x.test", ["legal:1"], []),
+]
+OWNED = MAPPING.model_copy(
+    update={
+        "columns": {"Exec": "project_exec", **MAPPING.columns},
+        "statuses": {**STATUSES, "Closing": imports.StatusMap(stages=["closure"])},
+    }
+)
+
+
+def with_exec(wf: dict[str, Any], *cells: Any, status: str = "Closing") -> list[imports.Planned]:
+    rows = [site(n, status, Exec=cell) for n, cell in enumerate(cells, start=1)]
+    headers = [*HEADERS, "Exec"]
+    found = imports.plan_cases(wf, "store_launch", OWNED, headers, rows, set(), (), STAFF)
+    imports.refuse_unheld(wf, imports.placed_in(wf, "store_launch"), found)
+    return found
+
+
+def test_a_row_past_an_allocation_without_it_is_refused_with_the_steps_nobody_would_have() -> None:
+    (row,) = with_exec(matrix_retail(), None)
+    assert row.plan.action == "refuse"
+    [error] = row.plan.errors
+    assert error == "No Project executive: nobody would have Enter actuals vs GFC"
+    assert [p.kind for p in imports.problems([row])] == ["no_holder"]
+    # nothing of a finished case opens, and a case before Project is given its executive there
+    for status in ("Launched", "Dropped", "Legal"):
+        (row,) = with_exec(matrix_retail(), None, status=status)
+        assert row.plan.action == "import", row.plan.errors
+
+
+def test_a_fallback_lets_the_empty_allocation_in() -> None:
+    wf = matrix_retail()
+    [step] = [
+        t
+        for s in wf["flows"][0]["stages"]
+        if s["key"] == "closure"
+        for t in s["tasks"]
+        if t["id"] == "fc_actuals"
+    ]
+    step["performer"]["fallback"] = {"department": "project", "level": 1}
+    (row,) = with_exec(wf, None)
+    assert (row.plan.action, row.plan.errors) == ("import", [])
+
+
+def test_a_person_column_takes_an_email_or_a_name_the_field_may_pick() -> None:
+    rows = with_exec(
+        matrix_retail(), "ASHA@x.test", " asha rao", "Ravi Das", "ravi.d@x.test", "Lee"
+    )
+    asha, ravi = str(uuid.UUID(int=1)), str(uuid.UUID(int=3))
+    assert [p.values.get("project_exec") for p in rows] == [asha, asha, None, ravi, None]
+    assert rows[2].plan.errors == ["Exec: 2 people are named 'Ravi Das': write their email"]
+    # Lee is in Legal, and the field assigns Project's steps
+    assert rows[4].plan.errors == ["Exec: 'Lee' isn't someone Project executive may name"]
+
+
+def test_a_person_column_keeps_to_the_rows_region_and_splits_several() -> None:
+    wf = matrix_retail()
+    wf["fields"]["zone"] = {
+        "type": "select",
+        "label": "Zone",
+        "options": [{"id": "west", "label": "West"}, {"id": "east", "label": "East"}],
+    }
+    limit = {"department": "project", "region_from": "zone"}
+    wf["fields"]["crew"] = {"type": "user", "label": "Crew", "multiple": True, "pick_from": limit}
+    mapping = MAPPING.model_copy(update={"columns": {"Crew": "crew", "Zone": "zone"}})
+    rows = [
+        site(1, "Legal", Crew="Ravi Das; ", Zone="West"),
+        site(2, "Legal", Crew="ravi.d@x.test, Ravi Das", Zone="East"),
+        site(3, "Legal", Crew="ravi@x.test", Zone="East"),
+        site(4, "Legal", Crew="ravi@x.test"),
+    ]
+    headers = [*HEADERS, "Crew", "Zone"]
+    found = imports.plan_cases(wf, "store_launch", mapping, headers, rows, set(), (), STAFF)
+    assert [p.values.get("crew") for p in found] == [
+        [str(uuid.UUID(int=2))],
+        [str(uuid.UUID(int=3))],
+        None,
+        None,
+    ]
+    assert [p.plan.action for p in found] == ["import", "import", "refuse", "refuse"]

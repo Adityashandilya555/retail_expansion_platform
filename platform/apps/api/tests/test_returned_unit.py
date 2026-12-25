@@ -257,13 +257,20 @@ def test_items_never_mix(world: World) -> None:
 def test_a_repair_says_who_and_why(world: World) -> None:
     world.db.submit("check", SENT)
     at = T0 + timedelta(days=1)
-    row = {"reason": "Redo", "by_kind": "client", "at": at, "name": "Sup"}
+    row = {"action": "move", "effects": {}, "reason": "Redo", "by_kind": "client"}
+    row |= {"at": at, "name": "Sup"}
     world.db.repairs = [SimpleNamespace(stage="fitout", **row)]  # past this step
     assert world.open().by is None
     world.db.repairs = [SimpleNamespace(stage="dd", **row)]
     assert world.open().by == returned.By("Sup", at, "Redo")
     world.db.repairs = [SimpleNamespace(stage="dd", **row | {"by_kind": "owner"})]
     assert world.open().by == returned.By("Owner", at, "Redo")
+    # issue 550: one step reopened brings back that step and those after it, not its stage's others
+    row |= {"action": "step", "stage": "dd"}
+    world.db.repairs = [SimpleNamespace(**row | {"effects": {"steps": ["other"]}})]
+    assert world.open().by is None
+    world.db.repairs = [SimpleNamespace(**row | {"effects": {"steps": ["check"]}})]
+    assert world.open().by == returned.By("Sup", at, "Redo")
 
 
 def test_the_approver_reads_the_round_before_without_what_is_hidden(world: World) -> None:

@@ -9,6 +9,7 @@ import os
 import time
 import uuid
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -18,6 +19,7 @@ import httpx
 import pytest
 
 from zm_compiler import Release, compile
+from zm_compiler.compile import go_flag, step_gate, step_go_flag, withdraw_message
 from zm_schema import validate
 
 from .conftest import (
@@ -28,8 +30,12 @@ from .conftest import (
     cleaned,
     decided,
     doc,
+    handed_over,
     milestones,
+    some_of,
+    step_triggers,
     template,
+    triggers,
     two_tracks,
     watched,
 )
@@ -119,7 +125,7 @@ def run_case(rest: httpx.Client, release: Release, legal_outcome: str) -> str:
     return status[0]["value"]
 
 
-def test_case_status_rejected_in_legal_and_completed(rest, deploy) -> None:
+def test_case_status_closed_in_legal_and_completed(rest, deploy) -> None:
     release = compile(doc(TWO_STAGE), f"t{uuid.uuid4().hex[:6]}")
     deploy(release, "case-status-test")
     assert run_case(rest, release, "reject") == "closed:legal"
@@ -481,6 +487,21 @@ def test_breach_timer_auto_rejects(rest, deploy) -> None:
         "/history/variable-instance", params={"variableName": "legal_draft__appr_legal_L2_outcome"}
     ).json()
     assert "reject" in [v["value"] for v in outcome]
+    # the breach cut the stage short there and then: how the case page knows that it was this one
+    # that ended the case (issue 552, `cases.breach_events`)
+    [stage] = rest.get(
+        "/history/activity-instance",
+        params={"processInstanceId": main_id, "activityId": "call_legal"},
+    ).json()
+    [fired] = rest.get(
+        "/history/activity-instance",
+        params={
+            "processInstanceId": stage["calledProcessInstanceId"],
+            "activityId": "legal_draft__appr_legal_L2_breach",
+        },
+    ).json()
+    assert stage["canceled"]
+    assert abs(_at(stage["endTime"]) - _at(fired["endTime"])) < timedelta(seconds=5)
 
 
 def eventually[T](read: Callable[[], T], done: Callable[[T], bool] = bool, wait: float = 20) -> T:
@@ -573,9 +594,10 @@ def test_the_engine_agrees_with_the_evaluator_on_every_condition_vector(rest) ->
 
 def test_a_case_walks_through_a_shared_subflow(rest, deploy) -> None:
     """Two flows use `kyc`: each case does its own BD step, then the inner steps (the inner
-    instances run under the sub-flow's process), then moves on; a close inside it closes the case
-    as `closed:<inner stage>`."""
+    instances run under the sub-flow's process), then moves on; a close (or reject) inside it ends
+    the case as `closed:<inner stage>` (`rejected:`)."""
     wf = copy.deepcopy(TWO_STAGE)
+    wf["schema_version"] = 9
     legal = wf["flows"][0]["stages"].pop()
     wf["subflows"] = {
         "kyc": {
@@ -597,6 +619,7 @@ def test_a_case_walks_through_a_shared_subflow(rest, deploy) -> None:
                             "outcomes": [
                                 {"id": "ok", "label": "Clear"},
                                 {"id": "stop", "label": "Stop", "to": "@close"},
+                                {"id": "fail", "label": "Fail", "to": "@reject"},
                             ],
                         }
                     ]
@@ -629,6 +652,7 @@ def test_a_case_walks_through_a_shared_subflow(rest, deploy) -> None:
         ("store_launch", "bd_task", "ok", "completed"),
         ("vendor", "vendor_task", "ok", "completed"),
         ("vendor", "vendor_task", "stop", "closed:aml"),
+        ("vendor", "vendor_task", "fail", "rejected:aml"),
     ):
         key, main_id = start(flow)
         complete(rest, key, first)
@@ -652,7 +676,7 @@ def test_decisions_and_lanes_run_on_the_engine(rest, deploy) -> None:
         return {"id": task_id, "name": task_id.title(), "performer": legal, **more}
 
     data = copy.deepcopy(TWO_STAGE)
-    data["schema_version"] = 7
+    data["schema_version"] = 9
     data["flows"][0]["stages"][1]["tasks"] = [
         step("intake"),
         {
@@ -938,6 +962,36 @@ def test_a_role_step_opens_for_the_roles_holders_only_above_10_l(
         ).json()
     )
     assert len(legal) == 1
+
+
+@pytest.mark.parametrize("version", [7, 8])
+def test_a_role_steps_reject_ends_the_case_as_its_draft_says(rest, deploy, version) -> None:
+    """Issue 552: a role (issue 509) that rejects ends the case as a level's reject does."""
+    data = role_chain()
+    data["schema_version"] = version
+    release = compile(doc(data), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "role-reject-test")
+    business_key = f"T-{uuid.uuid4().hex[:6]}"
+    started = rest.post(
+        f"/process-definition/key/{release.process_keys['store_launch']}/start",
+        json={
+            "businessKey": business_key,
+            "variables": {
+                "initiator_groups": {"value": ",bd__L1,", "type": "String"},
+                "amount": {"value": 1_200_000, "type": "Long"},
+            },
+        },
+    )
+    assert started.status_code == 200, started.text
+    complete(rest, business_key, "bd_task")
+    finance, role = "bd_task__appr_finance_L2", "bd_task__appr_role_business_admin"
+    complete(rest, business_key, finance, **{f"{finance}_outcome": "approve"})
+    complete(rest, business_key, role, **{f"{role}_outcome": "reject"})
+    status = eventually(
+        lambda: main_variable(rest, started.json()["id"], "case_status"), lambda s: s != ["open"]
+    )
+    assert status == ["closed:bd" if version == 7 else "rejected:bd"]
+    assert _open_keys(rest, business_key) == []
 
 
 # --- issue 228: rule tables ----------------------------------------------------------------------
@@ -1256,7 +1310,7 @@ def _decide(rest: httpx.Client, task: dict[str, Any], name: str, value: str) -> 
 @pytest.mark.parametrize("answers", [["approve", "approve"], ["approve", "reject"]])
 def test_two_of_three_approve_and_the_third_task_closes(rest, deploy, answers) -> None:
     """Issue 218: `at_least {k: 2, of: 3}` opens three Legal L2 tasks. Two approvals complete the
-    case and close the third task; one reject ends the step with the reject policy (close)."""
+    case and close the third task; one reject ends the step with the reject policy (the default)."""
     from .test_multi import STEP, n_of_m
 
     release = compile(doc(n_of_m()), f"t{uuid.uuid4().hex[:6]}")
@@ -1268,7 +1322,7 @@ def test_two_of_three_approve_and_the_third_task_closes(rest, deploy, answers) -
     assert {t["name"] for t in three} == {"Legal review: Legal L2 approval (2 of 3)"}
     for task, answer in zip(three, answers, strict=False):
         _decide(rest, task, f"{STEP}_outcome", answer)
-    expected = "completed" if answers[-1] == "approve" else "closed:legal"
+    expected = "completed" if answers[-1] == "approve" else "rejected:legal"
     status = eventually(
         lambda: main_variable(rest, main_id, "case_status"), lambda v: expected in v
     )
@@ -1617,6 +1671,69 @@ def test_the_timeout_wins_when_no_event_comes(rest, deploy) -> None:
     assert timers() == []
 
 
+def test_a_failed_check_rejects_the_case_and_every_other_departments_step(rest, deploy) -> None:
+    """Issue 552, criterion 1: "Title check" set to reject the case is marked Failed in a lane
+    while the other lane and another department's stage are open. Every step closes, the case
+    reads `rejected:legal`, and nothing after it starts."""
+    legal1 = {"department": "legal", "level": 1, "or_above": True}
+    data = copy.deepcopy(TWO_STAGE)
+    data["schema_version"] = 9
+    bd, legal = data["flows"][0]["stages"]
+    title = {
+        "id": "title_check",
+        "name": "Title check",
+        "performer": legal1,
+        "outcomes": [
+            {"id": "clear", "label": "Clear"},
+            {"id": "failed", "label": "Failed", "to": "@reject"},
+        ],
+    }
+    survey = {"id": "land_survey", "name": "Land survey", "performer": legal1}
+    legal["tasks"] = [{"key": "checks", "lanes": [[title], [survey]]}]
+    design = {"id": "draw", "name": "Draw", "performer": legal1}
+    after = {"id": "open_store", "name": "Open the store", "performer": legal1}
+    more = {"department": "legal"}
+    data["flows"][0]["stages"] = [
+        bd,
+        legal,
+        {"key": "design", "name": "Design", "after": ["bd"], "tasks": [design]} | more,
+        {"key": "open", "name": "Open", "after": ["legal", "design"], "tasks": [after]} | more,
+    ]
+    release = compile(doc(data), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "reject-test")
+    every = ["draw", "land_survey", "title_check"]
+    for outcome, status in (("failed", ["rejected:legal"]), ("clear", ["open"])):
+        business_key, main_id = _clean_case(rest, release, [])
+        complete(rest, business_key, "bd_task")
+        found = eventually(lambda k=business_key: _open_keys(rest, k), lambda k: len(k) == 3)
+        assert found == every
+        complete(rest, business_key, "title_check", title_check_outcome=outcome)
+        assert main_variable(rest, main_id, "case_status") == status
+        assert _open_keys(rest, business_key) == ([] if outcome == "failed" else every[:2])
+        running = rest.get("/process-instance", params={"businessKey": business_key}).json()
+        assert bool(running) == (outcome == "clear")
+
+
+@pytest.mark.parametrize("version", [7, 8])
+def test_an_approvals_reject_ends_the_case_as_its_draft_says(rest, deploy, version) -> None:
+    """Issue 552: left out, `on_reject` rejects the case from v8; an older draft still closes it."""
+    data = two_tracks()
+    data["schema_version"] = version
+    del data["flows"][0]["stages"][1]["tasks"][0]["approval"]["on_reject"]
+    release = compile(doc(data), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "approval-reject-test")
+    business_key, main_id = _clean_case(rest, release, [])
+    complete(rest, business_key, "bd_task")
+    complete(rest, business_key, "kyc_check")
+    step = "kyc_check__appr_legal_L2"
+    complete(rest, business_key, step, **{f"{step}_outcome": "reject"})
+    status = eventually(
+        lambda: main_variable(rest, main_id, "case_status"), lambda s: s != ["open"]
+    )
+    assert status == ["closed:kyc" if version == 7 else "rejected:kyc"]
+    assert _open_keys(rest, business_key) == []
+
+
 def _clean_case(rest: httpx.Client, release: Release, done: list[str]) -> tuple[str, str]:
     """Issue 247: a case of `cleaned()` with the steps in `done` approved, in order."""
     business_key = f"C-{uuid.uuid4().hex[:6]}"
@@ -1633,6 +1750,10 @@ def _clean_case(rest: httpx.Client, release: Release, done: list[str]) -> tuple[
     return business_key, started.json()["id"]
 
 
+ENDINGS = [("@close", "closing", "closed"), ("@reject", "rejecting", "rejected")]
+
+
+@pytest.mark.parametrize(("to", "ending", "ended"), ENDINGS)
 @pytest.mark.parametrize(
     ("done", "rejects", "cleanup"),
     [
@@ -1642,28 +1763,29 @@ def _clean_case(rest: httpx.Client, release: Release, done: list[str]) -> tuple[
     ],
 )
 def test_a_close_opens_the_cleanup_of_each_finished_stage_only(
-    rest, deploy, done, rejects, cleanup
+    rest, deploy, done, rejects, cleanup, to, ending, ended
 ) -> None:
     """Issue 247: a reject in a stage opens the cleanup of the stages finished before it (both
-    at once), and none for the stage that closed; the case is closing until they are done."""
-    release = compile(doc(cleaned()), f"t{uuid.uuid4().hex[:6]}")
+    at once), and none for the stage that closed; the case is closing until they are done.
+    Issue 552: a rejection the same, and it ends rejected."""
+    release = compile(doc(cleaned(to)), f"t{uuid.uuid4().hex[:6]}")
     deploy(release, "cleanup-test")
     business_key, main_id = _clean_case(rest, release, done)
     stage = {"bd_task": "bd", "legal_review": "legal", "design_review": "design"}[rejects]
     complete(rest, business_key, rejects, **{f"{rejects}_outcome": "reject"})
     if not cleanup:  # no finished stage: the close behaves as before
         status = eventually(lambda: main_variable(rest, main_id, "case_status"))
-        assert status == [f"closed:{stage}"]
+        assert status == [f"{ended}:{stage}"]
         assert _open_keys(rest, business_key) == []
         return
     assert eventually(lambda: _open_keys(rest, business_key), lambda k: k == cleanup) == cleanup
-    assert main_variable(rest, main_id, "case_status") == [f"closing:{stage}"]
+    assert main_variable(rest, main_id, "case_status") == [f"{ending}:{stage}"]
     for step in cleanup:
         complete(rest, business_key, step)
     status = eventually(
-        lambda: main_variable(rest, main_id, "case_status"), lambda s: s != [f"closing:{stage}"]
+        lambda: main_variable(rest, main_id, "case_status"), lambda s: s != [f"{ending}:{stage}"]
     )
-    assert status == [f"closed:{stage}"]
+    assert status == [f"{ended}:{stage}"]
     assert rest.get("/process-instance", params={"businessKey": business_key}).json() == []
 
 
@@ -1888,7 +2010,7 @@ def _manager_chain(**extra: Any) -> dict[str, Any]:
     """BD's task approved by the initiator's manager, then their manager's manager, then (by
     region, when regions are set) Legal L2 of the site's region."""
     wf = copy.deepcopy(TWO_STAGE)
-    wf["schema_version"] = 7
+    wf["schema_version"] = 9
     wf["fields"]["site_region"] = {
         "type": "select",
         "label": "Site region",
@@ -2016,7 +2138,7 @@ def test_a_steps_fallback_gets_it_when_its_field_is_empty(rest, deploy, several:
 
 def _early_release(rest: httpx.Client, deploy: Any) -> Release:
     data = copy.deepcopy(TWO_STAGE)
-    data["schema_version"] = 7
+    data["schema_version"] = 9
     data["flows"][0]["stages"][0]["tasks"][0]["outcomes"] = [
         {"id": "approve", "label": "Approve"},
         {"id": "hold", "label": "Hold"},
@@ -2218,6 +2340,7 @@ def test_an_ending_watch_ends_the_stage_rejected_and_a_later_stage_decides(rest,
     only if BD was rejected, then runs. Below the threshold BD completes and Legal is skipped."""
     data = watched(then={"end_stage": True})
     data["flows"][0]["stages"][1]["run_if"] = {"stage": "bd", "is": "rejected"}
+    data["flows"][0]["stages"][1]["after"] = [{"stage": "bd", "needs": "ended"}]
     release = compile(doc(data), f"t{uuid.uuid4().hex[:6]}")
     deploy(release, "exit-watch-end-test")
     high, high_id = _exit_case(rest, release, bud_total=None)
@@ -2407,6 +2530,795 @@ def test_an_outcome_milestone_waits_for_that_outcome(rest, deploy) -> None:
     assert _flag(rest, main_id, "zm_ms_sign_loi__signed") == ["true"]
 
 
+# --- #546: a stage starts when its triggers succeed -----------------------------------------------
+
+TITLE = {"reason": "The checks of A failed"}
+
+
+def _tr_case(rest: httpx.Client, deploy: Any, data: dict[str, Any], **values: Any) -> Any:
+    release = compile(doc(data), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "trigger-test")
+    return _start_multi(rest, release, skip_a1=values.pop("skip_a1", False), **values)
+
+
+def _approve(rest: httpx.Client, business_key: str, step: str, how: str = "approve") -> None:
+    appr = f"{step}__appr_legal_L2"
+    complete(rest, business_key, step)
+    complete(rest, business_key, appr, **{f"{appr}_outcome": how})
+
+
+def _send_approval(rest: httpx.Client, task: dict[str, Any]) -> int:
+    """An approval, sent again when it lost the lock, as the API does."""
+    name = f"{task['taskDefinitionKey']}_outcome"
+    for attempt in range(4):
+        time.sleep(0.05 * attempt)
+        done = rest.post(
+            f"/task/{task['id']}/complete",
+            json={"variables": _engine_variables({name: "approve"})},
+        )
+        if done.status_code == 204 or done.json()["code"] != 1:  # 1: lost the lock
+            break
+    return done.status_code
+
+
+def _keys(rest: httpx.Client, business_key: str, want: list[str]) -> None:
+    found = eventually(lambda: _open_keys(rest, business_key), lambda k: k == want)
+    assert found == want
+
+
+def _status(rest: httpx.Client, main_id: str, want: str) -> None:
+    found = eventually(lambda: main_variable(rest, main_id, "case_status"), lambda s: s == [want])
+    assert found == [want]
+
+
+def test_a_stage_waits_for_every_trigger_to_succeed_then_opens_once(rest, deploy) -> None:
+    """A1 approved and A2 waiting for its approval open nothing; both approved open one B1, while
+    A3, A4 and C's gate are as they were."""
+    business_key, main_id = _tr_case(rest, deploy, triggers("skip"))
+    _keys(rest, business_key, ["a1", "a2", "a3", "a4"])
+    _approve(rest, business_key, "a1")
+    complete(rest, business_key, "a2")
+    time.sleep(1)
+    _keys(rest, business_key, ["a2__appr_legal_L2", "a3", "a4"])
+    appr = "a2__appr_legal_L2"
+    complete(rest, business_key, appr, **{f"{appr}_outcome": "approve"})
+    _keys(rest, business_key, ["a3", "a4", "b1"])
+    for step in ("a3", "a4"):  # A's end opens no second B1, and not C
+        complete(rest, business_key, step)
+    time.sleep(1)
+    _keys(rest, business_key, ["b1"])
+    complete(rest, business_key, "b1")
+    _keys(rest, business_key, ["c1"])
+    complete(rest, business_key, "c1")
+    _status(rest, main_id, "completed")
+
+
+@pytest.mark.parametrize("apart", [False, True])
+def test_two_triggers_met_at_the_same_moment_open_one_stage(rest, deploy, apart) -> None:
+    """Both approvals sent at once, each twice, with the API's retry of a lost lock; `apart`: A2
+    is a step of another stage, so nothing but the gates' own count (`GATE_TURN`) is shared."""
+    data = triggers("skip")
+    if apart:
+        stages = data["flows"][0]["stages"]
+        a2 = stages[0]["tasks"][0]["lanes"].pop(1)
+        more = {"id": "a5", "name": "A5", "performer": a2[0]["performer"]}
+        stages.append({"key": "z", "name": "Z", "department": "legal", "tasks": [*a2, more]})
+        stages[1]["after"][1]["stage"] = "z"
+    opened = ["a3", "a4", "a5", "b1"] if apart else ["a3", "a4", "b1"]
+    release = compile(doc(data), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "trigger-test")
+
+    for _ in range(8):
+        business_key, _main = _start_multi(rest, release, skip_a1=False)
+        for step in ("a1", "a2"):
+            complete(rest, business_key, step)
+        tasks = [_open(rest, business_key, f"{x}__appr_legal_L2", 1)[0] for x in ("a1", "a2")]
+        with ThreadPoolExecutor(4) as pool:
+            sent = list(pool.map(lambda t: _send_approval(rest, t), tasks * 2))
+        assert sent.count(204) == 2, sent
+        _keys(rest, business_key, opened)
+
+
+def test_a_skipped_trigger_skips_the_stage_and_the_next_follows_its_own(rest, deploy) -> None:
+    business_key, main_id = _tr_case(rest, deploy, triggers("skip"), skip_a1=True)
+    _approve(rest, business_key, "a2")
+    for step in ("a3", "a4"):
+        complete(rest, business_key, step)
+    _keys(rest, business_key, ["c1"])
+    assert main_variable(rest, main_id, "m_b") == ["skipped"]
+    complete(rest, business_key, "c1")
+    _status(rest, main_id, "completed")
+
+
+def test_a_skipped_trigger_can_still_start_the_stage(rest, deploy) -> None:
+    business_key, _ = _tr_case(rest, deploy, triggers("start"), skip_a1=True)
+    _approve(rest, business_key, "a2")
+    for step in ("a3", "a4"):
+        _keys(rest, business_key, ["a3", "a4"] if step == "a3" else ["a4"])
+        complete(rest, business_key, step)
+    _keys(rest, business_key, ["b1"])
+
+
+def test_a_stage_that_waits_opens_when_someone_starts_it(rest, deploy) -> None:
+    business_key, main_id = _tr_case(rest, deploy, triggers("wait"), skip_a1=True)
+    _approve(rest, business_key, "a2")
+    for step in ("a3", "a4"):
+        complete(rest, business_key, step)
+    assert eventually(lambda: main_variable(rest, main_id, "m_a"), lambda m: m == ["done"])
+    time.sleep(1)
+    _keys(rest, business_key, [])
+    waits = rest.get("/process-instance", params={"activityIdIn": "after_b"}).json()
+    assert main_id in {i["id"] for i in waits}
+    put = rest.put(
+        f"/process-instance/{main_id}/variables/{go_flag('b')}",
+        json={"value": "true", "type": "String"},
+    )
+    assert put.status_code == 204, put.text
+    _keys(rest, business_key, ["b1"])
+
+
+@pytest.mark.parametrize("cleanup", [False, True])
+def test_a_trigger_rejected_for_good_rejects_the_case(rest, deploy, cleanup) -> None:
+    """Every open step goes with it, after the finished stages' cleanup when the flow has any."""
+    data = triggers(TITLE)
+    a = data["flows"][0]["stages"][0]
+    if cleanup:
+        legal1 = {"department": "legal", "level": 1}
+        a["cleanup"] = [{"id": "undo_a", "name": "Undo A", "performer": legal1}]
+    data["flows"][0]["stages"][2]["after"] = []  # C is open beside
+    business_key, main_id = _tr_case(rest, deploy, data)
+    _approve(rest, business_key, "a1", "reject")
+    if cleanup:
+        _keys(rest, business_key, ["undo_a"])
+        complete(rest, business_key, "undo_a")
+    _status(rest, main_id, "rejected:b")
+    _keys(rest, business_key, [])
+    query = {"processInstanceId": main_id, "activityId": "unmet_b", "finished": True}
+    assert len(rest.get("/history/activity-instance", params=query).json()) == 1
+
+
+def test_a_stage_its_deadline_ended_is_a_failed_trigger(rest, deploy) -> None:
+    """Issues 516 and 546: A1's deadline ends stage A, so B, which needs A1, rejects the case."""
+    data = triggers(TITLE)
+    a1 = data["flows"][0]["stages"][0]["tasks"][0]["lanes"][0][0]
+    a1["sla"] = {"due": "P1D", "on_breach": {"after": "P1D", "do": "end_stage"}}
+    business_key, main_id = _tr_case(rest, deploy, data)
+    _keys(rest, business_key, ["a1", "a2", "a3", "a4"])
+    run_timers(rest, "a1", business_key, "timer-transition")
+    _status(rest, main_id, "rejected:b")
+    _keys(rest, business_key, [])
+
+
+def _score_case(
+    rest: httpx.Client, deploy: Any, how: Any, score: int, answer: str = "yes"
+) -> tuple[str, str]:
+    """A case of `handed_over` with A1 approved at `score`, Asha its owner; A2 to A4 are open."""
+    data = handed_over(how)
+    if how == "wait":  # started by hand, nobody may have filled the owner
+        b1, b2 = data["flows"][0]["stages"][1]["tasks"]
+        b1 |= {"performer": b2["performer"], "show_unfilled": ["score"]}
+        del b2["skip_if"]
+    empty = {"score": None, "owner": None}  # as the API starts a case
+    business_key, main_id = _tr_case(rest, deploy, data, **empty)
+    [a1] = _open(rest, business_key, "a1", 1)
+    values = _engine_variables({"score": score, "owner": "asha", "a1_outcome": answer})
+    done = rest.post(f"/task/{a1['id']}/complete", json={"variables": values})
+    assert done.status_code == 204, done.text
+    appr = "a1__appr_legal_L2"
+    complete(rest, business_key, appr, **{f"{appr}_outcome": "approve"})
+    return business_key, main_id
+
+
+@pytest.mark.parametrize(("answer", "after"), [("yes", []), ("maybe", ["b2"])])
+def test_a_stage_reads_what_its_trigger_filled_while_the_other_stage_is_open(
+    rest, deploy, answer, after
+) -> None:
+    """Issue 483: B's rule reads A1's score, B1 goes to A1's owner, B2's skip rule reads A1's
+    button, and what B holds of A doesn't come back over it when B ends."""
+    business_key, main_id = _score_case(rest, deploy, "skip", 80, answer)
+    _keys(rest, business_key, ["a2", "a3", "a4", "b1"])
+    [b1] = _open(rest, business_key, "b1", 1)
+    assert b1["assignee"] == "asha"
+    complete(rest, business_key, "b1")
+    if after:
+        _keys(rest, business_key, ["a2", "a3", "a4", *after])
+        complete(rest, business_key, "b2")
+    _keys(rest, business_key, ["a2", "a3", "a4", "c1"])
+    _approve(rest, business_key, "a2")
+    for step in ("a3", "a4", "c1"):
+        complete(rest, business_key, step)
+    _status(rest, main_id, "completed")
+    assert main_variable(rest, main_id, "score") == [80]
+    assert main_variable(rest, main_id, "a1_outcome") == [answer]
+
+
+def test_a_score_too_low_skips_the_stage(rest, deploy) -> None:
+    business_key, main_id = _score_case(rest, deploy, "skip", 40)
+    _keys(rest, business_key, ["a2", "a3", "a4", "c1"])
+    assert main_variable(rest, main_id, "m_b") == ["skipped"]
+
+
+def test_a_score_too_low_rejects_the_case(rest, deploy) -> None:
+    business_key, main_id = _score_case(rest, deploy, TITLE, 40)
+    _status(rest, main_id, "rejected:b")
+    _keys(rest, business_key, [])
+    query = {"processInstanceId": main_id, "activityId": "unmet_b", "finished": True}
+    assert len(rest.get("/history/activity-instance", params=query).json()) == 1
+
+
+@pytest.mark.parametrize("by_hand", [True, False])
+def test_a_score_too_low_waits_until_it_is_met_or_someone_starts_it(rest, deploy, by_hand) -> None:
+    business_key, main_id = _score_case(rest, deploy, "wait", 40)
+    query = {"activityIdIn": "unruled_b"}
+    waits = lambda: [i["id"] for i in rest.get("/process-instance", params=query).json()]  # noqa: E731
+    assert main_id in eventually(waits, lambda ids: main_id in ids)
+    _keys(rest, business_key, ["a2", "a3", "a4"])
+    name, value = (go_flag("b"), "true") if by_hand else ("score", 60)
+    put = rest.put(
+        f"/process-instance/{main_id}/variables/{name}", json=_engine_variables({name: value})[name]
+    )
+    assert put.status_code == 204, put.text
+    _keys(rest, business_key, ["a2", "a3", "a4", "b1"])
+
+
+def test_a_trigger_in_a_for_each_waits_for_every_item(rest, deploy) -> None:
+    business_key, main_id = _tr_case(
+        rest, deploy, triggers("skip", each=True), markets="north,south", markets_count=2
+    )
+    _approve(rest, business_key, "a2")
+    first, second = _open(rest, business_key, "a1", 2)
+    appr = "a1__appr_legal_L2"
+    _decide(rest, first, "x", "y")
+    _decide(rest, _open(rest, business_key, appr, 1)[0], f"{appr}_outcome", "approve")
+    time.sleep(1)
+    _keys(rest, business_key, ["a1", "a3", "a4"])
+    _decide(rest, second, "x", "y")
+    _decide(rest, _open(rest, business_key, appr, 1)[0], f"{appr}_outcome", "approve")
+    _keys(rest, business_key, ["a3", "a4", "b1"])
+    for step in ("a3", "a4"):
+        complete(rest, business_key, step)
+    time.sleep(1)
+    _keys(rest, business_key, ["b1"])
+    assert _flag(rest, main_id, "zm_ok_a1") == ["true"]
+
+
+def test_an_older_trigger_in_a_for_each_still_opens_after_its_first_item(rest, deploy) -> None:
+    """A v8 draft published again keeps its timing."""
+    old = triggers(each=True)
+    old["schema_version"] = 8
+    old["flows"][0]["stages"][2]["after"] = ["b"]
+    business_key, _ = _tr_case(rest, deploy, old, markets="north,south", markets_count=2)
+    _approve(rest, business_key, "a2")
+    first, _second = _open(rest, business_key, "a1", 2)
+    appr = "a1__appr_legal_L2"
+    _decide(rest, first, "x", "y")
+    _decide(rest, _open(rest, business_key, appr, 1)[0], f"{appr}_outcome", "approve")
+    _keys(rest, business_key, ["a1", "a3", "a4", "b1"])
+
+
+def test_the_items_of_a_for_each_finished_at_once_are_all_counted(rest, deploy) -> None:
+    release = compile(doc(triggers("skip", each=True)), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "trigger-test")
+    appr = "a1__appr_legal_L2"
+
+    def send(task: dict[str, Any]) -> None:
+        for attempt in range(4):
+            time.sleep(0.05 * attempt)
+            done = rest.post(
+                f"/task/{task['id']}/complete",
+                json={"variables": _engine_variables({f"{appr}_outcome": "approve"})},
+            )
+            if done.status_code == 204:
+                return
+        raise AssertionError(done.text)
+
+    for _ in range(5):
+        values = {"skip_a1": False, "markets": "north,south", "markets_count": 2}
+        business_key, _main = _start_multi(rest, release, **values)
+        _approve(rest, business_key, "a2")
+        for task in _open(rest, business_key, "a1", 2):
+            _decide(rest, task, "x", "y")
+        with ThreadPoolExecutor(2) as pool:
+            list(pool.map(send, _open(rest, business_key, appr, 2)))
+        _keys(rest, business_key, ["a3", "a4", "b1"])
+
+
+def test_a_trigger_on_a_whole_stage_needs_its_success(rest, deploy) -> None:
+    """KYC rejected (its stage ends, the case goes on): Finance, after KYC, is skipped."""
+    for how, want in (("approve", ["fin_setup", "site_survey"]), ("reject", ["site_survey"])):
+        data = two_tracks()
+        finance = data["flows"][0]["stages"][2]
+        del finance["run_if"]
+        finance |= {"after": ["kyc"], "if_not_met": "skip"}
+        business_key, main_id = _tr_case(rest, deploy, data)
+        complete(rest, business_key, "bd_task")
+        _approve(rest, business_key, "kyc_check", how)
+        _keys(rest, business_key, want)
+        if how == "reject":
+            complete(rest, business_key, "site_survey")
+            _status(rest, main_id, "completed")
+
+
+def test_two_of_four_triggers_open_the_stage_once(rest, deploy) -> None:
+    """Issue 547: A3, then A1 succeed: one B1, and A2 and A4 stay open; their end opens no more."""
+    business_key, main_id = _tr_case(rest, deploy, some_of(2, "skip"))
+    complete(rest, business_key, "a3")
+    time.sleep(1)
+    _keys(rest, business_key, ["a1", "a2", "a4"])
+    _approve(rest, business_key, "a1")
+    _keys(rest, business_key, ["a2", "a4", "b1"])
+    complete(rest, business_key, "b1")
+    _keys(rest, business_key, ["a2", "a4", "c1"])
+    _approve(rest, business_key, "a2")
+    complete(rest, business_key, "a4")
+    time.sleep(1)
+    _keys(rest, business_key, ["c1"])
+    complete(rest, business_key, "c1")
+    _status(rest, main_id, "completed")
+
+
+@pytest.mark.parametrize("how", ["skip", "start", "wait", "reject"])
+def test_too_few_triggers_left_are_answered_at_once(rest, deploy, how) -> None:
+    """Issue 547: three of the four rejected, `if_not_met` applies with the fourth still open."""
+    data = some_of(2, TITLE if how == "reject" else how, apart=True)
+    business_key, main_id = _tr_case(rest, deploy, data)
+    for step in ("a1", "a2"):
+        _approve(rest, business_key, step, "reject")
+    time.sleep(1)
+    _keys(rest, business_key, ["a3", "a4"])  # two are left: still possible
+    _approve(rest, business_key, "a3", "reject")
+    if how == "reject":
+        _status(rest, main_id, "rejected:b")
+        _keys(rest, business_key, [])
+        return
+    time.sleep(1)
+    _keys(rest, business_key, {"skip": ["a4", "c1"], "start": ["a4", "b1"], "wait": ["a4"]}[how])
+    _approve(rest, business_key, "a4")  # comes too late to change it
+    time.sleep(1)
+    _keys(rest, business_key, {"skip": ["c1"], "start": ["b1"], "wait": []}[how])
+
+
+def test_triggers_of_an_any_met_at_the_same_moment_open_one_stage(rest, deploy) -> None:
+    """Issue 547: all four approvals of four stages sent at once, with the API's retry of a lost
+    lock: one B1, for any one and for any two of them."""
+    for at_least in (1, 2):
+        release = compile(doc(some_of(at_least, "skip", apart=True)), f"t{uuid.uuid4().hex[:6]}")
+        deploy(release, "trigger-test")
+        for _ in range(5):
+            business_key, _main = _start_multi(rest, release, skip_a1=False)
+            steps = ("a1", "a2", "a3", "a4")
+            for step in steps:
+                complete(rest, business_key, step)
+            tasks = [_open(rest, business_key, f"{x}__appr_legal_L2", 1)[0] for x in steps]
+            with ThreadPoolExecutor(4) as pool:
+                sent = list(pool.map(lambda t: _send_approval(rest, t), tasks))
+            assert sent == [204] * 4
+            _keys(rest, business_key, ["b1"])
+            time.sleep(0.5)
+            _keys(rest, business_key, ["b1"])
+
+
+def test_a_step_beside_a_choice_with_its_whole_stage(rest, deploy) -> None:
+    """Issue 547: A1, and any one of S1 (A1, then A5) and S2 as a whole."""
+    data = some_of(1, "skip", apart=True)
+    stages = data["flows"][0]["stages"]
+    s1 = stages[0]["tasks"]
+    s1.append({"id": "a5", "name": "A5", "performer": s1[0]["performer"]})
+    b = next(s for s in stages if s["key"] == "b")
+    b["after"] = [{"any": ["s1", "s2"]}, {"stage": "s1", "step": "a1"}]
+    business_key, _ = _tr_case(rest, deploy, data)
+    _approve(rest, business_key, "a1")
+    time.sleep(1)
+    _keys(rest, business_key, ["a2", "a3", "a4", "a5"])
+    _approve(rest, business_key, "a2")
+    _keys(rest, business_key, ["a3", "a4", "a5", "b1"])
+
+
+def test_one_trigger_and_any_of_two_others(rest, deploy) -> None:
+    """Issue 547, one level of nesting: all of (A1, any of (A2, A3))."""
+    data = some_of(1, "skip")
+    a1, *others = data["flows"][0]["stages"][1]["after"][0]["any"]
+    data["flows"][0]["stages"][1]["after"] = [a1, {"any": others[:2]}]
+    business_key, _ = _tr_case(rest, deploy, data)
+    complete(rest, business_key, "a3")
+    time.sleep(1)
+    _keys(rest, business_key, ["a1", "a2", "a4"])
+    _approve(rest, business_key, "a1")
+    _keys(rest, business_key, ["a2", "a4", "b1"])
+
+
+@pytest.mark.parametrize("how", ["skip", "reject"])
+def test_a_trigger_that_fails_in_a_subflow(rest, deploy, how) -> None:
+    """The gate is the sub-flow's own; a reject there rejects the case."""
+    data = two_tracks()
+    flow = data["flows"][0]
+    kyc, finance = flow["stages"][1:3]
+    del finance["run_if"]
+    kyc["after"] = []
+    finance |= {"after": ["kyc"], "if_not_met": "skip" if how == "skip" else TITLE}
+    data["subflows"] = {"vendor": {"name": "Vendor", "stages": [kyc, finance]}}
+    flow["stages"][1:3] = [{"key": "vendors", "use": "vendor", "after": ["bd"]}]
+    business_key, main_id = _tr_case(rest, deploy, data)
+    complete(rest, business_key, "bd_task")
+    _approve(rest, business_key, "kyc_check", "reject")
+    if how == "reject":
+        _status(rest, main_id, "rejected:finance")
+        _keys(rest, business_key, [])
+        return
+    _keys(rest, business_key, ["site_survey"])
+    complete(rest, business_key, "site_survey")
+    _status(rest, main_id, "completed")
+    assert main_variable(rest, main_id, "m_finance") == ["skipped"]
+
+
+@pytest.mark.parametrize("early", [True, False])
+def test_a_stage_that_can_start_early_still_follows_its_failed_trigger(rest, deploy, early) -> None:
+    from zm_compiler import start_message
+
+    data = two_tracks()
+    finance = data["flows"][0]["stages"][2]
+    del finance["run_if"]
+    finance |= {"after": ["kyc"], "if_not_met": "skip"}
+    who = [{"initiator": True}]
+    data["flows"][0]["start_rules"] = [
+        {"key": "now", "label": "Start Finance", "opens": {"stage": "finance"}, "who": who}
+    ]
+    release = compile(doc(data), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "trigger-test")
+    business_key, main_id = _start_multi(rest, release)
+    complete(rest, business_key, "bd_task")
+    if early:
+        name = start_message(release.process_keys["store_launch"], "finance")
+        sent = rest.post("/message", json={"messageName": name, "businessKey": business_key})
+        assert sent.status_code == 204, sent.text
+        _keys(rest, business_key, ["fin_setup", "kyc_check", "site_survey"])
+        complete(rest, business_key, "fin_setup")
+    _approve(rest, business_key, "kyc_check", "reject")
+    _keys(rest, business_key, ["site_survey"])
+    complete(rest, business_key, "site_survey")
+    _status(rest, main_id, "completed")
+    assert main_variable(rest, main_id, "m_finance") == ["done" if early else "skipped"]
+
+
+# --- issue 548: a step waits for triggers of its own ----------------------------------------------
+
+A_ALL = ["a1", "a2", "a3", "a4"]
+
+
+def test_each_step_of_a_stage_opens_by_its_own_triggers(rest, deploy) -> None:
+    """A1 and A2 done open only B1; then B1 done opens B3, whatever B2 does; B2 and B4 open with
+    A3, B5 with the end of A; the case ends once every step of B is done."""
+    business_key, main_id = _tr_case(rest, deploy, step_triggers())
+    _keys(rest, business_key, A_ALL)
+    _approve(rest, business_key, "a1")
+    time.sleep(1)
+    _keys(rest, business_key, ["a2", "a3", "a4"])
+    _approve(rest, business_key, "a2")
+    _keys(rest, business_key, ["a3", "a4", "b1"])
+    time.sleep(1)
+    _keys(rest, business_key, ["a3", "a4", "b1"])
+    complete(rest, business_key, "b1")
+    _keys(rest, business_key, ["a3", "a4", "b3"])
+    complete(rest, business_key, "a3")
+    _keys(rest, business_key, ["a4", "b2", "b3", "b4"])
+    complete(rest, business_key, "a4")  # A ends; B4 is open already, and only once
+    _keys(rest, business_key, ["b2", "b3", "b4", "b5"])
+    for step in ("b2", "b3", "b4"):
+        complete(rest, business_key, step)
+    _keys(rest, business_key, ["b5"])
+    complete(rest, business_key, "b5")
+    _keys(rest, business_key, ["c1"])  # after B
+    complete(rest, business_key, "c1")
+    _status(rest, main_id, "completed")
+    names = {v["name"] for v in rest.get("/history/variable-instance", params={
+        "processInstanceId": main_id}).json()}  # fmt: skip
+    assert not [n for n in names if n.startswith(("zm_wake", "zm_over_", "zm_open_"))]
+
+
+def test_a_steps_triggers_met_at_the_same_moment_open_it_once(rest, deploy) -> None:
+    """Both approvals sent at once, each twice, with the API's retry of a lost lock: A1 a step of A
+    and A2 of another stage, so the step's gate is in a third process."""
+    data = step_triggers()
+    stages = data["flows"][0]["stages"]
+    a2 = stages[0]["tasks"][0]["lanes"].pop(1)
+    more = {"id": "a5", "name": "A5", "performer": a2[0]["performer"]}
+    stages.append({"key": "z", "name": "Z", "department": "legal", "tasks": [*a2, more]})
+    stages[1]["tasks"][0]["lanes"][0][0]["after"][1]["stage"] = "z"
+    release = compile(doc(data), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "step-trigger-test")
+    for _ in range(8):
+        business_key, _main = _start_multi(rest, release, skip_a1=False)
+        for step in ("a1", "a2"):
+            complete(rest, business_key, step)
+        tasks = [_open(rest, business_key, f"{x}__appr_legal_L2", 1)[0] for x in ("a1", "a2")]
+        with ThreadPoolExecutor(4) as pool:
+            sent = list(pool.map(lambda t: _send_approval(rest, t), tasks * 2))
+        assert sent.count(204) == 2, sent
+        _keys(rest, business_key, ["a3", "a4", "a5", "b1"])
+
+
+def test_a_trigger_met_as_the_case_gets_to_the_step_is_not_missed(rest, deploy) -> None:
+    """B0 before the waiting B1, in its lane: B0 and A1 done at the same moment, or A1 first."""
+    data = step_triggers()
+    a, b = data["flows"][0]["stages"][:2]
+    [b1] = b["tasks"][0]["lanes"][0]
+    b1["after"] = [{"stage": "a", "step": "a3"}]
+    b["tasks"] = [{"id": "b0", "name": "B0", "performer": b1["performer"]}, b1]
+    release = compile(doc(data), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "step-trigger-test")
+
+    def send(task: dict[str, Any]) -> int:
+        for attempt in range(4):
+            time.sleep(0.05 * attempt)
+            done = rest.post(f"/task/{task['id']}/complete", json={})
+            if done.status_code == 204 or done.json()["code"] != 1:
+                break
+        return done.status_code
+
+    for _ in range(8):
+        business_key, _main = _start_multi(rest, release, skip_a1=False)
+        tasks = [_open(rest, business_key, x, 1)[0] for x in ("a3", "b0")]
+        with ThreadPoolExecutor(2) as pool:
+            assert list(pool.map(send, tasks)) == [204, 204]
+        _keys(rest, business_key, ["a1", "a2", "a4", "b1"])
+    business_key, _main = _start_multi(rest, release, skip_a1=False)
+    complete(rest, business_key, "a3")
+    _keys(rest, business_key, ["a1", "a2", "a4", "b0"])
+    complete(rest, business_key, "b0")
+    _keys(rest, business_key, ["a1", "a2", "a4", "b1"])
+
+
+def _go(rest: httpx.Client, main_id: str, step: str) -> None:
+    """Starts a waiting step by hand, as Needs attention does."""
+    [b] = [
+        x["id"]
+        for x in rest.get("/process-instance", params={"superProcessInstance": main_id}).json()
+        if any(
+            c["activityId"] == step_gate(step)
+            for c in rest.get(f"/process-instance/{x['id']}/activity-instances").json()[
+                "childTransitionInstances"
+            ]
+            + rest.get(f"/process-instance/{x['id']}/activity-instances").json()[
+                "childActivityInstances"
+            ]
+        )
+    ]
+    sent = rest.put(f"/process-instance/{b}/variables/{step_go_flag(step)}", json={"value": "true"})
+    assert sent.status_code == 204, sent.text
+
+
+@pytest.mark.parametrize("how", ["skip", "start", "wait", {"reason": "A was not cleared"}])
+def test_what_a_step_does_when_its_trigger_fails(rest, deploy, how) -> None:
+    """A1 skipped: B1 learns it as A ends. B3, after B1 of its own stage, learns that B1 was
+    skipped at once."""
+    b1 = {"if_not_met": how}
+    business_key, main_id = _tr_case(rest, deploy, step_triggers(b1=b1), skip_a1=True)
+    _keys(rest, business_key, ["a2", "a3", "a4"])
+    _approve(rest, business_key, "a2")
+    complete(rest, business_key, "a3")
+    time.sleep(1)
+    _keys(rest, business_key, ["a4", "b2", "b4"])
+    complete(rest, business_key, "a4")
+    if isinstance(how, dict):
+        _status(rest, main_id, "rejected:b")
+        assert _open_keys(rest, business_key) == []
+        return
+    _keys(rest, business_key, ["b1", "b2", "b4", "b5"] if how == "start" else ["b2", "b4", "b5"])
+    if how == "wait":
+        time.sleep(1)
+        _keys(rest, business_key, ["b2", "b4", "b5"])
+        _go(rest, main_id, "b1")
+        _keys(rest, business_key, ["b1", "b2", "b4", "b5"])
+    if how != "skip":
+        complete(rest, business_key, "b1")
+        _keys(rest, business_key, ["b2", "b3", "b4", "b5"])
+        complete(rest, business_key, "b3")
+    for step in ("b2", "b4", "b5"):
+        complete(rest, business_key, step)
+    _keys(rest, business_key, ["c1"])
+
+
+@pytest.mark.parametrize("cleanup", [False, True])
+@pytest.mark.parametrize("how", ["reject", "close", "end_stage", "withdraw"])
+def test_a_waiting_step_ends_with_its_stage(rest, deploy, how, cleanup) -> None:
+    """B3 waits for B1 while B2, beside it, ends the case or the stage, or the case is withdrawn."""
+    outs = [{"id": "ok", "label": "OK"}, {"id": "no", "label": "No", "to": f"@{how}"}]
+    if how == "end_stage":
+        chain = [{"approver": {"department": "legal", "level": 2}}]
+        b2 = {"approval": {"chain": chain, "allow_self": True, "on_reject": "end_stage"}}
+    else:
+        b2 = {"outcomes": outs if how != "withdraw" else []}
+    data = step_triggers(b2=b2)
+    flow = data["flows"][0]
+    flow["controls"] = {"withdraw": {"who": [{"initiator": True}]}}
+    if cleanup:
+        undo = {"id": "undo_a", "name": "Undo A", "performer": {"department": "legal", "level": 1}}
+        flow["stages"][0]["cleanup"] = [undo]
+    release = compile(doc(data), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "step-trigger-test")
+    business_key, main_id = _start_multi(rest, release, skip_a1=False)
+    complete(rest, business_key, "a3")
+    _keys(rest, business_key, ["a1", "a2", "a4", "b2", "b4"])
+    if how == "withdraw":
+        message = withdraw_message(release.process_keys["store_launch"])
+        sent = rest.post("/message", json={"messageName": message, "processInstanceId": main_id})
+        assert sent.status_code == 204, sent.text
+        _status(rest, main_id, "withdrawn")
+    elif how == "end_stage":
+        _approve(rest, business_key, "b2", "reject")
+        _keys(rest, business_key, ["a1", "a2", "a4", "c1"])
+        return
+    else:
+        complete(rest, business_key, "b2", b2_outcome="no")
+        _status(rest, main_id, "rejected:b" if how == "reject" else "closed:b")
+    assert _open_keys(rest, business_key) == []
+
+
+@pytest.mark.parametrize("whole", [False, True])
+@pytest.mark.parametrize("score", [80, 20])
+def test_a_step_reads_what_its_trigger_filled_after_its_stage_began(
+    rest, deploy, score, whole
+) -> None:
+    """Issue 483 for a step: B runs from the start, so its copy of the case has no score and no
+    owner. B1, after A1 (or the whole of A), is A1's owner's and skipped under 50; the step after it
+    reads them too, and nothing of B's comes back over the case's as B ends."""
+    data = handed_over()
+    a, b, c = data["flows"][0]["stages"]
+    trigger = "a" if whole else b.pop("after")[0]
+    b.pop("after", None)
+    b.pop("run_if"), b.pop("if_not_met")
+    a["tasks"][0]["lanes"][0][0].pop("skip_if", None)  # else nobody may have filled the owner
+    who = b["tasks"][1]["performer"]
+    low = {"field": "score", "op": "lt", "value": 50}
+    b1 = b["tasks"][0] | {"after": [trigger], "if_not_met": TITLE, "skip_if": low}
+    b2 = b1 | {"id": "b2", "name": "B2", "skip_if": {"not": low}}
+    del b2["after"], b2["if_not_met"]
+    beside = {"id": "b0", "name": "B0", "performer": who}
+    b["tasks"] = [{"key": "all_b", "lanes": [[b1, b2], [beside]]}]
+    business_key, main_id = _tr_case(rest, deploy, data, score=None, owner=None)
+    _keys(rest, business_key, ["a1", "a2", "a3", "a4", "b0"])
+    [a1] = _open(rest, business_key, "a1", 1)
+    values = _engine_variables({"score": score, "owner": "asha", "a1_outcome": "yes"})
+    done = rest.post(f"/task/{a1['id']}/complete", json={"variables": values})
+    assert done.status_code == 204, done.text
+    appr = "a1__appr_legal_L2"
+    complete(rest, business_key, appr, **{f"{appr}_outcome": "approve"})
+    if whole:
+        _keys(rest, business_key, ["a2", "a3", "a4", "b0"])
+        _approve(rest, business_key, "a2")
+        for step in ("a3", "a4"):
+            complete(rest, business_key, step)
+    mine = "b1" if score == 80 else "b2"
+    [task] = _open(rest, business_key, mine, 1)
+    assert task["assignee"] == "asha"
+    complete(rest, business_key, mine)
+    complete(rest, business_key, "b0")
+    if not whole:
+        _keys(rest, business_key, ["a2", "a3", "a4", "c1"])
+    held = rest.get(f"/process-instance/{main_id}/variables").json()
+    assert (held["score"]["value"], held["owner"]["value"]) == (score, "asha")
+
+
+@pytest.mark.parametrize("filled", [False, True])
+def test_a_waiting_step_reads_the_newer_value_unless_its_stage_has_filled_it(
+    rest, deploy, filled
+) -> None:
+    """The case starts with a score of 0, which both A1's form and one of B ask for. B1, after A1,
+    reads A1's 80 while B hasn't filled its own yet (B2 does later), and B's 10 once B0 has."""
+    data = handed_over()
+    a, b, _c = data["flows"][0]["stages"]
+    trigger = b.pop("after")[0]
+    b.pop("run_if"), b.pop("if_not_met")
+    a["tasks"][0]["lanes"][0][0].pop("skip_if", None)
+    low = {"field": "score", "op": "lt", "value": 50}
+    who = b["tasks"][1]["performer"]
+    b1 = {"id": "b1", "name": "B1", "performer": who, "after": [trigger], "if_not_met": TITLE}
+    asks = {"performer": who, "form": "a1"}
+    b2 = {"id": "b2", "name": "B2"} | asks
+    b0 = {"id": "b0", "name": "B0"} | (asks if filled else {"performer": who})
+    b["tasks"] = [b0, b1 | {"skip_if": low}, b2]
+    business_key, main_id = _tr_case(rest, deploy, data, score=0, owner="ravi")
+
+    def send(step: str, score: int) -> None:
+        [task] = _open(rest, business_key, step, 1)
+        values = _engine_variables({"score": score, "owner": "asha", f"{step}_outcome": "yes"})
+        done = rest.post(f"/task/{task['id']}/complete", json={"variables": values})
+        assert done.status_code == 204, done.text
+
+    _keys(rest, business_key, ["a1", "a2", "a3", "a4", "b0"])
+    send("b0", 10) if filled else complete(rest, business_key, "b0")
+    _keys(rest, business_key, ["a1", "a2", "a3", "a4"])
+    send("a1", 80)
+    complete(rest, business_key, "a1__appr_legal_L2", a1__appr_legal_L2_outcome="approve")
+    _keys(rest, business_key, ["a2", "a3", "a4", "b2" if filled else "b1"])
+    if not filled:
+        complete(rest, business_key, "b1")
+    send("b2", 20)
+    _keys(rest, business_key, ["a2", "a3", "a4", "c1"])
+    held = rest.get(f"/process-instance/{main_id}/variables").json()
+    assert held["score"]["value"] == 20
+    assert not [n for n in held if n.startswith("zm_was_")]
+
+
+def test_steps_that_may_each_start_the_other_open_once(rest, deploy) -> None:
+    """B1 after A3 or B2, B2 after B1 or A4: whichever of A3 and A4 is done first opens one, and
+    that one the other."""
+    data = step_triggers()
+    a, b = data["flows"][0]["stages"][:2]
+    for [step] in a["tasks"][0]["lanes"]:  # else a reject of A could leave both waiting for ever
+        step.pop("approval", None), step.pop("skip_if", None)
+    b["tasks"][0]["lanes"] = lanes = b["tasks"][0]["lanes"][:2]
+    for [step], other, first in zip(lanes, ("b2", "b1"), ("a3", "a4"), strict=True):
+        step["after"] = [
+            {"any": [{"stage": "a", "step": first}, {"stage": "b", "step": other}]},
+        ]
+    release = compile(doc(data), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "step-trigger-test")
+    for first, opens, then in (("a3", "b1", "b2"), ("a4", "b2", "b1")):
+        business_key, _main = _start_multi(rest, release, skip_a1=False)
+        rest_of_a = [x for x in A_ALL if x != first]
+        complete(rest, business_key, first)
+        _keys(rest, business_key, [*rest_of_a, opens])
+        complete(rest, business_key, opens)
+        _keys(rest, business_key, [*rest_of_a, then])
+        complete(rest, business_key, then)
+        _keys(rest, business_key, [*rest_of_a, "c1"])
+
+
+def test_a_deadline_that_ends_the_stage_ends_its_waiting_steps(rest, deploy) -> None:
+    """B2's missed deadline ends B while B1, B3 and B5 wait; C starts and nothing of B is left."""
+    late = {"due": "P1D", "on_breach": {"after": "P1D", "do": "end_stage"}}
+    release = compile(doc(step_triggers(b2={"sla": late})), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "step-trigger-test")
+    business_key, _ = _start_multi(rest, release, skip_a1=False)
+    complete(rest, business_key, "a3")
+    _keys(rest, business_key, ["a1", "a2", "a4", "b2", "b4"])
+    run_timers(rest, "b2", business_key, "timer-transition")
+    _keys(rest, business_key, ["a1", "a2", "a4", "c1"])
+    _approve(rest, business_key, "a1")  # what B1 waited for: nobody is left to tell
+    _approve(rest, business_key, "a2")
+    _keys(rest, business_key, ["a4", "c1"])
+
+
+def test_steps_wait_in_a_decision_and_in_nested_lanes(rest, deploy) -> None:
+    """A `mode: all` decision's branches are lanes too: Y waits for X, which its own rule leaves
+    out; then W, after the block in its lane, waits for a step of the lane beside."""
+    data = step_triggers()
+    b = data["flows"][0]["stages"][1]
+    who = {"department": "legal", "level": 1}
+
+    def step(key: str, *after: str, **more: Any) -> dict[str, Any]:
+        refs = [{"stage": "b", "step": x} for x in after]
+        found = {"id": key, "name": key.upper(), "performer": who} | more
+        return found | ({"after": refs} if refs else {})
+
+    skip = {"field": "skip_a1", "op": "is_true"}
+    pick = {"key": "pick", "name": "Pick", "mode": "all", "branches": [
+        {"label": "One", "when": {"field": "skip_a1", "op": "is_false"}, "steps": [step("x")]},
+        {"label": "Two", "when": {"field": "site_name", "op": "is_empty"},
+         "steps": [step("y", "x", if_not_met="start")]},
+    ]}  # fmt: skip
+    late = step("w", "v", if_not_met="skip")
+    b["tasks"] = [{"key": "all_b", "lanes": [[pick, late], [step("u"), step("v", skip_if=skip)]]}]
+    release = compile(doc(data), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "step-trigger-test")
+    business_key, _main = _start_multi(rest, release, skip_a1=False, site_name="")
+    _keys(rest, business_key, [*A_ALL, "u", "x"])
+    complete(rest, business_key, "x")
+    _keys(rest, business_key, [*A_ALL, "u", "y"])
+    complete(rest, business_key, "y")
+    complete(rest, business_key, "u")
+    _keys(rest, business_key, [*A_ALL, "v"])
+    complete(rest, business_key, "v")
+    _keys(rest, business_key, [*A_ALL, "w"])
+    business_key, _main = _start_multi(rest, release, skip_a1=True, site_name="")
+    _keys(rest, business_key, ["a2", "a3", "a4", "u", "y"])
+    complete(rest, business_key, "y")
+    _keys(rest, business_key, ["a2", "a3", "a4", "u"])
+    complete(rest, business_key, "u")  # V is skipped, so W is, and B ends
+    _keys(rest, business_key, ["a2", "a3", "a4", "c1"])
+
+
 def test_sla_times_count_from_a_duration_due_and_from_a_date_field(rest, deploy) -> None:
     """Issue 514 on the engine: due in 5 days, an escalation 1 day after due fires on day 6. On a
     date field, the timers follow the date when it is corrected (recalculated, as the worker
@@ -2436,7 +3348,9 @@ def test_sla_times_count_from_a_duration_due_and_from_a_date_field(rest, deploy)
     late = _at(jobs["DURATION: P6D"]["dueDate"]) - created
     assert abs(late - timedelta(days=6)) < timedelta(minutes=1)
 
-    day = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=10)
+    # issue 515: the end of that day in India, whatever the engine's own timezone
+    day = datetime.now(UTC).replace(hour=18, minute=29, second=0, microsecond=0)
+    day += timedelta(days=10)
     instance, created, jobs = timers({"field": "visit"}, f"{day:%Y-%m-%d}")
     esc, before, breach = (
         next(j for k, j in jobs.items() if f"plusSeconds({s})" in k)
@@ -2468,3 +3382,130 @@ def test_sla_times_count_from_a_duration_due_and_from_a_date_field(rest, deploy)
 
 def _at(value: str) -> datetime:
     return datetime.strptime(value, "%Y-%m-%dT%H:%M:%S.%f%z")
+
+
+def _late_case(rest: httpx.Client, deploy: Any, breach: dict[str, Any]) -> tuple[str, str]:
+    """Issue 516: `title_check` in a lane beside `land_survey`, after `gather` and before `sign`,
+    with another department's `draw` open, and its deadline just passed. (business key, main id)."""
+    legal1 = {"department": "legal", "level": 1, "or_above": True}
+    data = copy.deepcopy(TWO_STAGE)
+    data["schema_version"] = 8
+    bd, legal = data["flows"][0]["stages"]
+    title = {
+        "id": "title_check",
+        "name": "Title check",
+        "performer": legal1,
+        "outcomes": [
+            {"id": "clear", "label": "Clear"},
+            {"id": "failed", "label": "Failed", "to": "@reject"},
+        ],
+        "sla": {
+            "due": "P1D",
+            "escalate": [
+                {"after": "PT0S", "to": "performer", "action": "notify"},
+                {"after": "P2D", "to": {"department": "legal", "level": 2}, "action": "reassign"},
+            ],
+            "on_breach": {"after": "P30D", **breach},
+        },
+    }
+
+    def step(key: str) -> dict[str, Any]:
+        return {"id": key, "name": key, "performer": legal1}
+
+    legal["tasks"] = [
+        step("gather"),
+        {"key": "checks", "lanes": [[title], [step("land_survey")]]},
+        step("sign"),
+    ]
+    design = {"key": "design", "name": "Design", "after": ["bd"], "department": "legal"}
+    after = {"key": "open", "name": "Open", "after": ["legal", "design"], "department": "legal"}
+    data["flows"][0]["stages"] = [
+        bd,
+        legal,
+        design | {"tasks": [step("draw")]},
+        after | {"tasks": [step("open_store")]},
+    ]
+    if breach["do"] == "send_back":  # not out of a lane
+        legal["tasks"] = [step("gather"), title, step("sign")]
+    release = compile(doc(data), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "deadline-test")
+    business_key, main_id = _clean_case(rest, release, [])
+    complete(rest, business_key, "bd_task")
+    complete(rest, business_key, "gather")
+    eventually(lambda: "draw" in _open_keys(rest, business_key))
+    return business_key, main_id
+
+
+@pytest.mark.parametrize(
+    ("breach", "status", "left"),
+    [
+        # criterion 2: the case is rejected and every other step, of any department, closes
+        ({"do": "reject_case", "reason": "No reply"}, "rejected:legal", []),
+        ({"do": "outcome", "outcome": "failed"}, "rejected:legal", []),
+        ({"do": "close_case"}, "closed:legal", []),
+        ({"do": "outcome", "outcome": "clear"}, "open", ["draw", "land_survey"]),
+        ({"do": "end_stage"}, "open", ["draw"]),
+        ({"do": "send_back", "to": "gather"}, "open", ["draw", "gather"]),
+    ],
+    ids=["reject_case", "reject_button", "close_case", "button", "end_stage", "send_back"],
+)
+def test_what_a_missed_deadline_does_to_the_case(rest, deploy, breach, status, left) -> None:
+    business_key, main_id = _late_case(rest, deploy, breach)
+    run_timers(rest, "title_check", business_key, "timer-transition")
+    found = eventually(lambda: _open_keys(rest, business_key), lambda k: k == left)
+    assert found == left
+    assert main_variable(rest, main_id, "case_status") == [status]
+    running = rest.get("/process-instance", params={"businessKey": business_key}).json()
+    assert bool(running) == (status == "open")
+    if breach["do"] == "outcome":  # a later rule reads the button as if a person pressed it
+        read = rest.get(
+            "/history/variable-instance", params={"variableName": "title_check_outcome"}
+        ).json()
+        assert breach["outcome"] in [v["value"] for v in read]
+
+
+def test_a_missed_deadline_hands_the_step_to_the_next_level_only(rest, deploy) -> None:
+    """Issue 516, criterion 3, on the engine; the notify before it is no timer of its own."""
+    business_key, _ = _late_case(rest, deploy, {"do": "reject_case"})
+    found = rest.get(
+        "/task",
+        params={"processInstanceBusinessKey": business_key, "taskDefinitionKey": "title_check"},
+    ).json()[0]
+    held = rest.post(f"/task/{found['id']}/assignee", json={"userId": "ravi"})
+    assert held.status_code == 204, held.text
+    run_timers(rest, "title_check", business_key, "timer-task-listener")
+    assert rest.get(f"/task/{found['id']}").json()["assignee"] is None
+    assert _links(rest, found["id"]) == {(None, "legal__L2")}
+    assert "title_check" in _open_keys(rest, business_key)
+
+
+def test_each_approval_step_escalates_to_its_own_target(rest, deploy) -> None:
+    """Issue 519: Business admin -> Legal L3, a different time and target each; Legal has no level
+    above, so its `next_level` is the CFO."""
+    from .test_role_approver import own_deadlines
+
+    release = compile(doc(own_deadlines()), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "own-deadline-test")
+    business_key, _ = _clean_case(rest, release, [])
+    complete(rest, business_key, "bd_task")
+    late = {"bd_L2": 3, "role_business_admin": 1, "legal_L3": 5}
+    for key, days in late.items():
+        aid = f"bd_task__appr_{key}"
+        found = _step(rest, business_key, aid)
+        open_for = _at(found["due"]) - _at(found["created"])
+        assert abs(open_for - timedelta(days=days)) < timedelta(seconds=5), key
+        if key == "role_business_admin":
+            assert _links(rest, found["id"]) == {(None, "role__business_admin")}
+            run_timers(rest, aid, business_key, "timer-task-listener")
+            assert _links(rest, found["id"]) == {(None, "bd__L2")}
+        if key == "legal_L3":
+            assert _links(rest, found["id"]) == {(None, "legal__L3")}
+            jobs = rest.get("/job", params={"processInstanceId": found["processInstanceId"]}).json()
+            opened = _at(found["created"]) - timedelta(hours=1)  # whole days, a moment apart or not
+            assert sorted((_at(j["dueDate"]) - opened).days for j in jobs) == [7, 14]
+            run_timers(rest, aid, business_key, "timer-task-listener")
+            assert _links(rest, found["id"]) == {(None, "legal__L3"), (None, "role__cfo")}
+            run_timers(rest, aid, business_key, "timer-transition")  # its own breach: rejected
+            assert aid not in _open_keys(rest, business_key)
+            break
+        complete(rest, business_key, aid, **{f"{aid}_outcome": "approve"})

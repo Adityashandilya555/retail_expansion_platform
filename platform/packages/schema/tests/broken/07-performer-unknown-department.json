@@ -2,7 +2,7 @@
   "expected_path": "flows[0].start.performers[0].department",
   "expected_message": "unknown department 'ops'",
   "document": {
-    "schema_version": 7,
+    "schema_version": 9,
     "org": {
       "departments": [
         {
