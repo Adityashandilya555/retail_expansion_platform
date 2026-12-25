@@ -203,6 +203,9 @@ it("reads a milestone as its stage and names the step it waits for (issue 409)",
   if (!legal || !fit) throw new Error("no stages");
   expect(fit.after).toEqual(["legal"]);
   expect(describeStage(wf, flow, fit).find(([k]) => k === "Starts after")?.[1]).toBe("Legal (Sign LOI, Register)");
+  // issue 549: a line for each step waited for, apart from each other
+  const lines = layout(wf, "stages", new Set(), new Map()).links.filter((l) => l.to.endsWith("/fit"));
+  expect(lines.map((l) => [l.label, l.shift])).toEqual([["Sign LOI", -17], ["Register", 17]]);
   // issue 546: what the stage does when a step it waits for can't succeed any more
   expect(describeStage(wf, flow, fit).find(([k]) => k === "If that can't happen")?.[1]).toBe("The case is rejected: Not cleared");
   expect(describeStage(wf, flow, legal).find(([k]) => k === "Starts after")?.[1]).toBe("The start form");
@@ -227,6 +230,40 @@ it("issue 547: a stage says how many of its triggers are enough, and a change of
   expect(starts([{ any: [{ stage: "legal", step: "legal_do" }, "tax", "design"], at_least: 2 }])[1]).toBe("at least 2 of (Legal (Do Legal), Tax, Design)");
   const marks = diff(draft(["legal", "design"]), draft([{ any: ["legal", "design"] }]));
   expect(marks.get("site/fit")).toBe("changed");
+});
+
+it("issue 548: a step says what it waits for itself, and a change of that is a change", () => {
+  const draft = (more: object) =>
+    read({
+      schema_version: 9,
+      org: { departments: [{ key: "ops", name: "Operations", levels: [{ n: 1, name: "Executive" }] }] },
+      flows: [
+        {
+          key: "site",
+          name: "Sites",
+          case_label: "Site",
+          start: { performers: [by], form: "" },
+          stages: [
+            { key: "legal", name: "Legal", department: "ops", tasks: [{ id: "loi", name: "Sign LOI", performer: by }] },
+            { key: "fit", name: "Fit-out", department: "ops", tasks: [{ key: "all", lanes: [[{ id: "draw", name: "Draw", performer: by }], [{ id: "build", name: "Build", performer: by, ...more }]] }] },
+          ],
+        },
+      ],
+    });
+  const said = (more: object) => {
+    const wf = draft(more);
+    const flow = wf.flows[0];
+    const build = flow && steps(flow.stages[1]?.tasks ?? []).find((t) => t.id === "build");
+    if (!flow || !build) throw new Error("no step");
+    return describeStep(wf, flow, build).slice(0, 2);
+  };
+  const after = [{ stage: "legal", step: "loi" }, { any: [{ stage: "fit", step: "draw" }, "legal"] }];
+  expect(said({ after, if_not_met: "skip" })).toEqual([
+    ["Starts after", "Legal (Sign LOI), any of (Fit-out (Draw), Legal)"],
+    ["If that can't happen", "It is skipped"],
+  ]);
+  expect(said({})[0]?.[0]).toBe("Done by");
+  expect(diff(draft({}), draft({ after })).get("site/fit/build")).toBe("changed");
 });
 
 it("issue 547: a sub-flow among several triggers is one choice, however many stages it ends with", () => {

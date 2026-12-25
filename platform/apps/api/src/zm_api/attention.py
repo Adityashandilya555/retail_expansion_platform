@@ -14,7 +14,8 @@ A step the engine took whose values the reconciler failed to save `tasks.STUCK_A
 listed too (issue 446, kind `unsaved`), its id the submission's: Retry saves them once more.
 
 A stage whose trigger can no longer be met, or whose `run_if` doesn't hold (issue 483), waits for
-someone when its `if_not_met` says so (issue 546, kind `waiting`): Start anyway opens it.
+someone when its `if_not_met` says so (issue 546, kind `waiting`): Start anyway opens it. So does a
+step with a trigger of its own (issue 548).
 """
 
 import logging
@@ -28,7 +29,7 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 from sqlalchemy import text
 
-from zm_api import connections, hooks, tasks, unreachable
+from zm_api import connections, hooks, rework, step_gates, tasks, unreachable
 from zm_api.cases_routes import ReceivableField
 from zm_api.context import ClientContext, ClientCtx, OwnerCtx, client_context, owner_router
 from zm_api.drafts import OwnedClient
@@ -38,6 +39,11 @@ from zm_api.people import client_admin
 from zm_compiler import process_key
 from zm_compiler.compile import (
     go_flag,
+    lanes_read,
+    over_flag,
+    own_over,
+    step_gate,
+    step_go_flag,
     subflow_process_key,
     trigger_marks,
     trigger_state,
@@ -45,6 +51,7 @@ from zm_compiler.compile import (
 )
 from zm_schema.blocks import stage_steps, steps_in
 from zm_schema.models import (
+    Stage,
     after_any,
     after_key,
     after_needs,
@@ -53,6 +60,7 @@ from zm_schema.models import (
     enough_words,
     gated,
 )
+from zm_schema.semantics import stage_tasks
 
 _log = logging.getLogger("zm_api.attention")
 
@@ -65,9 +73,9 @@ class AttentionItem(BaseModel):
     id: str
     kind: Literal["incident", "unsaved", "waiting"] = "incident"
     """`unsaved` (issue 446): the engine took the step but its details weren't saved; `id` is the
-    submission's. Retry saves them again. `waiting` (issue 546): the stage's trigger can't be met
-    any more and someone has to start it; `id` is the process instance that waits, `start` the
-    stage."""
+    submission's. Retry saves them again. `waiting` (issue 546): the stage's trigger, or the
+    `step`'s own (issue 548), can't be met any more and someone has to start it; `id` is the process
+    instance that waits, `start` the stage or step."""
     case_code: str
     flow: str | None
     """Null when the process has no case recorded (its start failed half-way): the owner's only."""
@@ -83,7 +91,8 @@ class AttentionItem(BaseModel):
     """A connector's step: the fields a client admin fills to do it by hand (none: they only say
     it is done). Null: it can only be retried."""
     start: str | None = None
-    """`waiting`: the key of the stage to start with `POST …/attention/{id}/start`."""
+    """`waiting`: the key of the stage, or the id of the step, to start with
+    `POST …/attention/{id}/start`."""
 
 
 def where(
@@ -152,10 +161,15 @@ def _gates(workflow: Mapping[str, Any], unit: Mapping[str, Any]) -> dict[str, Ma
     return ruled | {
         f"early_{s['key']}" if s["key"] in early else f"after_{s['key']}": s
         for s in unit.get("stages", [])
-        if gated(s)
-        and s.get("if_not_met") in (None, "wait")
-        and any(after_needs(a, version) == "success" for a in after_triggers(s["after"]))
+        if gated(s) and _by_hand(s, version)
     }
+
+
+def _by_hand(entry: Mapping[str, Any], version: Any) -> bool:
+    """Whether someone has to start a stage or step whose trigger fails."""
+    return entry.get("if_not_met") in (None, "wait") and any(
+        after_needs(a, version) == "success" for a in after_triggers(entry["after"])
+    )
 
 
 async def waiting_items(ctx: ClientContext, instance_id: str | None = None) -> list[AttentionItem]:
@@ -251,24 +265,107 @@ def _failed_words(entry: Any, stages: Mapping[str, Mapping[str, Any]]) -> str:
     return said + (f" ({chosen['label']})" if chosen else "")
 
 
-async def start_waiting(ctx: ClientContext, instance_id: str, stage: str, by: str) -> None:
-    """Start a `waiting` item's stage without its trigger. 409: it doesn't wait for that any more,
-    or its case is on hold."""
-    if not any(i.start == stage for i in await waiting_items(ctx, instance_id)):
-        raise Conflict("That stage doesn't wait for someone any more")
+async def waiting_step_items(
+    ctx: ClientContext, instance_id: str | None = None
+) -> list[AttentionItem]:
+    """`waiting_items` for the steps with a trigger of their own (issue 548): each waits in its
+    stage's process and reads the marks of the case's main one."""
+    async with ctx.db.connect() as conn:
+        rows = await conn.execute(
+            text("select distinct release_version from app.cases where archived_at is null")
+        )
+        workflows = await tasks._workflows(conn, list(rows.scalars()))
+    gates: dict[tuple[int, str], tuple[Mapping[str, Any], list[Any]]] = {}
+    for version, wf in workflows.items():
+        for f in wf.get("flows", []):
+            main = process_key(ctx.client.slug, f["key"])
+            for k, (stage, steps) in step_gates.waiting(wf, f["key"]).items():
+                if steps := [t for t in steps if _by_hand(t, wf.get("schema_version"))]:
+                    gates[version, f"{main}__{k}"] = stage, steps
+    if not gates:
+        return []
+    query: dict[str, Any] = {
+        "activityIdIn": sorted({step_gate(t["id"]) for _, ts in gates.values() for t in ts})
+    }
+    if instance_id is not None:
+        query["processInstanceIds"] = [instance_id]
+    found = await ctx.operaton.find_instances(query)
+    async with ctx.db.connect() as conn:
+        cases = await tasks._cases_by_code(conn, {str(i.get("businessKey")) for i in found})
+    out = []
+    for i in found:
+        case = cases.get(str(i.get("businessKey")))
+        if case is None or case.archived_at is not None:
+            continue
+        gate = gates.get((case.release_version, str(i.get("definitionKey"))))
+        if gate is None:
+            continue
+        (stage, steps), wf = gate, workflows[case.release_version]
+        version, model = wf.get("schema_version"), Stage.model_validate(stage)
+        lanes = [over_flag(*x) for x in lanes_read(model)]
+        names = {n for t in steps for a in t["after"] for n in trigger_marks(a, version)}
+        held: dict[str, dict[str, Any]] = {}
+        main = case.process_instance_id
+        for v in await ctx.operaton.history_variables(
+            [main, str(i["id"])], sorted(names | set(lanes))
+        ):
+            held.setdefault(v["processInstanceId"], {})[v["name"]] = v
+        marks = {k: v.get("value") for k, v in held.get(main, {}).items()}
+        ended = {k: v.get("value") for k, v in held.get(str(i["id"]), {}).items()}
+        events = await ctx.operaton.history_activities(str(i["id"]), "intermediateConditional")
+        at = {a["activityId"]: time_of(a["startTime"]) for a in events if not a.get("endTime")}
+        stages = {x["key"]: x for x in (tasks._flow(wf, case.flow) or {"stages": []})["stages"]}
+        by_id = {t.id: t for t, *_ in stage_tasks(model, "")}
+        for t in steps:
+            if (since := at.get(step_gate(t["id"]))) is None:  # at another gate
+                continue
+            own = own_over(model, by_id[t["id"]], ended)
+            failed = [a for a in t["after"] if trigger_state(a, marks, version, own) == "failed"]
+            if not failed:
+                continue
+            reached = [
+                time_of(v["createTime"])
+                for a in t["after"]
+                for n in trigger_marks(a, version)
+                if (v := held.get(main, {}).get(n)) and v.get("createTime")
+            ]
+            why = " and ".join(_failed_words(a, stages) for a in failed)
+            out.append(
+                AttentionItem(
+                    id=str(i["id"]),
+                    kind="waiting",
+                    case_code=case.code,
+                    flow=case.flow,
+                    stage=stage.get("name", stage["key"]),
+                    step=t.get("name", t["id"]),
+                    since=max([since, *reached]),
+                    message=f"It waits for {why}, which can't happen any more",
+                    start=t["id"],
+                )
+            )
+    return out
+
+
+async def start_waiting(ctx: ClientContext, instance_id: str, what: str, by: str) -> None:
+    """Start a `waiting` item's stage or step without its trigger. 409: it doesn't wait for that
+    any more, or its case is on hold."""
+    if any(i.start == what for i in await waiting_items(ctx, instance_id)):
+        flag = go_flag(what)
+    elif any(i.start == what for i in await waiting_step_items(ctx, instance_id)):
+        flag = step_go_flag(what)
+    else:
+        raise Conflict("That doesn't wait for someone any more")
     at = await ctx.operaton.process_instances([instance_id])
     if any(i.get("suspended") for i in at):
         raise Conflict(hooks.HELD)
-    await ctx.operaton.set_variables(instance_id, {go_flag(stage): "true"})
-    _log.info(
-        "stage %s started without its trigger by %s", stage, by, extra={"client": ctx.client.slug}
-    )
+    await ctx.operaton.set_variable(instance_id, flag, "true")
+    _log.info("%s started without its trigger by %s", what, by, extra={"client": ctx.client.slug})
 
 
 async def items(ctx: ClientContext, *, engine_messages: bool) -> list[AttentionItem]:
     """Every case held up by a failure, or by a trigger that failed, the longest wait first."""
     unsaved = await unsaved_items(ctx, engine_messages=engine_messages)
-    unsaved += await waiting_items(ctx)
+    unsaved += [*await waiting_items(ctx), *await waiting_step_items(ctx)]
     found = await ctx.operaton.root_incidents()
     if not found:
         return sorted(unsaved, key=lambda a: a.since)
@@ -360,6 +457,7 @@ async def do_by_hand(
         raise Conflict("This can't be done by hand")
     if held:
         raise Conflict(hooks.HELD)
+    await rework.refuse_if_paused(ctx, case, workflow, step)
     checked = hooks.check_fields(workflow, [f.key for f in fields], values, required=True)
     worker = f"by-hand-{uid}"
     try:
@@ -433,8 +531,8 @@ class StartIn(BaseModel):
 async def post_start(
     instance: UUID, body: StartIn, ctx: ClientCtx, uid: Annotated[UUID, Depends(client_admin)]
 ) -> None:
-    """Start a stage whose trigger can't be met any more (issue 546). `instance` is the item's
-    id."""
+    """Start a stage (issue 546) or a step (issue 548) whose trigger can't be met any more.
+    `instance` is the item's id."""
     await start_waiting(ctx, str(instance), body.stage, f"client admin {uid}")
 
 
@@ -544,5 +642,5 @@ async def owner_retry(client_id: UUID, incident: UUID, ctx: OwnedClient) -> None
 
 @owner_routes.post("/clients/{client_id}/attention/{instance}/start", status_code=204)
 async def owner_start(client_id: UUID, instance: UUID, body: StartIn, ctx: OwnedClient) -> None:
-    """Start a stage whose trigger can't be met any more, for the client."""
+    """Start a stage or a step whose trigger can't be met any more, for the client."""
     await start_waiting(ctx, str(instance), body.stage, "the owner")

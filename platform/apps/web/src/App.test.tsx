@@ -2022,6 +2022,23 @@ test("#546: a stage waiting for a step that can't be done any more is started by
   expect((await bodies(seen, "POST")).at(-1)).toEqual({ stage: "design" });
 });
 
+test("#548: a step waiting for its own trigger is named, and started by hand", async () => {
+  let stuck = [{ id: "p1", kind: "waiting", case_code: "MX-0007", flow: "f", stage: "Design", step: "Draw plan", since: "2026-12-13T08:00:00Z", message: "It waits for Title check in Legal, which can't happen any more", start: "draw_plan" }];
+  const seen = adminApi({
+    "GET /app/admin/attention": () => json(stuck),
+    "POST /app/admin/attention/p1/start": () => {
+      stuck = [];
+      return new Response(null, { status: 204 });
+    },
+  });
+  renderAt("/app/admin/attention");
+  expect(await screen.findByText(/It waits for Title check in Legal/)).toBeDefined();
+  expect(screen.getByText(/Draw plan waits for someone to start it/)).toBeDefined();
+  await userEvent.setup().click(screen.getByRole("button", { name: "Start Draw plan anyway: MX-0007" }));
+  expect(await screen.findByText("Draw plan starts for MX-0007.")).toBeDefined();
+  expect((await bodies(seen, "POST")).at(-1)).toEqual({ stage: "draw_plan" });
+});
+
 test("#245: a connector's failed step is done by hand with the values it would have filled", async () => {
   const by_hand = [
     { key: "vendor_code", label: "Vendor code", type: "text", options: [] },
