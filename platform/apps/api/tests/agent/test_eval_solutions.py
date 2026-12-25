@@ -25,6 +25,11 @@ def who(department: str, level: int, or_above: bool = False) -> Doc:
     return {"department": department, "level": level, "or_above": or_above}
 
 
+def step_waits(task: str, *after: Any) -> tuple[str, Doc]:
+    """Issue 548: a step of the Shop fitting stage of eval case 78."""
+    return "set_after", {"flow": STORE, "stage": "shop_fitting", "step": task, "after": list(after)}
+
+
 def step(id: str, name: str, performer: Doc, form: str | None = None, show: list[str] = []) -> Doc:  # noqa: B006
     return {"id": id, "name": name, "performer": performer, "form": form, "show": show}
 
@@ -70,6 +75,11 @@ def by(department: str, level: int, when: Doc | None = None) -> Doc:
 def run_if(flow: str, stage: str, when: Doc) -> tuple[str, Doc]:
     keep = dict.fromkeys(("name", "department", "sla_days", "short", "icon"))
     return "update_stage", {"flow": flow, "stage": stage, **keep, "run_if": when}
+
+
+def waits(flow: str, stage: str, *after: str | Doc, if_not_met: Any = None) -> tuple[str, Doc]:
+    how = {} if if_not_met is None else {"if_not_met": if_not_met}
+    return "set_after", {"flow": flow, "stage": stage, "after": list(after), **how}
 
 
 def stage(
@@ -272,10 +282,13 @@ SOLUTIONS: dict[str, Calls] = {
             },
         )
     ],
-    "41-flow-stage-only-if": [run_if(STORE, "store_design", rule("drive_thru", "is_false"))],
+    "41-flow-stage-only-if": [
+        waits(STORE, "capex", "statutory", {"stage": "store_design", "needs": "ended"}),
+        run_if(STORE, "store_design", rule("drive_thru", "is_false")),
+    ],
     "42-approvals-reject-ends-stage": [
+        waits(STORE, "capex", "statutory", "store_design", if_not_met="skip"),  # issue 546
         approve("qsr_licences", by("legal", 2), by("legal", 3), on_reject="end_stage"),
-        run_if(STORE, "capex", {"not": {"stage": "statutory", "is": "rejected"}}),
     ],
     "43-approvals-by-amount": [
         approve("qsr_capex", by("budget", 2), by("bd", 2, rule("capex_total", "gt", 2500000)))
@@ -391,6 +404,17 @@ SOLUTIONS: dict[str, Calls] = {
             },
         )
     ],
+    "70-flow-hold-clock": [
+        (
+            "set_flow_controls",
+            {
+                "flow": STORE,
+                "withdraw": None,
+                "hold": {"who": [who("bd", 2)], "clock": "keep_running"},
+                "close": None,
+            },
+        )
+    ],
     "47-forms-conditional-document": [
         batch(
             "Excise licence",
@@ -487,6 +511,7 @@ SOLUTIONS: dict[str, Calls] = {
         slot("kyc_details", "pan_card", "PAN card"),
         slot("kyc_details", "msme_cert", "MSME certificate", rule("msme", "is_true")),
         slot("signed_contract", "contract_file", "Signed contract", section="details"),
+        waits("main", "setup", "contract", {"stage": "audit", "needs": "ended"}),
         run_if("main", "audit", GOODS),
         approve("kyc_details", by("procurement", 2)),
         approve("signed_contract", by("legal", 2)),
@@ -731,11 +756,306 @@ SOLUTIONS: dict[str, Calls] = {
                     "statutory",
                     {"stage": "store_design", "step": "qsr_layout_review", "outcome": "approve"},
                 ],
+                "if_not_met": "start",
             },
         ),
         (
             "set_skip_if",
             {"task_id": "qsr_layout_review", "condition": rule("drive_thru", "is_true")},
+        ),
+    ],
+    # issue 546: the case is rejected when Capex budget's trigger fails
+    "74-flow-what-if-a-trigger-fails": [
+        (
+            "add_task",
+            {
+                "flow": STORE,
+                "stage": "store_design",
+                "before": None,
+                "task": step("prepare_boq", "Prepare BOQ", who("design", 1)),
+            },
+        ),
+        (
+            "set_after",
+            {
+                "flow": STORE,
+                "stage": "capex",
+                "after": [
+                    "statutory",
+                    {"stage": "store_design", "step": "qsr_layout_review", "outcome": "approve"},
+                ],
+                "if_not_met": {"reason": "No layout to budget for", "sets_status": None},
+            },
+        ),
+        (
+            "set_skip_if",
+            {"task_id": "qsr_layout_review", "condition": rule("drive_thru", "is_true")},
+        ),
+    ],
+    # issue 552: a button rejects the whole case, with its reasons
+    "73-flow-reject-the-case": [
+        (
+            "add_task",
+            {
+                "flow": STORE,
+                "stage": "statutory",
+                "task": step("title_check", "Title check", who("legal", 1)),
+                "before": "qsr_licences",
+            },
+        ),
+        (
+            "set_outcomes",
+            {
+                "task_id": "title_check",
+                "outcomes": [
+                    {"id": "clear", "label": "Clear", "to": None, "comment_required": False},
+                    {
+                        "id": "failed",
+                        "label": "Failed",
+                        "to": "@reject",
+                        "comment_required": True,
+                        "reject_reasons": [
+                            {"id": "title", "label": "Title not clear"},
+                            {"id": "land_use", "label": "Land use not allowed"},
+                        ],
+                    },
+                ],
+            },
+        ),
+    ],
+    # issue 495: the data rejects the case, with a status of its own, and nobody is asked
+    "84-flow-reject-by-the-data": [
+        (
+            "set_statuses",
+            {"flow": STORE, "statuses": [{"key": "too_small", "label": "Too small"}]},
+        ),
+        (
+            "set_routes",
+            {
+                "task_id": "qsr_site_brief",
+                "routes": [
+                    {
+                        "when": rule("carpet_area", "lt", 300),
+                        "to": "@reject",
+                        "label": "Carpet area under 300 sq ft",
+                        "sets_status": "too_small",
+                    }
+                ],
+            },
+        ),
+    ],
+    # issue 483: Capex budget reads what its trigger filled, and Legal's number when it comes
+    "76-flow-read-the-triggers-values": [
+        (
+            "set_show",
+            {
+                "task_id": "qsr_capex",
+                "show": ["fssai_no", "monthly_rent", "layout_file"],
+                "show_unfilled": ["fssai_no"],
+            },
+        ),
+        (
+            "set_after",
+            {
+                "flow": STORE,
+                "stage": "capex",
+                "after": [{"stage": "store_design", "step": "qsr_layout"}],
+            },
+        ),
+    ],
+    # issue 516: a deadline tells two people, then rejects the store
+    # issue 549: one add_stage with two step triggers
+    "80-flow-starts-after-two-steps": [
+        (
+            "apply_batch",
+            {
+                "label": "Added Lease papers and Shopfit",
+                "ops": [
+                    {
+                        "tool": "add_stage",
+                        "args": {
+                            "flow": STORE,
+                            "key": "lease",
+                            "name": "Lease papers",
+                            "department": "legal",
+                            "icon": "scale",
+                            "after": ["site_hunt"],
+                            "tasks": [
+                                step("title_check", "Title check", who("legal", 1)),
+                                step("sign_loi", "Sign LOI", who("legal", 1)),
+                                step("society_noc", "Society NOC", who("legal", 1)),
+                                step("register", "Register the lease", who("legal", 1)),
+                            ],
+                        },
+                    },
+                    {
+                        "tool": "add_stage",
+                        "args": {
+                            "flow": STORE,
+                            "key": "shopfit",
+                            "name": "Shopfit",
+                            "department": "design",
+                            "icon": "hard-hat",
+                            "after": [
+                                {"stage": "lease", "step": "title_check"},
+                                {"stage": "lease", "step": "sign_loi"},
+                            ],
+                            "if_not_met": "skip",
+                            "tasks": [
+                                step("measure", "Measure the site", who("design", 1)),
+                                step("order", "Order equipment", who("design", 1)),
+                                step("kitchen", "Fit the kitchen", who("design", 1)),
+                                step("front", "Fit the front", who("design", 1)),
+                                step("hand_over", "Hand over", who("design", 1)),
+                            ],
+                        },
+                    },
+                    {
+                        "tool": "set_skip_if",
+                        "args": {
+                            "task_id": "title_check",
+                            "condition": rule("drive_thru", "is_true"),
+                        },
+                    },
+                ],
+            },
+        ),
+    ],
+    # issue 547: Launch plan starts after any two of the three
+    # issue 548: three steps of one stage, each with its own trigger
+    "78-flow-steps-with-their-own-triggers": [
+        (
+            "add_stage",
+            {
+                "flow": STORE,
+                "key": "shop_fitting",
+                "name": "Shop fitting",
+                "department": "design",
+                "icon": "wrench",
+                "after": ["site_hunt"],
+                "tasks": [],
+            },
+        ),
+        (
+            "add_parallel",
+            {
+                "flow": STORE,
+                "stage": "shop_fitting",
+                "before": None,
+                "key": "fittings",
+                "lanes": [
+                    [step("order_kitchen", "Order kitchen", who("design", 1))],
+                    [step("order_signage", "Order signage", who("design", 1))],
+                    [step("book_fitters", "Book fitters", who("design", 1))],
+                ],
+            },
+        ),
+        step_waits("order_kitchen", {"stage": "store_design", "step": "qsr_layout"}),
+        step_waits("order_signage", "statutory"),
+        step_waits("book_fitters", {"stage": "shop_fitting", "step": "order_kitchen"}),
+    ],
+    "77-flow-any-two-of-three": [
+        (
+            "apply_batch",
+            {
+                "label": "Added Launch plan",
+                "ops": [
+                    {
+                        "tool": "add_stage",
+                        "args": {
+                            "flow": STORE,
+                            "key": "launch_plan",
+                            "name": "Launch plan",
+                            "department": "bd",
+                            "icon": "flag",
+                            "after": [],
+                            "tasks": [step("plan_launch", "Plan the launch day", who("bd", 1))],
+                        },
+                    },
+                    {
+                        "tool": "set_after",
+                        "args": {
+                            "flow": STORE,
+                            "stage": "launch_plan",
+                            "after": [
+                                {"any": ["statutory", "store_design", "capex"], "at_least": 2}
+                            ],
+                            "if_not_met": "skip",
+                        },
+                    },
+                ],
+            },
+        ),
+    ],
+    # issue 550: the design reopened pauses Capex budget; Legal's approvals stand
+    "83-flow-if-a-step-is-reopened": [
+        waits(STORE, "capex", "statutory", {"stage": "store_design", "if_reopened": "pause"}),
+        (
+            "set_approval_chain",
+            approve("qsr_licences", by("legal", 2), by("legal", 3), on_reject="reject_case")[1]
+            | {"send_back_to": ["qsr_licences"], "if_reopened": "keep"},
+        ),
+    ],
+    "75-flow-deadline-actions": [
+        (
+            "set_sla",
+            {
+                "task_id": "qsr_layout",
+                "on": "task",
+                "sla": {
+                    "due": "P5D",
+                    "escalate": [
+                        {"after": "PT0S", "to": "performer", "action": "notify"},
+                        {"after": "PT0S", "to": "holders_manager", "action": "notify"},
+                    ],
+                    "on_breach": {
+                        "after": "P30D",
+                        "do": "reject_case",
+                        "reason": "No layout in time",
+                    },
+                },
+            },
+        ),
+    ],
+    # issue 519: each approval step its own deadline; Legal L3 has no level above
+    "81-approvals-own-deadline": [
+        (
+            "set_sla",
+            {
+                "task_id": "qsr_licences",
+                "on": "approval",
+                "approval_step": n,
+                "sla": {"due": due, "escalate": [{"after": "P1D", **to}]},
+            },
+        )
+        for n, due, to in (
+            (1, "P2D", {"to": "next_level"}),
+            (2, "P5D", {"to": "next_level", "top_level_to": "holders_manager"}),
+        )
+    ],
+    # issue 515: due when the day of a date ends, the working day before on a day off
+    "82-flow-due-on-a-date": [
+        (
+            "set_calendar",
+            {
+                "timezone": "Asia/Kolkata",
+                "weekly_off": ["sun"],
+                "region_field": None,
+                "day_end": "18:00",
+                "date_on_day_off": "previous",
+            },
+        ),
+        (
+            "set_sla",
+            {
+                "task_id": "prj_complete",
+                "on": "task",
+                "sla": {
+                    "due": {"field": "expected_completion"},
+                    "remind": ["P2D"],
+                    "count": "working",
+                },
+            },
         ),
     ],
 }

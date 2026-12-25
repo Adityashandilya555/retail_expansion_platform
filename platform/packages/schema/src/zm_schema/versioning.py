@@ -129,7 +129,62 @@ def dated_slas(doc: dict[str, Any]) -> dict[str, Any]:
     return doc
 
 
-CURRENT_VERSION = 7
+def _v7_to_v8(doc: dict[str, Any]) -> dict[str, Any]:
+    """Issue 552: an approval's reject left out rejects the case; it closed it before, and an
+    older document's still does. A unique rule that counts closed cases counts the rejected ones,
+    which were closed before."""
+    doc = copy.deepcopy(doc)
+
+    def walk(node: Any) -> None:
+        for v in node.values() if isinstance(node, dict) else node:
+            if isinstance(v, dict | list):
+                walk(v)
+        approval = node.get("approval") if isinstance(node, dict) else None
+        if isinstance(approval, dict) and approval.get("allow_reject", True):
+            approval.setdefault("on_reject", "close_case")
+        for rule in (node.get("unique") if isinstance(node, dict) else None) or []:
+            counts = rule.get("counts") if isinstance(rule, dict) else None
+            if isinstance(counts, list) and "closed" in counts and "rejected" not in counts:
+                counts.insert(counts.index("closed"), "rejected")
+
+    walk([doc.get("flows") or [], doc.get("subflows") or {}])
+    return doc
+
+
+def _v8_to_v9(doc: dict[str, Any]) -> dict[str, Any]:
+    """Issue 546: a trigger needs success. An older one was met by its stage's end too, and still
+    is: written out on a step, and on a whole stage that can be skipped or rejected (any other
+    only ever ends by completing)."""
+    doc = copy.deepcopy(doc)
+
+    def ends_early(node: Any) -> bool:
+        if isinstance(node, dict):
+            return (
+                node.get("on_reject") == "end_stage"
+                or node.get("do") == "end_stage"  # a deadline's (issue 516)
+                or bool(node.get("end_stage"))
+                or any(map(ends_early, node.values()))
+            )
+        return isinstance(node, list) and any(map(ends_early, node))
+
+    subflows = doc.get("subflows")
+    units = [*(doc.get("flows") or [])]
+    units += list(subflows.values()) if isinstance(subflows, dict) else []
+    for unit in units:
+        entries = (unit.get("stages") or []) if isinstance(unit, dict) else []
+        entries = [e for e in entries if isinstance(e, dict)]
+        fails = [e.get("key") for e in entries if e.get("run_if") is not None or ends_early(e)]
+        for e in entries:
+            after = e.get("after")
+            for i, a in enumerate(after if isinstance(after, list) else []):
+                if isinstance(a, dict):
+                    a.setdefault("needs", "ended")
+                elif a in fails:
+                    after[i] = {"stage": a, "needs": "ended"}
+    return doc
+
+
+CURRENT_VERSION = 9
 MIGRATIONS: dict[int, Callable[[dict[str, Any]], dict[str, Any]]] = {
     1: _v1_to_v2,
     2: _v2_to_v3,
@@ -137,6 +192,8 @@ MIGRATIONS: dict[int, Callable[[dict[str, Any]], dict[str, Any]]] = {
     4: _v4_to_v5,
     5: _v5_to_v6,
     6: dated_slas,
+    7: _v7_to_v8,
+    8: _v8_to_v9,
 }
 
 

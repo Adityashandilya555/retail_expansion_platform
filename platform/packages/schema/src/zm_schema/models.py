@@ -7,7 +7,7 @@ shared fields and forms, the UI arrangement (`apps`) and KPIs. The exported JSON
 Cross-reference rules live in `semantics.py`; a constructed `WorkflowV1` has passed both.
 """
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from datetime import date
 from typing import Annotated, Any, Literal, Self
 
@@ -182,6 +182,12 @@ class Calendar(_Model):
     region_field: str | None = None
     """With regions set: a `select` field whose option ids are the region keys; a regional
     holiday then moves only the deadlines of cases in that region. None: company-wide only."""
+    day_end: Annotated[str, StringConstraints(pattern=r"^([01][0-9]|2[0-3]):[0-5][0-9]$")] = "23:59"
+    """Issue 515: when a deadline read from a date field ends on its day, in `timezone`, e.g.
+    "18:00"."""
+    date_on_day_off: Literal["next", "previous", "keep"] = "next"
+    """Issue 515: with `count: working`, where a deadline's date that is a day off goes: the working
+    day after it, the one before, or nowhere."""
 
 
 LANGUAGE_TAG = r"^[a-z]{2,3}(-[A-Z][a-z]{3})?(-([A-Z]{2}|[0-9]{3}))?$"
@@ -351,6 +357,11 @@ class WithdrawControl(_Model):
 
 class HoldControl(_Model):
     who: list[ControlPerformer] = Field(min_length=1)
+    clock: Literal["pause", "keep_running"] = "pause"
+    """The case's deadlines while it is held (issue 521). `pause`: on resume its open due dates
+    and timers move by the time held, and days in stage leave it out; a due date read from a date
+    field is a real date, so it stays. `keep_running`: nothing moves, and whatever fell due
+    meanwhile happens on resume."""
 
 
 class CloseControl(_Model):
@@ -705,19 +716,27 @@ class PriorityRule(_Model):
 # ── flows ───────────────────────────────────────────────────────────────────
 
 
+class Option(_Model):
+    id: Annotated[str, StringConstraints(min_length=1, max_length=80)]
+    label: Text
+
+
 class Outcome(_Model):
     id: Id
     label: Text
     to: str | None = None
-    """A task id in the same stage, `@close` (close the case) or `@end`; default: next step."""
+    """A task id in the same stage, `@reject` (reject the case, issue 552), `@close` (close it) or
+    `@end`; default: next step."""
     comment_required: bool = False
+    """`@reject` always needs a comment: it is why the case was rejected."""
+    reject_reasons: list[Option] = []
+    """With `@reject`: reasons to pick one of, as an approval's; none: just the comment."""
     sets_status: Id | None = None
     """A key of the flow's `statuses`: choosing this outcome sets it (wins over the task's)."""
 
-
-class Option(_Model):
-    id: Annotated[str, StringConstraints(min_length=1, max_length=80)]
-    label: Text
+    @property
+    def needs_comment(self) -> bool:
+        return self.comment_required or self.to == "@reject"
 
 
 # ── SLAs (#219) ─────────────────────────────────────────────────────────────
@@ -736,11 +755,11 @@ class _SlaModel(_Model):
 
 class DueField(_SlaModel):
     field: str
-    """A `date` field: the task is due on that date."""
+    """A `date` field: the task is due on that date, when the day ends (`Calendar.day_end`)."""
 
 
 def _escalate_tag(v: Any) -> str | None:
-    if v in ("next_level", "initiator", "holders_manager"):
+    if v in ("next_level", "initiator", "holders_manager", "performer"):
         return v
     keys = (
         set(v)
@@ -762,6 +781,7 @@ EscalateTo = Annotated[
     Annotated[Literal["next_level"], Tag("next_level")]
     | Annotated[Literal["initiator"], Tag("initiator")]
     | Annotated[Literal["holders_manager"], Tag("holders_manager")]
+    | Annotated[Literal["performer"], Tag("performer")]
     | Annotated[DeptLevel, Tag("DeptLevel")]
     | Annotated[RolePerformer, Tag("RolePerformer")]
     | Annotated[FieldPerformer, Tag("FieldPerformer")],
@@ -770,7 +790,26 @@ EscalateTo = Annotated[
         custom_error_type="escalate_to",
         custom_error_message=(
             'escalate to "next_level", "initiator", "holders_manager", {department, level}, '
-            "{role: <key>} or {from_field: <user field>}"
+            '{role: <key>} or {from_field: <user field>}; "performer" with action notify'
+        ),
+    ),
+]
+
+
+def _top_level_tag(v: Any) -> str | None:
+    tag = _escalate_tag(v)
+    return tag if tag in ("holders_manager", "DeptLevel", "RolePerformer") else None
+
+
+TopLevelTo = Annotated[
+    Annotated[Literal["holders_manager"], Tag("holders_manager")]
+    | Annotated[DeptLevel, Tag("DeptLevel")]
+    | Annotated[RolePerformer, Tag("RolePerformer")],
+    Discriminator(
+        _top_level_tag,
+        custom_error_type="top_level_to",
+        custom_error_message=(
+            'top_level_to is {role: <key>}, {department, level} or "holders_manager"'
         ),
     ),
 ]
@@ -803,14 +842,41 @@ class Escalation(_SlaTime):
     to: EscalateTo
     """`next_level`: the level above the performer's (each chain link's, for an approval).
     `holders_manager` (issue 256): the reporting manager of whoever holds the task then, added by
-    the worker."""
-    action: Literal["add", "reassign"] = "add"
-    """`add`: the target may also do the task. `reassign`: only the target may."""
+    the worker. `performer` (issue 516), with `notify` only: whoever holds the task, else those it
+    is offered to."""
+    top_level_to: TopLevelTo | None = None
+    """With `next_level` (issue 519): who it goes to from a step at its department's top level,
+    which has no level above: a role, a level, or the holder's manager. Needed there."""
+    action: Literal["add", "reassign", "notify"] = "add"
+    """`add`: the target may also do the task. `reassign`: only the target may. `notify` (issue
+    516): the target is told, once, and the step stays as it is."""
+    channel: Literal["email", "in_app"] | None = None
+    """With `notify`: how the target is told; unset: `in_app`."""
+
+    @property
+    def by_worker(self) -> bool:
+        """The worker does it once it is due, not a timer of the engine (issues 256 and 516)."""
+        return self.action == "notify" or self.to == "holders_manager"
 
 
 class Breach(_SlaTime):
-    do: Literal["approve", "reject", "send_back", "close_case"]
-    """On a task only `close_case`; on an approval, the outcome it takes."""
+    """What ends the step when it is late (`escalate` holds what happens to it before that)."""
+
+    do: Literal[
+        "approve", "reject", "send_back", "outcome", "end_stage", "reject_case", "close_case"
+    ]
+    """`approve`, `reject`: an approval's own outcomes. `send_back`: an approval's, or a task's to
+    an earlier step (`to`). `outcome`: a task's button (`outcome`) is taken, with its routes.
+    `end_stage`: ends the stage with the result `rejected`. `reject_case`, `close_case`: ends the
+    case as rejected or closed."""
+    to: str | None = None
+    """A task's `send_back`: the earlier task of the stage it goes back to, past its skip rule."""
+    outcome: Id | None = None
+    """`outcome`: the id of one of the task's `outcomes`."""
+    reason: Text | None = None
+    """Why, as the case's header and history show it, e.g. "No reply in 30 days"."""
+    sets_status: Id | None = None
+    """A key of the flow's `statuses`, set once this has happened; wins over the button's."""
 
 
 class Sla(_SlaModel):
@@ -944,6 +1010,9 @@ class ApprovalStep(_Model):
     """`all` and `at_least`: how many people decide."""
     k: Annotated[int, Field(ge=1, le=20)] | None = None
     """`at_least`: how many approvals are enough, at most `of`."""
+    sla: Sla | None = None
+    """This step's own deadline settings (issue 519), instead of all of the approval's `sla`; unset:
+    the approval's. An empty one: no deadline."""
 
 
 class RejectTo(_Model):
@@ -962,23 +1031,38 @@ class Approval(_Model):
     allow_reject: bool = True
     reject_reasons: list[Option] = []
     """Reasons an approver picks one of when rejecting (with a comment); none: just the comment."""
-    on_reject: Literal["close_case", "end_stage"] | RejectTo = "close_case"
-    """What a reject does (#216): `close_case` ends the whole case; `end_stage` ends this stage
-    with the result `rejected` (later stages decide with `run_if`); `{to: <task>}` sends it back
-    to a task of the stage."""
+    on_reject: Literal["reject_case", "close_case", "end_stage"] | RejectTo = "reject_case"
+    """What a reject does (#216): `reject_case` (issue 552; the default since v8, `close_case`
+    before) ends the whole case as rejected; `close_case` ends it as closed, a neutral stop;
+    `end_stage` ends this stage with the result `rejected` (later stages decide with `run_if`);
+    `{to: <task>}` sends it back to a task of the stage."""
+    if_reopened: Literal["re_approve", "keep"] = "re_approve"
+    """What happens to an approval already given when a repair reopens the step, or an earlier one
+    it follows (issue 550): `re_approve` asks for it again; `keep` lets it stand. A repair of the
+    whole stage always asks again."""
     sla: Sla | None = None
-    """Applies to every approval step of the chain (#219)."""
+    """Applies to every approval step of the chain (#219) without an `sla` of its own."""
     sets_status: ApprovalStatuses | None = None
+
+    def sla_of(self, step: ApprovalStep) -> Sla | None:
+        """The deadline settings `step` of the chain runs with (issue 519)."""
+        return self.sla if step.sla is None else step.sla
 
 
 class Route(_Model):
     when: Rule
     to: str
+    """A task id in the same stage, or an ending as a button's (issue 495): `@reject`, `@close` or
+    `@end`."""
     label: Text
+    """With `@reject` it is why the case was rejected, as its people read it: nobody is asked."""
     outcome: Id | None = None
     """The decision button this route follows (issue 496): once it is chosen, its routes are tried
     in order, and when none holds the case goes where the button leads. Required on a task with
     `outcomes`, not allowed on one without."""
+    sets_status: Id | None = None
+    """With `@reject` or `@close`: a key of the flow's `statuses` the case then shows (wins over the
+    button's and the task's)."""
 
 
 class Task(_Model):
@@ -988,6 +1072,10 @@ class Task(_Model):
     form: str | None = None
     show: list[str] = []
     """Read-only fields from earlier steps shown on this task."""
+    show_unfilled: list[str] = []
+    """Those of `show` that may not be filled yet when this step opens, e.g. by a step of a stage
+    still running beside (issue 483): each reads "Not filled yet" until it is. Without this,
+    `show` takes only fields filled before."""
     outcomes: list[Outcome] = []
     approval: Approval | None = None
     skip_if: Rule | None = None
@@ -1008,6 +1096,14 @@ class Task(_Model):
     its fields, `empty` nothing."""
     sets_status: Id | None = None
     """A key of the flow's `statuses`: the case shows it once the task completes (#231)."""
+    after: list["Trigger | AnyTrigger"] = []
+    """What this step waits for once the case gets to it (issue 548), as a stage's `after`: steps
+    or whole stages of the flow, its own stage's other steps too. The step before it in its lane
+    still comes first: steps that wait only for their own triggers go in lanes of their own. Not in
+    a for-each or a sub-flow, nor on a watch's, a cleanup or a broadcast step."""
+    if_not_met: "IfNotMet | None" = None
+    """What happens when a trigger in `after` can no longer be met, as a stage's: `skip` this step,
+    `start` it anyway, `wait` for someone to start it, or reject the case."""
 
 
 class Parallel(_Model):
@@ -1218,12 +1314,10 @@ StageItem = Annotated[
     | Annotated[RuleStep, Tag("RuleStep")],
     Discriminator(_stage_item_tag),
 ]
-for _m in (Parallel, Branch, Decision, ForEachBlock):
-    _m.model_rebuild()
 
 
 def _recipient_tag(v: Any) -> str | None:
-    if v in ("performer", "initiator"):
+    if v in ("performer", "initiator", "holders_manager"):
         return v
     keys = (
         set(v)
@@ -1244,6 +1338,7 @@ def _recipient_tag(v: Any) -> str | None:
 Recipient = Annotated[
     Annotated[Literal["performer"], Tag("performer")]
     | Annotated[Literal["initiator"], Tag("initiator")]
+    | Annotated[Literal["holders_manager"], Tag("holders_manager")]
     | Annotated[DeptLevel, Tag("DeptLevel")]
     | Annotated[RolePerformer, Tag("RolePerformer")]
     | Annotated[FieldPerformer, Tag("FieldPerformer")],
@@ -1251,8 +1346,8 @@ Recipient = Annotated[
         _recipient_tag,
         custom_error_type="recipient",
         custom_error_message=(
-            'notify "performer", "initiator", {department, level}, {role: <key>} '
-            "or {from_field: <user field>}"
+            'notify "performer", "initiator", "holders_manager", {department, level}, '
+            "{role: <key>} or {from_field: <user field>}"
         ),
     ),
 ]
@@ -1379,36 +1474,175 @@ StageIcon = Icon
 """A stage's icon: the shared list (kept as a name for S3-40's callers)."""
 
 
+TriggerNeeds = Literal["success", "ended"]
+
+IfReopened = Literal["keep_going", "pause", "restart"]
+"""What happens to a stage that has started when a repair reopens the step (or stage) it waited for
+(issue 550). `keep_going`: its steps go on and their holders are told. `pause`: they stay open, but
+can't be submitted until the trigger is met again. `restart`: its open steps are cancelled, and it
+starts again, with its earlier answers, once the trigger is met again."""
+
+
+class StageRef(_Model):
+    """A whole stage in another's `after`, saying what it needs (issue 546); its bare key is the
+    same as `needs: success`."""
+
+    stage: Id
+    needs: TriggerNeeds = "success"
+    """`success`: the stage completed. `ended`: it is over, however it went (completed, rejected
+    or skipped)."""
+    if_reopened: IfReopened | None = None
+    """What a repair back to that stage does to this one, once started (issue 550). Null: this
+    stage is cancelled and runs again after it; one with a gate of its own (it waits for a step or
+    an `any`, or has `if_not_met`) keeps going, as `keep_going`."""
+
+
 class StepRef(_Model):
     """A milestone (#409): a step of another stage of the flow, in a stage's `after`. The stage
     starts once the step has gone its normal way on (its approval chain passed); with `outcome`,
-    only when that outcome was chosen. Or once the step's stage has ended or was skipped: a
-    skipped, rejected or closed step doesn't hold the stage up for good."""
+    only when that outcome was chosen. A step in a for-each: once every item's has. When that can
+    no longer happen, the waiting stage's `if_not_met` says what does (issue 546)."""
 
     stage: Id
     step: Id
     outcome: Id | None = None
+    needs: TriggerNeeds = "success"
+    """`ended`: the stage also starts once the step's stage is over without it: a skipped or
+    rejected step holds nothing up."""
+    if_reopened: IfReopened | None = None
+    """What reopening that step does to this stage, once started (issue 550); null: `keep_going`."""
 
 
-def after_key(entry: "str | StepRef | Mapping[str, Any]") -> str:
-    """The stage an `after` entry waits on (a milestone's stage, for ordering): a stage key, a
-    `StepRef`, or a `StepRef` as JSON."""
+Trigger = str | StageRef | StepRef
+"""One stage or step an `after` waits for; a string is a stage's key."""
+
+
+class AnyTrigger(_Model):
+    """Several triggers in an `after`, of which some are enough (issue 547): `{any: [a, b]}`, any
+    one of them; `{any: [a, b, c], at_least: 2}`, two of them, whichever."""
+
+    any: list[Trigger] = Field(min_length=1, max_length=10)
+    at_least: Annotated[int, Field(ge=1)] = 1
+
+    @model_validator(mode="after")
+    def _enough(self) -> Self:
+        if self.at_least > len(self.any):
+            raise ValueError(f"`at_least` is {self.at_least}, of only {len(self.any)} triggers")
+        return self
+
+
+class NotMetReject(_Model):
+    """Reject the case when a trigger can no longer be met (issue 546)."""
+
+    reason: Text
+    """Why, as the case's people read it, e.g. "Legal didn't clear the title"."""
+    sets_status: Id | None = None
+    """A key of the flow's `statuses` the case then shows."""
+
+
+IfNotMet = Literal["skip", "start", "wait"] | NotMetReject
+
+for _m in (Task, Parallel, Branch, Decision, ForEachBlock, WatchThen, Watch):
+    _m.model_rebuild()
+
+
+def after_any(
+    entry: "Trigger | AnyTrigger | Mapping[str, Any]",
+) -> "tuple[list[Any], int] | None":
+    """An `after` entry's triggers and how many are enough (issue 547), as a model or as JSON; None
+    for one that is a single trigger."""
+    if isinstance(entry, AnyTrigger):
+        return list(entry.any), entry.at_least
+    if isinstance(entry, Mapping) and "any" in entry:
+        return list(entry["any"]), entry.get("at_least", 1)
+    return None
+
+
+def after_places(entries: "Iterable[Any]") -> "Iterator[tuple[tuple[str | int, ...], Any]]":
+    """Each trigger of an `after`, those inside an `any` too (issue 547), with where it is."""
+    for i, e in enumerate(entries):
+        if (found := after_any(e)) is None:
+            yield (i,), e
+        else:
+            yield from (((i, "any", n), x) for n, x in enumerate(found[0]))
+
+
+def after_triggers(entries: "Iterable[Any]") -> list[Any]:
+    """Every trigger of an `after`, those inside an `any` too (issue 547)."""
+    return [x for _, x in after_places(entries)]
+
+
+def after_key(entry: "Trigger | Mapping[str, Any]") -> str:
+    """The stage a trigger waits on (a milestone's stage, for ordering), as a model or as JSON."""
     if isinstance(entry, str):
         return entry
-    return entry.stage if isinstance(entry, StepRef) else str(entry["stage"])
+    return entry.stage if isinstance(entry, StageRef | StepRef) else str(entry["stage"])
 
 
-def after_keys(entries: "Iterable[str | StepRef | Mapping[str, Any]]") -> list[str]:
-    """The stages an `after` waits on, a milestone as its stage (#409): for ordering only."""
-    return [after_key(e) for e in entries]
+def after_keys(entries: "Iterable[Trigger | AnyTrigger | Mapping[str, Any]]") -> list[str]:
+    """The stages an `after` waits on, a milestone as its stage (#409), and each of an `any`'s
+    (issue 547): for ordering only."""
+    return [after_key(e) for e in after_triggers(entries)]
 
 
-def after_words(entry: "str | StepRef | Mapping[str, Any]") -> str:
-    """An `after` entry in words: the stage key, or a milestone's "legal's sign_loi (signed)"."""
+def after_step(entry: "Trigger | Mapping[str, Any]") -> bool:
+    """Whether a trigger waits for a step (#409), not a whole stage."""
+    return isinstance(entry, StepRef) or (isinstance(entry, Mapping) and "step" in entry)
+
+
+def after_needs(entry: "str | Mapping[str, Any]", version: Any) -> TriggerNeeds:
+    """What a trigger of a stored release needs, by the release's `schema_version`: until
+    v9 (issue 546) every trigger was met by its stage's end too."""
+    if not isinstance(version, int) or version < 9:
+        return "ended"
+    if isinstance(entry, str):
+        return "success"
+    return "ended" if entry.get("needs") == "ended" else "success"
+
+
+def after_reopened(entry: "Trigger | Mapping[str, Any]") -> IfReopened | None:
+    """A trigger's own `if_reopened` (issue 550), as a model or as JSON; None when it says none."""
+    if isinstance(entry, StageRef | StepRef):
+        return entry.if_reopened
+    return entry.get("if_reopened") if isinstance(entry, Mapping) else None
+
+
+def enough_words(n: int) -> str:
+    """How many of an `any`'s triggers are enough (issue 547): "any of", "at least 2 of"."""
+    return "any of" if n == 1 else f"at least {n} of"
+
+
+def after_words(entry: "Trigger | AnyTrigger | Mapping[str, Any]") -> str:
+    """An `after` entry in words: the stage key, or a milestone's "legal's sign_loi (signed)";
+    `needs: ended` as "legal (however it ends)"; an `any` as "at least 2 of (a, b, c)"."""
+    if (found := after_any(entry)) is not None:
+        return f"{enough_words(found[1])} ({', '.join(map(after_words, found[0]))})"
     if isinstance(entry, str):
         return entry
-    ref = entry if isinstance(entry, StepRef) else StepRef.model_validate(entry)
-    return f"{ref.stage}'s {ref.step}" + (f" ({ref.outcome})" if ref.outcome else "")
+    ref = entry
+    if isinstance(ref, Mapping):
+        ref = (StepRef if after_step(ref) else StageRef).model_validate(ref)
+    late = "" if ref.needs == "success" else " (however it ends)"
+    again = f" ({ref.if_reopened} if reopened)" if ref.if_reopened else ""
+    if isinstance(ref, StageRef):
+        return ref.stage + late + again
+    words = f"{ref.stage}'s {ref.step}" + (f" ({ref.outcome})" if ref.outcome else "")
+    return words + (late and f" (or once {ref.stage} ends)") + again
+
+
+def gated(entry: "Stage | SubflowUse | Mapping[str, Any]") -> bool:
+    """Whether a flow's entry waits at a gate of its own (`after_<key>`) from the case's start,
+    as compiled: it waits for a step (#409) or for some of several triggers (issue 547), or says
+    what happens when a trigger fails (issue 546) or is reopened (issue 550). Read
+    from the entry alone, so it is right for a release of any schema version."""
+    if isinstance(entry, Mapping):
+        after, unmet = entry.get("after") or [], entry.get("if_not_met")
+    else:
+        after, unmet = entry.after, entry.if_not_met
+    return bool(after) and (
+        unmet is not None
+        or any(after_any(a) is not None or after_step(a) or after_reopened(a) for a in after)
+    )
 
 
 class Stage(_Model):
@@ -1419,23 +1653,35 @@ class Stage(_Model):
     icon: StageIcon | None = None
     """The stage's icon (S3-40), a Lucide name; null: a generic one."""
     department: str
-    after: list[str | StepRef] = []
-    """Stage keys of the same flow that must finish first; several = parallel join. A `StepRef`
-    (#409) waits only for one step of that stage."""
+    after: list[Trigger | AnyTrigger] = []
+    """What must happen first, all of it. A stage key: that stage of the same flow completed
+    (`{stage, needs: ended}`: it is over, however it went). A `StepRef` (#409) waits only for one
+    step of that stage. An `AnyTrigger` (issue 547) takes some of several: the stage starts once
+    enough of them are met, and only once; the others go on."""
+    if_not_met: IfNotMet | None = None
+    """What happens when a trigger in `after` can no longer be met (issue 546), e.g. its step was
+    skipped or its stage rejected. `skip`: this stage is skipped, once each stage it waits on is
+    over or its trigger met (an `any`: as soon as it is met, or too few of it are left); the stages
+    after it follow their own triggers. `start`: it starts anyway. `wait`: it waits, on Needs
+    attention, until someone starts it or the trigger is met after all. `{reason, sets_status}`: the
+    case is rejected. Required when a trigger can fail.
+    A `run_if` that doesn't hold once the triggers are met counts as not met too (issue 483); only
+    with `start` it skips the stage, as without an `if_not_met`."""
     tasks: list[StageItem]
     """Its steps, in order. Empty only in a draft (issue 536): Publish refuses a stage with none."""
     sla_days: Annotated[int, Field(ge=1)] | None = None
     """Days a case may spend in this stage; longer shows it as overdue (S2-29)."""
     run_if: Condition | None = None
     """The stage runs only when this holds (#216); else it is skipped (result `skipped`) and its
-    successors go on. Null: always."""
+    successors go on, unless `if_not_met` says to wait or to reject the case. It reads what the
+    steps in `after` filled and decided. Null: always."""
     sets_status: StageStatuses | None = None
     watch: list[Watch] = []
     """Watch rules while this stage runs (issue 249)."""
     cleanup: list[Task] = []
-    """Steps that undo this stage's work if the case closes (or is withdrawn) after the stage
-    finished, e.g. refund a deposit (issue 247). Each stage's steps run in order; the cleanup of
-    every finished stage opens at the same time, and the case ends once all are done. A stage
+    """Steps that undo this stage's work if the case closes (or is rejected or withdrawn) after the
+    stage finished, e.g. refund a deposit (issue 247). Each stage's steps run in order; the cleanup
+    of every finished stage opens at the same time, and the case ends once all are done. A stage
     still running at the close gets none; a stage an `end_stage` reject ended did finish, so it
     gets its cleanup; a stage that ran twice (moved back) gets it twice. A flow's own stages
     only, and a cleanup step can't close the case or end a stage."""
@@ -1454,8 +1700,11 @@ class SubflowUse(_Model):
     """The key of a `subflows` entry."""
     key: Id
     """What the flow's other stages put in `after`; also its call activity's name."""
-    after: list[str] = []
-    """Stage keys of the flow that must finish before the sub-flow starts."""
+    after: list[str | StageRef | AnyTrigger] = []
+    """The stages of the flow that must complete before the sub-flow starts; as a stage's, but
+    whole stages only."""
+    if_not_met: IfNotMet | None = None
+    """As a stage's."""
 
 
 def _stage_entry_tag(v: Any) -> str:
@@ -1508,10 +1757,13 @@ class StatusDef(_Model):
 
 NotifyOn = str
 """One of `task_assigned`, `approved`, `rejected`, `sent_back`, `stage_completed`, `case_completed`,
-`case_withdrawn`, `due_soon`, `escalated`, `step_taken`, `step_released`, `step_reassigned`,
-`help_asked`, `help_answered` or `status_changed:<key>` (checked in semantics). For the last five
-fixed ones `performer` is the person it happened to (issue 500): who held the step before, the
-colleague asked, or whoever asked them."""
+`case_rejected`, `case_closed`, `case_withdrawn`, `due_soon`, `overdue`, `deadline_action`,
+`escalated`, `step_taken`, `step_released`, `step_reassigned`, `help_asked`, `help_answered` or
+`status_changed:<key>` (checked in semantics). Issue 516: `overdue`, a step's due date passed;
+`deadline_action`, what a missed deadline did to a step, by itself (its `performer` is whoever held
+the step); `case_closed`, a step, a deadline or a person closed the case. For the last five fixed
+ones `performer` is the person it happened to (issue 500): who held the step before, the colleague
+asked, or whoever asked them."""
 
 TakenVisibleTo = Literal["previous_holder", "group"]
 """Who sees "Taken by <name>" on an open step (issue 500): whoever held it before, or the people it
@@ -1571,8 +1823,9 @@ class StartRule(_Model):
     """A step's only: how many of it may be open on the case at once; unset: one."""
 
 
-CaseState = Literal["open", "completed", "closed", "withdrawn", "archived"]
-"""A case's state, as a unique rule counts it. `closed`: rejected, or closed in a stage."""
+CaseState = Literal["open", "completed", "rejected", "closed", "withdrawn", "archived"]
+"""A case's state, as a unique rule counts it. `rejected`: a step or an approval rejected it (issue
+552); `closed`: it was closed."""
 
 
 class UniqueRule(_Model):
@@ -1585,7 +1838,7 @@ class UniqueRule(_Model):
     fields: list[str] = Field(min_length=1, max_length=5)
     """Together they are one value (address + city); it counts once every one is filled."""
     counts: list[CaseState] = Field(
-        default=["open", "completed", "closed", "withdrawn", "archived"], min_length=1
+        default=["open", "completed", "rejected", "closed", "withdrawn", "archived"], min_length=1
     )
     """The states in which another case still holds its value. Unset: all of them; only a case
     deleted for good gives its value back."""
@@ -1632,7 +1885,8 @@ class Flow(_Model):
     """Withdraw, hold and close a running case (issue 220, issue 526). Unset: none of them."""
     notify: list[NotifyRule] | None = None
     """Who hears about what (#231). Unset: the defaults (task assigned to its performer in the
-    app, approved and rejected to the initiator by email, escalated to its targets in the app; a
+    app, approved and rejected to the initiator by email, and so is a deadline that rejected the
+    case or pressed a button that ends it (issue 516), escalated to its targets in the app; a
     step taken, released or reassigned to whoever held it, help asked and answered to the other
     person, in the app: issue 500); `[]`: nobody. The case's history records them either way."""
     watch: list[Watch] = []
@@ -1788,11 +2042,12 @@ class ListSource(_Model):
     """A `lists` key: the pick is one of its active rows."""
 
 
-CaseState = Literal["open", "completed", "closed", "withdrawn"]
+CaseState = Literal["open", "completed", "rejected", "closed", "withdrawn"]
 """A case's state as its `case_status` says, as the cases list reads it (S3-56 review): `open`
-while it runs (on hold too), `completed` once its last stage is done, `closed` when a stage or an
-approval closed it (`@close`, a rejection), `withdrawn` when its initiator withdrew it (its own
-state, as on the cases list: a lookup to onboarded vendors asks for `completed` only)."""
+while it runs (on hold too), `completed` once its last stage is done, `rejected` when a step or an
+approval rejected it (issue 552), `closed` when one closed it (`@close`, `close_case`),
+`withdrawn` when its initiator withdrew it (its own state, as on the cases list: a
+lookup to onboarded vendors asks for `completed` only)."""
 
 
 class FlowSource(_Model):
@@ -2169,11 +2424,11 @@ class Checks(_Model):
 
 
 class WorkflowV1(_Model):
-    """One client's `workflow.json` (the class keeps its v1 name; documents are schema v7)."""
+    """One client's `workflow.json` (the class keeps its v1 name; documents are schema v9)."""
 
     model_config = ConfigDict(extra="forbid", use_attribute_docstrings=True, title="WorkflowV1")
 
-    schema_version: Literal[7]
+    schema_version: Literal[9]
     org: Org
     flows: list[Flow] = Field(min_length=1)
     subflows: dict[Id, Subflow] = {}

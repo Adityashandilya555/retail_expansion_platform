@@ -210,7 +210,7 @@ def test_a_rule_may_test_a_list_backed_select(doc: dict[str, Any]) -> None:
 
 def test_a_lookup_may_ask_for_withdrawn_cases(doc: dict[str, Any]) -> None:
     """S3-56 review: `withdrawn` is a case state of its own, as on the cases list."""
-    doc["fields"]["vendor"]["source"]["status"] = ["closed", "withdrawn"]
+    doc["fields"]["vendor"]["source"]["status"] = ["rejected", "closed", "withdrawn"]
     assert errors(doc) == []
-    doc["fields"]["vendor"]["source"]["status"] = ["rejected"]
+    doc["fields"]["vendor"]["source"]["status"] = ["archived"]
     assert errors(doc)

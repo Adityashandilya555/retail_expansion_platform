@@ -69,7 +69,8 @@ def test_the_4_and_5_example_asks_what_happens_to_b1_if_a1_is_skipped_or_rejecte
     assert "what happens to 'B1' if 'A1' or 'A2' is skipped or rejected?" in b1.ask
     assert "If 'B1' itself is rejected or can't be done" in b1.ask and "How long" in b1.ask
     assert "starts when 'A1' is approved and 'A2' is done" in b1.default
-    assert "If 'A1' is skipped, 'B1' starts anyway once 'Legal' ends" in b1.default
+    by_hand = "once 'Legal' ends 'B1' doesn't start by itself: someone has to start it"
+    assert f"If 'A1' is skipped, {by_hand}" in b1.default  # until `if_not_met` says otherwise
     assert "if it is rejected, the case closes and 'B1' never starts" in b1.default
     assert "'A2' is skipped" in b1.default and "nobody can reject it" in b1.default
     # a whole stage: its last steps, each lane's
@@ -81,7 +82,11 @@ def test_the_4_and_5_example_asks_what_happens_to_b1_if_a1_is_skipped_or_rejecte
 @pytest.mark.parametrize(
     ("on_reject", "b1", "a1"),
     [
-        ("end_stage", "'B1' starts anyway once 'Legal' ends", "it ends its stage"),
+        (
+            "end_stage",
+            "once 'Legal' ends 'B1' doesn't start by itself: someone has to start it",
+            "it ends its stage",
+        ),
         ({"to": "a1"}, "it goes back to be redone and 'B1' waits", "it goes back to be redone"),
     ],
 )
@@ -106,6 +111,31 @@ def test_steps_of_one_stage_and_a_button_that_closes() -> None:
     assert "if 'B5' is skipped" in found["step_c1"].ask and "C2" not in found["step_c1"].ask
     assert "'Failed' closes the case and 'C3' never starts" in found["step_c3"].default
     assert "'Failed' closes the case." in found["step_c2"].default
+
+
+def test_a_reject_of_the_whole_case_is_told_as_one() -> None:
+    """Issue 552: an approval's `reject_case`, and an `@reject` button."""
+    found = asked(four_and_five(approval=reviewed("reject_case")))
+    assert "Rejected, it rejects the case." in found["step_a1"].default
+    assert "if it is rejected, the case is rejected and 'B1' never starts" in (
+        found["step_b1"].default
+    )
+    failed = [{"id": "ok", "label": "OK"}, {"id": "no", "label": "Failed", "to": "@reject"}]
+    found = asked(one_stage(task("a", "A", outcomes=failed), task("b", "B")))
+    assert "'Failed' rejects the case." in found["step_a"].default
+    assert "can't fail" not in found["step_a"].default
+    assert "'Failed' rejects the case and 'B' never starts" in found["step_b"].default
+
+
+def test_a_route_to_an_ending_is_told() -> None:
+    """Issue 495: as a button's; one to a step isn't a failure."""
+    said = {"@reject": "rejects the case", "@close": "closes the case", "@end": "ends the stage"}
+    for to, does in said.items():
+        low = {"when": {"initiator_at_least": {"department": "admin", "level": 1}}, "to": to}
+        low["label"] = "Low"
+        found = asked(one_stage(task("a", "A", route=[low]), task("b", "B")))
+        assert f"'Low' {does}." in found["step_a"].default
+        assert f"'Low' {does}" in found["step_b"].default
 
 
 def test_a_deadline_that_closes_the_case_is_told() -> None:
@@ -160,7 +190,7 @@ def test_a_stage_that_waits_for_a_step_waits_longer_when_a_button_leaves_the_way
     doc = four_and_five()
     doc["flows"][0]["stages"] = [
         stage("legal", [], task("a", "A", outcomes=buttons), task("z", "Z")),
-        stage("b1", [{"stage": "legal", "step": "a"}], task("b1", "B1")),
+        stage("b1", [{"stage": "legal", "step": "a", "needs": "ended"}], task("b1", "B1")),
     ]
     assert validate(doc) == []
     assert "answered 'Stop', 'B1' waits until 'Legal' ends" in asked(doc)["step_b1"].default
@@ -169,11 +199,62 @@ def test_a_stage_that_waits_for_a_step_waits_longer_when_a_button_leaves_the_way
 def test_a_stage_that_waits_for_one_button_says_which() -> None:
     buttons = [{"id": "signed", "label": "Signed"}, {"id": "later", "label": "Later"}]
     doc = four_and_five(outcomes=buttons)
-    doc["flows"][0]["stages"][1]["after"][0]["outcome"] = "signed"
+    doc["flows"][0]["stages"][1]["after"][0] |= {"outcome": "signed", "needs": "ended"}
     assert validate(doc) == []
     b1 = asked(doc)["step_b1"].default
     assert "It starts when 'A1' is answered 'Signed' and 'A2' is done." in b1
     assert "answered otherwise, 'B1' waits until 'Legal' ends" in b1
+
+
+@pytest.mark.parametrize(
+    ("if_not_met", "says"),
+    [
+        ("skip", "'B1' is skipped"),
+        ("wait", "'B1' doesn't start by itself: someone has to start it"),
+        ({"reason": "No title"}, 'the case is rejected ("No title")'),
+    ],
+)
+def test_a_stage_says_what_a_failed_trigger_does(if_not_met: Any, says: str) -> None:
+    """Issue 546: as its `if_not_met` has it, for a step skipped or answered otherwise."""
+    buttons = [{"id": "signed", "label": "Signed"}, {"id": "later", "label": "Later"}]
+    doc = four_and_five(outcomes=buttons)
+    del doc["flows"][0]["stages"][2:]
+    b1 = doc["flows"][0]["stages"][1]
+    b1["after"][0]["outcome"] = "signed"
+    b1["if_not_met"] = if_not_met
+    assert validate(doc) == []
+    said = asked(doc)["step_b1"].default
+    says = f"once 'Legal' ends {says}"
+    assert f"skipped, {says}" in said and f"answered otherwise, {says}" in said
+    b1["if_not_met"] = "start"
+    assert "skipped, 'B1' starts anyway once 'Legal' ends" in asked(doc)["step_b1"].default
+
+
+def test_a_stage_that_needs_only_some_of_its_triggers_says_so() -> None:
+    """Issue 547."""
+    doc = four_and_five()
+    del doc["flows"][0]["stages"][2:]
+    b1 = doc["flows"][0]["stages"][1]
+    steps = [{"stage": "legal", "step": f"a{n}"} for n in (1, 2, 3)]
+    b1 |= {"after": [{"any": steps, "at_least": 2}], "if_not_met": "skip"}
+    assert validate(doc) == []
+    said = asked(doc)["step_b1"].default
+    assert "starts when at least 2 of these hold: 'A1' is done, 'A2' is done, 'A3' is done" in said
+    assert "the others can still start 'B1', and once too few are left 'B1' is skipped" in said
+    b1["after"] = [{"any": steps[:2]}]
+    assert "It starts when 'A1' is done or 'A2' is done" in asked(doc)["step_b1"].default
+
+
+def test_a_step_and_a_choice_with_its_whole_stage_are_told_apart() -> None:
+    """Issue 547: A1 is needed for sure; the whole of its stage is one of two."""
+    doc = four_and_five()
+    stages = doc["flows"][0]["stages"]
+    del stages[3:]
+    stages[1] |= {"after": [{"any": ["legal", "b2"]}, {"stage": "legal", "step": "a1"}]}
+    stages[1]["if_not_met"] = "skip"
+    assert validate(doc) == []
+    said = asked(doc)["step_b1"].default
+    assert "If 'A1' is skipped, once 'Legal' ends 'B1' is skipped" in said
 
 
 def one_stage(*steps: dict[str, Any], **more: Any) -> dict[str, Any]:
@@ -330,3 +411,12 @@ def test_every_part_of_the_schema_belongs_to_one_of_the_session() -> None:
     assert list(get_args(BriefPart))[: len(PARTS)] == list(PARTS)
     ids = [q.id for q in QUESTIONS]
     assert len(set(ids)) == len(ids) and all(q.ask and q.default for q in QUESTIONS)
+
+
+def test_an_approval_with_a_deadline_of_its_own_is_named() -> None:
+    """Issue 519."""
+    late = {"due": "P2D", "on_breach": {"after": "P1D", "do": "approve"}}
+    chain = reviewed("end_stage")
+    chain["chain"] = [{**chain["chain"][0], "sla": late}]
+    said = asked(one_stage(task("a", "A", approval=chain)))["step_a"].default
+    assert "Not approved in time by approval 1, it counts as approved." in said

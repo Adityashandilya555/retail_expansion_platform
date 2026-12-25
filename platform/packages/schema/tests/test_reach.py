@@ -169,6 +169,10 @@ def test_the_steps_a_watch_adds_and_a_cleanup_have_their_paths() -> None:
     ]  # fmt: skip
     del d["flows"][0]["controls"]  # nothing closes the case any more: no cleanup ever runs
     assert ids(d, "skip") == ["skip:extra:skipped", "skip:extra:done"]
+    # issue 552: a button that rejects the case ends it too
+    failed = [{"id": "ok", "label": "Ok"}, {"id": "no", "label": "Failed", "to": "@reject"}]
+    d["flows"][0]["stages"][1]["tasks"][0]["outcomes"] = failed
+    assert "skip:undo:done" in ids(d, "skip")
 
 
 def test_a_conditional_stage_of_a_subflow_is_proved_by_any_flow_using_it() -> None:
@@ -185,7 +189,8 @@ def test_a_conditional_stage_of_a_subflow_is_proved_by_any_flow_using_it() -> No
 def triggered(*tasks: Any, outcome: str | None = None, **source: Any) -> dict[str, Any]:
     """`fit` starts after step `sign` of `legal`."""
     ref = {"stage": "legal", "step": "sign"} | ({"outcome": outcome} if outcome else {})
-    return doc(stage("legal", *tasks, **source), stage("fit", task("build"), after=[ref]))
+    fit = stage("fit", task("build"), after=[ref], if_not_met="start")
+    return doc(stage("legal", *tasks, **source), fit)
 
 
 OPEN, NOT_MET = "trigger:main:fit:legal:sign:open", "trigger:main:fit:legal:sign:not_met"
@@ -249,7 +254,7 @@ def test_a_trigger_whose_stage_must_end_first_never_starts_beside_it() -> None:
     d = doc(
         stage("legal", task("sign", skip_if=over(9)), task("file")),
         stage("mid", task("m"), after=["legal"]),
-        stage("fit", task("build"), after=["mid", ref]),
+        stage("fit", task("build"), after=["mid", ref], if_not_met="start"),
     )
     assert ids(d, "trigger") == [NOT_MET]
 
@@ -403,7 +408,7 @@ def test_a_stage_that_cant_be_rejected_never_runs_its_rejected_branch() -> None:
     d = doc(
         stage("a", task("t", approval=approval())),
         stage("b", task("u", outcomes=[{"id": "x", "label": "X", "to": "@close"}]),
-              after=["a"], run_if=gone),
+              after=[{"stage": "a", "needs": "ended"}], run_if=gone),
     )  # fmt: skip
     assert ids(d, "stage", "outcome") == ["stage:main:b:skipped"]
     d["flows"][0]["stages"][0]["tasks"][0]["approval"]["on_reject"] = "end_stage"
@@ -416,7 +421,12 @@ def test_a_watch_of_a_stage_that_never_runs_ends_nothing() -> None:
     ends = {"key": "w", "when": over(5), "then": {"end_stage": True}}
     d = doc(
         stage("a", task("t"), run_if=over(0, "lt"), watch=[ends]),
-        stage("b", task("u"), after=["a"], run_if={"stage": "a", "is": "rejected"}),
+        stage(
+            "b",
+            task("u"),
+            after=[{"stage": "a", "needs": "ended"}],
+            run_if={"stage": "a", "is": "rejected"},
+        ),
     )
     assert ids(d, "stage") == ["stage:main:a:skipped", "stage:main:b:skipped"]
     d["flows"][0]["stages"][0]["run_if"] = over(5)
@@ -476,5 +486,5 @@ def test_a_draft_with_none_of_these_keeps_the_ids_it_had() -> None:
     lanes = {"key": "p", "lanes": [[task("a")], [task("b")]]}
     d = doc(stage("s", lanes, task("t", approval=approval())))
     assert set(ids(d)) - set(ids(d, "send_back")) == {
-        "flow:main:normal", "lane:main:s:p:0", "lane:main:s:p:1", "reject:t:close_case",
+        "flow:main:normal", "lane:main:s:p:0", "lane:main:s:p:1", "reject:t:reject_case",
     }  # fmt: skip

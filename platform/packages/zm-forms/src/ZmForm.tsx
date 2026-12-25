@@ -2,7 +2,7 @@ import { Alert, Anchor, Box, Button, CloseButton, Fieldset, Grid, Group, Input, 
 import { useForm, type UseFormReturnType } from "@mantine/form";
 import { numberFormat } from "@zm/ui";
 import { Suspense, lazy, useEffect, useId, useRef, useState, type FocusEvent, type ReactNode } from "react";
-import { ApprovalBar, type ApprovalChoices } from "./ApprovalBar";
+import { ApprovalBar, RejectButton, type ApprovalChoices } from "./ApprovalBar";
 import { CurrencyInput, describedBy } from "./CurrencyInput";
 import { ChecklistField, ComputedField, LineItemsField, startingRows, untouchedRowsDropped } from "./FieldTypes";
 import { addressText, rangeText, typedText, unitWord, type Address } from "./format";
@@ -538,6 +538,7 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
                 const type = caseData?.[k]?.type;
                 const unit = caseData?.[k]?.unit;
                 const file = isDocument(value) && files?.versions;
+                const late = value == null && caseData?.[k] && schema["x-zm-show-unfilled"]?.includes(k); // issue 483
                 return (
                   // a document takes the whole row, so its preview is readable
                   <div key={k} style={file ? { gridColumn: "1 / -1" } : undefined}>
@@ -545,7 +546,7 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
                       {label}
                     </Text>
                     <Box component="dd" m={0}>
-                      <Text size="sm">{typedText(type ? { "x-zm-type": type, "x-zm-unit": unit } : undefined, value) ?? display(value)}</Text>
+                      <Text size="sm">{late ? "Not filled yet" : typedText(type ? { "x-zm-type": type, "x-zm-unit": unit } : undefined, value) ?? display(value)}</Text>
                       {file && <FileVersions name={k} label={label} files={files} />}
                     </Box>
                   </div>
@@ -622,7 +623,9 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
             ) : approval ? (
               <ApprovalBar outcomes={outcomes} choices={approval} pending={pending} disabled={uploading > 0} onDecide={(o, reason) => void submit(o, reason)} />
             ) : (
-              outcomes.map((o, i) => (
+              outcomes.map((o, i) => o.reasons ? (
+                <RejectButton key={o.id} outcome={o} reasons={o.reasons} loading={pending === o.id} disabled={pending !== null || uploading > 0} onReject={(reason) => void submit(o.id, reason)} />
+              ) : (
                 <Button
                   key={o.id}
                   variant={i === 0 ? "filled" : isReject(o.id) ? "light" : "default"}
