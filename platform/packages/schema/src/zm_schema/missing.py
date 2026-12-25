@@ -11,18 +11,23 @@ what it says it fills."""
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+import itertools
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from functools import cached_property, lru_cache
 from typing import Any
 
+from pydantic import BaseModel
+
 from zm_schema import formula
-from zm_schema.conditions import NUMBER, TEXT, evaluate, fields_of, leaves
+from zm_schema.conditions import NUMBER, TEXT, FieldLeaf, evaluate, fields_of, leaves
 from zm_schema.errors import Error, join
 from zm_schema.models import (
     AllOf,
     AnyOf,
+    AnyTrigger,
     Condition,
     CountCondition,
     Decision,
@@ -50,15 +55,31 @@ from zm_schema.models import (
     SubflowUse,
     Task,
     TimeoutTo,
+    Trigger,
     WaitStep,
     WorkflowV1,
     after_key,
+    after_keys,
+    after_triggers,
+    after_words,
 )
-from zm_schema.semantics import Place, ancestors, stage_items, stage_tasks
+from zm_schema.reach import fallible
+from zm_schema.semantics import (
+    Place,
+    ancestors,
+    comes_after,
+    skips_unruled,
+    stage_items,
+    stage_tasks,
+    sure_stages,
+    sure_steps,
+)
 
 MAY_BE_EMPTY = ", which may be empty"
 SHOWN = 2
 """At most this many ways are named in a message."""
+CAME_WITHOUT = "the case came in without it"
+"""The way of a field a case placed past its first stages doesn't hold (issue 530)."""
 ROUNDS = 50
 """A stage's jumps settle in a few rounds; past this many the last one is used."""
 
@@ -259,6 +280,13 @@ class _Run:
     how -> the case then."""
     jumps: dict[tuple[str, str], dict[str, State]] = field(default_factory=dict)
     ends: list[tuple[State, str]] = field(default_factory=list)
+    won: list[tuple[State, str]] = field(default_factory=list)
+    """Those of `ends` that complete the stage."""
+
+
+def waiting(s: Stage | SubflowUse) -> list[Task]:
+    """The steps of a stage with a trigger of their own (issue 548)."""
+    return [t for t, _, _ in stage_tasks(s, "") if t.after] if isinstance(s, Stage) else []
 
 
 class _Check:
@@ -274,9 +302,31 @@ class _Check:
         self.flow = ""
         self.opened: dict[str, list[State]] = {}
         """Each step of the flow -> the case as it opens."""
+        self.won: dict[str, State] = {}
+        """Each stage -> the case once it completed (issue 546)."""
+        self.passed: dict[tuple[str, str | None], State] = {}
+        """Each step (with a button of its a stage waits for) -> the case once it has gone its
+        normal way on (issue 483); one in a for-each: as the block starts."""
+        self.sent: dict[str, State] = {}
+        """Each step -> the case once its form is sent."""
+        self.triggers = {
+            (a.step, a.outcome)
+            for f in doc.flows
+            for s in f.stages
+            for x in (s, *(waiting(s)))
+            for a in after_triggers(x.after)
+            if isinstance(a, StepRef) and a.outcome is not None
+        }
         self.asked = _asked(doc.model_dump(by_alias=True, exclude_none=True))
+        self.nobody: dict[str, dict[str, None]] = {}
+        """`without_holder`: a field the case came without -> the names of the steps it leaves
+        with nobody, in order."""
         self._pairs: dict[tuple[Fact, Fact], bool] = {}
         self._facts: dict[tuple[int, bool], list[Fact]] = {}
+
+    @cached_property
+    def fails(self) -> Callable[[Stage | SubflowUse, Trigger], bool]:
+        return fallible(self.doc)
 
     # ── rules ──
 
@@ -371,7 +421,9 @@ class _Check:
                 why += f" (and {len(whys) - SHOWN} more)"
         self.found[path] = (f"{reader} '{key}'{MAY_BE_EMPTY}: {why}{fix}", strict)
 
-    def who(self, st: State, key: str, path: str, reader: str, fix: str) -> None:
+    def who(self, t: Task, st: State, key: str, path: str, reader: str, fix: str) -> None:
+        if self.reporting and st.live and CAME_WITHOUT in st.ways.get(key, {}):
+            self.nobody.setdefault(key, {})[t.name] = None
         self._say(st, key, path, reader, f". {fix}", True)
 
     def rule(self, st: State, cond: Condition | None, path: str, name: str) -> None:
@@ -504,6 +556,9 @@ class _Check:
                 st = self.decision(it, p, st, run)
             elif isinstance(it, ForEachBlock):
                 done = self.walk(it.steps, join(p, "steps"), st, run)
+                for x, _, _ in stage_items(it.steps, "", Place(())):
+                    if isinstance(x, Task):
+                        self.passed |= {k: st for k in self.passed if k[0] == x.id}
                 self.rule(done, it.until, join(p, "until"), f"the until rule of '{it.key}'")
                 none = st  # a list with no item: a required multi_select has one
                 if self.types.get(it.for_each) == "multi_select":
@@ -596,34 +651,51 @@ class _Check:
             self.opened.setdefault(t.id, []).append(st)
         name = f"step '{t.id}'"
         for i, key in enumerate(t.show):
+            if key in t.show_unfilled:  # issue 483: it says so
+                continue
             self._say(st, key, join(p, "show", i), f"{name} shows", "", False)
         for attr, kind in (("from_field", FieldPerformer),
                            ("people_from_field", PeopleFromFieldPerformer)):  # fmt: skip
             if isinstance(t.performer, kind) and getattr(t.performer, "fallback", None) is None:
                 fix = "Fill it on every path, or give the performer a fallback (a level or a role)"
                 at = join(p, "performer", attr)
-                self.who(st, getattr(t.performer, attr), at, f"{name} is assigned from", fix)
+                self.who(t, st, getattr(t.performer, attr), at, f"{name} is assigned from", fix)
         if isinstance(t.priority, PriorityRule):
             at = join(p, "priority.when")
             self.rule(st, t.priority.when, at, f"the priority rule of {name}")
 
     def task(self, t: Task, p: str, st: State, run: _Run) -> State:
         name = f"step '{t.id}'"
-        st = self._arrive(st, "in", t.id, run)
+        came = st = self._arrive(st, "in", t.id, run)
+        st = self._triggered(t, st, run)
         self.rule(st, t.skip_if, join(p, "skip_if"), f"the skip rule of {name}")
         skipped = self.assume(st, t.skip_if) if t.skip_if is not None else None
         st = self._arrive(self.assume(st, t.skip_if, False), "do", t.id, run)
         self.reads(t, p, st)
-        st = self.fill(st, t.form, name).forget({f"outcome:{t.id}"})
+        opened, st = st, self.fill(st, t.form, name).forget({f"outcome:{t.id}"})
+        self.sent[t.id] = st
         ends: list[tuple[State, str]] = []
-        for o in t.outcomes:
-            took = self._result(st, OutcomeRule, {"outcome": {"task": t.id, "is": o.id}})
+        chosen: dict[str, list[tuple[State, str]]] = {}
+        pressed = [(o, st) for o in t.outcomes]
+        if t.sla is not None and (late := t.sla.on_breach) is not None:  # issue 516: no form sent
+            why = f"{name} passes its deadline"
+            left = _either([(opened.forget({f"outcome:{t.id}"}), why)], {*opened.ways, *st.ways})
+            pressed += [(o, left) for o in t.outcomes if late.outcome == o.id]
+            if late.to is not None:
+                self.jump(left, late.to, "do", name, "late", run)
+            elif late.do == "end_stage":
+                run.ends.append((self._ended(left, run.stage, "rejected"), why))
+        for o, sent in pressed:
+            took = self._result(sent, OutcomeRule, {"outcome": {"task": t.id, "is": o.id}})
             took = self._routed(t, p, took, run, o.id)
             if o.to is None:
                 ends.append((took, ""))
+                chosen.setdefault(o.id, []).append((took, ""))
             elif o.to == "@end":
                 took = self._ended(took, run.stage, "completed")
-                run.ends.append((took, f"stage '{run.stage}' ends early at {name}"))
+                over = (took, f"stage '{run.stage}' ends early at {name}")
+                run.ends.append(over)
+                run.won.append(over)
             elif not o.to.startswith("@"):  # the others end the case
                 self.jump(took, o.to, "in", name, f"'{o.label}'", run)
         if not t.outcomes:
@@ -632,7 +704,29 @@ class _Check:
         st = _either(ends) if ends else replace(st, live=False)
         if t.approval is not None:
             st = self.approval(t, p, st, run)
-        return st if skipped is None else _either([(st, ""), (skipped, f"{name} is skipped")])
+        self.passed[t.id, None] = st
+        reporting, self.reporting = self.reporting, False
+        for button in [b for b in chosen if (t.id, b) in self.triggers]:
+            took = _either(chosen[button])
+            if t.approval is not None:
+                took = self.approval(t, p, took, _Run(run.stage))
+            self.passed[t.id, button] = took
+        self.reporting = reporting
+        ways = [(st, "")] if skipped is None else [(st, ""), (skipped, f"{name} is skipped")]
+        if t.after and t.if_not_met == "skip":  # issue 548
+            ways.append((came, f"{name} is skipped, as what it waits for can't happen"))
+        return _either(ways) if len(ways) > 1 else st
+
+    def _triggered(self, t: Task, st: State, run: _Run) -> State:
+        """The case once a step's own triggers are met (issue 548), as `_ends` for a stage's: what
+        was filled by then too. Nothing more where it may start without them."""
+        by_key = {s.key: s for f in self.doc.flows if f.key == self.flow for s in f.stages}
+        found = [(a.stage, self._past(a, st, t)) for a in sure_steps(t)]
+        found += [(k, self.won[k]) for k in sure_stages(t) if k in self.won]
+        ends = [
+            x.forget(self.noisy - self._stage_writes(by_key[k])) for k, x in found if k in by_key
+        ]
+        return _together([st, *ends]) if ends else st
 
     def _routed(self, t: Task, p: str, st: State, run: _Run, button: str | None) -> State:
         """The jumps of the routes that follow `button` (issue 496; None: a step with none), and the
@@ -659,15 +753,15 @@ class _Check:
                 fix += (
                     ", or make it two approvals: this one `when` it is_set, a level's when it isn't"
                 )
-                self.who(here, a.from_field, join(at, "approver.from_field"),
+                self.who(t, here, a.from_field, join(at, "approver.from_field"),
                          f"{name} goes to the person in", fix)  # fmt: skip
             elif isinstance(a, ManagerApprover) and a.manager_of != "initiator":
                 if a.fallback is not None:
                     fix += " (its fallback is for a person with no manager)"
-                self.who(here, a.manager_of, join(at, "approver.manager_of"),
+                self.who(t, here, a.manager_of, join(at, "approver.manager_of"),
                          f"{name} goes to the manager of", fix)  # fmt: skip
             elif isinstance(a, RegionApprover):
-                self.who(here, a.region_from, join(at, "approver.region_from"),
+                self.who(t, here, a.region_from, join(at, "approver.region_from"),
                          f"{name} goes to the region in", fix)  # fmt: skip
             for to in [back] if isinstance(back, str) else back:
                 self.jump(here, to, "do", name, "sent back", run)
@@ -678,6 +772,10 @@ class _Check:
                 elif on == "end_stage":
                     why = f"stage '{run.stage}' ends early at step '{t.id}'"
                     run.ends.append((self._ended(here, run.stage, "rejected"), why))
+            sla = t.approval.sla_of(link)
+            if sla is not None and sla.on_breach is not None and sla.on_breach.do == "end_stage":
+                why = f"the approval of step '{t.id}' passes its deadline"
+                run.ends.append((self._ended(here, run.stage, "rejected"), why))
             if link.when is not None:
                 st = _either([(here, ""), (self.assume(st, link.when, False), "")])
         return st
@@ -695,7 +793,9 @@ class _Check:
     def stage(self, s: Stage, p: str, st: State) -> State:
         st = st.forget({f"stage:{s.key}"})
         self.rule(st, s.run_if, join(p, "run_if"), f"the run_if of stage '{s.key}'")
-        runs = self.assume(st, s.run_if)
+        waits = s.if_not_met == "wait" and bool(s.after)
+        # issue 483: someone may start a stage that waits although its rule doesn't hold
+        runs = st if waits else self.assume(st, s.run_if)
         reporting, self.reporting = self.reporting, False
         at, run = join(p, "tasks"), _Run(s.key)
         for _ in range(ROUNDS):  # a jump back changes what the steps before it start from
@@ -707,6 +807,7 @@ class _Check:
         run = _Run(s.key, run.jumps)
         done = self.walk(s.tasks, at, runs, run)
         ends = [(self._ended(done, s.key, "completed"), "")]
+        self.won[s.key] = _either([*ends, *run.won]).forget(self.writes(s.cleanup))
         ends += run.ends
         within = runs.forget(self.writes(s.tasks))
         for i, w in enumerate(s.watch):
@@ -718,7 +819,7 @@ class _Check:
                 self.task(w.then.add_step, join(p, "watch", i, "then.add_step"), fired, _Run(s.key))
         out = _either(ends)
         self.walk(s.cleanup, join(p, "cleanup"), out, _Run(s.key))
-        if s.run_if is None:
+        if s.run_if is None or not skips_unruled(s):
             return out
         skipped = self._ended(self.assume(st, s.run_if, False), s.key, "skipped")
         return _either([(out, ""), (skipped, f"stage '{s.key}' is skipped")])
@@ -742,15 +843,21 @@ class _Check:
     ) -> State:
         """The case once every one of `stages` is over. `rules`: the flow's own, for stages."""
         by_key = {s.key: (i, s) for i, s in enumerate(stages)}
-        order = {k: {after_key(a) for a in s.after} & set(by_key) for k, (_, s) in by_key.items()}
+        order = {k: set(after_keys(s.after)) & set(by_key) for k, (_, s) in by_key.items()}
+        # issue 547: a stage of an `any` may still run, or go on, beside the one waiting for it
+        sure = {
+            k: set(after_keys(a for a in s.after if not isinstance(a, AnyTrigger))) & set(by_key)
+            for k, (_, s) in by_key.items()
+        }
         before = {k: ancestors(order, k) for k in order}
         early = {r.opens.stage: r for r in rules if isinstance(r.opens, OpensStage)}
         # as compiled: a stage a rule may open waits for none, nor do those after it for its own
-        waits = {k: set() if k in early else deps for k, deps in order.items()}
+        waits = {k: set() if k in early else deps for k, deps in sure.items()}
         ended = {k: ancestors(waits, k) for k in order}
         changes = {k: self._stage_writes(s) for k, (_, s) in by_key.items()}
         came: dict[str, State] = {}
         out: dict[str, State] = {}
+        won: dict[str, State] = {}
         outer = self.noisy
         while ready := [k for k in by_key if k not in out and order[k] <= out.keys()]:
             for k in ready:  # none is ready in a cycle: the validator says so
@@ -759,13 +866,13 @@ class _Check:
                 loud = frozenset[str]().union(*(changes[x] for x in beside))
                 after = [x for x in beside if x not in before[k]]
                 # a milestone's stage (#409) goes on: only what it started from is there
-                ends = [
-                    came[after_key(a)] if isinstance(a, StepRef) else out[a]
-                    for a in s.after
-                    if after_key(a) in out
-                ]
+                ends = self._ends(s, came, out, won, failed=True)
                 here = _together(ends) if ends else start
-                came[k] = here.forget(frozenset[str]().union(*(changes[x] for x in after)))
+                stir = frozenset[str]().union(*(changes[x] for x in after))
+                unmet = here.forget(stir)
+                if ends and s.if_not_met not in ("start", "wait"):  # it opens only once all are met
+                    here = _together(self._ends(s, came, out, won))
+                came[k] = here.forget(stir)
                 if k in early:
                     soon = self.early(early[k], start, [out[x] for x in by_key if x in before[k]])
                     came[k] = _either([(came[k], ""), (soon.forget(loud), "")])
@@ -777,9 +884,117 @@ class _Check:
                     out[k] = self.stages(inner, join("subflows", s.use), came[k])
                 else:
                     out[k] = came[k]
+                won[k] = self.won[k] if isinstance(s, Stage) else out[k]
+                if s.if_not_met == "skip":
+                    skipped = self._ended(unmet, k, "skipped")
+                    out[k] = _either([(out[k], ""), (skipped, f"stage '{k}' is skipped")])
                 self.noisy = outer
-        last = [st for k, st in out.items() if not any(k in deps for deps in order.values())]
+        last = [st for k, st in out.items() if not any(k in deps for deps in sure.values())]
         return _together(last) if last else start
+
+    def flow_stages(
+        self,
+        stages: Sequence[Stage | SubflowUse],
+        p: str,
+        start: State,
+        rules: Sequence[StartRule],
+    ) -> None:
+        """`stages` of a flow. A step may wait for one of a stage looked at after its own (issue
+        548): first without reporting, until nothing more is known where each step goes on."""
+        self.won = {}
+        reporting, self.reporting = self.reporting, False
+        for _ in [t for s in stages for t in waiting(s)]:  # each round settles one at least
+            was = dict(self.passed), dict(self.won)
+            self.stages(stages, p, start, rules)
+            if was == (self.passed, self.won):
+                break
+        self.reporting = reporting
+        self.stages(stages, p, start, rules)
+
+    def _ends(
+        self,
+        s: Stage | SubflowUse,
+        came: Mapping[str, State],
+        out: Mapping[str, State],
+        won: Mapping[str, State],
+        *,
+        failed: bool = False,
+    ) -> list[State]:
+        """The case at each entry of `s`'s `after`: once it is met; `failed`: also once it can't
+        be. An `any` (issue 547) is met by whichever triggers are enough, and out of reach once too
+        many of those that can fail did: only what each such way fills is there. A stage that isn't
+        among these is behind the case (issue 530): it counts as met."""
+
+        def over(x: Trigger) -> State:  # its step may not have gone on (issue 483)
+            return (came if isinstance(x, StepRef) else out)[after_key(x)]
+
+        found = []
+        for a in s.after:
+            if not isinstance(a, AnyTrigger):
+                if after_key(a) in out:
+                    found.append(over(a) if failed else self._met(a, came, out, won))
+                continue
+            known = [x for x in a.any if after_key(x) in out]
+            each = [(after_words(x), self._met(x, came, out, won)) for x in known]
+            need = a.at_least - (len(a.any) - len(known))
+            if need <= 0:
+                continue
+            ways = list(itertools.combinations(each, need))
+            if failed:
+                lost = [(after_words(x), over(x)) for x in known if self.fails(s, x)]
+                ways += itertools.combinations(lost, len(a.any) - a.at_least + 1)
+            if ways:
+                found.append(_either([
+                    (_together([st for _, st in w]),
+                     f"stage '{s.key}' starts after {' and '.join(x for x, _ in w)}")
+                    for w in ways
+                ]))  # fmt: skip
+        return found
+
+    def _met(
+        self,
+        entry: Trigger,
+        came: Mapping[str, State],
+        out: Mapping[str, State],
+        won: Mapping[str, State],
+    ) -> State:
+        """The case once a trigger is met (issue 546). After a step: what was filled by then."""
+        k = after_key(entry)
+        if isinstance(entry, StepRef):
+            if entry.needs == "ended":
+                return came[k]
+            return self._past(entry, came[k])
+        return out[k] if getattr(entry, "needs", "success") == "ended" else won[k]
+
+    def _past(self, ref: StepRef, came: State, waiter: Task | None = None) -> State:
+        """The case once a step has gone on (issue 483): its stage hands over what it filled. A
+        step after it may fill a field again, and leave it empty, before this is read; not one that
+        comes only after `waiter`, a step that waits for it (issue 548)."""
+        st = self.passed.get((ref.step, ref.outcome))
+        stage = next((s for f in self.doc.flows if f.key == self.flow
+                      for s in f.stages if s.key == ref.stage), None)  # fmt: skip
+        items = list(stage_items(stage.tasks, "", Place(("",)))) if isinstance(stage, Stage) else []
+        found = next(((p, w) for it, p, w in items if getattr(it, "id", None) == ref.step), None)
+        if st is None or found is None or not isinstance(stage, Stage):
+            return came
+        at, place = found
+        mine = next(((p, w) for it, p, w in items if it is waiter), None)
+        later = [
+            it
+            for it, p, w in items
+            if not isinstance(it, Parallel | Decision | ForEachBlock)
+            and p != at
+            and not comes_after(at, place, p, w)
+            and not (mine and (it is waiter or comes_after(p, w, *mine)))
+        ]
+        later += [w.then.add_step for w in stage.watch if w.then.add_step is not None]
+        st = st.forget(self.writes(later))
+        ways = dict(st.ways)
+        for t in later:
+            if isinstance(t, Task) and t.id in self.sent:
+                for k in self.writes([t]) & ways.keys():
+                    ways[k] = {**self.sent[t.id].ways.get(k, {}), **ways[k]}
+        return replace(st, ways=ways)
 
     def _stage_writes(self, s: Stage | SubflowUse) -> frozenset[str]:
         if isinstance(s, Stage):
@@ -792,8 +1007,8 @@ class _Check:
         for fi, flow in enumerate(self.doc.flows):
             self.flow = flow.key
             start = self.fill(State({}), flow.start.form, "the start form")
-            self.opened = {}
-            self.stages(flow.stages, join("flows", fi), start, flow.start_rules)
+            self.opened, self.passed, self.sent = {}, {}, {}
+            self.flow_stages(flow.stages, join("flows", fi), start, flow.start_rules)
             for bi, b in enumerate(flow.broadcasts):
                 self.reads(b.step, join("flows", fi, "broadcasts", bi, "step"), start)
 
@@ -808,6 +1023,63 @@ def check(doc: WorkflowV1) -> tuple[list[Error], list[Error]]:
     for path, (message, always) in c.found.items():
         (errors if always or strict else warnings).append(Error(path, message))
     return errors, warnings
+
+
+def _tests(node: Any) -> Iterator[FieldLeaf]:
+    """Every rule part on a field's value anywhere in a document."""
+    if isinstance(node, FieldLeaf):
+        yield node
+    elif isinstance(node, BaseModel):
+        yield from _tests([getattr(node, k) for k in type(node).model_fields])
+    elif isinstance(node, dict | list):
+        for x in node.values() if isinstance(node, dict) else node:
+            yield from _tests(x)
+
+
+class Placed:
+    """Cases of a flow that start past some of its stages (issue 530): imported and sample ones."""
+
+    def __init__(self, doc: WorkflowV1, flow_key: str) -> None:
+        self.doc = doc
+        self.flow = next(f for f in doc.flows if f.key == flow_key)
+        self._types = {k: f.type for k, f in doc.fields.items()}
+        self._rules = list({f.key: f for leaf in _tests(doc) for f in facts(leaf, True)}.values())
+        # what an empty field can change: who does a step, a list's items, a rule or a total
+        self._counts = {
+            k for k, t in self._types.items() if t in ("user", "select", "multi_select")
+        }
+        self._counts |= {k for f in self._rules for k in f.reads}
+        for f in doc.fields.values():
+            with suppress(formula.FormulaError):
+                self._counts |= set().union(*formula.references(formula.parse(f.formula or "0")))
+        self._found: dict[frozenset[Any], dict[str, list[str]]] = {}
+
+    def without_holder(
+        self, done: Collection[str], values: Mapping[str, Any]
+    ) -> dict[str, list[str]]:
+        """Each field the case doesn't hold that would leave a step still to come with nobody to do
+        or approve it -> those steps' names. `done`: the flow's stages behind the case. A step with
+        a fallback, one its values skip and a field a later form asks for in time aren't named."""
+        held = {k: v for k, v in values.items() if v not in (None, "", [])}
+        known = set()
+        for f in self._rules:
+            with suppress(TypeError, ValueError):  # a value of the wrong type says nothing
+                known.add(replace(f, holds=evaluate(f.cond, held, self._types)))
+            known |= {is_empty(k) for k in f.reads if k not in held}
+        lacks = self._counts - held.keys()
+        key = frozenset([("done", k) for k in done] + [("lacks", k) for k in lacks] + list(known))
+        if key not in self._found:  # rows alike to every rule are looked at once
+            self._found[key] = self._look(set(done), lacks, frozenset(known))
+        return self._found[key]
+
+    def _look(self, done: set[str], lacks: set[str], known: Facts) -> dict[str, list[str]]:
+        c = _Check(self.doc)
+        c.reporting, c.flow = True, self.flow.key
+        start = State({k: {CAME_WITHOUT: known} if k in lacks else {} for k in self._types}, known)
+        ahead = [s for s in self.flow.stages if s.key not in done]
+        at = join("flows", self.doc.flows.index(self.flow))
+        c.flow_stages(ahead, at, start, self.flow.start_rules)
+        return {k: list(names) for k, names in c.nobody.items()}
 
 
 def missing_values(doc: WorkflowV1) -> list[Error]:

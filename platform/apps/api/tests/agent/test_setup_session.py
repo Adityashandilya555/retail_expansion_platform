@@ -240,7 +240,7 @@ def test_the_4_and_5_example_asks_about_b1_when_a1_fails(new: SimpleNamespace) -
     assert found["part"] == "tasks" and len(found["ask"]) == 9
     b1 = next(q for q in found["ask"] if q["id"] == "step_do_b1")
     assert "what happens to 'B1' if 'A1' or 'A2' is skipped or rejected?" in b1["ask"]
-    assert "'B1' starts anyway once 'Legal' ends" in b1["default"]
+    assert "once 'Legal' ends 'B1' doesn't start by itself" in b1["default"]  # issue 546
     # each has a default to accept, all in one message and one batch
     do(new, answers(**{q["id"]: ("default", q["default"]) for q in found["ask"]}))
     assert part(new)["part"] == "approvals"

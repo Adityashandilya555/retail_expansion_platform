@@ -5,8 +5,9 @@ import { stageIcon } from "./stageIcons";
 import { TONE_COLORS } from "./theme";
 
 export type StageState = "done" | "open" | "queued" | "closed" | "skipped" | "rejected";
-/** `short` and `icon` (S3-40): what the tracker shows; without them, the label and its state's icon. */
-export type Stage = { key: string; label: string; state: StageState; short?: string | null; icon?: string | null };
+/** `short` and `icon` (S3-40): what the tracker shows; without them, the label and its state's icon. `note`: a line
+ * under the name, e.g. what the stage waits for (issue 549); the compact bar leaves it out. */
+export type Stage = { key: string; label: string; state: StageState; short?: string | null; icon?: string | null; note?: string };
 
 const LOOK: Record<StageState, { icon: LucideIcon; color?: string; variant: "filled" | "light" }> = {
   done: { icon: Check, color: TONE_COLORS.success, variant: "filled" },
@@ -76,6 +77,11 @@ export function StageTracker({ stages, compact = false, label = "Stages" }: { st
                 <VisuallyHidden>{`: ${stage.state}`}</VisuallyHidden>
               </Text>
             </Group>
+            {stage.note && (
+              <Text size="xs" c="dimmed" mt={2}>
+                {stage.note}
+              </Text>
+            )}
           </Box>
         );
       })}

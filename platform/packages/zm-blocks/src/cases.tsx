@@ -33,16 +33,26 @@ export const STATUS: Record<CaseRow["status"], [StatusTone, string]> = {
 };
 
 type CaseEvent = CaseDetail["events"][number];
-/** Why a case was rejected (issue 552): "Rejected at Title check: Title not clear. Two owners". */
-export const rejectedText = (e: CaseEvent) => {
+/** Why a case was rejected (issue 552): "Rejected at Title check: Title not clear. Two owners"; with no step (issue 546),
+ * by a stage that can't start any more: "Rejected before Design: Title not clear". */
+export const rejectedText = (e: CaseEvent, stages: { key: string; name: string }[] = []) => {
   const why = [e.label, e.reason].filter(Boolean).join(". ");
-  return `Rejected at ${e.task_name ?? e.task}${why ? `: ${why}` : ""}`;
+  const before = stages.find((s) => s.key === e.stage)?.name ?? e.stage;
+  return `Rejected ${e.task ? `at ${e.task_name ?? e.task}` : `before ${before}`}${why ? `: ${why}` : ""}`;
 };
+
+/** What a stage that hasn't started still waits for (issue 549), on an open case's own page; undefined: nothing, or
+ * nobody told us. */
+export function waitsText(s: StageOut): string | undefined {
+  const left = s.state === "queued" ? (s.triggers ?? []).filter((t) => t.state !== "met") : [];
+  if (left.length === 0) return undefined;
+  return `Waits for ${left.map((t) => (t.state === "failed" ? `${t.waits_for} (can't happen any more)` : t.waits_for)).join(" and ")}`;
+}
 
 export const trackerStages = (stages: StageOut[], flow?: Flow): Stage[] =>
   stages.map((s) => {
     const own = flow?.stages.find((f) => f.key === s.key);
-    return { key: s.key, label: s.name, state: s.state, short: own?.short, icon: own?.icon };
+    return { key: s.key, label: s.name, state: s.state, short: own?.short, icon: own?.icon, note: waitsText(s) };
   });
 
 type Grouped = { via?: string | null; via_name?: string | null };
@@ -236,7 +246,7 @@ export function businessStatuses(c: CaseRow, flow: Flow | undefined, of?: string
   return c.status_label ? [c.status_label] : [];
 }
 
-/** Whole days since `at`, without the seconds the case stood still (archived while it ran, issue 555). */
+/** Whole days since `at`, without the seconds the case stood still (archived while it ran, issue 555, or on hold, issue 521). */
 export const daysSince = (at: string, paused = 0) => Math.floor((Date.now() - Date.parse(at) - paused * 1000) / 86_400_000);
 
 /** The open stage the case has run longer than its `sla_days` (S2-29), checking every open stage

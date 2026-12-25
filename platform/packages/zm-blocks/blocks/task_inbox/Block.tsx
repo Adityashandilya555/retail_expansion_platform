@@ -195,7 +195,7 @@ export function TaskInbox({ props, ui }: BlockProps) {
             </Text>
             <Group component="span" gap={4} wrap="nowrap" style={{ flexShrink: 0 }}>
               {label !== "Normal" && <StatusPill tone={PRIORITY_TONE[label]}>{label}</StatusPill>}
-              {t.due && <StatusPill tone={late ? "closed" : "queued"}>{late ? "Overdue" : `Due ${new Date(t.due).toLocaleDateString(undefined, { day: "numeric", month: "short" })}`}</StatusPill>}
+              {t.due && <StatusPill tone={late ? "closed" : "queued"}>{late ? "Overdue" : `Due ${dayText(t.due)}`}</StatusPill>}
             </Group>
           </Group>
           <Text span display="block" size="xs" c="dimmed">

@@ -22,6 +22,7 @@ from zm_api import (
     start_rules,
 )
 from zm_api.context import ClientCtx, Preview, UserId, Viewer, client_router
+from zm_api.triggers import TriggerOut
 
 routes = client_router()
 
@@ -45,8 +46,11 @@ class StageOut(_Model):
     via_name: str | None = None
     """That sub-flow's name: shown as a group label over its stages."""
     paused_seconds: int = 0
-    """How long the case stood still since the stage started (issue 555): leave it out of the days
-    in the stage."""
+    """How long the case stood still since the stage started, archived (issue 555) or on a hold that
+    pauses its clock (issue 521): leave it out of the days in the stage."""
+    triggers: list[TriggerOut] | None = None
+    """What the stage waits for, each `met`, `open` or `failed` (issue 549): only on the page of an
+    open case; null in a list."""
 
 
 class FieldOption(_Model):
@@ -204,7 +208,9 @@ class DecisionOut(_Model):
 class EventOut(_Model):
     kind: cases.EventKind
     """`stage_closed`: the case was closed in the stage, or the close cut it short. `rejected`
-    (issue 552): `task_name` rejected the case; `label` the reason picked, `reason` the comment."""
+    (issue 552): `task_name` rejected the case; `label` the reason picked, `reason` the comment.
+    With no task (issue 546), what `stage` waits for could no longer happen: `reason` says why.
+    `deadline_notice` (issue 516): a deadline told `to_name` that `task_name` is still open."""
     at: datetime
     stage: str | None = None
     task: str | None = None
@@ -220,7 +226,9 @@ class EventOut(_Model):
     asked (issue 500). `escalated`: whom it went to, by hand or, with nobody in `by`, by its SLA
     (issue 463); null when a field the user may not see names that person."""
     action: (
-        Literal["move", "skip", "reopen", "keep", "filled", "waived", "later_steps", "handover"]
+        Literal[
+            "move", "skip", "reopen", "step", "keep", "filled", "waived", "later_steps", "handover"
+        ]
         | None
     ) = None
     """`repaired`: what was done; `stage` is its target. `settled` (issue 367): the owner's choice
@@ -236,8 +244,17 @@ class EventOut(_Model):
     label: str | None = None
     old: JsonValue | None = None
     new: JsonValue | None = None
-    outcome: Literal["approve", "reject", "send_back", "close_case"] | None = None
-    """`sla_breach`: what the breach did."""
+    outcome: (
+        Literal[
+            "approve", "reject", "send_back", "outcome", "end_stage", "reject_case", "close_case"
+        ]
+        | None
+    ) = None
+    """`sla_breach`: what the breach did. `outcome`: it pressed the button in `label`. `reason`: the
+    one its rule gives."""
+    deadline: str | None = None
+    """What the system did by itself (`sla_breach`, `deadline_notice`, an `escalated` with nobody in
+    `by`): the deadline that caused it, e.g. "30 days after it was due" (issue 516)."""
     connector: Literal["done", "refused", "by_hand"] | None = None
     """`submitted` by a connector's step (issue 245), not a person's form: how it ended."""
 
@@ -416,28 +433,35 @@ async def get_case(code: str, ctx: ClientCtx, uid: Viewer) -> CaseDetail:
     )
 
 
+@routes.get("/cases/{code}/repair/steps")
+async def get_repair_steps(code: str, ctx: ClientCtx, uid: UserId) -> list[repair.RepairStepOut]:
+    """The steps a repair can reopen now, one by one. 403 unless the user may repair the case."""
+    return await repair.steps(ctx, uid, "client", code)
+
+
 @routes.get("/cases/{code}/repair/preview")
 async def preview_repair(
     code: str,
     ctx: ClientCtx,
     uid: UserId,
-    action: Literal["move", "skip", "reopen"],
+    action: repair.Action,
     stage: str,
     branches: Annotated[list[str] | None, Query()] = None,
+    step: str | None = None,
 ) -> repair.RepairPreviewOut:
-    """What a repair would cancel (open tasks) and start; changes nothing. 403 unless the user
-    may repair the case (the flow's `repair_by`), 409 when the case or stage isn't in a state
-    the action needs."""
-    return await repair.preview(ctx, uid, "client", code, action, stage, branches)
+    """What a repair would cancel (open tasks) and start, and who is told; changes nothing.
+    403 unless the user may repair the case (the flow's `repair_by`), 409 when the case, stage or
+    step isn't in a state the action needs."""
+    return await repair.preview(ctx, uid, "client", code, action, stage, branches, step)
 
 
 @routes.post("/cases/{code}/repair")
 async def post_repair(
     code: str, body: repair.RepairIn, ctx: ClientCtx, uid: UserId
 ) -> repair.RepairOut:
-    """Move the case to a stage, skip a running stage or reopen a closed case, with a reason that
-    the case's activity shows. 422 with the engine's message when it refuses, and nothing is
-    recorded."""
+    """Move the case to a stage, skip a running stage, reopen one step or reopen a closed case,
+    with a reason that the case's activity shows. 422 with the engine's message when it refuses,
+    and nothing is recorded."""
     return await repair.repair(ctx, uid, "client", code, body)
 
 

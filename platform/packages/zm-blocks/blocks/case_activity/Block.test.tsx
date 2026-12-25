@@ -51,6 +51,14 @@ test("issue 247: a finished stage's cleanup reads as its own start and end", asy
   expect(titles(await items())).toEqual(["Site created", "Cleanup of Legal started", "Cleanup of Legal done"]);
 });
 
+test("issue 550: a reopened step is named with its stage and the reason", async () => {
+  const repaired = sampleCase({
+    events: [{ kind: "repaired", at: "2026-10-19T09:00:00Z", stage: "legal", action: "step", label: "Sign LOI", reason: "Wrong rent" }],
+  });
+  drawPage(activityPage, { path: PATH, routes: { "GET /app/cases/MX-0001": () => repaired } });
+  expect(titles(await items())).toEqual(["Reopened Sign LOI in Legal: Wrong rent"]);
+});
+
 test.each(["light", "dark"] as const)("axe passes in %s", async (scheme) => {
   drawPage(activityPage, { path: PATH, routes, scheme });
   await items();
@@ -169,11 +177,36 @@ test("SLA: an SLA breach reads what it did: Auto-rejected after SLA, or Closed a
   expect(titles(await items())).toEqual(["Site created", "Auto-rejected after SLA: Legal approval", "Closed after SLA: Legal review"]);
 });
 
+test("issue 516: what a missed deadline did, by the system, with the deadline and the reason", async () => {
+  const step = { at: "2026-12-20T09:00:00Z", stage: "legal", task: "title_check", task_name: "Title check" };
+  const events = [
+    { ...step, kind: "deadline_notice", to_name: "the holder's manager", deadline: "when it was due" },
+    { ...step, kind: "escalated", action: "handover", to_name: "Legal · L3", deadline: "2 days after it was due" },
+    { ...step, kind: "sla_breach", outcome: "outcome", label: "Not clear", deadline: "5 days after it was due" },
+    { ...step, kind: "sla_breach", outcome: "reject_case", reason: "No reply in 30 days", deadline: "30 days after it was due" },
+  ];
+  drawPage(activityPage, { path: PATH, routes: { "GET /app/cases/MX-0001": () => sampleCase({ events: events as never }) } });
+  const shown = await items();
+  expect(titles(shown)).toEqual([
+    "Title check still open: the holder's manager told",
+    "Title check handed over automatically to Legal · L3",
+    "Answered “Not clear” after SLA: Title check",
+    "Case rejected after SLA: Title check. No reply in 30 days",
+  ]);
+  expect(shown[3]?.textContent).toContain("By the system, deadline 30 days after it was due");
+});
+
 test("issue 552: a rejected case reads where and why, with or without a reason", async () => {
   const rejected = { kind: "rejected", at: "2026-12-20T09:00:00Z", stage: "legal", task: "title_check", task_name: "Title check" };
   const events = [rejected, { ...rejected, label: "Title not clear", reason: "Two owners" }];
   drawPage(activityPage, { path: PATH, routes: { "GET /app/cases/MX-0001": () => sampleCase({ events: events as never }) } });
   expect(titles(await items()).sort()).toEqual(["Rejected at Title check", "Rejected at Title check: Title not clear. Two owners"]);
+});
+
+test("issue 546: a case rejected because a stage can't start any more reads which stage and why", async () => {
+  const events = [{ kind: "rejected", at: "2026-12-20T09:00:00Z", stage: "legal", reason: "Title not cleared" }];
+  drawPage(activityPage, { path: PATH, routes: { "GET /app/cases/MX-0001": () => sampleCase({ events: events as never }) } });
+  expect(titles(await items())).toEqual(["Rejected before Legal: Title not cleared"]);
 });
 
 test("issue 245: a connector's step says how it ended, not that someone submitted it", async () => {
