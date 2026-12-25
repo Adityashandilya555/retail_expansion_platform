@@ -41,7 +41,7 @@ from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import releases, secrets, tasks, uniques
+from zm_api import handovers, reassign, releases, secrets, tasks, uniques
 from zm_api.context import ClientContext, owner_router
 from zm_api.drafts import OwnedClient
 from zm_api.errors import (
@@ -252,7 +252,24 @@ async def deliver(
 ) -> UUID | None:
     """Save `values` as `by`'s submission for the event, then correlate its message to the case.
     The submission id, or None when nothing waited (the submission is gone again). 422 when
-    another case holds a unique value (#481); `who`: the person told, None for the system."""
+    another case holds a unique value (#481); `who`: the person told, None for the system.
+    `reassign.Busy` while someone else changes the case: one change of it at a time, so a
+    correction neither replaces these values unseen nor leaves the engine others (issue 477)."""
+    async with reassign.moving(ctx, case.id) as held:
+        within = handovers.on(ctx, held)
+        return await _deliver(within, case, event_key, values, by, source, who)
+
+
+async def _deliver(
+    ctx: ClientContext,
+    case: tasks.Case,
+    event_key: str,
+    values: Mapping[str, Any],
+    by: UUID,
+    source: str,
+    who: UUID | None,
+) -> UUID | None:
+    """`deliver` within `reassign.moving`, on its connection."""
     key = f"event:{event_key}"
     async with uniques.said(ctx, who, values), ctx.db.begin() as conn:
         await uniques._hold_case(conn, case.id)  # what the case has stays as `follow` reads it
@@ -358,7 +375,7 @@ async def receive(client: str, event: str, request: Request, response: Response)
     secret: `X-Zm-Signature: sha256=<HMAC-SHA256 of "<X-Zm-Timestamp>.<X-Zm-Delivery>.<body>",
     hex>` with a Unix `X-Zm-Timestamp` within five minutes, or `Authorization: Bearer <secret>`.
     `X-Zm-Delivery` names the delivery (else the body's SHA-256): sent again, it is ignored. 503:
-    the engine was unavailable, send it again."""
+    the engine was unavailable, or the case is being changed right now: send it again."""
     ctx = await request.app.state.resolver.resolve(client)
     if ctx is None:
         raise NotFound("No such client")
@@ -397,9 +414,11 @@ async def receive(client: str, event: str, request: Request, response: Response)
         return HookOut(status="duplicate")
     try:
         return HookOut(status=await settle(ctx, row, event, values, code))
-    except Exception:  # not settled: forget it, so the sender's retry isn't a duplicate
+    except Exception as e:  # not settled: forget it, so the sender's retry isn't a duplicate
         async with ctx.db.begin() as conn:
             await conn.execute(text("delete from app.events_inbox where id = :id"), {"id": row})
+        if isinstance(e, reassign.Busy):  # nothing wrong with the delivery: a sender retries a 503
+            raise ServiceUnavailable(e.detail) from None
         raise
 
 

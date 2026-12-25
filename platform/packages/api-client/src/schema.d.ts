@@ -1276,7 +1276,8 @@ export interface paths {
         /**
          * Get History
          * @description Who changed `field`, from what and when; without `field`, every field the user can see,
-         *     merged by time. 404 out of the user's scope, 403 for a field hidden from them.
+         *     merged by time. 404 out of the user's scope, 403 for a field hidden from them, or on no form
+         *     where the case page doesn't show it to them (`sections`).
          */
         get: operations["get_history_app_cases__code__history_get"];
         put?: never;
@@ -1712,16 +1713,18 @@ export interface paths {
         /**
          * Get Kpis
          * @description The active release's KPIs the user may see (each KPI's `visible_to`; without one, every
-         *     user), those named in `keys` only when given, over `range`: `12m` is this month and the 11
-         *     before, `8w` this week and the 7 before, months and weeks in `tz`, else the client's
+         *     user; one that reads a field, only who sees the field, and without the cases whose own release
+         *     hides it from them), those named in `keys` only when given, over `range`: `12m` is this month
+         *     and the 11 before, `8w` this week and the 7 before (a KPI's own `range` wins, but for its
+         *     series), months and weeks in `tz`, else the client's
          *     (`org.calendar.timezone`, DEFAULT_TIMEZONE unset). Over whose cases (`scope`) is what the
          *     client's `kpi_scope` allows, 403 otherwise: `viewer` (the default), `mine` only, the cases the
          *     user's scope admits (S3-D4), as their case list; `client`, every case only; `switchable`, any of
          *     `mine` (the default), `department` (the cases that reached one of the user's departments) and
-         *     `client`. A KPI's own `scope` pins it. Counts and durations only, from the client's stage
-         *     history, read at most once per 5 minutes per client and cut to the user on every request:
-         *     nothing of one user's is kept. Under a preview token (S2-08): the draft's KPIs over the mock
-         *     cases' history (S3-42), cut to the persona as its case list is.
+         *     `client`. A KPI's own `scope` pins it. Counts, durations and totals only, from the client's
+         *     stage history and the fields its KPIs name, read at most once per 5 minutes per client and cut
+         *     to the user on every request: nothing of one user's is kept. Under a preview token (S2-08): the
+         *     draft's KPIs over the mock cases' history (S3-42), cut to the persona as its case list is.
          */
         get: operations["get_kpis_app_kpis_get"];
         put?: never;
@@ -2485,7 +2488,7 @@ export interface paths {
          *     secret: `X-Zm-Signature: sha256=<HMAC-SHA256 of "<X-Zm-Timestamp>.<X-Zm-Delivery>.<body>",
          *     hex>` with a Unix `X-Zm-Timestamp` within five minutes, or `Authorization: Bearer <secret>`.
          *     `X-Zm-Delivery` names the delivery (else the body's SHA-256): sent again, it is ignored. 503:
-         *     the engine was unavailable, send it again.
+         *     the engine was unavailable, or the case is being changed right now: send it again.
          */
         post: operations["receive_hooks__client___event__post"];
         delete?: never;
@@ -5206,12 +5209,6 @@ export interface components {
              */
             can_close: boolean;
             /**
-             * Can Correct
-             * @description The user may correct a submitted value: `POST /app/cases/{code}/fields/{field}/correct`.
-             * @default false
-             */
-            can_correct: boolean;
-            /**
              * Can Hold
              * @default false
              */
@@ -5322,7 +5319,10 @@ export interface components {
              * Sections
              * @description The start form of the newer of the active release and the case's own, as the user sees
              *     it, filled with the case's values; a removed field shows while the case has a value for it.
-             *     A value whose field that form no longer places comes last, in the section `_other`.
+             *     Then what each step filled in, in a section `step.<task id>` (issue 476), a field on two forms
+             *     once. A value whose field none of them places comes last, in the section `_other`: one that is
+             *     on no form at all (a connector or an event wrote it) only for a client admin, or when the case
+             *     page has a `case_fields` block that names `_other`.
              */
             sections: components["schemas"]["SectionOut"][];
             /** Stages */
@@ -6034,8 +6034,9 @@ export interface components {
             cleaning: boolean;
             /**
              * Cleanup
-             * @description The finished stages whose clean-up steps would run first; one that finished more than once
-             *     says how often (`BD (2 times)`), as its steps run for each.
+             * @description The stages whose clean-up steps would run first: finished, or with a step done that one of
+             *     them undoes. One that finished more than once says how often (`BD (2 times)`), as its steps run
+             *     for each.
              */
             cleanup: string[];
             /**
@@ -6209,7 +6210,8 @@ export interface components {
         CorrectionPreviewOut: {
             /**
              * Already Ran
-             * @description Names of the finished stages whose routing read the field.
+             * @description Names of the stages a rule of which already went by the old value: finished ones, those it
+             *     skipped, and an open one past such a rule.
              */
             already_ran: string[];
             /**
@@ -7044,6 +7046,12 @@ export interface components {
         };
         /** FieldOut */
         FieldOut: {
+            /**
+             * Can Correct
+             * @description The user may correct this value: `POST /app/cases/{code}/fields/{field}/correct`.
+             * @default false
+             */
+            can_correct: boolean;
             /** Key */
             key: string;
             /**
@@ -7051,6 +7059,12 @@ export interface components {
              * @description The label in the release the sections follow: a renamed field shows its new one.
              */
             label: string;
+            /**
+             * Named Only
+             * @description Set when the field is on no form and the user is no client admin: show it only in a block
+             *     whose `sections` names `_other`.
+             */
+            named_only?: boolean | null;
             /**
              * Property
              * @description The field's JSON-schema property in the case's own release (type, options, bounds), for an
@@ -7651,6 +7665,19 @@ export interface components {
             /** Removed */
             removed: string[];
         };
+        /** KpiGroupValue */
+        KpiGroupValue: {
+            /**
+             * Key
+             * @description The department's or the option's key, a status's or a reason's label (its key is its flow's
+             *     or its decision's own); null for the cases of none.
+             */
+            key: string | null;
+            /** Label */
+            label: string;
+            /** Value */
+            value: number;
+        };
         /** KpiPoint */
         KpiPoint: {
             /**
@@ -7659,8 +7686,11 @@ export interface components {
              * @description The first day of the month, or the Monday of the week, in the request's `tz`.
              */
             period: string;
-            /** Value */
-            value: number;
+            /**
+             * Value
+             * @description Null: an `average` with nothing to average then.
+             */
+            value: number | null;
         };
         /** KpiScopeIn */
         KpiScopeIn: {
@@ -7686,21 +7716,51 @@ export interface components {
         /** KpiValue */
         KpiValue: {
             /**
+             * Cases
+             * @description With `?cases=true`: the codes of the cases it counts that the user may see, for a list of
+             *     them; null for a duration.
+             */
+            cases?: string[] | null;
+            /**
              * Departments
              * @description `department` view: the names of the user's departments it is counted over.
              * @default []
              */
             departments: string[];
+            /**
+             * Field Unit
+             * @description The unit of a `number` or `computed` field, e.g. `sq_ft`.
+             */
+            field_unit?: string | null;
+            /**
+             * Flow
+             * @description The only flow it counts; null: every flow.
+             */
+            flow?: string | null;
+            /**
+             * Groups
+             * @description A KPI split by department, status, a select field or the reason picked (`by`): the value per
+             *     group as the cases stand now, the largest first. A case in two departments is in both.
+             * @default []
+             */
+            groups: components["schemas"]["KpiGroupValue"][];
             /** Key */
             key: string;
             /** Label */
             label: string;
             /**
+             * Others
+             * @description With `?cases=true`: how many more it counts (a wider `scope`'s, or deleted for good).
+             * @default 0
+             */
+            others: number;
+            /**
              * Previous
              * @description The same over the period before, of the same length: the months (or weeks) before the
              *     range, the last of them only as far as now is into the current one, so a partial month is
              *     compared with the same part of a month (for `open` and `overdue`: at that point). Null unless
-             *     the KPI compares (`compare: previous_period`).
+             *     the KPI compares (`compare: previous_period`), and for an `average` with nothing to average
+             *     then.
              */
             previous: number | null;
             /**
@@ -7723,8 +7783,9 @@ export interface components {
             scopes: ("mine" | "department" | "client")[];
             /**
              * Series
-             * @description One point per month or week of the range, oldest first, 0 where nothing happened; empty
-             *     unless the KPI has `per`. The last point is the current, partial, month or week.
+             * @description One point per month or week of the range, oldest first, 0 where nothing happened (an
+             *     `average`: null); empty unless the KPI has `per`. The last point is the current, partial,
+             *     month or week.
              */
             series: components["schemas"]["KpiPoint"][];
             /**
@@ -7737,18 +7798,22 @@ export interface components {
              * Type
              * @enum {string}
              */
-            type: "duration" | "count" | "open" | "overdue" | "stage_duration";
+            type: "duration" | "count" | "open" | "overdue" | "rejected" | "closed" | "stage_duration" | "sum" | "average";
             /**
              * Unit
+             * @description `sum` and `average`: what their field holds.
              * @enum {string}
              */
-            unit: "count" | "days";
+            unit: "count" | "days" | "number" | "currency" | "percent";
             /**
              * Value
-             * @description Over the range: cases (`count`), or days (`duration`, `stage_duration`, rounded to 0.1);
-             *     for `open` and `overdue`, how many are now.
+             * @description Over the range (the KPI's own `range` if it has one): cases (`count`; `rejected` and
+             *     `closed`, those that ended so), or days (`duration`, `stage_duration`, rounded to 0.1); for
+             *     `open` and `overdue`, how many are now; `sum` and `average`, of the field over the open
+             *     cases, or over those that reached the KPI's `to` in the range. Null: an `average` with nothing
+             *     to average (a `sum` of nothing is 0).
              */
-            value: number;
+            value: number | null;
         };
         /** LastRelease */
         LastRelease: {
@@ -14345,6 +14410,8 @@ export interface operations {
                 tz?: string | null;
                 /** @description mine, department or client; none: the client's default. */
                 scope?: ("mine" | "department" | "client") | null;
+                /** @description Also the cases each counts, to list them. */
+                cases?: boolean;
             };
             header?: never;
             path?: never;

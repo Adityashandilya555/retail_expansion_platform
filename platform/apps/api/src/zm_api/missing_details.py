@@ -575,7 +575,7 @@ async def submit(ctx: ClientContext, user_id: UUID, md_id: UUID, values: Mapping
     case_flow = tasks._flow(mine.workflow, r.flow)
     names = tasks.flow_routing_names(mine.routing_vars, case_flow) if case_flow else set()
     # one change of the case at a time (issue 477): a step under way is saved first
-    async with reassign.moving(ctx, case.id) as held:
+    async with reassign.moving(ctx, case.id) as held, uniques.reserving(held, case.id):
         ctx = handovers.on(ctx, held)
         async with uniques.said(ctx, user_id, merged):
             async with ctx.db.begin() as conn:  # what may refuse it, before the engine is touched
@@ -595,7 +595,6 @@ async def submit(ctx: ClientContext, user_id: UUID, md_id: UUID, values: Mapping
                     await _save(conn, case, md_id, user_id, merged)
             except BaseException:
                 await corrections._undo(ctx, done)
-                await corrections.unreserve(ctx, case.id)
                 raise
 
 
@@ -724,7 +723,10 @@ async def refuse_if_missing(
     if not rows or flow is None:
         return
     reads = {
-        s["key"]: corrections._rule_names([s.get("run_if"), s["tasks"]]) for s in flow["stages"]
+        s["key"]: corrections._rule_names(
+            [s.get("run_if"), s["tasks"]], workflow.get("rules") or {}
+        )
+        for s in flow["stages"]
     }
     every = set().union(*reads.values())
     if not any(_read_by(f, every) for r in rows for f in r.fields):

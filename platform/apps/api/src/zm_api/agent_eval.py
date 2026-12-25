@@ -77,7 +77,8 @@ A `path` picks values: `a.b` walks keys, `*` takes every value, `[]` every eleme
 `[k=v]`, `[k~regex]` (case-insensitive, any element when `k` is a list; no brackets in the regex)
 the elements that match; `&` joins conditions, `k` may be dotted. Besides the draft's own keys
 there are `_tasks` (every task, with `_flow`, `_stage`, `_chain` as `dept:level`, `initiator+N`,
-`field:<id>` or `role:<key>` strings and `_form_fields`), `_fields` (each field with its `key`
+`field:<id>` or `role:<key>` strings and `_form_fields`), `_cleanup` (the same for every clean-up
+step), `_fields` (each field with its `key`
 and `_new`, true when the start draft didn't have it), `_blocks` (`page`, `region`, `block`,
 `props`) and `_gaps` (what the draft is missing, #350: `rule`, `severity`, `path`, `message`,
 `tool`). A
@@ -345,7 +346,7 @@ def step_ids(doc: Doc) -> set[str]:
 
 
 def view(doc: Doc, start: Doc) -> Doc:
-    """`doc` with the derived keys a path can read (`_tasks`, `_fields`, `_blocks`, `_gaps`)."""
+    """`doc` with the derived keys a path can read (the module's docstring has them)."""
     fields = [
         {**f, "key": k, "_new": k not in start.get("fields", {})}
         for k, f in doc.get("fields", {}).items()
@@ -357,20 +358,21 @@ def view(doc: Doc, start: Doc) -> Doc:
             c.get("field") for s in form.get("sections", []) for r in s.get("rows", []) for c in r
         ]
         placed[name] = [by_key[k] for k in dict.fromkeys(keys) if k in by_key]
-    found = []
-    for flow in doc.get("flows", []):
-        for stage in flat_stages(doc, flow):
-            for task in tasks_in(stage.get("tasks")):
-                chain = (task.get("approval") or {}).get("chain", [])
-                found.append(
-                    {
-                        **task,
-                        "_flow": flow.get("key"),
-                        "_stage": stage.get("key"),
-                        "_chain": [_approver(link) for link in chain],
-                        "_form_fields": placed.get(task.get("form") or "", []),
-                    }
-                )
+
+    def steps(part: str) -> list[Doc]:
+        return [
+            {
+                **task,
+                "_flow": flow.get("key"),
+                "_stage": stage.get("key"),
+                "_chain": [_approver(k) for k in (task.get("approval") or {}).get("chain", [])],
+                "_form_fields": placed.get(task.get("form") or "", []),
+            }
+            for flow in doc.get("flows", [])
+            for stage in flat_stages(doc, flow)
+            for task in tasks_in(stage.get(part))
+        ]
+
     blocks = [
         {"page": p.get("key"), "region": r, "block": b.get("block"), "props": b.get("props", {})}
         for p in doc.get("apps", {}).get("pages", [])
@@ -378,7 +380,8 @@ def view(doc: Doc, start: Doc) -> Doc:
         for b in placed_blocks
     ]
     gaps = [g.as_dict() for g in coverage(doc)]
-    return {**doc, "_tasks": found, "_fields": fields, "_blocks": blocks, "_gaps": gaps}
+    derived = {"_tasks": steps("tasks"), "_cleanup": steps("cleanup")}
+    return {**doc, **derived, "_fields": fields, "_blocks": blocks, "_gaps": gaps}
 
 
 # --- grading -------------------------------------------------------------------------------------

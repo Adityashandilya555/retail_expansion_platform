@@ -25,6 +25,7 @@ import time
 from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 from uuid import UUID
 
@@ -32,7 +33,7 @@ import sentry_sdk
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
-from zm_api import connections, hooks, tasks
+from zm_api import connections, handovers, hooks, reassign, tasks
 from zm_api.context import ClientContext, PlatformRegistry, Resolver
 from zm_api.errors import ApiError, ServiceUnavailable
 from zm_api.operaton import OperatonError
@@ -75,13 +76,13 @@ class Parent:
 
 
 def transient(e: Exception) -> bool:
-    """An engine or database failure, which another try may get past; any other `ApiError` is the
-    request refused (400 from the engine, an unknown flow, a missing value)."""
+    """An engine or database failure, or a case someone else is changing, which another try may get
+    past; any other `ApiError` is the request refused (400 from the engine, an unknown flow, a
+    missing value)."""
     if isinstance(e, OperatonError):
         return e.upstream_status != 400
-    return isinstance(e, ServiceUnavailable | SQLAlchemyError | OSError) or not isinstance(
-        e, ApiError
-    )
+    again = ServiceUnavailable | reassign.Busy | SQLAlchemyError | OSError
+    return isinstance(e, again) or not isinstance(e, ApiError)
 
 
 def reason(e: Exception) -> str:
@@ -297,23 +298,23 @@ async def handle_connector(ctx: ClientContext, task: Mapping[str, Any]) -> str:
                 if it.get("on_error") is None:
                     raise Refused(str(e)) from e
                 run = connections.Run({}, connections.REFUSED, str(e))
-        try:
-            engine = await connections.save_run(
-                ctx, step.case, step.id, it, task["id"], step.system, run
-            )
-        except UniqueRefused as e:  # #481: what it returned is another case's, e.g. a vendor code
-            if it.get("on_error") is None or run.outcome != connections.DONE:
-                raise
-            run = connections.Run({}, connections.REFUSED, e.detail)
-            engine = await connections.save_run(
-                ctx, step.case, step.id, it, task["id"], step.system, run
-            )
-        if run.outcome == connections.REFUSED:
-            code = connector_error(it["connector"])
-            await ctx.operaton.external_bpmn_error(task["id"], WORKER_ID, code, run.comment or "")
-            return "sent_back"
-        await ctx.operaton.complete_external(task["id"], WORKER_ID, engine)
-        return outcome
+        # one change of the case at a time, up to the engine's part of it (issue 477)
+        async with reassign.moving(ctx, step.case.id) as held:
+            within = handovers.on(ctx, held)
+            save = partial(connections.save_run, within, step.case, step.id, it, task["id"])
+            try:
+                engine = await save(step.system, run)
+            except UniqueRefused as e:  # #481: what it returned is another case's (a vendor code)
+                if it.get("on_error") is None or run.outcome != connections.DONE:
+                    raise
+                run = connections.Run({}, connections.REFUSED, e.detail)
+                engine = await save(step.system, run)
+            if run.outcome == connections.REFUSED:
+                code, why = connector_error(it["connector"]), run.comment or ""
+                await ctx.operaton.external_bpmn_error(task["id"], WORKER_ID, code, why)
+                return "sent_back"
+            await ctx.operaton.complete_external(task["id"], WORKER_ID, engine)
+            return outcome
     except connections.Away as e:
         log.info("step %s: %s", task["activityId"], e, extra={"client": ctx.client.slug})
         return "away"

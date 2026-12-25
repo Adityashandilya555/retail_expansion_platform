@@ -47,7 +47,7 @@ from zm_api.auth import Membership
 from zm_api.context import ClientContext, ClientCtx, UserId, client_context
 from zm_api.errors import ApiError, Conflict, FormInvalid, NotFound, UnprocessableContent
 from zm_api.releases import ReleaseRow
-from zm_compiler.compile import GATE_TURN, milestone_flag, step_ref
+from zm_compiler.compile import GATE_TURN, UNDOABLE, cleanup_marks, milestone_flag, step_ref
 from zm_schema import picks
 from zm_schema.conditions import rows_vars
 from zm_schema.missing import Placed
@@ -312,14 +312,18 @@ def stage_tokens(
     sinks = [s["key"] for s in stages if not any(s["key"] in _edges(o) for o in stages)]
     if len(sinks) > 1 and any(k in now or k in later for k in sinks):
         before += ["join_end" for k in sinks if k in done]
+    # issue 525: registered at the process's start. Last: each ends at once
+    before += [f"{UNDOABLE}{s['key']}" for s in stages if cleanup_marks(s)]
     return before, done
 
 
 def done_marks(workflow: Mapping[str, Any], flow_key: str, done: Collection[str]) -> dict[str, Any]:
     """What a case started past its first stages holds of those `done`: their marks, and those of
-    the steps in them that other stages wait for (#409), which count as done well."""
+    the steps in them that other stages wait for (#409) or a clean-up undoes (issue 525), which
+    count as done well."""
     stages = flow_stages(workflow, flow_key)
     out: dict[str, Any] = {f"m_{k}": "done" for k in done}
+    out |= dict.fromkeys((m for s in stages if s["key"] in done for m in cleanup_marks(s)), "true")
     waits: list[Any] = [s for s in stages if gated(s)]
     waits += [t for _, ts in step_gates.waiting(workflow, flow_key).values() for t in ts]  # 548
     for e in (e for w in waits for e in after_triggers(w["after"])):
@@ -377,6 +381,7 @@ def flow_stages(workflow: Mapping[str, Any], flow_key: str) -> list[dict[str, An
             "after": s.get("after", []),
             "if_not_met": s.get("if_not_met"),
             "early": s["key"] in early,
+            "cleanup": s.get("cleanup"),
         }
         for s in flow["stages"]
     ]

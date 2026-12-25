@@ -6,6 +6,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 from collections.abc import Mapping, Sequence
+from itertools import combinations, product
 from typing import Any
 
 from zm_schema.errors import Error, join
@@ -92,6 +93,9 @@ class _Pairs:
             else:
                 continue
             cross([[s for s in items if s[1].startswith((f"{x}.", f"{x}["))] for x in parts])
+        for one in items:  # the case goes on past a side step as it opens
+            if _side(one[0]):
+                beside += [(one, x) for x in items if comes_after(x[1], x[2], one[1], one[2])]
         added = [[w] for w in (*watch_steps(st, p), *sent)]
         cross([items, *added])
         return [*items, *(w for one in added for w in one)], beside
@@ -134,6 +138,18 @@ class _Pairs:
             if at not in before[there] and there not in before[at]:
                 self.clash(a, b)
         return [x for one in steps.values() for x in one]
+
+    def cleanups(self, stages: Sequence[Stage | SubflowUse], p: str) -> None:
+        """Once the case closes and every other step is gone, the cleanup of each finished stage
+        opens at once (issue 247); one stage's steps run in order."""
+        each = [
+            [(c, join(p, "stages", i, "cleanup", n), Place(())) for n, c in enumerate(s.cleanup)]
+            for i, s in enumerate(stages)
+            if isinstance(s, Stage)
+        ]
+        for one, two in combinations(each, 2):
+            for a, b in product(one, two):
+                self.clash(a, b)
 
     def over(
         self,
@@ -208,15 +224,24 @@ class _Pairs:
         there = steps.get(before, [])
         found = set(self.over(own, steps, before, early))
         if not isinstance(trigger, StepRef):
-            return found | {(before, path) for _, path, _ in there}
+            return found | {
+                (before, path)
+                for x, path, _ in there
+                if not _side(x) or x.at_stage_end == "close"  # else open beyond its stage
+            }
         for ref in (s for s in there if getattr(s[0], "id", None) == trigger.step):
             found |= self.waited(own, steps, before, ref, early)
             found |= {(before, ref[1])} | {
                 (before, path)
-                for _, path, place in there
-                if comes_after(ref[1], ref[2], path, place)
+                for x, path, place in there
+                if not _side(x) and comes_after(ref[1], ref[2], path, place)
             }
         return found
+
+
+def _side(item: Any) -> bool:
+    """A step nothing waits for (issue 507): what comes after it may find it open still."""
+    return isinstance(item, Task) and not item.holds_stage
 
 
 def sure(at: str, path: str) -> bool:
@@ -232,6 +257,7 @@ def shared_fields(doc: WorkflowV1) -> list[Error]:
     for fi, flow in enumerate(doc.flows):
         p = join("flows", fi)
         pairs.stages(flow.stages, p, _early(flow), flow.broadcasts)
+        pairs.cleanups(flow.stages, p)
     return [Error(path, message) for (path, _), message in sorted(pairs.found.items())]
 
 

@@ -285,6 +285,34 @@ def test_a_cleanup_run_is_its_own_event_and_no_stage() -> None:
     assert states(cases.stage_states(STAGES, variables, runs))["bd_loi"] == "done"
 
 
+@pytest.mark.parametrize("ran", [True, False])
+def test_a_cleanup_shows_by_what_it_did_not_by_whether_its_stage_ran(ran: bool) -> None:
+    """Issue 525: one that names the steps it undoes runs at every close. An imported or moved
+    case's stage never ran here, and its refund still shows; one with nothing to undo doesn't."""
+    t = "2026-10-26T10:00:00.000+0000"
+    clean = {"startTime": t, "endTime": t, "canceled": False}
+    rows = [
+        *([call("legal", t, t), call("bd_loi", t, t)] if ran else []),
+        {**clean, "activityId": "cleanup-legal", "calledProcessInstanceId": "did"},
+        {**clean, "activityId": "cleanup-bd_loi", "calledProcessInstanceId": "idle"},
+        {**clean, "activityId": "cleanup-old", "calledProcessInstanceId": "idle"},  # names none
+    ]
+
+    async def history_activities(run: str, kind: str) -> list[dict[str, Any]]:
+        return [{"activityId": "refund"}] if (run, kind) == ("did", "userTask") else []
+
+    ctx = SimpleNamespace(operaton=SimpleNamespace(history_activities=history_activities))
+    stages = [
+        {"key": "legal", "cleanup": [{"id": "refund", "undoes": "pay"}]},
+        {"key": "bd_loi", "cleanup": [{"id": "cancel", "undoes": "order"}]},
+        {"key": "old", "cleanup": [{"id": "tidy"}]},
+    ]
+    kept = asyncio.run(cases.without_idle_cleanups(ctx, rows, stages))  # type: ignore[arg-type]
+    created = cases.Event("created", datetime.fromisoformat("2026-10-26T09:00:00.000+00:00"))
+    done = {e.stage for e in cases.events(created, kept, []) if e.kind == "cleanup_done"}
+    assert done == {"legal", "old"}
+
+
 def test_a_stage_a_repair_cancelled_is_not_also_closed() -> None:
     created = cases.Event("created", datetime.fromisoformat("2026-10-26T09:00:00.000+00:00"))
     t = "2026-10-26T10:00:00.000+0000"
@@ -369,6 +397,7 @@ def test_sections_show_only_what_the_level_sees() -> None:
             "type": "textarea",
             "value": "secret",
             "since": None,
+            "can_correct": False,
         }
     ]
     site = l1[0].fields[0]
@@ -1282,6 +1311,86 @@ def test_a_field_carries_its_property_from_any_form_of_the_release() -> None:
     assert by["photo"] is None
     [bare] = cases.sections(step, {"monthly_rent": 5}, labels, labels)
     assert all(f["property"] is None for f in bare.fields)
+
+
+def test_the_case_page_lists_what_each_step_filled_and_what_may_be_corrected() -> None:
+    """Issue 476: after the start form's sections, one per step with the fields it filled; a field
+    on two forms once, with the step that was done; the rest under Other details."""
+    kinds = {"site": "text", "rent": "currency", "utr": "text", "photo": "document", "erp": "text"}
+    defs = {k: {"label": k.title(), "type": t} for k, t in kinds.items()}
+
+    def form(*fields: str, **section: Any) -> dict[str, Any]:
+        return {
+            "schema": {"properties": {f: {"x-zm-type": kinds[f]} for f in fields}},
+            "layout": [{"key": "s", "title": "S", "rows": [[{"field": f}] for f in fields]}],
+        }
+
+    forms = {
+        "start:f": form("site"),
+        "draft": form("rent"),
+        "terms": form("site", "rent", "photo"),
+        "pay": form("utr"),
+        "blank": {"schema": {"properties": {}}, "layout": []},
+    }
+    names = {"draft": "Draft terms", "terms": "Agree terms", "pay": "Pay", "blank": "Sign"}
+    flow = {
+        "key": "f",
+        "stages": [{"key": "a", "tasks": [{"id": k, "name": n} for k, n in names.items()]}],
+        "broadcasts": [{"key": "b", "stages": ["a"], "step": {"id": "audit", "name": "Audit"}}],
+    }
+    steps = cases.step_forms(flow, forms, {}, set(), {"terms"})
+    assert [key for key, _, _ in steps] == ["terms", "draft", "pay", "blank"]
+    values = {"site": "Indiranagar", "rent": 5, "photo": None, "erp": "V-1"}
+    properties = cases.release_properties(forms)
+    found = cases.sections(
+        forms["start:f"], values, defs, defs, properties, steps=steps, correctable={"rent", "photo"}
+    )
+    assert [(s.key, s.title, [f["key"] for f in s.fields]) for s in found] == [
+        ("s", "S", ["site"]),
+        ("step.terms", "Agree terms", ["rent", "photo"]),
+        ("_other", "Other details", ["erp"]),
+    ]
+    # allowed, and a document is replaced through its slot instead
+    assert [f["key"] for s in found for f in s.fields if f["can_correct"]] == ["rent"]
+
+
+def test_a_field_on_no_form_is_told_from_one_a_form_holds() -> None:
+    """Issue 476: only what no form of the case's release, nor the start form shown, places."""
+    form = {"schema": {"properties": {"rent": {}}}, "layout": []}
+    drawn = {"schema": {"properties": {}}, "layout": [{"rows": [[{"field": "total"}]]}]}
+    wf = {"fields": dict.fromkeys(["rent", "total", "score"], {})}
+    assert cases.formless(wf, {"t": form}, drawn) == {"score"}
+    assert cases.formless(wf, {"t": form}, None) == {"total", "score"}
+
+
+def _page(sections: list[str] | None, **page: Any) -> dict[str, Any]:
+    props = {} if sections is None else {"sections": sections}
+    regions = {"overview": [{"block": "case_fields", "props": props}]}
+    return {"key": "p", "layout": "case", "flow": "f", "regions": regions} | page
+
+
+@pytest.mark.parametrize(
+    ("pages", "named"),
+    [
+        ([], False),
+        ([_page(None)], False),
+        ([_page(["_steps"])], False),
+        ([_page(["_steps", "_other"])], True),
+        ([_page(["_other"], flow="g")], False),
+        ([_page(["_other"], visible_to=["legal:2"])], False),  # not a page this user gets
+        ([_page(["_other"], visible_to=["role:cfo"])], True),
+        ([_page(None), _page(["_other"])], False),  # the shell draws the flow's first case page
+    ],
+)
+def test_other_details_is_named_by_the_users_own_case_page(pages: list, named: bool) -> None:
+    assert cases.names_other({"pages": pages}, "f", {"legal": 1}, {"cfo"}) is named
+
+
+def test_a_case_page_in_a_menu_the_user_doesnt_get_names_nothing_for_them() -> None:
+    nav = [{"page": "p", "label": "Cases", "visible_to": ["legal:2"]}]
+    ui = {"pages": [_page(["_other"])], "nav": nav}
+    assert not cases.names_other(ui, "f", {"legal": 1}, set())
+    assert cases.names_other(ui, "f", {"legal": 2}, set())
 
 
 def test_a_field_carries_its_unit_from_the_release() -> None:

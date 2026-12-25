@@ -12,7 +12,7 @@ import jwt
 import pytest
 from cryptography.fernet import Fernet
 
-from zm_api import handovers, reassign, secrets
+from zm_api import handovers, reassign, secrets, uniques
 from zm_api.registry import Client
 
 JWT_SECRET = "test-jwt-secret-0123456789abcdef0123456789abcdef"
@@ -34,6 +34,7 @@ def lock_free(monkeypatch: pytest.MonkeyPatch) -> None:
         yield None
 
     monkeypatch.setattr(reassign, "moving", moving)
+    monkeypatch.setattr(uniques, "reserving", moving)
     monkeypatch.setattr(handovers, "on", lambda ctx, held: ctx)
 
 

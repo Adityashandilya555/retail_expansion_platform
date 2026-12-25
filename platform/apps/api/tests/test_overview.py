@@ -424,9 +424,9 @@ def test_a_down_engine_is_red_on_screen_within_60_s() -> None:
 def test_a_client_whose_close_hangs_is_red_alone_and_frees_the_lock(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Its vault stalls on close: the request still answers within CLIENT_LIMIT, only that client
-    is red, and the next request gets through."""
-    monkeypatch.setattr(clients, "CLIENT_LIMIT", 0.2)
+    """Its vault stalls on close: the request still answers, only that client is red, and the next
+    request gets through."""
+    monkeypatch.setattr(clients, "CLOSE_TIMEOUT", 0.05)
     real = context.ClientContext.aclose
 
     async def aclose(self: context.ClientContext) -> None:
@@ -448,6 +448,140 @@ def test_a_client_whose_close_hangs_is_red_alone_and_frees_the_lock(
     monkeypatch.setattr(context.ClientContext, "aclose", real)
     world.now[0] += clients.OVERVIEW_TTL
     assert world.overview()["pilot-local"]["health"]["db"]["up"] is True  # lock released
+
+
+def test_a_client_cut_off_while_probing_doesnt_hold_the_answer_up_with_its_close(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue 561: CLIENT_LIMIT runs out while pilot-local's engine is still being probed, and its
+    vault then stalls on close too: the answer waits for neither."""
+    monkeypatch.setattr(clients, "CLIENT_LIMIT", 0.05)
+    world.engines["pilot-local"].hang = True
+
+    async def aclose(self: context.ClientContext) -> None:
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(context.ClientContext, "aclose", aclose)
+    started = time.perf_counter()
+    found = world.overview()
+    assert time.perf_counter() - started < 5
+    assert found["pilot-local"]["health"] == {
+        "operaton": {"up": False, "ms": None},
+        "db": {"up": False, "ms": None},
+    }
+
+
+@pytest.mark.parametrize("hangs_on", ["select 1", "app.users"])
+def test_a_vault_that_goes_silent_and_wont_close_doesnt_hold_the_answer_up(
+    world: World, monkeypatch: pytest.MonkeyPatch, hangs_on: str
+) -> None:
+    """Issue 561: the vault stops answering, and so does the clean-up of the query cut short, as
+    a real Postgres that goes silent does. Its dot follows `select 1` alone."""
+    monkeypatch.setattr(clients, "PROBE_TIMEOUT", 0.2)
+    monkeypatch.setattr(clients, "QUERY_TIMEOUT", 0.2)
+    pilot = world.vaults["pilot-local"]
+    real = pilot.execute
+
+    @asynccontextmanager
+    async def connect() -> AsyncIterator[Db]:
+        try:
+            yield pilot
+        finally:
+            await asyncio.sleep(30)
+
+    async def execute(statement: Any, params: Any = None) -> Result:
+        if hangs_on in str(statement):
+            await asyncio.sleep(30)
+        return await real(statement, params)
+
+    monkeypatch.setattr(pilot, "connect", connect)
+    monkeypatch.setattr(pilot, "execute", execute)
+    started = time.perf_counter()
+    found = world.overview()["pilot-local"]
+    assert time.perf_counter() - started < 5
+    assert found["health"]["db"]["up"] is (hangs_on != "select 1")
+    assert found["users"] is None and found["cases_in_progress"] is None
+
+
+def test_a_client_still_cleaning_up_after_its_last_check_gets_no_new_one(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """0advia on #609: a vault that stays silent collected one more task and connection with every
+    refresh. It shows as unreachable until the clean-up ends, or has gone on for too long."""
+    monkeypatch.setattr(clients, "PROBE_TIMEOUT", 0.05)
+    pilot, back = world.vaults["pilot-local"], asyncio.Event()
+    real = pilot.connect
+
+    @asynccontextmanager
+    async def silent() -> AsyncIterator[Db]:
+        pilot.queries += 1
+        try:
+            await asyncio.sleep(30)
+            yield pilot
+        finally:
+            await back.wait()
+
+    monkeypatch.setattr(pilot, "connect", silent)
+    ready = [world.rows["pilot-local"], world.rows["qsr-local"]]
+
+    async def refresh() -> list[bool]:
+        world.now[0] += clients.OVERVIEW_TTL
+        found = await asyncio.gather(*map(clients._bounded, ready))
+        return [c.health.db.up for c in found if c.health]
+
+    async def run() -> None:
+        assert await refresh() == [False, True]
+        held = len(clients._left)
+        assert held and pilot.queries == 1
+        for _ in range(3):
+            assert await refresh() == [False, True]
+        assert (len(clients._left), pilot.queries) == (held, 1)
+        world.now[0] += clients.CLEANUP_LIMIT  # it may never end: checked again
+        assert await refresh() == [False, True]
+        assert pilot.queries == 2
+
+        monkeypatch.setattr(pilot, "connect", real)
+        assert await refresh() == [False, True]  # back, but the last check isn't over yet
+        assert pilot.queries == 2
+        back.set()
+        await asyncio.wait({*clients._left})
+        await asyncio.sleep(0)
+        assert not clients._left
+        assert await refresh() == [True, True]
+
+    asyncio.run(run())
+
+
+def test_a_request_cut_short_at_any_point_closes_its_connection() -> None:
+    """Issue 561: also between the probe's end and the first read, when neither holds it."""
+    held: set[object] = set()
+
+    class Connection(Db):
+        async def __aenter__(self) -> "Connection":
+            held.add(id(self))
+            return self
+
+        async def __aexit__(self, *_: object) -> None:
+            held.discard(id(self))
+
+    async def cut_after(steps: int) -> bool:
+        db = SimpleNamespace(connect=lambda: Connection(users=(1, 0, 0)))
+        ctx: Any = SimpleNamespace(db=db, client=SimpleNamespace(slug="pilot-local"))
+        task = asyncio.create_task(clients._vault(ctx))
+        for _ in range(steps):
+            await asyncio.sleep(0)
+        done = task.done()
+        task.cancel()
+        await asyncio.wait({task})
+        while clients._left:
+            await asyncio.wait({*clients._left})
+        return done
+
+    steps = 0
+    while not asyncio.run(cut_after(steps)):
+        assert not held, steps
+        steps += 1
+    assert steps > 3 and not held
 
 
 def test_a_registry_that_doesnt_answer_is_503_and_frees_the_lock(
