@@ -20,6 +20,7 @@ from zm_schema import migrate
 from zm_worker import external_tasks
 
 from .test_people import workflow as people_workflow
+from .test_publish import vault_sql
 from .test_rule_people_integration import World, env, running  # noqa: F401
 from .test_sandbox_integration import engine  # noqa: F401 (autouse: the sandbox engine)
 from .test_tasks import Stack
@@ -141,9 +142,19 @@ def test_every_matching_row_counts(world: World) -> None:
         headers={**world.auth("asha"), "Idempotency-Key": code},
     )
     assert refused.status_code == 422, refused.text
-    # the case's history says where the value came from
-    found = world.get("asha", f"/app/cases/{code}/history")["entries"]
-    assert [e["new"] for e in found if e["field"] == "risk"] == [16]
+
+    # the case's history says where the value came from; on no form, it is the admin's to see (#476)
+    def told() -> list[Any]:
+        found = world.get("asha", f"/app/cases/{code}/history")["entries"]
+        return [e["new"] for e in found if e["field"] == "risk"]
+
+    assert told() == []
+    sql = "update app.users set is_client_admin = %s where id = %s"
+    vault_sql("pilot", sql, True, world.ids["asha"])
+    try:
+        assert told() == [16]
+    finally:
+        vault_sql("pilot", sql, False, world.ids["asha"])
 
 
 def test_one_matching_row_asks_for_its_licence_only(world: World) -> None:
