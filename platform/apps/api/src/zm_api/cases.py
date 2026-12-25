@@ -45,10 +45,11 @@ from zm_api.context import ClientContext
 from zm_api.errors import NotFound
 from zm_api.holders import Holder
 from zm_api.operaton import Json, time_of, time_or_none
+from zm_api.step_gates import waiting
 from zm_api.triggers import TriggerOut
 from zm_api.words import deadline_words
 from zm_compiler import ESCALATION_TASK
-from zm_compiler.compile import unruled_node
+from zm_compiler.compile import step_unmet, unruled_node
 from zm_schema import approvals as policy
 from zm_schema import flat_stages, group_id
 from zm_schema.blocks import blocks_in, stage_steps, steps_in, tasks_in
@@ -1278,7 +1279,8 @@ class Event:
     """`reassigned`: who holds it now. `help_asked`: the colleague asked; `help_answered`: who had
     asked (issue 500)."""
     action: str | None = None
-    """`repaired` (#243): `move`, `skip` or `reopen`; `stage` is its target. `reassigned`:
+    """`repaired` (#243): `move`, `skip`, `reopen` or `step`; `stage` is its target, and `label`
+    the step reopened (issue 550). `reassigned`:
     `later_steps` when its person field changed too (issue 499). `escalated` (issue 463):
     `handover` when a missed deadline gave the step to `to_name` alone."""
     reason: str | None = None
@@ -1304,7 +1306,8 @@ class Event:
     # `broadcast` names the broadcast in `label` and the stage it opened in
     # issue 552: `rejected`, a decision (or an approval's breach, with nobody in `by`) that
     # rejected the case: its step, the picked reason in `label`, the comment in `reason`; with no
-    # step, a stage's trigger that failed (issue 546), its `if_not_met`'s words in `reason`
+    # step, a stage's trigger that failed (issue 546), its `if_not_met`'s words in `reason`; those
+    # of a step's own trigger (issue 548) name that step, with nobody in `by`
     # #367: `settled`, the owner's choice for a case moved with changed decisions: `action` keep or
     # reopen, `label` the release it moved to, `stage` the one reopened, `reason` how that went
 
@@ -1394,6 +1397,39 @@ def trigger_rejection(
             if named == stage and isinstance(how, dict) and f"call_{x['key']}" not in ran:
                 at = max(time_of(a.get("endTime") or a["startTime"]) for a in activities)
                 return [Event("rejected", at, stage=stage, reason=how["reason"])]
+    return []
+
+
+async def step_rejection(
+    ctx: ClientContext,
+    workflow: Mapping[str, Any],
+    flow: Mapping[str, Any],
+    variables: Mapping[str, Any],
+    activities: list[Json],
+) -> list[Event]:
+    """`trigger_rejection` for a step's own trigger (issue 548): its stage ran, and its process
+    passed the step's `<step>__unmet`."""
+    ending, _, key = str(variables.get("case_status") or "").partition(":")
+    _, steps = waiting(workflow, flow["key"]).get(key, ({}, []))
+    how = {step_unmet(t["id"]): t for t in steps if isinstance(t.get("if_not_met"), dict)}
+    if ending not in ("rejected", "rejecting") or not how:
+        return []
+    runs = [a for a in activities if a.get("activityId") == f"call_{key}"]
+    run = runs[-1].get("calledProcessInstanceId") if runs else None
+    if not run:
+        return []
+    for a in await ctx.operaton.history_activities(str(run), "intermediateNoneThrowEvent"):
+        if (t := how.get(str(a["activityId"]))) and a.get("endTime") and not a.get("canceled"):
+            return [
+                Event(
+                    "rejected",
+                    time_of(a["endTime"]),
+                    stage=key,
+                    task=t["id"],
+                    task_name=t.get("name"),
+                    reason=t["if_not_met"]["reason"],
+                )
+            ]
     return []
 
 
@@ -1932,7 +1968,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
         repairs = (
             await conn.execute(
                 text(
-                    "select r.action, r.stage, r.reason, r.by_user, r.cancelled, r.at,"
+                    "select r.action, r.stage, r.step, r.reason, r.by_user, r.cancelled, r.at,"
                     " r.by_kind, b.name as by_name from app.case_repairs r"
                     " left join app.users b on b.id = r.by_user"
                     " where r.case_id = :c order by r.at, r.id"
@@ -2166,6 +2202,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
             ]
             + breaches
             + trigger_rejection(workflow, case.flow, variables, activities)
+            + await step_rejection(ctx, workflow, flow_def, variables, activities)
             + [
                 # who held the step and who holds it is the person field's value: only for a
                 # user who may see that field (the timeline carries no hidden value)
@@ -2247,6 +2284,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
                     by=r.by_user,
                     by_name=r.by_name or ("Owner" if r.by_kind == "owner" else None),
                     action=r.action,
+                    label=task_name(workflow, r.step) if r.step else None,
                     reason=r.reason,
                 )
                 for r in repairs

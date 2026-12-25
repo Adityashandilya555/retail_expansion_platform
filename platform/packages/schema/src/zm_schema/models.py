@@ -182,6 +182,12 @@ class Calendar(_Model):
     region_field: str | None = None
     """With regions set: a `select` field whose option ids are the region keys; a regional
     holiday then moves only the deadlines of cases in that region. None: company-wide only."""
+    day_end: Annotated[str, StringConstraints(pattern=r"^([01][0-9]|2[0-3]):[0-5][0-9]$")] = "23:59"
+    """Issue 515: when a deadline read from a date field ends on its day, in `timezone`, e.g.
+    "18:00"."""
+    date_on_day_off: Literal["next", "previous", "keep"] = "next"
+    """Issue 515: with `count: working`, where a deadline's date that is a day off goes: the working
+    day after it, the one before, or nowhere."""
 
 
 LANGUAGE_TAG = r"^[a-z]{2,3}(-[A-Z][a-z]{3})?(-([A-Z]{2}|[0-9]{3}))?$"
@@ -764,7 +770,7 @@ class _SlaModel(_Model):
 
 class DueField(_SlaModel):
     field: str
-    """A `date` field: the task is due on that date."""
+    """A `date` field: the task is due on that date, when the day ends (`Calendar.day_end`)."""
 
 
 def _escalate_tag(v: Any) -> str | None:
@@ -1045,6 +1051,10 @@ class Approval(_Model):
     before) ends the whole case as rejected; `close_case` ends it as closed, a neutral stop;
     `end_stage` ends this stage with the result `rejected` (later stages decide with `run_if`);
     `{to: <task>}` sends it back to a task of the stage."""
+    if_reopened: Literal["re_approve", "keep"] = "re_approve"
+    """What happens to an approval already given when a repair reopens the step, or an earlier one
+    it follows (issue 550): `re_approve` asks for it again; `keep` lets it stand. A repair of the
+    whole stage always asks again."""
     sla: Sla | None = None
     """Applies to every approval step of the chain (#219) without an `sla` of its own."""
     sets_status: ApprovalStatuses | None = None
@@ -1095,6 +1105,14 @@ class Task(_Model):
     its fields, `empty` nothing."""
     sets_status: Id | None = None
     """A key of the flow's `statuses`: the case shows it once the task completes (#231)."""
+    after: list["Trigger | AnyTrigger"] = []
+    """What this step waits for once the case gets to it (issue 548), as a stage's `after`: steps
+    or whole stages of the flow, its own stage's other steps too. The step before it in its lane
+    still comes first: steps that wait only for their own triggers go in lanes of their own. Not in
+    a for-each or a sub-flow, nor on a watch's, a cleanup or a broadcast step."""
+    if_not_met: "IfNotMet | None" = None
+    """What happens when a trigger in `after` can no longer be met, as a stage's: `skip` this step,
+    `start` it anyway, `wait` for someone to start it, or reject the case."""
 
 
 class Parallel(_Model):
@@ -1336,8 +1354,6 @@ StageItem = Annotated[
     | Annotated[RuleStep, Tag("RuleStep")],
     Discriminator(_stage_item_tag),
 ]
-for _m in (Parallel, Branch, Decision, ForEachBlock):
-    _m.model_rebuild()
 
 
 def _recipient_tag(v: Any) -> str | None:
@@ -1500,6 +1516,12 @@ StageIcon = Icon
 
 TriggerNeeds = Literal["success", "ended"]
 
+IfReopened = Literal["keep_going", "pause", "restart"]
+"""What happens to a stage that has started when a repair reopens the step (or stage) it waited for
+(issue 550). `keep_going`: its steps go on and their holders are told. `pause`: they stay open, but
+can't be submitted until the trigger is met again. `restart`: its open steps are cancelled, and it
+starts again, with its earlier answers, once the trigger is met again."""
+
 
 class StageRef(_Model):
     """A whole stage in another's `after`, saying what it needs (issue 546); its bare key is the
@@ -1509,6 +1531,10 @@ class StageRef(_Model):
     needs: TriggerNeeds = "success"
     """`success`: the stage completed. `ended`: it is over, however it went (completed, rejected
     or skipped)."""
+    if_reopened: IfReopened | None = None
+    """What a repair back to that stage does to this one, once started (issue 550). Null: this
+    stage is cancelled and runs again after it; one with a gate of its own (it waits for a step or
+    an `any`, or has `if_not_met`) keeps going, as `keep_going`."""
 
 
 class StepRef(_Model):
@@ -1523,6 +1549,8 @@ class StepRef(_Model):
     needs: TriggerNeeds = "success"
     """`ended`: the stage also starts once the step's stage is over without it: a skipped or
     rejected step holds nothing up."""
+    if_reopened: IfReopened | None = None
+    """What reopening that step does to this stage, once started (issue 550); null: `keep_going`."""
 
 
 Trigger = str | StageRef | StepRef
@@ -1553,6 +1581,9 @@ class NotMetReject(_Model):
 
 
 IfNotMet = Literal["skip", "start", "wait"] | NotMetReject
+
+for _m in (Task, Parallel, Branch, Decision, ForEachBlock, WatchThen, Watch):
+    _m.model_rebuild()
 
 
 def after_any(
@@ -1609,6 +1640,13 @@ def after_needs(entry: "str | Mapping[str, Any]", version: Any) -> TriggerNeeds:
     return "ended" if entry.get("needs") == "ended" else "success"
 
 
+def after_reopened(entry: "Trigger | Mapping[str, Any]") -> IfReopened | None:
+    """A trigger's own `if_reopened` (issue 550), as a model or as JSON; None when it says none."""
+    if isinstance(entry, StageRef | StepRef):
+        return entry.if_reopened
+    return entry.get("if_reopened") if isinstance(entry, Mapping) else None
+
+
 def enough_words(n: int) -> str:
     """How many of an `any`'s triggers are enough (issue 547): "any of", "at least 2 of"."""
     return "any of" if n == 1 else f"at least {n} of"
@@ -1625,23 +1663,25 @@ def after_words(entry: "Trigger | AnyTrigger | Mapping[str, Any]") -> str:
     if isinstance(ref, Mapping):
         ref = (StepRef if after_step(ref) else StageRef).model_validate(ref)
     late = "" if ref.needs == "success" else " (however it ends)"
+    again = f" ({ref.if_reopened} if reopened)" if ref.if_reopened else ""
     if isinstance(ref, StageRef):
-        return ref.stage + late
+        return ref.stage + late + again
     words = f"{ref.stage}'s {ref.step}" + (f" ({ref.outcome})" if ref.outcome else "")
-    return words + (late and f" (or once {ref.stage} ends)")
+    return words + (late and f" (or once {ref.stage} ends)") + again
 
 
 def gated(entry: "Stage | SubflowUse | Mapping[str, Any]") -> bool:
     """Whether a flow's entry waits at a gate of its own (`after_<key>`) from the case's start,
     as compiled: it waits for a step (#409) or for some of several triggers (issue 547), or says
-    what happens when a trigger fails (issue 546). Read from the entry alone, so it is right for a
-    release of any schema version."""
+    what happens when a trigger fails (issue 546) or is reopened (issue 550). Read
+    from the entry alone, so it is right for a release of any schema version."""
     if isinstance(entry, Mapping):
         after, unmet = entry.get("after") or [], entry.get("if_not_met")
     else:
         after, unmet = entry.after, entry.if_not_met
     return bool(after) and (
-        unmet is not None or any(after_any(a) is not None or after_step(a) for a in after)
+        unmet is not None
+        or any(after_any(a) is not None or after_step(a) or after_reopened(a) for a in after)
     )
 
 

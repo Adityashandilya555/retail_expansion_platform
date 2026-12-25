@@ -57,6 +57,11 @@ def steps_in(items: Iterable[Any] | None) -> Iterator[dict[str, Any]]:
             yield item
 
 
+def waiting_steps(stage: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The steps of a stage with a trigger of their own (issue 548)."""
+    return [t for t in tasks_in(stage.get("tasks")) if t.get("after")]
+
+
 def tasks_in(items: Iterable[Any] | None) -> Iterator[dict[str, Any]]:
     """Every task of `items`, in order, those inside blocks included; none of the `STEP_KINDS`."""
     return (t for t in steps_in(items) if not is_step(t))

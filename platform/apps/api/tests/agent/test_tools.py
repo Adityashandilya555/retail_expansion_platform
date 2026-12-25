@@ -1450,7 +1450,13 @@ ARGS["import_fragment"] = {
 }
 # issue 257, last so the seeded fuzz draws the same faults for every other tool:
 # test_set_calendar_sets_the_working_week runs it
-CALENDAR = {"timezone": "Asia/Kolkata", "weekly_off": ["sat", "sun"], "region_field": None}
+CALENDAR = {
+    "timezone": "Asia/Kolkata",
+    "weekly_off": ["sat", "sun"],
+    "region_field": None,
+    "day_end": None,
+    "date_on_day_off": None,
+}
 ARGS["set_calendar"] = sent("set_calendar", CALENDAR)
 
 # Arguments the schema takes but the draft doesn't: each comes back ok=false, changing nothing.
@@ -1829,6 +1835,8 @@ def test_the_overview_and_the_diff_cover_the_calendar_and_the_organisation(
         "timezone": "Asia/Kolkata",
         "weekly_off": ["sun"],
         "region_field": None,
+        "day_end": "23:59",
+        "date_on_day_off": "next",
     }
     assert data["locale"] == {"currency": "INR", "number_format": "en-IN", "country": "IN"}
     held.doc["org"]["calendar"] = {"weekly_off": ["fri"]}  # a 6-day week
@@ -4738,6 +4746,10 @@ def test_a_table_over_dates_and_people_is_tested_and_its_gaps_named(
     assert result["summary"].startswith("No row matched: the case waits for management L1")
     assert result["data"]["uncovered"] and result["data"]["uncovered"][0] in said
     assert seen == [{"values": values, "people": {"initiator"}}]
+    # a table too large to check isn't said to leave nothing, or something
+    monkeypatch.setattr("zm_schema.rules.MAX_PIECES", 0)
+    data = call(held, "test_rule_table", {"key": "rent", "values": values})
+    assert data["data"]["uncovered"] is None and "too large to check" in data["summary"]
     # a level the table tests or asks can't be dropped unseen
     said = refused(held, "remove_department", {"key": "management"})
     assert "rule table 'rent'" in said
@@ -5148,6 +5160,11 @@ def test_set_calendar_sets_the_working_week(held: SimpleNamespace) -> None:
     assert call(held, "set_calendar", sent("set_calendar", CALENDAR))["ok"]
     want = {"timezone": "Asia/Kolkata", "weekly_off": ["sat", "sun"]}
     assert held.doc["org"]["calendar"] == want
+    ends = {"day_end": "18:00", "date_on_day_off": "previous"}  # issue 515
+    assert call(held, "set_calendar", sent("set_calendar", {**CALENDAR, **ends}))["ok"]
+    assert held.doc["org"]["calendar"] == {**want, **ends}
+    late = {**CALENDAR, "day_end": "24:00"}
+    assert call(held, "set_calendar", sent("set_calendar", late))["ok"] is False
     named = {**CALENDAR, "region_field": "nope"}
     assert call(held, "set_calendar", sent("set_calendar", named))["ok"] is False  # not a field
     bad = {**CALENDAR, "timezone": "Mars/Base"}
@@ -5508,6 +5525,20 @@ def test_set_after_says_what_each_trigger_needs_and_what_happens_if_it_cant_be(
     none = {"flow": "store_launch", "stage": "extra", "after": []}
     assert call(held, "set_after", sent("set_after", none))["ok"]
     assert stage(held.doc, "extra")["after"] == [] and "if_not_met" not in stage(held.doc, "extra")
+
+
+def test_what_a_reopened_step_does_is_said_on_the_trigger_and_the_approval(
+    held: SimpleNamespace,
+) -> None:
+    """Issue 550: `set_after` takes `if_reopened`; a new chain keeps the approval's."""
+    on = {"stage": "pe_budget", "if_reopened": "pause"}
+    args = {"flow": "store_launch", "stage": "project", "after": [on]}
+    assert call(held, "set_after", sent("set_after", args))["ok"]
+    assert stage(held.doc, "project")["after"] == [on]
+    chain = ARGS["set_approval_chain"]
+    assert call(held, "set_approval_chain", {**chain, "if_reopened": "keep"})["ok"]
+    assert call(held, "set_approval_chain", sent("set_approval_chain", chain))["ok"]
+    assert task(held.doc, chain["task_id"])["approval"]["if_reopened"] == "keep"
 
 
 def test_every_way_through_is_listed_until_a_run_takes_it(
@@ -6394,6 +6425,33 @@ def test_naming_who_deletes_needs_the_owners_word_and_a_client_never_does() -> N
         tool.edit(doc, tool.args.model_validate(nobody))
     assert tool.edit(doc, tool.args.model_validate({**args, "delete": None})) == []
     assert "set_junk" not in flow_requests.TOOLS
+
+
+def test_a_step_gets_its_own_triggers(held: SimpleNamespace) -> None:
+    """Issue 548: as it is added, or later, and what is refused."""
+    task = {"id": "call_press", "name": "Call the press", "performer": MANAGER, "form": None}
+    accept = {"stage": "project", "step": "prj_accept"}
+    at = {"flow": "store_launch", "stage": "launch"}
+    mine = lambda: next(t for t in stage(held.doc, "launch")["tasks"] if t["id"] == "call_press")  # noqa: E731
+    args = {**at, "task": task | {"show": []}, "before": None}
+    args |= {"after": ["nso", {**accept, "outcome": None}], "if_not_met": "skip"}
+    assert call(held, "add_task", sent("add_task", args))["ok"]
+    assert (mine()["after"], mine()["if_not_met"]) == (["nso", accept], "skip")
+
+    some = {**at, "step": "call_press", "after": [{"any": ["nso", accept], "at_least": 1}]}
+    result = call(held, "set_after", sent("set_after", some))
+    assert result["ok"] and result["summary"].startswith("call_press starts after: ")
+    assert (mine()["after"], mine()["if_not_met"]) == ([{"any": ["nso", accept]}], "skip")
+    assert "after" in call(held, "get_task", {"task_id": "call_press"})["data"]
+
+    none = {**at, "step": "call_press", "after": []}
+    assert call(held, "set_after", sent("set_after", none))["ok"]
+    assert "if_not_met" not in mine()
+    gone = {**at, "step": "nope", "after": ["nso"]}
+    assert "No task 'nope'" in call(held, "set_after", sent("set_after", gone))["summary"]
+    itself = {**at, "step": "call_press", "after": ["launch"]}
+    refused = call(held, "set_after", sent("set_after", itself))
+    assert "can't wait for its own stage" in str(refused["errors"])
 
 
 @pytest.mark.parametrize(

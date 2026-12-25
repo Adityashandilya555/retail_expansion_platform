@@ -294,16 +294,38 @@ def _run_if(
     ]
 
 
+def _waiting(items: Any, at: str) -> Iterator[tuple[Mapping[str, Any], str]]:
+    """The tasks with a trigger of their own (issue 548) in `items`, blocks included, with their
+    paths."""
+    for i, it in enumerate(map(_dict, _list(items))):
+        if it.get("after") and _str(it.get("id")):
+            yield it, join(at, i)
+        for li, lane in enumerate(_list(it.get("lanes"))):
+            yield from _waiting(lane, join(at, i, "lanes", li))
+        for bi, branch in enumerate(_list(it.get("branches"))):
+            yield from _waiting(_dict(branch).get("steps"), join(at, i, "branches", bi, "steps"))
+        yield from _waiting(it.get("otherwise"), join(at, i, "otherwise"))
+
+
 def _triggers(flow: str, at: str, doc: Mapping[str, Any], auto: dict[str, Any]) -> list[PathDef]:
-    """Issue 490: each step a stage waits for (#409), both ways the wait can end."""
+    """Issue 490: each step a stage waits for (#409), both ways the wait can end; those a step
+    waits for in another stage too (issue 548). A step of its own stage has its own ways."""
     out: list[PathDef] = []
+    waits: list[tuple[str, str, str, str, Mapping[str, Any]]] = []
     for si, stage in enumerate(map(_dict, _list(doc.get("stages")))):
-        for ai, ref in after_places(_list(stage.get("after"))):
+        if (key := _str(stage.get("key"))) is None:
+            continue
+        sp = join(at, "stages", si)
+        waits.append((key, key, f"stage '{key}'", sp, stage))
+        waits += [
+            (key, f"{key}/{t['id']}", f"step '{t['id']}'", tp, t)
+            for t, tp in _waiting(stage.get("tasks"), join(sp, "tasks"))
+        ]
+    for own, key, who, where, entry in waits:
+        for ai, ref in after_places(_list(entry.get("after"))):
             ref = _dict(ref)
-            key, source, step = (
-                _str(x) for x in (stage.get("key"), ref.get("stage"), ref.get("step"))
-            )
-            if key is None or source is None or step is None:
+            source, step = _str(ref.get("stage")), _str(ref.get("step"))
+            if source is None or step is None or (key != own and source == own):
                 continue
             outcome = _str(ref.get("outcome"))
             tid = trigger_id(flow, key, source, step, outcome)
@@ -311,7 +333,7 @@ def _triggers(flow: str, at: str, doc: Mapping[str, Any], auto: dict[str, Any]) 
             enough = ", with enough of the others done," if len(ai) > 1 else ""  # issue 547
             for end, hint in (
                 ("open", f"Do '{step}'{chosen}, approvals included, while another step of stage"
-                 f" '{source}' is still open:{enough} stage '{key}' starts."),
+                 f" '{source}' is still open:{enough} {who} starts."),
                 ("not_met", f"End stage '{source}' (or skip it) without '{step}'{chosen} going"
                  " its normal way on: skip it, reject it or take another way."),
             ):  # fmt: skip
@@ -320,7 +342,7 @@ def _triggers(flow: str, at: str, doc: Mapping[str, Any], auto: dict[str, Any]) 
                     PathDef(
                         pid,
                         flow,
-                        join(at, "stages", si, "after", *ai),
+                        join(where, "after", *ai),
                         hint,
                         auto,
                         lambda r, pid=pid: (

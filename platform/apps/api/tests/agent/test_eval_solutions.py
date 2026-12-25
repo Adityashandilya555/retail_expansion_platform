@@ -25,6 +25,11 @@ def who(department: str, level: int, or_above: bool = False) -> Doc:
     return {"department": department, "level": level, "or_above": or_above}
 
 
+def step_waits(task: str, *after: Any) -> tuple[str, Doc]:
+    """Issue 548: a step of the Shop fitting stage of eval case 78."""
+    return "set_after", {"flow": STORE, "stage": "shop_fitting", "step": task, "after": list(after)}
+
+
 def step(id: str, name: str, performer: Doc, form: str | None = None, show: list[str] = []) -> Doc:  # noqa: B006
     return {"id": id, "name": name, "performer": performer, "form": form, "show": show}
 
@@ -288,7 +293,7 @@ SOLUTIONS: dict[str, Calls] = {
     "43-approvals-by-amount": [
         approve("qsr_capex", by("budget", 2), by("bd", 2, rule("capex_total", "gt", 2500000)))
     ],
-    "78-approvals-empty-amount": [  # issue 492
+    "86-approvals-empty-amount": [  # issue 492
         approve(
             "qsr_licences",
             by("legal", 2),
@@ -903,6 +908,38 @@ SOLUTIONS: dict[str, Calls] = {
         ),
     ],
     # issue 547: Launch plan starts after any two of the three
+    # issue 548: three steps of one stage, each with its own trigger
+    "78-flow-steps-with-their-own-triggers": [
+        (
+            "add_stage",
+            {
+                "flow": STORE,
+                "key": "shop_fitting",
+                "name": "Shop fitting",
+                "department": "design",
+                "icon": "wrench",
+                "after": ["site_hunt"],
+                "tasks": [],
+            },
+        ),
+        (
+            "add_parallel",
+            {
+                "flow": STORE,
+                "stage": "shop_fitting",
+                "before": None,
+                "key": "fittings",
+                "lanes": [
+                    [step("order_kitchen", "Order kitchen", who("design", 1))],
+                    [step("order_signage", "Order signage", who("design", 1))],
+                    [step("book_fitters", "Book fitters", who("design", 1))],
+                ],
+            },
+        ),
+        step_waits("order_kitchen", {"stage": "store_design", "step": "qsr_layout"}),
+        step_waits("order_signage", "statutory"),
+        step_waits("book_fitters", {"stage": "shop_fitting", "step": "order_kitchen"}),
+    ],
     "77-flow-any-two-of-three": [
         (
             "apply_batch",
@@ -934,6 +971,15 @@ SOLUTIONS: dict[str, Calls] = {
                     },
                 ],
             },
+        ),
+    ],
+    # issue 550: the design reopened pauses Capex budget; Legal's approvals stand
+    "83-flow-if-a-step-is-reopened": [
+        waits(STORE, "capex", "statutory", {"stage": "store_design", "if_reopened": "pause"}),
+        (
+            "set_approval_chain",
+            approve("qsr_licences", by("legal", 2), by("legal", 3), on_reject="reject_case")[1]
+            | {"send_back_to": ["qsr_licences"], "if_reopened": "keep"},
         ),
     ],
     "75-flow-deadline-actions": [
@@ -972,6 +1018,31 @@ SOLUTIONS: dict[str, Calls] = {
             (1, "P2D", {"to": "next_level"}),
             (2, "P5D", {"to": "next_level", "top_level_to": "holders_manager"}),
         )
+    ],
+    # issue 515: due when the day of a date ends, the working day before on a day off
+    "82-flow-due-on-a-date": [
+        (
+            "set_calendar",
+            {
+                "timezone": "Asia/Kolkata",
+                "weekly_off": ["sun"],
+                "region_field": None,
+                "day_end": "18:00",
+                "date_on_day_off": "previous",
+            },
+        ),
+        (
+            "set_sla",
+            {
+                "task_id": "prj_complete",
+                "on": "task",
+                "sla": {
+                    "due": {"field": "expected_completion"},
+                    "remind": ["P2D"],
+                    "count": "working",
+                },
+            },
+        ),
     ],
 }
 

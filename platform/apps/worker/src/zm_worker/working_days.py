@@ -17,7 +17,9 @@ Nothing it hasn't adjusted fires: with the worker down the timers stay dormant, 
 a deadline already past is set as it is and fires at the engine's next job acquisition.
 
 `follow_dates` (issue 514) runs before it: a task due on a date field whose date has changed since
-gets the new due date, and its timers count from it again.
+gets the new due date, and its timers count from it again. A date is due when its day ends in the
+client's timezone (issue 515, `date_due`); the engine sets that itself, and the same pass moves a
+`count: working` one off a day off, by holidays only the vault knows.
 
 A hold that paused the case's clock (issue 521) moves what counts from a step's opening, or from a
 due date that does, by the time held (`Calendars.later`). The resume moves the due dates and the
@@ -63,6 +65,8 @@ DORMANT_AFTER = timedelta(days=3000)
 """A due date further ahead than this is a dormant `P3650D` one, not yet adjusted."""
 _STAMP = "%Y-%m-%dT%H:%M:%S.000+0000"
 _ESCALATION = re.compile(rf"DURATION: {DORMANT}T(?P<i>\d+)S")
+_FROM_DATE = re.compile(r"^DATE: .*\.plusSeconds\((?P<s>-?\d+)\)")
+"""A calendar timer that counts from the due date's field (`zm_compiler.compile.sla_timer`)."""
 
 
 @dataclass(frozen=True)
@@ -73,6 +77,8 @@ class WorkCalendar:
     tz: ZoneInfo = field(default_factory=lambda: ZoneInfo(DEFAULT_TIMEZONE))
     weekly_off: frozenset[int] = frozenset({6})
     holidays: frozenset[date] = frozenset()
+    day_end: time = time(23, 59)
+    date_on_day_off: str = "next"
 
     @classmethod
     def of(
@@ -86,6 +92,8 @@ class WorkCalendar:
             ZoneInfo(cal.timezone),
             frozenset(WEEKDAYS.index(d) for d in cal.weekly_off),
             frozenset(d for d, r in holidays if r is None or r == region),
+            time.fromisoformat(cal.day_end),
+            cal.date_on_day_off,
         )
 
     def working(self, day: date) -> bool:
@@ -125,6 +133,15 @@ def add(start: datetime, duration: str, cal: WorkCalendar) -> datetime:
     if not cal.working(end.date()):
         end = _at(_step(cal, end.date(), 1), end.timetz(), cal)
     return end.astimezone(UTC)
+
+
+def date_due(day: date, count: str, cal: WorkCalendar) -> datetime:
+    """When a step due on `day` is due (issue 515): at the day's end in the client's timezone, for
+    `count: working` on the working day `date_on_day_off` says. The engine's expression for it is
+    `zm_compiler.compile.day_end`."""
+    if count == "working" and cal.date_on_day_off != "keep" and not cal.working(day):
+        day = _step(cal, day, 1 if cal.date_on_day_off == "next" else -1)
+    return _at(day, cal.day_end, cal).astimezone(UTC)
 
 
 def subtract(end: datetime, duration: str, cal: WorkCalendar) -> datetime:
@@ -170,6 +187,8 @@ def moment(
     start = opened if x.from_ == "created" else due
     if start is None:
         return None
+    if not duration_seconds(x.after or x.before or ""):  # right then, on a day off too
+        return start
     if sla.count == "working":
         if x.before is not None:
             return subtract(start, x.before, cal)
@@ -321,11 +340,10 @@ class Calendars:
             region = await self._value(instance, cal.region_field)
         return WorkCalendar.of(cal, self.days_off, region)
 
-    async def date(self, instance: str, name: str) -> datetime | None:
-        """A date field's value as the engine reads it for a due date: midnight in the engine's
-        timezone, UTC in our image."""
+    async def date(self, instance: str, name: str, sla: Sla, cal: WorkCalendar) -> datetime | None:
+        """When a step due on the date field `name` is due; None while that is empty."""
         value = await self._value(instance, name)
-        return datetime.fromisoformat(value).replace(tzinfo=UTC) if value else None
+        return date_due(date.fromisoformat(value), sla.count, cal) if value else None
 
 
 async def _record(ctx: ClientContext, operaton_id: str, kind: str, due: datetime) -> None:
@@ -398,14 +416,19 @@ async def follow_dates(ctx: ClientContext) -> Counter[str]:
             sla = found.slas.get(key) if found else None
             if sla is None or not isinstance(sla.due, DueField):
                 continue
-            due = await cals.date(instance, sla.due.field)
+            due = await cals.date(instance, sla.due.field, sla, await cals.of(found, instance))
             if due == (_time(task["due"]) if task.get("due") else None):
                 continue
             for activity in (key, f"{key}_breach"):
                 query = {"processInstanceId": instance, "activityId": activity, "timers": "true"}
                 for job in await ctx.operaton.all_jobs(query):
                     jd = await ctx.operaton.job_definition(job["jobDefinitionId"])
-                    if case_controls.reset_on_recalculate(jd):
+                    after = _FROM_DATE.search(jd.get("jobConfiguration") or "")
+                    if due is not None and after:
+                        # not recalculated: a release published before issue 515 reads midnight UTC
+                        at = due + timedelta(seconds=int(after["s"]))
+                        await ctx.operaton.set_job_due(job["id"], at)
+                    elif case_controls.reset_on_recalculate(jd):
                         await ctx.operaton.recalculate_due(job["id"], from_creation=True)
             async with ctx.db.begin() as conn:  # undone when the due date can't be set
                 await _forget_sent(conn, task["id"], sla)
@@ -456,7 +479,7 @@ async def adjust(ctx: ClientContext, now: datetime | None = None) -> Counter[str
                 continue
             cal, opened = await cals.of(found, instance), _time(job["createTime"])
             if isinstance(sla.due, DueField):
-                due = await cals.date(instance, sla.due.field)
+                due = await cals.date(instance, sla.due.field, sla, cal)
             else:
                 due = add(opened, sla.due, cal) if sla.due else None
             at = moment(sla, x, opened, due, cal)

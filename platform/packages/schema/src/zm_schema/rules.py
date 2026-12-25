@@ -15,6 +15,7 @@ import math
 from collections.abc import Iterable, Mapping, Sequence, Set
 from dataclasses import dataclass
 from datetime import date
+from operator import eq
 from typing import Any
 
 from zm_schema.conditions import CONTROL, NUMBER, TEXT, value_problem
@@ -217,7 +218,11 @@ def table_problems(
         out += _row_problems(table, types, fields, org)
         if table.ask is None:  # else a person answers for what no row covers
             fix = "add a row, a default row (every cell 'any') or who to ask (`ask`)"
-            for gap in gaps(table, fields, org):
+            found = gaps(table, fields, org)
+            if found is None:
+                fix = "a default row (every cell 'any') or who to ask (`ask`) settles it"
+                out.append(Problem("rows", f"{UNCHECKED}: {fix}", warning=True))
+            for gap in found or []:
                 out.append(Problem("rows", f"no row covers {gap}: {fix}", warning=True))
     return out
 
@@ -260,6 +265,8 @@ FIRST_DAY, LAST_DAY = date.min.toordinal(), date.max.toordinal()
 MAX_GAPS = 5
 """At most this many uncovered combinations are named."""
 MAX_PIECES = 2000
+"""With more pieces than this left and rows still to check, `gaps` gives up on that order."""
+UNCHECKED = "the table is too large to check for combinations no row covers"
 
 
 @dataclass(frozen=True)
@@ -343,6 +350,8 @@ def _domain(key: str, ftype: str, fields: Mapping[str, FieldDef], org: Org | Non
     if ftype == "date":
         return _Range(FIRST_DAY, True, LAST_DAY, True, True)
     checks = f.validate_.model_dump(exclude_none=True) if f.validate_ else {}
+    # a limit that isn't a number (another field's value) isn't known here
+    checks = {k: checks[k] for k in ("min", "max") if isinstance(checks.get(k), int | float)}
     if ftype == "percent":
         checks = percent_checks(checks)
     lo, hi = checks.get("min", -INF), checks.get("max", INF)
@@ -406,18 +415,33 @@ def _row_problems(
     return out
 
 
-def gaps(table: RuleTable, fields: Mapping[str, FieldDef], org: Org | None = None) -> list[str]:
+def gaps(
+    table: RuleTable, fields: Mapping[str, FieldDef], org: Org | None = None
+) -> list[str] | None:
     """The combinations of inputs no row of a sound `table` covers, in words (issue 498), e.g.
     "Region North, Amount above 5,000,000". An input left blank isn't listed: only `any`
-    matches one."""
+    matches one. None: too large a table to say, so nothing is known of what it leaves."""
     if default_row(table) is not None:
         return []
     types = [input_type(k, fields) or "" for k in table.inputs]
     domains, rows = _row_shapes(table, types, fields, org)
+    sound = [row for row in rows if row is not None]
+    left = _left(domains, sound)
+    if left is None:  # the rows with the most `any` first: they take the most, in few pieces
+        left = _left(domains, sorted(sound, key=lambda row: -sum(map(eq, row, domains))))
+    if left is None:
+        return None
+    found = [_words(box, domains, table.inputs, fields, org) for box in left[:MAX_GAPS]]
+    more = len(left) - MAX_GAPS
+    return found + ([f"{more} more combinations"] if more > 0 else [])
+
+
+def _left(domains: list[_Shape], rows: Sequence[list[_Shape]]) -> list[list[_Shape]] | None:
+    """What `rows` leave of `domains`, in pieces that don't overlap; None past `MAX_PIECES`."""
     left = [domains]
     for row in rows:
-        if row is None:
-            continue
+        if len(left) > MAX_PIECES:
+            return None
         rest: list[list[_Shape]] = []
         for box in left:
             both = [_and(a, b) for a, b in zip(box, row, strict=True)]
@@ -427,11 +451,7 @@ def gaps(table: RuleTable, fields: Mapping[str, FieldDef], org: Org | None = Non
             for i, cell in enumerate(row):  # what the row takes up to here, less this cell
                 rest += [[*both[:i], part, *box[i + 1 :]] for part in _minus(box[i], cell)]  # type: ignore[list-item]
         left = rest
-        if len(left) > MAX_PIECES:
-            return ["some combinations (too many to list)"]
-    found = [_words(box, domains, table.inputs, fields, org) for box in left]
-    more = len(found) - MAX_GAPS
-    return found[:MAX_GAPS] + ([f"{more} more combinations"] if more > 0 else [])
+    return left
 
 
 def _words(

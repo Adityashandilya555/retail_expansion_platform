@@ -58,3 +58,16 @@ test("#546: a stage waiting for a step that can't be done any more is started by
   await waitFor(() => expect(screen.queryByRole("table", { name: "Stuck cases" })).toBeNull());
   expect(sent).toContain(`POST /owner/clients/${CLIENT}/attention/p1/start`);
 });
+
+test("#548: a step waiting for its own trigger is named, and started by hand", async () => {
+  let stuck = [{ id: "p1", kind: "waiting", case_code: "MX-0007", flow: "f", stage: "Design", step: "Draw plan", since: "2026-12-13T08:00:00Z", message: "It waits for Title check in Legal, which can't happen any more", start: "draw_plan" }];
+  const sent = draw((method) => {
+    if (method === "GET") return json(stuck);
+    stuck = [];
+    return new Response(null, { status: 204 });
+  });
+  expect(await screen.findByText(/Draw plan waits for someone to start it/)).toBeDefined();
+  await userEvent.setup().click(await screen.findByRole("button", { name: "Start Draw plan anyway: MX-0007" }));
+  await waitFor(() => expect(screen.queryByRole("table", { name: "Stuck cases" })).toBeNull());
+  expect(sent).toContain(`POST /owner/clients/${CLIENT}/attention/p1/start`);
+});

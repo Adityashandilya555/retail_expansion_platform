@@ -3,6 +3,7 @@
 import copy
 import itertools
 import random
+import warnings
 from typing import Any
 
 import pytest
@@ -376,6 +377,61 @@ def test_a_combination_is_named_exactly_when_no_row_matches_it(
     said = gaps(table_, model.fields, model.org)
     assert bool(said) == (found > 0), (rows, said)
     assert not (default and said)
+
+
+def crowded(doc: dict[str, Any], *last: list[Any]) -> dict[str, Any]:
+    """Table `t`: 60 random rows on four amounts, then `last`; more pieces than the check
+    keeps when it takes them in order."""
+    rng = random.Random(1)
+    keys = [f"n{i}" for i in range(4)]
+    doc["fields"] |= {k: {"type": "number", "label": k.upper()} for k in keys}
+
+    def wide() -> dict[str, Any]:
+        low = rng.randint(0, 300)
+        return c("between", [low, low + rng.randint(200, 700)])
+
+    return lone(doc, keys, *([wide() for _ in keys] for _ in range(60)), *last)
+
+
+def test_a_large_table_whose_last_rows_cover_everything_has_no_gaps(doc: dict[str, Any]) -> None:
+    """The review of issue 498: the check gave up on it halfway and said it had gaps."""
+    rest = [c()] * 3
+    t = crowded(doc, [c("lt", 500), *rest], [c("gte", 500), *rest])
+    assert gaps_in(doc) == []
+    t["rows"][-1]["when"][0] = c("gt", 500)  # the 60 rows leave most of 500 itself
+    model = migrate(doc)
+    found = gaps(model.rules["t"], model.fields, model.org)
+    assert found and all(g.startswith("N0 500") for g in found[:5])
+
+
+def test_a_table_too_large_to_check_is_not_said_to_have_gaps(doc: dict[str, Any]) -> None:
+    t = crowded(doc)
+    model = migrate(doc)
+    assert gaps(model.rules["t"], model.fields, model.org) is None
+    assert messages(doc) == []
+    [said] = [e.message for e in table_warnings(model) if e.path == "rules.t.rows"]
+    assert said.startswith("the table is too large to check") and "no row covers " not in said
+    t["ask"] = {"department": "finance", "level": 2}
+    assert not [e for e in table_warnings(migrate(doc)) if e.path == "rules.t.rows"]
+
+
+def test_a_limit_that_is_not_a_number_is_left_out_of_what_an_input_can_hold(
+    doc: dict[str, Any],
+) -> None:
+    """Issue 480 lets `min` and `max` name another field, whose value isn't known here."""
+    limits = {"min": 0, "max": 100}
+    doc["fields"]["area"] = {"type": "number", "label": "Area", "validate": limits}
+    doc["fields"]["share"] = {"type": "percent", "label": "Share", "validate": limits}
+    lone(doc, ["area", "share"], [c("lte", 50), c()])
+    model = migrate(doc)
+    assert gaps(model.rules["t"], model.fields, model.org) == ["Area above 50 up to 100"]
+    for key in ("area", "share"):
+        checks = model.fields[key].validate_
+        assert checks is not None
+        object.__setattr__(checks, "max", {"field": "amount"})
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # pydantic: not a number
+        assert gaps(model.rules["t"], model.fields, model.org) == ["Area above 50"]
 
 
 def test_a_fractional_bound_on_a_rating_ends_on_the_next_whole_star(doc: dict[str, Any]) -> None:
