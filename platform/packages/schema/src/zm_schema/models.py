@@ -1988,8 +1988,8 @@ DateBound = Annotated[str, StringConstraints(pattern=r"^(today|[+-]?P\d{1,4}[DWM
 date field of the same form."""
 
 
-class FieldValidate(_Model):
-    """Checks on a value (#221), in the form and, authoritatively, in the API."""
+class ValueChecks(_Model):
+    """Checks on one value: a field's, or a table column's in each row."""
 
     min: Number | None = None
     """number, currency, percent: the least value."""
@@ -2004,7 +2004,32 @@ class FieldValidate(_Model):
     """date: the earliest day."""
     max_date: DateBound | None = None
     message: Text | None = None
-    """What a value that fails `pattern` is told, e.g. "Enter a 15-character GSTIN"."""
+    """What a value that fails `pattern` (or `must_be`) is told, e.g. "Enter a 15-character
+    GSTIN"."""
+
+
+class ColumnChecks(_Model):
+    """A table's checks on each of its rows (issue 479), by column."""
+
+    label: ValueChecks | None = None
+    """A text: `min_length`, `max_length`, `pattern` with its `message`."""
+    amount: ValueChecks | None = None
+    """A number: `min`, `max`."""
+
+
+class FieldValidate(ValueChecks):
+    """Checks on a value (#221), in the form and, authoritatively, in the API."""
+
+    must_be: Annotated[list[str], Field(min_length=1)] | None = None
+    """The answers it accepts (issue 479); the field is required, now or by a rule. yes_no: `yes`
+    or `no`. select: option ids. checklist: what every item is answered, of `yes`, `no`, `na`
+    (`["yes"]`: all ticked). multi_select: the options that must be ticked. On a step with decision
+    buttons it holds for every button, one that rejects included."""
+    min_rows: Annotated[int, Field(ge=1, le=1000)] | None = None
+    """line_items: the fewest rows, once it has any: an optional table may still be left empty, so
+    make the field `required` too when there must be some."""
+    columns: ColumnChecks | None = None
+    """line_items: checks on each row's label and amount."""
 
 
 class PickFrom(_Model):

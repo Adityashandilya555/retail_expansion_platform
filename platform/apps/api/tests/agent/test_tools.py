@@ -4937,6 +4937,24 @@ def test_validate_draft_warns_of_a_watch_no_stage_can_set_off(held: SimpleNamesp
     assert warning["path"].endswith("watch[0].when")
 
 
+def test_validate_draft_warns_of_an_answer_that_also_blocks_reject(held: SimpleNamespace) -> None:
+    """Issue 479: the step's form takes only Yes, and each of its buttons submits the form."""
+    before = call(held, "validate_draft", {})["warnings"]
+    held.doc["fields"]["papers_ready"] = {
+        "type": "yes_no", "label": "Papers ready", "required": True,
+        "validate": {"must_be": ["yes"]},
+    }  # fmt: skip
+    form = {"key": "r", "title": "Ready", "rows": [[{"field": "papers_ready"}]]}
+    held.doc["forms"]["ready"] = {"sections": [form]}
+    task = held.doc["flows"][0]["stages"][0]["tasks"][0]
+    task["form"] = "ready"
+    result = call(held, "validate_draft", {})
+    assert result["ok"], result
+    found = [w["message"] for w in result["warnings"] if w not in before]
+    blocked = [m for m in found if "can't press" in m]
+    assert ["'Reject'" in blocked[0], "'Archive'" in blocked[1], len(blocked)] == [True, True, 2]
+
+
 def _named(performer: Doc) -> Doc:
     return {"task_id": "design_recce", "performer": performer}
 
