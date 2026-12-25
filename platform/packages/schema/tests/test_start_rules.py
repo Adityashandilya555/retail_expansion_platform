@@ -163,15 +163,18 @@ def test_the_early_read_warning_sees_a_rule_tables_inputs_and_a_from_field_perfo
     assert warned == ["noc_no", "owner"]
 
 
-def after(early: list[str], **stages: list[Any]) -> list[str]:
+def after(
+    early: list[str], steps: dict[str, dict[str, Any]] | None = None, **stages: list[Any]
+) -> list[str]:
     """The warnings of a flow of one-step stages, each with its `after`; those in `early` have a
-    start rule."""
+    start rule. `steps`: more of a stage's step."""
     doc = draft(*(STAGE_RULE | {"key": f"{s}_now", "opens": {"stage": s}} for s in early))
     flow = doc["flows"][0]
     flow["broadcasts"] = []
     flow["stages"] = [
         {"key": key, "name": key, "department": "bd", "after": waits, "tasks": [
-            {"id": f"{key}_step", "name": key, "performer": {"department": "bd", "level": 1}}]}
+            {"id": f"{key}_step", "name": key, "performer": {"department": "bd", "level": 1},
+             **(steps or {}).get(key, {})}]}
         for key, waits in stages.items()
     ]  # fmt: skip
     for rule in flow["start_rules"]:
@@ -224,3 +227,63 @@ def test_the_advice_counts_on_no_stage_that_may_start_early_itself() -> None:
     found = after(["a", "b"], x=[], a=["x"], b=["a"], c=["b"])
     assert "stage 'b' lets 'c' open without waiting for 'x', 'a'" in found[1]
     assert found[1].endswith("add 'x', 'a' to the `after` of 'c'")
+
+
+def some(*of: Any, at_least: int = 1) -> dict[str, Any]:
+    return {"any": list(of), "at_least": at_least}
+
+
+@pytest.mark.parametrize(
+    "stages",
+    [
+        {"b": ["a"], "c": ["b", some("a", "x")]},  # x is enough: no wait for a
+        {"b": ["a"], "c": ["b", some("a", "x", "y", at_least=2)]},
+        {"b": ["a"], "c": [some("b", "y")], "y": ["a"]},  # either was behind a
+        {"b": ["a"], "c": [some("b", "x", "y", at_least=2)], "y": ["a"]},  # two of three were
+        {"b": ["a"], "c": ["b"], "y": [some("a", "x")]},
+    ],
+)
+def test_an_any_that_may_go_without_the_held_up_work_is_warned(stages: dict[str, Any]) -> None:
+    """0advia on #610: an `any` (issue 547) crashed this, and it isn't a wait for each of it."""
+    [warning] = after(["b"], **{"a": [], "x": [], "y": [], **stages})
+    assert "stage 'b' lets 'c' open without waiting for 'a':" in warning
+
+
+@pytest.mark.parametrize(
+    "stages",
+    [
+        {"b": ["a"], "c": ["b", some("a", "x", at_least=2)]},  # all of them
+        {"b": ["a"], "c": ["b", some("a", "y")], "y": ["a"]},  # whichever is met, a is done
+        {"b": ["a"], "c": ["b", some("a", "x", "y", at_least=2)], "x": ["a"]},  # any two
+        {"b": ["a"], "c": [some("b", "x")]},  # it could always open without a
+        {"b": [some("a", "x")], "c": ["b"]},  # b itself waits for neither
+        {"b": ["a"], "c": ["y", some("b", "x")], "y": ["a"]},  # a is behind y anyway
+    ],
+)
+def test_an_any_whose_ways_all_wait_or_never_did_isnt_warned(stages: dict[str, Any]) -> None:
+    assert after(["b"], **{"a": [], "x": [], "y": [], **stages}) == []
+
+
+def test_a_stage_that_only_may_come_after_an_early_one_blames_the_one_that_matters() -> None:
+    """d waits for a only through c: whether b starts early changes nothing for it."""
+    found = after(["b", "c"], a=[], x=[], b=["a"], c=["a"], d=["c", some("b", "x")])
+    assert len(found) == 1 and "start_rules[1]" in found[0] and "'c' lets 'd'" in found[0]
+
+
+def test_a_step_that_waits_itself_holds_the_later_stage_back() -> None:
+    """Issue 548: b started early still can't end before a, or c's own step waits for a."""
+    waits = {"after": ["a"]}
+    assert after(["b"], {"b": waits}, a=[], b=["a"], c=["b"]) == []
+    assert after(["b"], {"c": waits}, a=[], b=["a"], c=["b"]) == []
+    assert after(["b"], {"x": waits}, a=[], b=["a"], x=["b"], c=["x", "b"]) == []
+    # not one that may go on without a
+    [warning] = after(["b"], {"b": {"after": [some("a", "x")]}}, a=[], x=[], b=["a"], c=["b"])
+    assert "lets 'c' open" in warning
+
+
+def test_a_field_a_stage_of_an_any_fills_is_still_named() -> None:
+    doc = draft(STAGE_RULE)
+    doc["flows"][0]["stages"][1]["after"] = [some("bd")]
+    doc["flows"][0]["stages"][1]["tasks"][0]["show"] = ["noc_no"]
+    [warning] = start_rule_warnings(WorkflowV1.model_validate(doc))
+    assert "can start before 'noc_no' is filled" in warning.message
