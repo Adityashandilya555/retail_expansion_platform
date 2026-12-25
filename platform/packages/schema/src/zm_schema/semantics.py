@@ -6,6 +6,7 @@
 
 import calendar
 import re
+from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
@@ -69,6 +70,7 @@ from zm_schema.models import (
     ManagerApprover,
     NotMetReject,
     NotOf,
+    OpensStage,
     OpensStep,
     Option,
     OutcomeRule,
@@ -105,6 +107,7 @@ from zm_schema.models import (
     WaitStep,
     Watch,
     WorkflowV1,
+    after_any,
     after_key,
     after_keys,
     after_places,
@@ -3742,23 +3745,23 @@ def watch_warnings(doc: WorkflowV1) -> list[Error]:
 
 
 def start_rule_warnings(doc: WorkflowV1) -> list[Error]:
-    """#394: a stage a start rule may start early reads fields only the stages before it fill:
-    started early, it may find them empty. Advice, not an error."""
+    """Advice, not an error, on a stage a start rule may start early. #394: it reads fields only
+    the stages before it fill, so it may find them empty. Issue 551: a later stage waits for the
+    held-up work only through it, so once it is done that stage opens with the work still open."""
     out: list[Error] = []
     for fi, flow in enumerate(doc.flows):
         stages = {st.key: st for st in flow.stages if isinstance(st, Stage)}
+        after = {st.key: after_keys(st.after) for st in flow.stages}
+        early = {r.opens.stage for r in flow.start_rules if isinstance(r.opens, OpensStage)}
+        normally = _Opened(doc, flow, set())
+        now = _Opened(doc, flow, early)
         for ri, r in enumerate(flow.start_rules):
             st = stages.get(getattr(r.opens, "stage", ""))
             if st is None:
                 continue
-            before: set[str] = set()
-            todo = after_keys(st.after)
-            while todo:
-                k = todo.pop()
-                if k in stages and k not in before:
-                    before.add(k)
-                    todo += after_keys(stages[k].after)
-            fills = set().union(*(stage_fills(doc, stages[k]) for k in before))
+            at = join("flows", fi, "start_rules", ri, "opens.stage")
+            before = ancestors({k: set(v) for k, v in after.items()}, st.key)
+            fills = set().union(*(stage_fills(doc, stages[k]) for k in before if k in stages))
             reads = _reads(st.model_dump(by_alias=True, exclude_none=True), doc)
             late = (reads & fills) - stage_fills(doc, st)
             for key in sorted(late):
@@ -3766,8 +3769,131 @@ def start_rule_warnings(doc: WorkflowV1) -> list[Error]:
                     f"stage '{st.key}' can start before '{key}' is filled (by a stage before it):"
                     " started early, it finds it empty"
                 )
-                out.append(Error(join("flows", fi, "start_rules", ri, "opens.stage"), msg))
+                out.append(Error(at, msg))
+            too_soon: dict[tuple[str, ...], list[str]] = {}  # the work missed: who misses it
+            held = normally.before[st.key]
+            alone, others = _Opened(doc, flow, {st.key}), _Opened(doc, flow, early - {st.key})
+            for k in after:
+                if st.key not in ancestors({x: set(v) for x, v in after.items()}, k):
+                    continue
+                missed = (held & normally.before[k]) - now.before[k] - now.chosen[k]
+                if st.key not in normally.before[k]:  # one of an `any`: only if it is to blame
+                    missed = {
+                        m for m in missed if m not in alone.before[k] or m in others.before[k]
+                    }
+                # waiting for the last of them is waiting for those before it too, unless it may
+                # start early itself
+                last = missed.difference(*(now.done[m] - {m} for m in missed))
+                if last:
+                    too_soon.setdefault(tuple(x for x in after if x in last), []).append(k)
+            for work, later in too_soon.items():
+                first = [k for k in later if not (now.before[k] - early) & set(later)]
+                msg = (
+                    f"started early, stage '{st.key}' lets {_quoted(later)} open without waiting"
+                    f" for {_quoted(work)}: if that is too soon, add {_quoted(work)} to the"
+                    f" `after` of {_quoted(first)}"
+                )
+                out.append(Error(at, msg))
     return out
+
+
+class _Opened:
+    """What each stage of a flow has surely waited for once it opens, if those in `early` may have
+    started early (issue 551). A milestone counts as its stage, whose other steps it is its
+    author's choice not to wait for, and as what that stage waited for up to the step."""
+
+    def __init__(self, doc: WorkflowV1, flow: Flow, early: Collection[str]) -> None:
+        from zm_schema.reach import _Graph, _Sets
+
+        self.own = {st.key: st for st in flow.stages}
+        self.before: dict[str, set[str]] = {k: set() for k in self.own}
+        self.done: dict[str, set[str]] = {k: {k} for k in self.own}
+        """What is surely done once the stage is: its steps may have waited too (issue 548)."""
+        self.waits: dict[str, tuple[_Graph, list[Task]]] = {}
+        """Per stage, its ways through and its steps with a trigger of their own."""
+        for k, st in self.own.items():
+            tasks = _walk_steps(st.tasks) if isinstance(st, Stage) else []
+            waiting = [x for x in tasks if x.after]
+            if isinstance(st, Stage) and waiting:
+                self.waits[k] = _Graph(st.tasks, [], _Sets(doc)), waiting
+        # a stage that may be left out is done without its steps
+        left_out = {
+            k
+            for k, st in self.own.items()
+            if isinstance(st, Stage) and (st.run_if is not None or st.if_not_met == "skip")
+        }
+        entries: list[Stage | SubflowUse | Task] = [*self.own.values()]
+        entries += [t for st in flow.stages if isinstance(st, Stage) for t in _walk_steps(st.tasks)]
+        steps = {
+            (a.stage, a.step)
+            for x in entries
+            for a in after_triggers(x.after)
+            if isinstance(a, StepRef) and a.stage in self.own
+        }
+        self.reached: dict[tuple[str, str], set[str]] = {at: set() for at in steps}
+        """The same once a step that something waits for is."""
+        while True:
+            before = {k: self._waited(st) for k, st in self.own.items()}
+            done = {
+                k: {k}.union(
+                    before[k] if k not in early else (), self._held(k) if k not in left_out else ()
+                )
+                for k in self.own
+            }
+            reached = {
+                (k, s): {k}.union(before[k] if k not in early else (), self._held(k, s))
+                for k, s in steps
+            }
+            if (before, done, reached) == (self.before, self.done, self.reached):
+                break
+            self.before, self.done, self.reached = before, done, reached
+        self.chosen = {k: self._held(k) for k in self.own}
+        """What the stage's own steps surely wait for before it ends, once it opens."""
+
+    def _held(self, key: str, step: str | None = None) -> set[str]:
+        """What no case gets through the stage (or to `step`'s going on) without waiting for: every
+        way there has a step that does, if not the same one. Whether the stage may be left out
+        doesn't matter here: then it doesn't open at all."""
+        from zm_schema.reach import END
+
+        st = self.own[key]
+        if key not in self.waits:
+            return set()
+        if step is None and isinstance(st, Stage) and any(w.then.end_stage for w in st.watch):
+            return set()
+        graph, steps = self.waits[key]
+        waited = {t.id: self._waited(t) for t in steps}
+        goal = END if step is None else ("ms", step)
+        return {
+            work
+            for work in set().union(*waited.values())
+            if goal not in graph.passes({("in", s) for s, found in waited.items() if work in found})
+        }
+
+    def _waited(self, entry: Stage | SubflowUse | Task) -> set[str]:
+        """Of an `any` (issue 547) only what enough of its triggers share."""
+        out = set[str]()
+        for a in entry.after:
+            triggers, need = after_any(a) or ([a], 1)
+            on = ("start", "wait", "skip") if isinstance(entry, Task) else ("start", "wait")
+            each = Counter(x for t in triggers for x in self._over(t, entry.if_not_met in on))
+            spare = len(triggers) - need  # behind more than these: behind one that was met
+            if entry.if_not_met in on:  # or it goes on once too many have failed
+                spare = max(spare, need - 1)
+            out |= {x for x, n in each.items() if n > spare}
+        return out
+
+    def _over(self, a: Trigger, goes_on: bool) -> set[str]:
+        """What is surely done once a trigger is met or, if `goes_on`, can't be any more."""
+        done = self.done.get(after_key(a), set())
+        if not isinstance(a, StepRef):
+            return done
+        reached = self.reached.get((a.stage, a.step), set())
+        return reached & done if goes_on or a.needs == "ended" else reached
+
+
+def _quoted(keys: Iterable[str]) -> str:
+    return ", ".join(f"'{k}'" for k in keys)
 
 
 FIELD_REFS = ("field", "from_field", "people_from_field", "region_from", "for_each", "sum", "count")
