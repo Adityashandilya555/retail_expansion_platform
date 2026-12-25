@@ -68,9 +68,13 @@ const MAX_CHIPS = 5;
 const NUMBERS = new Set(["number", "currency", "percent", "rating", "computed"]);
 
 /** The columns the block draws itself; any other is a field of the flow (issue 462). */
-const BUILT_IN = new Set(["code", "title", "stage", "status", "status_label", "age", "open_tasks", "my_tasks", "holders", "case_priority"]);
+const BUILT_IN = new Set(["code", "title", "stage", "status", "status_label", "age", "open_tasks", "my_tasks", "holders"]);
 /** Those a card draws in its own place, whatever the columns. */
-const ON_EVERY_CARD = new Set(["code", "title", "stage", "status", "case_priority"]);
+const ON_EVERY_CARD = new Set(["code", "title", "stage", "status"]);
+
+/** The key of the block's own Priority column (issue 558). A flow's field called `case_priority` keeps the column
+ * pages name so: the block's then goes by a key no field can have. */
+const priorityKey = (flow: FlowOf) => (fieldOf(flow, "case_priority") ? "case_priority:level" : "case_priority");
 
 /** What a field's column sorts by (S3-55): a number by itself (no answer first), a date range by its start
  * (YYYY-MM-DD sorts as text), the rest by the text shown. One kind per column, so the order is consistent. */
@@ -114,7 +118,8 @@ export function CaseTable({ props, ui }: BlockProps) {
   // issue 558: a flow whose cases have a priority; by default its column shows once one isn't normal, as in the inbox
   const rated = all.some((c) => c.priority);
   const standsOut = all.some((c) => c.priority && c.priority !== "normal");
-  const columns = chosen ?? ["code", "title", "stage", "status", ...(standsOut ? ["case_priority"] : []), "open_tasks"];
+  const priority = priorityKey(flow);
+  const columns = chosen ?? ["code", "title", "stage", "status", ...(standsOut ? [priority] : []), "open_tasks"];
   if (!flow) throw new Error("the release has no flow");
 
   const label = flow.case_label;
@@ -210,7 +215,7 @@ export function CaseTable({ props, ui }: BlockProps) {
   // the fields the search looks in, besides the code and the title: those the page shows, and the flow's unique fields
   // (issue 481) shown or not. The API leaves out the ones hidden from the user
   const unique = (flow.unique_fields ?? []).map((f) => f.key);
-  const searched = [...new Set([...columns.filter((key) => !BUILT_IN.has(key)), ...subtitleFields, ...unique])];
+  const searched = [...new Set([...columns.filter((key) => !BUILT_IN.has(key) && key !== priority), ...subtitleFields, ...unique])];
   const found = (c: CaseRow, key: string) => {
     const value = c.fields[key];
     if (value === null || value === undefined || value === "") return false; // no answer, or hidden: never sent
@@ -260,7 +265,7 @@ export function CaseTable({ props, ui }: BlockProps) {
   };
   const order = (c: CaseRow) => flow.stages.findIndex((s) => s.key === currentStage(c)?.key);
   // issue 558: a case is marked whatever the columns: in its own, else beside the status, the code, the title or the first
-  const marked = ["case_priority", "status", "code", "title"].find((key) => columns.includes(key)) ?? columns[0];
+  const marked = [priority, "status", "code", "title"].find((key) => columns.includes(key)) ?? columns[0];
   const known: Record<string, Column<CaseRow>> = {
     code: { key: "code", header: "Code", render: (c) => <Code style={{ whiteSpace: "nowrap" }}>{c.code}</Code>, sortValue: (c) => c.code },
     title: { key: "title", header: label, render: (c) => c.title, sortValue: (c) => c.title },
@@ -281,8 +286,8 @@ export function CaseTable({ props, ui }: BlockProps) {
       render: (c) => <CaseStatus c={c} flow={flow} />,
       sortValue: (c) => c.status,
     },
-    case_priority: {
-      key: "case_priority",
+    [priority]: {
+      key: priority,
       header: "Priority",
       render: (c) => (c.priority ? <StatusPill tone={PRIORITY[c.priority][0]}>{PRIORITY[c.priority][1]}</StatusPill> : "—"),
       sortValue: (c) => (c.priority ? LEVELS.indexOf(c.priority) : LEVELS.length), // the most urgent first
@@ -317,7 +322,7 @@ export function CaseTable({ props, ui }: BlockProps) {
   );
   const withMark = shown.map(
     (col): Column<CaseRow> =>
-      col.key !== marked || col.key === "case_priority"
+      col.key !== marked || col.key === priority
         ? col
         : {
             ...col,
@@ -341,8 +346,8 @@ export function CaseTable({ props, ui }: BlockProps) {
             rows={rows}
             flow={flow}
             subtitleFields={subtitleFields}
-            columns={rated && known.case_priority && !columns.includes("case_priority") ? [...shown, known.case_priority] : shown}
-            details={chosen ? shown.filter((x) => !ON_EVERY_CARD.has(x.key) && !subtitleFields.includes(x.key)) : []}
+            columns={rated && known[priority] && !columns.includes(priority) ? [...shown, known[priority]] : shown}
+            details={chosen ? shown.filter((x) => !ON_EVERY_CARD.has(x.key) && x.key !== priority && !subtitleFields.includes(x.key)) : []}
             loading={cases.isPending}
             error={error}
             onRetry={() => void cases.refetch()}

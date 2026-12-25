@@ -3333,6 +3333,9 @@ def test_a_built_in_column_is_no_use_of_a_field_of_that_name(held: SimpleNamespa
     held.doc["apps"]["pages"] = [{"key": "p", "layout": "standard", "regions": {"main": [table]}}]
     assert tools._field_uses(held.doc, "title") == []  # the shell draws the case's title
     assert tools._field_uses(held.doc, "code") == ["case_table block on page 'p'"]
+    # issue 558: but for the newest one, where the shell draws the field
+    table["props"]["columns"].append("case_priority")
+    assert tools._field_uses(held.doc, "case_priority") == ["case_table block on page 'p'"]
 
 
 def test_a_renamed_field_says_where_its_label_shows(held: SimpleNamespace) -> None:

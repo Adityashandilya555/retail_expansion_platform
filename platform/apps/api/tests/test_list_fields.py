@@ -15,7 +15,7 @@ import pytest
 
 from zm_api import cases, holders, preview, preview_mock, releases, scope, tasks, ui
 from zm_api.context import Preview
-from zm_schema import validate
+from zm_schema import WorkflowV1, validate
 
 from .test_ui import matrix_retail, release
 
@@ -45,6 +45,34 @@ def with_ca_code(only: list[str] | None = None) -> dict[str, Any]:
 
 def paged(doc: dict[str, Any], flow: str = FLOW) -> list[str]:
     return cases.page_fields(doc["apps"], doc, flow)
+
+
+def test_a_field_called_case_priority_is_a_column_of_its_own_flow_only() -> None:
+    """Issue 558: elsewhere the name is the built-in column, so the shell isn't sent the field."""
+    doc = with_ca_code()
+    table = next(
+        b
+        for p in doc["apps"]["pages"]
+        for b in p["regions"].get("main", [])
+        if b["block"] == "case_table"
+    )
+    table["props"]["columns"] = ["code", "case_priority"]
+    doc["fields"]["case_priority"] = {"type": "text", "label": "Landlord's priority"}
+
+    def sent() -> list[str]:
+        assert validate(doc) == []
+        wf = WorkflowV1.model_validate(doc)
+        row = release(workflow=doc)
+        return [f.key for f in ui.step_fields(wf, row, wf.flows[0])]
+
+    assert "case_priority" not in sent()
+    [form] = [
+        f
+        for f in doc["forms"].values()
+        if any(c["field"] == "ca_code" for s in f["sections"] for r in s["rows"] for c in r)
+    ]
+    form["sections"][0]["rows"].append([{"field": "case_priority"}])
+    assert "case_priority" in sent()
 
 
 def test_a_page_may_name_a_field_only_a_later_step_fills() -> None:

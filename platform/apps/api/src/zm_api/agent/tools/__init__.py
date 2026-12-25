@@ -6304,7 +6304,8 @@ TOOLS: dict[str, Tool] = {
         " hand, with a reason. A level by hand counts first, then the table, then `level`. The"
         " case's steps take it unless update_task gives them a `priority` of their own. Lists,"
         " cards and the case page mark urgent, high and low cases by themselves; `case_priority` in"
-        " a list's `columns` sorts by it. Replaced whole; null removes it.",
+        " a list's `columns` sorts by it (a field of the flow with that key takes its place)."
+        " Replaced whole; null removes it.",
         FlowPriorityIn,
         edit=set_case_priority,
         summary=lambda a: (

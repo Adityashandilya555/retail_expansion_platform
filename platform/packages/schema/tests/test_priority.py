@@ -8,6 +8,7 @@ import pytest
 from zm_schema import WorkflowV1, validate
 from zm_schema.models import RuleCell, RuleRow, RuleTable
 from zm_schema.rules import CELL_OPS, look_up
+from zm_schema.semantics import priority_warnings
 
 from .test_uniques import DRAFT
 
@@ -93,6 +94,22 @@ def test_who_may_set_it_exists(doc: dict[str, Any]) -> None:
         "flows[0].priority.set_by[0]",
         "flows[0].priority.set_by[1].level",
     ]
+
+
+def test_a_field_named_as_the_priority_column_is_a_warning(doc: dict[str, Any]) -> None:
+    """A list's `case_priority` column shows the flow's field: advice, the draft stays valid."""
+
+    def warned() -> list[str]:
+        assert errors(doc) == []
+        return [e.path for e in priority_warnings(WorkflowV1.model_validate(doc))]
+
+    assert warned() == []
+    doc["fields"]["case_priority"] = {"type": "text", "label": "Landlord's priority"}
+    assert warned() == []  # no step of the flow fills it
+    doc["forms"]["codes"]["sections"][0]["rows"].append([{"field": "case_priority"}])
+    assert warned() == ["flows[0].priority"]
+    doc["flows"][0]["priority"] = None
+    assert warned() == []
 
 
 @pytest.mark.parametrize(

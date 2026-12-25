@@ -692,3 +692,38 @@ test("issue 558: a flow without priorities has no filter, and the URL's is ignor
   expect(codes(table)).toHaveLength(3);
   expect(screen.queryByRole("combobox", { name: "Priority" })).toBeNull();
 });
+
+/** A flow with a field of its own called `case_priority`, as a release from before the built-in column may have. */
+const ownField: AppUi = {
+  ...sampleUi,
+  flows: sampleUi.flows.map((f) => ({ ...f, step_fields: [{ key: "case_priority", label: "Landlord's priority", type: "text" as const }] })),
+};
+const WORDS = ["Beta", "Alpha", "Gamma"];
+const own = (levels: readonly (string | null)[]) => ({
+  "GET /app/cases": () => sampleCases.map((c, i) => ({ ...c, priority: levels[i], fields: { ...c.fields, case_priority: WORDS[i] } })),
+});
+
+test.each([
+  ["with priorities", LEVEL, ["Open", "OpenUrgent", "OpenLow priority"]],
+  ["without", [null, null, null], ["Open", "Open", "Open"]],
+])("issue 558: a field called case_priority keeps its column, %s in the flow", async (_, levels, status) => {
+  drawPage(sitesPage({ columns: ["code", "status", "case_priority"] }), { path: "/app/sites", routes: own(levels), ui: ownField });
+  const table = await screen.findByRole("table", { name: "Sites" });
+  await within(table).findByText("MX-0001");
+  expect(headers(table)).toEqual(["Code", "Status", "Landlord's priority"]);
+  // the priority is marked beside the status instead
+  expect(cells(table).map((r) => r.slice(1))).toEqual(status.map((s, i) => [s, WORDS[i]]));
+  const user = userEvent.setup();
+  await user.click(within(table).getByRole("button", { name: "Landlord's priority" }));
+  expect(cells(table).map((r) => r[2])).toEqual(["Alpha", "Beta", "Gamma"]);
+  await user.type(screen.getByRole("searchbox"), "gamma");
+  expect(codes(table)).toEqual(["MX-0003"]);
+});
+
+test("issue 558: beside such a field, the columns by default still show the priority", async () => {
+  drawPage(sitesPage({}), { path: "/app/sites", routes: own(LEVEL), ui: ownField });
+  const table = await screen.findByRole("table", { name: "Sites" });
+  await within(table).findByText("MX-0001");
+  expect(headers(table)).toEqual(["Code", "Site", "Stage", "Status", "Priority", "Open tasks"]);
+  expect(cells(table).map((r) => r[4])).toEqual(["Normal", "Urgent", "Low"]);
+});

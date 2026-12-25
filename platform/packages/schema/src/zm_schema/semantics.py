@@ -648,6 +648,8 @@ def _unknown_names(
     instead (a removed flow's blocks must not quietly do that)."""
     flow = page_names.flow_of(ref.block, ref.props, page.flow, next(iter(in_flow), None))
     for n in page_names.names_in(ref.block, ref.props):
+        if n.name in n.others:
+            continue
         if n.holds in page_names.IN_DOC:
             known, what = in_doc[n.holds], page_names.IN_DOC[n.holds]
         elif flow in in_flow and n.holds in in_flow[flow]:
@@ -3094,17 +3096,7 @@ def semantic_errors(
 
     # ── unique fields (#481) ──
     def flow_fills(flow: Flow) -> set[str]:
-        """Every field a case of the flow can get: its forms', its connectors' and, as an event
-        reaches any flow that waits for it, the events it waits for."""
-        used = set(form_fields.get(flow.start.form, set()))
-        for st in flat_stage_models(doc, flow):
-            used |= stage_fills(doc, st)
-            for item, _, _ in stage_items(st.tasks, "", Place(())):
-                if isinstance(item, WaitStep) and item.wait.event is not None:
-                    used |= event_sets.get(item.wait.event, set())
-        for b in flow.broadcasts:
-            used |= form_fields.get(b.step.form or "", set())
-        return used
+        return filled_in(doc, flow)
 
     def each_fills(flow: Flow) -> set[str]:
         """The fields a for-each block fills: one value per item, so none is the case's."""
@@ -3616,6 +3608,21 @@ def stage_fills(doc: WorkflowV1, stage: Stage) -> set[str]:
     return out
 
 
+def filled_in(doc: WorkflowV1, flow: Flow) -> set[str]:
+    """Every field a case of the flow can get: its forms', its connectors' and, as an event
+    reaches any flow that waits for it, the events it waits for."""
+    forms = [flow.start.form, *(b.step.form for b in flow.broadcasts)]
+    held = [doc.forms[f] for f in forms if f in doc.forms]
+    out = {c.field for form in held for s in form.sections for row in s.rows for c in row}
+    events = {e.key: {x.field for x in e.sets} for e in doc.events}
+    for st in flat_stage_models(doc, flow):
+        out |= stage_fills(doc, st)
+        for item, _, _ in stage_items(st.tasks, "", Place(())):
+            if isinstance(item, WaitStep) and item.wait.event is not None:
+                out |= events.get(item.wait.event, set())
+    return out
+
+
 def watch_warnings(doc: WorkflowV1) -> list[Error]:
     """Watches that can't see a field they read change (issue 249); advice, not an error. A
     flow's watch runs in the flow's own stages that fill a field it reads: on none, it never
@@ -3697,6 +3704,21 @@ def _reads(node: Any, doc: WorkflowV1) -> set[str]:
 
 STAGE_SHORT = 12
 """The longest `Stage.short`: a longer name with no short one crowds a case card's stage strip."""
+
+
+def priority_warnings(doc: WorkflowV1) -> list[Error]:
+    """A flow with a priority and a field called `case_priority` (issue 558): a list's column of
+    that name shows the field, and none can name the priority's. Advice, not an error."""
+    return [
+        Error(
+            join("flows", fi, "priority"),
+            f"flow '{flow.key}' has a field called '{page_names.PRIORITY}' too: a list's"
+            f" '{page_names.PRIORITY}' column shows the field, not the case's priority."
+            " Give the field another key to have both",
+        )
+        for fi, flow in enumerate(doc.flows)
+        if flow.priority is not None and page_names.PRIORITY in filled_in(doc, flow)
+    ]
 
 
 def page_warnings(doc: WorkflowV1) -> list[Error]:
