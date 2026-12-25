@@ -49,7 +49,7 @@ from zm_api.step_gates import waiting
 from zm_api.triggers import TriggerOut
 from zm_api.words import deadline_words
 from zm_compiler import ESCALATION_TASK
-from zm_compiler.compile import step_unmet, unruled_node
+from zm_compiler.compile import route_end, step_unmet, unruled_node
 from zm_schema import approvals as policy
 from zm_schema import flat_stages, group_id
 from zm_schema.blocks import stage_steps, steps_in, tasks_in
@@ -1407,11 +1407,21 @@ async def step_rejection(
     variables: Mapping[str, Any],
     activities: list[Json],
 ) -> list[Event]:
-    """`trigger_rejection` for a step's own trigger (issue 548): its stage ran, and its process
-    passed the step's `<step>__unmet`."""
+    """`trigger_rejection` for what rejected the case at a step with nobody deciding it: the step's
+    own trigger (issue 548) or one of its routes (issue 495), whose label is why. Its stage ran, and
+    its process passed the step's `<step>__unmet` or `<step>__ends_<n>`."""
     ending, _, key = str(variables.get("case_status") or "").partition(":")
     _, steps = waiting(workflow, flow["key"]).get(key, ({}, []))
-    how = {step_unmet(t["id"]): t for t in steps if isinstance(t.get("if_not_met"), dict)}
+    how = {
+        step_unmet(t["id"]): (t, t["if_not_met"]["reason"])
+        for t in steps
+        if isinstance(t.get("if_not_met"), dict)
+    }
+    stage = next((s for s in flow["stages"] if s["key"] == key), {})
+    for t in tasks_in(stage_steps(stage)):
+        for i, r in enumerate(t.get("route") or []):
+            if r["to"] == "@reject":
+                how[route_end(t["id"], i)] = t, r["label"]
     if ending not in ("rejected", "rejecting") or not how:
         return []
     runs = [a for a in activities if a.get("activityId") == f"call_{key}"]
@@ -1419,7 +1429,8 @@ async def step_rejection(
     if not run:
         return []
     for a in await ctx.operaton.history_activities(str(run), "intermediateNoneThrowEvent"):
-        if (t := how.get(str(a["activityId"]))) and a.get("endTime") and not a.get("canceled"):
+        if (by := how.get(str(a["activityId"]))) and a.get("endTime") and not a.get("canceled"):
+            t, reason = by
             return [
                 Event(
                     "rejected",
@@ -1427,7 +1438,7 @@ async def step_rejection(
                     stage=key,
                     task=t["id"],
                     task_name=t.get("name"),
-                    reason=t["if_not_met"]["reason"],
+                    reason=reason,
                 )
             ]
     return []

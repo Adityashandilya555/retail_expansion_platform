@@ -251,6 +251,7 @@ class Engine:
         self.completed: list[dict[str, Any]] = []
         self.caught: list[dict[str, Any]] = []
         self.unmet: list[dict[str, Any]] = []
+        self.passed: list[dict[str, Any]] = []
         self.late: list[dict[str, Any]] = []
         self.logged: list[dict[str, Any]] = []
         self.open: dict[str, dict[str, Any]] = {}
@@ -270,6 +271,9 @@ class Engine:
         if kw.get("activity_type") == "boundaryTimer":
             return self.late
         return self.finished
+
+    async def history_activities(self, instance_id: str, kind: str) -> list[dict[str, Any]]:
+        return self.passed
 
     async def history_ended_externally_after(self, at: datetime) -> list[dict[str, Any]]:
         return []
@@ -1123,6 +1127,20 @@ def test_a_deadline_that_rejects_sets_the_status_and_tells_the_initiator(
     assert (did["payload"]["do"], did["payload"]["holder"]) == (breach["do"], BEN)
     _, again = cycle(db, engine, NOW + timedelta(minutes=1))
     assert again == [] and db.kinds().count("deadline_action") == 1
+
+
+def test_a_deadlines_button_whose_route_ends_the_case_shows_the_routes_status() -> None:
+    """Issue 495: the late step's button is taken, and its route rejects the case."""
+    raw = late_flow({"do": "outcome", "outcome": "ok"})
+    low = {"when": {"field": "city", "op": "is_set"}, "to": "@reject", "label": "Low"}
+    low |= {"outcome": "ok", "sets_status": "lapsed"}
+    raw["flows"][0]["stages"][0]["tasks"][0]["route"] = [low]
+    for passed, status in (("check__ends_0", "lapsed"), ("another_event", None)):
+        db, engine = Db(raw), Engine()
+        breached(engine, caught="rejected_s")
+        engine.passed = [{"activityId": passed}]
+        cycle(db, engine)
+        assert db.cases[0].get("status_key") == status
 
 
 def test_a_published_close_by_deadline_tells_nobody_new() -> None:
