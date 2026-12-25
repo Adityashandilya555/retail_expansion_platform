@@ -764,6 +764,51 @@ def test_a_seen_but_empty_field_is_still_not_filled_in(
     assert groups == [("Kiosk", 3), ("BTC Cafe", 2), ("Not filled in", 1)]
 
 
+@pytest.mark.parametrize("filled", [True, False])
+def test_a_case_that_hides_a_counts_field_is_not_in_it_nor_in_its_list(
+    api: TestClient,  # noqa: F811
+    vault: dict[str, Any],  # noqa: F811
+    g_on_release_1: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    filled: bool,
+) -> None:
+    """Issue 458: a count split by, or narrowed to, a field g hides leaves g out, whether or not g
+    holds anything; the tile's list has just the cases its number counts."""
+    open_ = {"type": "open", "label": "Open", "flow": "store_launch"}
+    model = {"field": "store_model"}
+    added = [
+        {**open_, "key": "by_model", "by": model},
+        {**open_, "key": "cafes", "where": {**model, "value": "btc_cafe"}},
+        {**open_, "key": "kiosks", "by": "status", "where": {**model, "value": "kiosk"}},
+        {**open_, "key": "every"},
+    ]
+    g_on_release_1(added, {"store_model"})
+    load = kpis.load_facts
+
+    async def loads(*args: Any) -> Facts:
+        found = await load(*args)
+        kept = {k: v for k, v in found.values.items() if filled or k[0] != "g"}
+        return replace(found, values=kept)
+
+    monkeypatch.setattr(kpis, "load_facts", loads)
+    vault["levels"] = {"bd": 1}
+    keys = ",".join(k["key"] for k in added)
+    got = api.get(f"/app/kpis?keys={keys}&cases=true", headers=bearer(token())).json()
+    found = {k["key"]: (k["value"], k["cases"], k["others"]) for k in got}
+    assert found == {
+        "by_model": (3, ["h", "i", "j"], 0),
+        "cafes": (1, ["h"], 0),
+        "kiosks": (1, ["i"], 0),
+        "every": (4, ["g", "h", "i", "j"], 0),
+    }
+    assert [(g["label"], g["value"]) for g in got[0]["groups"]] == [
+        ("BTC Cafe", 1),
+        ("Kiosk", 1),
+        ("Not filled in", 1),  # j, whose model is seen and empty
+    ]
+    assert [g["value"] for g in got[2]["groups"]] == [1]
+
+
 def test_what_a_case_hides_survives_every_cut_of_the_facts() -> None:
     hidden = {(1, "store_launch"): {"store_model"}}
     found = replace(tokens(), hidden=hidden)
