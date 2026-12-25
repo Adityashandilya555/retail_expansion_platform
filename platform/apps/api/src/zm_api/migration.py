@@ -43,7 +43,7 @@ import json
 import logging
 import re
 from collections import Counter
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Annotated, Any, Literal
@@ -69,7 +69,7 @@ from zm_api import (
 from zm_api.context import ClientContext, OwnerCtx, owner_router
 from zm_api.drafts import OwnedClient
 from zm_api.errors import ApiError, Conflict, NotFound, UnprocessableContent
-from zm_api.operaton import Json, OperatonClient, OperatonError
+from zm_api.operaton import Json, OperatonClient, OperatonError, time_of
 from zm_api.releases import ReleaseRow
 from zm_api.step_gates import activities
 from zm_compiler.compile import (
@@ -257,34 +257,20 @@ async def passed(
     main_key: str,
     refs: Iterable[StepRef | Mapping[str, Any]],
     loops: Mapping[str, str] | None = None,
-    main: str | None = None,
-    old: Mapping[str, Any] | None = None,
 ) -> dict[str, str]:
     """The milestone marks (#409) a case already earned on a release without them: its step
     completed, nothing of it is open (neither the step, sent back, nor its approval chain), and,
     when the milestone names one, with that outcome. A skipped step, or one its chain rejected,
     earns none: the gate then waits for the step's stage to end, as #409's does. In a for-each
-    (`loops`: its block's key), a mark of success takes every item, one of `ended` any. `main`:
-    only what that main instance's run did, not what the case did before a reopen. `old`: the
-    workflow it did them on; a step whose button or route led elsewhere then earns none, as the
-    marker sits on its normal way on."""
+    (`loops`: its block's key), a mark of success takes every item, one of `ended` any."""
     refs = [StepRef.model_validate(r) for r in refs]
     if not refs:
         return {}
     runs = await operaton.history_instances(code)
-    did = {
-        (s["key"], t["id"]): t
-        for f in (old or {}).get("flows", [])
-        if main_key.endswith(f"__{f['key']}")
-        for s in f.get("stages", [])
-        for t in tasks_in(s.get("tasks"))
-    }
     out: dict[str, str] = {}
     for ref in refs:
         for run in runs:
             if run.get("processDefinitionKey") != f"{main_key}__{ref.stage}":
-                continue
-            if main is not None and run.get("rootProcessInstanceId") != main:
                 continue
             mine = [
                 a
@@ -318,9 +304,6 @@ async def passed(
                 continue  # rejected (or the case's chain ended otherwise): as #409's marker
             if ref.outcome is not None and not _said(said, ref.step, ref.outcome, each):
                 continue
-            step = did.get((ref.stage, ref.step))
-            if step is not None and not await _went_on(operaton, run["id"], step, old or {}):
-                continue
             out[milestone_flag(ref)] = "true"
             break
     return out
@@ -338,37 +321,117 @@ def _as_held(rule: Any) -> Any:
     return {k: _as_held(v) for k, v in rule.items()}
 
 
-async def _went_on(
-    operaton: OperatonClient, run: str, step: Mapping[str, Any], old: Mapping[str, Any]
+async def ever_done(
+    operaton: OperatonClient,
+    code: str,
+    main_key: str,
+    main: str,
+    steps: Collection[tuple[str, str]],
+    old: Mapping[str, Any],
+) -> set[tuple[str, str]]:
+    """Which of `steps` (stage, step) went their normal way on at least once in this run of the
+    case, as `old` compiled it (issue 525). As the mark a clean-up reads, which nothing takes back:
+    what was done then is done, though the step was sent back since, is open again, or was left by
+    a button that leads elsewhere. In a for-each, by any item."""
+    if not steps:
+        return set()
+    flow = next((f for f in old["flows"] if main_key.endswith(f"__{f['key']}")), {})
+    known = {
+        (s["key"], t["id"]): t for s in flow.get("stages", []) for t in tasks_in(s.get("tasks"))
+    }
+    out: set[tuple[str, str]] = set()
+    for run in await operaton.history_instances(code):
+        if run.get("rootProcessInstanceId") != main:
+            continue
+        here = [x for x in steps if run.get("processDefinitionKey") == f"{main_key}__{x[0]}"]
+        if not (here := [x for x in here if x not in out]):
+            continue
+        acts = await operaton.history_activities(run["id"], "userTask")
+        bodies = await operaton.history_activities(run["id"], "multiInstanceBody")
+        updates = await operaton.history_detail(run["id"])
+        out |= {
+            x for x in here if _went_on(known.get(x) or {"id": x[1]}, acts, bodies, updates, old)
+        }
+    return out
+
+
+def _went_on(
+    step: Mapping[str, Any],
+    acts: list[Json],
+    bodies: list[Json],
+    updates: list[Json],
+    old: Mapping[str, Any],
 ) -> bool:
-    """Whether a done step went its normal way on (as compiled: its button's routes in order, then
-    the button's own `to`), not to where a button or a route leads. In a for-each, in any item. A
-    route that can't be read here doesn't count: a clean-up too many is seen, one missed isn't."""
+    """Whether any time the step was done, it went its normal way on: its button and routes led
+    nowhere else, by the values of that moment, and then its approvals, if any, all passed."""
+    key = step["id"]
+    whole = {b["id"]: b for b in bodies}
+
+    def scope(a: Json) -> Any:
+        """What holds the step: an item of a for-each, else the stage (an approval several people
+        give is in a body of its own)."""
+        parent = a.get("parentActivityInstanceId")
+        return whole[parent].get("parentActivityInstanceId") if parent in whole else parent
+
+    def approved(asked: list[Json]) -> bool:
+        body = whole.get(asked[0].get("parentActivityInstanceId"), {})
+        given = [a for a in asked if a.get("endTime") and not a.get("canceled")]
+        if not given or any(not a.get("endTime") for a in asked) or body.get("canceled"):
+            return False
+        last = max(time_of(a["endTime"]) for a in given)  # the answer its gateway read
+        name = f"{asked[0]['activityId']}_outcome"
+        return bool(_values_at(updates, last).get(name) == "approve")
+
+    times = sorted((a for a in acts if a["activityId"] == key), key=lambda a: a["startTime"])
+    chain = [a for a in acts if str(a["activityId"]).startswith(f"{key}__appr_")]
+    for i, a in enumerate(times):
+        if not a.get("endTime") or a.get("canceled"):
+            continue
+        end = time_of(a["endTime"])
+        if not _onward(step, _values_at(updates, end), old):
+            continue
+        again = next(
+            (time_of(b["startTime"]) for b in times[i + 1 :] if scope(b) == scope(a)), None
+        )
+        asked: dict[str, list[Json]] = {}
+        for b in chain:
+            at = time_of(b["startTime"])
+            if scope(b) == scope(a) and at >= end and (again is None or at < again):
+                asked.setdefault(b["activityId"], []).append(b)
+        if all(map(approved, asked.values())):
+            return True
+    return False
+
+
+def _values_at(updates: list[Json], at: datetime) -> dict[str, Any]:
+    """A process's variables at a moment, from their updates, oldest first."""
+    return {u["variableName"]: u.get("value") for u in updates if time_of(u["time"]) <= at}
+
+
+def _onward(step: Mapping[str, Any], values: dict[str, Any], old: Mapping[str, Any]) -> bool:
+    """Whether a step done with `values` goes its normal way on, as compiled: its button's routes
+    in order, then the button's own `to`. A route that can't be read here doesn't count: a clean-up
+    too many is seen, one missed isn't."""
     outs, routes = step.get("outcomes") or [], step.get("route") or []
-    if not outs and not routes:
+    button = None
+    if outs:
+        said = values.get(f"{step['id']}_outcome")
+        # one button and no gateway: it is what was pressed, and no route is read
+        single = len(outs) == 1 and all(r.get("outcome") is None for r in routes)
+        chosen = outs[0] if single else next((o for o in outs if o["id"] == said), None)
+        if chosen is None or chosen.get("to") is not None:
+            return False
+        if single:
+            return True
+        button = chosen["id"]
+    whens = [_as_held(r["when"]) for r in routes if r.get("outcome") == button]
+    if not whens:
         return True
-    button = f"{step['id']}_outcome"
-    types = tasks.field_types(old, old.get("fields", {}))
-    whens = [_as_held(r["when"]) for r in routes]
     names = {x for w in whens for x in recheck.names(w)}
-    values: dict[str, Any] = {}
-    chosen: set[Any] = set()
-    for v in await operaton.history_variables([run], sorted({button, *names})):
-        values[str(v.get("name"))] = v.get("value")
-        if v.get("name") == button:
-            chosen.add(v.get("value"))
-    if len(outs) == 1 and all(r.get("outcome") is None for r in routes):
-        return outs[0].get("to") is None  # no gateway: its routes are never read
+    types = tasks.field_types(old, old.get("fields", {}))
     kinds = {n: types.get(n, "number") for n in names}  # not a field: a list's count or total
     facts = recheck.Facts(values=values, types=kinds, levels=tasks._org_levels(old))
-
-    def onward(way: str | None, to: str | None) -> bool:
-        mine = [w for r, w in zip(routes, whens, strict=True) if r.get("outcome") == way]
-        return to is None and not any(facts.holds(w) for w in mine)
-
-    if not outs:
-        return onward(None, None)
-    return any(onward(o["id"], o.get("to")) for o in outs if o["id"] in chosen)
+    return not any(facts.holds(w) for w in whens)
 
 
 def _said(said: Mapping[str, set[Any]], step: str, want: str, each: bool) -> bool:
@@ -625,16 +688,10 @@ async def keep_undoable(
     }
     if not asked:  # most moves: no engine read
         return []
-    refs = {
-        mark: StepRef(stage=k, step=step, needs="ended")
-        for k, marks in asked.items()
-        for mark, step in marks.items()
-        if step is not None
-    }
+    of = {m: (k, step) for k, marks in asked.items() for m, step in marks.items() if step}
     key = new.process_keys.get(flow_key, "")
-    flow = next((f for f in old.workflow.get("flows", []) if f.get("key") == flow_key), {})
-    done = await passed(operaton, code, key, refs.values(), loops(new.workflow), main, old.workflow)
-    held = {mark: "true" for mark, ref in refs.items() if milestone_flag(ref) in done}
+    done = await ever_done(operaton, code, key, main, set(of.values()), old.workflow)
+    held = {mark: "true" for mark, step in of.items() if step in done}
     ended = {
         a.get("activityId")
         for a in await operaton.history_activities(main)
@@ -645,6 +702,7 @@ async def keep_undoable(
     if held:
         await operaton.set_variables(main, held)
     # a stage that finished with a cleanup brought it along
+    flow = next((f for f in old.workflow.get("flows", []) if f.get("key") == flow_key), {})
     cleaned = {f"call_{s['key']}" for s in flow.get("stages", []) if s.get("cleanup")}
     there = {a.get("activityId") for a in await operaton.history_activities(main, "task")}
     missing = [

@@ -89,8 +89,11 @@ def workflow(
             {"id": "no", "label": "Close", "to": "@close"},
             {"id": "later", "label": "Pay later", "to": "agree"},
         ]
-        ends = {"id": "off", "label": "Call off", "to": "@close"}
-        bd["tasks"].append(step("agree") | {"outcomes": [{"id": "ok", "label": "Ok"}, ends]})
+        others = [
+            {"id": "off", "label": "Call off", "to": "@close"},
+            {"id": "back", "label": "Send back", "to": "visit"},
+        ]
+        bd["tasks"].append(step("agree") | {"outcomes": [{"id": "ok", "label": "Ok"}, *others]})
         launch["controls"] = {"withdraw": {"who": [{"initiator": True}]}}
     waits = {"id": "child", "name": "Child", "start_case": {"flow": "launch", "wait": True}}
     waits["start_case"]["map"] = {"site_name": "site_name"}
@@ -586,6 +589,24 @@ def test_a_step_that_jumped_elsewhere_is_not_undone_after_a_move(world: World) -
     assert eventually(lambda: engine_rows(code)[0] == 0)
     assert world.detail(code)["status"] == "withdrawn"
     assert cleaned(world, code) == []
+
+
+@pytest.mark.parametrize("then", ["later", None])
+def test_a_step_done_once_is_undone_though_it_was_sent_back(world: World, then: str | None) -> None:
+    """Paid, sent back, and then left by a button that leads elsewhere (`then`), or open still when
+    the case moves: it was paid, so it is refunded, once."""
+    go_live(world, "One", False)
+    code = visited(world)
+    world.submit(code, "Agree", "back")
+    assert eventually(lambda: world.names(code)) == ["Visit"]
+    if then:
+        world.submit(code, "Visit", then)
+        assert eventually(lambda: world.names(code)) == ["Agree"]
+    go_live(world, "Two", True)
+    move_up(world, code)
+    world.call("asha", "POST", f"/app/cases/{code}/withdraw", json=WHY)
+    refunded(world, code, "withdrawn")
+    assert cleaned(world, code) == ["bd"]
 
 
 async def hold_case(world: World, code: str) -> None:
