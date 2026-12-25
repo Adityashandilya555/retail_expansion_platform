@@ -141,23 +141,21 @@ def _hidden(release: releases.ReleaseRow, levels: Mapping[str, int]) -> dict[str
 async def _as_seen(
     ctx: ClientContext, facts: kpis.Facts, live: int, levels: Mapping[str, int]
 ) -> kpis.Facts:
-    """The facts without the values a case's own release hides from the user, where the live one
-    shows them (`_hidden` leaves out the KPIs whose fields that one hides)."""
-    filled = {code for code, _ in facts.values}
-    on = {(c.release, c.flow) for c in facts.cases if c.case in filled}
+    """The facts with the fields a case's own release hides from the user, where the live one shows
+    them (`_hidden` leaves out the KPIs whose fields that one hides)."""
+    on = {(c.release, c.flow) for c in facts.cases}
     older = {v for v, _ in on if v not in (None, live)}
     if not older:
         return facts
     async with ctx.db.connect() as conn:
         workflows = await tasks._workflows(conn, older)
         starts = await cases._start_forms(conn, older)
-    return facts.without(
-        {
-            (v, flow): cases.unseen_fields(starts.get((v, flow)), workflows[v], levels)
-            for v, flow in on
-            if v in older
-        }
-    )
+    hidden = {
+        (v, flow): cases.unseen_fields(starts.get((v, flow)), workflows[v], levels)
+        for v, flow in on
+        if v is not None and v in older
+    }
+    return replace(facts, hidden=hidden)
 
 
 def _names(workflow: Mapping[str, Any], levels: Mapping[str, int]) -> list[str]:
