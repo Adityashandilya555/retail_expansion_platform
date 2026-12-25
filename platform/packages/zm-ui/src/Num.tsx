@@ -10,7 +10,7 @@ import { MOTION } from "./theme";
 export function formatNum(value: number | null | undefined, { currency = false, decimals = 0, compact = false } = {}): string {
   if (value === null || value === undefined || Number.isNaN(value)) return "—";
   const options: Intl.NumberFormatOptions = compact
-    ? { notation: "compact", maximumFractionDigits: 1 }
+    ? { notation: "compact", minimumFractionDigits: 0, maximumFractionDigits: 1 }
     : { minimumFractionDigits: decimals, maximumFractionDigits: decimals };
   return (currency ? moneyFormat(options) : numberFormat(options)).format(value);
 }

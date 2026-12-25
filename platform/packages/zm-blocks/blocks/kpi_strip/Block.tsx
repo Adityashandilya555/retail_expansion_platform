@@ -1,7 +1,7 @@
 import { Group, SegmentedControl, SimpleGrid, Stack, UnstyledButton } from "@mantine/core";
 import { useState } from "react";
 import { useSearchParams } from "react-router";
-import { Failed, tileKey, type KpiTile, type KpiValue, type KpiView, type Tile } from "../../src/cases";
+import { Failed, kpiTileKey, kpiTileOf, tileKey, type KpiTile, type KpiValue, type KpiView, type Tile } from "../../src/cases";
 import { isKpi, MetricCard, metricCols, useMetrics } from "../../src/metrics";
 import type { BlockProps } from "../../src/registry";
 
@@ -31,17 +31,20 @@ function ScopeSwitch({ kpis, view, onChange }: { kpis: KpiValue[] | undefined; v
 
 /** kpi_strip v1 (S2-29, #94): counts over a flow's cases (within the `stages` of the page's
  * case_table over that flow); a tile picks (or clears) `?kpi=`, which filters that table to the
- * cases the tile counts. A `kpi` tile shows one of the release's KPIs (S3-41) and filters nothing; one the user may
- * not see (its `visible_to`) shows no tile. `view: cards` (v2, S3-40): the same figures, filtering nothing. */
+ * cases the tile counts. A `kpi` tile shows one of the release's KPIs (S3-41) and lists the cases it counts the same
+ * way (issue 458), unless it counts days or the page has no such table; one the user may not see (its `visible_to`)
+ * shows no tile. `view: cards` (v2, S3-40): the same figures, filtering nothing. */
 // ponytail: counted in the browser from GET /app/cases, the request case_table makes anyway. It
 // sends the newest 500, so past that a tile shows "N+" (at least N); a `kpi` tile is exact
 export function KpiStrip({ props, ui, page }: BlockProps) {
   const { flow, tiles, view: look } = props as Props;
-  const [view, setView] = useState<KpiView | undefined>(undefined);
-  const { metrics, kpis, failed } = useMetrics(ui, page, flow, tiles, view);
   const [params, setParams] = useSearchParams();
-  if (failed) return <Failed message="Couldn't load the figures." onRetry={failed.retry} />;
   const picked = params.get("kpi");
+  const asked = kpiTileOf(picked);
+  const shown = tiles.some((t) => isKpi(t) && t.kpi === asked?.kpi) ? asked : null; // this strip's, not another's
+  const [view, setView] = useState<KpiView | undefined>(shown?.view); // a link's own
+  const { metrics, kpis, failed } = useMetrics(ui, page, flow, tiles, view);
+  if (failed) return <Failed message="Couldn't load the figures." onRetry={failed.retry} />;
   const pick = (key: string) =>
     setParams(
       (p) => {
@@ -52,13 +55,18 @@ export function KpiStrip({ props, ui, page }: BlockProps) {
       },
       { replace: true },
     );
+  const switchView = (to: KpiView) => {
+    setView(to);
+    // a picked KPI lists the cases of the view it now counts
+    if (shown) setParams((p) => (p.set("kpi", kpiTileKey(shown.kpi, to)), p), { replace: true });
+  };
   return (
     <Stack gap="xs">
-      <ScopeSwitch kpis={kpis} view={view} onChange={setView} />
+      <ScopeSwitch kpis={kpis} view={view} onChange={switchView} />
       <SimpleGrid type="container" cols={metricCols(metrics.length)}>
         {metrics.map((m, i) => {
-          if (look === "cards" || isKpi(m.tile)) return <MetricCard key={i} metric={m} icon />;
-          const key = tileKey(m.tile);
+          if (look === "cards" || (isKpi(m.tile) && !m.lists)) return <MetricCard key={i} metric={m} icon />;
+          const key = isKpi(m.tile) ? kpiTileKey(m.tile.kpi, view) : tileKey(m.tile);
           return (
             <UnstyledButton key={i} aria-pressed={key === picked} onClick={() => pick(key)}>
               <MetricCard metric={m} icon on={key === picked} />

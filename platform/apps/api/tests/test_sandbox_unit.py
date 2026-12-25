@@ -214,6 +214,8 @@ def test_explain_reads_a_stages_cleanup() -> None:
         "  If the case closes or is withdrawn after this stage, first clean up:\n"
         "    - Refund deposit: BD L1"
     ) in text
+    refund["undoes"] = "sign"  # issue 525
+    assert "      only once 'Sign' was done, even before the stage ends" in sandbox.explain(wf, "f")
 
 
 class FakeEngine:

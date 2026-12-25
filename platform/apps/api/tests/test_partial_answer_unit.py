@@ -72,7 +72,9 @@ def ask(monkeypatch: pytest.MonkeyPatch, people: dict) -> Any:  # noqa: F811
         async def saved_values(*_: Any) -> tuple[dict[str, Any], set[str]]:
             return dict(saved or {}), mine or set()
 
-        async def add_answer(conn: Any, v: Any, uid: Any, sent: dict[str, Any]) -> dict[str, Any]:
+        async def add_answer(
+            conn: Any, v: Any, uid: Any, sent: dict[str, Any], _: Any
+        ) -> dict[str, Any]:
             draft.update(sent)
             return dict(sent)
 

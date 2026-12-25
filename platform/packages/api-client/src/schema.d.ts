@@ -1276,7 +1276,8 @@ export interface paths {
         /**
          * Get History
          * @description Who changed `field`, from what and when; without `field`, every field the user can see,
-         *     merged by time. 404 out of the user's scope, 403 for a field hidden from them.
+         *     merged by time. 404 out of the user's scope, 403 for a field hidden from them, or on no form
+         *     where the case page doesn't show it to them (`sections`).
          */
         get: operations["get_history_app_cases__code__history_get"];
         put?: never;
@@ -1712,16 +1713,18 @@ export interface paths {
         /**
          * Get Kpis
          * @description The active release's KPIs the user may see (each KPI's `visible_to`; without one, every
-         *     user), those named in `keys` only when given, over `range`: `12m` is this month and the 11
-         *     before, `8w` this week and the 7 before, months and weeks in `tz`, else the client's
+         *     user; one that reads a field, only who sees the field, and without the cases whose own release
+         *     hides it from them), those named in `keys` only when given, over `range`: `12m` is this month
+         *     and the 11 before, `8w` this week and the 7 before (a KPI's own `range` wins, but for its
+         *     series), months and weeks in `tz`, else the client's
          *     (`org.calendar.timezone`, DEFAULT_TIMEZONE unset). Over whose cases (`scope`) is what the
          *     client's `kpi_scope` allows, 403 otherwise: `viewer` (the default), `mine` only, the cases the
          *     user's scope admits (S3-D4), as their case list; `client`, every case only; `switchable`, any of
          *     `mine` (the default), `department` (the cases that reached one of the user's departments) and
-         *     `client`. A KPI's own `scope` pins it. Counts and durations only, from the client's stage
-         *     history, read at most once per 5 minutes per client and cut to the user on every request:
-         *     nothing of one user's is kept. Under a preview token (S2-08): the draft's KPIs over the mock
-         *     cases' history (S3-42), cut to the persona as its case list is.
+         *     `client`. A KPI's own `scope` pins it. Counts, durations and totals only, from the client's
+         *     stage history and the fields its KPIs name, read at most once per 5 minutes per client and cut
+         *     to the user on every request: nothing of one user's is kept. Under a preview token (S2-08): the
+         *     draft's KPIs over the mock cases' history (S3-42), cut to the persona as its case list is.
          */
         get: operations["get_kpis_app_kpis_get"];
         put?: never;
@@ -2177,9 +2180,11 @@ export interface paths {
         /**
          * Post Escalate
          * @description Escalate the open step with a reason: the target gets an "Escalation" task, and the step
-         *     stays open with its assignee. 403 when the flow allows no escalation, 422 at `target` for a
-         *     target the flow doesn't list (or `next_level` with no level above), 409 when the case is on
-         *     hold or the step's stage takes no escalation.
+         *     stays open with its assignee; or, as the target's `action` says, they may do the step itself
+         *     (issue 506), which only who holds it, may take it or may reassign it may decide (403). 403 when
+         *     the flow allows no escalation, 422 at `target` for a target the flow doesn't list, that nobody
+         *     who can do the step holds, or `next_level` with no level above, 409 when the case is on hold,
+         *     the step changed hands meanwhile or its stage takes no escalation.
          */
         post: operations["post_escalate_app_tasks__task_id__escalate_post"];
         delete?: never;
@@ -2483,7 +2488,7 @@ export interface paths {
          *     secret: `X-Zm-Signature: sha256=<HMAC-SHA256 of "<X-Zm-Timestamp>.<X-Zm-Delivery>.<body>",
          *     hex>` with a Unix `X-Zm-Timestamp` within five minutes, or `Authorization: Bearer <secret>`.
          *     `X-Zm-Delivery` names the delivery (else the body's SHA-256): sent again, it is ignored. 503:
-         *     the engine was unavailable, send it again.
+         *     the engine was unavailable, or the case is being changed right now: send it again.
          */
         post: operations["receive_hooks__client___event__post"];
         delete?: never;
@@ -5204,12 +5209,6 @@ export interface components {
              */
             can_close: boolean;
             /**
-             * Can Correct
-             * @description The user may correct a submitted value: `POST /app/cases/{code}/fields/{field}/correct`.
-             * @default false
-             */
-            can_correct: boolean;
-            /**
              * Can Hold
              * @default false
              */
@@ -5320,7 +5319,10 @@ export interface components {
              * Sections
              * @description The start form of the newer of the active release and the case's own, as the user sees
              *     it, filled with the case's values; a removed field shows while the case has a value for it.
-             *     A value whose field that form no longer places comes last, in the section `_other`.
+             *     Then what each step filled in, in a section `step.<task id>` (issue 476), a field on two forms
+             *     once. A value whose field none of them places comes last, in the section `_other`: one that is
+             *     on no form at all (a connector or an event wrote it) only for a client admin, or when the case
+             *     page has a `case_fields` block that names `_other`.
              */
             sections: components["schemas"]["SectionOut"][];
             /** Stages */
@@ -5712,6 +5714,38 @@ export interface components {
                 [key: string]: unknown;
             };
         };
+        /**
+         * ChangedValue
+         * @description A field someone saved another value of since the form was opened (issue 477).
+         */
+        ChangedValue: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /**
+             * By Name
+             * @description Who saved it; null when nobody signed in did.
+             */
+            by_name: string | null;
+            /** Field */
+            field: string;
+            /** Label */
+            label: string;
+            /**
+             * Saved
+             * @description The case's value now, and `yours`, the one sent: people by name.
+             */
+            saved: unknown;
+            /**
+             * Seen
+             * @description Sent back as the submit's `seen` of the field, it confirms replacing exactly this value.
+             */
+            seen: number;
+            /** Yours */
+            yours: unknown;
+        };
         /** CheckOut */
         CheckOut: {
             /**
@@ -6000,8 +6034,9 @@ export interface components {
             cleaning: boolean;
             /**
              * Cleanup
-             * @description The finished stages whose clean-up steps would run first; one that finished more than once
-             *     says how often (`BD (2 times)`), as its steps run for each.
+             * @description The stages whose clean-up steps would run first: finished, or with a step done that one of
+             *     them undoes. One that finished more than once says how often (`BD (2 times)`), as its steps run
+             *     for each.
              */
             cleanup: string[];
             /**
@@ -6175,7 +6210,8 @@ export interface components {
         CorrectionPreviewOut: {
             /**
              * Already Ran
-             * @description Names of the finished stages whose routing read the field.
+             * @description Names of the stages a rule of which already went by the old value: finished ones, those it
+             *     skipped, and an open one past such a rule.
              */
             already_ran: string[];
             /**
@@ -6758,6 +6794,11 @@ export interface components {
         /** EscalateOut */
         EscalateOut: {
             /**
+             * Action
+             * @enum {string}
+             */
+            action: "note" | "add" | "reassign";
+            /**
              * Id
              * Format: uuid
              */
@@ -6766,7 +6807,8 @@ export interface components {
             target_label: string;
             /**
              * Task Id
-             * @description The escalation task the target got; null if the engine didn't list it yet.
+             * @description The escalation task the target got; null if the engine didn't list it yet. The step itself
+             *     when they may do it (`add`, `reassign`).
              */
             task_id: string | null;
         };
@@ -6807,7 +6849,7 @@ export interface components {
              *     on a move with changed decisions, `keep` or `reopen` (of `stage`). `details` (issue 424):
              *     missing details `filled` in or `waived` (with its `reason`), `label` their fields.
              *     `reassigned` (issue 499): `later_steps`, its person field changed too. `escalated`: `handover`
-             *     when the SLA gave the step to `to_name` alone.
+             *     when the SLA, or a person by hand (issue 506), gave the step to `to_name` alone.
              */
             action?: ("move" | "skip" | "reopen" | "step" | "keep" | "filled" | "waived" | "later_steps" | "handover") | null;
             /**
@@ -7004,6 +7046,12 @@ export interface components {
         };
         /** FieldOut */
         FieldOut: {
+            /**
+             * Can Correct
+             * @description The user may correct this value: `POST /app/cases/{code}/fields/{field}/correct`.
+             * @default false
+             */
+            can_correct: boolean;
             /** Key */
             key: string;
             /**
@@ -7011,6 +7059,12 @@ export interface components {
              * @description The label in the release the sections follow: a renamed field shows its new one.
              */
             label: string;
+            /**
+             * Named Only
+             * @description Set when the field is on no form and the user is no client admin: show it only in a block
+             *     whose `sections` names `_other`.
+             */
+            named_only?: boolean | null;
             /**
              * Property
              * @description The field's JSON-schema property in the case's own release (type, options, bounds), for an
@@ -7611,6 +7665,19 @@ export interface components {
             /** Removed */
             removed: string[];
         };
+        /** KpiGroupValue */
+        KpiGroupValue: {
+            /**
+             * Key
+             * @description The department's or the option's key, a status's or a reason's label (its key is its flow's
+             *     or its decision's own); null for the cases of none.
+             */
+            key: string | null;
+            /** Label */
+            label: string;
+            /** Value */
+            value: number;
+        };
         /** KpiPoint */
         KpiPoint: {
             /**
@@ -7619,8 +7686,11 @@ export interface components {
              * @description The first day of the month, or the Monday of the week, in the request's `tz`.
              */
             period: string;
-            /** Value */
-            value: number;
+            /**
+             * Value
+             * @description Null: an `average` with nothing to average then.
+             */
+            value: number | null;
         };
         /** KpiScopeIn */
         KpiScopeIn: {
@@ -7646,21 +7716,51 @@ export interface components {
         /** KpiValue */
         KpiValue: {
             /**
+             * Cases
+             * @description With `?cases=true`: the codes of the cases it counts that the user may see, for a list of
+             *     them; null for a duration.
+             */
+            cases?: string[] | null;
+            /**
              * Departments
              * @description `department` view: the names of the user's departments it is counted over.
              * @default []
              */
             departments: string[];
+            /**
+             * Field Unit
+             * @description The unit of a `number` or `computed` field, e.g. `sq_ft`.
+             */
+            field_unit?: string | null;
+            /**
+             * Flow
+             * @description The only flow it counts; null: every flow.
+             */
+            flow?: string | null;
+            /**
+             * Groups
+             * @description A KPI split by department, status, a select field or the reason picked (`by`): the value per
+             *     group as the cases stand now, the largest first. A case in two departments is in both.
+             * @default []
+             */
+            groups: components["schemas"]["KpiGroupValue"][];
             /** Key */
             key: string;
             /** Label */
             label: string;
             /**
+             * Others
+             * @description With `?cases=true`: how many more it counts (a wider `scope`'s, or deleted for good).
+             * @default 0
+             */
+            others: number;
+            /**
              * Previous
              * @description The same over the period before, of the same length: the months (or weeks) before the
              *     range, the last of them only as far as now is into the current one, so a partial month is
              *     compared with the same part of a month (for `open` and `overdue`: at that point). Null unless
-             *     the KPI compares (`compare: previous_period`).
+             *     the KPI compares (`compare: previous_period`), and for an `average` with nothing to average
+             *     then.
              */
             previous: number | null;
             /**
@@ -7683,8 +7783,9 @@ export interface components {
             scopes: ("mine" | "department" | "client")[];
             /**
              * Series
-             * @description One point per month or week of the range, oldest first, 0 where nothing happened; empty
-             *     unless the KPI has `per`. The last point is the current, partial, month or week.
+             * @description One point per month or week of the range, oldest first, 0 where nothing happened (an
+             *     `average`: null); empty unless the KPI has `per`. The last point is the current, partial,
+             *     month or week.
              */
             series: components["schemas"]["KpiPoint"][];
             /**
@@ -7697,18 +7798,22 @@ export interface components {
              * Type
              * @enum {string}
              */
-            type: "duration" | "count" | "open" | "overdue" | "stage_duration";
+            type: "duration" | "count" | "open" | "overdue" | "rejected" | "closed" | "stage_duration" | "sum" | "average";
             /**
              * Unit
+             * @description `sum` and `average`: what their field holds.
              * @enum {string}
              */
-            unit: "count" | "days";
+            unit: "count" | "days" | "number" | "currency" | "percent";
             /**
              * Value
-             * @description Over the range: cases (`count`), or days (`duration`, `stage_duration`, rounded to 0.1);
-             *     for `open` and `overdue`, how many are now.
+             * @description Over the range (the KPI's own `range` if it has one): cases (`count`; `rejected` and
+             *     `closed`, those that ended so), or days (`duration`, `stage_duration`, rounded to 0.1); for
+             *     `open` and `overdue`, how many are now; `sum` and `average`, of the field over the open
+             *     cases, or over those that reached the KPI's `to` in the range. Null: an `average` with nothing
+             *     to average (a `sum` of nothing is 0).
              */
-            value: number;
+            value: number | null;
         };
         /** LastRelease */
         LastRelease: {
@@ -8887,6 +8992,11 @@ export interface components {
          * @description Problem details (RFC 9457), the body of every error response.
          */
         Problem: {
+            /**
+             * Changed
+             * @description What a submit would replace unseen (409 `value_changed`); otherwise null.
+             */
+            changed: components["schemas"]["ChangedValue"][] | null;
             /**
              * Code
              * @description Why, for a client to act on when the status alone is ambiguous (S3-11), e.g. a 403's
@@ -10135,6 +10245,14 @@ export interface components {
         /** StepDraftIn */
         StepDraftIn: {
             /**
+             * Seen
+             * @description The task detail's `seen` as the form was opened (issue 477): kept with these answers, so the
+             *     form opened again still tells a value someone else saved before this save.
+             */
+            seen?: {
+                [key: string]: number;
+            } | null;
+            /**
              * Values
              * @description The fields that changed since the last save; null clears one. A field left out keeps what was
              *     saved.
@@ -10234,6 +10352,16 @@ export interface components {
              */
             reason?: string | null;
             /**
+             * Seen
+             * @description The task detail's `seen` as the form was opened (issue 477): 409 `value_changed`, with both
+             *     values in `changed`, when this would replace a value saved since; sent again with each one's
+             *     `seen`, it replaces it. A field hidden from the user is never in `changed`: when only such a one
+             *     was saved since, a plain 409. Left out: not compared.
+             */
+            seen?: {
+                [key: string]: number;
+            } | null;
+            /**
              * Values
              * @default {}
              */
@@ -10330,6 +10458,13 @@ export interface components {
         /** TargetOut */
         TargetOut: {
             /**
+             * Action
+             * @description What escalating does to the step (issue 506): `note`, nothing, and the target answers with a
+             *     note; `add`, the target may do it too; `reassign`, only the target may.
+             * @enum {string}
+             */
+            action: "note" | "add" | "reassign";
+            /**
              * Label
              * @description What the person picks from, e.g. "Next level up (Legal L2)", "Legal L3", "CFO".
              */
@@ -10411,6 +10546,17 @@ export interface components {
              * @default false
              */
             saving: boolean;
+            /**
+             * Seen
+             * @description What the form's fields held as it was opened (issue 477), to send back with the submit. A
+             *     field with no value yet is left out, and so is one whose answer here was typed before someone
+             *     saved the case's: the form doesn't show theirs, so submitting asks. `*` stands for the fields
+             *     hidden from the user, all at once: it changes when any of them is saved, and says no more.
+             * @default {}
+             */
+            seen: {
+                [key: string]: number;
+            };
             /**
              * Show
              * @description Read-only values from earlier steps, by field key.
@@ -14255,6 +14401,8 @@ export interface operations {
                 tz?: string | null;
                 /** @description mine, department or client; none: the client's default. */
                 scope?: ("mine" | "department" | "client") | null;
+                /** @description Also the cases each counts, to list them. */
+                cases?: boolean;
             };
             header?: never;
             path?: never;

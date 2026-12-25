@@ -114,6 +114,16 @@ def rejects_case(workflow: Mapping[str, Any], task_def_key: str, outcome: str | 
     return outcome == "reject" and on_reject == "reject_case"
 
 
+def ends_case(workflow: Mapping[str, Any], task_def_key: str, outcome: str | None) -> bool:
+    """Whether the decision ended the case early: rejected it or closed it."""
+    step = step_of(workflow, task_def_key)
+    if step is None:
+        to = (_button(workflow, task_def_key, outcome) or {}).get("to")
+        return to in ("@reject", "@close")
+    on_reject = policy.on_reject(step.approval, workflow.get("schema_version"))
+    return outcome == "reject" and on_reject in ("reject_case", "close_case")
+
+
 def check_reason(
     workflow: Mapping[str, Any], task_def_key: str, outcome: str | None, reason: str | None
 ) -> None:

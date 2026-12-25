@@ -49,6 +49,7 @@ NONE = {
     "formula": "",
     "help": "",
     "unit": "",
+    "on_conflict": "refuse",
     "validate": None,
     "visible_if": None,
     "required_if": None,
@@ -376,6 +377,7 @@ def test_a_value_the_form_no_longer_places_still_shows_last() -> None:
             "value": "12th Main",
             "since": None,
             "property": None,
+            "can_correct": False,
         }
     ]
     assert len(cases.sections(form, {"site_name": "Indiranagar"}, v2["fields"], v2["fields"])) == 1

@@ -17,7 +17,7 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import cases, tasks
+from zm_api import cases, releases, tasks
 from zm_api.context import ClientContext
 from zm_api.errors import Forbidden, NotFound
 from zm_api.operaton import Json, time_of
@@ -183,6 +183,34 @@ async def hidden_for(
     )
 
 
+async def unseen(
+    conn: AsyncConnection,
+    release: Any,
+    flow_key: str,
+    start_form: Mapping[str, Any] | None,
+    uid: UUID,
+    me: tasks.Person,
+) -> set[str]:
+    """`hidden_for`, and the fields on no form that `cases.get_case` keeps from the user: all of
+    them, but for a client admin, where the case page names Other details, and those a page names
+    itself. `release`: the case's own, with its `workflow` and `forms`."""
+    hidden = await hidden_for(conn, release.workflow, start_form, me.levels)
+    loose = cases.formless(release.workflow, release.forms, start_form) - hidden
+    if not loose:
+        return hidden
+    admin = await conn.execute(
+        text("select is_client_admin from app.users where id = :u"), {"u": uid}
+    )
+    if admin.scalar_one_or_none():
+        return hidden
+    active = await releases.active_release(conn)
+    if active is not None:
+        if cases.names_other(active.ui, flow_key, me.levels, me.roles):
+            return hidden
+        loose -= set(cases.page_fields(active.ui, active.workflow, flow_key))
+    return hidden | loose
+
+
 async def history(ctx: ClientContext, uid: UUID, code: str, field: str | None) -> list[FieldChange]:
     """`field`'s changes, or every field's the viewer can see. Out of scope: 404, as `get_case`;
     a `field` hidden from the viewer: 403 (dropped silently without `field`)."""
@@ -213,7 +241,7 @@ async def history(ctx: ClientContext, uid: UUID, code: str, field: str | None) -
             raise NotFound("No such field")
         key = f"start:{case.flow}"
         now = newer if newer is not None and key in newer.forms else release
-        hidden = await hidden_for(conn, workflow, now.forms.get(key), me.levels)
+        hidden = await unseen(conn, release, case.flow, now.forms.get(key), uid, me)
         if field is not None and field in hidden:
             raise Forbidden("You can't see this field")
         starts = {k: d["default_from"]["field"] for k, d in defs.items() if d.get("default_from")}

@@ -7,19 +7,21 @@ field, from what to what and why (migration 0023). The old rows stay: the field'
 (`field_history`) reads both. The value is parsed and validated with the case's own release's form
 definitions, through the path a submit uses (`tasks._validate`).
 
-Like `reassign`: read, then the engine, then one short write; no transaction is held across an
-engine call. A routing variable (the field, or a recomputed one, in `tasks.flow_routing_names`) is
-set on every running instance of the case before the write, and put back if anything fails. A
-branch that already ran is not re-taken: the preview says which did (Repair moves a case, #243).
+Like `reassign`, and within the case's same lock (`reassign.moving`): read, then the engine, then
+one short write; no transaction is held across an engine call. A routing variable (the field, or a
+recomputed one, in `tasks.flow_routing_names`) is set on every running instance of the case before
+the write, and put back if anything fails. A branch that already ran is not re-taken: the preview
+says which did (Repair moves a case, #243).
 
 Who may correct is the flow's `correct_by` (a level entry as `repair.may_repair`, a role entry
-the role's holders); unset, client admins only. A platform owner always may, through the console.
+the role's holders), each entry every field or only some (`only`, issue 476); unset, client admins
+only. A platform owner always may, through the console.
 """
 
 import json
 import logging
 import re
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from typing import Annotated, Any
@@ -29,7 +31,7 @@ from pydantic import BaseModel, ConfigDict, JsonValue, StringConstraints
 from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
 
-from zm_api import cases, field_history, lookups, tasks, uniques
+from zm_api import cases, field_history, handovers, lookups, reassign, tasks, uniques
 from zm_api.context import ClientContext
 from zm_api.errors import (
     ApiError,
@@ -41,7 +43,10 @@ from zm_api.errors import (
     UnprocessableContent,
 )
 from zm_api.repair import Kind
+from zm_schema.approvals import step_ids
+from zm_schema.blocks import blocks_in, steps_in
 from zm_schema.conditions import rows_vars
+from zm_schema.correct import reached
 
 _log = logging.getLogger(__name__)
 
@@ -69,7 +74,8 @@ class CorrectionPreviewOut(BaseModel):
     """The new value reaches the engine: the field (or a computed one reading it) is read by a
     route or a skip rule."""
     already_ran: list[str]
-    """Names of the finished stages whose routing read the field."""
+    """Names of the stages a rule of which already went by the old value: finished ones, those it
+    skipped, and an open one past such a rule."""
     warning: str | None
     """Set when `already_ran` isn't empty."""
 
@@ -77,23 +83,28 @@ class CorrectionPreviewOut(BaseModel):
 # --- who may correct (pure) --------------------------------------------------------------------
 
 
-def may_correct(
+def correctable(
     workflow: Mapping[str, Any],
     flow_key: str,
     memberships: Mapping[str, int],
     roles: frozenset[str] | set[str],
     is_client_admin: bool,
-) -> bool:
-    """True if the user (department → level, the roles they hold, whether they administer the
-    client) may correct values of the flow's cases: some entry of its `correct_by` is met (a level
-    entry as `repair.may_repair`; a role entry: they hold the role); unset, client admins only."""
-    entries = (tasks._flow(workflow, flow_key) or {}).get("correct_by")
+) -> set[str]:
+    """The fields the user (department → level, the roles they hold, whether they administer the
+    client) may correct on the flow's cases: what the entries of its `correct_by` they meet reach (a
+    level entry as `repair.may_repair`; a role entry: they hold the role), every field for one
+    without `only`; `correct_by` unset, client admins every field."""
+    flow = tasks._flow(workflow, flow_key) or {}
+    every = set(workflow.get("fields", {}))
+    entries = flow.get("correct_by")
     if entries is None:
-        return is_client_admin
-    return any(
-        e["role"] in roles if "role" in e else memberships.get(e["department"], 0) >= e["level"]
-        for e in entries
-    )
+        return every if is_client_admin else set()
+    out: set[str] = set()
+    for e in entries:
+        if e["role"] in roles if "role" in e else memberships.get(e["department"], 0) >= e["level"]:
+            only = e.get("only")
+            out |= every if only is None else reached(workflow, flow, only)
+    return out
 
 
 # --- the case and the value --------------------------------------------------------------------
@@ -136,15 +147,20 @@ async def _load(ctx: ClientContext, actor: UUID, kind: Kind, code: str, name: st
             )
         ).one()
         workflow = release.workflow
-        if me is not None and not may_correct(
-            workflow, case.flow, me.levels, me.roles, bool(admin)
-        ):
+        may = (
+            None
+            if me is None
+            else correctable(workflow, case.flow, me.levels, me.roles, bool(admin))
+        )
+        if may is not None and not may:
             raise Forbidden("You can't correct values of this case")
         if name not in workflow.get("fields", {}):
             raise NotFound("No such field")
+        if may is not None and name not in may:
+            raise Forbidden("You can't correct this field")
         if me is not None:
             start = release.forms.get(f"start:{case.flow}")
-            if name in await field_history.hidden_for(conn, workflow, start, me.levels):
+            if name in await field_history.unseen(conn, release, case.flow, start, actor, me):
                 raise Forbidden("You can't see this field")
         rows = await conn.execute(
             text(
@@ -237,9 +253,10 @@ def _routing_names(found: _Load) -> set[str]:
     return tasks.flow_routing_names(found.routing, flow) if flow else set()
 
 
-def _rule_names(node: Any) -> set[str]:
+def _rule_names(node: Any, tables: Mapping[str, Any]) -> set[str]:
     """The routing names the rules in `node` (a part of a flow) read: a field's key, or a list's
-    `<field>_sum` and `<field>_count` (#214); in a text rule, every word."""
+    `<field>_sum` and `<field>_count` (#214); in a text rule, every word; for a rule table (one of
+    the workflow's `rules`), its inputs."""
     out, stack = rows_vars(node), [node]
     while stack:
         x = stack.pop()
@@ -249,6 +266,8 @@ def _rule_names(node: Any) -> set[str]:
             if "op" in x:
                 leaf = [x, x["value"]] if isinstance(x.get("value"), dict) else [x]
                 out |= {f for y in leaf if isinstance(f := y.get("field"), str)}
+            if isinstance(table := x.get("rule"), str):
+                out |= set(tables.get(table, {}).get("inputs", ()))
             for text_rule in (x.get("when"), x.get("skip_if"), x.get("legacy")):
                 if isinstance(text_rule, str):
                     out |= set(IDENT.findall(text_rule))
@@ -256,31 +275,109 @@ def _rule_names(node: Any) -> set[str]:
     return out
 
 
-def _reads(flow: Mapping[str, Any], names: set[str]) -> list[Mapping[str, Any]]:
+def _reads(
+    flow: Mapping[str, Any], names: set[str], tables: Mapping[str, Any]
+) -> list[Mapping[str, Any]]:
     """The stages of `flow` that run by, or hold a step that goes by, a rule on one of `names`."""
-    return [s for s in flow["stages"] if names & _rule_names([s.get("run_if"), s["tasks"]])]
+    return [s for s in flow["stages"] if names & _rule_names([s.get("run_if"), s["tasks"]], tables)]
+
+
+def _decided_at(stage: Mapping[str, Any]) -> Iterator[tuple[str, Any]]:
+    """Each engine node of the stage that goes by a rule, by the id the compiler gives it, with the
+    rule. Not a for-each's `until`: the engine reads it between items, at no node of its own."""
+    for b in blocks_in(stage["tasks"]):
+        whens = [{"when": x.get("when")} for x in b.get("branches", [])]
+        if b.get("mode") == "all":  # a gateway for each branch
+            yield from ((f"{b['key']}__b{i}", w) for i, w in enumerate(whens))
+        elif whens:
+            yield b["key"], whens
+    for t in steps_in(stage["tasks"]):
+        if "rule" in t:
+            yield t["id"], t
+        yield f"{t['id']}_skip", {"skip_if": t.get("skip_if")}
+        yield f"{t['id']}_gw", t.get("route")
+        chain = (t.get("approval") or {}).get("chain", [])
+        for aid, link in zip(step_ids(t["id"], chain), chain, strict=True):
+            yield f"{aid}_when", {"when": link.get("when")}
 
 
 # --- the preview -------------------------------------------------------------------------------
 
 
-async def _done_stages(ctx: ClientContext, case: tasks.Case, flow: Mapping[str, Any]) -> set[str]:
+async def _states(
+    ctx: ClientContext, case: tasks.Case, flow: Mapping[str, Any]
+) -> tuple[dict[str, cases.StageState], dict[str, str]]:
+    """Each stage's state, and the engine's instance of the last run of each that ran."""
     async with ctx.db.connect() as conn:
         ids = await cases.instances(conn, case)
     activities = [a for i in ids for a in await ctx.operaton.history_activities(i)]
-    variables = cases._by_instance(
-        await ctx.operaton.history_variables([case.process_instance_id], ["case_status"])
-    ).get(case.process_instance_id, {})
+    holders = [case.process_instance_id]
+    if uses := cases.uses_of(flow):  # a sub-flow's stages run inside its own instance
+        holders += [
+            str(run)
+            for a in activities
+            if str(a.get("activityId", "")).removeprefix("call_") in uses
+            and (run := a.get("calledProcessInstanceId"))
+        ]
+        activities = await cases.with_inner_activities(ctx, activities, uses)
+    marks = ["case_status", *(f"m_{s['key']}" for s in flow["stages"])]
+    marked = cases._by_instance(await ctx.operaton.history_variables(holders, marks))
+    # a sub-flow keeps its stages' marks to itself until it returns; what the case says counts most
+    variables = {k: v for i in reversed(holders) for k, v in marked.get(i, {}).items()}
     states = cases.stage_states(flow["stages"], variables, activities)
-    return {s.key for s in states if s.state == "done"}
+    runs = {
+        str(a.get("activityId", "")).removeprefix("call_"): str(run)
+        for a in activities
+        if (run := a.get("calledProcessInstanceId"))
+    }
+    return {s.key: s.state for s in states}, runs
+
+
+async def _done_stages(ctx: ClientContext, case: tasks.Case, flow: Mapping[str, Any]) -> set[str]:
+    """The stages whose rules are all behind the case: finished, or skipped."""
+    states, _ = await _states(ctx, case, flow)
+    return {k for k, state in states.items() if state in ("done", "skipped")}
+
+
+async def _went_by(
+    ctx: ClientContext,
+    case: tasks.Case,
+    flow: Mapping[str, Any],
+    names: set[str],
+    tables: Mapping[str, Any],
+) -> list[str]:
+    """The names of the stages a rule of which already read one of `names`."""
+    states, runs = await _states(ctx, case, flow)
+    out = []
+    for s in _reads(flow, names, tables):
+        state = states[s["key"]]
+        if state == "open" and not names & _rule_names(s.get("run_if"), tables):
+            passed = {
+                a["activityId"]
+                for kind in ("exclusiveGateway", "businessRuleTask")
+                if (run := runs.get(s["key"]))
+                for a in await ctx.operaton.history_activities(run, kind)
+                if a.get("endTime")
+            }
+            read = any(
+                node in passed and names & _rule_names(rule, tables)
+                for node, rule in _decided_at(s)
+            )
+        elif state == "skipped":  # only what decides whether it runs was read
+            read = bool(names & _rule_names(s.get("run_if"), tables))
+        else:
+            read = state in ("done", "open", "rejected")
+        if read:
+            out.append(s["name"])
+    return out
 
 
 async def preview(
     ctx: ClientContext, actor: UUID, kind: Kind, code: str, name: str, value: Any
 ) -> CorrectionPreviewOut:
-    """What correcting the field to `value` touches in the engine, and the finished stages that
-    already went by the old value. Changes nothing; 404/403/422 as `correct`, but a value is not
-    validated here."""
+    """What correcting the field to `value` touches in the engine, and the stages that already went
+    by the old value. Changes nothing; 404/403/422 as `correct`, but a value is not validated
+    here."""
     found = await _load(ctx, actor, kind, code, name)
     changed = {name: value, **_recomputed(found, name, value)}
     counts = tasks.count_names(found.workflow)
@@ -288,10 +385,9 @@ async def preview(
     flow = tasks._flow(found.workflow, found.case.flow)
     if not names or flow is None:
         return CorrectionPreviewOut(routing=False, already_ran=[], warning=None)
-    done = await _done_stages(ctx, found.case, flow)
-    ran = [s["name"] for s in _reads(flow, names) if s["key"] in done]
+    ran = await _went_by(ctx, found.case, flow, names, found.workflow.get("rules") or {})
     warning = (
-        f"The case already went to {', '.join(ran)} based on the old value. Use Repair to move it."
+        f"Rules in {', '.join(ran)} already went by the old value. Use Repair to move the case."
         if ran
         else None
     )
@@ -340,11 +436,32 @@ async def correct(
     ctx: ClientContext, actor: UUID, kind: Kind, code: str, name: str, body: CorrectionIn
 ) -> CorrectionOut:
     """Correct `name` on the case: 404/403 as `_load`, 422 for a value its field refuses (the
-    error at `value`) and for one equal to the current. An engine or write failure changes
-    nothing (the variables are put back)."""
+    error at `value`) and for one equal to the current, 409 while a step writing the field is
+    still being saved. An engine or write failure changes nothing (the variables are put back)."""
+    shown = await _load(ctx, actor, kind, code, name)
+    # one change of the case at a time (issue 477): a submission under way is saved first, and one
+    # that comes meanwhile reads what this writes
+    async with (
+        reassign.moving(ctx, shown.case.id) as held,
+        uniques.reserving(held, shown.case.id),
+    ):
+        out, workflow = await _correct(handovers.on(ctx, held), actor, kind, shown, name, body)
+    await _move_waits(ctx, workflow, name, code)
+    return out
+
+
+async def _correct(
+    ctx: ClientContext, actor: UUID, kind: Kind, shown: _Load, name: str, body: CorrectionIn
+) -> tuple[CorrectionOut, Mapping[str, Any]]:
+    """`correct` within `reassign.moving`, on its connection (`handovers.on`): with the case as it
+    is now, and the release's workflow. Checked and reserved, then the engine, then written; no
+    transaction is open while the engine is called."""
+    code = shown.case.code
     found = await _load(ctx, actor, kind, code, name)
-    value = await _validated(ctx, found, name, body.value)
     old = found.current.get(name)
+    if old != shown.current.get(name):
+        raise Conflict("The value changed meanwhile; reload")
+    value = await _validated(ctx, found, name, body.value)
     if name in found.current and old == value:
         raise UnprocessableContent(
             "No change", errors=[FieldError(path="/value", message="No change")]
@@ -354,33 +471,34 @@ async def correct(
     sent = tasks.routing_values(
         _routing_names(found), written, counts=tasks.count_names(found.workflow)
     )
-    done = _Done()
     who = actor if kind == "client" else None
-    try:
-        async with uniques.said(ctx, who, written, "/value"), ctx.db.begin() as conn:
-            # two corrections of one field queue here; the second sees the first's value. Checked
-            # before the engine is touched: once a write fires an exit watch (#392) the case has
-            # ended and can't be put back, so after that the correction is always recorded
-            archived = await conn.execute(
-                text("select archived_at from app.cases where id = :c for update"),
-                {"c": found.case.id},
+    async with uniques.said(ctx, who, written, "/value"), ctx.db.begin() as conn:
+        # all that may refuse it, before the engine is touched: once a write fires an exit watch
+        # (#392) the case has ended and can't be put back, so after that the correction is recorded
+        archived = await conn.execute(
+            text("select archived_at from app.cases where id = :c for update"),
+            {"c": found.case.id},
+        )
+        if archived.scalar_one() is not None:
+            raise Conflict(tasks.ARCHIVED)
+        await tasks.refuse_if_on_the_way(conn, found.case.id, written)
+        latest = (
+            await conn.execute(
+                text(
+                    "select value from app.case_values where case_id = :c and field = :f"
+                    " order by at desc, id desc limit 1"
+                ),
+                {"c": found.case.id, "f": name},
             )
-            if archived.scalar_one() is not None:
-                raise Conflict(tasks.ARCHIVED)
-            latest = (
-                await conn.execute(
-                    text(
-                        "select value from app.case_values where case_id = :c and field = :f"
-                        " order by at desc, id desc limit 1"
-                    ),
-                    {"c": found.case.id, "f": name},
-                )
-            ).scalar_one_or_none()
-            if latest != old:
-                raise Conflict("The value changed meanwhile; reload")
-            await uniques.claim(conn, found.case.id, written)
-            if sent:
-                await _send(ctx, code, sent, done)
+        ).scalar_one_or_none()
+        if latest != old:  # an event or a connector, which don't wait for the lock
+            raise Conflict("The value changed meanwhile; reload")
+        await uniques.claim(conn, found.case.id, written)
+    done = _Done()
+    try:
+        if sent:
+            await _send(ctx, code, sent, done)
+        async with ctx.db.begin() as conn:
             row = (
                 await conn.execute(
                     text(
@@ -416,8 +534,7 @@ async def correct(
     except BaseException:
         await _undo(ctx, done)
         raise
-    await _move_waits(ctx, found.workflow, name, code)
-    return CorrectionOut(id=row, field=name, old=old, new=value)
+    return CorrectionOut(id=row, field=name, old=old, new=value), found.workflow
 
 
 def waits_on(node: Any, name: str) -> set[str]:

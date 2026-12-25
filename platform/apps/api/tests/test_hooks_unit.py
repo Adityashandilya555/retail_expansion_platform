@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from zm_api import cases, hooks, releases, secrets, tasks
+from zm_api import cases, handovers, hooks, reassign, releases, secrets, tasks
 from zm_api.errors import Conflict, Forbidden, FormInvalid, NotFound
 from zm_api.main import create_app
 from zm_api.operaton import OperatonError
@@ -197,8 +197,14 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> None:
     async def by_code(conn: Any, codes: list[str]) -> dict[str, tasks.Case]:
         return {c: CASE for c in codes if c == CASE.code}
 
+    @asynccontextmanager
+    async def moving(ctx: Any, case_id: uuid.UUID) -> Any:
+        yield None  # nobody else is changing the case
+
     monkeypatch.setattr(releases, "active_release", active)
     monkeypatch.setattr(tasks, "_cases_by_code", by_code)
+    monkeypatch.setattr(reassign, "moving", moving)
+    monkeypatch.setattr(handovers, "on", lambda ctx, held: ctx)
 
 
 class Resolver:
@@ -263,6 +269,23 @@ def test_the_same_delivery_twice_is_ignored() -> None:
     # without a delivery id, the body's hash names it
     assert post(ctx, SIGNED).status_code == 202
     assert post(ctx, SIGNED).json() == {"status": "duplicate"}
+
+
+def test_a_delivery_for_a_case_being_changed_is_to_be_sent_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue 477: 503, which senders try again, and not a duplicate when they do."""
+    ctx, moving = context(HMAC), reassign.moving
+
+    def busy(ctx: Any, case_id: uuid.UUID) -> Any:
+        raise reassign.Busy
+
+    monkeypatch.setattr(reassign, "moving", busy)
+    refused = post(ctx, SIGNED, **{"X-Zm-Delivery": "d1"})
+    assert refused.status_code == 503 and "Try again" in refused.json()["detail"]
+    assert ctx.db.inbox == {} and ctx.db.submissions == {} and ctx.operaton.calls == []
+    monkeypatch.setattr(reassign, "moving", moving)
+    assert post(ctx, SIGNED, **{"X-Zm-Delivery": "d1"}).json() == {"status": "matched"}
 
 
 def test_a_bad_signature_is_401_and_stores_nothing() -> None:

@@ -33,6 +33,7 @@ def field(key: str, type_: str, label: str, required: bool = True) -> Op:
         "formula": "",
         "help": "",
         "unit": "",
+        "on_conflict": "refuse",
     }
     none = ("validate", "visible_if", "required_if", "lookup", "options_from", "pick_from")
     args = {"key": key, "type": type_, "label": label, "required": required, "options": []}
