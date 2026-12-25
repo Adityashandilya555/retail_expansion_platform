@@ -1442,7 +1442,7 @@
         },
         "edit": {
           "default": "editable",
-          "description": "`editable`: the form opens with that field's latest value, and it may be changed. `locked`:\nit is that value, as it stands when the step is submitted; while the case has none, it is\nfilled in by hand.",
+          "description": "`editable`: the form opens with that field's latest value, and it may be changed. `locked`:\nit is that value, as it stands when the step is submitted; while the case has none, it is\nfilled in by hand. Not for a user field, nor one with `options_from` or `validate`.",
           "enum": [
             "editable",
             "locked"

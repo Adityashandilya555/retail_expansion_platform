@@ -2061,7 +2061,7 @@ class DefaultFrom(_Model):
     edit: Literal["editable", "locked"] = "editable"
     """`editable`: the form opens with that field's latest value, and it may be changed. `locked`:
     it is that value, as it stands when the step is submitted; while the case has none, it is
-    filled in by hand."""
+    filled in by hand. Not for a user field, nor one with `options_from` or `validate`."""
 
 
 class FieldDef(_Model):

@@ -372,6 +372,11 @@ def test_a_field_opens_with_the_other_fields_latest_value() -> None:
     assert tasks.starting(START, found | {"launch_rent": 120})[0] == {"launch_rent": 120}
     assert tasks.starting(START, {"loi_rent": None}) == ({}, {})
     assert tasks.starting(START, {"loi_rent": "gone wrong", "terms": 5}) == ({}, {})
+    # an option this release no longer has isn't locked in: it is picked by hand
+    pick = {"enum": ["a", "b"], "x-zm-default-from": {"field": "was", "edit": "locked"}}
+    held = {"schema": {"properties": {"now": pick}}}
+    assert tasks.starting(held, {"was": "a"}) == ({}, {"now": "a"})
+    assert tasks.starting(held, {"was": "gone"}) == ({}, {})
     # hidden from the user, or another item's: not read
     assert tasks.starting(START, found, unsure={"loi_rent", "terms"}) == ({}, {})
     marked = tasks.with_locked(START, {"agreed": "T"})["schema"]["properties"]

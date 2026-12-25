@@ -3,6 +3,8 @@
 import copy
 from typing import Any
 
+import pytest
+
 from zm_schema import validate
 
 
@@ -196,6 +198,29 @@ def test_a_field_starts_from_an_earlier_field_of_its_kind(minimal: dict[str, Any
     assert "locked" in said["fields.mine.default_from.edit"]
     said = starting(minimal, {"type": "user"}, type="user", default_from=locked)
     assert "locked" in said["fields.mine.default_from.edit"]
+
+
+@pytest.mark.parametrize("kind", ["select", "multi_select"])
+def test_a_field_with_options_from_a_list_is_never_locked(
+    minimal: dict[str, Any], kind: str
+) -> None:
+    """Issue 475: the list's owner may rename or stop an option after the earlier step took it."""
+    minimal["lists"] = [
+        {"key": "cities", "label": "Cities", "columns": [{"key": "name", "label": "Name"}]}
+    ]
+    listed = {"type": kind, "options_from": {"list": "cities", "label": "name"}}
+    fixed = {"type": kind, "options": [{"id": "a", "label": "A"}]}
+    locked = {"edit": "locked"}
+    assert starting(minimal, listed, **listed) == {}
+    assert starting(minimal, fixed, **fixed, default_from=locked) == {}
+    said = starting(minimal, listed, **listed, default_from=locked)
+    assert said == {
+        "fields.mine.default_from.edit": "locked, nobody could put an option its list no longer "
+        "offers right: make it editable"
+    }
+    # a list on one side only: refused as well
+    assert starting(minimal, listed, **fixed, default_from=locked)
+    assert starting(minimal, fixed, **listed, default_from=locked)
 
 
 def test_a_field_starts_only_from_what_an_earlier_step_fills(minimal: dict[str, Any]) -> None:
