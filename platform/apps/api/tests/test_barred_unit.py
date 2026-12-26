@@ -558,6 +558,9 @@ def test_of_a_lists_verdicts_only_each_items_last_one_bars() -> None:
     seen += [{"task_def_key": "verdict", "submitted_by": u, "item": i}
              for u, i in ((ANA, "1"), (SAM, "2"), (CFO, "1"))]  # fmt: skip
     assert asyncio.run(tasks._barred(ctx, wf, "check", case, seen)) == {SAM, CFO}
+    for d in seen:  # not known which item each was for: nobody's is taken for replaced
+        d["item"] = None
+    assert asyncio.run(tasks._barred(ctx, wf, "check", case, seen)) == {ANA, SAM, CFO}
 
 
 def test_steps_someone_else_can_do_cost_no_engine_call_each(

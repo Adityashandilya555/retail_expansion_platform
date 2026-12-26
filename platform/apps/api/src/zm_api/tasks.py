@@ -2880,19 +2880,20 @@ async def _standing(
     case: "Case",
     seen: list[dict[str, Any]],
 ) -> set[UUID]:
-    """Whoever did one of the `standing` steps last (for a list, each item's last), while its
-    stage is
-    not to run again: a repair that starts it again takes its mark away first. However often step
-    `key` was reopened and done since, that work stands. Asks the engine only when there is
-    someone."""
+    """Whoever did one of the `standing` steps last (for a list, each item's last, and everyone
+    whose item isn't known), while its stage is not to run again: a repair that starts it again
+    takes its mark away first. However often step `key` was reopened and done since, that work
+    stands. Asks the engine only when there is someone."""
     if not any(d["task_def_key"] == key for d in seen):
         return set()  # its first time
     done = []
     for stage, t, looped in standing:
         last: dict[Any, UUID] = {}
-        for d in seen:
+        for i, d in enumerate(seen):
             if d["task_def_key"] == t["id"]:
-                last[d.get("item") if looped else None] = d["submitted_by"]
+                # an item the engine couldn't be asked for: it may be any, so it replaces none
+                item = (d.get("item") or i) if looped else None
+                last[item] = d["submitted_by"]
         done += [(stage, who) for who in last.values()]
     if not done:
         return set()
