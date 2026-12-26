@@ -1,0 +1,70 @@
+/* /dev/library: what an example page adds around the pieces */
+.dl-hero {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  justify-content: space-between;
+  gap: 1.25rem 2rem;
+  min-height: 11rem;
+  padding: 1.5rem;
+}
+.dl-hero p {
+  margin: 0.4rem 0 0;
+  color: var(--zk-quiet);
+}
+.dl-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+}
+.dl-pad {
+  padding: 1.25rem;
+}
+.dl-site {
+  display: grid;
+  gap: 1rem;
+  padding: 0.5rem;
+}
+.dl-site-words {
+  display: grid;
+  gap: 0.75rem;
+  align-content: center;
+  padding: 1rem;
+}
+.dl-site-art {
+  position: relative;
+  min-height: 12rem;
+  border-radius: calc(var(--zk-round) - 2px);
+  overflow: hidden;
+}
+@media (min-width: 62em) {
+  .dl-site {
+    grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+  }
+}
+.dl-sign {
+  display: grid;
+  place-items: center;
+  min-height: 100vh;
+  padding: 1rem;
+  border: 0;
+  border-radius: 0;
+}
+.dl-sign-card {
+  display: grid;
+  gap: 1rem;
+  width: min(24rem, 100%);
+  padding: 1.75rem;
+}
+.dl-back {
+  display: grid;
+  place-items: end start;
+  height: 14rem;
+  padding: 1rem;
+}
+@media (min-width: 75em) {
+  .dl-wide {
+    grid-column: 1 / -1;
+  }
+}
