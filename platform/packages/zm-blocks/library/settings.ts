@@ -2,7 +2,7 @@
 // words mean the same everywhere: `tone` is the part of the look a piece sits on, `style` how loud it is, `photos` where
 // its pictures come from. Checked by library.schema.json; what each piece is for is in library.json.
 import type { Accent, KpiTone } from "@zm/ui";
-import type { BackdropKind, BackdropSettings } from "@zm/ui/kit";
+import type { BackdropKind, BackdropSettings, DitherPattern } from "@zm/ui/kit";
 import type { PhotoKind } from "./photos/photos";
 
 export const SEARCH_LAYOUTS = ["one_line", "photo_search", "filter_rail", "top_bar"] as const;
@@ -22,6 +22,8 @@ export type SearchSettings = {
   style: "bold" | "light";
   /** `one_line` only: what moves behind it. */
   background?: BackdropKind;
+  /** With `background: "dither"`. */
+  pattern?: DitherPattern;
 };
 
 export const CHART_DESIGNS = ["skyline", "steps", "line", "terrace", "ranked", "map"] as const;
@@ -38,8 +40,29 @@ export const BLENDS = {
   ember: ["pink", "saffron"],
   tide: ["navy", "cyan"],
   clay: ["charcoal", "copper"],
+  peacock: ["green", "ocean"],
+  iris: ["electric", "orchid"],
+  rosewood: ["terracotta", "plum"],
+  candy: ["orchid", "pink"],
+  canyon: ["pink", "copper"],
+  storm: ["slate", "indigo"],
+  spruce: ["charcoal", "teal"],
+  wine: ["navy", "pink"],
 } as const satisfies Record<string, readonly [Accent, Accent]>;
 export type Blend = keyof typeof BLENDS;
+/** Six colours for the charts of one page, by name: accents, or blends. Any two differ in every look, and neighbours in a
+ * grid of two or three columns most (library.test.tsx), so their order counts. */
+export const CHART_SETS = {
+  market: ["ocean", "terracotta", "orchid", "green", "slate", "brass"],
+  jewel: ["electric", "green", "plum", "pink", "brass", "cyan"],
+  harvest: ["terracotta", "green", "plum", "pink", "brass", "charcoal"],
+  garden: ["green", "navy", "pink", "orchid", "brass", "cyan"],
+  evening: ["indigo", "cyan", "saffron", "pink", "orchid", "charcoal"],
+  coast: ["cyan", "indigo", "orchid", "green", "slate", "ocean"],
+  calm: ["slate", "green", "plum", "copper", "charcoal", "teal"],
+  festive: ["lagoon", "sunset", "iris", "orchard", "wine", "tide"],
+} as const satisfies Record<string, readonly (Accent | Blend)[]>;
+export type ChartSet = keyof typeof CHART_SETS;
 export type ChartSettings = {
   block: "chart";
   design: ChartDesign;

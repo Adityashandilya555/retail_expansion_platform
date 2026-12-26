@@ -1,12 +1,16 @@
 // The list an agent chooses from (library.json) and the rules of a page: what goes where, and what doesn't go together.
 import library from "./library.json";
-import type { BackgroundSettings, PieceSettings, SearchSettings } from "./settings";
+import type { DitherPattern } from "@zm/ui/kit";
+import type { BackgroundSettings, ChartSet, PieceSettings, SearchSettings } from "./settings";
 
 export type Place = keyof typeof library.places;
 export type Piece = { key: string; family: string; name: string; /** When to choose it, for the agent. */ use_when: string; places: Place[]; /** The part of library.schema.json its settings follow. */ settings?: string; note?: string };
 
 export const PLACES: Record<Place, string> = library.places;
 export const PIECES = library.pieces as Piece[];
+/** When to choose each dither pattern and each set of chart colours, for the agent. */
+export const PATTERN_USES: Record<DitherPattern, string> = library.dither_patterns;
+export const CHART_SET_USES: Record<ChartSet, string> = library.chart_sets;
 export const FAMILIES = [...new Set(PIECES.map((p) => p.family))];
 
 const keyOf = (s: PieceSettings) =>

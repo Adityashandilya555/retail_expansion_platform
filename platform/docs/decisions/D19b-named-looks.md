@@ -35,11 +35,12 @@ Chosen option 2. For a design library piece the agent may choose, by name only:
 |---|---|
 | Tone (KPI card, chart) | `plain`, `soft`, `solid`, `deep`, `bright` |
 | Accent (KPI card, chart) | our 18 accents |
-| Blend (chart) | the 8 named blends |
+| Blend (chart) | the 16 named blends |
+| Chart set (a page of charts) | the 8 named sets of six: each chart gets its own accent or blend from it |
 | Fill (chart) | `solid`, `fade`, `blend`, `focus` |
 | Design | a KPI template, a chart design, a search layout |
 | Style (search) | `bold`, `light` |
-| Background | the 6 named ones, with a named strength, size and speed |
+| Background | the 6 named ones, with a named strength, size and speed; dither also one of 17 named patterns |
 
 It may never give a colour value, a gradient of its own, a measurement, a font, CSS, or a photo's file name or address.
 A client's own look stays its preset and default accent, chosen by a person in the owner console (D19a).

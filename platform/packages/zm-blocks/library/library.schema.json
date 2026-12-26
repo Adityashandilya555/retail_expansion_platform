@@ -77,6 +77,28 @@
             "interactive_grid"
           ],
           "description": "one_line only: what moves behind it."
+        },
+        "pattern": {
+          "enum": [
+            "dunes",
+            "waves",
+            "clouds",
+            "ridgeline",
+            "contour",
+            "glow",
+            "aurora",
+            "horizon",
+            "veil",
+            "sunset",
+            "planet",
+            "moonrise",
+            "orbit",
+            "meridian",
+            "eclipse",
+            "corona",
+            "orb"
+          ],
+          "description": "With background: dither."
         }
       }
     },
@@ -159,7 +181,7 @@
             "cyan",
             "charcoal"
           ],
-          "description": "Instead of the person's own."
+          "description": "Instead of the person's own. With several charts on a page, each its own: chart_sets in library.json."
         },
         "blend": {
           "enum": [
@@ -170,7 +192,15 @@
             "dusk",
             "ember",
             "tide",
-            "clay"
+            "clay",
+            "peacock",
+            "iris",
+            "rosewood",
+            "candy",
+            "canyon",
+            "storm",
+            "spruce",
+            "wine"
           ],
           "description": "Two accents, with fill: blend."
         },
@@ -313,6 +343,28 @@
             "animated_grid",
             "interactive_grid"
           ]
+        },
+        "pattern": {
+          "enum": [
+            "dunes",
+            "waves",
+            "clouds",
+            "ridgeline",
+            "contour",
+            "glow",
+            "aurora",
+            "horizon",
+            "veil",
+            "sunset",
+            "planet",
+            "moonrise",
+            "orbit",
+            "meridian",
+            "eclipse",
+            "corona",
+            "orb"
+          ],
+          "description": "With kind: dither. What its dots show: dither_patterns in library.json."
         },
         "strength": {
           "enum": [

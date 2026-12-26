@@ -4,7 +4,7 @@ import { DEFAULT_THEME, MantineProvider, mergeMantineTheme } from "@mantine/core
 import { act, fireEvent, render, renderHook, screen, within } from "@testing-library/react";
 import { ajv } from "@zm/forms";
 import { ACCENTS, createZmTheme, KPI_TONES, PRESETS } from "@zm/ui";
-import { BACKDROPS, BUTTON_KINDS, contrastRatio } from "@zm/ui/kit";
+import { BACKDROPS, BUTTON_KINDS, contrastRatio, DITHER_PATTERNS } from "@zm/ui/kit";
 import { expectNoAxeViolations, renderWithZm } from "@zm/ui/test";
 import type { ReactElement } from "react";
 import { MemoryRouter } from "react-router";
@@ -18,13 +18,18 @@ import {
   Chart,
   CHART_DESIGNS,
   CHART_FILLS,
+  CHART_SET_USES,
+  CHART_SETS,
   chartColors,
+  chartColour,
   CITIES,
   cityOf,
+  colourCharts,
   factsOf,
   found,
   headline,
   NOTHING_PICKED,
+  PATTERN_USES,
   PHOTO_KINDS,
   photoFor,
   PIECES,
@@ -44,6 +49,7 @@ import {
   useFinder,
   type Blend,
   type ChartData,
+  type ChartSet,
   type ChartSettings,
   type PieceSettings,
   type SearchSettings,
@@ -91,6 +97,9 @@ describe("what an agent may write", () => {
     expect(words("chart", "blend")).toEqual(Object.keys(BLENDS));
     expect(words("site_cards", "photos")).toEqual(["city", ...PHOTO_KINDS, "none"]);
     expect(words("background", "kind")).toEqual([...BACKDROPS]);
+    for (const def of ["background", "search"]) expect(words(def, "pattern")).toEqual([...DITHER_PATTERNS]);
+    expect(Object.keys(PATTERN_USES)).toEqual([...DITHER_PATTERNS]);
+    expect(Object.keys(CHART_SET_USES)).toEqual(Object.keys(CHART_SETS));
   });
 
   test("library.json lists every piece once, in places that exist, with settings that exist", () => {
@@ -115,6 +124,8 @@ describe("what an agent may write", () => {
       { block: "site_cards", photos: "city", subtitle: ["city"], details: ["rent"], task: true, most: 12 },
       { block: "task_list", view: "rows", most: 5 },
       { block: "background", kind: "light_rays", strength: "soft" },
+      { block: "background", kind: "dither", pattern: "contour" },
+      { block: "search", layout: "one_line", filters: ["city"], photos: "none", style: "bold", background: "dither", pattern: "waves" },
     ];
     for (const s of ok) expect(valid(s), `${s.block}: ${ajv.errorsText(valid.errors)}`).toBe(true);
     for (const extra of [{ color: "red" }, { style: "bold" }, { className: "x" }, { accent: "#" + "ff0000" }, { tone: "gradient" }, { blend: "neon" }]) expect(valid({ ...ok[0], ...extra }), JSON.stringify(extra)).toBe(false);
@@ -270,6 +281,71 @@ describe("chart colours", () => {
           for (const [what, ink, on, min] of need) if (contrastRatio(ink, on) < min) weak.push(`${scheme} ${tone} ${JSON.stringify(paint)}: ${what} ${contrastRatio(ink, on).toFixed(2)}`);
         }
     expect(weak).toEqual([]);
+  });
+});
+
+describe("a colour for every chart of a page", () => {
+  const page = (n: number, over: Partial<ChartSettings> = {}): ChartSettings[] => Array.from({ length: n }, (_, i) => ({ block: "chart", design: "line", title: `Chart ${i}`, ...over }));
+  const SETS = Object.keys(CHART_SETS) as ChartSet[];
+
+  /** How far apart two colours look: 100 times their distance in OKLab, about 2 being the least anyone sees. */
+  const oklab = (hex: string) => {
+    const [r = 0, g = 0, b = 0] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+    const [l, m, s] = [0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b, 0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b, 0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b].map(Math.cbrt) as [number, number, number];
+    return [0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s, 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s, 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s];
+  };
+  const apart = (a: string, b: string) => 100 * Math.hypot(...oklab(a).map((v, i) => v - (oklab(b)[i] ?? 0)));
+
+  test.each(SETS)("%s: any two of the six differ in every look, neighbours most", (set) => {
+    expect(new Set(CHART_SETS[set]).size).toBe(6);
+    // side by side or one above the other, in two columns and in three
+    const near = new Set(["01", "02", "13", "23", "24", "35", "45", "12", "03", "14", "25", "34"]);
+    const alike: string[] = [];
+    for (const preset of Object.values(PRESETS)) {
+      const theme = mergeMantineTheme(DEFAULT_THEME, createZmTheme({ preset, accent: preset.defaultAccent }));
+      for (const scheme of ["light", "dark"] as const) {
+        const drawn = colourCharts(page(6), set).map((c) => chartColors(theme, scheme, "plain", c));
+        for (let i = 0; i < 6; i++)
+          for (let j = i + 1; j < 6; j++) {
+            const [a, b] = [drawn[i], drawn[j]];
+            if (!a || !b) throw new Error("six charts, six colours");
+            // two blends differ when one end does
+            const by = Math.max(apart(a.mark, b.mark), apart(a.second, b.second));
+            if (by < (near.has(`${i}${j}`) ? 5.5 : 4)) alike.push(`${preset.key} ${scheme}: ${CHART_SETS[set][i]} and ${CHART_SETS[set][j]} ${by.toFixed(1)}`);
+          }
+      }
+    }
+    expect(alike).toEqual([]);
+  });
+
+  test("no name is both an accent and a blend", () => {
+    expect(Object.keys(BLENDS).filter((b) => (ACCENTS as readonly string[]).includes(b))).toEqual([]);
+  });
+
+  test("a chart keeps the colour it has; the others get what is left", () => {
+    const [first, second, third] = colourCharts([{ ...page(1)[0], accent: "terracotta" } as ChartSettings, ...page(2)], "market");
+    expect([first, second, third].map((c) => c && chartColour(c))).toEqual(["terracotta", "ocean", "orchid"]);
+  });
+
+  test("taking a chart away or adding one leaves the rest as they were", () => {
+    const six = colourCharts(page(6), "jewel");
+    const five = six.filter((_, i) => i !== 1);
+    expect(colourCharts(five, "jewel")).toEqual(five);
+    expect(colourCharts([...five, ...page(1)], "jewel").map(chartColour)).toEqual([...five.map(chartColour), "green"]);
+  });
+
+  test("another set gives every chart a new colour, and a blend is a fill of its own", () => {
+    const blends = colourCharts(colourCharts(page(6, { fill: "fade" }), "market"), "festive", { keep: false });
+    expect(blends.map(chartColour)).toEqual([...CHART_SETS.festive]);
+    expect(blends.every((c) => c.fill === "blend" && c.accent === undefined)).toBe(true);
+    const plain = colourCharts(blends, "calm", { keep: false });
+    expect(plain.every((c) => c.fill === undefined && c.blend === undefined)).toBe(true);
+    expect(colourCharts(page(2, { fill: "fade" }), "calm").every((c) => c.fill === "fade")).toBe(true);
+  });
+
+  test("more charts than colours start over", () => {
+    const eight = colourCharts(page(8), "coast").map(chartColour);
+    expect(eight.slice(6)).toEqual(eight.slice(0, 2));
   });
 });
 

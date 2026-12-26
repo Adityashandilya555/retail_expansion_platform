@@ -88,6 +88,7 @@
 }
 .dl-pick {
   display: grid;
+  align-content: start;
   gap: 0.1rem;
   padding: 0;
   border: 0;
@@ -96,6 +97,80 @@
   font: inherit;
   text-align: start;
   cursor: pointer;
+}
+.dl-back[data-size="small"] {
+  height: 7.5rem;
+}
+.dl-sets {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr));
+  gap: 0.75rem;
+}
+.dl-set {
+  display: grid;
+  align-content: start;
+  gap: 0.15rem;
+  padding: 0.75rem;
+  border: 1px solid var(--mantine-color-default-border);
+  border-radius: var(--mantine-radius-default);
+  background: var(--mantine-color-default);
+}
+.dl-set[aria-pressed="true"] {
+  outline: 2px solid var(--mantine-primary-color-filled);
+  outline-offset: -1px;
+}
+.dl-set > span:last-child {
+  color: var(--mantine-color-dimmed);
+  font-size: var(--mantine-font-size-sm);
+}
+.dl-set-row {
+  display: flex;
+  gap: 3px;
+  height: 1.75rem;
+  margin-bottom: 0.4rem;
+}
+.dl-set-row > i {
+  flex: 1;
+  border-radius: 0.25rem;
+}
+.dl-coloured {
+  display: grid;
+  grid-template-rows: 1fr auto;
+  justify-items: start;
+  gap: 0.4rem;
+  min-width: 0;
+}
+.dl-coloured > :first-child {
+  width: 100%;
+}
+.dl-swatches {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 0.15rem;
+}
+.dl-swatch {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-width: 0;
+  padding: 0.25rem 0.4rem;
+  border-radius: var(--mantine-radius-sm);
+  font-size: var(--mantine-font-size-sm);
+}
+.dl-swatch:hover,
+.dl-swatch[aria-pressed="true"] {
+  background: var(--mantine-color-default-hover);
+}
+.dl-swatch > i {
+  flex: none;
+  width: 1.1rem;
+  height: 1.1rem;
+  border-radius: 0.3rem;
+}
+.dl-line {
+  margin: 0.6rem 0;
+  border: 0;
+  border-top: 1px solid var(--mantine-color-default-border);
 }
 .dl-pick > .dl-back {
   margin-bottom: 0.5rem;

@@ -147,7 +147,7 @@ function OneLine({ settings, finder: f, onOpen, show }: Props) {
   const first = choices(f, settings.filters)[0];
   return (
     <Ground on={groundOf(settings)} className="zl-one">
-      <Backdrop kind={settings.background ?? "flickering_grid"} strength="soft" />
+      <Backdrop kind={settings.background ?? "flickering_grid"} pattern={settings.pattern} strength="soft" />
       <h2 className="zl-title">{settings.title ?? `Find a ${f.source.one}`}</h2>
       <Bar settings={settings} finder={f} onOpen={onOpen} />
       {first && <Filter finder={f} field={first} photos={photos} most={5} bare />}
