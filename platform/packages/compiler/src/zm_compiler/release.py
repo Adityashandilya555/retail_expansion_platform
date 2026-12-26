@@ -12,7 +12,7 @@ NOT_COUNTED: Any = {
     "fields": {"__all__": {"since", "required_from_version"}},
 }
 """Changes here make no new release: what Publish itself writes (the schema version, the field
-stamps) or clears (the org moves), and the brief, which is only ever read from the draft (#373)."""
+stamps) or clears (the org moves), and the brief: Publish refuses a brief-only draft (#373)."""
 
 
 def document(wf: WorkflowV1) -> dict[str, Any]:
