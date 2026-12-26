@@ -260,6 +260,52 @@ def test_republishing_an_unchanged_draft_makes_no_new_version(clients: Clients) 
     assert vault_sql("pilot", "select count(*) from app.releases") == [(1,)]
 
 
+def test_a_changed_setting_alone_is_a_new_release_and_its_stamps_are_no_change(
+    clients: Clients,
+) -> None:
+    """Issue 573: the engine never sees `correct_by`, but its duplicate filter takes the release
+    for a new one; what Publish itself then writes on a release doesn't make another."""
+
+    def change(at: str, value: Any) -> None:
+        vault_sql(
+            "pilot",
+            "update app.drafts set workflow = jsonb_set(workflow, %s::text[], %s::jsonb)",
+            *(at, json.dumps(value)),
+        )
+
+    async def go() -> list[Any]:
+        async with Stack(clients) as stack:
+            ctx, out = await stack.ctx("pilot"), []
+            await seed_draft(ctx, "matrix-retail")
+            for at, value in (
+                (None, None),
+                ("{flows,0,correct_by}", [{"department": "bd", "level": 1}]),
+                (None, None),
+                ("{fields,site_nickname}", {"type": "text", "label": "Nickname"}),
+                (None, None),
+            ):
+                if at:
+                    change(at, value)
+                out.append(await publish(ctx, stack.platform(), clients.owner))
+            return out
+
+    done = asyncio.run(go())
+    assert [(r.version, r.created) for r in done] == [
+        (1, True),
+        (2, True),
+        (2, False),
+        (3, True),
+        (3, False),
+    ]
+    assert len({r.deployment_id for r in done}) == 3
+    # the live release, which the platform reads, has the setting; Publish stamped its new field
+    assert vault_sql(
+        "pilot",
+        "select workflow #> '{flows,0,correct_by}', workflow #> '{fields,site_nickname,since}'"
+        " from app.releases where active",
+    ) == [([{"department": "bd", "level": 1}], 3)]
+
+
 def test_a_draft_whose_only_change_is_its_brief_is_refused(clients: Clients) -> None:
     """#373 review: the compiler ignores the brief, so a brief-only change would give back v1's
     deployment; Publish says so (409) instead of reporting no change, and makes no version."""

@@ -6,8 +6,7 @@ person has, and an event nobody can send. They stop only Release (`Rule.release_
 never waits for them, and a live client has none.
 
 - **Unpublished**: the draft is compiled as Publish would and its digest compared with the live
-  release's. A change that alone makes no new version (some settings, issue 573) can't be
-  published, so it never stops Release; it is named as advice.
+  release's.
 - **A full case**: started by a person on the published release, and `completed` in the engine
   without a repair. Not counted: sample and imported cases (placed part of the way), cases moved
   from an older release, those another case or a schedule opened, and closed or withdrawn ones.
@@ -33,7 +32,7 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import drafts, hooks, outbox, releases, takeover, tasks, unreachable
+from zm_api import hooks, outbox, releases, takeover, tasks, unreachable
 from zm_api.context import ClientContext
 from zm_api.errors import ApiError
 from zm_api.operaton import OperatonError
@@ -161,31 +160,13 @@ def _unpublished(
     try:
         _, release = preview._compiled(slug, draft, published)
         if release.digest() == live.sha256:
-            return _only_settings(live, draft)
+            return []
         why, about = "Publish them, or undo them", release.digest()
     except (ApiError, AttributeError, KeyError, TypeError, ValueError):  # a draft in no shape
         why = "They can't be published as they are: fix them, or undo them"
         about = hashlib.sha256(json.dumps(draft, sort_keys=True).encode()).hexdigest()
     message = f"The draft has changes that v{live.version} doesn't. {why}"
     return [_gap("draft_unpublished", "", message, about=about)]
-
-
-def _only_settings(live: releases.ReleaseRow, draft: dict[str, Any]) -> list[Gap]:
-    """The draft makes the same release, but isn't the same document. The brief never is: it is
-    not compiled, and the checks read the draft's."""
-    same = {**draft, "brief": live.workflow.get("brief") or {}}
-    lines = [line for g in drafts.diff(live.workflow, same).groups for line in g.lines]
-    if not lines:
-        return []
-    more = f"; and {len(lines) - SHOWN} more" if len(lines) > SHOWN else ""
-    return [
-        _gap(
-            "draft_settings",
-            "",
-            "Publish makes no new version for these changes alone, so the client starts without"
-            f" them: {'; '.join(lines[:SHOWN])}{more}",
-        )
-    ]
 
 
 # --- the rehearsal --------------------------------------------------------------------------------

@@ -292,13 +292,12 @@ def test_the_draft_is_unpublished_only_when_publish_would_make_a_new_version() -
     assert broken.rule == "draft_unpublished" and "can't be published" in broken.message
 
 
-def test_a_change_that_alone_makes_no_new_version_only_warns_and_says_what() -> None:
-    """Issue 573: Publish gives back the same release, so the owner couldn't do anything."""
+def test_a_changed_setting_alone_is_unpublished_too() -> None:
+    """Issue 573: it makes a new version as any other change does."""
     draft = template()
     live = released(draft)
     draft["flows"][0]["correct_by"] = [{"department": "bd", "level": 1}]
-    [found] = ready._unpublished("qsr", live, draft, [])
-    assert found.rule == "draft_settings" and "correct" in found.message.lower()
+    assert rules(live, draft) == ["draft_unpublished"]
 
 
 # --- the full case --------------------------------------------------------------------------------
