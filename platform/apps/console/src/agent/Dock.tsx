@@ -288,11 +288,13 @@ export function Dock({
   async function undo() {
     setBusy(true);
     try {
-      const { error } = await api.POST("/owner/clients/{client_id}/draft/undo", path);
+      // the last change this page shows: one made elsewhere meanwhile stays (issue 534)
+      const change_id = changes.data?.find((c) => c.undoes === null && !undone.has(c.id))?.id;
+      const { error } = await api.POST("/owner/clients/{client_id}/draft/undo", { params: { ...path.params, query: { change_id } } });
       if (error) return add({ kind: "error", message: error.detail ?? "Couldn't undo." }); // 409: nothing to undo, or a published field
       // the undo route answers the draft: its change is the log's newest undo (another edit may have landed since)
       const rows = await must(api.GET("/owner/clients/{client_id}/draft/changes", { params: { ...path.params, query: { limit: 10 } } }));
-      const row = rows.find((r) => r.undoes !== null);
+      const row = rows.find((r) => (change_id === undefined ? r.undoes !== null : r.undoes === change_id));
       if (row) add({ kind: "undo", change_id: row.id, summary: row.summary });
       await refresh();
     } catch (e) {

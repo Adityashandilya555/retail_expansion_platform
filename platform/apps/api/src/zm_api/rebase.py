@@ -1,5 +1,6 @@
 """Putting a patch made for one version of a workflow on another (a changed flow a client asks for,
-made on the live release, on the owner's draft or on a newer release).
+made on the live release, on the owner's draft or on a newer release; an undo of a change made
+before others, on the draft as it is now).
 
 A JSON patch points into lists by position, so it only means the same thing on another document
 when what it points through is the same there. `rebased` checks that for every operation: each list

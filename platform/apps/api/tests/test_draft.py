@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 
 from zm_api import drafts, releases
 from zm_api.context import Resolver
-from zm_api.errors import UnprocessableContent
+from zm_api.errors import Conflict, UnprocessableContent
 from zm_api.main import create_app
 from zm_api.registry import Client
 from zm_api.templates import load_templates
@@ -649,3 +649,37 @@ def test_an_old_problem_whose_message_names_a_position_doesnt_block_a_shift() ->
     broken["flows"][0]["stages"][2]["tasks"].append({**first})  # the same id twice
     intro = {"id": "bd_intro", "name": "Intro", "performer": {"department": "bd", "level": 1}}
     drafts.patched(broken, [{"op": "add", "path": "/flows/0/stages/0/tasks/0", "value": intro}])
+
+
+@pytest.mark.integration
+def test_an_undo_of_an_earlier_change_keeps_what_came_after(pilot: Clients) -> None:
+    """Issue 534, on the real log: by id, and as the newest of its conversation; a later change of
+    the same part stands in the way."""
+    mine, theirs = uuid.uuid4(), uuid.uuid4()
+
+    async def go() -> None:
+        async with Stack(pilot) as stack:
+            ctx = await stack.ctx("pilot")
+
+            async def make(patch: list[dict[str, Any]], conversation: uuid.UUID) -> int:
+                done = await drafts.apply_change(
+                    ctx, pilot.owner, "test", patch, "a change", conversation
+                )
+                assert done is not None
+                return done.id
+
+            first = await make(CHANGES[0], mine)
+            await make(CHANGES[1], theirs)
+            await drafts.undo(ctx, pilot.owner, own_only=True, conversation_id=mine)
+            async with ctx.db.connect() as conn:
+                doc = await drafts._draft(conn)
+            assert canonical(doc) == canonical(drafts.patched(matrix_retail(), CHANGES[1])[0])
+            with pytest.raises(Conflict, match="undone already"):
+                await drafts.undo(ctx, pilot.owner, change_id=first)
+            second = await make(CHANGES[0], mine)
+            again = [{**CHANGES[0][0], "value": "Theirs"}]
+            last = await make(again, theirs)
+            with pytest.raises(Conflict, match=f"change {last} "):
+                await drafts.undo(ctx, pilot.owner, change_id=second)
+
+    asyncio.run(go())

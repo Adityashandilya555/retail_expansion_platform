@@ -28,7 +28,7 @@ import copy
 import json
 import re
 from collections import Counter
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
@@ -42,7 +42,7 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import draft_diff, releases, versioning
+from zm_api import draft_diff, rebase, releases, versioning
 from zm_api.context import ClientContext, OwnerCtx, owner_router
 from zm_api.errors import Conflict, FieldError, NotFound, UnprocessableContent
 from zm_api.registry import get_client
@@ -579,49 +579,180 @@ async def apply_change(
         )
 
 
-async def undo(ctx: ClientContext, author: UUID, *, own_only: bool = False) -> ChangeOut:
-    """Undo the newest change not yet undone (undos themselves aren't undone). 409 if there is
-    none, if the draft was written outside the log since that change, or if undoing it would
-    delete or retype a published field. With `own_only` (the agent's), also if the change is
-    another owner's."""
+_LOGGED = (
+    "id, at, inverse, summary, author_owner_id, conversation_id, tool, undoes, after_sha256,"
+    f" after_sha256 = {_DRAFT_SHA} as current"
+)
+OUTSIDE = (
+    "The draft was changed outside the change log after this change (reseeded or edited directly),"
+    " so it can't be undone"
+)
+
+
+def _named(row: Mapping[str, Any], author: UUID) -> str:
+    """A change as a refusal names it: which, what it did, whose and when."""
+    if row["author_owner_id"] != author:
+        who = "another owner"
+    elif row["conversation_id"] is not None:
+        who = "you, in a console conversation"
+    else:
+        who = "you, over MCP" if row["tool"].startswith("mcp:") else "you"
+    return f"change {row['id']} {row['summary']!r} ({who}, {row['at']:%d %b %H:%M} UTC)"
+
+
+async def _to_undo(
+    conn: AsyncConnection,
+    author: UUID,
+    own_only: bool,
+    change_id: int | None,
+    conversation_id: UUID | None,
+    via: str | None,
+) -> Mapping[str, Any]:
+    """The change `undo` takes back: the one asked for, else the newest not yet undone, of the
+    conversation when there is one (issue 534)."""
+    open_ = "undoes is null and not exists (select from app.draft_changes u where u.undoes = c.id)"
+    where, params = open_, {}
+    if change_id is not None:
+        where, params = "id = :id", {"id": change_id}
+    elif conversation_id is not None:
+        where, params = f"{open_} and conversation_id = :c", {"c": conversation_id}
+    found = await conn.execute(
+        text(
+            f"select {_LOGGED}, not ({open_}) as closed"
+            f" from app.draft_changes c where {where} order by id desc limit 1"
+        ),
+        params,
+    )
+    row = found.mappings().one_or_none()
+    if row is None:
+        if change_id is not None:
+            raise NotFound(f"No change {change_id} in this draft's log")
+        if conversation_id is not None:
+            raise Conflict(
+                "Nothing to undo: this conversation has changed nothing that still stands. To undo"
+                " a change made elsewhere, give its change_id (list_changes)"
+            )
+        raise Conflict("Nothing to undo")
+    if change_id is not None and row["closed"]:
+        why = "is an undo itself" if row["undoes"] is not None else "is undone already"
+        raise Conflict(f"Change {change_id} {why}")
+    if own_only and row["author_owner_id"] != author:
+        which = "The last change" if change_id is None else f"Change {change_id}"
+        raise Conflict(f"{which} was made by someone else; undo it in the console")
+    if change_id is None and conversation_id is None and via is not None:
+        # a caller with no session of its own: at least never what the console did
+        if row["conversation_id"] is not None or not row["tool"].startswith(f"{via}:"):
+            raise Conflict(
+                f"The last change wasn't made here: {_named(row, author)}. Give the change_id of"
+                " the change you mean"
+            )
+    return row
+
+
+def _without(
+    doc: dict[str, Any], base: dict[str, Any], undo_patch: Patch, published: Sequence[dict]
+) -> tuple[dict[str, Any], Patch]:
+    """`doc` without a change of an earlier state, `base` being the draft it left, and the patch
+    for it. 409 when `doc` differs from `base` where the change was, or needs what it brought."""
+    try:
+        after = rebase.rebased(undo_patch, base, doc)
+    except rebase.Moved as e:
+        raise Conflict(f"it changed the same part, {e.path or 'the whole draft'}") from None
+    except (jsonpatch.JsonPatchException, jsonpointer.JsonPointerException):
+        raise Conflict("it changed the same part") from None
+    patch = inverse(after, doc)
+    try:
+        patched(doc, patch, published)
+    except UnprocessableContent as e:
+        why = "; ".join(f"{x.path}: {x.message}" for x in (e.errors or [])[:3])
+        raise Conflict(f"the draft needs it now: {why}") from None
+    return after, patch
+
+
+async def _reach_back(
+    conn: AsyncConnection, doc: dict[str, Any], row: Mapping[str, Any], author: UUID
+) -> tuple[dict[str, Any], Patch]:
+    """`doc` without `row`, a change others were made after, and the patch for it: theirs stay.
+    409, naming the first in the way, when they touched the same part or build on it."""
+    found = await conn.execute(
+        text(f"select {_LOGGED} from app.draft_changes where id > :id order by id desc"),
+        {"id": row["id"]},
+    )
+    later = found.mappings().all()
+    if not later or not later[0]["current"]:
+        raise Conflict(OUTSIDE)
+    try:
+        base = doc
+        for x in later:
+            base = _apply(base, x["inverse"])
+    except UnprocessableContent:
+        raise Conflict(OUTSIDE) from None
+    same = await conn.execute(  # each row's inverse was made for the draft the row left
+        text("select encode(sha256(convert_to(cast(:w as jsonb)::text, 'UTF8')), 'hex') = :sha"),
+        {"w": json.dumps(base), "sha": row["after_sha256"]},
+    )
+    if not same.scalar_one():
+        raise Conflict(OUTSIDE)
+    published = await releases.published_fields(conn)
+    try:
+        return _without(doc, base, row["inverse"], published)
+    except Conflict as e:
+        why, first, at = e.detail, later[0], doc
+    for x in later:  # back to where it could still be undone: the change after that is in the way
+        at = _apply(at, x["inverse"])
+        first = x
+        try:
+            _without(at, base, row["inverse"], published)
+            break
+        except Conflict as e:
+            why = e.detail
+    raise Conflict(
+        f"Can't undo {row['summary']!r} by itself: {_named(first, author)} came after it, and"
+        f" {why}. Undo that one first, or make the change you want as a new edit"
+    )
+
+
+async def undo(
+    ctx: ClientContext,
+    author: UUID,
+    *,
+    own_only: bool = False,
+    change_id: int | None = None,
+    conversation_id: UUID | None = None,
+    via: str | None = None,
+) -> ChangeOut:
+    """Undo a change not yet undone (undos themselves aren't undone): `change_id`, else the newest
+    of the conversation `conversation_id`, else the newest of all. What was changed after it stays:
+    409 when a later change touched the same part or builds on it, naming that change (issue 534).
+    409 too if there is none, if the draft was written outside the log since that change, or if
+    undoing it would delete or retype a published field. With `own_only` (the agent's), also if the
+    change is another owner's; without an id, an outside caller (`via`) is also refused a change
+    made in the console."""
     async with ctx.db.begin() as conn:
         doc = await _draft(conn, lock=True)
-        result = await conn.execute(
-            text(
-                "select id, inverse, summary, author_owner_id,"
-                f" after_sha256 = {_DRAFT_SHA} as current"
-                " from app.draft_changes c where undoes is null"
-                " and not exists (select from app.draft_changes u where u.undoes = c.id)"
-                " order by id desc limit 1"
-            )
-        )
-        last = result.mappings().one_or_none()
-        if last is None:
-            raise Conflict("Nothing to undo")
-        if own_only and last["author_owner_id"] != author:
-            raise Conflict("The last change was made by someone else; undo it in the console")
-        if not last["current"]:
-            raise Conflict(
-                "The draft was changed outside the change log after this change (reseeded or"
-                " edited directly), so it can't be undone"
-            )
-        after = _apply(doc, last["inverse"])  # exactly the earlier state: not validated again
-        # except against a release published since: every later publish would refuse the draft
-        published = await releases.published_fields(conn)
-        had = versioning.errors(published, doc)
-        brought = [e.message for e in versioning.errors(published, after) if e not in had]
-        if brought:
-            raise Conflict(f"Can't undo {last['summary']!r}: " + "; ".join(brought))
+        row = await _to_undo(conn, author, own_only, change_id, conversation_id, via)
+        if row["current"]:
+            patch = row["inverse"]
+            after = _apply(doc, patch)  # exactly the earlier state: not validated again
+            # except against a release published since: every later publish would refuse the draft
+            published = await releases.published_fields(conn)
+            had = versioning.errors(published, doc)
+            brought = [e.message for e in versioning.errors(published, after) if e not in had]
+            if brought:
+                raise Conflict(f"Can't undo {row['summary']!r}: " + "; ".join(brought))
+        else:
+            after, patch = await _reach_back(conn, doc, row, author)
         return await _log(
             conn,
             after,
             {
                 "author_owner_id": author,
+                "conversation_id": conversation_id,
                 "tool": "undo",
-                "patch": last["inverse"],
+                "patch": patch,
                 "inverse": inverse(doc, after),
-                "summary": f"Undo: {last['summary']}",
-                "undoes": last["id"],
+                "summary": f"Undo: {row['summary']}",
+                "undoes": row["id"],
             },
         )
 
@@ -787,10 +918,14 @@ async def list_changes(
 
 
 @routes.post(DRAFT + "/undo")
-async def undo_change(ctx: OwnedClient, owner: OwnerCtx) -> DraftOut:
-    """Undo the newest change not yet undone; 409 when there is none or it can't be undone (the
-    draft was written outside the log since, or a published field would be deleted or retyped)."""
-    await undo(ctx, owner.owner_id)
+async def undo_change(
+    ctx: OwnedClient, owner: OwnerCtx, change_id: Annotated[int | None, Query(ge=1)] = None
+) -> DraftOut:
+    """Undo one change, `change_id`, and keep what came after it; without it, the newest not yet
+    undone. 409 when there is none or it can't be undone (a later change touched the same part or
+    builds on it, the draft was written outside the log since, or a published field would be deleted
+    or retyped)."""
+    await undo(ctx, owner.owner_id, change_id=change_id)
     return await draft_out(ctx)
 
 

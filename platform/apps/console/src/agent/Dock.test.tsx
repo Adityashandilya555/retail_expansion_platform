@@ -187,10 +187,12 @@ test("a chip opens its change's diff; Undo reverts the last change with an undon
   const turn = sse();
   let changes = [change(1, NOC)];
   let refuse = false;
+  const asked: (string | null)[] = [];
   dockApi(
     {
       [`POST ${AGENT}/${CID}/messages`]: () => turn.response(),
-      [`POST ${CLIENT}/draft/undo`]: () => {
+      [`POST ${CLIENT}/draft/undo`]: (r) => {
+        asked.push(new URL(r.url).searchParams.get("change_id"));
         if (refuse) return problem(409, "Can't undo 'Added: Fire NOC upload': field 'fire_noc' is in v2");
         const inverse = [{ op: "remove", path: "/fields/fire_noc" }];
         const meanwhile = change(3, "Theme: ember", { tool: "set_theme", conversation_id: null }); // another owner's edit, just after
@@ -222,6 +224,8 @@ test("a chip opens its change's diff; Undo reverts the last change with an undon
   await user.click(screen.getByRole("button", { name: "Undo last change" }));
   expect(await log().findByText("Can't undo 'Added: Fire NOC upload': field 'fire_noc' is in v2")).toBeDefined();
   expect(log().getAllByRole("button", { name: `Undo: ${NOC}` })).toHaveLength(1);
+  // issue 534: the last change this page shows, by its id; once undone, the next one it shows
+  expect(asked).toEqual(["1", "3"]);
 });
 
 test("issue 339: a field's unit reads as words in its change: unit: sq ft", async () => {

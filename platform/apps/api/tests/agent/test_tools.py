@@ -12,6 +12,7 @@ import re
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, get_args
@@ -1696,7 +1697,7 @@ def own_brief(held: SimpleNamespace) -> None:
 def held(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """`drafts.apply_change` runs as it is, on a draft and log kept here."""
     state = SimpleNamespace(
-        doc=matrix_retail(), log=[], open={}, tasks={}
+        doc=matrix_retail(), log=[], left=[], open={}, tasks={}
     )  # open: process key -> cases; tasks: candidate group -> open tasks
 
     async def count_instances(key: str) -> int:
@@ -1722,6 +1723,7 @@ def held(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     async def log(_conn: Any, after: Doc, change: Doc) -> SimpleNamespace:
         state.doc = after
         state.log.append(change)
+        state.left.append(sha(after))
         return SimpleNamespace(**change, id=len(state.log), after_sha256=sha(after))
 
     async def none(_conn: Any) -> None:
@@ -3504,22 +3506,37 @@ def test_a_document_slot_does_not_reuse_a_documents_section_with_a_level_thresho
 # --- #224: atomic batches, full reads, change log and undo ----------------------------------------
 
 
+AT = datetime(2026, 12, 21, 9, 30, tzinfo=UTC)
+
+
 def undoable(state: SimpleNamespace) -> None:
-    """`drafts.undo` runs as it is on the log kept in `state`: the vault's one query is answered
-    with the newest change not yet undone."""
+    """`drafts.undo` runs as it is on the log kept in `state`: the vault's queries are answered
+    from it, newest first."""
 
     @asynccontextmanager
     async def begin() -> AsyncIterator[SimpleNamespace]:
         undone = {c.get("undoes") for c in state.log}
         rows = [
-            {**c, "id": i, "current": True}
-            for i, c in enumerate(state.log, 1)
-            if "undoes" not in c and i not in undone
-        ]
-        last = rows[-1] if rows else None
+            {"at": AT, "conversation_id": None, "undoes": None, **c, "id": i, "after_sha256": left}
+            | {"current": left == sha(state.doc)}
+            | {"closed": c.get("undoes") is not None or i in undone}
+            for i, (c, left) in enumerate(zip(state.log, state.left, strict=True), 1)
+        ][::-1]
 
-        async def execute(*_: Any) -> SimpleNamespace:
-            return SimpleNamespace(mappings=lambda: SimpleNamespace(one_or_none=lambda: last))
+        async def execute(sql: Any, params: Any = None) -> SimpleNamespace:
+            p = params or {}
+            if "w" in p:
+                return SimpleNamespace(scalar_one=lambda: sha(json.loads(p["w"])) == p["sha"])
+            if "id > :id" in str(sql):
+                later = [r for r in rows if r["id"] > p["id"]]
+                return SimpleNamespace(mappings=lambda: SimpleNamespace(all=lambda: later))
+            if "id" in p:
+                found = [r for r in rows if r["id"] == p["id"]]
+            else:
+                found = [r for r in rows if not r["closed"]]
+                found = [r for r in found if p.get("c") in (None, r["conversation_id"])]
+            row = found[0] if found else None
+            return SimpleNamespace(mappings=lambda: SimpleNamespace(one_or_none=lambda: row))
 
         yield SimpleNamespace(execute=execute)
 
@@ -3681,10 +3698,104 @@ def test_undo_change_refuses_someone_elses_last_change(held: SimpleNamespace) ->
             "inverse": [],
         }
     )
+    held.left.append(sha(held.doc))
     before = copy.deepcopy(held.doc)
     result = call(held, "undo_change", {})
     assert result["ok"] is False and "someone else" in result["summary"]
     assert held.doc == before and len(held.log) == 1
+
+
+def from_(state: SimpleNamespace, tool: str, args: Doc, where: Any = "mcp") -> Doc:
+    """One call of a session: a console conversation's (its id), or an outside assistant's."""
+    by = {"via": where} if isinstance(where, str) else {"conversation_id": where}
+    return asyncio.run(tools.call(state.ctx, OWNER, tool, {**args}, **by))
+
+
+def added(state: SimpleNamespace, key: str, where: Any = "mcp") -> int:
+    found = from_(state, "get_overview", {})["draft_sha256"]
+    args = {**ADD_FIELD, "key": key, "label": key, "draft_sha256": found}
+    result = from_(state, "add_field", args, where)
+    assert result["ok"], result
+    return result["change_id"]
+
+
+def test_of_two_sessions_each_undoes_only_its_own_change(held: SimpleNamespace) -> None:
+    """Issue 534. Two console conversations, then two outside assistants, of one owner."""
+    undoable(held)
+    a, b = uuid.uuid4(), uuid.uuid4()
+    added(held, "from_a", a)
+    second = added(held, "from_b", b)
+    undone = from_(held, "undo_change", {}, a)
+    assert undone["ok"] and undone["summary"] == "Undo: Added: from_a", undone
+    assert "from_a" not in held.doc["fields"] and "from_b" in held.doc["fields"]
+    assert undone["draft_sha256"] == sha(held.doc)
+    again = from_(held, "undo_change", {}, a)
+    assert again["ok"] is False and "this conversation has changed nothing" in again["summary"]
+    # an undo of the undo's side of the log still finds the other's change whole
+    assert from_(held, "undo_change", {}, b)["ok"] and held.log[-1]["undoes"] == second
+    assert held.doc == matrix_retail()
+
+    first = added(held, "one")
+    added(held, "two")
+    undone = from_(held, "undo_change", {"change_id": first})
+    assert undone["ok"] and undone["summary"] == "Undo: Added: one"
+    assert "one" not in held.doc["fields"] and "two" in held.doc["fields"]
+    twice = from_(held, "undo_change", {"change_id": first})
+    assert twice["summary"] == f"Change {first} is undone already"
+    itself = from_(held, "undo_change", {"change_id": undone["change_id"]})
+    assert itself["summary"].endswith("is an undo itself")
+
+
+def test_an_undo_that_a_later_change_stands_in_the_way_of_names_it(held: SimpleNamespace) -> None:
+    """Issue 534: the same part, or something built on it; never the other's work undone."""
+    undoable(held)
+    a, b = uuid.uuid4(), uuid.uuid4()
+    first = added(held, "shared", a)
+    added(held, "apart", b)
+    label = {**ADD_FIELD, "key": "shared", "label": "Theirs"}
+    del label["type"]
+    label["draft_sha256"] = sha(held.doc)
+    changed = from_(held, "update_field", {k: v for k, v in label.items()}, b)
+    assert changed["ok"], changed
+    added(held, "later", b)
+    before = copy.deepcopy(held.doc)
+    said = from_(held, "undo_change", {}, a)
+    assert said["ok"] is False and held.doc == before
+    assert f"change {changed['change_id']} 'Updated field: shared'" in said["summary"], said
+    assert "you, in a console conversation, 21 Dec 09:30 UTC" in said["summary"]
+    assert "/fields/shared" in said["summary"]
+    # that one first, by its own session, then ours
+    assert from_(held, "undo_change", {"change_id": changed["change_id"]}, b)["ok"]
+    # a form that shows the field: another part of the draft, but it needs the field
+    form = next(iter(held.doc["forms"]))
+    patch = [{"op": "add", "path": f"/forms/{form}/sections/0/rows/-",
+              "value": [{"field": "shared"}]}]  # fmt: skip
+    asyncio.run(drafts.apply_change(held.ctx, uuid.uuid4(), "x", patch, "Placed it"))
+    said = from_(held, "undo_change", {"change_id": first})
+    assert said["ok"] is False and "'Placed it' (another owner" in said["summary"], said
+    assert "the draft needs it now" in said["summary"]
+
+
+def test_an_undo_without_a_session_or_id_never_takes_the_consoles_change(
+    held: SimpleNamespace,
+) -> None:
+    undoable(held)
+    added(held, "outside")
+    ours = added(held, "inside", uuid.uuid4())
+    said = from_(held, "undo_change", {})
+    assert said["ok"] is False and f"change {ours} 'Added: inside'" in said["summary"], said
+    assert from_(held, "undo_change", {"change_id": ours})["ok"]  # named: the same owner's
+    assert from_(held, "undo_change", {})["summary"] == "Undo: Added: outside"
+
+
+def test_an_undo_after_a_change_outside_the_log_is_refused(held: SimpleNamespace) -> None:
+    undoable(held)
+    first = added(held, "one")
+    held.doc = {**held.doc, "apps": {**held.doc["apps"], "accent": "copper"}}  # SQL, a reseed
+    assert "outside the change log" in from_(held, "undo_change", {"change_id": first})["summary"]
+    added(held, "two")  # the log's newest is the draft again, but it doesn't lead back to `one`
+    assert "outside the change log" in from_(held, "undo_change", {"change_id": first})["summary"]
+    assert from_(held, "undo_change", {"change_id": 99})["summary"].startswith("No change 99")
 
 
 def test_overview_has_task_flags_and_form_section_audiences(held: SimpleNamespace) -> None:
