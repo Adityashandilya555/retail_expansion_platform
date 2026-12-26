@@ -80,8 +80,9 @@ export function KpiCard({ template, data, nouns, label, caption, period, format,
   const Icon = MORE_ICONS[template.icon] ?? ICONS[template.icon] ?? TriangleAlert;
   const playing = motionOff(level) ? "still" : (play ?? (level === "expressive" ? "always" : "hover"));
   const said = caption ?? (data && captionOf(template, data, nouns));
-  const inUnit = unit ?? words(template.unit, nouns);
-  const when = period ?? template.period;
+  // the units are ours, in the plural: "1 site", "1 day"
+  const inUnit = unit ?? words(data?.value === 1 ? template.unit?.replace("{cases}", "{case}").replace(/(\w{2})s$/, "$1") : template.unit, nouns);
+  const when = period ?? words(template.period, nouns);
   const Arrow = delta?.up == null ? ArrowRight : delta.up ? ArrowUpRight : ArrowDownRight;
   const change = delta && (
     <span className="k-delta" data-good={delta.good ?? undefined} title="Against the period before">

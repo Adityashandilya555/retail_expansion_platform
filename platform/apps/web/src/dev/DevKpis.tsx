@@ -47,8 +47,14 @@ const SHOTS: Record<string, { keys: string[]; preset: string; accent?: Accent; t
   S03: { keys: ["upcoming_openings", "on_time_openings"], preset: "rose", accent: "plum", cols: 2, width: 838 },
   S04: { keys: ["cases_launched", "offer_to_launch", "in_department", "overdue_cases"], preset: "midnight", tones: ["deep", "bright", "solid", "soft"], cols: 4, width: 1288 },
   S05: { keys: ["catchment_covered", "offer_conversion", "leases_signed", "awaiting_approval"], preset: "harbor", cols: 2, width: 838 },
+  S07: { keys: ["cases_by_city", "rejected_by_reason", "site_score", "days_to_approve"], preset: "linen", cols: 2, width: 860 },
+  S08: { keys: ["rent_to_sales", "closed_by_reason", "spend_by_head", "days_by_stage"], preset: "harbor", cols: 2, width: 860 },
+  S09: { keys: ["cases_in_fit_out", "launches_against_plan", "cases_by_status", "rent_to_sales"], preset: "midnight", tones: ["solid", "plain", "deep", "bright"], cols: 2, width: 860 },
   S06: { keys: ["budget_used", "fit_out_progress", "stores_trading", "days_in_stage"], preset: "sage", cols: 2, width: 838 },
 };
+
+/** The latest additions, shown together at the top until they are agreed. */
+const NEW = ["cases_by_city", "rejected_by_reason", "site_score", "days_to_approve", "rent_to_sales", "closed_by_reason", "spend_by_head", "days_by_stage", "cases_in_fit_out", "launches_against_plan", "cases_by_status"];
 
 /** KPIs as a release defines them, for the choice of templates at compile time. */
 const RELEASE: { key: string; label: string; shape: KpiShape }[] = [
@@ -65,6 +71,22 @@ function Gallery({ accent, perPurpose, play, tone, nouns }: { accent?: Accent; p
   const [picked, setPicked] = useState(RELEASE[0]?.key ?? "");
   const shape = RELEASE.find((r) => r.key === picked)?.shape ?? { type: "count" };
   const strip = ["cases_launched", "offer_to_launch", "in_department", "overdue_cases", "cost_per_case"];
+  const card = (t: KpiTemplate) => {
+    const a = perPurpose ? BY_PURPOSE[t.purpose] : accent;
+    return (
+      <Stack key={t.key} gap={8}>
+        <Box flex={1}>
+          <Sample template={t} tone={own[t.key] ?? tone} accent={a} play={play} nouns={nouns} />
+        </Box>
+        <Group justify="space-between" px={4}>
+          <Text size="xs" c="dimmed">
+            {t.drawing.replaceAll("_", " ")}
+          </Text>
+          <TonePicker value={own[t.key] ?? tone} accent={a} label={t.label} onChange={(x) => setOwn((o) => ({ ...o, [t.key]: x }))} />
+        </Group>
+      </Stack>
+    );
+  };
   return (
     <Stack gap={48}>
       <section>
@@ -82,6 +104,15 @@ function Gallery({ accent, perPurpose, play, tone, nouns }: { accent?: Accent; p
           })}
         </Box>
       </section>
+      <section aria-labelledby="p-new">
+        <Title order={2} size="h3" id="p-new">
+          New: {NEW.length} more templates
+        </Title>
+        <Text c="dimmed" mb="md">
+          For review. Each is also in its own group below, with the 24 from the first round.
+        </Text>
+        <Box className="dev-grid">{KPI_TEMPLATES.filter((t) => NEW.includes(t.key)).map(card)}</Box>
+      </section>
       {KPI_PURPOSES.map((p) => (
         <section key={p.key} aria-labelledby={`p-${p.key}`}>
           <Title order={2} size="h3" id={`p-${p.key}`}>
@@ -91,22 +122,7 @@ function Gallery({ accent, perPurpose, play, tone, nouns }: { accent?: Accent; p
             {p.description}
           </Text>
           <Box className="dev-grid">
-            {KPI_TEMPLATES.filter((t) => t.purpose === p.key).map((t) => {
-              const a = perPurpose ? BY_PURPOSE[p.key] : accent;
-              return (
-                <Stack key={t.key} gap={8}>
-                  <Box flex={1}>
-                    <Sample template={t} tone={own[t.key] ?? tone} accent={a} play={play} nouns={nouns} />
-                  </Box>
-                  <Group justify="space-between" px={4}>
-                    <Text size="xs" c="dimmed">
-                      {t.drawing.replaceAll("_", " ")}
-                    </Text>
-                    <TonePicker value={own[t.key] ?? tone} accent={a} label={t.label} onChange={(x) => setOwn((o) => ({ ...o, [t.key]: x }))} />
-                  </Group>
-                </Stack>
-              );
-            })}
+            {KPI_TEMPLATES.filter((t) => t.purpose === p.key).map(card)}
           </Box>
         </section>
       ))}
@@ -143,13 +159,15 @@ export default function DevKpis() {
     const asked = new URLSearchParams(window.location.search);
     const dark = asked.get("scheme") === "dark" ? "dark" : "light";
     const still = asked.get("play") === "still";
+    const data = asked.get("data"); // other figures than the samples, as JSON
     return (
       <ZmProvider look={{ theme: shot.preset, accent: shot.accent, scheme: dark }}>
         <Box className="zm-canvas" p={16} w={shot.width} id="shot">
           <SimpleGrid cols={shot.cols} spacing={14}>
             {shot.keys.map((key, i) => {
               const t = kpiTemplate(key);
-              return t && <Sample key={key} template={t} tone={shot.tones?.[i] ?? "plain"} play={still ? "still" : "always"} />;
+              const other = t && data && { ...t, sample: { ...t.sample, ...(JSON.parse(data) as Partial<typeof t.sample>) } };
+              return t && <Sample key={key} template={other || t} tone={shot.tones?.[i] ?? "plain"} play={still ? "still" : "always"} />;
             })}
           </SimpleGrid>
         </Box>

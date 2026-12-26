@@ -86,6 +86,51 @@
       "sample": {"value": 64, "of": 100, "delta": 4}
     },
     {
+      "key": "cases_by_city",
+      "purpose": "discovery",
+      "label": "{Cases} by city",
+      "description": "Where the open {cases} are: one building per city or region, the busiest in the middle.",
+      "unit": "{cases}",
+      "caption": "Busiest: {top}",
+      "period": "Right now",
+      "icon": "building-2",
+      "drawing": "skyline",
+      "fits": ["open", "count"],
+      "needs": ["groups"],
+      "better": "more",
+      "sample": {"value": 48, "groups": [{"key": "mumbai", "label": "Mumbai", "value": 14}, {"key": "pune", "label": "Pune", "value": 11}, {"key": "bengaluru", "label": "Bengaluru", "value": 9}, {"key": "delhi", "label": "Delhi", "value": 6}, {"key": "jaipur", "label": "Jaipur", "value": 5}, {"key": "surat", "label": "Surat", "value": 3}], "delta": 6}
+    },
+    {
+      "key": "rejected_by_reason",
+      "purpose": "discovery",
+      "label": "{Cases} rejected",
+      "description": "How many {cases} were turned down, and for which reason.",
+      "unit": "{cases}",
+      "caption": "Top reason: {top}",
+      "period": "This quarter",
+      "icon": "folder",
+      "drawing": "trays",
+      "fits": ["rejected"],
+      "needs": [],
+      "sample": {"value": 17, "groups": [{"key": "rent_too_high", "label": "Rent too high", "value": 7}, {"key": "low_footfall", "label": "Low footfall", "value": 5}, {"key": "title_unclear", "label": "Title unclear", "value": 3}, {"key": "too_small", "label": "Too small", "value": 2}], "delta": 2}
+    },
+    {
+      "key": "site_score",
+      "purpose": "discovery",
+      "label": "Average {case} score",
+      "description": "How good the {cases} under review are, as an average score out of its best.",
+      "unit": "points",
+      "caption": "Out of {of}, across the shortlist",
+      "period": "Current shortlist",
+      "icon": "badge-check",
+      "drawing": "stars",
+      "format": {"decimals": 1},
+      "fits": ["average"],
+      "needs": ["of"],
+      "better": "more",
+      "sample": {"value": 3.7, "of": 5, "delta": 0.2}
+    },
+    {
       "key": "in_department",
       "purpose": "deals",
       "label": "In legal",
@@ -134,7 +179,7 @@
       "label": "Awaiting approval",
       "description": "How many decisions are waiting, and with which department most of them are.",
       "unit": "approvals",
-      "caption": "Most of them with {top}",
+      "caption": "Longest queue: {top}",
       "period": "Right now",
       "icon": "clipboard-check",
       "drawing": "desks",
@@ -142,6 +187,52 @@
       "needs": ["groups"],
       "better": "less",
       "sample": {"value": 11, "groups": [{"key": "legal", "label": "Legal", "value": 3}, {"key": "finance", "label": "Finance", "value": 5}, {"key": "design", "label": "Design", "value": 2}, {"key": "operations", "label": "Operations", "value": 1}], "delta": -2}
+    },
+    {
+      "key": "days_to_approve",
+      "purpose": "deals",
+      "label": "Days to approve",
+      "description": "How long a decision takes, against the days it should.",
+      "unit": "days",
+      "caption": "Against a target of {of}",
+      "period": "Median, last 3 months",
+      "icon": "user-check",
+      "drawing": "stopwatch",
+      "fits": ["duration", "stage_duration"],
+      "needs": ["of"],
+      "better": "less",
+      "sample": {"value": 9, "of": 14, "delta": -2}
+    },
+    {
+      "key": "rent_to_sales",
+      "purpose": "deals",
+      "label": "Rent to sales",
+      "description": "Rent as a share of expected sales, against the most the client accepts.",
+      "unit": "%",
+      "caption": "The limit is {of}%",
+      "period": "{Cases} under offer",
+      "icon": "scale",
+      "drawing": "balance",
+      "options": {"sign": "%"},
+      "fits": ["average"],
+      "needs": ["of"],
+      "better": "less",
+      "sample": {"value": 11, "of": 15, "delta": -1}
+    },
+    {
+      "key": "closed_by_reason",
+      "purpose": "deals",
+      "label": "Deals closed without a lease",
+      "description": "How many deals fell through or were withdrawn, and why.",
+      "unit": "deals",
+      "caption": "Top reason: {top}",
+      "period": "This quarter",
+      "icon": "inbox",
+      "drawing": "trays",
+      "fits": ["closed"],
+      "needs": [],
+      "better": "less",
+      "sample": {"value": 6, "groups": [{"key": "owner_withdrew", "label": "Owner withdrew", "value": 3}, {"key": "lost_to_a_rival", "label": "Lost to a rival", "value": 2}, {"key": "plan_changed", "label": "Plan changed", "value": 1}], "delta": -1}
     },
     {
       "key": "budget_used",
@@ -187,6 +278,20 @@
       "sample": {"value": 14, "of": 18, "delta": 3}
     },
     {
+      "key": "spend_by_head",
+      "purpose": "money",
+      "label": "Spend by category",
+      "description": "What the money goes on: each category as large as its amount.",
+      "caption": "Largest: {top}",
+      "period": "This financial year",
+      "icon": "boxes",
+      "drawing": "crates",
+      "format": {"currency": true, "compact": true},
+      "fits": ["sum"],
+      "needs": ["groups"],
+      "sample": {"value": 86400000, "groups": [{"key": "civil_work", "label": "Civil work", "value": 31000000}, {"key": "kitchen", "label": "Kitchen", "value": 22000000}, {"key": "interiors", "label": "Interiors", "value": 16000000}, {"key": "deposits", "label": "Deposits", "value": 11000000}, {"key": "licences", "label": "Licences", "value": 6400000}]}
+    },
+    {
       "key": "fit_out_progress",
       "purpose": "build",
       "label": "Fit-out progress",
@@ -229,6 +334,35 @@
       "needs": ["of"],
       "better": "more",
       "sample": {"value": 12, "of": 15, "delta": 2}
+    },
+    {
+      "key": "days_by_stage",
+      "purpose": "build",
+      "label": "Days by stage",
+      "description": "Which stage takes the time: a bar per stage, one after the other, the slowest marked.",
+      "unit": "days",
+      "caption": "Slowest: {top}",
+      "period": "Median per stage, last 3 months",
+      "icon": "ruler",
+      "drawing": "timeline",
+      "fits": ["stage_duration"],
+      "needs": ["groups"],
+      "better": "less",
+      "sample": {"value": 15, "groups": [{"key": "survey", "label": "Survey", "value": 6}, {"key": "commercials", "label": "Commercials", "value": 12}, {"key": "legal", "label": "Legal", "value": 24}, {"key": "design", "label": "Design", "value": 15}, {"key": "fit_out", "label": "Fit-out", "value": 31}], "delta": -1.5}
+    },
+    {
+      "key": "cases_in_fit_out",
+      "purpose": "build",
+      "label": "{Cases} in fit-out",
+      "description": "How many of the open {cases} are being built right now.",
+      "unit": "{cases}",
+      "caption": "Of {of} open {cases}",
+      "period": "Right now",
+      "icon": "hammer",
+      "drawing": "crane",
+      "fits": ["open"],
+      "needs": ["of"],
+      "sample": {"value": 9, "of": 16, "delta": 2}
     },
     {
       "key": "upcoming_openings",
@@ -304,6 +438,21 @@
       "sample": {"value": 21, "of": 28, "delta": 3}
     },
     {
+      "key": "launches_against_plan",
+      "purpose": "launch",
+      "label": "Launched against plan",
+      "description": "How many {cases} have opened of those planned for the period.",
+      "unit": "{cases}",
+      "caption": "{left} to go of {of} planned",
+      "period": "This financial year",
+      "icon": "rocket",
+      "drawing": "flag",
+      "fits": ["count"],
+      "needs": ["of"],
+      "better": "more",
+      "sample": {"value": 14, "of": 20, "delta": 4}
+    },
+    {
       "key": "overdue_tasks",
       "purpose": "follow_up",
       "label": "Overdue tasks",
@@ -362,6 +511,20 @@
       "needs": [],
       "better": "less",
       "sample": {"value": 13, "of": 21, "delta": -1.5}
+    },
+    {
+      "key": "cases_by_status",
+      "purpose": "follow_up",
+      "label": "{Cases} by status",
+      "description": "What state every open {case} is in: a shelf per status with an item for each, the largest first.",
+      "unit": "{cases}",
+      "caption": "Largest group: {top}",
+      "period": "Right now",
+      "icon": "list-checks",
+      "drawing": "shelf",
+      "fits": ["open", "count"],
+      "needs": ["groups"],
+      "sample": {"value": 33, "groups": [{"key": "on_track", "label": "On track", "value": 18}, {"key": "waiting", "label": "Waiting", "value": 7}, {"key": "at_risk", "label": "At risk", "value": 5}, {"key": "on_hold", "label": "On hold", "value": 3}]}
     }
   ]
 }

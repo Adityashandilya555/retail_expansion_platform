@@ -457,6 +457,7 @@ describe("KPI card tones", () => {
             ["words", c.dim, c.bg, 4.5],
             ["drawing", c.mark, c.bg, 3],
             ["late", c.late, c.bg, 3],
+            ["even", c.even, c.pill, 4.5],
             ["good", c.good, c.pill, 4.5],
             ["bad", c.bad, c.pill, 4.5],
           ];

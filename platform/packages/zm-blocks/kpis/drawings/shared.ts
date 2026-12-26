@@ -15,8 +15,8 @@ export type KpiData = {
   /** The group the card is about. */
   at?: string;
 };
-/** `spread`: filled marks are shared out over the drawing rather than filled from one end. */
-export type DrawingOptions = { spread?: boolean };
+/** `spread`: filled marks are shared out over the drawing rather than filled from one end. `sign`: what follows a figure in it. */
+export type DrawingOptions = { spread?: boolean; sign?: string };
 export type DrawingProps = { data: KpiData; options?: DrawingOptions };
 export type Drawing = ComponentType<DrawingProps>;
 

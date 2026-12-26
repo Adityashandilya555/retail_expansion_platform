@@ -59,7 +59,7 @@
           "period": { "$ref": "#/$defs/text" },
           "icon": { "type": "string" },
           "drawing": { "type": "string" },
-          "options": { "type": "object", "additionalProperties": false, "properties": { "spread": { "type": "boolean" } } },
+          "options": { "type": "object", "additionalProperties": false, "properties": { "spread": { "type": "boolean" }, "sign": { "type": "string", "maxLength": 3 } } },
           "format": {
             "type": "object",
             "additionalProperties": false,

@@ -45,7 +45,7 @@ describe("the library (templates.json)", () => {
       for (const need of t.needs) expect(t.sample[need], `${t.key}.${need}`).toBeTruthy();
       const caption = captionOf(t, t.sample);
       expect(caption, t.key).toBeTruthy();
-      expect(`${caption}${words(t.label)}`, t.key).not.toMatch(/[{}]/);
+      expect(`${caption}${words(t.label)}${words(t.period)}`, t.key).not.toMatch(/[{}]/);
     }
   });
 });
@@ -61,7 +61,8 @@ test("the client's own word for a case is in every text", () => {
 test("a caption about a figure the data lacks is left out, not drawn with a hole", () => {
   expect(captionOf(template("overdue_cases"), { value: 3, of: 33 })).toBe("Of 33 open sites");
   expect(captionOf(template("overdue_cases"), { value: 3 })).toBeUndefined();
-  expect(captionOf(template("awaiting_approval"), { value: 2, groups: [{ key: "a", label: "Legal", value: 1 }, { key: "b", label: "Finance", value: 2 }] })).toBe("Most of them with Finance");
+  expect(captionOf(template("launches_against_plan"), { value: 23, of: 20 })).toBe("0 to go of 20 planned");
+  expect(captionOf(template("awaiting_approval"), { value: 2, groups: [{ key: "a", label: "Legal", value: 1 }, { key: "b", label: "Finance", value: 2 }] })).toBe("Longest queue: Finance");
 });
 
 describe("templatesFor: the choice at compile time", () => {
@@ -71,7 +72,11 @@ describe("templatesFor: the choice at compile time", () => {
     expect(keys({ type: "duration" })).toEqual(["days_in_stage"]); // no series, so no trend
     expect(keys({ type: "overdue", of: "open_sites" })).toEqual(expect.arrayContaining(["overdue_tasks", "overdue_cases"]));
     expect(keys({ type: "sum", of: "budget" })[0]).toBe("budget_used");
-    expect(keys({ type: "rejected" })).toEqual([]);
+    expect(keys({ type: "stage_duration" })).toEqual(["days_by_stage", "days_in_stage"]); // its stages are its groups
+    expect(keys({ type: "nonsense" })).toEqual([]);
+  });
+  test("every KPI type has a template, even with nothing but a value", () => {
+    for (const type of ["duration", "count", "open", "rejected", "closed", "stage_duration", "average"]) expect(keys({ type }).length, type).toBeGreaterThan(0);
   });
   test("the retail template's own KPIs each find one", () => {
     for (const kpi of [{ type: "count", per: "month" }, { type: "duration", per: "month" }, { type: "open", per: "month" }, { type: "overdue", of: "open" }, { type: "stage_duration" }])
@@ -106,6 +111,64 @@ describe("drawings", () => {
     expect(scaled([4, null, 4])).toEqual([0.5, 0.5]);
     expect(smooth([[0, 0]])).toBe("");
   });
+});
+
+test("one of a thing is singular", () => {
+  const unit = (key: string, value: number) => {
+    const text = draw(<KpiCard template={template(key)} data={{ value }} />).container.querySelector(".k-unit")?.textContent;
+    cleanup();
+    return text;
+  };
+  expect([unit("cases_by_city", 1), unit("cases_by_city", 2), unit("days_to_approve", 1), unit("nearest_rival", 1)]).toEqual(["site", "sites", "day", "m"]);
+});
+
+test("more reasons than fit are left out, not piled up", () => {
+  const groups = Array.from({ length: 12 }, (_, i) => ({ key: `g${i}`, label: `Group ${i}`, value: 40 - i }));
+  const { container } = draw(<KpiCard template={template("rejected_by_reason")} data={{ value: 400, groups }} />);
+  const tops = [...container.querySelectorAll(".k-art rect")].map((r) => Number(r.getAttribute("y")));
+  expect(Math.min(...tops)).toBeGreaterThan(0);
+  cleanup();
+});
+
+test("the slowest stage is drawn, however many there are", () => {
+  const groups = Array.from({ length: 14 }, (_, i) => ({ key: `s${i}`, label: `Stage ${i}`, value: i === 13 ? 90 : 5 + i }));
+  const { container } = draw(<KpiCard template={template("days_by_stage")} data={{ value: 12, groups }} />);
+  const figures = [...container.querySelectorAll(".k-art text")].map((e) => e.textContent);
+  expect(figures).toHaveLength(10);
+  expect(figures.at(-1)).toBe("90");
+  cleanup();
+});
+
+test("every clip a drawing refers to is in it", () => {
+  for (const t of KPI_TEMPLATES) {
+    const { container } = draw(<KpiCard template={t} data={t.sample} />);
+    for (const e of container.querySelectorAll("[clip-path]")) {
+      const id = e.getAttribute("clip-path")?.slice(5, -1);
+      expect([...container.querySelectorAll("clipPath")].some((c) => c.id === id), `${t.key} ${id}`).toBe(true);
+    }
+    cleanup();
+  }
+});
+
+test("past its goal, a drawing about one turns to the late colour", () => {
+  for (const key of ["days_to_approve", "rent_to_sales"]) {
+    const { of } = template(key).sample;
+    const late = (value: number) => draw(<KpiCard template={template(key)} data={{ value, of }} />).container.querySelector(".k-over") !== null;
+    expect([late((of ?? 0) - 1), late(of ?? 0)], key).toEqual([false, false]);
+    cleanup();
+    expect(late((of ?? 0) + 1), key).toBe(true);
+    cleanup();
+  }
+});
+
+test("a card never shows a placeholder, whatever the client calls its cases", () => {
+  for (const t of KPI_TEMPLATES) {
+    const { container } = draw(<KpiCard template={t} data={t.sample} nouns={{ one: "outlet", many: "outlets" }} />);
+    const card = container.querySelector(".zm-kpi"); // the card alone: Mantine puts its own CSS beside it
+    expect(card?.textContent, t.key).toBeTruthy();
+    expect(card?.textContent, t.key).not.toMatch(/[{}]|\bsites?\b/i);
+    cleanup();
+  }
 });
 
 test("the figure is text; the drawing is not read out; no value shows a dash and no drawing", () => {

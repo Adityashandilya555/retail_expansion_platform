@@ -54,7 +54,7 @@ export function captionOf(template: KpiTemplate, data: KpiData, nouns?: Nouns): 
   const known: Record<string, string | number | null | undefined> = {
     value: data.value,
     of: data.of,
-    left: data.of != null && data.value !== null ? data.of - data.value : null,
+    left: data.of != null && data.value !== null ? Math.max(data.of - data.value, 0) : null,
     min: values.length ? Math.min(...values) : null,
     max: values.length ? Math.max(...values) : null,
     top: groups.length ? groups.reduce((a, b) => ((b.value as number) > (a.value as number) ? b : a)).label : null,
@@ -74,7 +74,7 @@ export type KpiShape = { type: string; by?: unknown; per?: string | null; of?: u
 
 /** The templates a KPI can take, the best first: those made for its type whose drawing has all it needs. */
 export function templatesFor(kpi: KpiShape): KpiTemplate[] {
-  const has: Record<KpiNeed, boolean> = { of: !!kpi.of, series: !!kpi.per, groups: !!kpi.by };
+  const has: Record<KpiNeed, boolean> = { of: !!kpi.of, series: !!kpi.per, groups: !!kpi.by || kpi.type === "stage_duration" };
   return KPI_TEMPLATES.filter((t) => t.fits.includes(kpi.type) && t.needs.every((n) => has[n]))
     .map((t, i) => ({ t, rank: t.fits.indexOf(kpi.type) - t.needs.length + i / 1000 }))
     .sort((a, b) => a.rank - b.rank)

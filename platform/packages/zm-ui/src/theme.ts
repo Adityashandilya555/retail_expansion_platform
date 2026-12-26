@@ -852,10 +852,10 @@ function readable(colour: string, bg: string, ratio: number): string {
   return ink;
 }
 
-export type KpiToneColors = Record<"bg" | "edge" | "rule" | "ink" | "dim" | "mark" | "mid" | "faint" | "wash" | "pill" | "good" | "bad" | "late", string>;
+export type KpiToneColors = Record<"bg" | "edge" | "rule" | "ink" | "dim" | "mark" | "mid" | "faint" | "wash" | "pill" | "even" | "good" | "bad" | "late", string>;
 
 /** A KPI card's colours in one scheme: `ink` the figure, `dim` its words (both AA), `mark` what a drawing is about
- * (3:1), `mid`, `faint` and `wash` its quieter parts; `good`, `bad` and `dim` read on `pill`, `late` on the card. */
+ * (3:1), `mid`, `faint` and `wash` its quieter parts; `good`, `bad` and `even` (neither) read on `pill`, `late` on the card. */
 export function kpiToneColors(theme: MantineTheme, scheme: "light" | "dark", tone: KpiTone, accent: Accent): KpiToneColors {
   const { gray, dark, green, orange } = theme.colors;
   const at = (tuple: MantineColorsTuple | undefined, i: number) => tuple?.[i] ?? "#000";
@@ -886,6 +886,7 @@ export function kpiToneColors(theme: MantineTheme, scheme: "light" | "dark", ton
     faint: mixHex(bg, line, 0.24),
     wash: mixHex(bg, line, light ? 0.11 : 0.16),
     pill,
+    even: readable(filled || light ? at(gray, 7) : at(dark, 1), pill, 4.6),
     good: readable(at(green, filled || light ? 7 : 4), pill, 4.6),
     bad: readable(at(orange, filled || light ? 9 : 4), pill, 4.6),
     late: readable(at(orange, light ? 7 : 5), bg, 3),
