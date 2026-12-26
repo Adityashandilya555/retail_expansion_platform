@@ -15,6 +15,8 @@ export type Step = {
   approval?: { chain: { approver: Approver }[]; send_back_to?: string | string[] | null; on_reject?: string | Jump };
   sla?: { due?: string | { field: string }; on_breach?: { to?: string } };
   skip_if?: unknown;
+  /** Steps whose doers may not do this one (issue 504). */
+  not_done_by?: string[];
   start_case?: { flow: string };
   wait?: { until?: string; after?: string; event?: string; on_timeout?: string | Jump };
   integration?: { connector: string; on_error?: Jump };
@@ -190,6 +192,7 @@ export function describeStep(wf: Workflow, flow: Flow, s: Step): Row[] {
     ["Starts after", waits && startsAfter(flow, waits)],
     ["If that can't happen", !!waits && !!s.if_not_met && notMet(s.if_not_met)],
     ["Done by", system(s) ? "The system" : s.performer && who(wf, s.performer)],
+    ["Not done by whoever did", (s.not_done_by ?? []).map((id) => flow.stages.flatMap((x) => steps(x.tasks)).find((x) => x.id === id)?.name ?? id).join("\n")],
     ["Approved by", approvers.map((a) => approver(wf, a.approver)).join("\n")],
     ["Opens", s.start_case && `A new ${wf.flows.find((f) => f.key === s.start_case?.flow)?.case_label ?? s.start_case.flow}`],
     ["Waits", s.wait && (s.wait.until ? `Until “${fieldName(wf, s.wait.until)}”` : s.wait.after ? `For ${period(s.wait.after)}` : "Until it's told to go on")],

@@ -27,6 +27,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from zm_api import (
+    approvals,
     barred,
     escalate,
     handovers,
@@ -70,7 +71,7 @@ class UnreachableCause(BaseModel):
     """In words: "Audit · L1", "Role: Store manager", "Asha, who has left"."""
     kind: Literal["group", "candidate", "assignee", "barred", "none"]
     """`barred` (issue 503): an approval everyone who could take it did the work of, or has decided
-    part of."""
+    part of, or a step all of them did one it is `not_done_by` (issue 504)."""
     department: str | None = None
     """Fix in People: the department and level to give someone; null for any other cause."""
     level: int | None = None
@@ -298,6 +299,8 @@ async def give(
         workflow = (await releases.release_for_task(ctx, out.task["processDefinitionId"])).workflow
         if to in await tasks._barred(ctx, workflow, key, case):
             why = f"{name} submitted this or approved an earlier step; someone else must approve"
+            if approvals.kept_apart(workflow, key):  # issue 504
+                why = tasks.bar_reason(workflow, key)
             refused.append(UnreachableRefusal(task_id=task_id, reason=why))
             continue
         if (await tasks._deciders(ctx, workflow, key, case))[to]:

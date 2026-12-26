@@ -270,7 +270,7 @@ async def delegate(
         raise _cannot("Ask someone else, who is active here")
     link = await _approval_link(ctx, view)
     if to in await tasks.barred_approvers(ctx, view):  # separation of duties (#217)
-        raise _cannot(tasks.SELF_APPROVAL)
+        raise _cannot(tasks.bar_reason(view.release.workflow, view.task["taskDefinitionKey"]))
     if not _could_approve(link, colleague.levels, colleague.regions, colleague.roles):
         raise _cannot("This approval goes only to someone who could approve it")
     async with handovers.handing(ctx, view.case.id, [task_id]) as conn:
@@ -715,14 +715,20 @@ async def hand_over(ctx: ClientContext, leaver: UUID, to: UUID | None, by: UUID)
     moved, busy = 0, None
     for item, case, _ in await tasks._items(ctx, held, None):
         task = next(t for t in held if t["id"] == item.id)
-        group = None
-        if to is None:
+        group, new = None, to
+        if to is not None:  # separation of duties (#217, issue 504): not to someone kept from it
+            release = await releases.release_for_task(ctx, task["processDefinitionId"])
+            if to in await tasks._barred(ctx, release.workflow, task["taskDefinitionKey"], case):
+                new = None
+        if new is None:
             group = ",".join(await reassign.groups_of(ctx, item.id)) or None
+            if group is None:  # it has none to go back to: Needs attention lists it
+                new = to
         try:
             async with handovers.handing(ctx, case.id, [item.id]) as conn:
                 await handovers.refuse_if_moved(ctx, task)
-                await ctx.operaton.hand(item.id, str(to) if to else None)
-                if to is not None and await handovers.granted(ctx, item.id):
+                await ctx.operaton.hand(item.id, str(new) if new else None)
+                if new is not None and await handovers.granted(ctx, item.id):
                     await handovers.grant(ctx, item.id, None)
                 async with conn.begin():
                     await reassign.record(
@@ -732,7 +738,7 @@ async def hand_over(ctx: ClientContext, leaver: UUID, to: UUID | None, by: UUID)
                         item.id,
                         by,
                         from_user=leaver,
-                        to_user=to,
+                        to_user=new,
                         kind="leave",
                         to_group=group,
                     )

@@ -47,3 +47,16 @@ def test_a_change_to_who_approves_when_all_are_barred_alone_is_a_new_release() -
     ruled = compile(doc(raw), "t")
     assert ruled.digest() != plain.digest() and ruled.bpmn == plain.bpmn
     assert "if_all_barred" not in plain.canonical()
+
+
+def test_a_change_to_who_a_step_is_kept_from_alone_is_a_new_release() -> None:
+    """Issue 504, for the same reason."""
+    raw = copy.deepcopy(TWO_STAGE)
+    tasks = raw["flows"][0]["stages"][0]["tasks"]
+    tasks.append({**copy.deepcopy(tasks[0]), "id": "verdict", "name": "Verdict"})
+    tasks[-1]["performer"] = {"department": "bd", "level": 1}
+    plain = compile(doc(raw), "t")
+    tasks[-1]["not_done_by"] = [tasks[0]["id"]]
+    ruled = compile(doc(raw), "t")
+    assert ruled.digest() != plain.digest() and ruled.bpmn == plain.bpmn
+    assert "not_done_by" not in plain.canonical()

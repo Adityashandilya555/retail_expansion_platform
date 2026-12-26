@@ -468,6 +468,8 @@ def _rename_task(t: Doc, m: _Maps) -> None:
             o["to"] = m.tasks.get(o["to"], o["to"])
     if t.get("undoes") is not None:  # issue 525
         t["undoes"] = m.tasks.get(t["undoes"], t["undoes"])
+    if t.get("not_done_by"):  # issue 504
+        t["not_done_by"] = [m.tasks.get(k, k) for k in t["not_done_by"]]
     late = (t.get("sla") or {}).get("on_breach") or {}
     if late.get("to") is not None:  # issue 516: the step a late one goes back to
         late["to"] = m.tasks.get(late["to"], late["to"])

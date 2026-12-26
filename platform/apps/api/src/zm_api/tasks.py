@@ -2836,12 +2836,19 @@ async def decisions_of(
 SELF_APPROVAL = "You submitted this or approved an earlier step; someone else must approve"
 
 
+def bar_reason(workflow: Mapping[str, Any], key: str) -> str:
+    """Why whoever `_barred` names may not do the step."""
+    names = " or ".join(f"“{t['name']}”" for t in approvals.kept_apart(workflow, key))
+    return f"Whoever did {names} can't do this step; someone else must" if names else SELF_APPROVAL
+
+
 async def barred_approvers(ctx: ClientContext, view: "TaskView") -> set[UUID]:
     """Separation of duties (#217): who may not complete this approval step. The bar covers
     everyone who submitted the task it approves in this case (any round), and also anyone who
     decided another step of the same chain this round (so one person can't approve twice); and
     the initiator when a relative step fell back to the department's top level, as they may be
-    in it. Empty for any other step, or when the approval allows it (every one before schema v3)."""
+    in it. Empty when the approval allows it (every one before schema v3). For any other step:
+    whoever submitted one of the steps it is `not_done_by` in this case, any round (issue 504)."""
     return await _barred(ctx, view.release.workflow, view.task["taskDefinitionKey"], view.case)
 
 
@@ -2854,6 +2861,10 @@ async def _barred(
 ) -> set[UUID]:
     """`seen`: the case's `decisions`, when the caller read them."""
     step = approvals.step_of(workflow, key)
+    if apart := {t["id"] for t in approvals.kept_apart(workflow, key)}:
+        if seen is None:
+            seen = await decisions(ctx, case.id)
+        return {d["submitted_by"] for d in seen if d["task_def_key"] in apart}
     if step is None or policy.allows_self(step.approval, workflow.get("schema_version")):
         return set()
     if seen is None:
@@ -2927,7 +2938,7 @@ async def refuse_self_approval(ctx: ClientContext, view: "TaskView", user_id: UU
     """403 when `user_id` is barred from the step, unless it was opened as theirs to decide with a
     reason (issue 503)."""
     if not view.own_work and user_id in await barred_approvers(ctx, view):
-        raise Forbidden(SELF_APPROVAL)
+        raise Forbidden(bar_reason(view.release.workflow, view.task["taskDefinitionKey"]))
 
 
 async def submit(

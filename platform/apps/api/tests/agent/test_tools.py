@@ -564,6 +564,12 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         False,
     ),
     (
+        "set_not_done_by",
+        {"flow": "store_launch", "task": "launch_confirm", "steps": ["bd_upload_loi"]},
+        lambda d: task(d, "launch_confirm")["not_done_by"],
+        ["bd_upload_loi"],
+    ),
+    (
         "set_draft_visibility",
         {"flow": "store_launch", "task": "bd_upload_loi", "visible_to": "step_group"},
         lambda d: task(d, "bd_upload_loi")["draft_visible_to"],
@@ -3847,6 +3853,19 @@ def test_set_draft_visibility(held: SimpleNamespace) -> None:
     assert call(held, "set_draft_visibility", holder)["ok"]
     assert "draft_visible_to" not in task(held.doc, "bd_upload_loi")
     assert call(held, "set_draft_visibility", holder)["summary"] == "Nothing changed"
+
+
+def test_set_not_done_by(held: SimpleNamespace) -> None:
+    args = {"flow": "store_launch", "task": "launch_confirm", "steps": ["bd_upload_loi"]}
+    assert call(held, "set_not_done_by", sent("set_not_done_by", args))["ok"]
+    itself = call(
+        held, "set_not_done_by", sent("set_not_done_by", args | {"steps": [args["task"]]})
+    )
+    assert not itself["ok"] and "kept apart from itself" in json.dumps(itself)
+    none = sent("set_not_done_by", args | {"steps": []})
+    assert call(held, "set_not_done_by", none)["ok"]
+    assert "not_done_by" not in task(held.doc, "launch_confirm")
+    assert call(held, "set_not_done_by", none)["summary"] == "Nothing changed"
 
 
 def test_set_on_return(held: SimpleNamespace) -> None:

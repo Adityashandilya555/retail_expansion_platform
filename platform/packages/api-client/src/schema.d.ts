@@ -11201,7 +11201,7 @@ export interface components {
             /**
              * Kind
              * @description `barred` (issue 503): an approval everyone who could take it did the work of, or has decided
-             *     part of.
+             *     part of, or a step all of them did one it is `not_done_by` (issue 504).
              * @enum {string}
              */
             kind: "group" | "candidate" | "assignee" | "barred" | "none";

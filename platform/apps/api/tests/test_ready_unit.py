@@ -433,6 +433,17 @@ def test_an_earlier_approver_counts_and_a_fallback_or_allowing_it_settles_it() -
             del chain["flows"][0]["stages"][0]["tasks"][0]["approval"][key]
 
 
+def test_a_step_kept_apart_whose_only_person_may_do_the_other_is_warned_about() -> None:
+    """Issue 504."""
+    check, verdict = task(level("legal", 1, or_above=True)), task(level("legal", 2))
+    wf = doc(check, verdict | {"id": "verdict", "name": "Verdict", "not_done_by": [check["id"]]})
+    [said] = alone(wf, person(legal=1), person(legal=2))
+    assert 'Legal L2 has 1 person for step "Verdict", who may also do "Check"' in said
+    assert alone(wf, person(legal=2), person(legal=2)) == []
+    del wf["flows"][0]["stages"][0]["tasks"][1]["not_done_by"]
+    assert alone(wf, person(legal=2)) == []
+
+
 def test_a_fallback_nobody_real_holds_is_a_gap() -> None:
     """Issue 503: it would leave the approval waiting all the same."""
     wanted = task(level("bd", 1), level("legal", 2))

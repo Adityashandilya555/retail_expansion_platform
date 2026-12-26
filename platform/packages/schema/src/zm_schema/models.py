@@ -1159,6 +1159,10 @@ class Task(_Model):
     """None: Operaton's default, 50 (#250)."""
     delegable: bool = True
     """False: nobody may ask a colleague to help with this step (#232)."""
+    not_done_by: list[Id] = []
+    """Earlier steps of the flow whose doers may not do this one (issue 504), e.g. the checklist a
+    verdict is on: whoever submitted one of them in this case can't take the step or be given it.
+    An approval keeps its task's doer out by itself (`Approval.allow_self`)."""
     draft_visible_to: Literal["holder", "holder_and_supervisors", "step_group"] = "holder"
     """Who sees the answers saved but not submitted yet (issue 478): `holder` only whoever holds the
     step, `holder_and_supervisors` also those who may reassign it, `step_group` also the people the

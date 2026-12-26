@@ -81,6 +81,14 @@ def step_of(workflow: Mapping[str, Any], task_def_key: str) -> Step | None:
     return None
 
 
+def kept_apart(workflow: Mapping[str, Any], task_def_key: str) -> list[dict[str, Any]]:
+    """The steps whose doers may not do the task (`not_done_by`, issue 504); none for an approval's
+    step, which has its own separation of duties."""
+    sent = [b["step"] for f in workflow.get("flows", []) for b in f.get("broadcasts") or []]
+    steps = {t["id"]: t for t in [*(t for t, _ in _tasks(workflow)), *sent]}
+    return [steps[k] for k in steps.get(task_def_key, {}).get("not_done_by") or [] if k in steps]
+
+
 def _button(
     workflow: Mapping[str, Any], task_def_key: str, outcome: str | None
 ) -> dict[str, Any] | None:

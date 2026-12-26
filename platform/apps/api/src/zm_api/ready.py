@@ -546,6 +546,7 @@ def alone(doc: Doc, people: Sequence[Person], *, rehearsal: bool) -> list[Gap]:
     out: an approval that says who decides then, or lets them approve their own work, and a manager
     or a picked person, who is one person in each case. In a rehearsal a level nobody real has is
     `real_person`'s."""
+    # so are steps kept apart from an earlier one (`_too_few_apart`).
     # shortcut: one person is kept from a step at a time; two who did different parts of the same
     # case aren't foreseen, Needs attention lists the step then
     all_ = _Needs(doc, people)
@@ -572,7 +573,7 @@ def alone(doc: Doc, people: Sequence[Person], *, rehearsal: bool) -> list[Gap]:
                         uses = found.setdefault(who.key, (who, len(able), count, []))[3]
                         if (use := f'step "{t["name"]}"') not in uses:
                             uses.append(use)
-    out = []
+    out = _too_few_apart(all_, doc, people)
     for key, (who, have, count, uses) in found.items():
         n = "nobody" if not have else "1 person" if have == 1 else f"{have} people"
         more = f" and {len(uses) - SHOWN} more" if len(uses) > SHOWN else ""
@@ -585,6 +586,34 @@ def alone(doc: Doc, people: Sequence[Person], *, rehearsal: bool) -> list[Gap]:
         message = f"{who.name} has {n} for the approval of {', '.join(uses[:SHOWN])}{more}, {why}"
         about = "\n".join([repr(key), *uses])
         out.append(_gap("approver_alone", "flows", message, who.name, about))
+    return out
+
+
+def _too_few_apart(all_: _Needs, doc: Doc, people: Sequence[Person]) -> list[Gap]:
+    """The same of a level or role that does a step kept apart from an earlier one (issue 504)."""
+    out = []
+    for flow in doc["flows"]:
+        stages = [(s, t) for s in flat_stages(doc, flow) for t in tasks_in(stage_steps(s))]
+        by_id = {t["id"]: (s, t) for s, t in stages}
+        for _, t in stages:
+            earlier = [by_id[k] for k in t.get("not_done_by") or [] if k in by_id]
+            if not earlier or not {"department", "role"} & t["performer"].keys():
+                continue
+            does = [w for _, e in earlier for w in all_.doers(e["performer"], flow)]
+            for s, e in earlier:
+                by = takeover.by_of(flow, s, e["id"])
+                does += [all_.entry({"or_above": True, **x}) for x in by if isinstance(x, dict)]
+            [who] = all_.doers(t["performer"], flow)
+            able = [p for p in people if who.fits(p)]
+            if len(able) != 1 or not any(w.fits(able[0]) for w in does):
+                continue
+            names = ", ".join(f'"{e["name"]}"' for _, e in earlier)
+            message = (
+                f'{who.name} has 1 person for step "{t["name"]}", who may also do {names}, and then'
+                " nobody can do it: give someone else this level or role"
+            )
+            about = "\n".join([repr(who.key), t["id"]])
+            out.append(_gap("approver_alone", "flows", message, who.name, about))
     return out
 
 

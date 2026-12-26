@@ -164,6 +164,7 @@ class World:
         mp.setattr(releases, "active_release", gives(None))
         mp.setattr(reassign, "record", record)
         mp.setattr(barred, "_tell", tell)
+        mp.setattr(barred, "_apart_keys", gives([]))
         mp.setattr(hooks, "_system_user", gives(uuid.UUID(int=99)))
         mp.setattr(
             reassign,
@@ -440,3 +441,71 @@ def _held(groups: set[str]) -> Any:
         return groups, {str(SAM)}, set()
 
     return held
+
+
+# --- issue 504: a step that isn't an approval, kept from whoever did an earlier one ---------------
+
+
+class Apart(World):
+    """One case at its verdict, `not_done_by` the checklist's doer: Sam did that one."""
+
+    def __init__(self, mp: pytest.MonkeyPatch, **more: Any) -> None:
+        super().__init__(mp, history=[("", SAM)], **more)
+        first = next(t for s in self.wf["flows"][0]["stages"] for t in s["tasks"]
+                     if t["id"] == self.tid)  # fmt: skip
+        first["name"] = "Checklist"
+        del first["approval"]
+        verdict = {**first, "id": "verdict", "name": "Verdict", "not_done_by": [self.tid]}
+        self.wf["flows"][0]["stages"][0]["tasks"].append(verdict)
+        self.key = self.task["taskDefinitionKey"] = "verdict"
+        forms = asyncio.run(releases.release_for_task(self.ctx, "p")).forms
+        forms["zm:verdict"] = {"schema": {"properties": {}}, "layout": []}
+        mp.setattr(barred, "_apart_keys", _async(["verdict"]))
+
+
+def test_whoever_did_the_checklist_cant_take_or_be_given_its_verdict(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The acceptance criterion."""
+    w = Apart(monkeypatch, people=ANA_L2)
+    view = w.view(SAM)
+    why = "Whoever did “Checklist” can't do this step; someone else must"
+    assert not view.editable and view.read_only_reason == why
+    assert w.view(ANA).editable
+    assert asyncio.run(tasks.barred_approvers(w.ctx, w.view(ANA))) == {SAM}
+    with pytest.raises(errors.Forbidden, match="someone else must"):
+        asyncio.run(tasks.refuse_self_approval(w.ctx, view, SAM))
+    monkeypatch.setattr(reassign, "supervises", _async(True))
+    able = asyncio.run(reassign.reassignable(w.ctx, ANA, "t")).pickable.people
+    assert [p.id for p in able] == [str(ANA)]
+    with pytest.raises(errors.UnprocessableContent, match="Checklist"):
+        asyncio.run(reassign._check(w.ctx, ANA, "t", SAM, False, False))
+    assert asyncio.run(barred.stuck(w.ctx)) == []
+
+
+@pytest.mark.parametrize("holder", [None, SAM])
+def test_a_step_only_its_barred_doer_could_do_is_under_needs_attention(
+    monkeypatch: pytest.MonkeyPatch, holder: uuid.UUID | None
+) -> None:
+    w = Apart(monkeypatch, holder=holder)
+    assert w.view(SAM).read_only_reason == f"{barred.WHY_STEP}. {barred.ASK_ADMIN}"
+    assert w.pass_() == 0 and w.recorded == []  # it has no fallback
+    monkeypatch.setattr(unreachable, "held", _held({"bd__L1", "bd__L2"}))
+    [cause] = asyncio.run(unreachable.causes(w.ctx))
+    assert cause.kind == "barred" and [s.task_id for s in cause.steps] == ["t"]
+
+
+def test_a_step_that_names_none_is_kept_from_nobody(monkeypatch: pytest.MonkeyPatch) -> None:
+    w = Apart(monkeypatch)
+    del w.wf["flows"][0]["stages"][0]["tasks"][-1]["not_done_by"]
+    assert w.view(SAM).editable and asyncio.run(barred.stuck(w.ctx)) == []
+
+
+def test_the_steps_to_look_for_are_read_from_the_releases() -> None:
+    step = {"id": "verdict", "not_done_by": ["check"]}
+    flow = {"stages": [{"tasks": [{"id": "check"}, {"lanes": [[step]]}]}, {"use": "x"}]}
+    sub = {"stages": [{"tasks": [step | {"id": "again"}, {"id": "last", "not_done_by": []}]}]}
+    sent = {"broadcasts": [{"step": step | {"id": "sent"}}], "stages": []}
+    rows = [({"flows": [flow, sent], "subflows": {"x": sub}},), ({"flows": [flow]},)]
+    conn: Any = SimpleNamespace(execute=_async(rows))
+    assert asyncio.run(barred._apart_keys(conn)) == ["again", "sent", "verdict"]

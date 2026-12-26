@@ -1019,6 +1019,12 @@ export interface Task {
    */
   delegable?: boolean;
   /**
+   * Earlier steps of the flow whose doers may not do this one (issue 504), e.g. the checklist a
+   * verdict is on: whoever submitted one of them in this case can't take the step or be given it.
+   * An approval keeps its task's doer out by itself (`Approval.allow_self`).
+   */
+  not_done_by?: string[];
+  /**
    * Who sees the answers saved but not submitted yet (issue 478): `holder` only whoever holds the
    * step, `holder_and_supervisors` also those who may reassign it, `step_group` also the people the
    * step is offered to.
@@ -1770,6 +1776,12 @@ export interface CleanupTask {
    */
   delegable?: boolean;
   /**
+   * Earlier steps of the flow whose doers may not do this one (issue 504), e.g. the checklist a
+   * verdict is on: whoever submitted one of them in this case can't take the step or be given it.
+   * An approval keeps its task's doer out by itself (`Approval.allow_self`).
+   */
+  not_done_by?: string[];
+  /**
    * Who sees the answers saved but not submitted yet (issue 478): `holder` only whoever holds the
    * step, `holder_and_supervisors` also those who may reassign it, `step_group` also the people the
    * step is offered to.
@@ -2248,6 +2260,12 @@ export interface Task1 {
    * False: nobody may ask a colleague to help with this step (#232).
    */
   delegable?: boolean;
+  /**
+   * Earlier steps of the flow whose doers may not do this one (issue 504), e.g. the checklist a
+   * verdict is on: whoever submitted one of them in this case can't take the step or be given it.
+   * An approval keeps its task's doer out by itself (`Approval.allow_self`).
+   */
+  not_done_by?: string[];
   /**
    * Who sees the answers saved but not submitted yet (issue 478): `holder` only whoever holds the
    * step, `holder_and_supervisors` also those who may reassign it, `step_group` also the people the
