@@ -299,7 +299,9 @@ async def give(
         workflow = (await releases.release_for_task(ctx, out.task["processDefinitionId"])).workflow
         if to in await tasks._barred(ctx, workflow, key, case):
             why = f"{name} submitted this or approved an earlier step; someone else must approve"
-            if approvals.kept_apart(workflow, key):  # issue 504
+            if approvals.kept_apart(workflow, key) or approvals.standing_on(
+                workflow, case.flow, key
+            ):  # issue 504
                 why = tasks.bar_reason(workflow, key)
             refused.append(UnreachableRefusal(task_id=task_id, reason=why))
             continue

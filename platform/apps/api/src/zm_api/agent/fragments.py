@@ -53,7 +53,7 @@ class Imported:
     """Old id → new id of every renamed id."""
     dropped: list[str] | None = None
     """What a stage copied alone left out: `show` keys the target doesn't fill before it, and what
-    its steps waited for in stages that didn't come (issue 548)."""
+    its steps waited for (issue 548) or were kept apart from (issue 504) in stages that didn't."""
 
 
 @dataclass
@@ -375,6 +375,21 @@ def _own_triggers(stage: Doc) -> list[str]:
     return lost
 
 
+def _own_apart(stage: Doc) -> list[str]:
+    """Issue 504: nor does it bring the steps of other stages its own are kept apart from. Each
+    that is left out, as the summary says it: a step of the draft may have the same id."""
+    steps = _tasks(stage)
+    ids, lost = {t["id"] for t in steps}, []
+    for t in steps:
+        named = t.get("not_done_by") or []
+        lost += [f"{t['id']} (not done by {k})" for k in named if k not in ids]
+        if kept := [k for k in named if k in ids]:
+            t["not_done_by"] = kept
+        else:
+            t.pop("not_done_by", None)
+    return lost
+
+
 def _rename_stage(stage: Doc, m: _Maps, *, after: bool) -> Doc:
     """`stage` (a copy) with every id of `m` rewritten; `after` too when it names the pick's own
     stages (a flow's, a sub-flow's), not the draft's."""
@@ -640,6 +655,7 @@ def plan(doc: Doc, src: Doc, pick: Any, into: Any, prefix: str | None) -> Import
         if "tasks" in entries[0]:
             dropped = _drop_show(doc, src, doc["flows"][target], entries[0], list(into.after))
             dropped += [f"{t} (what it waited for)" for t in _own_triggers(entries[0])]
+            dropped += _own_apart(entries[0])
 
     # the sub-flows a pick uses come with it
     used: dict[str, Doc] = {}

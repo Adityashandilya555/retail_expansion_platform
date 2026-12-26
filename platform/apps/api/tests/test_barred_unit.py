@@ -508,4 +508,48 @@ def test_the_steps_to_look_for_are_read_from_the_releases() -> None:
     sent = {"broadcasts": [{"step": step | {"id": "sent"}}], "stages": []}
     rows = [({"flows": [flow, sent], "subflows": {"x": sub}},), ({"flows": [flow]},)]
     conn: Any = SimpleNamespace(execute=_async(rows))
-    assert asyncio.run(barred._apart_keys(conn)) == ["again", "sent", "verdict"]
+    # and the steps they are kept apart from: one may be reopened on its own
+    assert asyncio.run(barred._apart_keys(conn)) == ["again", "check", "sent", "verdict"]
+
+
+@pytest.mark.parametrize(
+    ("done", "marks", "kept"),
+    [
+        (["check", "verdict"], {"m_b": "done"}, {ANA}),  # its stage is over: nobody asks it again
+        (["check", "verdict"], {"m_b": None}, set()),  # it starts again, and so does the verdict
+        (["check"], {"m_b": "running"}, set()),
+        (["check", "verdict", "check"], {"m_b": "done"}, set()),  # done again since
+        ([], {}, set()),
+    ],
+)
+def test_a_step_reopened_on_its_own_isnt_for_whoever_judged_it(
+    done: list[str], marks: dict[str, Any], kept: set[uuid.UUID]
+) -> None:
+    """Shrey on #647: Ana gave the verdict on Sam's check, which a supervisor reopens (#550)."""
+    level = {"performer": {"department": "bd", "level": 1}}
+    check, later = {"id": "check", "name": "Check", **level}, {"id": "later", "name": "L", **level}
+    verdict = {"id": "verdict", "name": "Verdict", "not_done_by": ["check"], **level}
+    stages = [{"key": "a", "tasks": [check, later]}, {"key": "b", "tasks": [verdict]}]
+    wf = {"flows": [{"key": "f", "stages": stages}], "org": {}}
+    who = {"check": SAM, "verdict": ANA}
+    seen: Any = [{"task_def_key": k, "submitted_by": who[k]} for k in done]
+    ctx: Any = SimpleNamespace(operaton=SimpleNamespace(values=_async(marks)))
+    case: Any = SimpleNamespace(id=uuid.uuid4(), flow="f", process_instance_id="p")
+    assert asyncio.run(tasks._barred(ctx, wf, "check", case, seen)) == kept
+    assert tasks.bar_reason(wf, "check") == (
+        "Whoever did “Verdict” can't do this step; someone else must"
+    )
+    # in one stage the verdict always comes again, after it
+    stages[0]["tasks"].append(stages.pop()["tasks"][0])
+    assert asyncio.run(tasks._barred(ctx, wf, "check", case, seen)) == set()
+
+
+def test_steps_someone_else_can_do_cost_no_engine_call_each(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    w = Apart(monkeypatch, people=ANA_L2)
+    assert asyncio.run(barred.stuck(w.ctx)) == [] and w.engine.linked == 0
+    # nobody else holds the level: that one is looked at, though not to fall back
+    alone = Apart(monkeypatch)
+    assert alone.pass_() == 0 and alone.engine.linked == 0
+    assert len(asyncio.run(barred.stuck(alone.ctx))) == 1 and alone.engine.linked == 1

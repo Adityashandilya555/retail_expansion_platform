@@ -7670,6 +7670,13 @@ export interface components {
              */
             reports_to?: string | null;
             /**
+             * Returned Steps
+             * @description Issue 504: in the answer to a deactivation that names who gets their open steps: how many
+             *     went back to their group instead, because separation of duties keeps that person from them.
+             * @default 0
+             */
+            returned_steps: number;
+            /**
              * Role Regions
              * @description Role key → the region they hold it for (issue 510); a role held for no region isn't in it.
              * @default {}
@@ -11397,6 +11404,13 @@ export interface components {
              * @description Issue 256: their reporting manager, or null.
              */
             reports_to?: string | null;
+            /**
+             * Returned Steps
+             * @description Issue 504: in the answer to a deactivation that names who gets their open steps: how many
+             *     went back to their group instead, because separation of duties keeps that person from them.
+             * @default 0
+             */
+            returned_steps: number;
             /**
              * Role Regions
              * @description Role key → the region they hold it for (issue 510); a role held for no region isn't in it.

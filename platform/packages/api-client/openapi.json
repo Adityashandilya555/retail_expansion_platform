@@ -7335,6 +7335,12 @@
             "description": "Issue 256: their reporting manager, or null.",
             "title": "Reports To"
           },
+          "returned_steps": {
+            "default": 0,
+            "description": "Issue 504: in the answer to a deactivation that names who gets their open steps: how many\nwent back to their group instead, because separation of duties keeps that person from them.",
+            "title": "Returned Steps",
+            "type": "integer"
+          },
           "role_regions": {
             "additionalProperties": {
               "type": "string"
@@ -15967,6 +15973,12 @@
             ],
             "description": "Issue 256: their reporting manager, or null.",
             "title": "Reports To"
+          },
+          "returned_steps": {
+            "default": 0,
+            "description": "Issue 504: in the answer to a deactivation that names who gets their open steps: how many\nwent back to their group instead, because separation of duties keeps that person from them.",
+            "title": "Returned Steps",
+            "type": "integer"
           },
           "role_regions": {
             "additionalProperties": {

@@ -2838,7 +2838,10 @@ SELF_APPROVAL = "You submitted this or approved an earlier step; someone else mu
 
 def bar_reason(workflow: Mapping[str, Any], key: str) -> str:
     """Why whoever `_barred` names may not do the step."""
-    names = " or ".join(f"“{t['name']}”" for t in approvals.kept_apart(workflow, key))
+    apart = approvals.kept_apart(workflow, key)
+    for flow in workflow.get("flows", []):
+        apart += [t for _, t in approvals.standing_on(workflow, flow["key"], key)]
+    names = " or ".join(dict.fromkeys(f"“{t['name']}”" for t in apart))
     return f"Whoever did {names} can't do this step; someone else must" if names else SELF_APPROVAL
 
 
@@ -2848,7 +2851,8 @@ async def barred_approvers(ctx: ClientContext, view: "TaskView") -> set[UUID]:
     decided another step of the same chain this round (so one person can't approve twice); and
     the initiator when a relative step fell back to the department's top level, as they may be
     in it. Empty when the approval allows it (every one before schema v3). For any other step:
-    whoever submitted one of the steps it is `not_done_by` in this case, any round (issue 504)."""
+    whoever submitted one of the steps it is `not_done_by` in this case, any round (issue 504),
+    and, when it was reopened on its own, whoever did a step kept apart from it that stands."""
     return await _barred(ctx, view.release.workflow, view.task["taskDefinitionKey"], view.case)
 
 
@@ -2860,6 +2864,47 @@ async def _barred(
     seen: list[dict[str, Any]] | None = None,
 ) -> set[UUID]:
     """`seen`: the case's `decisions`, when the caller read them."""
+    if standing := approvals.standing_on(workflow, case.flow, key):
+        if seen is None:
+            seen = await decisions(ctx, case.id)
+        barred = await _standing(ctx, standing, key, case, seen)
+    else:
+        barred = set()
+    return barred | await _kept(ctx, workflow, key, case, seen)
+
+
+async def _standing(
+    ctx: ClientContext,
+    standing: list[tuple[str, dict[str, Any]]],
+    key: str,
+    case: "Case",
+    seen: list[dict[str, Any]],
+) -> set[UUID]:
+    """Whoever did one of the `standing` steps since step `key` was last done, while its stage is
+    not to run again: a repair that starts it again takes its mark away first. Asks the engine
+    only when there is someone."""
+    last = max((i for i, d in enumerate(seen) if d["task_def_key"] == key), default=None)
+    if last is None:
+        return set()
+    done = [
+        (stage, d["submitted_by"])
+        for stage, t in standing
+        for d in seen[last + 1 :]
+        if d["task_def_key"] == t["id"]
+    ]
+    if not done:
+        return set()
+    marks = await ctx.operaton.values(case.process_instance_id)
+    return {who for stage, who in done if marks.get(f"m_{stage}")}
+
+
+async def _kept(
+    ctx: ClientContext,
+    workflow: Mapping[str, Any],
+    key: str,
+    case: "Case",
+    seen: list[dict[str, Any]] | None,
+) -> set[UUID]:
     step = approvals.step_of(workflow, key)
     if apart := {t["id"] for t in approvals.kept_apart(workflow, key)}:
         if seen is None:

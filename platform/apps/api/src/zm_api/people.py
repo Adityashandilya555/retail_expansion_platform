@@ -122,6 +122,9 @@ class UserOut(BaseModel):
     department")."""
     moved_in: int | None = None
     """Issue 332: the last release whose org moves moved them ("Moved by release vN"), or null."""
+    returned_steps: int = 0
+    """Issue 504: in the answer to a deactivation that names who gets their open steps: how many
+    went back to their group instead, because separation of duties keeps that person from them."""
 
 
 class InviteOut(UserOut):
@@ -726,13 +729,15 @@ async def update_user(
                 {"id": user_id},
             )
         await junk.lapse(conn, user_id)
+    returned: list[str] = []
     if body.status == "deactivated":
         # after the change (the last-admin rule may refuse it): sent again, this finishes the hand
         # over an engine failure interrupted
         to = None if body.open_steps in (None, "group") else body.open_steps
-        await delegation.hand_over(ctx, user_id, to, me)
+        await delegation.hand_over(ctx, user_id, to, me, returned)
     await sync_user(ctx, user_id)
-    return await _user(ctx, user_id)
+    user = await _user(ctx, user_id)
+    return user.model_copy(update={"returned_steps": len(returned)}) if returned else user
 
 
 @routes.get("/departments")

@@ -89,6 +89,24 @@ def kept_apart(workflow: Mapping[str, Any], task_def_key: str) -> list[dict[str,
     return [steps[k] for k in steps.get(task_def_key, {}).get("not_done_by") or [] if k in steps]
 
 
+def standing_on(
+    workflow: Mapping[str, Any], flow_key: str, task_def_key: str
+) -> list[tuple[str, dict[str, Any]]]:
+    """The steps of the flow's other stages that are `not_done_by` whoever does the task, each with
+    its stage's key. Reopened on its own, the task comes after such a step, which may not come
+    again (`tasks._barred`); one of the task's own stage always does. A sub-flow's isn't told."""
+    flow = next((f for f in workflow.get("flows", []) if f["key"] == flow_key), {})
+    out = []
+    for stage in flow.get("stages", []):
+        if "use" in stage:
+            continue
+        found = list(tasks_in(stage_steps(stage)))
+        if any(t["id"] == task_def_key for t in found):
+            continue
+        out += [(stage["key"], t) for t in found if task_def_key in (t.get("not_done_by") or [])]
+    return out
+
+
 def _button(
     workflow: Mapping[str, Any], task_def_key: str, outcome: str | None
 ) -> dict[str, Any] | None:

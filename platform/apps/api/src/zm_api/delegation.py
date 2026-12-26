@@ -706,11 +706,18 @@ class _Row:
 # --- a leaver's steps --------------------------------------------------------------------------
 
 
-async def hand_over(ctx: ClientContext, leaver: UUID, to: UUID | None, by: UUID) -> int:
+async def hand_over(
+    ctx: ClientContext,
+    leaver: UUID,
+    to: UUID | None,
+    by: UUID,
+    returned: list[str] | None = None,
+) -> int:
     """Each open step personally assigned to `leaver` goes back to its group (`to` None) or to
     `to` (`kind='leave'`); returns how many moved. Called as the person is deactivated. A case
     someone else is changing doesn't hold up the others: 409 once they moved, and sent again it
-    moves what is left."""
+    moves what is left. `returned` gets the id of each step that went back to its group though a
+    person was chosen: separation of duties keeps them from it."""
     held = await ctx.operaton.all_tasks({"assignee": str(leaver)})
     moved, busy = 0, None
     for item, case, _ in await tasks._items(ctx, held, None):
@@ -748,6 +755,8 @@ async def hand_over(ctx: ClientContext, leaver: UUID, to: UUID | None, by: UUID)
         except Conflict:  # they submitted it, or it was handed on, before leaving: it stays so
             continue
         moved += 1
+        if returned is not None and to is not None and new is None:
+            returned.append(item.id)
     if busy is not None:
         raise busy
     return moved
