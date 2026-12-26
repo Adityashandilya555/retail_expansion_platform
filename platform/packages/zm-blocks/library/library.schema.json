@@ -1,0 +1,410 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Settings of the design library's pieces",
+  "description": "Words from closed lists: no colour, size or CSS can be written.",
+  "$defs": {
+    "search": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "block",
+        "layout",
+        "filters",
+        "photos",
+        "style"
+      ],
+      "properties": {
+        "block": {
+          "const": "search"
+        },
+        "layout": {
+          "enum": [
+            "one_line",
+            "photo_search",
+            "filter_rail",
+            "top_bar"
+          ]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Its heading. \"Find a site\" unless given."
+        },
+        "hint": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "What the empty field says."
+        },
+        "filters": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]*$"
+          },
+          "maxItems": 6,
+          "uniqueItems": true,
+          "description": "Fields to filter by, the main one first."
+        },
+        "range": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[a-z][a-z0-9_]*$",
+          "description": "A number field, as a range."
+        },
+        "photos": {
+          "enum": [
+            "city",
+            "none"
+          ]
+        },
+        "style": {
+          "enum": [
+            "bold",
+            "light"
+          ],
+          "description": "bold: on the look's strong colour. light: on a panel, for a page that already has a strong band or chart."
+        },
+        "background": {
+          "enum": [
+            "flickering_grid",
+            "dither",
+            "light_rays",
+            "ripple",
+            "animated_grid",
+            "interactive_grid"
+          ],
+          "description": "one_line only: what moves behind it."
+        },
+        "pattern": {
+          "enum": [
+            "dunes",
+            "waves",
+            "clouds",
+            "ridgeline",
+            "contour",
+            "glow",
+            "aurora",
+            "horizon",
+            "veil",
+            "sunset",
+            "planet",
+            "moonrise",
+            "orbit",
+            "meridian",
+            "eclipse",
+            "corona",
+            "orb"
+          ],
+          "description": "With background: dither."
+        }
+      }
+    },
+    "chart": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "block",
+        "design",
+        "title"
+      ],
+      "properties": {
+        "block": {
+          "const": "chart"
+        },
+        "design": {
+          "enum": [
+            "skyline",
+            "steps",
+            "line",
+            "terrace",
+            "ranked",
+            "map"
+          ]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "value_label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "What is counted: \"Opened\"."
+        },
+        "plan_label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "What it is held against: \"Planned\", \"Budget\"."
+        },
+        "tone": {
+          "enum": [
+            "plain",
+            "soft",
+            "solid",
+            "deep",
+            "bright"
+          ],
+          "description": "The part of the look it sits on, as for a KPI card."
+        },
+        "fill": {
+          "enum": [
+            "solid",
+            "fade",
+            "blend",
+            "focus"
+          ],
+          "description": "focus: only the one looked at, or over plan, is in colour."
+        },
+        "accent": {
+          "enum": [
+            "slate",
+            "blue",
+            "indigo",
+            "teal",
+            "green",
+            "copper",
+            "plum",
+            "pink",
+            "caramel",
+            "terracotta",
+            "brass",
+            "saffron",
+            "orchid",
+            "ocean",
+            "electric",
+            "navy",
+            "cyan",
+            "charcoal"
+          ],
+          "description": "Instead of the person's own. With several charts on a page, each its own: chart_sets in library.json."
+        },
+        "blend": {
+          "enum": [
+            "sunset",
+            "lagoon",
+            "berry",
+            "orchard",
+            "dusk",
+            "ember",
+            "tide",
+            "clay",
+            "peacock",
+            "iris",
+            "rosewood",
+            "candy",
+            "canyon",
+            "storm",
+            "spruce",
+            "wine"
+          ],
+          "description": "Two accents, with fill: blend."
+        },
+        "format": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "currency": {
+              "type": "boolean"
+            },
+            "decimals": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 2
+            },
+            "compact": {
+              "type": "boolean"
+            }
+          }
+        },
+        "unit": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 12,
+          "description": "days, m, sites."
+        },
+        "better": {
+          "enum": [
+            "more",
+            "less"
+          ],
+          "description": "Which way is good news."
+        }
+      }
+    },
+    "site_cards": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "block",
+        "photos"
+      ],
+      "properties": {
+        "block": {
+          "const": "site_cards"
+        },
+        "photos": {
+          "enum": [
+            "city",
+            "landmark",
+            "street",
+            "skyline",
+            "water",
+            "cafe",
+            "none"
+          ]
+        },
+        "subtitle": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]*$"
+          },
+          "maxItems": 3,
+          "uniqueItems": true,
+          "description": "Fields under the title, in one line."
+        },
+        "details": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]*$"
+          },
+          "maxItems": 5,
+          "uniqueItems": true,
+          "description": "Fields by name, under the stages."
+        },
+        "stages": {
+          "type": "boolean",
+          "description": "The stage strip. On unless false."
+        },
+        "task": {
+          "type": "boolean",
+          "description": "The person's next task, with its button."
+        },
+        "most": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 48,
+          "description": "At most this many, then Show all. 12 unless given."
+        }
+      }
+    },
+    "task_list": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "block",
+        "view"
+      ],
+      "properties": {
+        "block": {
+          "const": "task_list"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "view": {
+          "enum": [
+            "rows",
+            "cards"
+          ]
+        },
+        "most": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 24
+        }
+      }
+    },
+    "background": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "block",
+        "kind"
+      ],
+      "properties": {
+        "block": {
+          "const": "background"
+        },
+        "kind": {
+          "enum": [
+            "flickering_grid",
+            "dither",
+            "light_rays",
+            "ripple",
+            "animated_grid",
+            "interactive_grid"
+          ]
+        },
+        "pattern": {
+          "enum": [
+            "dunes",
+            "waves",
+            "clouds",
+            "ridgeline",
+            "contour",
+            "glow",
+            "aurora",
+            "horizon",
+            "veil",
+            "sunset",
+            "planet",
+            "moonrise",
+            "orbit",
+            "meridian",
+            "eclipse",
+            "corona",
+            "orb"
+          ],
+          "description": "With kind: dither. What its dots show: dither_patterns in library.json."
+        },
+        "strength": {
+          "enum": [
+            "soft",
+            "medium",
+            "strong"
+          ]
+        },
+        "size": {
+          "enum": [
+            "small",
+            "medium",
+            "large"
+          ]
+        },
+        "speed": {
+          "enum": [
+            "still",
+            "slow",
+            "lively"
+          ]
+        }
+      }
+    }
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/search"
+    },
+    {
+      "$ref": "#/$defs/chart"
+    },
+    {
+      "$ref": "#/$defs/site_cards"
+    },
+    {
+      "$ref": "#/$defs/task_list"
+    },
+    {
+      "$ref": "#/$defs/background"
+    }
+  ]
+}

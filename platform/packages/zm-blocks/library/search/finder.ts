@@ -1,0 +1,130 @@
+// What a search looks through, and what it finds. One `Finder` per page: the search, its filters, the cards, charts and
+// tables below it all read the same one, so a filter chosen anywhere filters everything.
+import { formatNum } from "@zm/ui";
+import { useMemo, useState } from "react";
+import { currentStage, isHidden, shortName, startFieldText, STATUS, type CaseRow, type FlowOf } from "../../src/cases";
+import { cityOf } from "../photos/photos";
+
+export type ChoiceField = { key: string; label: string; kind: "choice"; options: string[]; /** Its options are cities: they can show photos. */ place?: boolean };
+export type NumberField = { key: string; label: string; kind: "number"; min: number; max: number; step: number; format?: { currency?: boolean; decimals?: number; compact?: boolean }; unit?: string };
+export type SearchField = ChoiceField | NumberField;
+export type SearchRow = { key: string; title: string; note?: string; side?: string; city?: string; /** Everything its words can match, in lower case. */ words: string; values: Record<string, string | number | undefined> };
+export type SearchSource = { /** What a row is called: "site", "sites". */ one: string; many: string; fields: SearchField[]; rows: SearchRow[] };
+
+export type SearchState = { words: string; picked: Record<string, string | undefined>; ranges: Record<string, [number, number] | undefined> };
+export const NOTHING_PICKED: SearchState = { words: "", picked: {}, ranges: {} };
+
+const SMALL = new Set(["a", "and", "at", "for", "in", "of", "on", "the", "to", "with"]);
+/** `sites`, `malls` and `ready` find "site", "mall" and "ready to open". */
+const holds = (words: string, w: string) => words.includes(w) || (w.length > 3 && w.endsWith("s") && words.includes(w.slice(0, -1)));
+
+/** The rows that match, leaving out one field's own filter when asked (to count its other options). */
+export function found(source: SearchSource, state: SearchState, except?: string): SearchRow[] {
+  const need = state.words.toLowerCase().split(/\s+/).filter((w) => w && !SMALL.has(w));
+  return source.rows.filter(
+    (r) =>
+      need.every((w) => holds(r.words, w)) &&
+      source.fields.every((f) => {
+        if (f.key === except) return true;
+        const v = r.values[f.key];
+        if (f.kind === "choice") return !state.picked[f.key] || v === state.picked[f.key];
+        const range = state.ranges[f.key];
+        return !range || (typeof v === "number" && v >= range[0] && v <= range[1]);
+      }),
+  );
+}
+/** How many rows each option of a field would leave. */
+export function tally(source: SearchSource, state: SearchState, key: string): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const r of found(source, state, key)) {
+    const v = r.values[key];
+    if (v !== undefined) counts[v] = (counts[v] ?? 0) + 1;
+  }
+  return counts;
+}
+export const countText = ({ one, many }: Pick<SearchSource, "one" | "many">, n: number) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
+export const sayNumber = (f: NumberField, n: number) => `${formatNum(n, f.format)}${f.unit ? ` ${f.unit}` : ""}`;
+
+export function useFinder(source: SearchSource, start: SearchState = NOTHING_PICKED) {
+  const [state, setState] = useState(start);
+  return useMemo(() => {
+    const change = (next: Partial<SearchState>) => setState((s) => ({ ...s, ...next }));
+    const put = (key: string, value: string | undefined) => setState((s) => ({ ...s, picked: { ...s.picked, [key]: value } }));
+    return {
+      source,
+      state,
+      rows: found(source, state),
+      any: state.words !== "" || Object.values(state.picked).some(Boolean) || Object.values(state.ranges).some(Boolean),
+      type: (words: string) => change({ words }),
+      put,
+      /** A suggestion taken: the words became a filter. */
+      take: (key: string, value: string) => setState((s) => ({ ...s, words: "", picked: { ...s.picked, [key]: value } })),
+      range: (key: string, value: [number, number] | undefined) => setState((s) => ({ ...s, ranges: { ...s.ranges, [key]: value } })),
+      drop: (key: string) => setState((s) => ({ ...s, picked: { ...s.picked, [key]: undefined }, ranges: { ...s.ranges, [key]: undefined } })),
+      clear: () => setState(NOTHING_PICKED),
+    };
+  }, [source, state]);
+}
+export type Finder = ReturnType<typeof useFinder>;
+
+const STEPS = [1, 2, 5, 10];
+/** A round step that splits a range into 20 to 50 parts. */
+function stepOf(span: number): number {
+  const power = 10 ** Math.floor(Math.log10(Math.max(span, 1) / 25));
+  return (STEPS.find((s) => span / (s * power) <= 50) ?? 10) * power;
+}
+
+/** A flow's cases as something to search: by stage, status and the fields named (start and step fields; a number becomes a
+ * range). A value the person may not see is neither found nor counted. */
+export function casesSource(rows: CaseRow[], flow: NonNullable<FlowOf>, fields: string[] = []): SearchSource {
+  const stage = (c: CaseRow) => {
+    const at = currentStage(c);
+    return at && shortName(flow, at.key);
+  };
+  const known = fields.flatMap((key) => {
+    const f = [...flow.start_fields, ...(flow.step_fields ?? [])].find((x) => x.key === key);
+    return f ? [f] : [];
+  });
+  const valueOf = (c: CaseRow, key: string) => {
+    const v = c.fields[key];
+    if (isHidden(c, key) || v === null || v === undefined || v === "") return undefined;
+    return typeof v === "number" ? v : startFieldText(flow, key, v);
+  };
+  const made = rows.map((c): SearchRow => {
+    const values: SearchRow["values"] = { stage: stage(c), status: STATUS[c.status][1], ...Object.fromEntries(known.map((f) => [f.key, valueOf(c, f.key)])) };
+    const city = Object.values(values).find((v) => typeof v === "string" && cityOf(v)) as string | undefined;
+    const names = Object.values(values).filter((v) => typeof v === "string");
+    return {
+      key: c.code,
+      title: c.title,
+      note: known.flatMap((f) => (typeof values[f.key] === "string" && values[f.key] !== c.title ? [values[f.key]] : [])).join(", "),
+      side: values["stage"] as string | undefined,
+      city,
+      words: [c.code, c.title, ...names, ...(cityOf(city)?.also ?? []), cityOf(city)?.state ?? ""].join(" ").toLowerCase(),
+      values,
+    };
+  });
+  const options = (key: string) => [...new Set(made.flatMap((r) => (typeof r.values[key] === "string" ? [r.values[key]] : [])))] as string[];
+  const inOrder = flow.stages.map((s) => shortName(flow, s.key)).filter((s) => made.some((r) => r.values["stage"] === s));
+  return {
+    one: flow.case_label.toLowerCase(),
+    many: (flow.case_label_plural ?? `${flow.case_label}s`).toLowerCase(),
+    rows: made,
+    fields: [
+      ...known.flatMap((f): SearchField[] => {
+        const numbers = made.flatMap((r) => (typeof r.values[f.key] === "number" ? [r.values[f.key] as number] : []));
+        if (numbers.length > 0) {
+          const [lo, hi] = [Math.min(...numbers), Math.max(...numbers)];
+          const step = stepOf(hi - lo);
+          return [{ key: f.key, label: f.label, kind: "number", min: Math.floor(lo / step) * step, max: Math.max(Math.ceil(hi / step) * step, lo + step), step, ...(f.type === "currency" && { format: { currency: true } }), ...(f.unit && { unit: f.unit }) }];
+        }
+        const all = options(f.key);
+        const place = all.some((o) => cityOf(o));
+        // a field that names each case ("Site name") is searched by its words, not a filter
+        return all.length > 1 && all.length < Math.max(8, rows.length * 0.6) ? [{ key: f.key, label: f.label, kind: "choice", options: [...all].sort((a, b) => a.localeCompare(b)), ...(place && { place }) }] : [];
+      }),
+      { key: "stage", label: "Stage", kind: "choice", options: inOrder },
+      ...(options("status").length > 1 ? [{ key: "status", label: "Status", kind: "choice" as const, options: options("status") }] : []),
+    ],
+  };
+}

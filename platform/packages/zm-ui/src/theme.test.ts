@@ -7,6 +7,7 @@ import { PRESET_DESCRIPTIONS } from "./presetCopy";
 import {
   ACCENTS,
   CATALOGUE_NEUTRALS,
+  KPI_TONES,
   MOTION_LEVELS,
   PRESETS,
   TYPE_SCALE,
@@ -15,6 +16,7 @@ import {
   type PresetOverrides,
   createZmTheme,
   isAccent,
+  kpiToneColors,
   lookSurfaces,
   mixHex,
   presetCssVariables,
@@ -440,4 +442,27 @@ describe("a look's own menu colour", () => {
       for (const end of ends) expect(contrast(at("--zm-hero-ink"), end)).toBeGreaterThanOrEqual(4.5);
     },
   );
+});
+
+describe("KPI card tones", () => {
+  test.each(Object.values(PRESETS))("$key: every tone reads in every accent and scheme", (preset) => {
+    const theme = mergeMantineTheme(DEFAULT_THEME, createZmTheme({ preset, accent: preset.defaultAccent }));
+    const weak: string[] = [];
+    for (const accent of ACCENTS)
+      for (const scheme of SCHEMES)
+        for (const tone of KPI_TONES) {
+          const c = kpiToneColors(theme, scheme, tone, accent);
+          const need: [string, string, string, number][] = [
+            ["figure", c.ink, c.bg, 4.5],
+            ["words", c.dim, c.bg, 4.5],
+            ["drawing", c.mark, c.bg, 3],
+            ["late", c.late, c.bg, 3],
+            ["even", c.even, c.pill, 4.5],
+            ["good", c.good, c.pill, 4.5],
+            ["bad", c.bad, c.pill, 4.5],
+          ];
+          for (const [what, ink, bg, min] of need) if (contrast(ink, bg) < min) weak.push(`${accent} ${scheme} ${tone} ${what} ${contrast(ink, bg).toFixed(2)}`);
+        }
+    expect(weak).toEqual([]);
+  });
 });

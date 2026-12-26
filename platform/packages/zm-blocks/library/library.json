@@ -1,0 +1,258 @@
+{
+  "version": 1,
+  "places": {
+    "top_bar": "The app's top bar, on every page.",
+    "behind": "Behind a page's content or inside its band.",
+    "band": "Across the page, under its header. At most one.",
+    "tiles": "KPI cards in equal columns, under the band. Up to eight.",
+    "main": "The wide column (8 of 12), or the full width when there is no side.",
+    "side": "The narrow column (4 of 12). It moves under the main column on a phone."
+  },
+  "pieces": [
+    {
+      "key": "search.one_line",
+      "family": "search",
+      "name": "One line",
+      "use_when": "People come to open one thing, or the list is short with few filters.",
+      "places": [
+        "band"
+      ],
+      "settings": "search"
+    },
+    {
+      "key": "search.photo_search",
+      "family": "search",
+      "name": "Photo search",
+      "use_when": "People start from the city, and at least four cities in the list have photos.",
+      "places": [
+        "band"
+      ],
+      "settings": "search"
+    },
+    {
+      "key": "search.filter_rail",
+      "family": "search",
+      "name": "Filter rail",
+      "use_when": "A long list with three or more filters, or a number range. It holds the results too, so nothing else lists them.",
+      "places": [
+        "band",
+        "main"
+      ],
+      "settings": "search"
+    },
+    {
+      "key": "search.top_bar",
+      "family": "search",
+      "name": "Top bar",
+      "use_when": "The page has no list of its own. Every page can have it.",
+      "places": [
+        "top_bar"
+      ],
+      "settings": "search"
+    },
+    {
+      "key": "chart.skyline",
+      "family": "charts",
+      "name": "Skyline",
+      "use_when": "A count per month or week, against its plan when there is one.",
+      "places": [
+        "main",
+        "side"
+      ],
+      "settings": "chart"
+    },
+    {
+      "key": "chart.steps",
+      "family": "charts",
+      "name": "Steps",
+      "use_when": "How many go on from each stage to the next.",
+      "places": [
+        "main",
+        "side"
+      ],
+      "settings": "chart"
+    },
+    {
+      "key": "chart.line",
+      "family": "charts",
+      "name": "Line",
+      "use_when": "How one figure moved over time, with up to three others beside it.",
+      "places": [
+        "main",
+        "side"
+      ],
+      "settings": "chart"
+    },
+    {
+      "key": "chart.terrace",
+      "family": "charts",
+      "name": "Terrace",
+      "use_when": "A figure per department or cost against its plan or budget.",
+      "places": [
+        "main",
+        "side"
+      ],
+      "settings": "chart"
+    },
+    {
+      "key": "chart.ranked",
+      "family": "charts",
+      "name": "Ranked terrace",
+      "use_when": "Which reasons, cities or owners count most. Up to eight.",
+      "places": [
+        "main",
+        "side"
+      ],
+      "settings": "chart"
+    },
+    {
+      "key": "chart.map",
+      "family": "charts",
+      "name": "Map behind glass",
+      "use_when": "Where the sites are, by city. Needs the wide column.",
+      "places": [
+        "main"
+      ],
+      "settings": "chart"
+    },
+    {
+      "key": "kpi",
+      "family": "kpis",
+      "name": "KPI card",
+      "use_when": "One figure and how it stands. Its 35 templates are in kpis/templates.json.",
+      "places": [
+        "tiles",
+        "side"
+      ],
+      "note": "Settings: kpis/templates.schema.json"
+    },
+    {
+      "key": "site_cards",
+      "family": "cards",
+      "name": "Site cards",
+      "use_when": "People recognise a site by its place and stage. For comparing many values, keep the table.",
+      "places": [
+        "main"
+      ],
+      "settings": "site_cards"
+    },
+    {
+      "key": "task_list.rows",
+      "family": "cards",
+      "name": "Task list",
+      "use_when": "The person's work across sites, most urgent first.",
+      "places": [
+        "main",
+        "side"
+      ],
+      "settings": "task_list"
+    },
+    {
+      "key": "task_list.cards",
+      "family": "cards",
+      "name": "Task cards",
+      "use_when": "A few tasks to choose between, such as the open steps of one site.",
+      "places": [
+        "main"
+      ],
+      "settings": "task_list"
+    },
+    {
+      "key": "background.flickering_grid",
+      "family": "backgrounds",
+      "name": "Flickering grid",
+      "use_when": "Sign-in, sign-up and the main screen.",
+      "places": [
+        "behind"
+      ],
+      "settings": "background"
+    },
+    {
+      "key": "background.dither",
+      "family": "backgrounds",
+      "name": "Dither",
+      "use_when": "Behind a hero with few words, or a sign-in. Its pattern is chosen from dither_patterns.",
+      "places": [
+        "behind"
+      ],
+      "settings": "background"
+    },
+    {
+      "key": "background.light_rays",
+      "family": "backgrounds",
+      "name": "Light rays",
+      "use_when": "Behind a welcome or an empty page.",
+      "places": [
+        "behind"
+      ],
+      "settings": "background"
+    },
+    {
+      "key": "background.ripple",
+      "family": "backgrounds",
+      "name": "Ripple",
+      "use_when": "Around one thing in the middle: a logo, a single field.",
+      "places": [
+        "behind"
+      ],
+      "settings": "background"
+    },
+    {
+      "key": "background.animated_grid",
+      "family": "backgrounds",
+      "name": "Animated grid",
+      "use_when": "Behind a page header.",
+      "places": [
+        "behind"
+      ],
+      "settings": "background"
+    },
+    {
+      "key": "background.interactive_grid",
+      "family": "backgrounds",
+      "name": "Interactive grid",
+      "use_when": "Sign-in on a computer: a light wanders over it, then follows the pointer.",
+      "places": [
+        "behind"
+      ],
+      "settings": "background"
+    }
+  ],
+  "controls": {
+    "button.main": "The one thing to do here. At most one in view.",
+    "button.go": "Opens something: a site, a task, a page.",
+    "button.soft": "Any other action: Take, Add a file, Clear a filter.",
+    "button.line": "Beside a main button, to step back or show more.",
+    "button.bare": "The least of a row: History, Clear.",
+    "tabs": "Switches what one list or page shows. Two to six, with counts where they help. Choosing several at once is filter chips."
+  },
+  "dither_patterns": {
+    "dunes": "Crests along the wind. Any band or page.",
+    "waves": "Slow slanted swells. Any band or page.",
+    "clouds": "Even and quiet. Behind the most words.",
+    "ridgeline": "Mountains in the lower half. Words at the top.",
+    "contour": "The lines of a map. Pages about sites and places.",
+    "glow": "One soft light in the middle. A sign-in or a single field.",
+    "aurora": "Light hanging from the top. Words at the bottom.",
+    "horizon": "A low sun on the bottom edge. Words at the top.",
+    "veil": "Slanted shafts of light. Any band.",
+    "sunset": "A picture: a sun over water. Sign-in or an empty page.",
+    "planet": "A picture: the lit edge of a planet. Sign-in or an empty page.",
+    "moonrise": "A picture: a crescent over the sea, right of the middle. Sign-in or an empty page.",
+    "orbit": "A picture: a wide ring. Around one thing in the middle.",
+    "meridian": "A picture: three slanted bars, right of the middle. Words on the left.",
+    "eclipse": "A picture: a disc in shadow, right of the middle. Words on the left.",
+    "corona": "A picture: light around a dark disc. An empty page.",
+    "orb": "A picture: a lit ball, right of the middle. Words on the left."
+  },
+  "chart_sets": {
+    "market": "Six clear colours. The first choice for a page of charts.",
+    "jewel": "The furthest apart: many charts, or a big screen.",
+    "harvest": "Warm and earthy.",
+    "garden": "Greens and flowers.",
+    "evening": "Deep blues with warm lights.",
+    "coast": "Cool colours only, closer to each other.",
+    "calm": "Quiet colours, for a page people read all day.",
+    "festive": "Every chart a blend of two. For a presentation or a welcome page."
+  }
+}

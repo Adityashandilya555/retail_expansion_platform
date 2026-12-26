@@ -7,6 +7,8 @@
     ".": "./src/index.ts",
     "./archive": "./blocks/case_header/actions.ts",
     "./canvas": "./src/canvas/index.ts",
+    "./kpis": "./kpis/index.ts",
+    "./library": "./library/index.ts",
     "./test": "./src/test/index.tsx"
   },
   "dependencies": {
