@@ -353,4 +353,5 @@ def test_today_in_words() -> None:
     fields = {"expiry": {"type": "date", "label": "Licence expiry"}, "note": {"type": "text"}}
     rule = {"field": "expiry", "op": "before", "value": "P1W"}
     assert rule_words(rule, fields) == "Licence expiry before today + 1 week"
+    assert rule_words(rule, {}) == "expiry before today + 1 week"  # as the draft's diff asks
     assert rule_words({"field": "note", "op": "eq", "value": "P1W"}, fields) == "note is P1W"

@@ -26,10 +26,21 @@ export function dayFrom(x: unknown, today: string): string | null {
   return `${String(at.getUTCFullYear()).padStart(4, "0")}-${String(at.getUTCMonth() + 1).padStart(2, "0")}-${String(at.getUTCDate()).padStart(2, "0")}`;
 }
 
+const clocks = new Map<string, Intl.DateTimeFormat>();
+/** One formatter for each timezone: making one is slow, and every rule of a form asks on each render. */
+function clock(zone = ""): Intl.DateTimeFormat {
+  let made = clocks.get(zone);
+  if (!made) {
+    made = new Intl.DateTimeFormat("en", { timeZone: zone || undefined, calendar: "gregory", numberingSystem: "latn", year: "numeric", month: "2-digit", day: "2-digit" });
+    clocks.set(zone, made);
+  }
+  return made;
+}
+
 /** The date it is in the client's timezone at `now`, wherever the person is; without a zone (no compiled rule on today lacks
  * one), where they are. */
 export function todayIn(zone: string | undefined, now: Date = new Date()): string {
-  const parts = new Intl.DateTimeFormat("en", { timeZone: zone, calendar: "gregory", numberingSystem: "latn", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(now);
+  const parts = clock(zone).formatToParts(now);
   const part = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
   return `${part("year")}-${part("month")}-${part("day")}`;
 }

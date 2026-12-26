@@ -63,6 +63,9 @@ def day_words(value: Any) -> Any:
     )
 
 
+_DATE_OPS = {"before", "after", "on_or_before", "on_or_after"}
+
+
 def rule_words(
     rule: Any,
     fields: Mapping[str, Any],
@@ -116,7 +119,8 @@ def rule_words(
     value = rule.get("value")
     if isinstance(value, dict) and "field" in value:
         value = label(value["field"])
-    elif (fields.get(rule.get("field")) or {}).get("type") == "date":  # issue 497
+    elif op in _DATE_OPS or (fields.get(rule.get("field")) or {}).get("type") == "date":
+        # issue 497. A date's own ops say so where the caller has no fields (the draft's diff)
         value = day_words(value)
     return f"{what} {_OPS.get(op, op)} {value}{then}"
 

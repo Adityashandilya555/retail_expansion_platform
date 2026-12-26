@@ -830,6 +830,7 @@ def recomputed(
     values: Mapping[str, Any],
     current: Mapping[str, Any],
     blank: Collection[str] = (),
+    sent_at: Mapping[str, datetime] = {},  # noqa: B006
 ) -> dict[str, Any]:
     """The computed fields that follow `values`, what step `key` submits, over the case's latest
     ones (`current`), issue 475: those on its own form that read what an earlier step filled,
@@ -837,7 +838,9 @@ def recomputed(
     `values`, itself or through another. One that a form's rule hides by now is cleared. `blank`:
     the fields the sender's form showed without an answer: its own computed fields read them as
     empty, as it showed them, whatever another step recorded. Inside a for-each `current` may be
-    another item's (issue 218), so nothing is read from it or written there."""
+    another item's (issue 218), so nothing is read from it or written there. `sent_at`: when each
+    form was last sent (none: now), for a rule on today that says whether it shows a field (issue
+    497): days going by hide nothing that was filled."""
     props = as_one_form(forms.values())["schema"]["properties"]
     reads = {k: _reads(p) for k, p in props.items() if p.get("x-zm-formula")}
     if not reads:
@@ -857,10 +860,10 @@ def recomputed(
         one that can't be worked out (it reads one without a formula) is left out."""
         shown: set[str] = set()
         placed: set[str] = set()
-        for f in forms.values():
+        for name, f in forms.items():
             if on := reads.keys() & f["schema"].get("properties", {}).keys():
                 placed |= on
-                shown |= on - form_rules.hidden_fields(f["schema"], now)
+                shown |= on - form_rules.hidden_fields(f["schema"], now, sent_at.get(name))
         gone = {k for k in placed - shown if k not in known and taken[k] & set(changed)}
         cleared = {k: None for k in sorted(gone) if current.get(k) is not None}
         live = {
@@ -894,6 +897,7 @@ async def follow(
     values: Mapping[str, Any],
     release: Any = None,
     asked: Iterable[str] = (),
+    at: datetime | None = None,
 ) -> dict[str, Any]:
     """`values` with the case's computed fields that follow them (`recomputed`). `release`: the
     case's own (`workflow`, `forms`), read here when the caller doesn't hold it. `asked`: the
@@ -903,7 +907,8 @@ async def follow(
     Two steps of one case submitted in the same instant don't miss each other's value: a submission
     holds the case's lock (`reassign.moving`) from here until it is saved, so what the engine gets
     is what is saved. `_followed` works it out again at commit, for one the reconciler settles
-    later, and for an event's or a connector's value, which doesn't wait for that lock."""
+    later, and for an event's or a connector's value, which doesn't wait for that lock. `at`: when
+    `values` were sent, if not now."""
     if release is None:
         release = (
             await conn.execute(
@@ -931,7 +936,29 @@ async def follow(
             {"c": case.id, "k": key, "f": sorted(had)},
         )
         values = {**values, **{r.field: None for r in rows}}
-    return {**values, **recomputed(release.workflow, release.forms, key, values, current, blank)}
+    sent = await _sent_at(conn, case, release.forms)
+    if at is not None:
+        sent[key] = at
+    else:
+        sent.pop(key, None)
+    more = recomputed(release.workflow, release.forms, key, values, current, blank, sent)
+    return {**values, **more}
+
+
+async def _sent_at(
+    conn: AsyncConnection, case: "Case", forms: Mapping[str, Mapping[str, Any]]
+) -> dict[str, datetime]:
+    """When the case last sent each of its forms; only read when one has a rule on today."""
+    if not any(form_rules.reads_today(f["schema"]) for f in forms.values()):
+        return {}
+    rows = await conn.execute(
+        text(
+            "select form_key, max(created_at) as at from app.submissions"
+            " where case_id = :c and status in ('completed', 'committed') group by form_key"
+        ),
+        {"c": case.id},
+    )
+    return {f"start:{case.flow}": case.created_at} | {r.form_key: r.at for r in rows}
 
 
 def starts_from(form: Mapping[str, Any]) -> set[str]:
@@ -2748,7 +2775,7 @@ async def _followed(conn: AsyncConnection, sub: Submission) -> dict[str, Any]:
     hidden = form_rules.hidden_fields(shown, sub.values, sub.created_at)
     settled = with_computed(form, {}, asked).keys() | hidden
     sent = {k: v for k, v in sub.values.items() if k not in computed or k in settled}
-    return await follow(conn, case, sub.form_key, sent, release, asked)
+    return await follow(conn, case, sub.form_key, sent, release, asked, sub.created_at)
 
 
 async def commit(ctx: ClientContext, submission_id: UUID) -> Submission:

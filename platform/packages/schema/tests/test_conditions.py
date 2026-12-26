@@ -164,7 +164,10 @@ def test_a_rule_read_as_the_case_comes_to_it_may_compare_with_today(
     """Issue 497."""
     rule = {"field": "opened", "op": "before", "value": value}
     assert _with_rule(minimal, skip_if=rule) == []
-    assert _with_rule(minimal, when=rule) == []
+    # a route back: before today stays so for good, the other way the day comes
+    assert _with_rule(minimal, when={**rule, "op": "after"}) == []
+    [(_, said)] = _with_rule(minimal, when=rule)
+    assert "sent back every time" in said
 
 
 @pytest.mark.parametrize(

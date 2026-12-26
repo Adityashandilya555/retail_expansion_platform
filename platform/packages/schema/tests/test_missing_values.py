@@ -978,6 +978,16 @@ def test_the_values_a_case_came_with_decide_what_it_skips() -> None:
     assert placed(doc, {"s0"}) == {"owner": ["Visit"]}  # an empty size skips nothing
 
 
+def test_a_rule_on_today_decides_what_a_placed_case_skips() -> None:
+    """Issue 497: a row whose licence runs for years needs no one to renew it."""
+    runs = {"field": "expiry", "op": "on_or_after", "value": "P30D"}
+    expiry = {"type": "date", "label": "Expiry"}
+    last = [step("visit", performer=OWNER, skip_if=runs)]
+    doc = build([step("allot", "owner")], last, start="expiry", expiry=expiry)
+    assert placed(doc, {"s0"}, expiry="2099-01-01") == {}
+    assert placed(doc, {"s0"}, expiry="2020-01-01") == {"owner": ["Visit"]}
+
+
 def test_an_empty_field_of_any_type_doesnt_count_as_filled() -> None:
     known = {"field": "size", "op": "is_set"}
     doc = build([step("allot", "owner")], [step("visit", performer=OWNER, skip_if=known)])

@@ -1099,3 +1099,45 @@ def test_a_published_loop_still_deploys() -> None:
 
     d = doc(stage("s", task("a"), task("t", route=back(over(9))), task("z")))
     assert validate(d, rules=False) == []
+
+
+# --- issue 497: rules on today --------------------------------------------------------------------
+
+
+def expiry(op: str, value: Any = "today") -> dict[str, Any]:
+    return {"field": "expiry", "op": op, "value": value}
+
+
+def dated(*tasks: Any, **more: Any) -> dict[str, Any]:
+    d = doc(stage("s", *tasks, **more))
+    d["fields"]["expiry"] = {"type": "date", "label": "Expiry", "required": True}
+    d["forms"]["start"]["sections"][0]["rows"].append([{"field": "expiry"}])
+    return d
+
+
+@pytest.mark.parametrize("value", ["2026-12-26", "today", "P30D", "-P1M"])
+def test_a_route_back_on_a_date_that_stays_before_today_is_endless(value: str) -> None:
+    def draft(when: Any) -> dict[str, Any]:
+        return dated(task("a"), task("t", route=back(when)), task("z"))
+
+    yes = [ROUTE.format(1, 0)]
+    assert endless(draft(expiry("before", value))) == yes
+    assert endless(draft({"not": expiry("on_or_after", value)})) == yes
+    if value[0] != "2":  # the day comes: the case gets out, whatever date it has
+        assert endless(draft(expiry("after", value))) == []
+
+
+def test_a_rule_on_today_rules_out_only_what_no_day_allows() -> None:
+    def skips(run_if: Any, skip_if: Any) -> list[str]:
+        return ids(dated(task("t", skip_if=skip_if), task("z"), run_if=run_if), "skip")
+
+    both, before = ["skip:t:skipped", "skip:t:done"], expiry("before")
+    assert skips(before, before) == ["skip:t:skipped"]
+    assert skips(expiry("on_or_after"), before) == both  # it runs out on the way
+    assert skips(before, expiry("on_or_after")) == ["skip:t:done"]
+    assert skips(expiry("before", "P30D"), before) == both
+    assert skips(before, expiry("before", "P30D")) == ["skip:t:skipped"]
+    assert skips(before, expiry("before", "P1M")) == ["skip:t:skipped"]
+    # which of a month and 30 days is longer isn't told
+    assert skips(expiry("before", "P30D"), expiry("before", "P1M")) == both
+    assert skips(before, expiry("before", "2026-12-26")) == both  # nor a fixed date and today

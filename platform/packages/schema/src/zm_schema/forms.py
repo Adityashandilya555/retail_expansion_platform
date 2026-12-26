@@ -166,6 +166,13 @@ def hidden_fields(
     return hidden & set(props)
 
 
+def reads_today(schema: Mapping[str, Any]) -> bool:
+    """Whether a rule of the form compares a date with today (`_holds`: only those say where)."""
+    return any("x-zm-timezone" in p for p in schema.get("properties", {}).values()) or any(
+        "timezone" in s for s in schema.get("x-zm-layout", [])
+    )
+
+
 def visible_values(schema: Mapping[str, Any], values: Mapping[str, Any]) -> dict[str, Any]:
     """`values` without the fields the form's rules hide: a stale value never drives a route."""
     hidden = hidden_fields(schema, values)
