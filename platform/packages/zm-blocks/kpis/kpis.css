@@ -334,10 +334,8 @@
 .k-out { animation: k-out 520ms var(--zm-ease) var(--d) backwards; }
 .k-pull { animation: k-pull 5s ease-in-out calc(1.4s + var(--p)) infinite var(--k-loop); }
 
-/* crates: each label is held up in turn; the shelf: a wave through its items */
-@keyframes k-tag { 0%, 20%, 100% { transform: scale(1); } 6%, 14% { transform: scale(1.32); } }
+/* the shelf: a wave through its items */
 @keyframes k-hop { 0%, 14%, 100% { transform: translateY(0); } 6% { transform: translateY(-5px); } }
-.k-tag { transform-box: fill-box; transform-origin: 20% 80%; animation: k-tag 4s ease-in-out calc(1.4s + var(--p)) infinite var(--k-loop); }
 .k-hop { animation: k-hop 4.5s ease-in-out calc(1.6s + var(--p)) infinite var(--k-loop); }
 
 /* crane: the last block goes to the ground by the mast and back into its place */
@@ -374,18 +372,6 @@
 @keyframes k-pan { from { transform: rotate(calc(2.2deg - var(--tilt))); } to { transform: rotate(calc(-2.2deg - var(--tilt))); } }
 .k-beam { transform: rotate(var(--tilt)); animation: k-beam 2.6s ease-in-out -1.3s infinite alternate var(--k-loop); }
 .k-pan { transform: rotate(calc(var(--tilt) * -1)); animation: k-pan 2.6s ease-in-out -1.3s infinite alternate var(--k-loop); }
-
-/* timeline: today passes over the stages, each lighting up as it does */
-@keyframes k-reach { from { transform: scaleX(0); } }
-@keyframes k-today {
-  0% { transform: translateX(0); opacity: 0; }
-  5%, 72% { opacity: 0.8; }
-  76%, 100% { transform: translateX(152px); opacity: 0; }
-}
-@keyframes k-through { 0%, 26%, 100% { opacity: 0; } 6% { opacity: var(--full); } }
-.k-reach { animation: k-reach 420ms var(--zm-ease) var(--d) backwards; }
-.k-today { opacity: 0; animation: k-today 6s linear 1.6s infinite var(--k-loop); }
-.k-through { opacity: 0; animation: k-through 6s ease-out calc(1.6s + var(--p)) infinite var(--k-loop); }
 
 /* flag: hoisted, then in the wind */
 @keyframes k-hoist { 0% { transform: translateY(var(--from)) scaleX(0); } 38% { transform: translateY(var(--from)) scaleX(1); } }

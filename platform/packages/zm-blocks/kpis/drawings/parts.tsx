@@ -113,51 +113,6 @@ export function Trays({ data }: DrawingProps) {
   );
 }
 
-type Box = { x: number; y: number; w: number; h: number };
-/** Each part takes its slice off the longer side of what is left, so the areas are the amounts. */
-function pack(parts: number[], { x, y, w, h }: Box): Box[] {
-  const [first, ...rest] = parts;
-  if (first === undefined) return [];
-  if (!rest.length) return [{ x, y, w, h }];
-  const f = first / (first + rest.reduce((a, b) => a + b, 0));
-  return w >= h
-    ? [{ x, y, w: w * f, h }, ...pack(rest, { x: x + w * f, y, w: w * (1 - f), h })]
-    : [{ x, y, w, h: h * f }, ...pack(rest, { x, y: y + h * f, w, h: h * (1 - f) })];
-}
-/** What the money goes on: a crate per kind of cost, as large as its amount, its share on the label. */
-export function Crates({ data }: DrawingProps) {
-  const parts = partsOf(data, 6, "together");
-  const all = parts.reduce((a, b) => a + b, 0) || 1;
-  const boxes = pack(parts, { x: 4, y: 8, w: 152, h: 102 });
-  return (
-    <svg viewBox="0 0 160 116">
-      {!boxes.length && <rect x={5.5} y={9.5} width={149} height={99} rx={3.5} className="k-plot k-fade" strokeWidth={1.1} strokeDasharray="3 3" />}
-      {boxes.map((b, i) => {
-        const [x, y, w, h] = [r1(b.x + 1.5), r1(b.y + 1.5), r1(Math.max(b.w - 3, 1)), r1(Math.max(b.h - 3, 1))];
-        const says = `${Math.round(((parts[i] ?? 0) / all) * 100)}%`;
-        const label = says.length * 6.4 + 8;
-        const ly = r1(Math.max(y + h - 18, y + (h - 14) / 2)); // at the foot of a tall crate, midway up a low one
-        return (
-          <g key={i} className="k-drop" style={vars({ "--d": ms((boxes.length - 1 - i) * 90) })}>
-            <rect x={x} y={y} width={w} height={h} rx={3.5} className="k-bg" />
-            <rect x={x} y={y} width={w} height={h} rx={3.5} className="k-mark" opacity={tint(i, boxes.length)} />
-            {/* its tape */}
-            {w > 24 && h > 34 && <path d={`M${r1(x + w / 2 - 4)} ${y}h8v9l-2-1.6-2 1.6-2-1.6-2 1.6z`} className="k-bg" opacity={0.5} />}
-            {w > label + 6 && h > 17 && (
-              <g className="k-tag" style={vars({ "--p": `${r1(i * 0.55)}s` })}>
-                <rect x={r1(x + 4)} y={ly} width={r1(label)} height={14} rx={2.5} className="k-bg" />
-                <text x={r1(x + 4 + label / 2)} y={r1(ly + 10.6)} className="k-num" fontSize={10}>
-                  {says}
-                </text>
-              </g>
-            )}
-          </g>
-        );
-      })}
-    </svg>
-  );
-}
-
 const RACK = [6, 128] as const; // the shelf's uprights
 /** What state everything is in: a shop shelf per status with one item on it for each case, and its count beside it. */
 export function Shelf({ data }: DrawingProps) {

@@ -1,6 +1,6 @@
 import { Columns, Funnel, Gauge, Slope, Ticks, Tokens, Trail } from "./amounts";
-import { Balance, FlagUp, Stars, Stopwatch, Timeline } from "./goals";
-import { Crane, Crates, Shelf, Skyline, Trays } from "./parts";
+import { Balance, FlagUp, Stars, Stopwatch } from "./goals";
+import { Crane, Shelf, Skyline, Trays } from "./parts";
 import { Branch, Catchment, Markets, Radar, Street } from "./places";
 import type { Drawing } from "./shared";
 import { Calendar, Hourglass, Launch, Steps } from "./time";
@@ -26,13 +26,11 @@ export const DRAWINGS = {
   desks: { Drawing: Desks, wide: false },
   skyline: { Drawing: Skyline, wide: false },
   trays: { Drawing: Trays, wide: false },
-  crates: { Drawing: Crates, wide: false },
   shelf: { Drawing: Shelf, wide: false },
   crane: { Drawing: Crane, wide: false },
   stars: { Drawing: Stars, wide: false },
   stopwatch: { Drawing: Stopwatch, wide: false },
   balance: { Drawing: Balance, wide: false },
-  timeline: { Drawing: Timeline, wide: false },
   flag: { Drawing: FlagUp, wide: false },
   columns: { Drawing: Columns, wide: true },
   slope: { Drawing: Slope, wide: true },

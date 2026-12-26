@@ -72,7 +72,8 @@ describe("templatesFor: the choice at compile time", () => {
     expect(keys({ type: "duration" })).toEqual(["days_in_stage"]); // no series, so no trend
     expect(keys({ type: "overdue", of: "open_sites" })).toEqual(expect.arrayContaining(["overdue_tasks", "overdue_cases"]));
     expect(keys({ type: "sum", of: "budget" })[0]).toBe("budget_used");
-    expect(keys({ type: "stage_duration" })).toEqual(["days_by_stage", "days_in_stage"]); // its stages are its groups
+    expect(keys({ type: "stage_duration" })).toEqual(["days_in_stage"]);
+    expect(keys({ type: "closed" })).toEqual(["rejected_by_reason"]); // under the KPI's own title
     expect(keys({ type: "nonsense" })).toEqual([]);
   });
   test("every KPI type has a template, even with nothing but a value", () => {
@@ -127,15 +128,6 @@ test("more reasons than fit are left out, not piled up", () => {
   const { container } = draw(<KpiCard template={template("rejected_by_reason")} data={{ value: 400, groups }} />);
   const tops = [...container.querySelectorAll(".k-art rect")].map((r) => Number(r.getAttribute("y")));
   expect(Math.min(...tops)).toBeGreaterThan(0);
-  cleanup();
-});
-
-test("the slowest stage is drawn, however many there are", () => {
-  const groups = Array.from({ length: 14 }, (_, i) => ({ key: `s${i}`, label: `Stage ${i}`, value: i === 13 ? 90 : 5 + i }));
-  const { container } = draw(<KpiCard template={template("days_by_stage")} data={{ value: 12, groups }} />);
-  const figures = [...container.querySelectorAll(".k-art text")].map((e) => e.textContent);
-  expect(figures).toHaveLength(10);
-  expect(figures.at(-1)).toBe("90");
   cleanup();
 });
 

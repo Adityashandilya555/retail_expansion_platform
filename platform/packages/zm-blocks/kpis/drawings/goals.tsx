@@ -177,59 +177,6 @@ export function Balance({ data, options }: DrawingProps) {
   );
 }
 
-const STAGES = 10;
-/** Which stage takes the days: a bar per stage, each from where the last one ended, the longest marked. */
-export function Timeline({ data }: DrawingProps) {
-  const groups = data.groups?.length ? data.groups : [{ key: "all", label: "", value: data.value }];
-  const each = groups.map((g) => Math.max(g.value ?? 0, 0));
-  // more stages than fit: the longest ones, still in the order of the flow
-  const least = [...each].sort((a, b) => b - a)[STAGES - 1] ?? 0;
-  const days = each.length > STAGES ? each.filter((d) => d >= least).slice(0, STAGES) : each;
-  const all = days.reduce((a, b) => a + b, 0) || 1;
-  const most = Math.max(...days);
-  const [step, h] = [Math.min(100 / days.length, 22), Math.min(74 / days.length, 13)];
-  const y0 = 58 - (days.length * step) / 2 + (step - h) / 2;
-  const bar = (i: number) => ({
-    x: r1(4 + (days.slice(0, i).reduce((a, b) => a + b, 0) / all) * 152),
-    y: r1(y0 + i * step),
-    w: r1(Math.max(((days[i] ?? 0) / all) * 152, 4)),
-    turn: Math.min(5, Math.max(((days[i + 1] ?? 0) / all) * 76, 2.5)), // over the next bar, then down onto it
-  });
-  return (
-    <svg viewBox="0 0 160 116">
-      {[4, 156].map((x, i) => (
-        <path key={x} d={`M${x} 6V110`} className="k-line-faint k-fade" strokeWidth={1} strokeDasharray="2 4" style={vars({ "--d": ms(i * 60) })} />
-      ))}
-      {days.map((d, i) => {
-        const { x, y, w, turn } = bar(i);
-        const slow = d === most && d > 0;
-        const next = i < days.length - 1;
-        return (
-          <g key={i}>
-            {next && <path d={`M${r1(x + w - 1)} ${r1(y + h / 2)}h${r1(turn)}V${r1(y + step + 1)}`} className="k-line-mid k-fade" strokeWidth={1.3} strokeLinejoin="round" style={vars({ "--d": ms(260 + i * 170) })} />}
-            <g className="k-reach" style={vars({ "--d": ms(150 + i * 170), transformOrigin: `${x}px 0` })}>
-              <rect x={x} y={y} width={w} height={r1(h)} rx={r1(Math.min(h / 2, 4.5))} className={slow ? "k-mark" : "k-mid"} />
-              {/* the days running through the bar */}
-              <rect x={x} y={y} width={w} height={r1(h)} rx={r1(Math.min(h / 2, 4.5))} className={`${slow ? "k-lit" : "k-mark"} k-through`} style={vars({ "--p": `${r1(((x - 4) / 152) * 4.5)}s`, "--full": slow ? 0.4 : 0.7 })} />
-            </g>
-          </g>
-        );
-      })}
-      <path d="M4 4V112" className="k-line k-today" strokeWidth={1.8} />
-      {days.map((d, i) => {
-        const { x, y, w, turn } = bar(i);
-        const room = x + w < 134; // for its days after the bar, else before it
-        const slow = d === most && d > 0;
-        return (
-          <text key={i} x={r1(room ? x + w + turn + 5 : x - 5)} y={r1(y + h / 2 + 3.5)} className={`${slow ? "k-num" : "k-num-dim"} k-over-lines k-fade`} fontSize={r1(Math.min(10, step * 0.95))} style={vars({ textAnchor: room ? "start" : "end", "--d": ms(300 + i * 170) })}>
-            {Math.round(d)}
-          </text>
-        );
-      })}
-    </svg>
-  );
-}
-
 const [PLAN, GROUND] = [16, 107]; // the plan's height on the pole, and nothing launched
 const [WAVE, CLOTH] = [44, 40]; // the length of a wave in the cloth, and the cloth's height
 /** An edge of the cloth: whole waves from left to right (or back). */

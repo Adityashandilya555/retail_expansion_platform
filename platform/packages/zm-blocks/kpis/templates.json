@@ -110,7 +110,7 @@
       "period": "This quarter",
       "icon": "folder",
       "drawing": "trays",
-      "fits": ["rejected"],
+      "fits": ["rejected", "closed"],
       "needs": [],
       "sample": {"value": 17, "groups": [{"key": "rent_too_high", "label": "Rent too high", "value": 7}, {"key": "low_footfall", "label": "Low footfall", "value": 5}, {"key": "title_unclear", "label": "Title unclear", "value": 3}, {"key": "too_small", "label": "Too small", "value": 2}], "delta": 2}
     },
@@ -220,21 +220,6 @@
       "sample": {"value": 11, "of": 15, "delta": -1}
     },
     {
-      "key": "closed_by_reason",
-      "purpose": "deals",
-      "label": "Deals closed without a lease",
-      "description": "How many deals fell through or were withdrawn, and why.",
-      "unit": "deals",
-      "caption": "Top reason: {top}",
-      "period": "This quarter",
-      "icon": "inbox",
-      "drawing": "trays",
-      "fits": ["closed"],
-      "needs": [],
-      "better": "less",
-      "sample": {"value": 6, "groups": [{"key": "owner_withdrew", "label": "Owner withdrew", "value": 3}, {"key": "lost_to_a_rival", "label": "Lost to a rival", "value": 2}, {"key": "plan_changed", "label": "Plan changed", "value": 1}], "delta": -1}
-    },
-    {
       "key": "budget_used",
       "purpose": "money",
       "label": "Budget used",
@@ -276,20 +261,6 @@
       "needs": ["of"],
       "better": "more",
       "sample": {"value": 14, "of": 18, "delta": 3}
-    },
-    {
-      "key": "spend_by_head",
-      "purpose": "money",
-      "label": "Spend by category",
-      "description": "What the money goes on: each category as large as its amount.",
-      "caption": "Largest: {top}",
-      "period": "This financial year",
-      "icon": "boxes",
-      "drawing": "crates",
-      "format": {"currency": true, "compact": true},
-      "fits": ["sum"],
-      "needs": ["groups"],
-      "sample": {"value": 86400000, "groups": [{"key": "civil_work", "label": "Civil work", "value": 31000000}, {"key": "kitchen", "label": "Kitchen", "value": 22000000}, {"key": "interiors", "label": "Interiors", "value": 16000000}, {"key": "deposits", "label": "Deposits", "value": 11000000}, {"key": "licences", "label": "Licences", "value": 6400000}]}
     },
     {
       "key": "fit_out_progress",
@@ -334,21 +305,6 @@
       "needs": ["of"],
       "better": "more",
       "sample": {"value": 12, "of": 15, "delta": 2}
-    },
-    {
-      "key": "days_by_stage",
-      "purpose": "build",
-      "label": "Days by stage",
-      "description": "Which stage takes the time: a bar per stage, one after the other, the slowest marked.",
-      "unit": "days",
-      "caption": "Slowest: {top}",
-      "period": "Median per stage, last 3 months",
-      "icon": "ruler",
-      "drawing": "timeline",
-      "fits": ["stage_duration"],
-      "needs": ["groups"],
-      "better": "less",
-      "sample": {"value": 15, "groups": [{"key": "survey", "label": "Survey", "value": 6}, {"key": "commercials", "label": "Commercials", "value": 12}, {"key": "legal", "label": "Legal", "value": 24}, {"key": "design", "label": "Design", "value": 15}, {"key": "fit_out", "label": "Fit-out", "value": 31}], "delta": -1.5}
     },
     {
       "key": "cases_in_fit_out",

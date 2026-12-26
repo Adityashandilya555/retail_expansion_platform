@@ -48,13 +48,13 @@ const SHOTS: Record<string, { keys: string[]; preset: string; accent?: Accent; t
   S04: { keys: ["cases_launched", "offer_to_launch", "in_department", "overdue_cases"], preset: "midnight", tones: ["deep", "bright", "solid", "soft"], cols: 4, width: 1288 },
   S05: { keys: ["catchment_covered", "offer_conversion", "leases_signed", "awaiting_approval"], preset: "harbor", cols: 2, width: 838 },
   S07: { keys: ["cases_by_city", "rejected_by_reason", "site_score", "days_to_approve"], preset: "linen", cols: 2, width: 860 },
-  S08: { keys: ["rent_to_sales", "closed_by_reason", "spend_by_head", "days_by_stage"], preset: "harbor", cols: 2, width: 860 },
+  S08: { keys: ["rent_to_sales", "days_in_stage"], preset: "harbor", cols: 2, width: 860 },
   S09: { keys: ["cases_in_fit_out", "launches_against_plan", "cases_by_status", "rent_to_sales"], preset: "midnight", tones: ["solid", "plain", "deep", "bright"], cols: 2, width: 860 },
   S06: { keys: ["budget_used", "fit_out_progress", "stores_trading", "days_in_stage"], preset: "sage", cols: 2, width: 838 },
 };
 
 /** The latest additions, shown together at the top until they are agreed. */
-const NEW = ["cases_by_city", "rejected_by_reason", "site_score", "days_to_approve", "rent_to_sales", "closed_by_reason", "spend_by_head", "days_by_stage", "cases_in_fit_out", "launches_against_plan", "cases_by_status"];
+const NEW = ["cases_by_city", "rejected_by_reason", "site_score", "days_to_approve", "rent_to_sales", "cases_in_fit_out", "launches_against_plan", "cases_by_status"];
 
 /** KPIs as a release defines them, for the choice of templates at compile time. */
 const RELEASE: { key: string; label: string; shape: KpiShape }[] = [
