@@ -585,6 +585,7 @@ _LOGGED = (
     "id, at, patch, inverse, summary, author_owner_id, conversation_id, tool, undoes, after_sha256,"
     f" after_sha256 = {_DRAFT_SHA} as current"
 )
+_STANDS = "undoes is null and not exists (select from app.draft_changes u where u.undoes = c.id)"
 OUTSIDE = (
     "The draft was changed outside the change log after this change (reseeded or edited directly),"
     " so it can't be undone"
@@ -612,7 +613,7 @@ async def _to_undo(
 ) -> Mapping[str, Any]:
     """The change `undo` takes back: the one asked for, else the newest not yet undone, of the
     conversation when there is one (issue 534)."""
-    open_ = "undoes is null and not exists (select from app.draft_changes u where u.undoes = c.id)"
+    open_ = _STANDS
     where, params = open_, {}
     if change_id is not None:
         where, params = "id = :id", {"id": change_id}
@@ -993,21 +994,31 @@ async def get_draft(ctx: OwnedClient) -> DraftOut:
     return await draft_out(ctx)
 
 
-async def changes(conn: AsyncConnection, limit: int) -> list[ChangeOut]:
-    """The change log, newest first."""
+async def changes(
+    conn: AsyncConnection, limit: int, standing_of: UUID | None = None
+) -> list[ChangeOut]:
+    """The change log, newest first; `standing_of`: only what that conversation changed and nobody
+    has undone."""
+    where, params = "", {"n": limit}
+    if standing_of is not None:
+        where = f" where c.conversation_id = :c and {_STANDS}"
+        params |= {"c": standing_of}
     result = await conn.execute(
-        text(f"select {_CHANGE} from app.draft_changes order by id desc limit :n"), {"n": limit}
+        text(f"select {_CHANGE} from app.draft_changes c{where} order by id desc limit :n"), params
     )
     return [ChangeOut(**r) for r in result.mappings()]
 
 
 @routes.get(DRAFT + "/changes")
 async def list_changes(
-    ctx: OwnedClient, limit: Annotated[int, Query(ge=1, le=500)] = 100
+    ctx: OwnedClient,
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
+    standing_of: UUID | None = None,
 ) -> list[ChangeOut]:
-    """The change log, newest first."""
+    """The change log, newest first. `standing_of`: only what that conversation changed and nobody
+    has undone, however long ago (issue 534)."""
     async with ctx.db.connect() as conn:
-        return await changes(conn, limit)
+        return await changes(conn, limit, standing_of)
 
 
 @routes.post(DRAFT + "/undo")

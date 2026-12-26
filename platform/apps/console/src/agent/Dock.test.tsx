@@ -57,7 +57,13 @@ function dockApi(routes: Record<string, Handler>, log: () => ChangeOut[] = () =>
     [`GET ${CLIENT}/draft`]: () => json({ workflow: { org: ORG }, template_key: "matrix-retail", base_version: 2, updated_at: AT, updated_by: OWNER }),
     [`GET ${CLIENT}/draft/diff`]: () =>
       json({ groups: [{ key: "forms", title: "Forms", lines: ["Field added: Fire NOC"] }], stages: NONE, tasks: NONE, fields: { ...NONE, added: ["fire_noc"] }, rules: NONE, brief: NONE, blocks: [], theme: null, accent: null }),
-    [`GET ${CLIENT}/draft/changes`]: (r) => json(log().slice(0, Number(new URL(r.url).searchParams.get("limit") ?? 100))),
+    [`GET ${CLIENT}/draft/changes`]: (r) => {
+      const asked = new URL(r.url).searchParams;
+      const of = asked.get("standing_of");
+      const undone = log().map((c) => c.undoes);
+      const rows = of === null ? log() : log().filter((c) => c.conversation_id === of && c.undoes === null && !undone.includes(c.id));
+      return json(rows.slice(0, Number(asked.get("limit") ?? 100)));
+    },
     ...routes,
   };
   vi.stubGlobal(
@@ -266,6 +272,31 @@ test("issue 534: Undo takes this conversation's change, and asks before it takes
   await expectNoAxeViolations();
   await user.click(within(dialog).getByRole("button", { name: "Keep it" }));
   expect(asked).toEqual(["1"]);
+});
+
+test("issue 534: a conversation's own change is found however many came after it", async () => {
+  const mine = change(1, NOC);
+  const others = Array.from({ length: 500 }, (_, i) => change(501 - i, `Edit ${501 - i}`, { conversation_id: "c2" }));
+  const turn = sse();
+  const asked: (string | null)[] = [];
+  dockApi(
+    {
+      [`POST ${AGENT}/${CID}/messages`]: () => turn.response(),
+      [`POST ${CLIENT}/draft/undo`]: (r) => {
+        asked.push(new URL(r.url).searchParams.get("change_id"));
+        return problem(409, "Not now");
+      },
+    },
+    () => [...others, mine],
+  );
+  const user = renderDock();
+  await say(user, "Hello");
+  turn.send("done", { usage: USAGE });
+  turn.end();
+  const undo = screen.getByRole("button", { name: "Undo last change" });
+  await waitFor(() => expect(undo).toHaveProperty("disabled", false));
+  await user.click(undo);
+  await waitFor(() => expect(asked).toEqual(["1"]));
 });
 
 test("issue 534: with no change shown there is nothing to undo, whatever another session does", async () => {

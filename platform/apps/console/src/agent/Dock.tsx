@@ -154,9 +154,16 @@ export function Dock({
     queryFn: () => must(api.GET("/owner/clients/{client_id}/agent/conversations", path)),
   });
   const problems = useQuery({ queryKey: ["validate", clientId], queryFn: () => must(api.GET("/owner/clients/{client_id}/draft/validate", path)) });
+  const [current, setCurrent] = useState<string | null>(null); // null: a new conversation, started by its first message
   const changes = useQuery({
     queryKey: ["changes", clientId],
     queryFn: () => must(api.GET("/owner/clients/{client_id}/draft/changes", { params: { ...path.params, query: { limit: 500 } } })),
+  });
+  // this conversation's last change that stands, though the log above no longer reaches it (issue 534)
+  const older = useQuery({
+    queryKey: ["changes", clientId, "standing", current],
+    enabled: current !== null,
+    queryFn: () => must(api.GET("/owner/clients/{client_id}/draft/changes", { params: { ...path.params, query: { limit: 1, standing_of: current } } })),
   });
   const draft = useQuery({ queryKey: ["draft", clientId], queryFn: () => must(api.GET("/owner/clients/{client_id}/draft", path)) });
   // what the canvas marks changes against: by version, so a publish reads the new one
@@ -168,7 +175,6 @@ export function Dock({
   // the picker's choices (#40); the list is the one the new-client form already loaded
   const templates = useQuery({ queryKey: ["templates"], queryFn: () => must(api.GET("/owner/templates")) });
   const [asked, setAsked] = useState<number | null>(null); // a change of another session, before it is undone
-  const [current, setCurrent] = useState<string | null>(null); // null: a new conversation, started by its first message
   const showing = useRef<string | null>(null); // the same, for a read landing after the owner moved on
   const [mode, setMode] = useState<Mode>(applying ? "edit" : "configure"); // a request changes a live client
   const request = useQuery({
@@ -295,7 +301,7 @@ export function Dock({
   const undone = new Set((changes.data ?? []).flatMap((c) => (c.undoes === null ? [] : [c.undoes])));
   // this conversation's last change; without one, the draft's, once the owner has seen whose it is (issue 534)
   const standing = (changes.data ?? []).filter((c) => c.undoes === null && !undone.has(c.id));
-  const own = current === null ? undefined : standing.find((c) => c.conversation_id === current);
+  const own = current === null ? undefined : (standing.find((c) => c.conversation_id === current) ?? older.data?.[0]);
   const last = own ?? standing[0];
   const me = queries.getQueryData<OwnerMe>(["owner"])?.id;
   const asking = standing.find((c) => c.id === asked); // null once someone else undid it meanwhile
@@ -344,7 +350,7 @@ export function Dock({
   const file = `${clientName.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-workflow.json`;
   const bar = (
     <Group gap="xs">
-      <Button variant="default" loading={busy} disabled={turning || !last} onClick={() => last && (own ? void undo(last.id) : setAsked(last.id))}>
+      <Button variant="default" loading={busy} disabled={turning || !last || (current !== null && !own && older.isPending)} onClick={() => last && (own ? void undo(last.id) : setAsked(last.id))}>
         Undo last change
       </Button>
       {/* kept mounted: Compare opens a window of its own, and a click there closes this */}

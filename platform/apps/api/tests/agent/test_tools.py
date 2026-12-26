@@ -3885,6 +3885,21 @@ def test_two_sessions_on_one_flow_can_both_undo(held: SimpleNamespace) -> None:
     assert stages()[:-1] == was
 
 
+def test_an_undo_never_deletes_a_step_someone_moved_since(held: SimpleNamespace) -> None:
+    """Greptile on #653: where it stands is a later choice about the step."""
+    undoable(held)
+
+    def tasks_of(d: Doc) -> list[Doc]:
+        return d["flows"][0]["stages"][0]["tasks"]
+
+    new = {"id": "intro", "name": "Intro", "performer": {"department": "bd", "level": 1}}
+    mine = edit(held, "Added a step", lambda d: tasks_of(d).append(dict(new)))
+    edit(held, "Moved it", lambda d: tasks_of(d).insert(0, tasks_of(d).pop()))
+    with pytest.raises(drafts.Conflict, match="'Moved it'"):
+        asyncio.run(drafts.undo(held.ctx, OWNER, change_id=mine))
+    assert tasks_of(held.doc)[0]["id"] == "intro"
+
+
 def test_an_undo_in_the_way_is_never_named_as_one_to_undo(held: SimpleNamespace) -> None:
     undoable(held)
     mine = added(held, "shared")

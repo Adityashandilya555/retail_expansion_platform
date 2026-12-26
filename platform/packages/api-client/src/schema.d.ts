@@ -3494,7 +3494,8 @@ export interface paths {
         };
         /**
          * List Changes
-         * @description The change log, newest first.
+         * @description The change log, newest first. `standing_of`: only what that conversation changed and nobody
+         *     has undone, however long ago (issue 534).
          */
         get: operations["list_changes_owner_clients__client_id__draft_changes_get"];
         put?: never;
@@ -17598,6 +17599,7 @@ export interface operations {
         parameters: {
             query?: {
                 limit?: number;
+                standing_of?: string | null;
             };
             header?: never;
             path: {

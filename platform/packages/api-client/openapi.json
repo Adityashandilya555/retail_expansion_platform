@@ -25797,7 +25797,7 @@
     },
     "/owner/clients/{client_id}/draft/changes": {
       "get": {
-        "description": "The change log, newest first.",
+        "description": "The change log, newest first. `standing_of`: only what that conversation changed and nobody\nhas undone, however long ago (issue 534).",
         "operationId": "list_changes_owner_clients__client_id__draft_changes_get",
         "parameters": [
           {
@@ -25820,6 +25820,23 @@
               "minimum": 1,
               "title": "Limit",
               "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "standing_of",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Standing Of"
             }
           }
         ],

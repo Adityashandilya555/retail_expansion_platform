@@ -102,8 +102,17 @@ def changed(before: Any, after: Any, at: Place = ()) -> set[Place]:
         for k in one.keys() | two.keys()
         for p in changed(one.get(k, _GONE), two.get(k, _GONE), (*at, k))
     }
-    if isinstance(before, list) and [k for k in one if k in two] != [k for k in two if k in one]:
-        found.add((*at, "the order"))
+    if isinstance(before, list):
+        was, now = [k for k in one if k in two], [k for k in two if k in one]
+        if was != now:
+            found.add((*at, "the order"))
+            place = {k: i for i, k in enumerate(now)}
+            # each that now stands on the other side of some other member
+            found |= {
+                (*at, k, "its place")
+                for i, k in enumerate(was)
+                if any((i < j) != (place[k] < place[x]) for j, x in enumerate(was) if j != i)
+            }
     return found
 
 

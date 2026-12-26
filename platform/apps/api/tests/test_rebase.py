@@ -113,4 +113,5 @@ def test_changed_names_the_parts_wherever_they_stand() -> None:
     before = {"tasks": named(*"ab"), "name": "x"}
     after = {"tasks": [{"id": "c"}, {"id": "a", "n": "z"}, *named("b")], "name": "x"}
     assert changed(before, after) == {("tasks", "a", "n"), ("tasks", "c")}
-    assert changed(named(*"ab"), named(*"ba")) == {("the order",)}
+    moved = changed(named(*"abc"), named(*"bac"))
+    assert moved == {("the order",), ("a", "its place"), ("b", "its place")}
