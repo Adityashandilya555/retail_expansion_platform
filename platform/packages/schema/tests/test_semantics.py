@@ -1493,6 +1493,26 @@ def test_nothing_of_other_days_falls_before_the_opening(
     )
 
 
+def test_working_days_on_both_sides_fall_before_an_opening_on_a_day_off(
+    minimal: dict[str, Any],
+) -> None:
+    """Opened on a Sunday: due on Monday night, a working day before which is Friday's."""
+    minimal["schema_version"] = 9
+    late = {"before": "P1D", "do": "close_case"}
+    sla = _task(minimal)["sla"] = {"due": "P1DT12H", "count": "working", "on_breach": late}
+    for off, due, fits in (
+        (["sat", "sun"], "P1DT12H", False),
+        (["sat", "sun"], "P1D", False),
+        (["sat", "sun"], "P2D", True),
+        ([], "P1DT12H", True),
+        ([], "P1D", True),
+    ):
+        minimal["org"]["calendar"] = {"weekly_off": off}
+        sla["due"] = due
+        found = [e.path for e in validate(minimal)]
+        assert found == ([] if fits else ["flows[0].stages[0].tasks[0].sla.on_breach"]), (off, due)
+
+
 @pytest.mark.parametrize(
     ("due", "tell", "end", "never"),
     [

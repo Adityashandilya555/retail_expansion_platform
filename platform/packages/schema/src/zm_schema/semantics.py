@@ -524,33 +524,41 @@ def sla_later(
     return least > most
 
 
-def _days_taken(start: int, days: int, off: Collection[str], by: int) -> int:
-    """Calendar days from the weekday `start` (Monday is 0) to the working day `days` after it
-    (`by` 1) or before it (-1), as `zm_api.workdays` steps."""
-    weeks = max(days - 1, 0) // (7 - len(off))  # from the first working day on, each is alike
-    days -= weeks * (7 - len(off))
-    at = start
-    while days:
-        at += by
-        days -= get_args(Weekday)[at % 7] not in off
-    return weeks * 7 + abs(at - start)
+def _moved(at: int, by: int, count: str, off: Collection[str]) -> int:
+    """`at`, in seconds from a Monday 00:00, moved `by` seconds: on `count` days, as `add` and
+    `subtract` of `zm_api.workdays` do."""
+    if count != "working":
+        return at + by
+    sign = 1 if by >= 0 else -1
+    (day, clock), (days, rest) = divmod(at, 86_400), divmod(abs(by), 86_400)
+
+    def is_off(day: int) -> bool:
+        return get_args(Weekday)[day % 7] in off
+
+    weeks = max(days - 1, 0) // (7 - len(off))  # each is alike
+    day += sign * weeks * 7
+    for _ in range(days - weeks * (7 - len(off))):
+        day += sign
+        while is_off(day):
+            day += sign
+    day, clock = divmod(day * 86_400 + clock + sign * rest, 86_400)
+    while is_off(day):
+        day += sign
+    return day * 86_400 + clock
 
 
 def before_opening(sla: Sla, x: Reminder | Escalation | Breach, off: Collection[str]) -> bool:
-    """Whether `x` can fall before the step opens, holidays aside: where it counts other days than
-    the due date (issue 518), on the weekday least in its favour. `off`: the weekly days off."""
+    """Whether `x` can fall before the step opens, holidays aside, whichever weekday and hour that
+    is. `off`: the weekly days off."""
     if x.before is None or not isinstance(sla.due, str):
         return False
     due, by = duration_seconds(sla.due), duration_seconds(x.before)
-    if sla.counts(x) != sla.count:
-        days, rest = divmod(due if sla.count == "working" else by, 86_400)
-        if sla.count == "working":
-            due = min(_days_taken(d, days, off, 1) for d in range(7)) * 86_400 + rest
-        else:  # the hours may reach into the day before: on a day off, it is the working one's
-            more = 1 if rest else 0
-            taken = max(_days_taken(d, days + more, off, -1) for d in range(7)) - more
-            by = taken * 86_400 + rest
-    return by > due
+    # the hours from which the due date, or `x`, is on another day: between them nothing changes
+    hours = {0, -due % 86_400, (by - due) % 86_400}
+    return by > 0 and any(
+        _moved(_moved(at, due, sla.count, off), -by, sla.counts(x), off) < at
+        for at in (day * 86_400 + hour for day in range(7) for hour in hours)
+    )
 
 
 def breaches(step: object) -> list[tuple[str, Breach]]:
@@ -1460,7 +1468,11 @@ def semantic_errors(
                 )
             # a reminder may: published releases have them, and it goes out as the step opens
             elif not isinstance(x, Reminder) and before_opening(sla, x, weekly_off):
-                err(join(path, where), "falls before the step opens: due is sooner than that")
+                err(
+                    join(path, where),
+                    "falls before the step opens, or can when that is on a day off:"
+                    " due is sooner than that",
+                )
         # issue 257: a week of working days isn't a fixed length
         durations = [
             *((("due", sla.due, sla.count),) if isinstance(sla.due, str) else ()),
