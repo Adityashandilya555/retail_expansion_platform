@@ -1,4 +1,4 @@
-import { ActionIcon, AppShell, Avatar, Group, Indicator, Menu, NavLink, Text, Tooltip, UnstyledButton, useMantineTheme, VisuallyHidden } from "@mantine/core";
+import { ActionIcon, AppShell, Avatar, Box, Group, Indicator, Menu, NavLink, Text, Tooltip, UnstyledButton, useMantineTheme, VisuallyHidden } from "@mantine/core";
 import { useLocalStorage } from "@mantine/hooks";
 import { PanelLeftClose, PanelLeftOpen, type LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
@@ -22,6 +22,7 @@ export function AppFrame({
   user,
   userMenu,
   notifications,
+  search,
   children,
 }: {
   clientName: string;
@@ -35,6 +36,8 @@ export function AppFrame({
   userMenu?: ReactNode;
   /** The bell (S3-33): a button with its own popover, drawn beside the account menu. */
   notifications?: ReactNode;
+  /** A search for every page (the kit's slim bar), in the middle of the top bar; on a phone it leaves it. */
+  search?: ReactNode;
   children: ReactNode;
 }) {
   const [collapsed, setCollapsed] = useLocalStorage({
@@ -76,6 +79,11 @@ export function AppFrame({
               </>
             )}
           </Group>
+          {search && (
+            <Box flex="0 1 30rem" miw={0} visibleFrom="sm">
+              {search}
+            </Box>
+          )}
           <Group gap="xs" wrap="nowrap">
             <AppearanceMenu />
             {notifications}
