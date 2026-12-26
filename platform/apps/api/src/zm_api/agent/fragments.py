@@ -26,11 +26,13 @@ from zm_schema import approvals as policy
 from zm_schema import flat_stages, picks
 from zm_schema.blocks import (
     blocks_in,
+    count_var,
     is_block,
     is_step,
     sequences,
     stage_steps,
     steps_in,
+    sum_var,
     tasks_in,
     waiting_steps,
 )
@@ -605,6 +607,11 @@ def _sets(
     return {name for name, whose in found.items() if whose}
 
 
+def _totals(key: str) -> set[str]:
+    """What rules read a line-items field's total and row count as."""
+    return {sum_var(key), count_var(key)}
+
+
 def plan(
     doc: Doc,
     src: Doc,
@@ -703,7 +710,10 @@ def plan(
     for key in needs.fields:
         if key in have_fields and _definition(have_fields[key]) != _definition(src["fields"][key]):
             taken(maps.fields, key)
-        elif key not in have_fields and key in names:
+        elif key not in have_fields and (
+            key in names
+            or (src["fields"][key].get("type") == "line_items" and _totals(key) & shown)
+        ):
             taken(maps.fields, key, reserved)
     for key in needs.forms:
         form = _rename_form(src["forms"][key], maps.fields)
@@ -760,6 +770,19 @@ def plan(
         (maps.watches, watch_keys),
     )
     clash = [new for kind, have in existing for new in kind.values() if new in have]
+    # and among what comes: two of them under one key would be one
+    steps = [t["id"] for s in fresh for t in steps_in(stage_steps(s))]
+    coming: tuple[tuple[dict[str, str], Iterable[str]], ...] = (
+        (maps.fields, needs.fields),
+        (maps.forms, needs.forms),
+        (maps.subflows, used),
+        (maps.rules, needs.rules),
+        (maps.stages, [s["key"] for s in fresh]),
+        (maps.tasks, steps),
+    )
+    for kind, keys in coming:
+        kept = {k for k in keys if k not in kind}
+        clash += [new for new in kind.values() if new in kept]
     if clash:
         raise Conflict(f"These names exist already: {', '.join(clash)}. Pass another prefix")
 

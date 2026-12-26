@@ -27,7 +27,7 @@ from zm_compiler import compile as compile_release
 from zm_schema import coverage, migrate
 from zm_schema.blocks import blocks_in, tasks_in
 from zm_schema.models import FieldType, Unit, WorkflowV1
-from zm_schema.semantics import engine_names
+from zm_schema.semantics import FIELD_KEY, engine_names
 from zm_schema.versioning import upgrade
 
 from ..test_catalogue import manifests
@@ -5739,6 +5739,13 @@ def test_a_line_items_fields_total_and_count_are_taken_names() -> None:
     with pytest.raises(drafts.Conflict, match="'spend' can't be the key of a line-items field.*"
                        "e.g. 'spend_items'"):  # fmt: skip
         tools._no_reserved(doc(spend_sum="number"), both)
+    long = "spend_on_the_fit_out_of_each_new_shop"
+    with pytest.raises(drafts.Conflict) as e:
+        tools._no_reserved(doc(**{f"{long}_sum": "number"}),
+                           doc(**{long: "line_items", f"{long}_sum": "number"}))  # fmt: skip
+    other = str(e.value.detail).rpartition("e.g. '")[2].rstrip("'")
+    assert other.endswith("_items") and FIELD_KEY.fullmatch(other)
+    assert FIELD_KEY.fullmatch(f"{other}_sum")
     tools._no_reserved(both, {**both, "flows": [{}]})
     tools._no_reserved(rows, doc(spend="line_items", spend_total="number"))
 

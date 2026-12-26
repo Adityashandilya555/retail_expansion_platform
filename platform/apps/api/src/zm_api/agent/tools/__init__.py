@@ -5245,16 +5245,18 @@ async def import_fragment(ctx: ClientContext, author: UUID, a: ImportFragment) -
         detail += "; dropped: " + ", ".join(first.dropped)
     detail += _import_names(draft, drafts._apply(draft, first.patch))
     summary = f"Imported {what} from {name} into {a.into.flow}: {detail}"
+
+    def edit(doc: Doc) -> Patch:
+        source = src if s.draft is False else doc
+        found = fragments.plan(doc, source, a.pick, a.into, a.prefix, _taken_names(doc)).patch
+        _import_names(doc, drafts._apply(doc, found))  # again: the draft may have changed since
+        return with_object_views(doc, found)  # #351: a flow comes with its pages
+
     change = await drafts.apply_change(
         ctx,
         author,
         "import_fragment",
-        lambda doc: with_object_views(  # #351: a flow comes with its pages
-            doc,
-            fragments.plan(
-                doc, src if s.draft is False else doc, a.pick, a.into, a.prefix, _taken_names(doc)
-            ).patch,
-        ),
+        edit,
         summary,
         draft_sha256=a.draft_sha256,
     )
@@ -7350,8 +7352,11 @@ def _no_reserved(before: Doc, after: Doc) -> None:
     whose = names[name]
 
     def free(key: str, word: str, sets: Callable[[str], Iterable[str]], used: Any = ()) -> str:
-        """`<key>_<word>`, numbered while it is `used` or a name it `sets` is taken too."""
-        tries = (f"{key}_{word}{'' if n == 1 else n}" for n in itertools.count(1))
+        """`<key>_<word>`, numbered while it is `used` or a name it `sets` is taken too; the key cut
+        so that a field may have the whole (41 characters) and any name it `sets`."""
+        ends = (f"_{word}{'' if n == 1 else n}" for n in itertools.count(1))
+        room = 41 - max(len(x) - len(key) for x in [key, *sets(key)])
+        tries = (key[: room - len(end)] + end for end in ends)
         return next(
             k
             for k in tries
@@ -7362,7 +7367,7 @@ def _no_reserved(before: Doc, after: Doc) -> None:
         sets = f"the engine sets for {whose[0]} '{whose[1]}'" if whose else "the engine uses itself"
         raise Conflict(
             f"'{name}' can't be a field's key: it is a name {sets}, so no rule could read the"
-            f" field. Use another, e.g. '{free(name[:33], 'value', lambda k: [k])}'"
+            f" field. Use another, e.g. '{free(name, 'value', lambda k: [k])}'"
         )
     what, key = whose
     made = [n for n, w in names.items() if w == whose]  # every name the thing gives

@@ -880,3 +880,25 @@ def test_an_imported_field_with_a_name_the_engine_uses_is_renamed(held: SimpleNa
     with pytest.raises(drafts.Conflict, match=f"with these ids: {name}. Pass a prefix"):
         fragments.plan(held.doc, src, what, where, None, {name})
     assert fragments.plan(held.doc, src, what, where, "q", {name}).remaps[name] == f"q_{name}"
+
+
+def test_a_prefix_never_makes_one_field_of_two(held: SimpleNamespace) -> None:  # noqa: F811
+    """Greptile on #651: `empty` comes as `q_empty`, which comes too."""
+    src = qsr()
+    flow = src["flows"][0]
+    pick = next(s for s in flow["stages"] if s["key"] == "store_design")
+    form = next(t["form"] for t in pick["tasks"] if t.get("form"))
+    rows = src["forms"][form]["sections"][0]["rows"]
+    for name, kind in (("empty", "text"), ("q_empty", "date"), ("spend", "line_items")):
+        src["fields"][name] = {"type": kind, "label": name}
+        rows.append([{"field": name}])
+    where = SimpleNamespace(flow="store_launch", after=[])
+    what = SimpleNamespace(flow=None, stage=SimpleNamespace(flow=flow["key"], key="store_design"))
+    with pytest.raises(drafts.Conflict, match="q_empty. Pass another prefix"):
+        fragments.plan(held.doc, src, what, where, "q", {"empty"})
+    # a list whose total would take the name of a field the draft has is renamed too
+    held.doc["fields"]["spend_sum"] = {"type": "number", "label": "Spend"}
+    with pytest.raises(drafts.Conflict, match="with these ids: spend. Pass a prefix"):
+        fragments.plan(held.doc, src, what, where, None)
+    found = fragments.plan(held.doc, src, what, where, "r", {"empty"}).remaps
+    assert (found["empty"], found["spend"]) == ("r_empty", "r_spend")
