@@ -17564,7 +17564,7 @@
         ]
       },
       "post": {
-        "description": "Add a holiday; a working-day deadline already set keeps its date.",
+        "description": "Add a holiday; the worker's next pass moves the open working-day deadlines it counts for.",
         "operationId": "add_holiday_app_admin_holidays_post",
         "requestBody": {
           "content": {

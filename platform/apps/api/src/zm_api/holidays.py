@@ -74,7 +74,7 @@ async def get_holidays(ctx: ClientCtx) -> HolidaysOut:
 
 @routes.post("/holidays", status_code=201)
 async def add_holiday(body: HolidayIn, ctx: ClientCtx) -> HolidayOut:
-    """Add a holiday; a working-day deadline already set keeps its date."""
+    """Add a holiday; the worker's next pass moves the open working-day deadlines it counts for."""
     regions, _ = await _calendar(ctx)
     if body.region is not None and body.region not in {r.key for r in regions}:
         raise FormInvalid([FieldError(path="/region", message="Not one of the client's regions")])
