@@ -420,7 +420,8 @@ def pair_problem(ftype: str, f: FieldDef, name: str, other: FieldDef) -> str | N
     """Why a rule can't compare field `f`, tested as `ftype`, with the field `name`, or None. Two
     selects must offer the same choices, by id (what a case stores) in any order, or from the same
     column of the same list (issue 491): a pick only one of them offers could never be equal, so
-    `ne` would say "changed" of every case with it."""
+    `ne` would say "changed" of every case with it. A list's rows have no id in a case: it stores
+    the text as picked, so one an admin rewords since reads as another choice."""
     if other.type not in comparable(ftype):
         return f"'{name}' is a {other.type} field"
     if ftype != "select":
@@ -429,10 +430,15 @@ def pair_problem(ftype: str, f: FieldDef, name: str, other: FieldDef) -> str | N
         if f.options_from == other.options_from:
             return None
         return f"'{name}' doesn't take its options from the same list: a rule can't compare them"
-    if odd := {o.id for o in f.options or []} ^ {o.id for o in other.options or []}:
-        some = ", ".join(sorted(odd)[:5]) + (", …" if len(odd) > 5 else "")
-        return f"'{name}' has other options (only one has {some}): give both fields the same ones"
-    return None
+    mine, theirs = {o.id for o in f.options or []}, {o.id for o in other.options or []}
+
+    def some(ids: set[str]) -> str:
+        return ", ".join(sorted(ids)[:5]) + (", …" if len(ids) > 5 else "")
+
+    odd = [f"lacks {some(mine - theirs)}"] if mine - theirs else []
+    if theirs - mine:
+        odd.append(f"has {some(theirs - mine)}, which the field compared with it lacks")
+    return f"'{name}' {' and '.join(odd)}: give both fields the same options" if odd else None
 
 
 def value_problem(c: FieldLeaf, ftype: str, options: list[str] | None) -> str | None:

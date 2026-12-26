@@ -183,8 +183,14 @@ def test_two_choice_fields_with_the_same_options_can_be_compared(
 @pytest.mark.parametrize(
     ("rule", "model", "loi", "path", "why"),
     [
-        (CHANGED, _choice("a", "b"), _choice("a", "c"), ".value.field", "(only one has b, c)"),
-        (CHANGED, _choice("a"), _choice("a", "b"), ".value.field", "(only one has b)"),
+        (CHANGED, _choice("a", "b"), _choice("a", "c"), ".value.field", "lacks b and has c, which"),
+        (
+            CHANGED,
+            _choice("a"),
+            _choice("a", "b"),
+            ".value.field",
+            "has b, which the field compared",
+        ),
         (CHANGED, _choice("a"), _listed("models"), ".value.field", "same list"),
         (CHANGED, _listed("models"), _listed("others"), ".value.field", "same list"),
         (CHANGED, _listed("models"), _listed("models", "y"), ".value.field", "same list"),
