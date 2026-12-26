@@ -39,6 +39,8 @@ from zm_api.context import ClientContext, OwnerCtx, owner_router
 from zm_api.errors import Conflict, FieldError, NotFound
 from zm_api.rebase import Moved, rebased
 from zm_api.registry import get_client
+from zm_schema import WorkflowV1
+from zm_schema.conditions import FieldLeaf, fields_of
 from zm_schema.locale import case_nouns
 from zm_schema.versioning import upgrade
 
@@ -119,15 +121,21 @@ def _placed(doc: Doc, form: str, key: str) -> Doc:
 def compared(doc: Any, key: str) -> list[str]:
     """The other fields a rule compares field `key` with, themselves or through another: two
     selects of one rule must offer the same options (issue 491)."""
+    try:
+        wf = WorkflowV1.model_validate(upgrade(dict(doc)), context={"structural_only": True})
+    except ValueError:  # its problems are listed as they are
+        return []
     pairs: list[tuple[str, str]] = []
-    todo = [doc]
-    while todo:
+    todo: list[Any] = [wf]
+    while todo:  # the rules only: a connector's inputs may look like one
         x = todo.pop()
-        if isinstance(x, dict):
-            value = x.get("value")
-            if isinstance(x.get("field"), str) and isinstance(value, dict) and "field" in value:
-                pairs.append((x["field"], value["field"]))
-        todo += x.values() if isinstance(x, dict) else x if isinstance(x, list) else ()
+        if isinstance(x, FieldLeaf):
+            if len(both := fields_of(x)) == 2:
+                pairs.append((both[0], both[1]))
+        elif isinstance(x, BaseModel):
+            todo += [getattr(x, k) for k in type(x).model_fields]
+        elif isinstance(x, dict | list):
+            todo += x.values() if isinstance(x, dict) else x
     found = [key]
     for k in found:  # it grows as it goes
         found += {b if a == k else a for a, b in pairs if k in (a, b)} - set(found)

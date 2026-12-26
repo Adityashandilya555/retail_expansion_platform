@@ -106,6 +106,15 @@ def test_an_option_goes_on_each_select_a_rule_compares_the_field_with() -> None:
         assert [after["fields"][k]["options"][-1]["id"] for k in every] == ["kiosk_plus"] * 3
 
 
+def test_a_connectors_inputs_are_no_comparison() -> None:
+    draft = matrix_retail()
+    steps = draft["flows"][0]["stages"][0]["tasks"]
+    sent = {"field": "store_model", "value": {"field": "city"}}
+    steps.append({"id": "tell", "name": "Tell", "integration": {"connector": "http_post",
+                  "connection": "erp", "inputs": sent, "outputs": {}}})  # fmt: skip
+    assert cr_review.compared(draft, "store_model") == []
+
+
 def test_the_notes_call_cases_what_the_client_does() -> None:
     """ "sites" only because the template's flow says Site: another client's own words, and neutral
     ones with several flows."""
