@@ -5638,6 +5638,61 @@ CARPET_AREA = {
 }
 
 
+@pytest.mark.parametrize(
+    ("key", "whose", "other"),
+    [
+        ("empty", "the engine uses itself", "empty_value"),
+        ("stage", "the engine uses itself", "stage_value"),
+        ("legal_result", "for stage 'legal'", "legal_result_value"),
+        ("m_legal", "for stage 'legal'", "m_legal_value"),
+        (
+            "legal_dd_verdict_outcome",
+            "for step 'legal_dd_verdict'",
+            "legal_dd_verdict_outcome_value",
+        ),
+    ],
+)
+def test_a_reserved_field_key_is_refused_with_another(
+    held: SimpleNamespace, key: str, whose: str, other: str
+) -> None:
+    """Issue 485: when the field is made, not once a rule reads it."""
+    field = {**ADD_FIELD, "key": key}
+    before = copy.deepcopy(held.doc)
+    refused = call(held, "add_field", sent("add_field", field))
+    assert refused["ok"] is False and held.doc == before
+    assert whose in refused["summary"] and f"e.g. '{other}'" in refused["summary"], refused
+    refused = call(held, "apply_batch", batch([{"tool": "add_field", "args": field}]))
+    assert refused["ok"] is False and f"e.g. '{other}'" in refused["summary"]
+    assert call(held, "add_field", sent("add_field", {**field, "key": other}))["ok"]
+
+
+def test_a_key_that_would_reserve_a_fields_name_is_refused(held: SimpleNamespace) -> None:
+    """Issue 485: a stage or step made after the field can take its name too."""
+    for key in ("handover_result", "handover_stage_result", "handover_accept_comment"):
+        assert call(held, "add_field", sent("add_field", {**ADD_FIELD, "key": key}))["ok"]
+    stage_ = ARGS["add_stage"]
+    refused = call(held, "add_stage", stage_)
+    assert refused["ok"] is False
+    assert "'handover_accept' can't be the key of a step" in refused["summary"]
+    assert "e.g. 'handover_accept_step'" in refused["summary"], refused
+    step = {**stage_["tasks"][0], "id": "handover_accept_step"}
+    refused = call(held, "add_stage", {**stage_, "tasks": [step]})
+    assert "'handover' can't be the key of a stage" in refused["summary"]
+    assert "e.g. 'handover_stage2'" in refused["summary"], refused  # the first is a field's too
+    assert call(held, "add_stage", {**stage_, "key": "handover_stage2", "tasks": [step]})["ok"]
+
+
+def test_a_draft_that_has_a_reserved_name_already_keeps_it(held: SimpleNamespace) -> None:
+    """Issue 485: no rule reads it, so it does no harm; a hidden one stands in nothing's way."""
+    text_field = {"type": "text", "label": "Finding"}
+    held.doc["fields"]["legal_result"] = dict(text_field)
+    assert call(held, "add_field", ARGS["add_field"])["ok"]
+    changed = {**ARGS["update_field"], "key": "legal_result", "label": "Legal finding"}
+    assert call(held, "update_field", changed)["ok"]
+    held.doc["fields"]["handover_result"] = {**text_field, "hidden": True}
+    assert call(held, "add_stage", ARGS["add_stage"])["ok"]
+
+
 def test_add_field_takes_a_unit_and_says_it(held: SimpleNamespace) -> None:
     """Issue 339: "add carpet area in sq ft, between 200 and 5,000" is a number with a unit, its
     label without one; the change's words say the unit."""

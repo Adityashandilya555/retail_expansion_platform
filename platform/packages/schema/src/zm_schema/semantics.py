@@ -783,6 +783,28 @@ def roles_used(wf: WorkflowV1) -> dict[str, list[str]]:
 UNREADABLE_WHY = "is an EL word or a name the engine sets"
 
 
+def engine_names(doc: WorkflowV1) -> dict[str, tuple[str, str] | None]:
+    """What a field so named would read instead of its value: EL words and the engine's own
+    objects (None), and the variables the compiler sets, each with what it is set for (`stage`,
+    `step` or `rule table`, and its key). A field that no rule reads may have such a name."""
+    out: dict[str, tuple[str, str] | None] = {}
+    for unit in [*doc.flows, *doc.subflows.values()]:
+        for s in unit.stages:
+            out |= dict.fromkeys((f"m_{s.key}", f"{s.key}_result"), ("stage", s.key))  # #216
+            if not isinstance(s, Stage):
+                continue
+            for t, _, _ in stage_tasks(s, ""):
+                out |= dict.fromkeys((f"{t.id}_outcome", f"{t.id}_comment"), ("step", t.id))
+            for i, _, _ in stage_items(s.tasks, "", Place(())):
+                if isinstance(i, StartCaseStep):  # #223
+                    sets = (f"{i.id}_{x}" for x in ("outcome", "comment", "child", "result"))
+                    out |= dict.fromkeys(sets, ("step", i.id))
+    for k, table in doc.rules.items():
+        sets = (rule_tables.var(k, o.key) for o in table.outputs)
+        out |= dict.fromkeys(sets, ("rule table", k))
+    return out | dict.fromkeys(UNREADABLE)
+
+
 def empty_errors(doc: WorkflowV1) -> list[Error]:
     """Issue 536: each flow with no stage and each stage with no step. A draft may hold them while
     it is built; nothing that is compiled may, since a case would have nowhere to go."""
@@ -1189,7 +1211,7 @@ def semantic_errors(
         if not FIELD_KEY.fullmatch(key):
             err(p, f"field key '{key}' must match {FIELD_KEY.pattern}")
         elif key == "sum":  # a formula's own word: no formula could read a field named so
-            err(p, "'sum' is reserved: formulas use it")
+            err(p, "'sum' is reserved: formulas use it. Name it e.g. 'sum_value'")
         if (
             f.type in {"select", "multi_select", "checklist"}
             and not f.options
@@ -1534,9 +1556,7 @@ def semantic_errors(
         if isinstance(i, StartCaseStep)
     }
     outcomes_of |= {k: set(CASE_RESULTS) for k in waits}  # a set each: none is shared
-    # what a field so named would read instead of its value: EL words, the engine's own objects,
-    # and the variables the compiler sets (`m_<stage>`, `<task>_outcome`, `<task>_comment`)
-    unreadable = UNREADABLE | {f"m_{s.key}" for s in units_stages}
+    unreadable = engine_names(doc).keys()
     # issue 218: the fields filled inside the for-each being walked. Every item writes them to
     # the one case at once, so nothing inside may read them back (rules, show, assignees, SLAs)
     each_filled: set[str] = set()
@@ -1553,11 +1573,7 @@ def semantic_errors(
         )
 
     EACH_WHY = "is filled inside the for-each, and every item overwrites it"
-    unreadable |= {f"{t}_{x}" for t in outcomes_of for x in ("outcome", "comment")}
-    unreadable |= {f"{s.key}_result" for s in units_stages}  # #216
     all_stage_keys = {s.key for s in units_stages}
-    unreadable |= {f"{t}_{x}" for t in waits for x in ("child", "result")}
-    unreadable |= {rule_tables.var(k, o.key) for k, tb in doc.rules.items() for o in tb.outputs}
     if (cal := doc.org.calendar) is not None:  # issue 257
         if len(set(cal.weekly_off)) != len(cal.weekly_off):
             err("org.calendar.weekly_off", "each weekly off day once")

@@ -18,6 +18,7 @@ an edit's `summary` is its change chip, and a done edit adds its `change_id` (th
 """
 
 import copy
+import itertools
 import json
 import logging
 import re
@@ -120,9 +121,11 @@ from zm_schema.models import (
     StatusDef,
     TriggerNeeds,
     Unit,
+    WorkflowV1,
     after_keys,
     after_words,
 )
+from zm_schema.semantics import engine_names
 from zm_schema.session import object_unsettled, session
 from zm_schema.versioning import dated_slas, upgrade
 
@@ -1611,7 +1614,8 @@ class OptionIn(_Args):
 
 class NewField(_Edit):
     key: str
-    """Lowercase letters, digits and `_`, 2 to 41 characters; it never changes."""
+    """Lowercase letters, digits and `_`, 2 to 41 characters; it never changes. Not a name the
+    engine uses (`stage`, `empty`, `<stage>_result`, `<step>_outcome`, …): a refusal gives one."""
     type: FieldType
     """From list_field_types; a document field comes from add_document_slot."""
     label: str
@@ -7280,6 +7284,55 @@ def _patch_of(tool: Tool, doc: Doc, a: Any) -> Patch:
     return patch
 
 
+KEEPS_NAMES = {"load_template"}
+"""Edits that bring a whole document, whose fields keep the names they have."""
+
+
+def _structure(doc: Doc) -> WorkflowV1:
+    return WorkflowV1.model_validate(upgrade(dict(doc)), context={"structural_only": True})
+
+
+def _reserved(wf: WorkflowV1) -> set[str]:
+    """The fields whose name the engine uses (`engine_names`). Not a hidden one: nothing new can
+    read it, and it can be neither renamed nor removed."""
+    names = engine_names(wf)
+    return {k for k, f in wf.fields.items() if k in names and not f.hidden}
+
+
+def _no_reserved(before: Doc, after: Doc) -> None:
+    """Issue 485: refuses an edit after which a field has a name the engine uses: a new field, or
+    one a new stage, step or rule table takes the name of. No rule could read it, which would show
+    only once one does, and a field's key never changes. One the draft had already may stay."""
+    if all(before.get(k) == after.get(k) for k in ("fields", "flows", "subflows", "rules")):
+        return
+    try:
+        was, wf = _structure(before), _structure(after)
+    except (ValidationError, SchemaVersionError):  # the draft's validation says what is wrong
+        return
+    if not (new := sorted(_reserved(wf) - _reserved(was))):
+        return
+    name, names = new[0], engine_names(wf)
+    whose = names[name]
+
+    def free(key: str, word: str, sets: Callable[[str], str]) -> str:
+        """`<key>_<word>`, numbered while the name it `sets` is taken too."""
+        tries = (f"{key}_{word}{'' if n == 1 else n}" for n in itertools.count(1))
+        return next(k for k in tries if sets(k) not in names and sets(k) not in wf.fields)
+
+    if whose is None or name not in was.fields:
+        sets = f"the engine sets for {whose[0]} '{whose[1]}'" if whose else "the engine uses itself"
+        raise Conflict(
+            f"'{name}' can't be a field's key: it is a name {sets}, so no rule could read the"
+            f" field. Use another, e.g. '{free(name[:33], 'value', str)}'"
+        )
+    what, key = whose
+    raise Conflict(
+        f"'{key}' can't be the key of a {what}: the engine sets '{name}' for it, which is a field,"
+        f" and no rule could read that field then. Use another, e.g."
+        f" '{free(key, what.split()[-1], lambda k: name.replace(key, k, 1))}'"
+    )
+
+
 async def call(
     ctx: ClientContext,
     author: UUID,
@@ -7319,6 +7372,13 @@ async def _call(
         summary = tool.summary(_named(doc, a))
         if tool.explain is not None and (found := tool.explain(doc, a)):
             summary = f"{summary} ({found})"
+
+        def edit(doc: Doc) -> Patch:
+            patch = _patch_of(tool, doc, a)
+            if name not in KEEPS_NAMES:
+                _no_reserved(doc, drafts._apply(doc, patch))
+            return patch
+
         checked = [op for op in _ops_of(name, tool, a) if op.tool.check is not None]
         notes: list[str] = []
 
@@ -7334,15 +7394,13 @@ async def _call(
         if ctx.working is not None:
             if checked:  # nobody's people or cases are a working copy's to change
                 raise UnprocessableContent("This can't be changed here")
-            change = await ctx.working.apply(
-                name, lambda doc: _patch_of(tool, doc, a), summary, a.draft_sha256
-            )
+            change = await ctx.working.apply(name, edit, summary, a.draft_sha256)
         else:
             change = await drafts.apply_change(
                 ctx,
                 author,
                 f"{via}:{name}" if via else name,
-                lambda doc: _patch_of(tool, doc, a),
+                edit,
                 summary,
                 conversation_id,
                 change_request_id,
