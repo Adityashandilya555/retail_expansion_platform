@@ -112,6 +112,8 @@ class Db:
             return SimpleNamespace(scalar_one_or_none=lambda: 1 if new else None)
         if "from app.holidays" in sql:  # issue 257: none
             return SimpleNamespace(all=lambda: [])
+        if "app.sla_adjusted" in sql:  # issue 522: nothing recorded
+            return SimpleNamespace(all=list)
         if "select dedupe from app.events" in sql:
             return [SimpleNamespace(dedupe=k) for k in p["keys"] if k in self.events]
         if "app.memberships" in sql:

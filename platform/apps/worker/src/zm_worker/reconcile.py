@@ -81,6 +81,8 @@ async def reconcile_all(older_than: float = 120.0) -> dict[str, Counter[str]]:
                     # deadlines, so reminders read the real due
                     out[row.slug] += await working_days.follow_dates(ctx)
                     out[row.slug] += await working_days.adjust(ctx)
+                    # issue 522: holidays added or removed since those were set
+                    out[row.slug] += await working_days.follow_holidays(ctx)
                     # due_soon events are emitted every pass; the reminder email only with mail
                     out[row.slug] += await reminders.send(ctx, mail)
                     # issue 256: a held task's holder's manager, when its escalation is due

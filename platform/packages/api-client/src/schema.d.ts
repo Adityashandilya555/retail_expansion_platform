@@ -476,7 +476,7 @@ export interface paths {
         put?: never;
         /**
          * Add Holiday
-         * @description Add a holiday; a working-day deadline already set keeps its date.
+         * @description Add a holiday; the worker's next pass moves the open working-day deadlines it counts for.
          */
         post: operations["add_holiday_app_admin_holidays_post"];
         delete?: never;
