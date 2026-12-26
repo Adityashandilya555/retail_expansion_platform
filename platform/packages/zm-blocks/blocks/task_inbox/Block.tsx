@@ -225,6 +225,12 @@ export function TaskInbox({ props, ui }: BlockProps) {
         {code && (
           <Text size="sm" fw={600} px="sm" py="xs" ff="monospace">
             {code}
+            {items[0]?.business_code && (
+              <Text span size="xs" fw={400} c="dimmed" ff="text">
+                {" "}
+                {items[0].business_code}
+              </Text>
+            )}
           </Text>
         )}
         <ul aria-label={code ? `Tasks of ${code}` : title} style={{ listStyle: "none", margin: 0, padding: 0 }}>

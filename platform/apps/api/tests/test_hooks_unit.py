@@ -8,6 +8,7 @@ import json
 import time
 import uuid
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
@@ -640,13 +641,18 @@ def test_step_routing_takes_an_events_values_from_event_routing(
 # --- issue 482: the case by its business code ---------------------------------------------------
 
 
+OTHER = replace(CASE, id=uuid.uuid4(), code="V-1", flow="vendor")
+
+
 @pytest.mark.parametrize(
     ("code", "found", "status", "calls"),
     [
         ("CA-101", [CASE], "matched", 1),
         (101, [CASE], "matched", 1),  # a number names a case too
+        (101.0, [CASE], "matched", 1),
         ("CA-101", [], "unmatched", 0),
-        ("CA-101", [CASE, CASE], "unmatched", 0),  # one of each flow: it names neither
+        ("CA-101", [CASE, CASE], "unmatched", 0),  # both flows wait for it: it names neither
+        ("CA-101", [OTHER, CASE], "matched", 1),  # only this one's release waits for it
         ("MX-0001", [], "matched", 1),  # still empty: the case code, which is tried first
     ],
 )
@@ -655,8 +661,8 @@ def test_an_event_finds_its_case_by_the_business_code(
 ) -> None:
     asked = []
 
-    async def find(_: Any, value: str, among: Any) -> list[Any]:
-        asked.append((value, among))
+    async def find(_: Any, value: str) -> list[Any]:
+        asked.append(value)
         return found
 
     monkeypatch.setattr(business_codes, "find", find)
@@ -665,7 +671,7 @@ def test_an_event_finds_its_case_by_the_business_code(
     assert post(ctx, body, **{"X-Zm-Delivery": "d1"}).json() == {"status": status}
     # the engine hears of it by the case code, its business key
     assert [c[1] for c in ctx.operaton.calls] == ["MX-0001"] * calls
-    assert asked == ([] if code == "MX-0001" else [(str(code), {"f"})])
+    assert asked == ([] if code == "MX-0001" else ["101" if isinstance(code, float) else str(code)])
     reason = ctx.db.inbox["vendor_signed", "d1"]["reason"]
     if status == "unmatched":
         assert reason == (hooks.SEVERAL if found else hooks.NO_CASE)

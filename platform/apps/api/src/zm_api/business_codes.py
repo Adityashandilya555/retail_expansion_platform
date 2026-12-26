@@ -8,10 +8,10 @@ case: whatever the rule takes as the same value names the same case ("ca 101" is
 case whose state the rule doesn't count no longer has it.
 
 A case code wins over a business code that reads the same. Two flows may use one value, each for a
-case of its own: then it names neither, unless only one of them is meant (`among`).
+case of its own: then it names neither, unless the caller knows which is meant.
 """
 
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from decimal import Decimal, InvalidOperation
 from typing import Any
@@ -40,15 +40,12 @@ def _typed(field: Mapping[str, Any], code: str) -> Any:
         return None
 
 
-async def find(
-    conn: AsyncConnection, code: str, among: Collection[str] | None = None
-) -> list[tasks.Case]:
-    """The cases `code` is the business code of, at most one per flow. `among`: the flows meant,
-    when any of the found ones is of these."""
+async def find(conn: AsyncConnection, code: str) -> list[tasks.Case]:
+    """The cases `code` is the business code of, at most one per flow."""
     live = await releases.active_release(conn)
     if live is None or not code.strip():
         return []
-    held: dict[str, str] = {}  # case code -> the field that names it so
+    held: dict[str, set[str]] = {}  # case code -> the fields it holds this in
     for flow in live.workflow.get("flows", []):
         rule = code_rule(live.workflow, flow["key"])
         if rule is None:
@@ -57,16 +54,15 @@ async def find(
         value = fingerprint(rule, {field: _typed(live.workflow["fields"].get(field) or {}, code)})
         if value is not None:
             for found in (await uniques.holders(conn, rule, {value})).values():
-                held[found] = field
+                held.setdefault(found, set()).add(field)
     if not held:
         return []
-    cases = [
+    return [
         c
         for c in (await tasks._cases_by_code(conn, held)).values()
         # a rule may cover a flow whose own code is another field, or none
-        if code_field(live.workflow, c.flow) == held[c.code]
+        if code_field(live.workflow, c.flow) in held[c.code]
     ]
-    return [c for c in cases if among and c.flow in among] or cases
 
 
 async def on_tasks(

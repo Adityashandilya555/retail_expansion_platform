@@ -63,6 +63,7 @@ from zm_schema.blocks import steps_in
 from zm_schema.forms import limits_from, submission_errors
 from zm_schema.locale import locale_of
 from zm_schema.models import FieldDef
+from zm_schema.uniques import code_text
 
 if TYPE_CHECKING:  # auth imports brand → files → cases → hooks: a runtime import would be circular
     from zm_api.auth import RateLimit
@@ -324,25 +325,24 @@ async def _read(request: Request) -> bytes:
 def _code(payload: Any, ev: Mapping[str, Any]) -> str | None:
     """The code a delivery names its case by; a business code may be a number."""
     code = path_value(payload, ev["case_code_from"])
-    if isinstance(code, int) and not isinstance(code, bool):
-        return str(code)
-    return code if isinstance(code, str) else None
+    return code if isinstance(code, str) else code_text(code)
 
 
 async def _named(
     conn: AsyncConnection, code: str | None, event_key: str
 ) -> tuple[tasks.Case | None, str]:
     """The case a delivery is for, by its case code or, failing that, its business code (issue
-    482), and why there is none. When cases of several flows have that one, the flows that wait for
-    the event are meant."""
+    482), and why there is none. When cases of several flows have that one, those whose own release
+    waits for the event are meant."""
     if code is None:
         return None, NO_CASE
     if case := (await tasks._cases_by_code(conn, [code])).get(code):
         return case, ""
-    release = await releases.active_release(conn)
-    flows = [] if release is None else [f["key"] for f in release.workflow.get("flows", [])]
-    waiting = {f for f in flows if release and wait_departments(release.workflow, f, event_key)}
-    found = await business_codes.find(conn, code, waiting)
+    found = await business_codes.find(conn, code)
+    if len(found) > 1:
+        workflows = {c.id: await _case_workflow(conn, c) for c in found}
+        waits = [c for c in found if wait_departments(workflows[c.id], c.flow, event_key)]
+        found = waits or found
     if len(found) == 1:
         return found[0], ""
     return None, SEVERAL if found else NO_CASE

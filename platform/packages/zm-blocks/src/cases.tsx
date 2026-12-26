@@ -8,7 +8,7 @@ import { typedText, type FieldSchema } from "@zm/forms";
 import { StatusPill, TONE_COLORS, type Stage, type StatusTone } from "@zm/ui";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useParams } from "react-router";
-import { useBlocksApi } from "./api";
+import { caseQuery, useBlocksApi } from "./api";
 import type { AppUi, UiPage } from "./registry";
 
 export type CaseRow = components["schemas"]["CaseRow"];
@@ -402,12 +402,7 @@ export function useCase() {
   const queries = useQueryClient();
   const since = useRef<number | null>(null); // when this case was first seen moving to a stage
   const query = useQuery({
-    queryKey: ["app", "case", code],
-    queryFn: async () => {
-      const { data, response } = await api.GET("/app/cases/{code}", { params: { path: { code } } });
-      if (!data) throw new Error(`GET /app/cases/${code} answered ${response.status}`);
-      return data;
-    },
+    ...caseQuery(api, code),
     // issue 261: the next stage starts seconds after the step before it; look again until it has
     refetchInterval: (q) => {
       const starting = q.state.data?.starting ?? [];

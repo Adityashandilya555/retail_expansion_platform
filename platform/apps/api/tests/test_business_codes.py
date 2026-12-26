@@ -52,8 +52,8 @@ class World:
     def add(self, code: str, of: str, **values: Any) -> None:
         self.cases[code] = (case(code, of), values)
 
-    def find(self, code: str, *among: str) -> list[str]:
-        found = asyncio.run(business_codes.find(None, code, among))  # type: ignore[arg-type]
+    def find(self, code: str) -> list[str]:
+        found = asyncio.run(business_codes.find(None, code))  # type: ignore[arg-type]
         return [c.code for c in found]
 
 
@@ -76,14 +76,24 @@ def test_a_number_and_a_flow_without_a_business_code(monkeypatch: pytest.MonkeyP
     assert w.find("CA-101") == []  # unique, but no code
 
 
-def test_a_code_two_flows_use_names_neither_unless_one_is_meant(
+def test_a_code_two_flows_use_finds_a_case_of_each(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     w = World(monkeypatch, flow("site", "ca", RULE), flow("vendor", "x", {**RULE, "fields": ["x"]}))
     w.add("S-1", "site", ca="A1")
     w.add("V-1", "vendor", x="A1")
-    assert sorted(w.find("A1")) == ["S-1", "V-1"] == sorted(w.find("A1", "other"))
-    assert w.find("A1", "vendor") == ["V-1"]
+    assert sorted(w.find("A1")) == ["S-1", "V-1"]
+
+
+def test_a_case_is_found_though_another_flows_rule_covers_it_with_the_same_value(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Greptile on #648: both rules bind both flows, and the case holds one value in both fields."""
+    ca = RULE | {"across": ["vendor"]}
+    ref = {"key": "ref", "fields": ["x"], "across": ["site"]}
+    w = World(monkeypatch, flow("site", "ca", ca), flow("vendor", "x", ref))
+    w.add("S-1", "site", ca="A1", x="A1")
+    assert w.find("A1") == ["S-1"]
 
 
 def test_a_rule_over_a_flow_whose_code_is_another_field_doesnt_name_its_cases(
