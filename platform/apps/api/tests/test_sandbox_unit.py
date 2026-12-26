@@ -223,7 +223,14 @@ class FakeEngine:
     bd_site_details; one stage start waits as a job, one timer is due."""
 
     def __init__(self) -> None:
-        self.open = [{"id": "t1", "taskDefinitionKey": "bd_review_draft", "name": "Review"}]
+        self.open = [
+            {
+                "id": "t1",
+                "processInstanceId": "pi-stage",
+                "taskDefinitionKey": "bd_review_draft",
+                "name": "Review",
+            }
+        ]
         self.jobs_left = [{"id": "j1"}]
         self.timers = [{"id": "j2", "activityId": "reminder"}]
         self.completed: list[tuple[str, dict]] = []
@@ -267,7 +274,14 @@ class FakeEngine:
 
     async def complete(self, task_id, values):  # noqa: ANN001, ANN201
         self.completed.append((task_id, dict(values)))
-        self.open = [{"id": "t2", "taskDefinitionKey": "bd_site_details", "name": "Details"}]
+        self.open = [
+            {
+                "id": "t2",
+                "processInstanceId": "pi-stage",
+                "taskDefinitionKey": "bd_site_details",
+                "name": "Details",
+            }
+        ]
 
     async def history_variables(self, ids, names):  # noqa: ANN001, ANN201
         return [
@@ -382,7 +396,14 @@ class ErpEngine(FakeEngine):
     def __init__(self) -> None:
         super().__init__()
         self.open = []
-        self.waiting = [{"id": "x1", "activityId": "create_vendor", "topicName": "zm.http_post"}]
+        self.waiting = [
+            {
+                "id": "x1",
+                "processInstanceId": "pi-stage",
+                "activityId": "create_vendor",
+                "topicName": "zm.http_post",
+            }
+        ]
         self.answers: list[tuple] = []
 
     async def fetch_and_lock(self, worker, topics, lock_ms, n, business_key=None):  # noqa: ANN001, ANN201
@@ -1026,6 +1047,9 @@ class Correlating:
     def __init__(self, took: int | Exception) -> None:
         self.took, self.sent = took, []  # type: ignore[var-annotated]
 
+    async def waiting_for(self, message, business_key):  # noqa: ANN001, ANN201
+        return ["pi-stage"] if self.took else []
+
     async def correlate_all(self, message, business_key, values):  # noqa: ANN001, ANN201
         self.sent.append((message, business_key, dict(values)))
         if isinstance(self.took, Exception):
@@ -1089,6 +1113,7 @@ def test_a_refused_move_is_listed_and_the_run_goes_on() -> None:
     workflow["flows"][0]["stages"][0]["tasks"].append({"id": "w", "wait": {"event": "signed"}})
     fake = FakeEngine()
     fake.correlate_all = Correlating(0).correlate_all  # type: ignore[attr-defined]
+    fake.waiting_for = Correlating(0).waiting_for  # type: ignore[attr-defined]
     script = sandbox.Script(
         start={},
         initiator_groups=[],

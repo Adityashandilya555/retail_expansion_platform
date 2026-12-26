@@ -33,6 +33,7 @@ from zm_api import (
     connections,
     handovers,
     hooks,
+    one_value,
     reassign,
     rework,
     step_gates,
@@ -483,7 +484,9 @@ async def do_by_hand(
         async with reassign.moving(ctx, case.id) as conn:
             within = handovers.on(ctx, conn)
             engine = await connections.save_run(within, case, step, it, work, uid, run)
-            await ctx.operaton.complete_external(work, worker, engine)
+            own = str(task["processInstanceId"])
+            async with one_value.everywhere(within, case, [own], engine) as told:
+                await ctx.operaton.complete_external(work, worker, told.values)
     except Conflict:
         await ctx.operaton.unlock_external(work)  # the Retry it points to needn't wait for us
         raise
