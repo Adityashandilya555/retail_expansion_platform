@@ -40,30 +40,34 @@ export function SearchBar({
 }) {
   const own = useOwnColours();
   const [open, setOpen] = useState(false);
-  const [at, setAt] = useState(0);
+  const [moved, setMoved] = useState<number | null>(null); // where the arrows or the pointer went
   const id = useId();
   const input = useRef<HTMLInputElement>(null);
   const { run, again } = useRounds<HTMLDivElement>(false);
   const shown = open && options.length > 0;
+  // words choose the first match by themselves; an empty field chooses nothing until someone moves in the menu
+  const at = moved === null ? (value.trim() ? 0 : -1) : Math.min(moved, options.length - 1);
+  const close = () => {
+    setMoved(null);
+    setOpen(false);
+  };
   const pick = (option: SearchOption | undefined) => {
     if (!option) return;
     onPick?.(option.key);
-    setAt(0);
-    setOpen(false); // what it chose is what to look at now; typing or an arrow key opens the menu again
+    close(); // what it chose is what to look at now; typing or an arrow key opens the menu again
     input.current?.focus();
   };
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       setOpen(true);
-      if (options.length > 0) setAt((n) => (n + (e.key === "ArrowDown" ? 1 : options.length - 1)) % options.length);
+      if (options.length > 0) setMoved(e.key === "ArrowDown" ? (at + 1) % options.length : (at > 0 ? at : options.length) - 1);
     } else if (e.key === "Enter") {
       e.preventDefault();
-      // words pick the first match; an empty field only what the arrows chose
-      if (shown && (value.trim() || at > 0)) pick(options[at]);
-      else setOpen(false);
+      if (shown && at >= 0) pick(options[at]);
+      else close();
     } else if (e.key === "Escape") {
-      if (shown) setOpen(false);
+      if (shown) close();
       else onChange("");
     } else if (e.key === "Backspace" && !value) {
       const last = tokens.at(-1);
@@ -71,7 +75,7 @@ export function SearchBar({
     }
   };
   return (
-    <div className="zk zk-search" data-size={size} style={own} onBlur={(e) => !e.currentTarget.contains(e.relatedTarget) && setOpen(false)}>
+    <div className="zk zk-search" data-size={size} style={own} onBlur={(e) => !e.currentTarget.contains(e.relatedTarget) && close()}>
       <Search className="zk-search-icon" size={size === "slim" ? 17 : 20} strokeWidth={1.9} aria-hidden />
       {tokens.map((t) => (
         <button
@@ -96,14 +100,14 @@ export function SearchBar({
         aria-expanded={shown}
         aria-controls={id}
         aria-autocomplete="list"
-        aria-activedescendant={shown ? `${id}-${at}` : undefined}
+        aria-activedescendant={shown && at >= 0 ? `${id}-${at}` : undefined}
         autoComplete="off"
         spellCheck={false}
         placeholder={tokens.length > 0 ? "Add more" : hint}
         value={value}
         onChange={(e) => {
           onChange(e.currentTarget.value);
-          setAt(0);
+          setMoved(null);
           setOpen(true);
         }}
         onFocus={() => {
@@ -120,6 +124,7 @@ export function SearchBar({
           aria-label="Clear the search"
           onClick={() => {
             onClear();
+            setMoved(null);
             input.current?.focus();
           }}
         >
@@ -144,7 +149,7 @@ export function SearchBar({
                 e.preventDefault(); // keeps the focus in the field
                 pick(o);
               }}
-              onPointerEnter={() => setAt(i)}
+              onPointerEnter={() => setMoved(i)}
             >
               {o.art && <span className="zk-thumb">{o.art}</span>}
               <strong>{o.label}</strong>

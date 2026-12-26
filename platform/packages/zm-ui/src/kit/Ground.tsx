@@ -18,9 +18,12 @@ export function Ground({ on = "light", className, style, children, ...rest }: { 
   );
 }
 
+/** What a part sits on; null outside any `Ground`. */
+export const useGround = () => useContext(GroundContext);
+
 /** The colours of a part placed outside any `Ground` (a button on an existing page): a light ground's. */
 export function useOwnColours(): CSSProperties | undefined {
   const theme = useMantineTheme();
-  const inside = useContext(GroundContext) !== null;
+  const inside = useGround() !== null;
   return useMemo(() => (inside ? undefined : (kitVariables(theme, "light") as CSSProperties)), [theme, inside]);
 }

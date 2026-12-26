@@ -1,8 +1,10 @@
 // Six moving backgrounds in the ground's own colour, each filling its positioned parent behind the content. They follow
 // Magic UI's patterns of the same names (MIT), redrawn small: two canvases, the rest CSS. Out of sight, at the look's
 // `none` level, with reduced motion or at `still` they hold one frame.
+import { useMantineTheme } from "@mantine/core";
 import { useEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { motionOff, useMotionLevel } from "../motion";
+import { useGround } from "./Ground";
 
 export const BACKDROPS = ["flickering_grid", "dither", "light_rays", "ripple", "animated_grid", "interactive_grid"] as const;
 export type BackdropKind = (typeof BACKDROPS)[number];
@@ -32,6 +34,7 @@ type Paint = (c: CanvasRenderingContext2D, w: number, h: number, t: number) => v
 /** A canvas its parent's size, painted in the ground's dot colour: once, then `fps` times a second unless `still`. */
 function Canvas({ paint, fps, still }: { paint: Paint; fps: number; still: boolean }) {
   const ref = useRef<HTMLCanvasElement>(null);
+  const [theme, ground] = [useMantineTheme(), useGround()];
   useEffect(() => {
     const el = ref.current;
     const c = el?.getContext("2d");
@@ -51,7 +54,7 @@ function Canvas({ paint, fps, still }: { paint: Paint; fps: number; still: boole
     };
     const watch = new ResizeObserver(fit);
     watch.observe(el);
-    // the look or the scheme changed: read the colour again
+    // the scheme changed: read the colour again (a new look, accent or ground starts this effect again)
     const looks = new MutationObserver(() => requestAnimationFrame(fit));
     looks.observe(document.documentElement, { attributes: true, attributeFilter: ["data-mantine-color-scheme"] });
     const step = (t: number) => {
@@ -66,7 +69,7 @@ function Canvas({ paint, fps, still }: { paint: Paint; fps: number; still: boole
       looks.disconnect();
       cancelAnimationFrame(frame);
     };
-  }, [paint, fps, still]);
+  }, [paint, fps, still, theme, ground]);
   return <canvas ref={ref} className="zk-fill" />;
 }
 

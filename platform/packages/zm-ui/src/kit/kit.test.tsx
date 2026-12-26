@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { useState, type ReactElement } from "react";
 import { describe, expect, test, vi } from "vitest";
 import { MotionScope } from "../motion";
-import { ACCENTS, createZmTheme, PRESETS } from "../theme";
+import { ACCENTS, createZmTheme, PRESETS, type Preset } from "../theme";
 import { BACKDROPS, Backdrop, contrastRatio, FilterChips, Ground, KIT_GROUNDS, KitButton, kitColors, KitTabs, RangeFilter, SearchBar, type SearchOption } from "./index";
 import css from "./kit.css?raw";
 
@@ -97,7 +97,8 @@ describe("the search bar", () => {
     const field = screen.getByRole("combobox", { name: "Search the sites" });
     await user.click(field);
     expect(screen.getAllByRole("option")).toHaveLength(2);
-    await user.keyboard("{ArrowDown}");
+    expect(screen.queryByRole("option", { selected: true })).toBeNull(); // nothing is chosen until someone moves
+    await user.keyboard("{ArrowDown}{ArrowDown}");
     expect(field.getAttribute("aria-activedescendant")).toBe(screen.getByRole("option", { selected: true }).id);
     await user.keyboard("{Enter}");
     expect(pick).toHaveBeenCalledWith("pune");
@@ -106,6 +107,21 @@ describe("the search bar", () => {
     expect(field.getAttribute("aria-expanded")).toBe("true");
     await user.keyboard("{Escape}");
     expect(field.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  test("the first and the last suggestion are one key away, a single one too", async () => {
+    const user = userEvent.setup();
+    const pick = vi.fn();
+    const { unmount } = draw(<Page onPick={pick} />);
+    await user.click(screen.getByRole("combobox"));
+    await user.keyboard("{ArrowDown}{Enter}{ArrowUp}{Enter}");
+    expect(pick.mock.calls).toEqual([["mumbai"], ["pune"]]);
+    unmount();
+    draw(<SearchBar label="Search the sites" hint="City" value="" onChange={() => {}} options={OPTIONS.slice(0, 1)} onPick={pick} onClear={() => {}} />);
+    await user.click(screen.getByRole("combobox"));
+    await user.keyboard("{ArrowDown}{ArrowDown}{Enter}");
+    expect(pick).toHaveBeenLastCalledWith("mumbai");
+    expect(pick).toHaveBeenCalledTimes(3);
   });
 
   test("Enter in an empty field picks nothing, and Backspace takes the last filter off", async () => {
@@ -156,6 +172,31 @@ test("a background is decoration: hidden from assistive tech, and it takes no cl
     unmount();
   }
   expect(css).toMatch(/\.zk-back \{[^}]*pointer-events: none/);
+});
+
+test("a drawn background takes the new colour when the accent or its ground changes", () => {
+  const paint = { clearRect: vi.fn(), fillRect: vi.fn(), scale: vi.fn(), fillStyle: "", globalAlpha: 1 };
+  const context = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(paint as unknown as RenderingContext);
+  vi.stubGlobal("ResizeObserver", class { constructor(private readonly told: () => void) {} observe() { this.told(); } unobserve() {} disconnect() {} });
+  const page = (accent: "teal" | "pink", on: "light" | "bold") => (
+    <MantineProvider theme={createZmTheme({ preset: PRESETS.quartz as Preset, accent })}>
+      <Ground on={on}><Backdrop kind="flickering_grid" /></Ground>
+    </MantineProvider>
+  );
+  try {
+    const { rerender } = render(page("teal", "bold"));
+    const reads = () => paint.scale.mock.calls.length;
+    const before = reads();
+    expect(before).toBeGreaterThan(0);
+    rerender(page("pink", "bold"));
+    const after = reads();
+    expect(after).toBeGreaterThan(before);
+    rerender(page("pink", "light"));
+    expect(reads()).toBeGreaterThan(after);
+  } finally {
+    context.mockRestore();
+    vi.unstubAllGlobals();
+  }
 });
 
 test("nothing moves for someone who asked for less motion", () => {
