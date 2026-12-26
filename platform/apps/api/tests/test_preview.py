@@ -1023,3 +1023,19 @@ def test_mock_cases_have_the_statuses_their_steps_set(
     assert codes(status_key="done", status_of=whose) == own
     kpi = {k["key"]: k["value"] for k in api.get("/app/kpis?keys=main,own", headers=seen).json()}
     assert kpi == {"main": len(main), "own": len(own)}
+
+
+def test_a_changed_brief_alone_is_what_the_preview_reads() -> None:
+    """Issue 529: it makes no new release, yet the people it describes are personas and test people
+    at once."""
+    draft = matrix_retail()
+    live = preview.build("p", draft)
+    assert preview.build("p", draft, active=live) is live
+    seats = [{"department": "legal", "level": 1}, {"department": "bd", "level": 1}]
+    item = {"id": "who", "part": "actors", "ask": "Who?", "state": "answered", "answer": "Zoya"}
+    item["people"] = [{"name": "Zoya Khan", "memberships": seats, "roles": []}]
+    draft["brief"]["items"].append(item)
+    found = preview.build("p", draft, active=live)
+    assert (found.version, found.deployment_id) == (live.version, live.deployment_id)
+    assert "Zoya Khan" in [name for name, _ in preview.described(found.workflow)]
+    assert preview.described(live.workflow) == []

@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from zm_api import auth, drafts, rehearsal, users
+from zm_api import auth, drafts, reassign, rehearsal, users
 from zm_api.errors import Conflict, UnprocessableContent
 from zm_api.registry import Client
 
@@ -162,6 +162,99 @@ def test_a_rehearsal_run_never_touches_a_real_user(monkeypatch: pytest.MonkeyPat
     assert [s for s, _ in db.calls if not s.startswith("select")] == []  # the run changes nothing
 
 
+def test_the_cast_marks_who_it_makes_and_brings_back_only_who_it_retired(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue 529: a member added by hand who has a persona's email stays unmarked."""
+    by_hand = uuid.uuid4()
+    db = _Users({"b@x.test": (by_hand, True)})
+    rows = [{"email": f"{x}@x.test", "name": x, "department": "legal", "level": 1} for x in "ab"]
+    db.seed(monkeypatch, rows, password="p", rehearsal=True, cast=True)
+    [made] = [p for s, p in db.calls if s.startswith("insert into app.users")]
+    assert (made["e"], made["c"]) == ("a@x.test", "member")
+    [(sql, back)] = [(s, p) for s, p in db.calls if "cast_as = 'member'" in s]
+    assert back == {"id": by_hand} and sql.endswith(
+        "cast_as = 'retired' and status = 'deactivated'"
+    )
+    db = _Users()
+    db.seed(monkeypatch, rows, password="p", rehearsal=True)  # added by hand
+    assert [p["c"] for s, p in db.calls if s.startswith("insert into app.users")] == [None, None]
+
+
+def _person(email: str, *, made: bool = True, admin: bool = False) -> Any:
+    return SimpleNamespace(id=uuid.uuid4(), email=email, made=made, admin=admin)
+
+
+def test_the_cast_retires_who_it_made_and_the_draft_no_longer_needs() -> None:
+    kitchen, legal = _person("kitchen.l1@x.test"), _person("Legal.L1@x.test")
+    hand = _person("asha@x.test", made=False, admin=True)
+    assert rehearsal.leaving([kitchen, legal, hand], ["legal.l1@x.test"]) == [kitchen.id]
+    # the client keeps an active client admin
+    boss, new = _person("boss.l1@x.test", admin=True), _person("legal.l2@x.test", admin=True)
+    assert rehearsal.leaving([boss, kitchen], ["legal.l2@x.test"]) == [kitchen.id]
+    assert rehearsal.leaving([boss, new], ["legal.l2@x.test"]) == [boss.id]
+
+
+def test_a_retired_members_steps_go_to_their_group_even_after_a_failed_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    kitchen, earlier, system = _person("kitchen.l1@x.test"), uuid.uuid4(), uuid.uuid4()
+    did: list[tuple[str, uuid.UUID]] = []
+
+    class Vault:
+        @asynccontextmanager
+        async def begin(self) -> Any:
+            yield self
+
+        connect = begin
+
+        async def execute(self, sql: object, params: dict[str, Any] | None = None) -> Any:
+            if "for update" in str(sql):
+                return SimpleNamespace(all=lambda: [kitchen])
+            if str(sql).startswith("update"):
+                assert params is not None and "cast_as = 'retired'" in str(sql)
+                did.append(("retired", params["id"]))
+                return None
+            gone = [
+                SimpleNamespace(id=earlier, unsynced=False),
+                SimpleNamespace(id=kitchen.id, unsynced=True),
+            ]
+            return SimpleNamespace(all=lambda: gone)
+
+    def step(name: str) -> Any:
+        async def one(_: Any, who: uuid.UUID, *__: Any) -> None:
+            did.append((name, who))
+
+        return one
+
+    async def hand_over(_: Any, who: uuid.UUID, to: Any, by: uuid.UUID) -> int:
+        assert (to, by) == (None, system)
+        did.append(("steps", who))
+        if who == earlier:
+            raise reassign.Busy
+        return 1
+
+    async def system_user(_: Any) -> uuid.UUID:
+        return system
+
+    monkeypatch.setattr(rehearsal.people, "deactivate", step("deactivated"))
+    monkeypatch.setattr(rehearsal.junk, "lapse", step("lapsed"))
+    monkeypatch.setattr(rehearsal.delegation, "hand_over", hand_over)
+    monkeypatch.setattr(rehearsal.hooks, "_system_user", system_user)
+    monkeypatch.setattr(rehearsal, "sync_user", step("mirrored"))
+    ctx = SimpleNamespace(db=Vault(), client=SimpleNamespace(slug="pilot"))
+    with pytest.raises(reassign.Busy):  # said once the others are done: pressed again, it goes on
+        asyncio.run(rehearsal.retire(ctx, ["legal.l1@x.test"]))  # type: ignore[arg-type]
+    assert did == [
+        ("retired", kitchen.id),
+        ("deactivated", kitchen.id),
+        ("lapsed", kitchen.id),
+        ("steps", earlier),
+        ("steps", kitchen.id),
+        ("mirrored", kitchen.id),
+    ]
+
+
 def test_a_demo_run_links_only_the_users_it_created(monkeypatch: pytest.MonkeyPatch) -> None:
     real = uuid.uuid4()
     db = _Users({"b@x.test": (real, False)})
@@ -189,15 +282,28 @@ class _Vault:
 
     def __init__(self, taken: set[str] = frozenset(), members: dict[uuid.UUID, str] | None = None):
         self.taken, self.members = taken, members or {}
+        self.locks = []
 
     @asynccontextmanager
     async def connect(self) -> Any:
         yield self
 
-    async def execute(self, sql: object, params: dict[str, Any]) -> Any:
-        assert "where id = :id and rehearsal" in str(
-            sql
-        )  # the manager; seed_users checks the email
+    retired: frozenset[str] = frozenset()
+    busy = False
+    """Another cast is being made."""
+    locks: list[str]
+
+    async def commit(self) -> None:
+        pass
+
+    async def execute(self, sql: object, params: dict[str, Any] | None = None) -> Any:
+        if "advisory" in str(sql):
+            self.locks.append("free" if "unlock" in str(sql) else "take")
+            return SimpleNamespace(scalar_one=lambda: not self.busy)
+        if "cast_as = 'retired'" in str(sql):
+            return SimpleNamespace(first=lambda: params["e"] in self.retired or None)
+        assert "where id = :id and rehearsal" in str(sql) and params is not None
+        # the manager; seed_users checks the email
         found = self.members.get(params["id"])
         return SimpleNamespace(scalar_one_or_none=lambda: found, first=lambda: found)
 
@@ -220,9 +326,24 @@ def _routes(monkeypatch: pytest.MonkeyPatch, vault: _Vault, rows: dict[str, Clie
 
     monkeypatch.setattr(rehearsal.preview, "draft_release", draft_release)
     monkeypatch.setattr(rehearsal, "seed_users", seed_users)
+    retired: list[list[str]] = []
+
+    async def retire(_ctx: Any, needed: list[str]) -> None:
+        assert seeded  # whoever takes over is there first
+        retired.append(needed)
+
+    trimmed: list[Any] = []
+
+    async def trim(_ctx: Any, cast: list[dict[str, Any]]) -> None:
+        assert not seeded or len(trimmed) == len(seeded)  # before the new positions are added
+        trimmed.append(cast)
+
+    monkeypatch.setattr(rehearsal, "retire", retire)
+    monkeypatch.setattr(rehearsal, "trim", trim)
     monkeypatch.setattr(rehearsal.people, "_users", listed)
     client = rehearsing(rows["pilot-local"])
-    return SimpleNamespace(ctx=SimpleNamespace(client=client, db=vault), seeded=seeded)
+    ctx = SimpleNamespace(client=client, db=vault)
+    return SimpleNamespace(ctx=ctx, seeded=seeded, retired=retired)
 
 
 def test_the_cast_route_seeds_every_persona_with_the_test_password(
@@ -230,13 +351,38 @@ def test_the_cast_route_seeds_every_persona_with_the_test_password(
 ) -> None:
     r = _routes(monkeypatch, _Vault(), rows)
     out = asyncio.run(rehearsal.create_cast(uuid.uuid4(), r.ctx))
-    assert out == ["u.rehearsal"]  # answers every rehearsal member
+    assert out == [rehearsal.MEMBERS]  # answers every rehearsal member not retired
     [(people, kw)] = r.seeded
-    assert len(people) == 13 and kw == {"password": PASSWORD, "rehearsal": True}
-    assert asyncio.run(rehearsal.list_members(uuid.uuid4(), r.ctx)) == ["u.rehearsal"]
+    assert len(people) == 13
+    assert kw == {"password": PASSWORD, "rehearsal": True, "cast": True}
+    assert r.retired == [[p["email"] for p in people]]  # all but these (issue 529)
+    assert asyncio.run(rehearsal.list_members(uuid.uuid4(), r.ctx)) == [rehearsal.MEMBERS]
     with pytest.raises(Conflict, match="test password"):
         no_password = SimpleNamespace(client=rehearsing(rows["pilot-local"], password=None))
         asyncio.run(rehearsal.create_cast(uuid.uuid4(), no_password))
+
+
+def test_one_cast_is_made_at_a_time(
+    rows: dict[str, Client], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Greptile on #652: an older one would retire whom a newer one has just made."""
+    vault = _Vault()
+    r = _routes(monkeypatch, vault, rows)
+    asyncio.run(rehearsal.create_cast(uuid.uuid4(), r.ctx))
+    assert vault.locks == ["take", "free"]
+    vault.busy = True
+    with pytest.raises(Conflict, match="being made right now"):
+        asyncio.run(rehearsal.create_cast(uuid.uuid4(), r.ctx))
+    assert len(r.seeded) == 1 and vault.locks == ["take", "free", "take"]
+
+    async def fails(*_: Any) -> None:
+        raise Conflict("busy")
+
+    vault.busy = False
+    monkeypatch.setattr(rehearsal, "retire", fails)
+    with pytest.raises(Conflict, match="busy"):
+        asyncio.run(rehearsal.create_cast(uuid.uuid4(), r.ctx))
+    assert vault.locks[-2:] == ["take", "free"]
 
 
 def test_a_member_is_checked_against_the_draft(
@@ -269,3 +415,110 @@ def test_a_member_is_checked_against_the_draft(
         add(name="Ravi", department="legal", level=1)
     assert [e.path for e in taken.value.errors] == ["/name"]
     assert all(kw["only_new"] for _, kw in r.seeded)  # the insert decides, not a pre-check
+    assert not any(kw.get("cast") for _, kw in r.seeded) and r.retired == []  # issue 529
+
+
+def test_a_name_a_retired_member_has_says_so(
+    rows: dict[str, Client], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nobody on the list has that email: the owner couldn't tell whose it is."""
+    email = "kitchen.l1@pilot-local.rehearsal.test"
+    vault = _Vault(taken={email})
+    r = _routes(monkeypatch, vault, rows)
+    body = rehearsal.MemberIn(name="Kitchen L1", department="legal", level=1)
+    for retired, said in ((frozenset(), "pick another name"), ({email}, "the cast retired")):
+        vault.retired = retired  # type: ignore[assignment]
+        with pytest.raises(Conflict) as e:
+            asyncio.run(rehearsal.add_member(uuid.uuid4(), body, r.ctx))
+        assert e.value.errors and said in e.value.errors[0].message
+
+
+def test_who_the_cast_made_loses_the_positions_the_draft_took(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The brief's Asha keeps her email, which is her name, whatever she holds."""
+    asha, same = uuid.uuid4(), uuid.uuid4()
+    seats = [["kitchen", 1, None], ["legal", 1, None]]
+    held = [
+        SimpleNamespace(
+            id=asha, email="asha@x.test", seats=seats, roles=[["cfo", None], ["chef", "west"]]
+        ),
+        SimpleNamespace(id=same, email="legal.l1@x.test", seats=[["legal", 1, None]], roles=[]),
+    ]
+    legal = {"memberships": [{"department": "legal", "level": 1, "region": None}]}
+    cast = [
+        {"email": "Asha@x.test", **legal, "roles": ["cfo"]},
+        {"email": "legal.l1@x.test", **legal, "roles": []},
+    ]
+    did: list[tuple[str, Any]] = []
+
+    class Vault:
+        @asynccontextmanager
+        async def begin(self) -> Any:
+            yield self
+
+        connect = begin
+
+        async def execute(self, sql: object, params: dict[str, Any]) -> Any:
+            if str(sql).startswith("select 1 from app.users"):
+                assert "for update" in str(sql)
+                return None
+            if str(sql).startswith("select department"):
+                return [] if edited else [("legal", 1, None)]
+            if str(sql).startswith("select role"):
+                return [("cfo", None)]
+            if str(sql).startswith("select"):
+                assert "cast_as = 'member'" in str(sql)  # never one added by hand
+                assert params == {"e": ["asha@x.test", "legal.l1@x.test"]}
+                return SimpleNamespace(all=lambda: held)
+            did.append((str(sql).split(" where")[0], params))
+            return None
+
+    async def hand_over(_: Any, who: Any, to: Any, _by: Any, only: Any) -> int:
+        assert to is None
+        did.append(("steps", who))
+        if len(did) in busy:
+            raise reassign.Busy
+        assert only({"kitchen__L1", "kitchen__L2"}) and only({"role__chef"})
+        assert not only({"legal__L1"}) and not only({"kitchen__L1", "role__cfo"})
+        assert not only(set()) and not only({"finance__L1"})  # not through what she lost
+        return 1
+
+    async def system_user(_: Any) -> uuid.UUID:
+        return uuid.uuid4()
+
+    monkeypatch.setattr(rehearsal.delegation, "hand_over", hand_over)
+    monkeypatch.setattr(rehearsal.hooks, "_system_user", system_user)
+    ctx = SimpleNamespace(db=Vault())
+    busy: set[int] = set()
+    edited = False
+    asyncio.run(rehearsal.trim(ctx, cast))  # type: ignore[arg-type]
+    taken = [
+        ("steps", asha),  # first: a refusal leaves her positions to the next cast
+        ("delete from app.memberships", {"id": asha, "d": "kitchen", "n": 1}),
+        ("delete from app.role_holders", {"id": asha, "r": ["chef"]}),
+        ("update app.users set unsynced_since = now()", {"id": asha}),
+        ("steps", asha),  # what she claimed meanwhile; she can claim none now
+    ]
+    assert did == taken
+    # that one refused: she gets all back, so the next cast does it again
+    did.clear()
+    busy = {5}
+    with pytest.raises(reassign.Busy):
+        asyncio.run(rehearsal.trim(ctx, cast))  # type: ignore[arg-type]
+    assert did[:5] == taken
+    back = [p for sql, p in did[5:] if sql.startswith("insert into")]
+    assert [(p.get("d"), p.get("k"), p["r"]) for p in back] == [
+        ("kitchen", None, None),
+        (None, "chef", "west"),
+    ]  # what was taken, and nothing else: an admin may have changed the rest
+    did.clear()
+    edited = True  # on People, meanwhile: that stands
+    with pytest.raises(reassign.Busy):
+        asyncio.run(rehearsal.trim(ctx, cast))  # type: ignore[arg-type]
+    assert did == taken
+    did.clear()
+    busy = {1}
+    with pytest.raises(reassign.Busy):
+        asyncio.run(rehearsal.trim(ctx, cast))  # type: ignore[arg-type]
+    assert did == [("steps", asha)]

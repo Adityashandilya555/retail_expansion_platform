@@ -57,6 +57,7 @@ function Members({ clientId, workspaceCode }: { clientId: string; workspaceCode:
       queries.setQueryData(key, await must(api.POST("/owner/clients/{client_id}/rehearsal/cast", path)));
     } catch (e) {
       notifyError(message(e, "Couldn't create the cast."));
+      await queries.invalidateQueries({ queryKey: key }); // a refusal may come after some have been retired
     } finally {
       setCasting(false);
     }
@@ -78,7 +79,7 @@ function Members({ clientId, workspaceCode }: { clientId: string; workspaceCode:
           </Button>
         </Group>
       </Group>
-      <Text size="sm">The cast is one test member for each department level, region approver and role of the draft. Creating it again adds only who is missing.</Text>
+      <Text size="sm">The cast is one test member for each department level, region approver and role of the draft. Creating it again adds who is missing and retires the test members it made that the draft no longer needs; those you added stay.</Text>
       <TestPassword clientId={clientId} />
       <DataTable
         caption="Rehearsal members"
