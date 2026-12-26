@@ -1802,6 +1802,8 @@ class TaskItem:
     """A missing-details request's: the release that asked for them."""
     item_key: str | None = None
     """Tells its item from the block's others, on a later round too (issue 474, `item_key`)."""
+    business_code: str | None = None
+    """Its case's, if the viewer may see it (issue 482); only the inbox fills it."""
 
 
 def priority_label(priority: int) -> str:

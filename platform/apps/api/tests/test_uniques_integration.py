@@ -877,3 +877,67 @@ def test_a_closed_case_is_reopened_with_its_value_unless_another_took_it(world: 
     code = closed("R2")
     taker = world.start(ca_code="r2")["code"]
     assert taker in str(reopen(code, 422))
+
+
+# --- issue 482: the CA code as the business code ------------------------------------------------
+
+
+def test_the_business_code_finds_the_case_and_shows_beside_its_code(world: World) -> None:
+    """The acceptance criteria: an event with CA code CA-101 reaches the case, and while the field
+    is empty the case code is used. The setting alone makes a new release."""
+    doc = workflow()
+    doc["flows"][0]["case_code"]["field"] = "ca_code"
+    vault_sql("qsr", "update app.drafts set workflow = %s::jsonb", json.dumps(doc))
+    world.run(lambda ctx, stack: publish(ctx, stack.registry.engine(), None))
+    cache_clear()
+    try:
+        code, other = world.start(ca_code="CA-101")["code"], world.start()["code"]
+
+        async def named(ctx: ClientContext, given: str) -> str | None:
+            async with ctx.db.connect() as conn:
+                case, _ = await hooks._named(conn, given, "signed")
+            return None if case is None else case.code
+
+        for given, want in (("CA-101", code), ("ca 101", code), (other, other), ("CA-9", None)):
+            assert world.run(lambda ctx, _, g=given: named(ctx, g)) == want
+        assert world.call("asha", "GET", "/app/cases/CA-101", 200)["code"] == code
+        world.call("asha", "GET", "/app/cases/CA-9", 404)
+        listed = world.call("asha", "GET", "/app/cases", 200)
+        assert {c["code"]: c["business_code"] for c in listed} == {code: "CA-101", other: None}
+        world.task("asha", code)
+        world.task("asha", other)
+        inbox = world.call("asha", "GET", "/app/tasks", 200)
+        assert {t["case_code"]: t["business_code"] for t in inbox} == {code: "CA-101", other: None}
+        # filled in by a step: from then on it names the case
+        world.submit("asha", world.task("asha", other), values={"ca_code": "CA-9"})
+        assert world.call("asha", "GET", "/app/cases/CA-9", 200)["code"] == other
+    finally:
+        world.publish(RULES)
+        cache_clear()
+
+
+def test_a_business_code_two_cases_kept_names_neither(world: World) -> None:
+    """Shrey on #648: the owner published over the clash, so the code may mean either case."""
+    world.publish([])
+    one, two = world.start(ca_code="CA-101")["code"], world.start(ca_code="ca 101")["code"]
+    doc = workflow([RULES[0]])
+    doc["flows"][0]["case_code"]["field"] = "ca_code"
+    vault_sql("qsr", "update app.drafts set workflow = %s::jsonb", json.dumps(doc))
+    keep(world, "launch.ca", [[one, two]])
+    world.run(lambda ctx, stack: publish(ctx, stack.registry.engine(), None))
+    cache_clear()
+    try:
+
+        async def named(ctx: ClientContext) -> tuple[Any, str]:
+            async with ctx.db.connect() as conn:
+                return await hooks._named(conn, "CA-101", "signed")
+
+        assert world.run(lambda ctx, _: named(ctx)) == (None, hooks.SEVERAL)
+        found = world.call("asha", "GET", "/app/cases/CA-101", 404)
+        assert one in found["detail"] and two in found["detail"]
+        found = world.call("asha", "GET", "/app/case-code?code=CA%2F101", 404)
+        assert one in found["detail"]  # as the rule reads it, CA/101 is CA-101
+        assert world.call("asha", "GET", f"/app/case-code?code={two}", 200) == {"code": two}
+    finally:
+        world.publish(RULES)
+        cache_clear()

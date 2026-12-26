@@ -1,8 +1,9 @@
-import { Chip, Code, Group, MultiSelect, ScrollArea, Select, Stack, Tabs, Text, TextInput, VisuallyHidden } from "@mantine/core";
+import { Chip, Group, MultiSelect, ScrollArea, Select, Stack, Tabs, Text, TextInput, VisuallyHidden } from "@mantine/core";
 import { CountPill, DataTable, Num, StageTracker, StatusPill, type Column } from "@zm/ui";
 import { lazy, Suspense, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import {
+  CaseCode,
   ageStage,
   CaseStatus,
   currentStage,
@@ -283,7 +284,7 @@ export function CaseTable({ props, ui }: BlockProps) {
   const marked = [priority, "status", "code", "title"].find((key) => columns.includes(key)) ?? columns[0];
   const ownerName = all.flatMap((c) => c.statuses ?? []).find((s) => s.department === statusOf)?.name;
   const known: Record<string, Column<CaseRow>> = {
-    code: { key: "code", header: "Code", render: (c) => <Code style={{ whiteSpace: "nowrap" }}>{c.code}</Code>, sortValue: (c) => c.code },
+    code: { key: "code", header: "Code", render: (c) => <CaseCode code={c.code} business={c.business_code} />, sortValue: (c) => c.code },
     title: { key: "title", header: label, render: (c) => c.title, sortValue: (c) => c.title },
     stage: {
       key: "stage",

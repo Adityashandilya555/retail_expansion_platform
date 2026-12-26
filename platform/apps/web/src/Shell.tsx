@@ -2,12 +2,12 @@
 // pages, already filtered to this user's departments by the API.
 import { ActionIcon, Alert, Anchor, Box, Button, Center, Group, Indicator, Loader, Menu, Popover, Stack, Switch, Text, Title } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { BlocksApi, PageRenderer, casePageFor, tasksQuery } from "@zm/blocks";
+import { BlocksApi, PageRenderer, casePageFor, caseQuery, tasksQuery } from "@zm/blocks";
 import { AppFrame, ZmProvider, iconFor, setLocale } from "@zm/ui";
 import { setCaseNouns } from "./nouns";
 import { Archive as ArchiveIcon, Bell, Bot, CalendarOff, CircleAlert, FilePen, Layers, ListTree, LogOut, UsersRound, Users, Workflow as FlowIcon } from "lucide-react";
 import { lazy, Suspense, useEffect, useState, type ComponentType } from "react";
-import { Link, Navigate, Route, Routes, useNavigate, useParams } from "react-router";
+import { Link, Navigate, Route, Routes, useLocation, useNavigate, useParams } from "react-router";
 import { Team } from "./Team";
 
 import { applyPreferences, savePreferences } from "./preferences";
@@ -91,12 +91,29 @@ function codePattern(pattern: string): RegExp {
   return new RegExp(`^${source.join("")}$`);
 }
 
-/** `/app/cases/:code`: the release's `case` page for the case's flow, or the built-in one (`casePageFor`). */
+/** `/app/cases/:code`: the release's `case` page for the case's flow, or the built-in one (`casePageFor`).
+ * A link may hold the case's business code (issue 482), such as `/app/cases/CA-101`: the API knows the case, whose own link
+ * it goes to. No path of the API can hold a code with a slash (`CA/101`), so that one is asked for on its own first. */
 function CaseRoute({ ui }: { ui: AppUi }) {
   const { code = "" } = useParams();
-  // ponytail: first flow whose pattern matches; read the flow from GET /app/cases/{code} (#91) if two flows share a pattern
-  const flow = ui.flows.find((f) => codePattern(f.case_code).test(code));
-  if (!flow) return <NotFound />;
+  const { search, hash } = useLocation();
+  const slashed = code.includes("/");
+  const link = useQuery({
+    queryKey: ["app", "case-code", code],
+    enabled: slashed,
+    queryFn: async () => {
+      const { data, response } = await api.GET("/app/case-code", { params: { query: { code } } });
+      if (!data) throw new Error(`GET /app/case-code answered ${response.status}`);
+      return data;
+    },
+  });
+  const found = useQuery({ ...caseQuery(api, code), enabled: !slashed }); // the same request as the page's blocks
+  const own = slashed ? link.data?.code : found.data?.code;
+  if (own !== undefined && own !== code) return <Navigate replace to={{ pathname: `/app/cases/${encodeURIComponent(own)}`, search, hash }} />;
+  if (slashed) return link.isPending ? <Loader aria-label="Loading the case" /> : <NotFound />;
+  // until the case is here, the first flow whose pattern its code matches
+  const flow = ui.flows.find((f) => f.key === found.data?.flow) ?? ui.flows.find((f) => codePattern(f.case_code).test(code));
+  if (!flow) return found.isPending ? <Loader aria-label="Loading the case" /> : <NotFound />;
   const page = casePageFor(ui.pages, flow.key);
   return <PageRenderer key={code} page={page} ui={ui} />;
 }

@@ -137,7 +137,7 @@ from zm_schema.models import (
     enough_words,
 )
 from zm_schema.subflows import flat_stage_models
-from zm_schema.uniques import UNIQUE_TYPES
+from zm_schema.uniques import CODE_TYPES, UNIQUE_TYPES, keeps_codes
 
 EVENT_TYPES = {
     "text",
@@ -3607,6 +3607,19 @@ def semantic_errors(
                 err(join(pp, "table.rule"), msg)
 
     for i, flow in enumerate(doc.flows):
+        if (named := flow.case_code.field) is not None:  # issue 482
+            at, of = join("flows", i, "case_code.field"), doc.fields.get(named)
+            binding = [
+                *flow.unique,
+                *(r for f in doc.flows for r in f.unique if flow.key in r.across),
+            ]
+            if of is None:
+                err(at, f"unknown field '{named}'")
+            elif of.type not in CODE_TYPES:
+                err(at, f"'{named}' is a {of.type} field: a business code is a text or a number")
+            elif not any(keeps_codes(r.fields, r.on_clash, named) for r in binding):
+                err(at, f"two cases could share a code: give '{flow.key}' a unique rule on"
+                        f" '{named}' alone that refuses clashes")  # fmt: skip
         for ri, rule in enumerate(flow.unique):
             rp = join("flows", i, "unique", ri)
             if any(r.key == rule.key for r in flow.unique[:ri]):

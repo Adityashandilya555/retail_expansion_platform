@@ -1598,6 +1598,19 @@
         "title": "CandidatesOut",
         "type": "object"
       },
+      "CaseCodeOut": {
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code"
+        ],
+        "title": "CaseCodeOut",
+        "type": "object"
+      },
       "CaseDetail": {
         "properties": {
           "archived": {
@@ -1610,6 +1623,18 @@
               }
             ],
             "description": "Set while the case is archived (issue 555): it is in no list, and nothing of it can be done\nuntil it is restored."
+          },
+          "business_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its business code (issue 482), e.g. its CA code, to show beside `code`; null until that field\nis filled, or when the user may not see it.",
+            "title": "Business Code"
           },
           "can_archive": {
             "default": false,
@@ -2045,6 +2070,18 @@
       },
       "CaseRow": {
         "properties": {
+          "business_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its business code (issue 482), e.g. its CA code, to show beside `code`; null until that field\nis filled, or when the user may not see it.",
+            "title": "Business Code"
+          },
           "code": {
             "title": "Code",
             "type": "string"
@@ -8553,6 +8590,18 @@
             "description": "Whom it is asked of, e.g. \"Legal \u00b7 L1\"; null: nobody can fill it in now.",
             "title": "Asked"
           },
+          "business_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The case's business code (issue 482), if you may see that field.",
+            "title": "Business Code"
+          },
           "case_code": {
             "title": "Case Code",
             "type": "string"
@@ -14429,6 +14478,18 @@
             "description": "Who holds it, by name (S3-34).",
             "title": "Assignee Name"
           },
+          "business_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The case's business code (issue 482), e.g. its CA code, beside `case_code`; null until it is\nfilled, or when the user may not see that field.",
+            "title": "Business Code"
+          },
           "case_code": {
             "title": "Case Code",
             "type": "string"
@@ -14583,6 +14644,18 @@
             ],
             "description": "Who holds it, by name (S3-34).",
             "title": "Assignee Name"
+          },
+          "business_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The case's business code (issue 482), e.g. its CA code, beside `case_code`; null until it is\nfilled, or when the user may not see that field.",
+            "title": "Business Code"
           },
           "can_take": {
             "default": false,
@@ -18931,6 +19004,51 @@
         ]
       }
     },
+    "/app/case-code": {
+      "get": {
+        "description": "The case a code names, by its case code or its business code (issue 482), as\n`GET /cases/{code}` finds it: for a code with a `/`, which no path can hold. 404 likewise.",
+        "operationId": "find_case_app_case_code_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "maxLength": 200,
+              "minLength": 1,
+              "title": "Code",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CaseCodeOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Find Case",
+        "tags": [
+          "app"
+        ]
+      }
+    },
     "/app/cases": {
       "get": {
         "description": "Every case of the client (newest first, up to 500) with its stage states. `status` is the\nlifecycle; `status_key` a business status of the flow (S3-33): the case's main one, or with\n`status_of` that department's (`*`: any department's, issue 465). Under a preview token (#42):\nmock cases of the draft (S3-42).",
@@ -19118,7 +19236,7 @@
     },
     "/app/cases/{code}": {
       "get": {
-        "description": "One case: its stages with times, values by section, open tasks, decisions and activity.",
+        "description": "One case: its stages with times, values by section, open tasks, decisions and activity.\n`code` is its case code, or its business code (issue 482): the answer has the case code.",
         "operationId": "get_case_app_cases__code__get",
         "parameters": [
           {

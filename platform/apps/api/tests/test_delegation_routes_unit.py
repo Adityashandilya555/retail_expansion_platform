@@ -1,6 +1,7 @@
 """#232's routes: each calls its service as the signed-in user and answers its shape."""
 
 import uuid
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -8,7 +9,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from zm_api import delegation, reassign, returned, step_drafts, tasks
+from zm_api import business_codes, delegation, reassign, returned, step_drafts, tasks
 from zm_api.context import Resolver
 from zm_api.main import create_app
 from zm_api.registry import Client
@@ -144,11 +145,16 @@ def test_a_delegates_submit_answers_resolved_and_the_team_lists_open_steps(
     async def team(ctx: Any, uid: Any) -> list[delegation.TeamTask]:
         return [delegation.TeamTask(item, 48)]
 
+    async def coded(_ctx: Any, _uid: Any, items: list[tasks.TaskItem]) -> list[tasks.TaskItem]:
+        return [replace(i, business_code="CA-101") for i in items]  # issue 482
+
     monkeypatch.setattr(delegation, "team_tasks", team)
+    monkeypatch.setattr(business_codes, "on_tasks", coded)
     listed = api.get("/app/team/tasks", headers=bearer(token())).json()
     assert [(t["id"], t["assignee_name"], t["age_hours"], t["stage"]) for t in listed] == [
         ("t1", "Bob", 48, "pay")
     ]
+    assert listed[0]["business_code"] == "CA-101"
 
 
 def test_the_away_window_routes(api: Any, monkeypatch: pytest.MonkeyPatch) -> None:

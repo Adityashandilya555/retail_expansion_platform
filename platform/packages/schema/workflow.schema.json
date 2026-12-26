@@ -1201,6 +1201,18 @@
           "description": "e.g. `MX-{seq:4}`; must contain `{seq:N}`.",
           "pattern": "\\{seq:[1-9]\\}",
           "type": "string"
+        },
+        "field": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A field whose value is the case's business code, e.g. its CA code (issue 482): it shows\nbeside the case code once it is filled, and an event or a link finds the case by either. A\n`unique` rule on that field alone, which refuses clashes, keeps two cases from sharing one."
         }
       },
       "required": [
@@ -2263,7 +2275,7 @@
           "type": "string"
         },
         "case_code_from": {
-          "description": "Where the case code is in the payload.",
+          "description": "Where the case code is in the payload; its business code (`case_code.field`) finds it too.",
           "maxLength": 200,
           "pattern": "^[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+)*$",
           "type": "string"
