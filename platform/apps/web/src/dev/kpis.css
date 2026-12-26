@@ -53,3 +53,9 @@
     position: static;
   }
 }
+[data-mantine-color-scheme="light"] .dev-tones {
+  color-scheme: light;
+}
+[data-mantine-color-scheme="dark"] .dev-tones {
+  color-scheme: dark;
+}

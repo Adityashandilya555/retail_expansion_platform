@@ -21,6 +21,13 @@
   text-align: start;
   overflow: hidden;
 }
+/* The tones are light-dark() pairs: they follow the look's scheme, whatever scheme the page around it is drawn in. */
+[data-mantine-color-scheme="light"] .zm-kpi {
+  color-scheme: light;
+}
+[data-mantine-color-scheme="dark"] .zm-kpi {
+  color-scheme: dark;
+}
 .zm-kpi:not([data-tone="plain"]) {
   background: var(--k-bg);
 }
