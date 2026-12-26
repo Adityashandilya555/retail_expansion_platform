@@ -4,5 +4,5 @@
     "outDir": "dist/types",
     "types": ["vite/client"]
   },
-  "include": ["manifest.schema.json", "src", "layouts", "layouts/**/*.json", "blocks", "blocks/**/*.json", "kpis", "kpis/*.json", "vitest.config.ts"]
+  "include": ["manifest.schema.json", "src", "layouts", "layouts/**/*.json", "blocks", "blocks/**/*.json", "kpis", "kpis/*.json", "library", "library/**/*.json", "vitest.config.ts"]
 }

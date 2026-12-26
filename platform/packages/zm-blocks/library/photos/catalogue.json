@@ -1,0 +1,1468 @@
+{
+ "version": 1,
+ "cities": [
+  {
+   "key": "mumbai",
+   "name": "Mumbai",
+   "also": [
+    "Bombay"
+   ],
+   "state": "Maharashtra",
+   "tier": 1,
+   "cover": "mumbai/landmark",
+   "photos": [
+    {
+     "key": "mumbai/landmark",
+     "kind": "landmark",
+     "shows": "The Gateway of India from the sea",
+     "focus": [
+      62,
+      50
+     ],
+     "file": "mumbai--landmark.webp"
+    },
+    {
+     "key": "mumbai/street",
+     "kind": "street",
+     "shows": "The BMC building in the rain",
+     "focus": [
+      50,
+      34
+     ],
+     "file": "mumbai--street.webp"
+    },
+    {
+     "key": "mumbai/cafe",
+     "kind": "cafe",
+     "shows": "Tamping espresso",
+     "focus": [
+      50,
+      50
+     ],
+     "file": "mumbai--cafe.webp"
+    }
+   ]
+  },
+  {
+   "key": "delhi",
+   "name": "Delhi",
+   "also": [
+    "New Delhi"
+   ],
+   "state": "Delhi",
+   "tier": 1,
+   "cover": "delhi/landmark",
+   "photos": [
+    {
+     "key": "delhi/landmark",
+     "kind": "landmark",
+     "shows": "The Red Fort",
+     "focus": [
+      82,
+      50
+     ],
+     "file": "delhi--landmark.webp"
+    },
+    {
+     "key": "delhi/landmark-2",
+     "kind": "landmark",
+     "shows": "India Gate at dusk",
+     "focus": [
+      50,
+      45
+     ],
+     "file": "delhi--landmark-2.webp"
+    },
+    {
+     "key": "delhi/landmark-3",
+     "kind": "landmark",
+     "shows": "Qutub Minar",
+     "focus": [
+      42,
+      40
+     ],
+     "file": "delhi--landmark-3.webp"
+    }
+   ]
+  },
+  {
+   "key": "bengaluru",
+   "name": "Bengaluru",
+   "also": [
+    "Bangalore"
+   ],
+   "state": "Karnataka",
+   "tier": 1,
+   "cover": "bengaluru/landmark",
+   "photos": [
+    {
+     "key": "bengaluru/landmark",
+     "kind": "landmark",
+     "shows": "Vidhana Soudha",
+     "focus": [
+      78,
+      50
+     ],
+     "file": "bengaluru--landmark.webp"
+    },
+    {
+     "key": "bengaluru/street",
+     "kind": "street",
+     "shows": "A street with scooters and autos",
+     "focus": [
+      50,
+      60
+     ],
+     "file": "bengaluru--street.webp"
+    },
+    {
+     "key": "bengaluru/cafe",
+     "kind": "cafe",
+     "shows": "A café on Church Street",
+     "focus": [
+      50,
+      60
+     ],
+     "file": "bengaluru--cafe.webp"
+    }
+   ]
+  },
+  {
+   "key": "hyderabad",
+   "name": "Hyderabad",
+   "also": [
+    "Secunderabad"
+   ],
+   "state": "Telangana",
+   "tier": 1,
+   "cover": "hyderabad/landmark",
+   "photos": [
+    {
+     "key": "hyderabad/landmark",
+     "kind": "landmark",
+     "shows": "Charminar under a blue sky",
+     "focus": [
+      50,
+      78
+     ],
+     "file": "hyderabad--landmark.webp"
+    },
+    {
+     "key": "hyderabad/street",
+     "kind": "street",
+     "shows": "The market at Charminar",
+     "focus": [
+      50,
+      60
+     ],
+     "file": "hyderabad--street.webp"
+    }
+   ]
+  },
+  {
+   "key": "chennai",
+   "name": "Chennai",
+   "also": [
+    "Madras"
+   ],
+   "state": "Tamil Nadu",
+   "tier": 1,
+   "cover": "chennai/landmark",
+   "photos": [
+    {
+     "key": "chennai/landmark",
+     "kind": "landmark",
+     "shows": "Chennai Central station",
+     "focus": [
+      72,
+      45
+     ],
+     "file": "chennai--landmark.webp"
+    },
+    {
+     "key": "chennai/street",
+     "kind": "street",
+     "shows": "A shopping street",
+     "focus": [
+      50,
+      60
+     ],
+     "file": "chennai--street.webp"
+    },
+    {
+     "key": "chennai/cafe",
+     "kind": "cafe",
+     "shows": "Coffee and a cookie",
+     "focus": [
+      50,
+      50
+     ],
+     "file": "chennai--cafe.webp"
+    }
+   ]
+  },
+  {
+   "key": "kolkata",
+   "name": "Kolkata",
+   "also": [
+    "Calcutta"
+   ],
+   "state": "West Bengal",
+   "tier": 1,
+   "cover": "kolkata/landmark",
+   "photos": [
+    {
+     "key": "kolkata/landmark",
+     "kind": "landmark",
+     "shows": "Victoria Memorial at dusk",
+     "focus": [
+      38,
+      50
+     ],
+     "file": "kolkata--landmark.webp"
+    },
+    {
+     "key": "kolkata/street",
+     "kind": "street",
+     "shows": "A yellow tram at the depot",
+     "focus": [
+      45,
+      55
+     ],
+     "file": "kolkata--street.webp"
+    },
+    {
+     "key": "kolkata/cafe",
+     "kind": "cafe",
+     "shows": "Café tables by the window",
+     "focus": [
+      45,
+      50
+     ],
+     "file": "kolkata--cafe.webp"
+    }
+   ]
+  },
+  {
+   "key": "ahmedabad",
+   "name": "Ahmedabad",
+   "also": [
+    "Amdavad"
+   ],
+   "state": "Gujarat",
+   "tier": 1,
+   "cover": "ahmedabad/landmark",
+   "photos": [
+    {
+     "key": "ahmedabad/landmark",
+     "kind": "landmark",
+     "shows": "Atal footbridge on the Sabarmati",
+     "focus": [
+      60,
+      50
+     ],
+     "file": "ahmedabad--landmark.webp"
+    }
+   ]
+  },
+  {
+   "key": "pune",
+   "name": "Pune",
+   "also": [
+    "Poona"
+   ],
+   "state": "Maharashtra",
+   "tier": 1,
+   "cover": "pune/street",
+   "photos": [
+    {
+     "key": "pune/street",
+     "kind": "street",
+     "shows": "MG Road under its trees",
+     "focus": [
+      50,
+      60
+     ],
+     "file": "pune--street.webp"
+    },
+    {
+     "key": "pune/landmark",
+     "kind": "landmark",
+     "shows": "Shaniwar Wada gateway",
+     "focus": [
+      50,
+      60
+     ],
+     "file": "pune--landmark.webp"
+    },
+    {
+     "key": "pune/cafe",
+     "kind": "cafe",
+     "shows": "A café interior",
+     "focus": [
+      50,
+      60
+     ],
+     "file": "pune--cafe.webp"
+    }
+   ]
+  },
+  {
+   "key": "gurugram",
+   "name": "Gurugram",
+   "also": [
+    "Gurgaon"
+   ],
+   "state": "Haryana",
+   "tier": 2,
+   "cover": "gurugram/skyline",
+   "photos": [
+    {
+     "key": "gurugram/skyline",
+     "kind": "skyline",
+     "shows": "The skyline at sunset",
+     "focus": [
+      56,
+      60
+     ],
+     "file": "gurugram--skyline.webp"
+    },
+    {
+     "key": "gurugram/street",
+     "kind": "street",
+     "shows": "The road beside the towers",
+     "focus": [
+      60,
+      40
+     ],
+     "file": "gurugram--street.webp"
+    },
+    {
+     "key": "gurugram/cafe",
+     "kind": "cafe",
+     "shows": "A café on Golf Course Road",
+     "focus": [
+      50,
+      60
+     ],
+     "file": "gurugram--cafe.webp"
+    }
+   ]
+  },
+  {
+   "key": "noida",
+   "name": "Noida",
+   "also": [],
+   "state": "Uttar Pradesh",
+   "tier": 2,
+   "cover": "noida/skyline",
+   "photos": [
+    {
+     "key": "noida/skyline",
+     "kind": "skyline",
+     "shows": "The city from above",
+     "focus": [
+      50,
+      70
+     ],
+     "file": "noida--skyline.webp"
+    }
+   ]
+  },
+  {
+   "key": "navi-mumbai",
+   "name": "Navi Mumbai",
+   "also": [
+    "Vashi",
+    "Nerul"
+   ],
+   "state": "Maharashtra",
+   "tier": 2,
+   "cover": "navi-mumbai/skyline",
+   "photos": [
+    {
+     "key": "navi-mumbai/skyline",
+     "kind": "skyline",
+     "shows": "Towers at Nerul",
+     "focus": [
+      60,
+      65
+     ],
+     "file": "navi-mumbai--skyline.webp"
+    }
+   ]
+  },
+  {
+   "key": "jaipur",
+   "name": "Jaipur",
+   "also": [],
+   "state": "Rajasthan",
+   "tier": 2,
+   "cover": "jaipur/landmark",
+   "photos": [
+    {
+     "key": "jaipur/landmark",
+     "kind": "landmark",
+     "shows": "Hawa Mahal",
+     "focus": [
+      50,
+      50
+     ],
+     "file": "jaipur--landmark.webp"
+    }
+   ]
+  },
+  {
+   "key": "chandigarh",
+   "name": "Chandigarh",
+   "also": [
+    "Tricity"
+   ],
+   "state": "Chandigarh",
+   "tier": 2,
+   "cover": "chandigarh/landmark",
+   "photos": [
+    {
+     "key": "chandigarh/landmark",
+     "kind": "landmark",
+     "shows": "Palace of Assembly",
+     "focus": [
+      55,
+      45
+     ],
+     "file": "chandigarh--landmark.webp"
+    },
+    {
+     "key": "chandigarh/landmark-2",
+     "kind": "landmark",
+     "shows": "The Rock Garden",
+     "focus": [
+      50,
+      50
+     ],
+     "file": "chandigarh--landmark-2.webp"
+    }
+   ]
+  },
+  {
+   "key": "lucknow",
+   "name": "Lucknow",
+   "also": [],
+   "state": "Uttar Pradesh",
+   "tier": 2,
+   "cover": "lucknow/landmark",
+   "photos": [
+    {
+     "key": "lucknow/landmark",
+     "kind": "landmark",
+     "shows": "Rumi Darwaza",
+     "focus": [
+      58,
+      50
+     ],
+     "file": "lucknow--landmark.webp"
+    }
+   ]
+  },
+  {
+   "key": "kochi",
+   "name": "Kochi",
+   "also": [
+    "Cochin",
+    "Ernakulam"
+   ],
+   "state": "Kerala",
+   "tier": 2,
+   "cover": "kochi/water",
+   "photos": [
+    {
+     "key": "kochi/water",
+     "kind": "water",
+     "shows": "Fishing nets at dusk",
+     "focus": [
+      60,
+      45
+     ],
+     "file": "kochi--water.webp"
+    }
+   ]
+  },
+  {
+   "key": "indore",
+   "name": "Indore",
+   "also": [],
+   "state": "Madhya Pradesh",
+   "tier": 2,
+   "cover": "indore/landmark",
+   "photos": [
+    {
+     "key": "indore/landmark",
+     "kind": "landmark",
+     "shows": "Gandhi Hall",
+     "focus": [
+      50,
+      55
+     ],
+     "file": "indore--landmark.webp"
+    }
+   ]
+  },
+  {
+   "key": "surat",
+   "name": "Surat",
+   "also": [],
+   "state": "Gujarat",
+   "tier": 2,
+   "cover": "surat/landmark",
+   "photos": [
+    {
+     "key": "surat/landmark",
+     "kind": "landmark",
+     "shows": "A heritage house by the Tapi",
+     "focus": [
+      50,
+      55
+     ],
+     "file": "surat--landmark.webp"
+    }
+   ]
+  },
+  {
+   "key": "vadodara",
+   "name": "Vadodara",
+   "also": [
+    "Baroda"
+   ],
+   "state": "Gujarat",
+   "tier": 2,
+   "cover": "vadodara/landmark",
+   "photos": [
+    {
+     "key": "vadodara/landmark",
+     "kind": "landmark",
+     "shows": "Laxmi Vilas Palace",
+     "focus": [
+      55,
+      45
+     ],
+     "file": "vadodara--landmark.webp"
+    }
+   ]
+  },
+  {
+   "key": "nagpur",
+   "name": "Nagpur",
+   "also": [],
+   "state": "Maharashtra",
+   "tier": 2,
+   "cover": "nagpur/water",
+   "photos": [
+    {
+     "key": "nagpur/water",
+     "kind": "water",
+     "shows": "Ambazari Lake",
+     "focus": [
+      70,
+      50
+     ],
+     "file": "nagpur--water.webp"
+    }
+   ]
+  },
+  {
+   "key": "coimbatore",
+   "name": "Coimbatore",
+   "also": [
+    "Kovai"
+   ],
+   "state": "Tamil Nadu",
+   "tier": 2,
+   "cover": "coimbatore/landmark",
+   "photos": [
+    {
+     "key": "coimbatore/landmark",
+     "kind": "landmark",
+     "shows": "The Adiyogi statue",
+     "focus": [
+      50,
+      55
+     ],
+     "file": "coimbatore--landmark.webp"
+    }
+   ]
+  },
+  {
+   "key": "visakhapatnam",
+   "name": "Visakhapatnam",
+   "also": [
+    "Vizag"
+   ],
+   "state": "Andhra Pradesh",
+   "tier": 2,
+   "cover": "visakhapatnam/skyline",
+   "photos": [
+    {
+     "key": "visakhapatnam/skyline",
+     "kind": "skyline",
+     "shows": "The port and the city",
+     "focus": [
+      60,
+      55
+     ],
+     "file": "visakhapatnam--skyline.webp"
+    }
+   ]
+  },
+  {
+   "key": "thiruvananthapuram",
+   "name": "Thiruvananthapuram",
+   "also": [
+    "Trivandrum"
+   ],
+   "state": "Kerala",
+   "tier": 2,
+   "cover": "thiruvananthapuram/landmark",
+   "photos": [
+    {
+     "key": "thiruvananthapuram/landmark",
+     "kind": "landmark",
+     "shows": "Padmanabhaswamy Temple at night",
+     "focus": [
+      60,
+      55
+     ],
+     "file": "thiruvananthapuram--landmark.webp"
+    }
+   ]
+  },
+  {
+   "key": "mysuru",
+   "name": "Mysuru",
+   "also": [
+    "Mysore"
+   ],
+   "state": "Karnataka",
+   "tier": 2,
+   "cover": "mysuru/landmark",
+   "photos": [
+    {
+     "key": "mysuru/landmark",
+     "kind": "landmark",
+     "shows": "Mysore Palace",
+     "focus": [
+      50,
+      45
+     ],
+     "file": "mysuru--landmark.webp"
+    }
+   ]
+  },
+  {
+   "key": "bhopal",
+   "name": "Bhopal",
+   "also": [],
+   "state": "Madhya Pradesh",
+   "tier": 2,
+   "cover": "bhopal/landmark",
+   "photos": [
+    {
+     "key": "bhopal/landmark",
+     "kind": "landmark",
+     "shows": "Taj-ul-Masajid",
+     "focus": [
+      50,
+      55
+     ],
+     "file": "bhopal--landmark.webp"
+    }
+   ]
+  },
+  {
+   "key": "bhubaneswar",
+   "name": "Bhubaneswar",
+   "also": [],
+   "state": "Odisha",
+   "tier": 2,
+   "cover": "bhubaneswar/landmark",
+   "photos": [
+    {
+     "key": "bhubaneswar/landmark",
+     "kind": "landmark",
+     "shows": "A Kalinga temple",
+     "focus": [
+      60,
+      45
+     ],
+     "file": "bhubaneswar--landmark.webp"
+    }
+   ]
+  },
+  {
+   "key": "guwahati",
+   "name": "Guwahati",
+   "also": [
+    "Gauhati"
+   ],
+   "state": "Assam",
+   "tier": 2,
+   "cover": "guwahati/water",
+   "photos": [
+    {
+     "key": "guwahati/water",
+     "kind": "water",
+     "shows": "The city and the Brahmaputra",
+     "focus": [
+      50,
+      60
+     ],
+     "file": "guwahati--water.webp"
+    }
+   ]
+  },
+  {
+   "key": "dehradun",
+   "name": "Dehradun",
+   "also": [],
+   "state": "Uttarakhand",
+   "tier": 2,
+   "cover": "dehradun/landmark",
+   "photos": [
+    {
+     "key": "dehradun/landmark",
+     "kind": "landmark",
+     "shows": "Forest Research Institute",
+     "focus": [
+      50,
+      60
+     ],
+     "file": "dehradun--landmark.webp"
+    }
+   ]
+  },
+  {
+   "key": "mangaluru",
+   "name": "Mangaluru",
+   "also": [
+    "Mangalore"
+   ],
+   "state": "Karnataka",
+   "tier": 2,
+   "cover": "mangaluru/water",
+   "photos": [
+    {
+     "key": "mangaluru/water",
+     "kind": "water",
+     "shows": "The waterfront",
+     "focus": [
+      50,
+      60
+     ],
+     "file": "mangaluru--water.webp"
+    }
+   ]
+  },
+  {
+   "key": "nashik",
+   "name": "Nashik",
+   "also": [
+    "Nasik"
+   ],
+   "state": "Maharashtra",
+   "tier": 2,
+   "cover": "nashik/water",
+   "photos": [
+    {
+     "key": "nashik/water",
+     "kind": "water",
+     "shows": "The Godavari ghats",
+     "focus": [
+      45,
+      60
+     ],
+     "file": "nashik--water.webp"
+    }
+   ]
+  },
+  {
+   "key": "amritsar",
+   "name": "Amritsar",
+   "also": [],
+   "state": "Punjab",
+   "tier": 2,
+   "cover": "amritsar/landmark",
+   "photos": [
+    {
+     "key": "amritsar/landmark",
+     "kind": "landmark",
+     "shows": "The Golden Temple",
+     "focus": [
+      70,
+      55
+     ],
+     "file": "amritsar--landmark.webp"
+    }
+   ]
+  },
+  {
+   "key": "agra",
+   "name": "Agra",
+   "also": [],
+   "state": "Uttar Pradesh",
+   "tier": 2,
+   "cover": "agra/landmark",
+   "photos": [
+    {
+     "key": "agra/landmark",
+     "kind": "landmark",
+     "shows": "The Taj Mahal at golden hour",
+     "focus": [
+      50,
+      45
+     ],
+     "file": "agra--landmark.webp"
+    }
+   ]
+  },
+  {
+   "key": "madurai",
+   "name": "Madurai",
+   "also": [],
+   "state": "Tamil Nadu",
+   "tier": 2,
+   "cover": "madurai/landmark",
+   "photos": [
+    {
+     "key": "madurai/landmark",
+     "kind": "landmark",
+     "shows": "Meenakshi Temple gopuram",
+     "focus": [
+      50,
+      45
+     ],
+     "file": "madurai--landmark.webp"
+    }
+   ]
+  },
+  {
+   "key": "puducherry",
+   "name": "Puducherry",
+   "also": [
+    "Pondicherry"
+   ],
+   "state": "Puducherry",
+   "tier": 2,
+   "cover": "puducherry/water",
+   "photos": [
+    {
+     "key": "puducherry/water",
+     "kind": "water",
+     "shows": "The seafront from above",
+     "focus": [
+      45,
+      55
+     ],
+     "file": "puducherry--water.webp"
+    }
+   ]
+  },
+  {
+   "key": "srinagar",
+   "name": "Srinagar",
+   "also": [],
+   "state": "Jammu and Kashmir",
+   "tier": 2,
+   "cover": "srinagar/water",
+   "photos": [
+    {
+     "key": "srinagar/water",
+     "kind": "water",
+     "shows": "Shikaras on Dal Lake",
+     "focus": [
+      50,
+      60
+     ],
+     "file": "srinagar--water.webp"
+    }
+   ]
+  },
+  {
+   "key": "warangal",
+   "name": "Warangal",
+   "also": [],
+   "state": "Telangana",
+   "tier": 2,
+   "cover": "warangal/water",
+   "photos": [
+    {
+     "key": "warangal/water",
+     "kind": "water",
+     "shows": "Bhadrakali Lake",
+     "focus": [
+      50,
+      60
+     ],
+     "file": "warangal--water.webp"
+    }
+   ]
+  },
+  {
+   "key": "ranchi",
+   "name": "Ranchi",
+   "also": [],
+   "state": "Jharkhand",
+   "tier": 2,
+   "cover": "ranchi/water",
+   "photos": [
+    {
+     "key": "ranchi/water",
+     "kind": "water",
+     "shows": "A waterfall near the city",
+     "focus": [
+      50,
+      50
+     ],
+     "file": "ranchi--water.webp"
+    }
+   ]
+  },
+  {
+   "key": "varanasi",
+   "name": "Varanasi",
+   "also": [
+    "Banaras",
+    "Kashi"
+   ],
+   "state": "Uttar Pradesh",
+   "tier": 2,
+   "cover": "varanasi/water",
+   "photos": [
+    {
+     "key": "varanasi/water",
+     "kind": "water",
+     "shows": "Boats at the ghats",
+     "focus": [
+      50,
+      62
+     ],
+     "file": "varanasi--water.webp"
+    }
+   ]
+  },
+  {
+   "key": "jodhpur",
+   "name": "Jodhpur",
+   "also": [],
+   "state": "Rajasthan",
+   "tier": 2,
+   "cover": "jodhpur/landmark",
+   "photos": [
+    {
+     "key": "jodhpur/landmark",
+     "kind": "landmark",
+     "shows": "Mehrangarh Fort over the blue houses",
+     "focus": [
+      50,
+      65
+     ],
+     "file": "jodhpur--landmark.webp"
+    }
+   ]
+  },
+  {
+   "key": "chhatrapati-sambhajinagar",
+   "name": "Chhatrapati Sambhajinagar",
+   "also": [
+    "Aurangabad"
+   ],
+   "state": "Maharashtra",
+   "tier": 2,
+   "cover": "chhatrapati-sambhajinagar/landmark",
+   "photos": [
+    {
+     "key": "chhatrapati-sambhajinagar/landmark",
+     "kind": "landmark",
+     "shows": "Bibi Ka Maqbara",
+     "focus": [
+      50,
+      45
+     ],
+     "file": "chhatrapati-sambhajinagar--landmark.webp"
+    },
+    {
+     "key": "chhatrapati-sambhajinagar/landmark-2",
+     "kind": "landmark",
+     "shows": "Bibi Ka Maqbara behind the flowers",
+     "focus": [
+      40,
+      45
+     ],
+     "file": "chhatrapati-sambhajinagar--landmark-2.webp"
+    }
+   ]
+  },
+  {
+   "key": "kozhikode",
+   "name": "Kozhikode",
+   "also": [
+    "Calicut"
+   ],
+   "state": "Kerala",
+   "tier": 2,
+   "cover": "kozhikode/water",
+   "photos": [
+    {
+     "key": "kozhikode/water",
+     "kind": "water",
+     "shows": "The beach road from above",
+     "focus": [
+      55,
+      45
+     ],
+     "file": "kozhikode--water.webp"
+    }
+   ]
+  },
+  {
+   "key": "shimla",
+   "name": "Shimla",
+   "also": [],
+   "state": "Himachal Pradesh",
+   "tier": 2,
+   "cover": "shimla/skyline",
+   "photos": [
+    {
+     "key": "shimla/skyline",
+     "kind": "skyline",
+     "shows": "Houses on the hillside",
+     "focus": [
+      50,
+      62
+     ],
+     "file": "shimla--skyline.webp"
+    }
+   ]
+  },
+  {
+   "key": "thanjavur",
+   "name": "Thanjavur",
+   "also": [
+    "Tanjore"
+   ],
+   "state": "Tamil Nadu",
+   "tier": 2,
+   "cover": "thanjavur/landmark",
+   "photos": [
+    {
+     "key": "thanjavur/landmark",
+     "kind": "landmark",
+     "shows": "Brihadeeswara Temple",
+     "focus": [
+      42,
+      50
+     ],
+     "file": "thanjavur--landmark.webp"
+    }
+   ]
+  },
+  {
+   "key": "prayagraj",
+   "name": "Prayagraj",
+   "also": [
+    "Allahabad"
+   ],
+   "state": "Uttar Pradesh",
+   "tier": 2,
+   "cover": "prayagraj/landmark",
+   "photos": [
+    {
+     "key": "prayagraj/landmark",
+     "kind": "landmark",
+     "shows": "The New Yamuna Bridge",
+     "focus": [
+      50,
+      45
+     ],
+     "file": "prayagraj--landmark.webp"
+    }
+   ]
+  },
+  {
+   "key": "bikaner",
+   "name": "Bikaner",
+   "also": [],
+   "state": "Rajasthan",
+   "tier": 2,
+   "cover": "bikaner/landmark",
+   "photos": [
+    {
+     "key": "bikaner/landmark",
+     "kind": "landmark",
+     "shows": "Carved sandstone at the fort",
+     "focus": [
+      60,
+      50
+     ],
+     "file": "bikaner--landmark.webp"
+    },
+    {
+     "key": "bikaner/landmark-2",
+     "kind": "landmark",
+     "shows": "A tower at the fort",
+     "focus": [
+      50,
+      35
+     ],
+     "file": "bikaner--landmark-2.webp"
+    }
+   ]
+  },
+  {
+   "key": "ajmer",
+   "name": "Ajmer",
+   "also": [],
+   "state": "Rajasthan",
+   "tier": 2,
+   "cover": "ajmer/landmark",
+   "photos": [
+    {
+     "key": "ajmer/landmark",
+     "kind": "landmark",
+     "shows": "Taragarh Fort above the city",
+     "focus": [
+      60,
+      55
+     ],
+     "file": "ajmer--landmark.webp"
+    }
+   ]
+  },
+  {
+   "key": "kollam",
+   "name": "Kollam",
+   "also": [
+    "Quilon"
+   ],
+   "state": "Kerala",
+   "tier": 2,
+   "cover": "kollam/water",
+   "photos": [
+    {
+     "key": "kollam/water",
+     "kind": "water",
+     "shows": "A houseboat on the backwaters",
+     "focus": [
+      45,
+      65
+     ],
+     "file": "kollam--water.webp"
+    }
+   ]
+  },
+  {
+   "key": "thrissur",
+   "name": "Thrissur",
+   "also": [
+    "Trichur"
+   ],
+   "state": "Kerala",
+   "tier": 2,
+   "cover": "thrissur/landmark",
+   "photos": [
+    {
+     "key": "thrissur/landmark",
+     "kind": "landmark",
+     "shows": "Elephants at the temple festival",
+     "focus": [
+      50,
+      50
+     ],
+     "file": "thrissur--landmark.webp"
+    }
+   ]
+  },
+  {
+   "key": "ludhiana",
+   "name": "Ludhiana",
+   "also": [],
+   "state": "Punjab",
+   "tier": 2,
+   "cover": "ludhiana/landmark",
+   "photos": [
+    {
+     "key": "ludhiana/landmark",
+     "kind": "landmark",
+     "shows": "The clock tower",
+     "focus": [
+      50,
+      42
+     ],
+     "file": "ludhiana--landmark.webp"
+    }
+   ]
+  },
+  {
+   "key": "udaipur",
+   "name": "Udaipur",
+   "also": [],
+   "state": "Rajasthan",
+   "tier": 3,
+   "cover": "udaipur/landmark",
+   "photos": [
+    {
+     "key": "udaipur/landmark",
+     "kind": "landmark",
+     "shows": "City Palace on Lake Pichola",
+     "focus": [
+      50,
+      50
+     ],
+     "file": "udaipur--landmark.webp"
+    }
+   ]
+  },
+  {
+   "key": "panaji",
+   "name": "Panaji",
+   "also": [
+    "Panjim"
+   ],
+   "state": "Goa",
+   "tier": 3,
+   "cover": "panaji/landmark",
+   "photos": [
+    {
+     "key": "panaji/landmark",
+     "kind": "landmark",
+     "shows": "Our Lady of the Immaculate Conception",
+     "focus": [
+      50,
+      45
+     ],
+     "file": "panaji--landmark.webp"
+    }
+   ]
+  },
+  {
+   "key": "jaisalmer",
+   "name": "Jaisalmer",
+   "also": [],
+   "state": "Rajasthan",
+   "tier": 3,
+   "cover": "jaisalmer/landmark",
+   "photos": [
+    {
+     "key": "jaisalmer/landmark",
+     "kind": "landmark",
+     "shows": "Jaisalmer Fort",
+     "focus": [
+      50,
+      55
+     ],
+     "file": "jaisalmer--landmark.webp"
+    }
+   ]
+  },
+  {
+   "key": "agartala",
+   "name": "Agartala",
+   "also": [],
+   "state": "Tripura",
+   "tier": 3,
+   "cover": "agartala/water",
+   "photos": [
+    {
+     "key": "agartala/water",
+     "kind": "water",
+     "shows": "Ujjayanta Palace across the lake",
+     "focus": [
+      50,
+      55
+     ],
+     "file": "agartala--water.webp"
+    }
+   ]
+  },
+  {
+   "key": "gaya",
+   "name": "Gaya",
+   "also": [
+    "Bodh Gaya"
+   ],
+   "state": "Bihar",
+   "tier": 3,
+   "cover": "gaya/landmark",
+   "photos": [
+    {
+     "key": "gaya/landmark",
+     "kind": "landmark",
+     "shows": "Mahabodhi Temple",
+     "focus": [
+      50,
+      45
+     ],
+     "file": "gaya--landmark.webp"
+    }
+   ]
+  },
+  {
+   "key": "darjeeling",
+   "name": "Darjeeling",
+   "also": [],
+   "state": "West Bengal",
+   "tier": 3,
+   "cover": "darjeeling/skyline",
+   "photos": [
+    {
+     "key": "darjeeling/skyline",
+     "kind": "skyline",
+     "shows": "The hillside in the clouds",
+     "focus": [
+      50,
+      60
+     ],
+     "file": "darjeeling--skyline.webp"
+    }
+   ]
+  },
+  {
+   "key": "alappuzha",
+   "name": "Alappuzha",
+   "also": [
+    "Alleppey"
+   ],
+   "state": "Kerala",
+   "tier": 3,
+   "cover": "alappuzha/water",
+   "photos": [
+    {
+     "key": "alappuzha/water",
+     "kind": "water",
+     "shows": "A houseboat on the backwaters",
+     "focus": [
+      65,
+      55
+     ],
+     "file": "alappuzha--water.webp"
+    }
+   ]
+  },
+  {
+   "key": "silvassa",
+   "name": "Silvassa",
+   "also": [],
+   "state": "Dadra and Nagar Haveli",
+   "tier": 3,
+   "cover": "silvassa/water",
+   "photos": [
+    {
+     "key": "silvassa/water",
+     "kind": "water",
+     "shows": "The riverfront",
+     "focus": [
+      50,
+      60
+     ],
+     "file": "silvassa--water.webp"
+    }
+   ]
+  },
+  {
+   "key": "kurukshetra",
+   "name": "Kurukshetra",
+   "also": [],
+   "state": "Haryana",
+   "tier": 3,
+   "cover": "kurukshetra/water",
+   "photos": [
+    {
+     "key": "kurukshetra/water",
+     "kind": "water",
+     "shows": "A temple by the water",
+     "focus": [
+      55,
+      50
+     ],
+     "file": "kurukshetra--water.webp"
+    }
+   ]
+  }
+ ],
+ "waiting": [
+  "Akola",
+  "Aligarh",
+  "Amravati",
+  "Anand",
+  "Asansol",
+  "Ballari",
+  "Bardhaman",
+  "Bareilly",
+  "Belagavi",
+  "Berhampur",
+  "Bhavnagar",
+  "Bhilai",
+  "Bhiwandi",
+  "Bilaspur",
+  "Bokaro",
+  "Cuttack",
+  "Dahod",
+  "Dhanbad",
+  "Dhule",
+  "Dombivli",
+  "Durgapur",
+  "Erode",
+  "Faridabad",
+  "Ghaziabad",
+  "Gorakhpur",
+  "Guntur",
+  "Gwalior",
+  "Hamirpur",
+  "Hubballi",
+  "Jabalpur",
+  "Jalandhar",
+  "Jalgaon",
+  "Jammu",
+  "Jamnagar",
+  "Jamshedpur",
+  "Jhansi",
+  "Kakinada",
+  "Kalaburagi",
+  "Kannur",
+  "Kanpur",
+  "Karimnagar",
+  "Karnal",
+  "Kolhapur",
+  "Kota",
+  "Kumbakonam",
+  "Kurnool",
+  "Malappuram",
+  "Mathura",
+  "Meerut",
+  "Mohali",
+  "Moradabad",
+  "Nadiad",
+  "Nanded",
+  "Nellore",
+  "Patna",
+  "Pimpri-Chinchwad",
+  "Purulia",
+  "Raichur",
+  "Raipur",
+  "Rajamahendravaram",
+  "Rajkot",
+  "Ratlam",
+  "Rourkela",
+  "Saharanpur",
+  "Salem",
+  "Sangli",
+  "Siliguri",
+  "Solapur",
+  "Tiruchirappalli",
+  "Tirunelveli",
+  "Tiruvannamalai",
+  "Ujjain",
+  "Vasai-Virar",
+  "Vellore",
+  "Vijayapura",
+  "Vijayawada"
+ ]
+}
