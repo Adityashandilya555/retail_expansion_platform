@@ -42,6 +42,18 @@ def _typed(field: Mapping[str, Any], code: str) -> Any:
     return Decimal(code.strip()) if PLAIN.fullmatch(code.strip()) else None
 
 
+def names(workflow: Mapping[str, Any], flow: str, value: Any, code: str) -> bool:
+    """Whether `code` is the business code of a case of `flow` whose field holds `value`, as its
+    rule compares them."""
+    rule = code_rule(workflow, flow)
+    if rule is None:
+        return False
+    [field] = rule.fields
+    typed = _typed(workflow["fields"].get(field) or {}, code)
+    asked = fingerprint(rule, {field: typed})
+    return asked is not None and asked == fingerprint(rule, {field: value})
+
+
 async def find(conn: AsyncConnection, code: str) -> list[tasks.Case]:
     """Every case `code` is the business code of, by case code."""
     live = await releases.active_release(conn)

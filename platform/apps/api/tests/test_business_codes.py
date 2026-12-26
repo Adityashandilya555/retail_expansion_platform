@@ -235,3 +235,17 @@ def test_an_event_never_goes_to_the_first_of_two_cases_with_its_code(
     monkeypatch.setattr(hooks, "wait_departments", lambda *_: ["legal"])
     found, why = asyncio.run(hooks._named(None, "CA-101", "signed"))  # type: ignore[arg-type]
     assert (found and found.code, why) == (meant, "" if meant else hooks.SEVERAL)
+
+
+def test_a_preview_takes_a_code_as_the_rule_does() -> None:
+    """Greptile on #648: an owner may trust a link they tried in preview."""
+    fields = {"ca": {"type": "text"}, "no": {"type": "number"}}
+    exact = flow("site", "ca", RULE | {"match": "exact"})
+    number = flow("po", "no", RULE | {"fields": ["no"]})
+    wf = {"flows": [exact, number, flow("vendor", "ca", RULE)], "fields": fields}
+    assert business_codes.names(wf, "site", "CA-101", "CA-101")
+    assert not business_codes.names(wf, "site", "CA-101", "ca 101")
+    assert business_codes.names(wf, "vendor", "CA-101", "ca 101")
+    assert business_codes.names(wf, "po", 1010, "1010.0")
+    assert not business_codes.names(wf, "po", 1010, "PO 1010")
+    assert not business_codes.names(wf, "old", "CA-101", "CA-101")
