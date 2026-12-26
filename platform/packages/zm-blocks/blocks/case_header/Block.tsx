@@ -1,10 +1,10 @@
-import { Anchor, Badge, Button, Code, Group, Menu, Modal, Stack, Text, Textarea, Title } from "@mantine/core";
+import { Anchor, Badge, Button, Group, Menu, Modal, Stack, Text, Textarea, Title } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { notifyError, notifyInfo, RepairDialog, StageTracker, StatusPill, TONE_COLORS } from "@zm/ui";
 import { lazy, Suspense, useState } from "react";
 import { Link } from "react-router";
 import { useBlocksApi } from "../../src/api";
-import { businessStatuses, type CaseDetail, fieldOf, FieldValue, flowOf, HiddenValue, isHidden, PriorityMark, rejectedText, runsOf, startFieldText, STATUS, trackerStages, WithCase } from "../../src/cases";
+import { businessStatuses, CaseCode, type CaseDetail, fieldOf, FieldValue, flowOf, HiddenValue, isHidden, PriorityMark, rejectedText, runsOf, startFieldText, STATUS, trackerStages, WithCase } from "../../src/cases";
 import { FieldHistory } from "../../src/FieldHistory";
 import { PlainInput } from "../../src/PlainInput";
 import type { BlockProps } from "../../src/registry";
@@ -358,7 +358,7 @@ export function CaseHeader({ props, ui, page }: BlockProps) {
         return (
           <Stack gap="sm">
             <Group gap="xs">
-              <Code>{c.code}</Code>
+              <CaseCode code={c.code} business={c.business_code} />
               <StatusPill tone={tone}>{status}</StatusPill>
               <PriorityMark level={c.priority} />
               {businessStatuses(c, flow).map((x) => (

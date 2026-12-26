@@ -1,7 +1,7 @@
 // What the case blocks share (#92): one `GET /app/cases/{code}` per page (the code comes from the
 // route), its loading and error states, and how stages, statuses and values read; one
 // `GET /app/cases` per flow, and which cases a KPI tile counts (#94).
-import { Alert, Anchor, Badge, Button, Group, Skeleton, Stack, Text, VisuallyHidden } from "@mantine/core";
+import { Alert, Anchor, Badge, Button, Code, Group, Skeleton, Stack, Text, VisuallyHidden } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
 import { typedText, type FieldSchema } from "@zm/forms";
@@ -431,6 +431,20 @@ export function useCase() {
     wasMoving.current = moving;
   }, [moving, queries]);
   return query;
+}
+
+/** A case's code with, once it has one, its business code beside it (issue 482): "MX-0054 CA-101". */
+export function CaseCode({ code, business }: { code: string; business?: string | null | undefined }) {
+  return (
+    <Group component="span" gap={6} wrap="nowrap" display="inline-flex" style={{ whiteSpace: "nowrap" }}>
+      <Code>{code}</Code>
+      {business && (
+        <Text span size="xs" c="dimmed">
+          {business}
+        </Text>
+      )}
+    </Group>
+  );
 }
 
 /** An inline error with Retry, as `DataTable` shows one. */

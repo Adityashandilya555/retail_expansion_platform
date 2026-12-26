@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from zm_api import cases, handovers, hooks, reassign, releases, secrets, tasks
+from zm_api import business_codes, cases, handovers, hooks, reassign, releases, secrets, tasks
 from zm_api.errors import Conflict, Forbidden, FormInvalid, NotFound
 from zm_api.main import create_app
 from zm_api.operaton import OperatonError
@@ -635,3 +635,37 @@ def test_step_routing_takes_an_events_values_from_event_routing(
     case = SimpleNamespace(release_version=1)
     got = asyncio.run(tasks.step_routing(Conn(), case, "event:signed", {"amount": 1}))  # type: ignore[arg-type]
     assert got == {"spied": True} and seen == [("signed", {"amount": 1})]
+
+
+# --- issue 482: the case by its business code ---------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("code", "found", "status", "calls"),
+    [
+        ("CA-101", [CASE], "matched", 1),
+        (101, [CASE], "matched", 1),  # a number names a case too
+        ("CA-101", [], "unmatched", 0),
+        ("CA-101", [CASE, CASE], "unmatched", 0),  # one of each flow: it names neither
+        ("MX-0001", [], "matched", 1),  # still empty: the case code, which is tried first
+    ],
+)
+def test_an_event_finds_its_case_by_the_business_code(
+    monkeypatch: pytest.MonkeyPatch, code: Any, found: list[Any], status: str, calls: int
+) -> None:
+    asked = []
+
+    async def find(_: Any, value: str, among: Any) -> list[Any]:
+        asked.append((value, among))
+        return found
+
+    monkeypatch.setattr(business_codes, "find", find)
+    ctx = context(HMAC)
+    body = {"data": SIGNED["data"] | {"case": code}}
+    assert post(ctx, body, **{"X-Zm-Delivery": "d1"}).json() == {"status": status}
+    # the engine hears of it by the case code, its business key
+    assert [c[1] for c in ctx.operaton.calls] == ["MX-0001"] * calls
+    assert asked == ([] if code == "MX-0001" else [(str(code), {"f"})])
+    reason = ctx.db.inbox["vendor_signed", "d1"]["reason"]
+    if status == "unmatched":
+        assert reason == (hooks.SEVERAL if found else hooks.NO_CASE)

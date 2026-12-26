@@ -136,6 +136,9 @@ class CaseRow(_Model):
     only helps with a step isn't its holder."""
     priority: PriorityLevel | None = None
     """How urgent the case is now (issue 558); null when its flow sets no priority."""
+    business_code: str | None = None
+    """Its business code (issue 482), e.g. its CA code, to show beside `code`; null until that field
+    is filled, or when the user may not see it."""
 
 
 class FieldOut(_Model):
@@ -430,7 +433,8 @@ async def list_cases(
 
 @routes.get("/cases/{code}")
 async def get_case(code: str, ctx: ClientCtx, uid: Viewer) -> CaseDetail:
-    """One case: its stages with times, values by section, open tasks, decisions and activity."""
+    """One case: its stages with times, values by section, open tasks, decisions and activity.
+    `code` is its case code, or its business code (issue 482): the answer has the case code."""
     if isinstance(uid, Preview):
         detail = preview.get_case(await preview.open_view(ctx, uid), code)
     else:

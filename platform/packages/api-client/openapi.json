@@ -1611,6 +1611,18 @@
             ],
             "description": "Set while the case is archived (issue 555): it is in no list, and nothing of it can be done\nuntil it is restored."
           },
+          "business_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its business code (issue 482), e.g. its CA code, to show beside `code`; null until that field\nis filled, or when the user may not see it.",
+            "title": "Business Code"
+          },
           "can_archive": {
             "default": false,
             "description": "The user may archive the case as it is now: `POST /app/cases/{code}/archive`.",
@@ -2045,6 +2057,18 @@
       },
       "CaseRow": {
         "properties": {
+          "business_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its business code (issue 482), e.g. its CA code, to show beside `code`; null until that field\nis filled, or when the user may not see it.",
+            "title": "Business Code"
+          },
           "code": {
             "title": "Code",
             "type": "string"
@@ -14429,6 +14453,18 @@
             "description": "Who holds it, by name (S3-34).",
             "title": "Assignee Name"
           },
+          "business_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The case's business code (issue 482), e.g. its CA code, beside `case_code`; null until it is\nfilled, or when the user may not see that field.",
+            "title": "Business Code"
+          },
           "case_code": {
             "title": "Case Code",
             "type": "string"
@@ -14583,6 +14619,18 @@
             ],
             "description": "Who holds it, by name (S3-34).",
             "title": "Assignee Name"
+          },
+          "business_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The case's business code (issue 482), e.g. its CA code, beside `case_code`; null until it is\nfilled, or when the user may not see that field.",
+            "title": "Business Code"
           },
           "can_take": {
             "default": false,
@@ -19118,7 +19166,7 @@
     },
     "/app/cases/{code}": {
       "get": {
-        "description": "One case: its stages with times, values by section, open tasks, decisions and activity.",
+        "description": "One case: its stages with times, values by section, open tasks, decisions and activity.\n`code` is its case code, or its business code (issue 482): the answer has the case code.",
         "operationId": "get_case_app_cases__code__get",
         "parameters": [
           {

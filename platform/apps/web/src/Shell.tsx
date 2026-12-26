@@ -7,7 +7,7 @@ import { AppFrame, ZmProvider, iconFor, setLocale } from "@zm/ui";
 import { setCaseNouns } from "./nouns";
 import { Archive as ArchiveIcon, Bell, Bot, CalendarOff, CircleAlert, FilePen, Layers, ListTree, LogOut, UsersRound, Users, Workflow as FlowIcon } from "lucide-react";
 import { lazy, Suspense, useEffect, useState, type ComponentType } from "react";
-import { Link, Navigate, Route, Routes, useNavigate, useParams } from "react-router";
+import { Link, Navigate, Route, Routes, useLocation, useNavigate, useParams } from "react-router";
 import { Team } from "./Team";
 
 import { applyPreferences, savePreferences } from "./preferences";
@@ -91,12 +91,25 @@ function codePattern(pattern: string): RegExp {
   return new RegExp(`^${source.join("")}$`);
 }
 
+/** A link by the case's business code (issue 482), such as `/app/cases/CA-101`: the API knows the case, whose own link it goes to. */
+function OtherCode({ code }: { code: string }) {
+  const { search, hash } = useLocation();
+  const found = useQuery({
+    queryKey: ["app", "case", code],
+    queryFn: async () => (await api.GET("/app/cases/{code}", { params: { path: { code } } })).data ?? null,
+    retry: false,
+  });
+  if (found.isPending) return <Loader aria-label="Loading the case" />;
+  if (!found.data || found.data.code === code) return <NotFound />;
+  return <Navigate replace to={{ pathname: `/app/cases/${encodeURIComponent(found.data.code)}`, search, hash }} />;
+}
+
 /** `/app/cases/:code`: the release's `case` page for the case's flow, or the built-in one (`casePageFor`). */
 function CaseRoute({ ui }: { ui: AppUi }) {
   const { code = "" } = useParams();
   // ponytail: first flow whose pattern matches; read the flow from GET /app/cases/{code} (#91) if two flows share a pattern
   const flow = ui.flows.find((f) => codePattern(f.case_code).test(code));
-  if (!flow) return <NotFound />;
+  if (!flow) return <OtherCode code={code} />;
   const page = casePageFor(ui.pages, flow.key);
   return <PageRenderer key={code} page={page} ui={ui} />;
 }

@@ -1862,6 +1862,10 @@ StageEntry = Annotated[
 class CaseCode(_Model):
     pattern: Annotated[str, StringConstraints(pattern=r"\{seq:[1-9]\}")]
     """e.g. `MX-{seq:4}`; must contain `{seq:N}`."""
+    field: str | None = None
+    """A field whose value is the case's business code, e.g. its CA code (issue 482): it shows
+    beside the case code once it is filled, and an event or a link finds the case by either. A
+    `unique` rule on that field alone, which refuses clashes, keeps two cases from sharing one."""
 
 
 class Start(_Model):
@@ -2532,7 +2536,7 @@ class EventDef(_Model):
     label: Text
     """What people see, e.g. "Vendor signed"."""
     case_code_from: EventPath
-    """Where the case code is in the payload."""
+    """Where the case code is in the payload; its business code (`case_code.field`) finds it too."""
     sets: list[EventSet] = []
     """Values it fills, saved as a submission by the system user."""
 

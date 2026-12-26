@@ -11,11 +11,12 @@ client: 404. No such event, no secret, or a bad signature: 401, nothing stored.
 A delivery is stored once in `app.events_inbox` by its delivery id (`X-Zm-Delivery`, else the
 body's SHA-256): the same one again is ignored (200 `duplicate`). Its values (`sets`) are checked
 against their fields' types first (422, nothing stored). Then, for the case its `case_code_from`
-names, they are saved as a submission of the client's system user (issue 246) with the source
-`event:<key>` and the delivery id, and the message `zm_<key>` is correlated by the case code (the
-business key of the case's every instance) to whatever waits for it, with only the values a rule
-reads (D5, the release's `routing_vars["event:<key>"]`). Waits for it in a for-each's items all
-take the one delivery. Nothing waiting (the case is past the wait or not yet at it, on hold, or
+names (by its case code, or its business code: issue 482), they are saved as a submission of the
+client's system user (issue 246) with the source `event:<key>` and the delivery id, and the message
+`zm_<key>` is correlated by the case code (the business key of the case's every instance) to
+whatever waits for it, with only the values a rule reads (D5, the release's
+`routing_vars["event:<key>"]`). Waits for it in a for-each's items all take the one delivery.
+Nothing waiting (the case is past the wait or not yet at it, on hold, or
 there is no such case): the submission goes again, and the delivery is kept as `unmatched` for the
 console, where an owner can deliver it again. The engine unreachable: 503 and nothing kept but the
 values (the outcome is unknown), so the sender retries.
@@ -41,7 +42,7 @@ from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import handovers, reassign, releases, secrets, tasks, uniques
+from zm_api import business_codes, handovers, reassign, releases, secrets, tasks, uniques
 from zm_api.context import ClientContext, owner_router
 from zm_api.drafts import OwnedClient
 from zm_api.errors import (
@@ -74,6 +75,8 @@ SKEW = 300
 """Seconds a signed delivery's timestamp may be off from now."""
 RATE = (120, 60.0)
 """Deliveries a client takes a minute from one address, all events together."""
+NO_CASE = "No case has that code"
+SEVERAL = "Cases of more than one flow have that code"
 NOTHING_WAITS = "Nothing of the case waits for this event now"
 HELD = "The case is on hold"
 
@@ -318,15 +321,42 @@ async def _read(request: Request) -> bytes:
     return bytes(body)
 
 
+def _code(payload: Any, ev: Mapping[str, Any]) -> str | None:
+    """The code a delivery names its case by; a business code may be a number."""
+    code = path_value(payload, ev["case_code_from"])
+    if isinstance(code, int) and not isinstance(code, bool):
+        return str(code)
+    return code if isinstance(code, str) else None
+
+
+async def _named(
+    conn: AsyncConnection, code: str | None, event_key: str
+) -> tuple[tasks.Case | None, str]:
+    """The case a delivery is for, by its case code or, failing that, its business code (issue
+    482), and why there is none. When cases of several flows have that one, the flows that wait for
+    the event are meant."""
+    if code is None:
+        return None, NO_CASE
+    if case := (await tasks._cases_by_code(conn, [code])).get(code):
+        return case, ""
+    release = await releases.active_release(conn)
+    flows = [] if release is None else [f["key"] for f in release.workflow.get("flows", [])]
+    waiting = {f for f in flows if release and wait_departments(release.workflow, f, event_key)}
+    found = await business_codes.find(conn, code, waiting)
+    if len(found) == 1:
+        return found[0], ""
+    return None, SEVERAL if found else NO_CASE
+
+
 async def settle(
     ctx: ClientContext, row: int, event_key: str, values: Mapping[str, Any], code: str | None
 ) -> Literal["matched", "unmatched"]:
     """Deliver inbox row `row`'s values to its case, and record how it went on the row."""
     async with ctx.db.connect() as conn:
-        case = (await tasks._cases_by_code(conn, [code])).get(code) if code else None
+        case, reason = await _named(conn, code, event_key)
         held = case is not None and await _held(conn, case.id)
         workflow = await _case_workflow(conn, case) if case is not None else {}
-    took, reason = None, "No case has that code"
+    took = None
     if case is not None and case.archived_at is not None:
         reason = tasks.ARCHIVED  # kept in the inbox, for after the restore
     elif case is not None and held:
@@ -394,8 +424,7 @@ async def receive(client: str, event: str, request: Request, response: Response)
     except ValueError:
         raise UnprocessableContent("The delivery is not JSON") from None
     values = check_values(release.workflow, ev, mapped(ev, payload))
-    code = path_value(payload, ev["case_code_from"])
-    code = code if isinstance(code, str) else None
+    code = _code(payload, ev)
     delivery = (request.headers.get(DELIVERY) or "").strip()[:200]
     delivery = delivery or hashlib.sha256(body).hexdigest()
     async with ctx.db.begin() as conn:
@@ -642,8 +671,7 @@ async def deliver_again(client_id: UUID, delivery: int, ctx: OwnedClient) -> Hoo
         if ev is None:
             raise NotFound("No such event in the live release")
         values = check_values(release.workflow, ev, mapped(ev, row.payload))
-        code = path_value(row.payload, ev["case_code_from"])
-        code = code if isinstance(code, str) else None
+        code = _code(row.payload, ev)
         return HookOut(status=await settle(ctx, delivery, row.event_key, values, code))
     except Exception:  # not settled: unmatched again, to try later
         async with ctx.db.begin() as conn:

@@ -421,6 +421,7 @@ OWN_LABELS: dict[tuple[type[BaseModel], str], str] = {
     (m.Breach, "outcome"): "presses the button",
     (m.Breach, "reason"): "reason shown",
     (m.Kpi, "scope"): "whose cases it counts",
+    (m.CaseCode, "field"): "business code",
     (m.Kpi, "by"): "split by",
     (m.Kpi, "where"): "only cases where",
     (m.Kpi, "reason"): "only those rejected for",

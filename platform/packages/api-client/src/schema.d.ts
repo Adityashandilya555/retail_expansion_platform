@@ -1038,6 +1038,7 @@ export interface paths {
         /**
          * Get Case
          * @description One case: its stages with times, values by section, open tasks, decisions and activity.
+         *     `code` is its case code, or its business code (issue 482): the answer has the case code.
          */
         get: operations["get_case_app_cases__code__get"];
         put?: never;
@@ -5225,6 +5226,12 @@ export interface components {
              */
             archived?: components["schemas"]["ArchivedState"] | null;
             /**
+             * Business Code
+             * @description Its business code (issue 482), e.g. its CA code, to show beside `code`; null until that field
+             *     is filled, or when the user may not see it.
+             */
+            business_code?: string | null;
+            /**
              * Can Archive
              * @description The user may archive the case as it is now: `POST /app/cases/{code}/archive`.
              * @default false
@@ -5494,6 +5501,12 @@ export interface components {
         };
         /** CaseRow */
         CaseRow: {
+            /**
+             * Business Code
+             * @description Its business code (issue 482), e.g. its CA code, to show beside `code`; null until that field
+             *     is filled, or when the user may not see it.
+             */
+            business_code?: string | null;
             /** Code */
             code: string;
             /**
@@ -10739,6 +10752,12 @@ export interface components {
              * @description Who holds it, by name (S3-34).
              */
             assignee_name?: string | null;
+            /**
+             * Business Code
+             * @description The case's business code (issue 482), e.g. its CA code, beside `case_code`; null until it is
+             *     filled, or when the user may not see that field.
+             */
+            business_code?: string | null;
             /** Case Code */
             case_code: string;
             /**
@@ -10811,6 +10830,12 @@ export interface components {
              * @description Who holds it, by name (S3-34).
              */
             assignee_name?: string | null;
+            /**
+             * Business Code
+             * @description The case's business code (issue 482), e.g. its CA code, beside `case_code`; null until it is
+             *     filled, or when the user may not see that field.
+             */
+            business_code?: string | null;
             /**
              * Can Take
              * @description Nobody holds it and the flow's policy lets me take it (issue 501).

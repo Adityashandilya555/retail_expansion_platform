@@ -385,6 +385,19 @@ test("/app/cases/MX-0001 draws the flow's case page on the tab from ?tab=", asyn
   expect(screen.getByRole("tab", { name: "Tasks" }).getAttribute("aria-selected")).toBe("true");
 });
 
+test("a link by the business code goes to the case's own link, and an unknown one to no page", async () => {
+  signedInApi(sampleUi, {
+    "GET /app/cases/CA-101": () => json({ code: "MX-0001", business_code: "CA-101" }),
+    "GET /app/cases/CA-9": () => json({ detail: "No such case" }, 404),
+  });
+  renderAt("/app/cases/CA-101?tab=tasks");
+  expect(await screen.findByRole("region", { name: "case_tasks" })).toBeDefined();
+  expect(screen.getByRole("tab", { name: "Tasks" }).getAttribute("aria-selected")).toBe("true");
+  cleanup();
+  renderAt("/app/cases/CA-9");
+  expect(await screen.findByRole("heading", { name: "Page not found" })).toBeDefined();
+});
+
 test("without a case page for the flow, /app/cases/:code draws the built-in one", async () => {
   signedInApi({ ...sampleUi, pages: sampleUi.pages.filter((p) => p.layout !== "case") });
   renderAt("/app/cases/MX-0001");

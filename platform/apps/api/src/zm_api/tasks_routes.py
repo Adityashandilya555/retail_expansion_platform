@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from zm_api import (
     approvals,
+    business_codes,
     corrections,
     delegation,
     preview,
@@ -75,6 +76,9 @@ class TaskItem(_Model):
     is the request's (`GET /app/missing-details/{id}`), not a task's."""
     release_version: int | None = None
     """A missing-details request's: the release that asked for them."""
+    business_code: str | None = None
+    """The case's business code (issue 482), e.g. its CA code, beside `case_code`; null until it is
+    filled, or when the user may not see that field."""
 
 
 class FormOut(_Model):
@@ -367,7 +371,8 @@ async def list_tasks(
     if isinstance(uid, Preview):
         view = await preview.open_view(ctx, uid)
         return [_task(t) for t in preview.list_tasks(view, scope, flow, case)]
-    return [_task(t) for t in await tasks.list_tasks(ctx, uid, scope, flow, case)]
+    found = await tasks.list_tasks(ctx, uid, scope, flow, case)
+    return [_task(t) for t in await business_codes.on_tasks(ctx, uid, found)]
 
 
 class TakenOut(_Model):

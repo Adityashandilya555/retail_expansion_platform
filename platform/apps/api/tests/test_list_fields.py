@@ -267,6 +267,21 @@ def test_a_unique_field_hidden_from_the_user_is_neither_sent_nor_named(
     assert legal and all("ca_code" not in r.fields and r.hidden == [] for r in legal)
 
 
+def test_a_business_code_shows_beside_the_case_code_once_it_is_filled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue 482; null, so the case code is used, while it is empty or hidden from the user."""
+    doc = with_unique(only=["bd"])
+    doc["flows"][0]["case_code"]["field"] = "ca_code"
+    assert validate(doc) == []
+    found, _ = listed(monkeypatch, doc, {"bd": 1}, {0: {"ca_code": "CA-7"}, 1: {}})
+    assert [(r.code, r.business_code) for r in found] == [("MX-0000", "CA-7"), ("MX-0001", None)]
+    found, _ = listed(monkeypatch, doc, {"legal": 1}, {0: {"ca_code": "CA-7"}}, 1)
+    assert found[0].business_code is None
+    bd = preview.list_cases(view(doc, Preview.of("bd", 2, "BD L2")), FLOW, None)
+    assert {r.business_code for r in bd} == {r.fields.get("ca_code") for r in bd} != {None}
+
+
 def test_a_rule_that_covers_another_flow_makes_its_cases_searchable_too() -> None:
     fields = {k: {"type": "text", "label": k} for k in "ab"}
     rule = {"key": "k", "fields": ["a", "b"], "across": ["two"]}

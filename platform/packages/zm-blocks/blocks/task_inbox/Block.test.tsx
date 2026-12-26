@@ -337,3 +337,9 @@ test("issue 558: the inbox filters by priority once its tasks differ", async () 
   await user.click(screen.getByRole("radio", { name: "Later" }));
   expect(screen.getByText("Nothing of this priority")).toBeDefined();
 });
+
+test("issue 482: a task's case shows its business code", async () => {
+  tasksApi(() => json([task({ business_code: "CA-101" })]));
+  draw({ scope: "mine", group_by: "none" });
+  expect((await screen.findByText("CA-101")).parentElement?.textContent).toMatch(/^MX-\d+CA-101$/);
+});

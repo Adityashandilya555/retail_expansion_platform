@@ -1,0 +1,153 @@
+"""Issue 482: a case by the value of a unique field, and who may know it."""
+
+import asyncio
+import uuid
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from zm_api import business_codes, cases, releases, tasks, uniques
+from zm_api.errors import NotFound
+from zm_schema.uniques import fingerprint, rules_for
+
+RULE = {"key": "ca", "fields": ["ca"]}
+
+
+def flow(key: str, field: str | None, *rules: dict[str, Any]) -> dict[str, Any]:
+    code = {"pattern": f"{key}-{{seq:3}}", **({"field": field} if field else {})}
+    return {"key": key, "case_code": code, "unique": list(rules)}
+
+
+def case(code: str, of: str) -> tasks.Case:
+    return tasks.Case(uuid.uuid4(), code, of, 1, "pi", None)  # type: ignore[arg-type]
+
+
+class World:
+    """Cases with what they hold, by flow; `find` reads the live release's rules."""
+
+    def __init__(self, mp: pytest.MonkeyPatch, *flows: dict[str, Any]) -> None:
+        fields = {"ca": {"type": "text"}, "no": {"type": "number"}, "x": {"type": "text"}}
+        self.wf = {"schema_version": 9, "flows": list(flows), "fields": fields}
+        self.cases: dict[str, tuple[tasks.Case, dict[str, Any]]] = {}
+
+        async def active(_: Any) -> Any:
+            return SimpleNamespace(workflow=self.wf)
+
+        async def by_code(_: Any, codes: Any) -> dict[str, tasks.Case]:
+            return {c: self.cases[c][0] for c in codes if c in self.cases}
+
+        async def holders(_: Any, rule: Any, wanted: Any) -> dict[str, str]:
+            return {
+                f: code
+                for code, (c, values) in self.cases.items()
+                if rule in rules_for(self.wf, c.flow) and (f := fingerprint(rule, values)) in wanted
+            }
+
+        mp.setattr(releases, "active_release", active)
+        mp.setattr(tasks, "_cases_by_code", by_code)
+        mp.setattr(uniques, "holders", holders)
+
+    def add(self, code: str, of: str, **values: Any) -> None:
+        self.cases[code] = (case(code, of), values)
+
+    def find(self, code: str, *among: str) -> list[str]:
+        found = asyncio.run(business_codes.find(None, code, among))  # type: ignore[arg-type]
+        return [c.code for c in found]
+
+
+def test_a_case_is_found_by_what_its_rule_takes_as_the_same_code(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    w = World(monkeypatch, flow("site", "ca", RULE))
+    w.add("S-1", "site", ca="CA-101")
+    w.add("S-2", "site")  # not filled in yet: only its case code names it
+    assert w.find("CA-101") == w.find("ca 101") == ["S-1"]
+    assert w.find("CA-102") == w.find("") == w.find("S-2") == []
+
+
+def test_a_number_and_a_flow_without_a_business_code(monkeypatch: pytest.MonkeyPatch) -> None:
+    w = World(monkeypatch, flow("po", "no", RULE | {"fields": ["no"]}), flow("site", None, RULE))
+    w.add("P-1", "po", no=1010)
+    w.add("S-1", "site", ca="CA-101")
+    assert w.find("1010") == w.find("1010.0") == ["P-1"]
+    assert w.find("PO 1010") == []
+    assert w.find("CA-101") == []  # unique, but no code
+
+
+def test_a_code_two_flows_use_names_neither_unless_one_is_meant(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    w = World(monkeypatch, flow("site", "ca", RULE), flow("vendor", "x", {**RULE, "fields": ["x"]}))
+    w.add("S-1", "site", ca="A1")
+    w.add("V-1", "vendor", x="A1")
+    assert sorted(w.find("A1")) == ["S-1", "V-1"] == sorted(w.find("A1", "other"))
+    assert w.find("A1", "vendor") == ["V-1"]
+
+
+def test_a_rule_over_a_flow_whose_code_is_another_field_doesnt_name_its_cases(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    w = World(monkeypatch, flow("site", "ca", RULE | {"across": ["old"]}), flow("old", None))
+    w.add("O-1", "old", ca="CA-1")
+    assert w.find("CA-1") == []
+
+
+def test_the_inbox_has_the_code_only_for_who_may_see_the_field(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    w = World(monkeypatch, flow("site", "ca", RULE), flow("old", None))
+    w.add("S-1", "site", ca="CA-101")
+    w.add("O-1", "old")
+    unseen: set[str] = set()
+
+    def gives(value: Any) -> Any:
+        async def give(*_: Any, **__: Any) -> Any:
+            return value
+
+        return give
+
+    @asynccontextmanager
+    async def connect() -> Any:
+        yield None
+
+    monkeypatch.setattr(tasks, "_workflows", gives({1: w.wf}))
+    monkeypatch.setattr(tasks, "person", gives(SimpleNamespace(levels={})))
+    monkeypatch.setattr(tasks, "hidden_fields", lambda *_: set())
+    monkeypatch.setattr(cases, "_start_forms", gives({}))
+    monkeypatch.setattr(cases, "unseen_fields", lambda *_: unseen)
+    monkeypatch.setattr(cases, "_latest_values", gives({w.cases["S-1"][0].id: {"ca": "CA-101"}}))
+    items = [
+        tasks.TaskItem("t", "Step", of, code, None, None, None, None)  # type: ignore[arg-type]
+        for code, of in (("S-1", "site"), ("O-1", "old"))
+    ]
+    ctx: Any = SimpleNamespace(db=SimpleNamespace(connect=connect))
+
+    def codes() -> list[str | None]:
+        listed = asyncio.run(business_codes.on_tasks(ctx, uuid.uuid4(), items))
+        return [t.business_code for t in listed]
+
+    assert codes() == ["CA-101", None]
+    unseen.add("ca")
+    assert codes() == [None, None]
+
+
+def test_an_unknown_code_is_a_404(monkeypatch: pytest.MonkeyPatch) -> None:
+    w = World(monkeypatch, flow("site", "ca", RULE), flow("vendor", "x", {**RULE, "fields": ["x"]}))
+    w.add("S-1", "site", ca="A1")
+    w.add("V-1", "vendor", x="A1")
+
+    async def none(*_: Any, **__: Any) -> Any:
+        return []
+
+    @asynccontextmanager
+    async def connect() -> Any:
+        yield None
+
+    monkeypatch.setattr(tasks, "list_tasks", none)
+    monkeypatch.setattr(tasks, "person", none)
+    ctx: Any = SimpleNamespace(db=SimpleNamespace(connect=connect))
+    for code in ("nope", "A1"):  # A1: one of each flow
+        with pytest.raises(NotFound):
+            asyncio.run(cases.get_case(ctx, uuid.uuid4(), code))

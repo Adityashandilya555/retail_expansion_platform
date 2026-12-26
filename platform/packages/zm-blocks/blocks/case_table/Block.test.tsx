@@ -599,6 +599,19 @@ test("issue 462: a unique field is searched though the page doesn't show it, by 
   expect(codes(table)).toEqual(["MX-0002"]);
 });
 
+test("issue 482: a business code shows beside the case code, in the table and on the cards", async () => {
+  const rows = sampleCases.map((c, i) => ({ ...c, business_code: i === 0 ? "CA-101" : null }));
+  const routes = { "GET /app/cases": () => rows };
+  drawPage(sitesPage(SITES), { path: "/app/sites", routes });
+  const table = await screen.findByRole("table", { name: "Sites" });
+  await within(table).findByText("Indiranagar");
+  expect(within(table).getByText("CA-101").parentElement?.textContent).toBe("MX-0001CA-101");
+  expect(within(table).getByText("MX-0002").parentElement?.textContent).toBe("MX-0002");
+  cleanup();
+  drawPage(sitesPage({ ...SITES, view: "cards" }), { path: "/app/sites", routes });
+  expect(within(await screen.findByRole("article", { name: /^MX-0001 / })).getByText("CA-101")).toBeDefined();
+});
+
 test("issue 462: a field hidden from the user reads Hidden, and can't be sorted, searched or filtered by", async () => {
   // a link with a filter on it is ignored: an empty list would answer "is it this one?"
   drawPage(sitesPage(CA), { path: "/app/sites?f_ca_code=CA-20", routes: hiddenRoutes, ui: withCaCode() });

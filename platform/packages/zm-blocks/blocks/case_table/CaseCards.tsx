@@ -26,9 +26,16 @@ function CaseCard({ c, flow, subtitleFields, details }: { c: CaseRow; flow: Flow
     <Paper component="article" withBorder p="md" aria-label={`${c.code} ${c.title}`}>
       <Stack gap="xs">
         <Group justify="space-between" gap="xs">
-          <Badge variant="light" ff="monospace">
-            {c.code}
-          </Badge>
+          <Group gap={6}>
+            <Badge variant="light" ff="monospace">
+              {c.code}
+            </Badge>
+            {c.business_code && (
+              <Text size="xs" c="dimmed">
+                {c.business_code}
+              </Text>
+            )}
+          </Group>
           <Group gap={4}>
             <PriorityMark level={c.priority} />
             <CaseStatus c={c} flow={flow} />
