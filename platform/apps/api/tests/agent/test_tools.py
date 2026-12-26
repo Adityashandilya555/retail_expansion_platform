@@ -3520,6 +3520,7 @@ def undoable(state: SimpleNamespace) -> None:
             {"at": AT, "conversation_id": None, "undoes": None, **c, "id": i, "after_sha256": left}
             | {"current": left == sha(state.doc)}
             | {"closed": c.get("undoes") is not None or i in undone}
+            | {"open": c.get("undoes") is None and i not in undone}
             for i, (c, left) in enumerate(zip(state.log, state.left, strict=True), 1)
         ][::-1]
 
@@ -3774,6 +3775,46 @@ def test_an_undo_that_a_later_change_stands_in_the_way_of_names_it(held: SimpleN
     said = from_(held, "undo_change", {"change_id": first})
     assert said["ok"] is False and "'Placed it' (another owner" in said["summary"], said
     assert "the draft needs it now" in said["summary"]
+
+
+def test_an_undo_never_takes_back_a_later_choice_that_reads_the_same(
+    held: SimpleNamespace,
+) -> None:
+    """Greptile on #653: X to Y, then someone's Y to Z and back to Y: Y is their choice now."""
+    undoable(held)
+
+    def named(label: str, who: uuid.UUID) -> int:
+        patch = [{"op": "replace", "path": "/fields/site_name/label", "value": label}]
+        change = asyncio.run(drafts.apply_change(held.ctx, who, "x", patch, f"Named {label}"))
+        assert change is not None
+        return change.id
+
+    first = named("Y", OWNER)
+    named("Z", uuid.uuid4())
+    back = named("Y", uuid.uuid4())
+    assert held.doc["fields"]["site_name"]["label"] == "Y"
+    said = from_(held, "undo_change", {"change_id": first})
+    assert said["ok"] is False and "'Named Z' (another owner" in said["summary"], said
+    added(held, "apart")  # and once something else has changed too
+    said = from_(held, "undo_change", {"change_id": first})
+    assert said["ok"] is False and "changed the same part" in said["summary"], said
+    # both undone, in the console: ours is the last word again
+    for change in (back, back - 1):
+        asyncio.run(drafts.undo(held.ctx, uuid.uuid4(), change_id=change))
+    assert from_(held, "undo_change", {"change_id": first})["ok"]
+    assert held.doc["fields"]["site_name"] == matrix_retail()["fields"]["site_name"]
+    assert "apart" in held.doc["fields"]
+
+
+def test_an_undo_that_is_a_whole_draft_keeps_later_edits(held: SimpleNamespace) -> None:
+    """Greptile on #653: `inverse` may be the whole earlier draft."""
+    undoable(held)
+    first = added(held, "one")
+    held.log[-1]["inverse"] = [{"op": "replace", "path": "", "value": matrix_retail()}]
+    added(held, "two")
+    said = from_(held, "undo_change", {"change_id": first})
+    assert said["ok"] is False and "whole draft" in said["summary"], said
+    assert {"one", "two"} <= held.doc["fields"].keys()
 
 
 def test_an_undo_without_a_session_or_id_never_takes_the_consoles_change(

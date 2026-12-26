@@ -228,6 +228,13 @@ test("a chip opens its change's diff; Undo reverts the last change with an undon
   expect(asked).toEqual(["1", "3"]);
 });
 
+test("issue 534: with no change shown there is nothing to undo, whatever another session does", async () => {
+  dockApi({}, () => []);
+  renderDock();
+  await log().findAllByRole("listitem").catch(() => []);
+  expect(screen.getByRole("button", { name: "Undo last change" })).toHaveProperty("disabled", true);
+});
+
 test("issue 339: a field's unit reads as words in its change: unit: sq ft", async () => {
   const AREA = "Added: Carpet area (unit: sq ft)";
   const UNIT = "Updated field: carpet_area (unit: sq ft)";

@@ -285,16 +285,18 @@ export function Dock({
     }
   }
 
+  const undone = new Set((changes.data ?? []).flatMap((c) => (c.undoes === null ? [] : [c.undoes])));
+  // the last change this page shows: one made elsewhere meanwhile stays (issue 534)
+  const change_id = changes.data?.find((c) => c.undoes === null && !undone.has(c.id))?.id;
   async function undo() {
+    if (change_id === undefined) return; // none shown: the API would take the newest, seen or not
     setBusy(true);
     try {
-      // the last change this page shows: one made elsewhere meanwhile stays (issue 534)
-      const change_id = changes.data?.find((c) => c.undoes === null && !undone.has(c.id))?.id;
       const { error } = await api.POST("/owner/clients/{client_id}/draft/undo", { params: { ...path.params, query: { change_id } } });
       if (error) return add({ kind: "error", message: error.detail ?? "Couldn't undo." }); // 409: nothing to undo, or a published field
       // the undo route answers the draft: its change is the log's newest undo (another edit may have landed since)
       const rows = await must(api.GET("/owner/clients/{client_id}/draft/changes", { params: { ...path.params, query: { limit: 10 } } }));
-      const row = rows.find((r) => (change_id === undefined ? r.undoes !== null : r.undoes === change_id));
+      const row = rows.find((r) => r.undoes === change_id);
       if (row) add({ kind: "undo", change_id: row.id, summary: row.summary });
       await refresh();
     } catch (e) {
@@ -321,7 +323,6 @@ export function Dock({
   const diff = changes.data?.find((c) => c.id === shown);
   // edits an outside assistant made over /mcp (#179, #181): logged as `mcp:<tool>`, undone like any other
   const viaAssistant = (changes.data ?? []).filter((c) => c.tool.startsWith("mcp:")).slice(0, 20).reverse(); // the API sends newest first; shown oldest first, like the chat
-  const undone = new Set((changes.data ?? []).flatMap((c) => (c.undoes === null ? [] : [c.undoes])));
   const turning = running !== null;
   // an empty draft (#40): nothing published, nothing changed; a configure session opens with the template picker
   const untouched = next === 1 && mode === "configure" && current === null && changes.data?.length === 0;
@@ -332,7 +333,7 @@ export function Dock({
   const file = `${clientName.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-workflow.json`;
   const bar = (
     <Group gap="xs">
-      <Button variant="default" loading={busy} disabled={turning} onClick={() => void undo()}>
+      <Button variant="default" loading={busy} disabled={turning || change_id === undefined} onClick={() => void undo()}>
         Undo last change
       </Button>
       {/* kept mounted: Compare opens a window of its own, and a click there closes this */}

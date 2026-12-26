@@ -580,7 +580,7 @@ async def apply_change(
 
 
 _LOGGED = (
-    "id, at, inverse, summary, author_owner_id, conversation_id, tool, undoes, after_sha256,"
+    "id, at, patch, inverse, summary, author_owner_id, conversation_id, tool, undoes, after_sha256,"
     f" after_sha256 = {_DRAFT_SHA} as current"
 )
 OUTSIDE = (
@@ -649,11 +649,37 @@ async def _to_undo(
     return row
 
 
+def _touches(one: Patch, other: Patch) -> bool:
+    """Whether two changes point at the same part of the draft, or one at what holds the other's.
+    A place in a list may have moved between them: better refused than overwritten."""
+
+    def paths(patch: Patch) -> list[list[str]]:
+        places = [p for op in patch for p in (op["path"], op.get("from")) if p is not None]
+        return [jsonpointer.JsonPointer(p).parts for p in places]
+
+    return any(a[: len(b)] == b[: len(a)] for a in paths(one) for b in paths(other))
+
+
+async def _later(conn: AsyncConnection, row: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """Every change logged after `row`, undos too, newest first; `open`: it still stands."""
+    found = await conn.execute(
+        text(
+            f"select {_LOGGED}, undoes is null and not exists (select from app.draft_changes u"
+            " where u.undoes = c.id) as open"
+            " from app.draft_changes c where id > :id order by id desc"
+        ),
+        {"id": row["id"]},
+    )
+    return list(found.mappings().all())
+
+
 def _without(
     doc: dict[str, Any], base: dict[str, Any], undo_patch: Patch, published: Sequence[dict]
 ) -> tuple[dict[str, Any], Patch]:
     """`doc` without a change of an earlier state, `base` being the draft it left, and the patch
     for it. 409 when `doc` differs from `base` where the change was, or needs what it brought."""
+    if doc != base and any(op["path"] == "" for op in undo_patch):  # it would bring back all of it
+        raise Conflict("this one can only be undone as a whole draft, which would undo that too")
     try:
         after = rebase.rebased(undo_patch, base, doc)
     except rebase.Moved as e:
@@ -670,15 +696,14 @@ def _without(
 
 
 async def _reach_back(
-    conn: AsyncConnection, doc: dict[str, Any], row: Mapping[str, Any], author: UUID
+    conn: AsyncConnection,
+    doc: dict[str, Any],
+    row: Mapping[str, Any],
+    author: UUID,
+    later: Sequence[Mapping[str, Any]],
 ) -> tuple[dict[str, Any], Patch]:
     """`doc` without `row`, a change others were made after, and the patch for it: theirs stay.
     409, naming the first in the way, when they touched the same part or build on it."""
-    found = await conn.execute(
-        text(f"select {_LOGGED} from app.draft_changes where id > :id order by id desc"),
-        {"id": row["id"]},
-    )
-    later = found.mappings().all()
     if not later or not later[0]["current"]:
         raise Conflict(OUTSIDE)
     try:
@@ -731,7 +756,8 @@ async def undo(
     async with ctx.db.begin() as conn:
         doc = await _draft(conn, lock=True)
         row = await _to_undo(conn, author, own_only, change_id, conversation_id, via)
-        if row["current"]:
+        later = await _later(conn, row)
+        if row["current"] and not any(x["open"] for x in later):
             patch = row["inverse"]
             after = _apply(doc, patch)  # exactly the earlier state: not validated again
             # except against a release published since: every later publish would refuse the draft
@@ -741,7 +767,15 @@ async def undo(
             if brought:
                 raise Conflict(f"Can't undo {row['summary']!r}: " + "; ".join(brought))
         else:
-            after, patch = await _reach_back(conn, doc, row, author)
+            after, patch = await _reach_back(conn, doc, row, author, later)
+            # one may have put the same value back: the draft doesn't show it, the log does
+            same = [x for x in later if x["open"] and _touches(row["patch"], x["patch"])]
+            if same:
+                raise Conflict(
+                    f"Can't undo {row['summary']!r} by itself: {_named(same[-1], author)} came"
+                    " after it, and it changed the same part. Undo that one first, or make the"
+                    " change you want as a new edit"
+                )
         return await _log(
             conn,
             after,
