@@ -249,6 +249,27 @@ async def retire(ctx: ClientContext, needed: Sequence[str]) -> None:
         raise busy
 
 
+async def _give_back(ctx: ClientContext, p: Any) -> None:
+    """The departments, levels and roles `trim` took from `p`, a row it read before."""
+    async with ctx.db.begin() as conn:
+        for d, n, r in p.seats:
+            await conn.execute(
+                text(
+                    "insert into app.memberships (user_id, department, level, region)"
+                    " values (:id, :d, :n, :r) on conflict do nothing"
+                ),
+                {"id": p.id, "d": d, "n": n, "r": r},
+            )
+        for role, region in p.roles:
+            await conn.execute(
+                text(
+                    "insert into app.role_holders (user_id, role, region)"
+                    " values (:id, :k, :r) on conflict do nothing"
+                ),
+                {"id": p.id, "k": role, "r": region},
+            )
+
+
 async def trim(ctx: ClientContext, cast: Iterable[Mapping[str, Any]]) -> None:
     """Takes from the people the cast made (`cast`: its rows now) the departments, levels and roles
     the draft no longer gives them: `seed_users` only adds. One the brief describes keeps their
@@ -262,7 +283,8 @@ async def trim(ctx: ClientContext, cast: Iterable[Mapping[str, Any]]) -> None:
                 "select u.id, u.email,"
                 " coalesce((select jsonb_agg(jsonb_build_array(m.department, m.level, m.region))"
                 " from app.memberships m where m.user_id = u.id), '[]') as seats,"
-                " coalesce((select jsonb_agg(r.role) from app.role_holders r"
+                " coalesce((select jsonb_agg(jsonb_build_array(r.role, r.region))"
+                " from app.role_holders r"
                 " where r.user_id = u.id), '[]') as roles"
                 " from app.users u where u.cast_as = 'member' and lower(u.email) = any(:e)"
                 " order by u.id"
@@ -276,7 +298,7 @@ async def trim(ctx: ClientContext, cast: Iterable[Mapping[str, Any]]) -> None:
         seats = {(m["department"], int(m["level"]), m["region"]) for m in want["memberships"]}
         roles = set(want["roles"])
         old_seats = {(d, int(n), r) for d, n, r in p.seats} - seats
-        old_roles = set(p.roles) - roles
+        old_roles = {k for k, _ in p.roles} - roles
         if not old_seats and not old_roles:
             continue
         lost, kept = groups_for(old_seats, old_roles), groups_for(seats, roles)
@@ -304,6 +326,11 @@ async def trim(ctx: ClientContext, cast: Iterable[Mapping[str, Any]]) -> None:
             await conn.execute(  # `seed_users` mirrors them, or the reconciler does
                 text("update app.users set unsynced_since = now() where id = :id"), {"id": p.id}
             )
+        try:  # a step they took while the first ones were handed back; they can take none now
+            await delegation.hand_over(ctx, p.id, None, system, theirs)
+        except BaseException:  # the next cast finds them as they were, and does it all again
+            await _give_back(ctx, p)
+            raise
 
 
 routes = owner_router()

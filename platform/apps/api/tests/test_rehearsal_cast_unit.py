@@ -440,7 +440,9 @@ def test_who_the_cast_made_loses_the_positions_the_draft_took(
     asha, same = uuid.uuid4(), uuid.uuid4()
     seats = [["kitchen", 1, None], ["legal", 1, None]]
     held = [
-        SimpleNamespace(id=asha, email="asha@x.test", seats=seats, roles=["cfo", "chef"]),
+        SimpleNamespace(
+            id=asha, email="asha@x.test", seats=seats, roles=[["cfo", None], ["chef", "west"]]
+        ),
         SimpleNamespace(id=same, email="legal.l1@x.test", seats=[["legal", 1, None]], roles=[]),
     ]
     legal = {"memberships": [{"department": "legal", "level": 1, "region": None}]}
@@ -468,6 +470,8 @@ def test_who_the_cast_made_loses_the_positions_the_draft_took(
     async def hand_over(_: Any, who: Any, to: Any, _by: Any, only: Any) -> int:
         assert to is None
         did.append(("steps", who))
+        if len(did) in busy:
+            raise reassign.Busy
         assert only({"kitchen__L1", "kitchen__L2"}) and only({"role__chef"})
         assert not only({"legal__L1"}) and not only({"kitchen__L1", "role__cfo"})
         assert not only(set()) and not only({"finance__L1"})  # not through what she lost
@@ -479,10 +483,28 @@ def test_who_the_cast_made_loses_the_positions_the_draft_took(
     monkeypatch.setattr(rehearsal.delegation, "hand_over", hand_over)
     monkeypatch.setattr(rehearsal.hooks, "_system_user", system_user)
     ctx = SimpleNamespace(db=Vault())
+    busy: set[int] = set()
     asyncio.run(rehearsal.trim(ctx, cast))  # type: ignore[arg-type]
-    assert did == [
+    taken = [
         ("steps", asha),  # first: a refusal leaves her positions to the next cast
         ("delete from app.memberships", {"id": asha, "d": "kitchen", "n": 1}),
         ("delete from app.role_holders", {"id": asha, "r": ["chef"]}),
         ("update app.users set unsynced_since = now()", {"id": asha}),
+        ("steps", asha),  # what she claimed meanwhile; she can claim none now
     ]
+    assert did == taken
+    # that one refused: she gets all back, so the next cast does it again
+    did.clear()
+    busy = {5}
+    with pytest.raises(reassign.Busy):
+        asyncio.run(rehearsal.trim(ctx, cast))  # type: ignore[arg-type]
+    assert did[:5] == taken
+    back = [p for sql, p in did[5:] if sql.startswith("insert into")]
+    assert [(p.get("d"), p.get("k"), p["r"]) for p in back] == [
+        ("kitchen", None, None), ("legal", None, None), (None, "cfo", None), (None, "chef", "west"),
+    ]  # fmt: skip
+    did.clear()
+    busy = {1}
+    with pytest.raises(reassign.Busy):
+        asyncio.run(rehearsal.trim(ctx, cast))  # type: ignore[arg-type]
+    assert did == [("steps", asha)]
