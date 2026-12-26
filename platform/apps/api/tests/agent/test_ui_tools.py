@@ -26,6 +26,7 @@ NEW_PAGE = {
     "department": None,
     "flow": None,
     "visible_to": None,
+    "tabs": None,
 }
 
 # (tool, arguments, the problem it is refused with as `path: message`; None = done)
@@ -138,6 +139,7 @@ def test_set_page_changes_a_page_and_keeps_its_blocks(held: SimpleNamespace) -> 
         "department": None,
         "flow": "store_launch",
         "visible_to": None,
+        "tabs": None,
     }
     assert call(held, "set_page", sent("set_page", args))["ok"]
     bd = page(matrix_retail(), "bd")
@@ -148,6 +150,25 @@ def test_set_page_changes_a_page_and_keeps_its_blocks(held: SimpleNamespace) -> 
         "flow": "store_launch",
         "regions": bd["regions"],
     }
+
+
+def test_464_set_page_orders_and_names_a_case_pages_tabs(held: SimpleNamespace) -> None:  # noqa: F811
+    site = {**NEW_PAGE, "key": "site", "layout": "case", "flow": "store_launch"}
+    tabs = [{"region": "tasks", "label": None}, {"region": "documents", "label": "Files"}]
+    assert call(held, "set_page", sent("set_page", {**site, "tabs": tabs}))["ok"]
+    kept = [{"region": "tasks"}, {"region": "documents", "label": "Files"}]
+    before = page(matrix_retail(), "site")
+    assert page(held.doc, "site") == {**before, "tabs": kept}  # its blocks stay
+    # get_overview names them, so an edit of the page starts from them
+    pages = call(held, "get_overview", {})["data"]["pages"]
+    assert [p["tabs"] for p in pages if "tabs" in p] == [kept]
+    twice = {**site, "tabs": [tabs[0], tabs[0]]}
+    result = call(held, "set_page", sent("set_page", twice))
+    assert result["ok"] is False and "listed twice" in str(result)
+    for none in (None, []):  # back to the layout's own
+        assert call(held, "set_page", sent("set_page", {**site, "tabs": tabs}))["ok"]
+        assert call(held, "set_page", sent("set_page", {**site, "tabs": none}))["ok"]
+        assert page(held.doc, "site") == before
 
 
 def test_place_block_puts_it_at_its_index(held: SimpleNamespace) -> None:  # noqa: F811

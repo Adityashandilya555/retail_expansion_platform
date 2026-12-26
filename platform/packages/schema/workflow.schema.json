@@ -5015,6 +5015,22 @@
           },
           "default": {},
           "type": "object"
+        },
+        "tabs": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/PageTab"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A `case` page's tabs in order (issue 464); one left out comes after these, under its own\nname, and one whose region has no block isn't shown. Absent: the layout's own. Left out of a\ndump when unset, so a page without it keeps its release's digest."
         }
       },
       "required": [
@@ -5022,6 +5038,34 @@
         "layout"
       ],
       "title": "Page",
+      "type": "object"
+    },
+    "PageTab": {
+      "additionalProperties": false,
+      "properties": {
+        "region": {
+          "description": "A region of the page's layout, `header` aside. Links name the tab by it (`?tab=`).",
+          "type": "string"
+        },
+        "label": {
+          "anyOf": [
+            {
+              "maxLength": 30,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The tab's name; absent: the region's own (\"Tasks\")."
+        }
+      },
+      "required": [
+        "region"
+      ],
+      "title": "PageTab",
       "type": "object"
     },
     "Parallel": {

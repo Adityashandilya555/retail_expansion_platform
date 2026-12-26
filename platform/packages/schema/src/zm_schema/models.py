@@ -2356,6 +2356,15 @@ class NavItem(_Model):
     """`"<dept>"` (any level), `"<dept>:<n>"` (level n or above), or `"*"` for everyone (#56)."""
 
 
+class PageTab(_Model):
+    region: str
+    """A region of the page's layout, `header` aside. Links name the tab by it (`?tab=`)."""
+    label: (
+        Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=30)] | None
+    ) = None
+    """The tab's name; absent: the region's own ("Tasks")."""
+
+
 class Page(_Model):
     key: Id
     layout: Annotated[str, StringConstraints(min_length=1)]
@@ -2365,6 +2374,10 @@ class Page(_Model):
     visible_to: Audience | None = Field(default=None, min_length=1)
     """Who may open the page (#56), as a nav item's; absent = whoever its nav items show to."""
     regions: dict[str, list[BlockRef]] = {}
+    tabs: list[PageTab] | None = Field(default=None, min_length=1, exclude_if=lambda v: v is None)
+    """A `case` page's tabs in order (issue 464); one left out comes after these, under its own
+    name, and one whose region has no block isn't shown. Absent: the layout's own. Left out of a
+    dump when unset, so a page without it keeps its release's digest."""
 
 
 AssetKey = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9-]{0,63}\.(svg|png|webp)$")]

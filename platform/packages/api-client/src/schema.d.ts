@@ -8780,10 +8780,30 @@ export interface components {
                 [key: string]: components["schemas"]["BlockRef"][];
             };
             /**
+             * Tabs
+             * @description A `case` page's tabs in order (issue 464); one left out comes after these, under its own
+             *     name, and one whose region has no block isn't shown. Absent: the layout's own. Left out of a
+             *     dump when unset, so a page without it keeps its release's digest.
+             */
+            tabs?: components["schemas"]["PageTab"][] | null;
+            /**
              * Visible To
              * @description Who may open the page (#56), as a nav item's; absent = whoever its nav items show to.
              */
             visible_to?: string[] | null;
+        };
+        /** PageTab */
+        PageTab: {
+            /**
+             * Label
+             * @description The tab's name; absent: the region's own ("Tasks").
+             */
+            label?: string | null;
+            /**
+             * Region
+             * @description A region of the page's layout, `header` aside. Links name the tab by it (`?tab=`).
+             */
+            region: string;
         };
         /** PairOut */
         PairOut: {

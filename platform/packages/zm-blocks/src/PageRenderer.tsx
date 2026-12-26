@@ -106,5 +106,5 @@ export function PageRenderer({ page, ui, registry = blocks }: { page: UiPage; ui
     }),
   );
   const placed = Object.fromEntries(Object.entries(page.regions).map(([key, refs]) => [key, (refs ?? []).map((at) => at.block)]));
-  return <layout.Layout regions={regions} placed={placed} />;
+  return <layout.Layout regions={regions} placed={placed} tabs={page.tabs} />;
 }

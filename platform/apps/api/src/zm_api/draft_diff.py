@@ -371,6 +371,7 @@ LABELS: dict[str, str] = {
     "subflows": "shared stages",
     "taken_visible_to": "who sees that a step was taken",
     "table": "rule table",
+    "tabs": "tabs",
     "tasks": "steps",
     "template_rows": "starting rows",
     "theme": "theme",
@@ -491,6 +492,7 @@ UNSET_WORDS: dict[tuple[type[BaseModel], str], str] = {
     (m.Flow, "taken_visible_to"): "whoever held it and its group",
     (m.Section, "visible_to"): "everyone",
     (m.Page, "visible_to"): "everyone",
+    (m.Page, "tabs"): "the layout's own",
     (m.Kpi, "visible_to"): "everyone",
     (m.Kpi, "flow"): "every flow",
     (m.Stage, "if_not_met"): "not said",
@@ -879,6 +881,8 @@ class Words:
             return self.text("field", value.field)
         if isinstance(value, m.BlockRef):
             return _plain(value.block)
+        if isinstance(value, m.PageTab):
+            return _title(value.region) + (f" as “{value.label}”" if value.label else "")
         if isinstance(value, m.FieldRef | m.ByField):
             return self.text("field", value.field)
         if isinstance(value, m.KpiWhere):

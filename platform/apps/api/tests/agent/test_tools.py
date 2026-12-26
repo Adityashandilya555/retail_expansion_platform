@@ -925,6 +925,7 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
             "department": "nso",
             "flow": "store_launch",
             "visible_to": None,
+            "tabs": None,
         },
         lambda d: page(d, "openings"),
         {

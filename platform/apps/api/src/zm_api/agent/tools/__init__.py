@@ -1807,6 +1807,13 @@ class PageRef(_Args):
     """Page key, from get_overview."""
 
 
+class TabIn(_Args):
+    region: str
+    """A region of the `case` layout (list_layouts), not `header`."""
+    label: str | None
+    """Its name, at most 30 characters; null = the region's own ("Tasks")."""
+
+
 class PageIn(_Edit):
     key: str
     """A letter, then letters, digits or `_`; an existing page's key changes that page."""
@@ -1820,6 +1827,10 @@ class PageIn(_Edit):
     """Who may open the page, as a nav item's `visible_to`; null = whoever its menu items show
     to, and sending null removes a rule the page had: send its current one (get_page) to keep
     it. Never empty. Not on a `case` page (cases follow scope)."""
+    tabs: list[TabIn] | None
+    """A `case` page's tabs in order; the first opens. One left out comes after these, under its
+    own name. Null = the layout's order and names, and sending null removes what the page had:
+    send its current ones (get_page) to keep them. Null on any other layout."""
 
 
 class NewBlock(_Edit):
@@ -4663,11 +4674,13 @@ def _no_empty_audience(visible_to: list[str] | None, what: str) -> None:
 
 def set_page(doc: Doc, a: PageIn) -> Patch:
     _no_empty_audience(a.visible_to, f"Page {a.key}")
+    values = a.model_dump(exclude={"key", "tabs"})
+    values["tabs"] = [t.model_dump(exclude_none=True) for t in a.tabs or []]
     if a.key not in [p["key"] for p in doc.get("apps", {}).get("pages", [])]:
-        page = {**a.model_dump(exclude_none=True), "regions": {}}
+        page = {"key": a.key, **{k: v for k, v in values.items() if v}, "regions": {}}
         return [{"op": "add", "path": "/apps/pages/-", "value": page}]
     i, page = _page(doc, a.key)
-    return _set(_ptr("apps", "pages", i), page, a.model_dump(exclude={"key"}))
+    return _set(_ptr("apps", "pages", i), page, values)
 
 
 def place_block(doc: Doc, a: NewBlock) -> Patch:
@@ -6956,8 +6969,9 @@ TOOLS: dict[str, Tool] = {
         read=get_page,
     ),
     "set_page": Tool(
-        "Add a page, or set a page's layout, department and flow, all of them (start from"
-        " get_overview): a null one clears it. Its blocks stay.",
+        "Add a page, or set a page's layout, department, flow, audience and a case page's tabs"
+        " (their order and names), all of them (start from get_overview): a null one clears it."
+        " Its blocks stay.",
         PageIn,
         edit=set_page,
         summary=lambda a: f"Page {a.key}: {a.layout}",
