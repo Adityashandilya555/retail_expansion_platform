@@ -3,6 +3,7 @@
 import asyncio
 import uuid
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
@@ -308,6 +309,7 @@ class Case:
         blank = shown - own.keys()
         more = tasks.recomputed(r.workflow, r.forms, key, own, self.values, blank)
         return SimpleNamespace(release_version=1, case_id=1, submitted_by=1, form_key=key,
+                               created_at=None,
                                values=own | more)  # fmt: skip
 
     def save(self, sub: Any) -> dict[str, Any]:
@@ -463,3 +465,45 @@ def test_what_a_rule_table_fills_again_takes_the_formulas_over_it_along(
 
     assert run(16) == kept[0] == {"risk": 16, "fee": 1600}
     assert run(5) == {"risk": 16, "fee": 1600}  # tried again: what the first try saved
+
+
+@pytest.mark.parametrize(("sent", "total"), [(26, None), (27, 6)])
+def test_a_late_commit_reads_a_rule_on_today_as_when_it_was_sent(
+    monkeypatch: pytest.MonkeyPatch, sent: int, total: int | None
+) -> None:
+    """Greptile on #654: hidden until the 27th, the total was sent as null on the 26th, and the
+    engine has it so; saved days later, it isn't worked out again."""
+    number = {"type": "number"}
+    shown = {"field": "opens", "op": "on_or_before", "value": "today"}
+    fields = {
+        "opens": {"type": "date", "label": "Opens"},
+        "a": {**number, "label": "A"},
+        "b": {**number, "label": "B"},
+        "total": {"type": "computed", "label": "Total", "formula": "a + b", "visible_if": shown},
+    }
+    rule = {"x-zm-visible-if": shown, "x-zm-timezone": "Asia/Kolkata"}
+    kinds = {"opens": {"x-zm-type": "date"}, "a": {"x-zm-type": "number"}}
+    computed = {"x-zm-type": "computed", "x-zm-formula": "a + b", **rule}
+    form = {"schema": {"properties": {**kinds, "total": computed}}, "layout": []}
+    other = {"schema": {"properties": {"b": {"x-zm-type": "number"}}}, "layout": []}
+    release = SimpleNamespace(workflow={"fields": fields}, forms={"k": form, "o": other})
+    case = dict.fromkeys(tasks.Case.__dataclass_fields__)
+
+    class Conn:
+        async def execute(self, sql: Any, _: Any) -> Any:
+            if "app.releases" in str(sql):
+                return SimpleNamespace(one=lambda: release)
+            if "app.memberships" in str(sql):
+                return []
+            return SimpleNamespace(mappings=lambda: SimpleNamespace(one=lambda: case))
+
+    async def follow(_: Any, _case: Any, _key: str, values: dict, *__: Any) -> dict:
+        return values if "total" in values else {**values, "total": 6}  # worked out again
+
+    monkeypatch.setattr(tasks, "follow", follow)
+    sub: Any = SimpleNamespace(
+        values={"opens": "2026-10-27", "a": 1, "total": None if sent == 26 else 6},
+        release_version=1, case_id="c", submitted_by="u", form_key="k",
+        created_at=datetime(2026, 10, sent, 12, tzinfo=UTC),
+    )  # fmt: skip
+    assert asyncio.run(tasks._followed(Conn(), sub))["total"] == total  # type: ignore[arg-type]

@@ -2597,6 +2597,8 @@ class Submission:
     idempotency_key: str
     assignment: dict[str, Any] | None = None
     """Whose the step was when it was sent (`assigned`, issue 506); None for one from before."""
+    created_at: datetime | None = None
+    """When it was sent: its form's rules on today's date are read as they were then (497)."""
 
     def engine_values(
         self, names: Iterable[str], *, encode: bool = True, counts: Collection[str] = ()
@@ -2611,7 +2613,7 @@ class Submission:
 
 _SUB_COLUMNS = (
     "id, case_id, operaton_task_id, form_key, release_version, values, outcome, comment, status,"
-    " attempts, submitted_by, idempotency_key, assignment"
+    " attempts, submitted_by, idempotency_key, assignment, created_at"
 )
 
 
@@ -2743,7 +2745,8 @@ async def _followed(conn: AsyncConnection, sub: Submission) -> dict[str, Any]:
     shown = visible_form(form, {m.department: m.level for m in member})["schema"]
     asked = shown.get("properties", {})
     # as `check` left them: those worked out from the sender's answers alone, or that a rule hides
-    settled = with_computed(form, {}, asked).keys() | form_rules.hidden_fields(shown, sub.values)
+    hidden = form_rules.hidden_fields(shown, sub.values, sub.created_at)
+    settled = with_computed(form, {}, asked).keys() | hidden
     sent = {k: v for k, v in sub.values.items() if k not in computed or k in settled}
     return await follow(conn, case, sub.form_key, sent, release, asked)
 

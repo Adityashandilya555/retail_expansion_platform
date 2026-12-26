@@ -164,6 +164,8 @@ class Facts:
     levels: dict[str, list[int]]
     zone: str = DEFAULT_TIMEZONE
     """The client's timezone: a rule on today's date is read on the day of the check (497)."""
+    now: datetime | None = None
+    """When the rule was read, for one the engine went by then; None: now."""
     done: dict[str, list[datetime]] = field(default_factory=dict)
     """Task id → when it was submitted (`app.submissions`)."""
     at: Mapping[str, set[str]] = field(default_factory=dict)
@@ -185,7 +187,7 @@ class Facts:
                 self.values,
                 self.types,
                 self.levels,
-                today_in(self.zone),
+                today_in(self.zone, self.now),
             )
         except (ValidationError, ValueError, TypeError):
             return None
