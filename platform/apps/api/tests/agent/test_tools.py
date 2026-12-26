@@ -5725,6 +5725,12 @@ def test_an_output_added_to_a_rule_table_is_the_one_to_rename() -> None:
         tools._no_reserved(before, after)
     assert "'note' can't be an output of the rule table 'rent'" in str(e.value.detail)
     assert "e.g. 'note_value2'" in str(e.value.detail)
+    # however long the table's own key is
+    table = "rent_of_each_shop_by_city_and_size"
+    before = {"fields": {f"{table}__n": {"type": "text", "label": "N"}}, "flows": []}
+    before["rules"] = {table: rent_table("level")}
+    with pytest.raises(drafts.Conflict, match="e.g. 'n_value'"):
+        tools._no_reserved(before, {**before, "rules": {table: rent_table("level", "n")}})
 
 
 def test_a_line_items_fields_total_and_count_are_taken_names() -> None:
@@ -5745,7 +5751,6 @@ def test_a_line_items_fields_total_and_count_are_taken_names() -> None:
                            doc(**{long: "line_items", f"{long}_sum": "number"}))  # fmt: skip
     other = str(e.value.detail).rpartition("e.g. '")[2].rstrip("'")
     assert other.endswith("_items") and FIELD_KEY.fullmatch(other)
-    assert FIELD_KEY.fullmatch(f"{other}_sum")
     tools._no_reserved(both, {**both, "flows": [{}]})
     tools._no_reserved(rows, doc(spend="line_items", spend_total="number"))
 

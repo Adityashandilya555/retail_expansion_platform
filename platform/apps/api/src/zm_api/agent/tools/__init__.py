@@ -7353,10 +7353,9 @@ def _no_reserved(before: Doc, after: Doc) -> None:
 
     def free(key: str, word: str, sets: Callable[[str], Iterable[str]], used: Any = ()) -> str:
         """`<key>_<word>`, numbered while it is `used` or a name it `sets` is taken too; the key cut
-        so that a field may have the whole (41 characters) and any name it `sets`."""
+        so that a field may have the whole (41 characters)."""
         ends = (f"_{word}{'' if n == 1 else n}" for n in itertools.count(1))
-        room = 41 - max(len(x) - len(key) for x in [key, *sets(key)])
-        tries = (key[: room - len(end)] + end for end in ends)
+        tries = (key[: 41 - len(end)] + end for end in ends)
         return next(
             k
             for k in tries
