@@ -63,6 +63,18 @@ test("S3-36: case_table v2 adds `tabs`; a page without tabs still validates agai
   expect(props(v2.manifest)({ tabs: [] })).toBe(false);
 });
 
+test("issue 459: kpi_strip v3 adds `title` and takes up to 8 tiles; v1 and v2 keep their 4", () => {
+  const { 1: v1, 2: v2, 3: v3 } = blocks.kpi_strip ?? {};
+  if (!v1 || !v2 || !v3) throw new Error("kpi_strip keeps v1 and v2 and adds v3");
+  const takes = (m: BlockManifest, n: number, more = {}) => ajv.compile(m.props)({ tiles: Array(n).fill({ kind: "done" }), ...more });
+  for (const { manifest } of [v1, v2]) {
+    expect([1, 2, 4, 5].map((n) => takes(manifest, n))).toEqual([false, true, true, false]);
+    expect(takes(manifest, 4, { title: "Pipeline" })).toBe(false);
+  }
+  expect([1, 2, 4, 8, 9].map((n) => takes(v3.manifest, n))).toEqual([false, true, true, true, false]);
+  expect(takes(v3.manifest, 6, { title: "Pipeline", view: "cards" })).toBe(true);
+});
+
 test("no two layouts share a region key", () => {
   // A block lists the region keys it fits, so a key two layouts shared would take the same blocks in
   // both. A new layout picks keys of its own, or block manifests move to `<layout>.<region>`.

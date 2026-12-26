@@ -290,7 +290,8 @@ it off the blocks it lists with `update_block` first.
   `get_overview`, plus `awaiting_me`); `trend_chart` in `main`, whose `measure.kpi` is a `count`
   KPI with `per: month` (else `measure.stage_done` or `started`), and `stage_pipeline`;
   `task_inbox` (`scope: mine`, `view: panel`) and `activity_feed` in `aside`. More figures than
-  the hero holds go in `main` as a `kpi_strip` with `view: cards`.
+  the hero holds go in `main` as a `kpi_strip` with `view: cards`: 2 to 8 tiles, with a `title`
+  that names the group ("Approvals"). Figures of two kinds are two strips, each with its title.
 - Give every stage a `short` name (at most 12 characters) with `update_stage`; its `icon` you
   pick when you add it. The case cards' stage strip shows both.
 
