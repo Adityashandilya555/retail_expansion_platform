@@ -188,7 +188,9 @@ async def _apart_keys(conn: AsyncConnection) -> list[str]:
             # by its text first: most clients have none, and a workflow is large
             "select r.workflow from app.releases r where r.workflow::text like '%\"not_done_by\"%'"
             f" and exists (select 1 from app.cases c {CASE_STATUS_SQL}"
-            f" where c.release_version = r.version and {ENDING_SQL} = 'open')"
+            # or its cleanup still runs: that has steps too
+            f" where c.release_version = r.version and ({ENDING_SQL} = 'open'"
+            " or cs.v like 'closing%' or cs.v like 'rejecting%'))"
         )
     )
     return sorted({key for (workflow,) in rows for f in _holders(workflow) for key in _apart_in(f)})

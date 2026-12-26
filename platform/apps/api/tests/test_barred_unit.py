@@ -518,7 +518,7 @@ def test_the_steps_to_look_for_are_read_from_the_releases() -> None:
         (["check", "verdict"], {"m_b": "done"}, {ANA}),  # its stage is over: nobody asks it again
         (["check", "verdict"], {"m_b": None}, set()),  # it starts again, and so does the verdict
         (["check"], {"m_b": "running"}, set()),
-        (["check", "verdict", "check"], {"m_b": "done"}, set()),  # done again since
+        (["check", "verdict", "check"], {"m_b": "done"}, {ANA}),  # reopened again: it still stands
         ([], {}, set()),
     ],
 )

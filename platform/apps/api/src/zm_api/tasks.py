@@ -2840,7 +2840,7 @@ def bar_reason(workflow: Mapping[str, Any], key: str) -> str:
     """Why whoever `_barred` names may not do the step."""
     apart = approvals.kept_apart(workflow, key)
     for flow in workflow.get("flows", []):
-        apart += [t for _, t in approvals.standing_on(workflow, flow["key"], key)]
+        apart += [t for _, t, _ in approvals.standing_on(workflow, flow["key"], key)]
     names = " or ".join(dict.fromkeys(f"“{t['name']}”" for t in apart))
     return f"Whoever did {names} can't do this step; someone else must" if names else SELF_APPROVAL
 
@@ -2875,23 +2875,21 @@ async def _barred(
 
 async def _standing(
     ctx: ClientContext,
-    standing: list[tuple[str, dict[str, Any]]],
+    standing: list[tuple[str, dict[str, Any], bool]],
     key: str,
     case: "Case",
     seen: list[dict[str, Any]],
 ) -> set[UUID]:
-    """Whoever did one of the `standing` steps since step `key` was last done, while its stage is
-    not to run again: a repair that starts it again takes its mark away first. Asks the engine
-    only when there is someone."""
-    last = max((i for i, d in enumerate(seen) if d["task_def_key"] == key), default=None)
-    if last is None:
-        return set()
-    done = [
-        (stage, d["submitted_by"])
-        for stage, t in standing
-        for d in seen[last + 1 :]
-        if d["task_def_key"] == t["id"]
-    ]
+    """Whoever did one of the `standing` steps last (each of its items' doers), while its stage is
+    not to run again: a repair that starts it again takes its mark away first. However often step
+    `key` was reopened and done since, that work stands. Asks the engine only when there is
+    someone."""
+    if not any(d["task_def_key"] == key for d in seen):
+        return set()  # its first time
+    done = []
+    for stage, t, looped in standing:
+        who = [d["submitted_by"] for d in seen if d["task_def_key"] == t["id"]]
+        done += [(stage, u) for u in (who if looped else who[-1:])]
     if not done:
         return set()
     marks = await ctx.operaton.values(case.process_instance_id)

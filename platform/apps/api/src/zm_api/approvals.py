@@ -16,7 +16,7 @@ from uuid import UUID
 from zm_api.errors import FieldError, FormInvalid
 from zm_schema import approvals as policy
 from zm_schema import flat_stages
-from zm_schema.blocks import stage_steps, tasks_in
+from zm_schema.blocks import blocks_in, stage_steps, tasks_in
 
 SEND_BACK = "send_back"
 SEND_BACK_TO = "send_back__"
@@ -91,10 +91,11 @@ def kept_apart(workflow: Mapping[str, Any], task_def_key: str) -> list[dict[str,
 
 def standing_on(
     workflow: Mapping[str, Any], flow_key: str, task_def_key: str
-) -> list[tuple[str, dict[str, Any]]]:
+) -> list[tuple[str, dict[str, Any], bool]]:
     """The steps of the flow's other stages that are `not_done_by` whoever does the task, each with
-    its stage's key. Reopened on its own, the task comes after such a step, which may not come
-    again (`tasks._barred`); one of the task's own stage always does. A sub-flow's isn't told."""
+    its stage's key and whether it is done for each item of a list. Reopened on its own, the task
+    comes after such a step, which may not come again (`tasks._barred`); one of the task's own
+    stage always does. A sub-flow's isn't told."""
     flow = next((f for f in workflow.get("flows", []) if f["key"] == flow_key), {})
     out = []
     for stage in flow.get("stages", []):
@@ -103,7 +104,13 @@ def standing_on(
         found = list(tasks_in(stage_steps(stage)))
         if any(t["id"] == task_def_key for t in found):
             continue
-        out += [(stage["key"], t) for t in found if task_def_key in (t.get("not_done_by") or [])]
+        loops = [b for b in blocks_in(stage_steps(stage)) if "for_each" in b]
+        looped = {t["id"] for t in tasks_in(loops)}
+        out += [
+            (stage["key"], t, t["id"] in looped)
+            for t in found
+            if task_def_key in (t.get("not_done_by") or [])
+        ]
     return out
 
 
