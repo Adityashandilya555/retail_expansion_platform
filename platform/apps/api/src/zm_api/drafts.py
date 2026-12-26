@@ -11,19 +11,21 @@ published release's fields (S2-25, `zm_api.versioning`): a type change or a dele
 problem like any other, and `/validate` and publish report it too. So is a required field that a
 form places and the client app can't fill (#172, `fill_errors`).
 
-`undo` applies the inverse of the newest change not yet undone, as a new row pointing at it
-(`undoes`), so the log only grows: 0005's trigger refuses updates and deletes, and zm_api has no
-grant for them. Each row keeps the sha256 of the draft it left. Undo refuses (409) when the draft
-no longer matches the change it would undo, i.e. something wrote it outside the log since
-(`zm-api seed-draft`, SQL), because the inverse was made for another document. It restores that
-exact earlier state without validating it again, so a state today's rules reject stays reachable;
-`/validate` and publish report it. The one exception is a release published since: an undo that
-would delete or retype one of its fields is a 409 too. `diff_vs_live` compares the draft with the
-active release.
+`undo` takes one change back, the one named or the newest not yet undone (of a conversation, when
+there is one), and keeps every change made after it (issue 534). It is a new row pointing at the
+change (`undoes`), so the log only grows: 0005's trigger refuses updates and deletes, and zm_api
+has no grant for them. Each row keeps the sha256 of the draft it left. Undo refuses (409) when the
+log doesn't lead from the draft back to the change, i.e. something wrote it outside the log since
+(`zm-api seed-draft`, SQL), and when a later change touched the same part or builds on it. With
+nothing after it, it restores the exact earlier state without validating it again, so a state
+today's rules reject stays reachable; `/validate` and publish report it. Past later changes, the
+result is validated. Either way it may not delete or retype a published field, or take away a
+department or level people are in. `diff_vs_live` compares the draft with the active release.
 `/live` is that release's document.
 Owners reach all of it under `/owner/clients/{id}/draft`.
 """
 
+import asyncio
 import copy
 import json
 import re
@@ -640,24 +642,12 @@ async def _to_undo(
         which = "The last change" if change_id is None else f"Change {change_id}"
         raise Conflict(f"{which} was made by someone else; undo it in the console")
     if change_id is None and conversation_id is None and via is not None:
-        # a caller with no session of its own: at least never what the console did
-        if row["conversation_id"] is not None or not row["tool"].startswith(f"{via}:"):
-            raise Conflict(
-                f"The last change wasn't made here: {_named(row, author)}. Give the change_id of"
-                " the change you mean"
-            )
+        # a caller with no session of its own, maybe one of several: which change is its is unknown
+        raise Conflict(
+            "Give the change_id of the change to undo: your edit answered it, and list_changes has"
+            f" them all. The newest that still stands is {_named(row, author)}"
+        )
     return row
-
-
-def _touches(one: Patch, other: Patch) -> bool:
-    """Whether two changes point at the same part of the draft, or one at what holds the other's.
-    A place in a list may have moved between them: better refused than overwritten."""
-
-    def paths(patch: Patch) -> list[list[str]]:
-        places = [p for op in patch for p in (op["path"], op.get("from")) if p is not None]
-        return [jsonpointer.JsonPointer(p).parts for p in places]
-
-    return any(a[: len(b)] == b[: len(a)] for a in paths(one) for b in paths(other))
 
 
 async def _later(conn: AsyncConnection, row: Mapping[str, Any]) -> list[Mapping[str, Any]]:
@@ -674,18 +664,14 @@ async def _later(conn: AsyncConnection, row: Mapping[str, Any]) -> list[Mapping[
 
 
 def _without(
-    doc: dict[str, Any], base: dict[str, Any], undo_patch: Patch, published: Sequence[dict]
+    doc: dict[str, Any], base: dict[str, Any], earlier: dict[str, Any], published: Sequence[dict]
 ) -> tuple[dict[str, Any], Patch]:
-    """`doc` without a change of an earlier state, `base` being the draft it left, and the patch
-    for it. 409 when `doc` differs from `base` where the change was, or needs what it brought."""
-    if doc != base and any(op["path"] == "" for op in undo_patch):  # it would bring back all of it
-        raise Conflict("this one can only be undone as a whole draft, which would undo that too")
+    """`doc` without the change that made `base` of `earlier`, and the patch for it. 409 when
+    `doc` differs from `base` where the change was, or needs what it brought."""
     try:
-        after = rebase.rebased(undo_patch, base, doc)
+        after = rebase.without(base, earlier, doc)
     except rebase.Moved as e:
-        raise Conflict(f"it changed the same part, {e.path or 'the whole draft'}") from None
-    except (jsonpatch.JsonPatchException, jsonpointer.JsonPointerException):
-        raise Conflict("it changed the same part") from None
+        raise Conflict(f"it changed the same part, {e.path}") from None
     patch = inverse(after, doc)
     try:
         patched(doc, patch, published)
@@ -695,46 +681,118 @@ def _without(
     return after, patch
 
 
-async def _reach_back(
-    conn: AsyncConnection,
+def _in_the_way(
     doc: dict[str, Any],
+    base: dict[str, Any],
+    earlier: dict[str, Any],
+    later: Sequence[Mapping[str, Any]],
+    published: Sequence[dict],
+    why: str,
+) -> tuple[Mapping[str, Any], str]:
+    """The change after which `_without` was refused (`why`: as it is for `doc`), and why."""
+    apart, at = [], doc  # how many of `later` to take back for the part to be as `base` has it
+    for n in range(len(later) + 1):
+        try:
+            rebase.without(base, earlier, at)
+            if not apart and n:  # it was the part itself, and later[n - 1] changed it
+                return later[n - 1], why
+            apart.append(n)
+        except rebase.Moved as e:
+            if not apart:
+                why = f"it changed the same part, {e.path}"
+        if n < len(later):
+            at = _apply(at, later[n]["inverse"])
+    # something built on it. By halves: each try validates a whole draft, `base` needs none
+    no, ok, at = 0, len(apart) - 1, doc
+    while ok - no > 1:
+        half = (ok + no) // 2
+        then = at
+        for x in later[apart[no] : apart[half]]:
+            then = _apply(then, x["inverse"])
+        try:
+            _without(then, base, earlier, published)
+            ok = half
+        except Conflict as e:
+            no, at, why = half, then, e.detail or why
+    between = later[apart[no] : apart[ok]]
+    return next((x for x in reversed(between) if x["open"]), between[0]), why
+
+
+def _reach_back(
+    doc: dict[str, Any],
+    base: dict[str, Any],
     row: Mapping[str, Any],
     author: UUID,
     later: Sequence[Mapping[str, Any]],
+    published: Sequence[dict],
 ) -> tuple[dict[str, Any], Patch]:
-    """`doc` without `row`, a change others were made after, and the patch for it: theirs stay.
-    409, naming the first in the way, when they touched the same part or build on it."""
-    if not later or not later[0]["current"]:
-        raise Conflict(OUTSIDE)
+    """`doc` without `row`, a change others were made after, `base` being the draft it left, and
+    the patch for it: theirs stay. 409, naming the one in the way, when one touched the same part
+    or builds on it."""
+    earlier = _apply(base, row["inverse"])
     try:
-        base = doc
+        after, patch = _without(doc, base, earlier, published)
+        # one may have put the same value back: the draft doesn't show it, the log does
+        ours, at, first, why = rebase.changed(earlier, base), doc, None, "it changed the same part"
         for x in later:
-            base = _apply(base, x["inverse"])
-    except UnprocessableContent:
-        raise Conflict(OUTSIDE) from None
-    same = await conn.execute(  # each row's inverse was made for the draft the row left
-        text("select encode(sha256(convert_to(cast(:w as jsonb)::text, 'UTF8')), 'hex') = :sha"),
-        {"w": json.dumps(base), "sha": row["after_sha256"]},
-    )
-    if not same.scalar_one():
-        raise Conflict(OUTSIDE)
-    published = await releases.published_fields(conn)
-    try:
-        return _without(doc, base, row["inverse"], published)
+            then = _apply(at, x["inverse"])
+            if x["open"] and any(
+                a[: len(b)] == b[: len(a)] for a in rebase.changed(then, at) for b in ours
+            ):
+                first = x
+            at = then
+        if first is None:
+            return after, patch
     except Conflict as e:
-        why, first, at = e.detail, later[0], doc
-    for x in later:  # back to where it could still be undone: the change after that is in the way
-        at = _apply(at, x["inverse"])
-        first = x
-        try:
-            _without(at, base, row["inverse"], published)
-            break
-        except Conflict as e:
-            why = e.detail
+        first, why = _in_the_way(doc, base, earlier, later, published, e.detail or "")
+    then = "Undo that one first, or make" if first["open"] else "Make"  # an undo isn't undone
     raise Conflict(
         f"Can't undo {row['summary']!r} by itself: {_named(first, author)} came after it, and"
-        f" {why}. Undo that one first, or make the change you want as a new edit"
+        f" {why}. {then} the change you want as a new edit"
     )
+
+
+def _back(doc: dict[str, Any], later: Sequence[Mapping[str, Any]]) -> dict[str, Any] | None:
+    """The draft as it was before `later`, newest first; None when the log doesn't lead there."""
+    try:
+        for x in later:
+            doc = _apply(doc, x["inverse"])
+    except UnprocessableContent:
+        return None
+    return doc
+
+
+def _outside(later: Sequence[Mapping[str, Any]]) -> Conflict:
+    """Why the log doesn't lead back: a publish that carried org moves out clears them for good."""
+    for x in later:
+        if x["tool"] == "publish":
+            return Conflict(
+                f"{x['summary']!r} came after this change: people have moved, so what was changed"
+                " before it can't be undone. Make the change you want as a new edit"
+            )
+    return Conflict(OUTSIDE)
+
+
+async def _is_draft(conn: AsyncConnection, doc: dict[str, Any], sha256: str) -> bool:
+    """Whether `doc` is the draft a change left, by the sha256 its row keeps."""
+    same = await conn.execute(
+        text("select encode(sha256(convert_to(cast(:w as jsonb)::text, 'UTF8')), 'hex') = :sha"),
+        {"w": json.dumps(doc), "sha": sha256},
+    )
+    return bool(same.scalar_one())
+
+
+async def _nobody_left_behind(
+    conn: AsyncConnection, row: Mapping[str, Any], doc: dict[str, Any], after: dict[str, Any]
+) -> None:
+    """The check `remove_department` and `set_levels` make: an undo that takes away a department
+    or a level people are in, with no org move for them, is a 409."""
+    from zm_api.agent import tools  # it imports this module
+
+    try:
+        await tools.nobody_left_behind(conn, doc, after)
+    except UnprocessableContent as e:
+        raise Conflict(f"Can't undo {row['summary']!r}: {e.detail}") from None
 
 
 async def undo(
@@ -751,8 +809,7 @@ async def undo(
     409 when a later change touched the same part or builds on it, naming that change (issue 534).
     409 too if there is none, if the draft was written outside the log since that change, or if
     undoing it would delete or retype a published field. With `own_only` (the agent's), also if the
-    change is another owner's; without an id, an outside caller (`via`) is also refused a change
-    made in the console."""
+    change is another owner's; an outside caller (`via`) must name the change."""
     async with ctx.db.begin() as conn:
         doc = await _draft(conn, lock=True)
         row = await _to_undo(conn, author, own_only, change_id, conversation_id, via)
@@ -767,15 +824,17 @@ async def undo(
             if brought:
                 raise Conflict(f"Can't undo {row['summary']!r}: " + "; ".join(brought))
         else:
-            after, patch = await _reach_back(conn, doc, row, author, later)
-            # one may have put the same value back: the draft doesn't show it, the log does
-            same = [x for x in later if x["open"] and _touches(row["patch"], x["patch"])]
-            if same:
-                raise Conflict(
-                    f"Can't undo {row['summary']!r} by itself: {_named(same[-1], author)} came"
-                    " after it, and it changed the same part. Undo that one first, or make the"
-                    " change you want as a new edit"
-                )
+            if not later or not later[0]["current"]:
+                raise Conflict(OUTSIDE)
+            # off the event loop: whole drafts are patched and validated
+            base = await asyncio.to_thread(_back, doc, later)
+            if base is None or not await _is_draft(conn, base, row["after_sha256"]):
+                raise _outside(later)
+            published = await releases.published_fields(conn)
+            after, patch = await asyncio.to_thread(
+                _reach_back, doc, base, row, author, later, published
+            )
+        await _nobody_left_behind(conn, row, doc, after)
         return await _log(
             conn,
             after,

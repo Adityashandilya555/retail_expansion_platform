@@ -3526,6 +3526,8 @@ def undoable(state: SimpleNamespace) -> None:
 
         async def execute(sql: Any, params: Any = None) -> SimpleNamespace:
             p = params or {}
+            if "d" in p:  # who holds a level of the department
+                return [(n,) for n in state.ctx.db.people.get(p["d"], [])]  # type: ignore[return-value]
             if "w" in p:
                 return SimpleNamespace(scalar_one=lambda: sha(json.loads(p["w"])) == p["sha"])
             if "id > :id" in str(sql):
@@ -3682,7 +3684,14 @@ def test_list_changes_newest_first_with_limit(
     monkeypatch.setattr(drafts, "changes", changes)
     result = call(held, "list_changes", {"limit": 2})
     assert [c["id"] for c in result["data"]] == [3, 2]
-    assert set(result["data"][0]) == {"id", "at", "tool", "summary", "author_owner_id", "undoes"}
+    assert set(result["data"][0]) == {
+        "id",
+        "at",
+        "tool",
+        "summary",
+        "author_owner_id",
+        "conversation_id",
+    } | {"undoes"}
     assert result["data"][0]["author_owner_id"] == str(OWNER)
     assert call(held, "list_changes", {"limit": 0})["ok"] is False
 
@@ -3812,21 +3821,144 @@ def test_an_undo_that_is_a_whole_draft_keeps_later_edits(held: SimpleNamespace) 
     first = added(held, "one")
     held.log[-1]["inverse"] = [{"op": "replace", "path": "", "value": matrix_retail()}]
     added(held, "two")
-    said = from_(held, "undo_change", {"change_id": first})
-    assert said["ok"] is False and "whole draft" in said["summary"], said
-    assert {"one", "two"} <= held.doc["fields"].keys()
+    assert from_(held, "undo_change", {"change_id": first})["ok"]
+    assert "one" not in held.doc["fields"] and "two" in held.doc["fields"]
 
 
-def test_an_undo_without_a_session_or_id_never_takes_the_consoles_change(
-    held: SimpleNamespace,
-) -> None:
+def test_an_outside_undo_must_name_its_change(held: SimpleNamespace) -> None:
+    """Issue 534: two assistants on one account can't be told apart, so neither gets "the last"."""
     undoable(held)
-    added(held, "outside")
-    ours = added(held, "inside", uuid.uuid4())
+    mine = added(held, "from_d")
+    theirs = added(held, "from_e")
     said = from_(held, "undo_change", {})
-    assert said["ok"] is False and f"change {ours} 'Added: inside'" in said["summary"], said
-    assert from_(held, "undo_change", {"change_id": ours})["ok"]  # named: the same owner's
-    assert from_(held, "undo_change", {})["summary"] == "Undo: Added: outside"
+    assert said["ok"] is False and "Give the change_id" in said["summary"], said
+    assert f"change {theirs} 'Added: from_e'" in said["summary"]
+    assert {"from_d", "from_e"} <= held.doc["fields"].keys()
+    assert from_(held, "undo_change", {"change_id": mine})["ok"]
+    assert "from_d" not in held.doc["fields"] and "from_e" in held.doc["fields"]
+
+
+def edit(state: SimpleNamespace, summary: str, change: Callable[[Doc], None]) -> int:
+    """`change` as one logged edit of another owner."""
+    after = copy.deepcopy(state.doc)
+    change(after)
+    patch = drafts.inverse(after, state.doc)
+    done = asyncio.run(drafts.apply_change(state.ctx, uuid.uuid4(), "x", patch, summary))
+    assert done is not None
+    return done.id
+
+
+def test_two_sessions_on_one_flow_can_both_undo(held: SimpleNamespace) -> None:
+    """Issue 534: a step is the same step wherever later edits left it in its stage."""
+    undoable(held)
+    was = matrix_retail()["flows"][0]["stages"]
+
+    def extra(d: Doc) -> None:
+        intro = {"id": "intro", "name": "Intro", "performer": {"department": "bd", "level": 1}}
+        d["flows"][0]["stages"][0]["tasks"].insert(0, intro)
+
+    def renamed(d: Doc) -> None:
+        d["flows"][0]["stages"][0]["tasks"][-1]["name"] = "Renamed"
+
+    def last(d: Doc) -> None:
+        new = copy.deepcopy(d["flows"][0]["stages"][0])
+        new = {"key": "extra", "name": "Extra", "department": "bd", "tasks": [new["tasks"][0]]}
+        new["tasks"][0]["id"] = "extra_step"
+        d["flows"][0]["stages"].append(new)
+
+    def stages() -> list[Doc]:
+        return held.doc["flows"][0]["stages"]
+
+    mine = edit(held, "Renamed a step", renamed)
+    edit(held, "Added a stage", last)
+    theirs = edit(held, "Added a step before it", extra)
+    undone = from_(held, "undo_change", {"change_id": mine})
+    assert undone["ok"] is False and "someone else" in undone["summary"]
+    asyncio.run(drafts.undo(held.ctx, OWNER, change_id=mine))
+    assert stages()[0]["tasks"][1:] == was[0]["tasks"] and stages()[-1]["key"] == "extra"
+    again = edit(held, "Renamed a step again", renamed)
+    asyncio.run(drafts.undo(held.ctx, OWNER, change_id=theirs))
+    assert (
+        stages()[0]["tasks"][-1]["name"] == "Renamed" and stages()[0]["tasks"][0]["id"] != "intro"
+    )
+    asyncio.run(drafts.undo(held.ctx, OWNER, change_id=again))
+    assert stages()[:-1] == was
+
+
+def test_an_undo_in_the_way_is_never_named_as_one_to_undo(held: SimpleNamespace) -> None:
+    undoable(held)
+    mine = added(held, "shared")
+
+    def shown(d: Doc) -> None:
+        form = d["forms"][next(iter(d["forms"]))]
+        form["sections"][0]["rows"].append([{"field": "shared"}])
+
+    placed = edit(held, "Placed it", shown)
+    taken = edit(held, "Took it off", lambda d: d["forms"].update(matrix_retail()["forms"]))
+    asyncio.run(drafts.undo(held.ctx, OWNER, change_id=taken))
+    said = from_(held, "undo_change", {"change_id": mine})
+    assert said["ok"] is False and "'Undo: Took it off'" in said["summary"], said
+    assert "Undo that one first" not in said["summary"]
+    assert placed
+
+
+def test_a_refused_undo_far_back_validates_few_drafts(
+    held: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A validation takes long, and one per later change stopped everything else."""
+    undoable(held)
+    mine = added(held, "shared")
+    added(held, "a_first")
+    form = next(iter(held.doc["forms"]))
+
+    def shown(d: Doc) -> None:
+        d["forms"][form]["sections"][0]["rows"].append([{"field": "shared"}])
+
+    placed = edit(held, "Placed it", shown)
+    for i in range(30):  # as logged, without validating each
+        held.doc = copy.deepcopy(held.doc)
+        held.doc["fields"][f"f_{i}"] = {"type": "text", "label": f"F {i}"}
+        held.log.append(
+            {"author_owner_id": OWNER, "tool": "x", "summary": f"F {i}", "patch": []}
+            | {"inverse": [{"op": "remove", "path": f"/fields/f_{i}"}]}
+        )
+        held.left.append(sha(held.doc))
+    tried, real = [], drafts.patched
+    monkeypatch.setattr(drafts, "patched", lambda *a: tried.append(1) or real(*a))
+    said = from_(held, "undo_change", {"change_id": mine})
+    assert said["ok"] is False and f"change {placed} 'Placed it'" in said["summary"], said
+    assert len(tried) <= 7
+
+
+def test_an_undo_never_takes_a_department_people_are_in(held: SimpleNamespace) -> None:
+    undoable(held)
+    audit = {"key": "audit", "name": "Audit", "levels": [{"n": 1, "name": "Auditor"}]}
+    mine = edit(held, "Added audit", lambda d: d["org"]["departments"].append(audit))
+    held.ctx.db.people = {"audit": [1, 1]}
+    for _ in range(2):  # as the newest change, and past a later one
+        with pytest.raises(drafts.Conflict, match=r"'audit' still has 2 people .*\(2 at L1\)"):
+            asyncio.run(drafts.undo(held.ctx, OWNER, change_id=mine))
+        added(held, f"later_{len(held.log)}")
+    held.ctx.db.people = {}
+    asyncio.run(drafts.undo(held.ctx, OWNER, change_id=mine))
+    assert "audit" not in [d["key"] for d in held.doc["org"]["departments"]]
+
+
+def test_an_undo_past_a_publish_that_moved_people_says_so(held: SimpleNamespace) -> None:
+    undoable(held)
+    held.doc["org"]["moves"] = []
+    mine = added(held, "one")
+    move = {"from": {"department": "bd", "level": 1}, "to": {"department": "legal", "level": 1}}
+    edit(held, "Moved people", lambda d: d["org"].update(moves=[move]))
+    held.doc = {**held.doc, "org": {**held.doc["org"], "moves": []}}
+    held.log.append(
+        {"author_owner_id": OWNER, "tool": "publish", "patch": [], "inverse": []}
+        | {"summary": "Published v2: its org moves are done"}
+    )
+    held.left.append(sha(held.doc))
+    said = from_(held, "undo_change", {"change_id": mine})
+    assert said["ok"] is False and "'Published v2: its org moves are done'" in said["summary"], said
+    assert "outside the change log" not in said["summary"]
 
 
 def test_an_undo_after_a_change_outside_the_log_is_refused(held: SimpleNamespace) -> None:

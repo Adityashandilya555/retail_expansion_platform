@@ -68,3 +68,79 @@ def rebased(patch: Patch, base: Doc, onto: Doc) -> Doc:
         ours = jsonpatch.apply_patch(ours, [copy.deepcopy(op)], in_place=True)
         theirs = jsonpatch.apply_patch(theirs, [copy.deepcopy(op)], in_place=True)
     return theirs
+
+
+Place = tuple[str, ...]
+
+
+def _by_name(*lists: list[Any]) -> list[dict[str, Any]] | None:
+    """Each list's members by their id or key; None when a member has none, or two share one."""
+    found = []
+    for items in lists:
+        names = [isinstance(x, dict) and (x.get("id") or x.get("key")) for x in items]
+        if not all(isinstance(n, str) and n for n in names) or len(set(names)) < len(names):
+            return None
+        found.append(dict(zip(names, items, strict=True)))
+    return found
+
+
+def changed(before: Any, after: Any, at: Place = ()) -> set[Place]:
+    """The parts that differ, a list's members by their id or key: a step is the same part
+    wherever it stands."""
+    if before == after:
+        return set()
+    if isinstance(before, dict) and isinstance(after, dict):
+        pairs = [before, after]
+    elif (
+        not (isinstance(before, list) and isinstance(after, list))
+        or (pairs := _by_name(before, after)) is None
+    ):
+        return {at}
+    one, two = pairs
+    found = {
+        p
+        for k in one.keys() | two.keys()
+        for p in changed(one.get(k, _GONE), two.get(k, _GONE), (*at, k))
+    }
+    if isinstance(before, list) and [k for k in one if k in two] != [k for k in two if k in one]:
+        found.add((*at, "the order"))
+    return found
+
+
+def without(base: Any, earlier: Any, now: Any, at: Place = ()) -> Any:
+    """`now` with the change from `earlier` to `base` taken back and everything else it holds
+    kept; Moved where `now` no longer has what that change left. No document is changed, and the
+    result may share parts with them."""
+    if base == earlier:
+        return now
+    if base == now:
+        return earlier
+    where = "/" + "/".join(at)
+    if isinstance(base, dict) and isinstance(earlier, dict) and isinstance(now, dict):
+        return _merged(base, earlier, now, list(now) + [k for k in earlier if k not in now], at)
+    if not (isinstance(base, list) and isinstance(earlier, list) and isinstance(now, list)):
+        raise Moved(where)
+    named = _by_name(base, earlier, now)
+    if named is None:
+        raise Moved(where)
+    had, was, has = named
+    order, target = list(has), list(was)
+    if [k for k in had if k in was] != [k for k in target if k in had]:  # it moved members
+        if [k for k in had if k in has] != [k for k in has if k in had]:
+            raise Moved(where)
+        order, since = [k for k in target if k in has or k not in had], list(has)
+    else:
+        since = target
+    for i, k in enumerate(since):  # each member not placed yet goes after the one before it
+        if k not in order:
+            before = next((x for x in reversed(since[:i]) if x in order), None)
+            order.insert(0 if before is None else order.index(before) + 1, k)
+    return list(_merged(had, was, has, order, at).values())
+
+
+def _merged(base: Doc, earlier: Doc, now: Doc, order: list[str], at: Place) -> Doc:
+    found = {
+        k: without(base.get(k, _GONE), earlier.get(k, _GONE), now.get(k, _GONE), (*at, k))
+        for k in order
+    }
+    return {k: v for k, v in found.items() if v is not _GONE}

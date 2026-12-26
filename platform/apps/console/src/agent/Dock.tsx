@@ -14,7 +14,7 @@ import { lazy, Suspense, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { PreviewPanel } from "../Preview";
 import { PublishDialog } from "../Publish";
-import { api, must } from "../session";
+import { api, must, type OwnerMe } from "../session";
 import { EMPTY, readEvents, step, type Chat, type Entry, type Usage } from "./stream";
 
 // React Flow: loaded when Configure opens, not with the console
@@ -44,6 +44,12 @@ class ReadFailed extends Error {
     super(message);
   }
 }
+/** Whose change it is and from where, for the question before it is undone. */
+function madeBy(c: components["schemas"]["ChangeOut"], me: string | undefined): string {
+  const who = me === undefined ? "" : c.author_owner_id === me ? "by you " : "by another owner ";
+  return who + (c.tool.startsWith("mcp:") ? "over an assistant" : c.conversation_id !== null ? "in another conversation" : "outside a conversation");
+}
+
 /** A 4xx but 408 and 429 won't pass by reading again (a session gone, a conversation not found). */
 const final = (e: unknown) => e instanceof ReadFailed && e.status >= 400 && e.status < 500 && e.status !== 408 && e.status !== 429;
 
@@ -161,6 +167,7 @@ export function Dock({
   const box = useRef<HTMLTextAreaElement>(null);
   // the picker's choices (#40); the list is the one the new-client form already loaded
   const templates = useQuery({ queryKey: ["templates"], queryFn: () => must(api.GET("/owner/templates")) });
+  const [asked, setAsked] = useState<number | null>(null); // a change of another session, before it is undone
   const [current, setCurrent] = useState<string | null>(null); // null: a new conversation, started by its first message
   const showing = useRef<string | null>(null); // the same, for a read landing after the owner moved on
   const [mode, setMode] = useState<Mode>(applying ? "edit" : "configure"); // a request changes a live client
@@ -286,10 +293,14 @@ export function Dock({
   }
 
   const undone = new Set((changes.data ?? []).flatMap((c) => (c.undoes === null ? [] : [c.undoes])));
-  // the last change this page shows: one made elsewhere meanwhile stays (issue 534)
-  const change_id = changes.data?.find((c) => c.undoes === null && !undone.has(c.id))?.id;
-  async function undo() {
-    if (change_id === undefined) return; // none shown: the API would take the newest, seen or not
+  // this conversation's last change; without one, the draft's, once the owner has seen whose it is (issue 534)
+  const standing = (changes.data ?? []).filter((c) => c.undoes === null && !undone.has(c.id));
+  const own = current === null ? undefined : standing.find((c) => c.conversation_id === current);
+  const last = own ?? standing[0];
+  const me = queries.getQueryData<OwnerMe>(["owner"])?.id;
+  const asking = standing.find((c) => c.id === asked); // null once someone else undid it meanwhile
+  async function undo(change_id: number) {
+    setAsked(null);
     setBusy(true);
     try {
       const { error } = await api.POST("/owner/clients/{client_id}/draft/undo", { params: { ...path.params, query: { change_id } } });
@@ -333,7 +344,7 @@ export function Dock({
   const file = `${clientName.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-workflow.json`;
   const bar = (
     <Group gap="xs">
-      <Button variant="default" loading={busy} disabled={turning || change_id === undefined} onClick={() => void undo()}>
+      <Button variant="default" loading={busy} disabled={turning || !last} onClick={() => last && (own ? void undo(last.id) : setAsked(last.id))}>
         Undo last change
       </Button>
       {/* kept mounted: Compare opens a window of its own, and a click there closes this */}
@@ -524,6 +535,21 @@ export function Dock({
           </Stack>
         ) : (
           <Text size="sm">This change isn't among the latest 500.</Text>
+        )}
+      </Modal>
+      <Modal opened={asking !== undefined} onClose={() => setAsked(null)} title="Undo a change made elsewhere?" closeButtonProps={{ "aria-label": "Close" }}>
+        {asking && (
+          <Stack gap="md">
+            <Text size="sm">
+              {`This conversation has nothing to undo. The draft's last change is "${asking.summary}", made ${madeBy(asking, me)} at ${timeText(asking.at)}.`}
+            </Text>
+            <Group justify="flex-end" gap="xs">
+              <Button variant="default" onClick={() => setAsked(null)}>
+                Keep it
+              </Button>
+              <Button onClick={() => void undo(asking.id)}>Undo this change</Button>
+            </Group>
+          </Stack>
         )}
       </Modal>
       <PublishDialog clientId={clientId} clientName={clientName} next={next} opened={confirming} onClose={() => setConfirming(false)} />

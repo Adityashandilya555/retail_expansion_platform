@@ -222,10 +222,50 @@ test("a chip opens its change's diff; Undo reverts the last change with an undon
 
   refuse = true;
   await user.click(screen.getByRole("button", { name: "Undo last change" }));
+  // nothing of this conversation is left: the draft's last change is asked about first
+  await user.click(await screen.findByRole("button", { name: "Undo this change" }));
   expect(await log().findByText("Can't undo 'Added: Fire NOC upload': field 'fire_noc' is in v2")).toBeDefined();
   expect(log().getAllByRole("button", { name: `Undo: ${NOC}` })).toHaveLength(1);
-  // issue 534: the last change this page shows, by its id; once undone, the next one it shows
+  // issue 534: by its id, never "the newest"
   expect(asked).toEqual(["1", "3"]);
+});
+
+test("issue 534: Undo takes this conversation's change, and asks before it takes another's", async () => {
+  const THEIRS = "Added: Lease deed upload";
+  const turn = sse();
+  const theirs = change(2, THEIRS, { author_owner_id: "o2", conversation_id: "c2" });
+  let changes = [theirs, change(1, NOC)];
+  const asked: (string | null)[] = [];
+  dockApi(
+    {
+      [`POST ${AGENT}/${CID}/messages`]: () => turn.response(),
+      [`POST ${CLIENT}/draft/undo`]: (r) => {
+        const id = new URL(r.url).searchParams.get("change_id");
+        asked.push(id);
+        changes = [change(9, `Undo: ${NOC}`, { tool: "undo", undoes: Number(id) }), ...changes];
+        return json({ workflow: {}, template_key: "matrix-retail", base_version: null, updated_at: AT, updated_by: OWNER });
+      },
+    },
+    () => changes,
+  );
+  const user = renderDock();
+  await say(user, "Add a Fire NOC upload");
+  turn.send("change", { change_id: 1, summary: NOC });
+  turn.send("done", { usage: USAGE });
+  turn.end();
+  const undo = screen.getByRole("button", { name: "Undo last change" });
+  await waitFor(() => expect(undo).toHaveProperty("disabled", false));
+  await user.click(undo);
+  await waitFor(() => expect(asked).toEqual(["1"])); // not the newest: that is another owner's
+  await log().findByRole("button", { name: `Undo: ${NOC}` });
+
+  await user.click(undo);
+  const dialog = await screen.findByRole("dialog", { name: "Undo a change made elsewhere?" });
+  expect(dialog.textContent).toContain(`"${THEIRS}"`);
+  expect(dialog.textContent).toContain("in another conversation");
+  await expectNoAxeViolations();
+  await user.click(within(dialog).getByRole("button", { name: "Keep it" }));
+  expect(asked).toEqual(["1"]);
 });
 
 test("issue 534: with no change shown there is nothing to undo, whatever another session does", async () => {
@@ -805,6 +845,7 @@ test("edits made over MCP show as via assistant, open their diff, and undo like 
   await user.keyboard("{Escape}");
 
   await user.click(screen.getByRole("button", { name: "Undo last change" }));
+  await user.click(await screen.findByRole("button", { name: "Undo this change" }));
   await waitFor(() => expect(within(via).getByText("Undone")).toBeDefined());
   expect(within(via).getByText("Undone").closest("[role=listitem]")?.textContent).toContain(L2);
   await expectNoAxeViolations();

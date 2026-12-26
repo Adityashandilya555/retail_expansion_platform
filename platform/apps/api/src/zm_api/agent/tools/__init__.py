@@ -2062,7 +2062,7 @@ class FlowName(_Args):
 class Undo(_Args):
     change_id: int | None = None
     """Which of your changes, by the `change_id` its edit answered; null: the last one made in
-    this conversation. Outside the console there is no conversation: always give it."""
+    this conversation. Outside the console there is no conversation: it is required."""
 
 
 class ChangeCount(_Args):
@@ -5143,7 +5143,7 @@ async def get_flow(ctx: ClientContext, a: FlowName) -> Result:
 async def list_changes(ctx: ClientContext, a: ChangeCount) -> Result:
     async with ctx.db.connect() as conn:
         found = await drafts.changes(conn, a.limit)
-    keep = {"id", "at", "tool", "summary", "author_owner_id", "undoes"}
+    keep = {"id", "at", "tool", "summary", "author_owner_id", "conversation_id", "undoes"}
     return _ok("Changes, newest first", [c.model_dump(mode="json", include=keep) for c in found])
 
 
@@ -5156,6 +5156,9 @@ class By(NamedTuple):
     def tool(self, name: str) -> str:
         """How the change log names the tool."""
         return f"{self.via}:{name}" if self.via else name
+
+
+SCRIPT = By()  # neither: the demo's reset
 
 
 async def undo_change(ctx: ClientContext, author: UUID, a: Undo, by: By) -> Result:
@@ -5196,7 +5199,7 @@ async def _template_of(ctx: ClientContext, key: str) -> tuple[Doc, bool]:
     raise NotFound(f"No template '{key}'")
 
 
-async def reset_draft(ctx: ClientContext, author: UUID, a: ResetDraft, by: By) -> Result:
+async def reset_draft(ctx: ClientContext, author: UUID, a: ResetDraft, by: By = SCRIPT) -> Result:
     if not a.confirmed:
         raise Conflict(
             "This replaces the whole draft. Ask the owner, then call again with confirmed: true"
@@ -5857,6 +5860,23 @@ async def _people_on_removed_levels(
     return ""
 
 
+async def nobody_left_behind(conn: AsyncConnection, before: Doc, after: Doc) -> None:
+    """Both checks above, for every department an undo takes away or shortens."""
+    if not before.get("org", {}).get("departments") or "departments" not in after.get("org", {}):
+        return  # a draft kept broken has none to compare
+    for key in [d["key"] for d in before["org"]["departments"]]:
+        kept = _ladder(after, key)
+        if not _ladder(before, key) - kept:
+            continue
+        counts, away = await _people_at(conn, key), _moves_away(after, key)
+        left = {n: c for n, c in counts.items() if c and n not in kept and not away(n)}
+        if left:
+            raise UnprocessableContent(
+                f"'{key}' still has {sum(left.values())} people at levels this would remove"
+                f" ({_per_level(left)}): move them first with move_department or renumber_levels"
+            )
+
+
 async def _department_move_note(
     _: ClientContext, conn: AsyncConnection, before: Doc, after: Doc, a: DepartmentMove
 ) -> str:
@@ -5967,8 +5987,8 @@ TOOLS: dict[str, Tool] = {
         read=get_flow,
     ),
     "list_changes": Tool(
-        "The draft's last changes, newest first: id, at, tool, summary, author_owner_id and"
-        " undoes.",
+        "The draft's last changes, newest first: id, at, tool, summary, author_owner_id,"
+        " conversation_id (null outside the console) and undoes.",
         ChangeCount,
         read=list_changes,
     ),
