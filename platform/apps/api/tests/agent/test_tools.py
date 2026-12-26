@@ -12,6 +12,7 @@ import re
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, get_args
@@ -26,6 +27,7 @@ from zm_api.templates import load_templates
 from zm_compiler import compile as compile_release
 from zm_schema import coverage, migrate
 from zm_schema.blocks import blocks_in, tasks_in
+from zm_schema.conditions import today_in
 from zm_schema.models import FieldType, Unit
 
 from ..test_catalogue import manifests
@@ -5613,6 +5615,36 @@ def test_test_condition_answers_each_leaf_and_refuses_what_cant_be_a_rule(
     ):
         said = tried(condition, **values)
         assert said["ok"] is False and why in said["summary"], said
+    # issue 497: today is the client's, and the answer says which day it was read as
+    held.doc["fields"]["expiry"] = {"type": "date", "label": "Licence expiry"}
+    held.doc["org"]["calendar"] = {"timezone": "Pacific/Kiritimati"}
+    today = today_in("Pacific/Kiritimati")
+    due = {"field": "expiry", "op": "before", "value": "P30D"}
+    for away, holds in ((29, True), (30, False)):
+        day = (today + timedelta(days=away)).isoformat()
+        said = tried(due, expiry=day)["data"]
+        assert said == {
+            "result": holds,
+            "reason": f"Licence expiry before today + 30 days: {'yes' if holds else 'no'}",
+            "today": today.isoformat(),
+        }
+    assert "`today` or an offset" in tried({**due, "value": "soon"}, expiry=day)["summary"]
+    # issue 491: two choices are compared when their options are the same
+    pick = {"type": "select", "options": [{"id": i, "label": i} for i in ("fixed", "share")]}
+    held.doc["fields"]["model"] = {**pick, "label": "Rent model"}
+    held.doc["fields"]["loi_model"] = {**pick, "label": "LOI rent model"}
+    changed = {"field": "model", "op": "ne", "value": {"field": "loi_model"}}
+    assert tried(changed, model="fixed", loi_model="share")["data"] == {
+        "result": True,
+        "reason": "Rent model is not LOI rent model: yes",
+    }
+    assert tried(changed, model="fixed", loi_model="fixed")["data"]["result"] is False
+    assert tried(changed, model="fixed")["data"]["result"] is False
+    held.doc["fields"]["loi_model"]["options"] = pick["options"][:1]
+    said = tried(changed, model="fixed", loi_model="fixed")
+    assert said["ok"] is False and (
+        "lacks share" in said["summary"] or "has share, which" in said["summary"]
+    ), said
     sample = {"legal_dd_verdict_outcome": "approve", "initiator_groups": ["bd__L1"], "capex": None}
     assert tried(rows, **sample)["data"]["result"] is False  # null: not filled
 

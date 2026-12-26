@@ -1,0 +1,352 @@
+{
+  "vectors": [
+    {
+      "name": "the acceptance: expiry within 30 days",
+      "now": "2026-12-26T06:00:00Z",
+      "zone": "Asia/Kolkata",
+      "condition": {
+        "field": "expiry",
+        "op": "before",
+        "value": "P30D"
+      },
+      "values": {
+        "expiry": "2027-01-24"
+      },
+      "expected": true
+    },
+    {
+      "name": "on the 30th day it isn't before",
+      "now": "2026-12-26T06:00:00Z",
+      "zone": "Asia/Kolkata",
+      "condition": {
+        "field": "expiry",
+        "op": "before",
+        "value": "P30D"
+      },
+      "values": {
+        "expiry": "2027-01-25"
+      },
+      "expected": false
+    },
+    {
+      "name": "a second before midnight in Kolkata",
+      "now": "2026-12-31T18:29:59Z",
+      "zone": "Asia/Kolkata",
+      "condition": {
+        "field": "expiry",
+        "op": "on_or_before",
+        "value": "today"
+      },
+      "values": {
+        "expiry": "2027-01-01"
+      },
+      "expected": false
+    },
+    {
+      "name": "at midnight in Kolkata, UTC still the day before",
+      "now": "2026-12-31T18:30:00Z",
+      "zone": "Asia/Kolkata",
+      "condition": {
+        "field": "expiry",
+        "op": "on_or_before",
+        "value": "today"
+      },
+      "values": {
+        "expiry": "2027-01-01"
+      },
+      "expected": true
+    },
+    {
+      "name": "the same moment in UTC",
+      "now": "2026-12-31T18:30:00Z",
+      "zone": "UTC",
+      "condition": {
+        "field": "expiry",
+        "op": "on_or_before",
+        "value": "today"
+      },
+      "values": {
+        "expiry": "2027-01-01"
+      },
+      "expected": false
+    },
+    {
+      "name": "New York is a day behind UTC in the evening",
+      "now": "2026-07-02T03:59:59Z",
+      "zone": "America/New_York",
+      "condition": {
+        "field": "expiry",
+        "op": "after",
+        "value": "today"
+      },
+      "values": {
+        "expiry": "2026-07-02"
+      },
+      "expected": true
+    },
+    {
+      "name": "New York at midnight, summer time",
+      "now": "2026-07-02T04:00:00Z",
+      "zone": "America/New_York",
+      "condition": {
+        "field": "expiry",
+        "op": "after",
+        "value": "today"
+      },
+      "values": {
+        "expiry": "2026-07-02"
+      },
+      "expected": false
+    },
+    {
+      "name": "New York at midnight, winter time",
+      "now": "2026-01-02T05:00:00Z",
+      "zone": "America/New_York",
+      "condition": {
+        "field": "expiry",
+        "op": "after",
+        "value": "today"
+      },
+      "values": {
+        "expiry": "2026-01-02"
+      },
+      "expected": false
+    },
+    {
+      "name": "New York an hour before, winter time",
+      "now": "2026-01-02T04:00:00Z",
+      "zone": "America/New_York",
+      "condition": {
+        "field": "expiry",
+        "op": "after",
+        "value": "today"
+      },
+      "values": {
+        "expiry": "2026-01-02"
+      },
+      "expected": true
+    },
+    {
+      "name": "the day the clocks go forward has 23 hours",
+      "now": "2026-03-08T12:00:00Z",
+      "zone": "America/New_York",
+      "condition": {
+        "field": "expiry",
+        "op": "on_or_after",
+        "value": "P1D"
+      },
+      "values": {
+        "expiry": "2026-03-09"
+      },
+      "expected": true
+    },
+    {
+      "name": "Kiritimati is a day ahead",
+      "now": "2026-06-01T10:00:00Z",
+      "zone": "Pacific/Kiritimati",
+      "condition": {
+        "field": "expiry",
+        "op": "before",
+        "value": "today"
+      },
+      "values": {
+        "expiry": "2026-06-01"
+      },
+      "expected": true
+    },
+    {
+      "name": "already expired",
+      "now": "2026-12-26T06:00:00Z",
+      "zone": "Asia/Kolkata",
+      "condition": {
+        "field": "expiry",
+        "op": "before",
+        "value": "today"
+      },
+      "values": {
+        "expiry": "2026-12-25"
+      },
+      "expected": true
+    },
+    {
+      "name": "today itself hasn't expired",
+      "now": "2026-12-26T06:00:00Z",
+      "zone": "Asia/Kolkata",
+      "condition": {
+        "field": "expiry",
+        "op": "before",
+        "value": "today"
+      },
+      "values": {
+        "expiry": "2026-12-26"
+      },
+      "expected": false
+    },
+    {
+      "name": "weeks back",
+      "now": "2026-12-26T06:00:00Z",
+      "zone": "Asia/Kolkata",
+      "condition": {
+        "field": "expiry",
+        "op": "on_or_after",
+        "value": "-P2W"
+      },
+      "values": {
+        "expiry": "2026-12-12"
+      },
+      "expected": true
+    },
+    {
+      "name": "a month from 31 January is 28 February",
+      "now": "2026-01-31T06:00:00Z",
+      "zone": "Asia/Kolkata",
+      "condition": {
+        "field": "expiry",
+        "op": "on_or_before",
+        "value": "P1M"
+      },
+      "values": {
+        "expiry": "2026-02-28"
+      },
+      "expected": true
+    },
+    {
+      "name": "and no later",
+      "now": "2026-01-31T06:00:00Z",
+      "zone": "Asia/Kolkata",
+      "condition": {
+        "field": "expiry",
+        "op": "on_or_before",
+        "value": "P1M"
+      },
+      "values": {
+        "expiry": "2026-03-01"
+      },
+      "expected": false
+    },
+    {
+      "name": "a month back from 31 March",
+      "now": "2026-03-31T06:00:00Z",
+      "zone": "Asia/Kolkata",
+      "condition": {
+        "field": "expiry",
+        "op": "before",
+        "value": "-P1M"
+      },
+      "values": {
+        "expiry": "2026-02-28"
+      },
+      "expected": false
+    },
+    {
+      "name": "a year from 29 February",
+      "now": "2028-02-29T06:00:00Z",
+      "zone": "Asia/Kolkata",
+      "condition": {
+        "field": "expiry",
+        "op": "on_or_after",
+        "value": "P1Y"
+      },
+      "values": {
+        "expiry": "2029-02-28"
+      },
+      "expected": true
+    },
+    {
+      "name": "a year back over a month's end",
+      "now": "2027-01-15T06:00:00Z",
+      "zone": "Asia/Kolkata",
+      "condition": {
+        "field": "expiry",
+        "op": "before",
+        "value": "-P1Y"
+      },
+      "values": {
+        "expiry": "2026-01-15"
+      },
+      "expected": false
+    },
+    {
+      "name": "+ is the same",
+      "now": "2026-12-26T06:00:00Z",
+      "zone": "Asia/Kolkata",
+      "condition": {
+        "field": "expiry",
+        "op": "on_or_before",
+        "value": "+P1D"
+      },
+      "values": {
+        "expiry": "2026-12-27"
+      },
+      "expected": true
+    },
+    {
+      "name": "an empty date is false",
+      "now": "2026-12-26T06:00:00Z",
+      "zone": "Asia/Kolkata",
+      "condition": {
+        "field": "expiry",
+        "op": "before",
+        "value": "P30D"
+      },
+      "values": {
+        "expiry": null
+      },
+      "expected": false
+    },
+    {
+      "name": "an empty date matches when it says so",
+      "now": "2026-12-26T06:00:00Z",
+      "zone": "Asia/Kolkata",
+      "condition": {
+        "field": "expiry",
+        "op": "before",
+        "value": "P30D",
+        "if_empty": "match"
+      },
+      "values": {
+        "expiry": null
+      },
+      "expected": true
+    },
+    {
+      "name": "not of an empty date",
+      "now": "2026-12-26T06:00:00Z",
+      "zone": "Asia/Kolkata",
+      "condition": {
+        "not": {
+          "field": "expiry",
+          "op": "before",
+          "value": "P30D"
+        }
+      },
+      "values": {
+        "expiry": null
+      },
+      "expected": true
+    },
+    {
+      "name": "today between two offsets",
+      "now": "2026-12-26T06:00:00Z",
+      "zone": "Asia/Kolkata",
+      "condition": {
+        "all": [
+          {
+            "field": "expiry",
+            "op": "on_or_after",
+            "value": "today"
+          },
+          {
+            "field": "expiry",
+            "op": "before",
+            "value": "P7D"
+          }
+        ]
+      },
+      "values": {
+        "expiry": "2026-12-30"
+      },
+      "expected": true
+    }
+  ]
+}

@@ -18,7 +18,17 @@ from datetime import date, timedelta
 from graphlib import CycleError, TopologicalSorter
 from typing import Any, TypeGuard
 
-from zm_schema.conditions import LIST, NUMBER, TEXT, evaluate, fields_of, leaves
+from zm_schema.conditions import (
+    LIST,
+    NUMBER,
+    TEXT,
+    day_from,
+    evaluate,
+    fields_of,
+    from_today,
+    leaves,
+    reads_today,
+)
 from zm_schema.errors import Error, join
 from zm_schema.groups import group_id
 from zm_schema.models import (
@@ -82,6 +92,9 @@ past it, the route is left alone."""
 
 WORK = 20_000
 """At most this many sets of values are tried in that search, all its places together."""
+
+TODAY = date(2026, 1, 1)
+"""The day a rule on today is tried on (issue 497): the dates it is tried with lie around it."""
 
 Node = tuple[Any, ...]
 Guard = tuple[Any, ...]
@@ -1164,18 +1177,27 @@ class _Reach:
 
     def may(self, u: _Unit, graph: _Graph | None, holds: list[Holds], at: _Place) -> bool:
         """Whether some case at `at` makes each of `holds` true (or false, as it says)."""
-        all_ = [*holds]
+        all_, before = [*holds], []
         for held, changed in at.given:
             names = {n for leaf in leaves(held[0]) for n in _names(leaf)}
             if not names & (changed | u.beside):
-                all_.append(held)
+                # read on the way here, maybe days ago
+                (before if reads_today(held[0]) else all_).append(held)
         try:
-            return self._try(u, graph, all_, at.node)
+            return self._try(u, graph, all_, at.node, before)
         except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
             return True  # not one it can decide
 
-    def _try(self, u: _Unit, graph: _Graph | None, holds: list[Holds], node: Node) -> bool:
-        found = [leaf for c, _ in holds for leaf in leaves(c)]
+    def _try(
+        self,
+        u: _Unit,
+        graph: _Graph | None,
+        holds: list[Holds],
+        node: Node,
+        before: Sequence[Holds] = (),
+    ) -> bool:
+        """`before`: rules on today that held, on this day or an earlier one."""
+        found = [leaf for c, _ in [*holds, *before] for leaf in leaves(c)]
         if any(isinstance(x, SumCondition | CountCondition | LegacyRule) for x in found):
             return True
         samples: dict[str, list[Any]] = {}
@@ -1201,7 +1223,12 @@ class _Reach:
             if tries > TRIES:
                 return True
             case = dict(zip(names, values, strict=True))
-            if all(evaluate(c, case, self.types, self.levels) is want for c, want in holds):
+            if all(
+                evaluate(c, case, self.types, self.levels, TODAY) is want for c, want in holds
+            ) and all(
+                any(evaluate(c, case, self.types, self.levels, d) is want for d in _days(c, case))
+                for c, want in before
+            ):
                 return True
         return False
 
@@ -1443,9 +1470,12 @@ class _Trip:
                 raise ValueError("too many values to try")
             yield case | dict(zip(new, values, strict=True))
 
-    def _hold(self, holds: list[Holds], case: dict[str, Any], has: frozenset[str]) -> bool:
+    def _hold(
+        self, holds: list[Holds], case: dict[str, Any], has: frozenset[str], day: date = TODAY
+    ) -> bool:
         seen = {k: v for k, v in case.items() if k in has}
-        return all(evaluate(c, seen, self.r.types, self.r.levels) is want for c, want in holds)
+        types, levels = self.r.types, self.r.levels
+        return all(evaluate(c, seen, types, levels, day) is want for c, want in holds)
 
     def _met(self, entry: Entry, case: Mapping[str, Any]) -> bool | None:
         """Whether the triggers of `entry` are met in this case; None: it can't tell."""
@@ -1513,8 +1543,12 @@ class _Trip:
         tables = {n for n in names if n.startswith("rule:")}
         if names & (murky - has) or tables - has:
             return False
-        return self._hold(self.holds, case, has) and not any(
-            self._hold(hs, case, has) for hs in self.shut
+        # days go by on the way round (issue 497): it must be sent back on each of them
+        days = {d for hs in rules for c, _ in hs for d in _days(c, case, ahead=True)} | {TODAY}
+        return all(
+            self._hold(self.holds, case, has, d)
+            and not any(self._hold(hs, case, has, d) for hs in self.shut)
+            for d in days
         )
 
     def _next(
@@ -1675,6 +1709,28 @@ def _names(leaf: Condition) -> list[str]:
     return fields_of(leaf)
 
 
+def _on_today(cond: Condition) -> Iterator[tuple[FieldCondition, tuple[int, int]]]:
+    """Each comparison with today in `cond`, and how far from today it looks."""
+    for leaf in leaves(cond):
+        if isinstance(leaf, FieldCondition) and reads_today(leaf):
+            away = from_today(leaf.value)
+            assert away is not None
+            yield leaf, away
+
+
+def _days(cond: Condition, case: Mapping[str, Any], *, ahead: bool = False) -> set[date]:
+    """The days up to `TODAY` that together stand for every one `cond` may have been read on, or
+    (`ahead`) from it for every one it may still be: those around where one of its comparisons with
+    today changes."""
+    out = {TODAY}
+    for leaf, (months, days) in _on_today(cond):
+        if v := case.get(leaf.field):
+            turns = day_from(date.fromisoformat(v), -months, -days)
+            around = 4 if months else 1  # a month back and one on may end some days apart
+            out |= {turns + timedelta(days=n) for n in range(-around, around + 1)}
+    return {d for d in out if (d >= TODAY if ahead else d <= TODAY)}
+
+
 def _literals(tests: Iterable[FieldCondition], key: str | None) -> list[Any]:
     """The values rules compare field `key` with (None: any field)."""
     out: list[Any] = []
@@ -1717,7 +1773,15 @@ def _samples(
         high = own.max if own and isinstance(own.max, int | float) else None
         return [v for v in out if (low is None or v >= low) and (high is None or v <= high)]
     if f.type == "date":
-        days = [date.fromisoformat(v) for v in named if isinstance(v, str)] or [date(2026, 1, 1)]
+        aways = [from_today(v) for v in named]
+        if any(a is not None for a in aways):
+            if None in aways:
+                raise ValueError("a fixed date and today: how they compare changes by the day")
+            some = [a for a in aways if a is not None]
+            if any(m for m, _ in some) and any(d for _, d in some):
+                raise ValueError("months and days from today: a month isn't always as long")
+            named = [day_from(TODAY, *a).isoformat() for a in some]
+        days = [date.fromisoformat(v) for v in named if isinstance(v, str)] or [TODAY]
         near = {d + timedelta(days=n) for d in days for n in range(-room, room + 1)}
         return [d.isoformat() for d in sorted(near)]
     must = (f.validate_.must_be if f.validate_ else None) or []  # issue 479
@@ -1731,8 +1795,9 @@ def _samples(
                   for c in itertools.combinations(named, n)]  # fmt: skip
         return ["\u2026", *named, *around]
     if f.type == "select":
-        if f.options_from is not None:
-            return [*named, "\u2026"]
+        if f.options_from is not None:  # a row for each field compared with it (issue 491)
+            rows = [f"\u2026{n}" for n in range(1, room + 1)] if paired else ["\u2026"]
+            return [*(v for v in named if isinstance(v, str)), *rows]
         return [o.id for o in f.options or [] if not must or o.id in must]
     if f.type in LIST:
         if f.type == "checklist":  # its `must` says answers, not items

@@ -880,3 +880,25 @@ def test_a_step_sends_the_computed_fields_its_values_change(two_stage: dict[str,
     two_stage["flows"][0]["stages"][1]["tasks"] = tasks
     r = compile(WorkflowV1.model_validate(upgrade(two_stage)), "t")
     assert r.routing_vars["plan"] == r.routing_vars["spend"] == ["variance"]
+
+
+def test_a_gateway_reads_a_rule_on_today_once(two_stage: dict[str, Any]) -> None:
+    """Issue 497: read twice, either side of midnight, neither way out might hold."""
+    two_stage["fields"]["expiry"] = {"type": "date", "label": "Expiry"}
+    start = two_stage["forms"][two_stage["flows"][0]["start"]["form"]]
+    start["sections"][0]["rows"].append([{"field": "expiry"}])
+    first = two_stage["flows"][0]["stages"][0]["tasks"][0]
+
+    def ways(value: str) -> tuple[Any, list[str | None]]:
+        first["skip_if"] = {"field": "expiry", "op": "before", "value": value}
+        r = compile(doc(two_stage), "t")
+        root = ET.fromstring(r.bpmn["zm_t__store_launch__bd.bpmn"])
+        gw = first["id"] + "_skip"
+        [node] = [g for g in root.iter(f"{BPMN}exclusiveGateway") if g.get("id") == gw]
+        out = [f for f in root.iter(f"{BPMN}sequenceFlow") if f.get("sourceRef") == gw]
+        plain = [f.get("targetRef") for f in out if f.find(f"{BPMN}conditionExpression") is None]
+        return node.get("default"), plain
+
+    default, plain = ways("today")
+    assert default and plain == [first["id"]]
+    assert ways("2026-12-26") == (None, [])  # any other rule: as it was

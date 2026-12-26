@@ -504,6 +504,32 @@ def test_fields_compared_with_each_other_can_be_equal_or_in_any_order() -> None:
     assert "route:t:0" in routed(dates, before)
 
 
+def test_choices_compared_with_each_other_can_be_the_same_or_differ() -> None:
+    """Issue 491: fixed options, and a list's rows, which no rule names."""
+    fixed = {"type": "select", "options": [{"id": i, "label": i} for i in ("a", "b")]}
+    rows = {"type": "select", "options_from": {"list": "models", "label": "name"}}
+
+    def than(a: str, op: str, b: str) -> dict[str, Any]:
+        return {"field": a, "op": op, "value": {"field": b}}
+
+    def routed(choice: dict[str, Any], when: Any) -> list[str]:
+        route = [{"when": when, "to": "z", "label": "A"}]
+        d = doc(stage("s", task("t", route=route), task("u"), task("z")))
+        cols = [{"key": "name", "label": "Name", "type": "text"}]
+        d["lists"] = [{"key": "models", "label": "Models", "columns": cols}]
+        d["fields"] |= {k: {"label": k, "required": True, **choice} for k in ("na", "nb", "nc")}
+        d["forms"]["start"]["sections"][0]["rows"] += [[{"field": k}] for k in ("na", "nb", "nc")]
+        return ids(d, "route")
+
+    for choice in (fixed, rows):
+        for op in ("eq", "ne"):
+            assert routed(choice, than("na", op, "nb")) == ["route:t:0", "route:t:otherwise"], op
+    # each of three its own: a list may have that many rows, two options can't
+    apart = {"all": [than("na", "ne", "nb"), than("nb", "ne", "nc"), than("na", "ne", "nc")]}
+    assert "route:t:0" in routed(rows, apart)
+    assert routed(fixed, apart) == ["route:t:otherwise"]
+
+
 def test_a_required_checklist_with_nothing_ticked_is_empty() -> None:
     d = doc(stage("s", task("t", skip_if={"field": "kit", "op": "is_empty"}), task("u")))
     options = [{"id": "keys", "label": "Keys"}, {"id": "meter", "label": "Meter"}]
@@ -1073,3 +1099,58 @@ def test_a_published_loop_still_deploys() -> None:
 
     d = doc(stage("s", task("a"), task("t", route=back(over(9))), task("z")))
     assert validate(d, rules=False) == []
+
+
+# --- issue 497: rules on today --------------------------------------------------------------------
+
+
+def expiry(op: str, value: Any = "today") -> dict[str, Any]:
+    return {"field": "expiry", "op": op, "value": value}
+
+
+def dated(*tasks: Any, **more: Any) -> dict[str, Any]:
+    d = doc(stage("s", *tasks, **more))
+    d["fields"]["expiry"] = {"type": "date", "label": "Expiry", "required": True}
+    d["forms"]["start"]["sections"][0]["rows"].append([{"field": "expiry"}])
+    return d
+
+
+@pytest.mark.parametrize("value", ["2026-12-26", "today", "P30D", "-P1M"])
+def test_a_route_back_on_a_date_that_stays_before_today_is_endless(value: str) -> None:
+    def draft(when: Any) -> dict[str, Any]:
+        return dated(task("a"), task("t", route=back(when)), task("z"))
+
+    yes = [ROUTE.format(1, 0)]
+    assert endless(draft(expiry("before", value))) == yes
+    assert endless(draft({"not": expiry("on_or_after", value)})) == yes
+    if value[0] != "2":  # the day comes: the case gets out, whatever date it has
+        assert endless(draft(expiry("after", value))) == []
+
+
+def test_a_date_that_comes_is_no_way_out_of_a_rule_that_holds_all_the_same() -> None:
+    """Greptile on #654: the stage takes only cases whose date is ahead."""
+
+    def draft(when: Any) -> dict[str, Any]:
+        return dated(task("a"), task("t", route=back(when)), task("z"), run_if=expiry("after"))
+
+    assert endless(draft({"any": [over(100), expiry("after")]})) == [ROUTE.format(1, 0)]
+    assert endless(draft({"all": [over(100), expiry("after")]})) == []
+    assert endless(draft({"any": [expiry("before"), expiry("on_or_after")]})) == [
+        ROUTE.format(1, 0)
+    ]
+
+
+def test_a_rule_on_today_rules_out_only_what_no_day_allows() -> None:
+    def skips(run_if: Any, skip_if: Any) -> list[str]:
+        return ids(dated(task("t", skip_if=skip_if), task("z"), run_if=run_if), "skip")
+
+    both, before = ["skip:t:skipped", "skip:t:done"], expiry("before")
+    assert skips(before, before) == ["skip:t:skipped"]
+    assert skips(expiry("on_or_after"), before) == both  # it runs out on the way
+    assert skips(before, expiry("on_or_after")) == ["skip:t:done"]
+    assert skips(expiry("before", "P30D"), before) == both
+    assert skips(before, expiry("before", "P30D")) == ["skip:t:skipped"]
+    assert skips(before, expiry("before", "P1M")) == ["skip:t:skipped"]
+    # which of a month and 30 days is longer isn't told
+    assert skips(expiry("before", "P30D"), expiry("before", "P1M")) == both
+    assert skips(before, expiry("before", "2026-12-26")) == both  # nor a fixed date and today

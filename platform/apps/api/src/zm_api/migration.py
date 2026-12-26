@@ -85,6 +85,7 @@ from zm_compiler.compile import (
 from zm_schema import approvals as policy
 from zm_schema.blocks import blocks_in, count_var, steps_in, sum_var, tasks_in
 from zm_schema.groups import level_groups
+from zm_schema.locale import timezone_of
 from zm_schema.models import (
     StepRef,
     after_any,
@@ -393,7 +394,7 @@ def _went_on(
         if not a.get("endTime") or a.get("canceled"):
             continue
         end = time_of(a["endTime"])
-        if not _onward(step, _values_at(updates, end), old):
+        if not _onward(step, _values_at(updates, end), old, end):
             continue
         again = next(
             (time_of(b["startTime"]) for b in times[i + 1 :] if scope(b) == scope(a)), None
@@ -413,9 +414,12 @@ def _values_at(updates: list[Json], at: datetime) -> dict[str, Any]:
     return {u["variableName"]: u.get("value") for u in updates if time_of(u["time"]) <= at}
 
 
-def _onward(step: Mapping[str, Any], values: dict[str, Any], old: Mapping[str, Any]) -> bool:
+def _onward(
+    step: Mapping[str, Any], values: dict[str, Any], old: Mapping[str, Any], at: datetime
+) -> bool:
     """Whether a step done with `values` goes its normal way on, as compiled: its button's routes
-    in order, then the button's own `to`. A route that can't be read here doesn't count: a clean-up
+    in order, then the button's own `to`. `at`: when it was done, whose date a route compared with
+    today went by (issue 497). A route that can't be read here doesn't count: a clean-up
     too many is seen, one missed isn't."""
     outs, routes = step.get("outcomes") or [], step.get("route") or []
     button = None
@@ -435,7 +439,9 @@ def _onward(step: Mapping[str, Any], values: dict[str, Any], old: Mapping[str, A
     names = {x for w in whens for x in recheck.names(w)}
     types = tasks.field_types(old, old.get("fields", {}))
     kinds = {n: types.get(n, "number") for n in names}  # not a field: a list's count or total
-    facts = recheck.Facts(values=values, types=kinds, levels=tasks._org_levels(old))
+    facts = recheck.Facts(
+        values=values, types=kinds, levels=tasks._org_levels(old), zone=timezone_of(old), now=at
+    )
     return not any(facts.holds(w) for w in whens)
 
 
@@ -1232,6 +1238,7 @@ async def _assess(
                 },
                 types=tasks.field_types(new.workflow, new.workflow.get("fields", {})),
                 levels=tasks._org_levels(new.workflow),
+                zone=timezone_of(new.workflow),
                 done=rec.done,
                 at=at,
                 # ponytail: the main process's marks; a sub-flow's stage marks its own process

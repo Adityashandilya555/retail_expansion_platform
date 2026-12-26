@@ -15,9 +15,9 @@ from typing import Any
 from jsonschema import Draft202012Validator
 from pydantic import TypeAdapter
 
-from zm_schema.conditions import evaluate
+from zm_schema.conditions import day_from, evaluate, from_today, today_in
 from zm_schema.countries import INDIA
-from zm_schema.models import Condition, FieldRef
+from zm_schema.models import DEFAULT_TIMEZONE, Condition, FieldRef
 
 _CONDITION: TypeAdapter[Any] = TypeAdapter(Condition)
 PERCENT = {"min": 0, "max": 100}
@@ -124,36 +124,59 @@ def _empty(v: Any) -> bool:
     return v is None or v == "" or v == [] or v == {}
 
 
-def _holds(rule: Any, values: Mapping[str, Any], types: Mapping[str, str]) -> bool:
-    return evaluate(_CONDITION.validate_python(rule), values, types)
+Clock = Mapping[str, Any]
+"""What says the timezone a rule's `today` is in (issue 497): the field, as compiled
+(`x-zm-timezone`), or its section (`timezone`). Only one whose rule reads today has it."""
 
 
-def hidden_fields(schema: Mapping[str, Any], values: Mapping[str, Any]) -> set[str]:
+def _holds(
+    rule: Any,
+    values: Mapping[str, Any],
+    types: Mapping[str, str],
+    clock: Clock,
+    now: datetime | None = None,
+) -> bool:
+    zone = clock.get("x-zm-timezone") or clock.get("timezone") or DEFAULT_TIMEZONE
+    return evaluate(_CONDITION.validate_python(rule), values, types, None, today_in(zone, now))
+
+
+def hidden_fields(
+    schema: Mapping[str, Any], values: Mapping[str, Any], now: datetime | None = None
+) -> set[str]:
     """The fields a `visible_if` (the field's, or its section's) hides, over `values` with the
-    hidden ones taken out: a rule reading a hidden field reads it as empty."""
+    hidden ones taken out: a rule reading a hidden field reads it as empty. `now`: when `values`
+    were sent, for answers read again later; a rule may compare a date with today (issue 497)."""
     props = schema.get("properties", {})
     types = {k: p.get("x-zm-type", "") for k, p in props.items()}
     hidden: set[str] = set()
     for _ in range(len(props) + 1):  # each round can only hide more; stops when nothing changes
         seen = {k: v for k, v in values.items() if k not in hidden}
-        now = {k for k, p in props.items() if "x-zm-visible-if" in p}
-        now = {k for k in now if not _holds(props[k]["x-zm-visible-if"], seen, types)}
+        gone = {k for k, p in props.items() if "x-zm-visible-if" in p}
+        gone = {
+            k for k in gone if not _holds(props[k]["x-zm-visible-if"], seen, types, props[k], now)
+        }
         for section in schema.get("x-zm-layout", []):
-            if "visible_if" in section and not _holds(section["visible_if"], seen, types):
-                now |= {c["field"] for row in section["rows"] for c in row}
-        if now == hidden:
+            if "visible_if" in section and not _holds(
+                section["visible_if"], seen, types, section, now
+            ):
+                gone |= {c["field"] for row in section["rows"] for c in row}
+        if gone == hidden:
             break
-        hidden = now
+        hidden = gone
     return hidden & set(props)
+
+
+def reads_today(schema: Mapping[str, Any]) -> bool:
+    """Whether a rule of the form compares a date with today (`_holds`: only those say where)."""
+    return any("x-zm-timezone" in p for p in schema.get("properties", {}).values()) or any(
+        "timezone" in s for s in schema.get("x-zm-layout", [])
+    )
 
 
 def visible_values(schema: Mapping[str, Any], values: Mapping[str, Any]) -> dict[str, Any]:
     """`values` without the fields the form's rules hide: a stale value never drives a route."""
     hidden = hidden_fields(schema, values)
     return {k: v for k, v in values.items() if k not in hidden}
-
-
-_OFFSET = re.compile(r"^([+-]?)P(\d+)([DWMY])$")
 
 
 def limits_from(checks: Any) -> dict[str, str]:
@@ -179,18 +202,8 @@ def _bound(bound: Any, values: Mapping[str, Any], today: date) -> str | None:
     if isinstance(bound, dict):
         v = values.get(bound.get("field", ""))
         return v if isinstance(v, str) and v else None
-    if bound == "today":
-        return today.isoformat()
-    m = _OFFSET.match(str(bound))
-    if m is None:
-        return None
-    n = int(m[2]) * (-1 if m[1] == "-" else 1)
-    if m[3] in "DW":
-        return (today + timedelta(days=n * (7 if m[3] == "W" else 1))).isoformat()
-    months = today.month - 1 + n * (12 if m[3] == "Y" else 1)
-    y, mo = today.year + months // 12, months % 12 + 1
-    last = (date(y + mo // 12, mo % 12 + 1, 1) - timedelta(days=1)).day
-    return date(y, mo, min(today.day, last)).isoformat()  # 31 Jan + 1 month: 28/29 Feb
+    away = from_today(str(bound))
+    return None if away is None else day_from(today, *away).isoformat()
 
 
 def _plain(n: Any) -> str:
@@ -214,9 +227,9 @@ def rule_errors(
     types = {k: p.get("x-zm-type", "") for k, p in props.items()}
     seen = {k: v for k, v in values.items() if k not in hidden}
     needed = {k for k, p in props.items() if "x-zm-required-if" in p}
-    needed = {k for k in needed if _holds(props[k]["x-zm-required-if"], seen, types)}
+    needed = {k for k in needed if _holds(props[k]["x-zm-required-if"], seen, types, props[k])}
     for section in schema.get("x-zm-layout", []):
-        if "required_if" in section and _holds(section["required_if"], seen, types):
+        if "required_if" in section and _holds(section["required_if"], seen, types, section):
             needed |= {c["field"] for row in section["rows"] for c in row}
     out: dict[str, str] = {}
     for name, p in props.items():

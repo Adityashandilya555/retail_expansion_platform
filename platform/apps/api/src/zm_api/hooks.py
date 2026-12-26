@@ -60,7 +60,7 @@ from zm_compiler import event_message
 from zm_compiler.forms import field_schema
 from zm_schema.blocks import steps_in
 from zm_schema.forms import limits_from, submission_errors
-from zm_schema.locale import locale_of
+from zm_schema.locale import locale_of, timezone_of
 from zm_schema.models import FieldDef
 
 if TYPE_CHECKING:  # auth imports brand → files → cases → hooks: a runtime import would be circular
@@ -122,9 +122,11 @@ def check_fields(
     the case's values their limits read (`limits`)."""
     defs = workflow.get("fields", {})
     extra = sorted(set(values) - set(keys))
-    country = locale_of(workflow).country
+    country, zone = locale_of(workflow).country, timezone_of(workflow)
     props = {
-        k: field_schema(k, FieldDef.model_validate(defs[k]), country) for k in keys if k in defs
+        k: field_schema(k, FieldDef.model_validate(defs[k]), country, zone)
+        for k in keys
+        if k in defs
     }
     schema = {"type": "object", "properties": {k: v for k, v in props.items() if v is not None}}
     schema["required"] = keys if required else []

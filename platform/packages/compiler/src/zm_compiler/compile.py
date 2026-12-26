@@ -17,7 +17,7 @@ from zm_compiler.release import FormSpec, Group, Release
 from zm_schema import WorkflowV1, flat_stage_models, formula, group_id, role_group, validate
 from zm_schema.approvals import approver_levels, manager_var, step_ids, step_name, up_var
 from zm_schema.blocks import ask_id, blocks_in, count_var, stage_steps, steps_in, sum_var
-from zm_schema.conditions import MAX_ENGINE_TEXT, TEXT, asks_for, turns_on
+from zm_schema.conditions import MAX_ENGINE_TEXT, TEXT, asks_for, reads_today, turns_on
 from zm_schema.formula import parse, references
 from zm_schema.groups import level_groups, region_group
 from zm_schema.models import (
@@ -714,6 +714,17 @@ class _Compiler:
             p.flow(aid, gw)
         return bool(found)
 
+    def unless(
+        self, p: Proc, gw: str, to: str, c: str, rule: Condition | None, name: str = ""
+    ) -> None:
+        """The way out of the gateway `gw` when its other way's rule, `c` in JUEL, doesn't hold. A
+        rule on today is read once: read twice, either side of midnight, neither way might hold,
+        so this one is the default."""
+        if rule is not None and reads_today(rule):
+            p.flow(gw, to, name=name, default=True)
+        else:
+            p.flow(gw, to, f"${{!({c})}}", name)
+
     def computed_from(self, key: str) -> list[str]:
         """The computed fields that read field `key`, themselves or through another."""
         reads = {
@@ -746,7 +757,8 @@ class _Compiler:
             for item, _, _ in stage_items(st.tasks, "", Place(()))
             if isinstance(item, StartCaseStep)
         }
-        return juel(rule, types, self.levels, steps)
+        zone = (self.wf.org.calendar or Calendar()).timezone
+        return juel(rule, types, self.levels, steps, zone)
 
     def rule_fields(self, flow: Flow) -> list[str]:
         """Fields any rule or assignee of the flow reads, the `<field>_sum` and `<field>_count`
@@ -1941,7 +1953,7 @@ class _Compiler:
             p.node(tid + "_skip", "xor", "Skip?")
             due = f"({self.due[tid]}) && " if tid in self.due else ""  # else it is skipped
             self.ask(p, tid + "_skip", (tid, 0), t.name, t.skip_if, due)
-            p.flow(tid + "_skip", tid, f"${{!({c})}}")
+            self.unless(p, tid + "_skip", tid, c, t.skip_if)
             p.flow(tid + "_skip", nxt, f"${{{c}}}", "Skip")
         perf = t.performer
         if isinstance(perf, InitiatorPerformer):
@@ -2057,7 +2069,7 @@ class _Compiler:
         if t.skip_if is not None:
             c = self.cond(t.skip_if)
             p.node(f"{t.id}_skip", "xor", "Skip?")
-            p.flow(f"{t.id}_skip", t.id, f"${{!({c})}}")
+            self.unless(p, f"{t.id}_skip", t.id, c, t.skip_if)
             p.flow(f"{t.id}_skip", nxt, f"${{{c}}}", "Skip")
         sid = main.node(side_node(t.id), "watch", t.name)
         outer, main.scope = main.scope, sid
@@ -2317,7 +2329,7 @@ class _Compiler:
                 p.node(aid + "_when", "xor", "Needed?")
                 self.ask(p, aid + "_when", (t.id, i + 2), t.name, step.when)
                 p.flow(aid + "_when", aid, f"${{{c}}}")
-                p.flow(aid + "_when", approve_to, f"${{!({c})}}", "Not needed")
+                self.unless(p, aid + "_when", approve_to, c, step.when, "Not needed")
             name = step_name(self.doc, t.name, step.model_dump(mode="json", exclude_none=True))
             step_groups = self.level_step_groups(t, i)
             who = (

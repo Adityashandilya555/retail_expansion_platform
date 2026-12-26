@@ -3,6 +3,7 @@
 import asyncio
 import uuid
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
@@ -308,6 +309,7 @@ class Case:
         blank = shown - own.keys()
         more = tasks.recomputed(r.workflow, r.forms, key, own, self.values, blank)
         return SimpleNamespace(release_version=1, case_id=1, submitted_by=1, form_key=key,
+                               created_at=None,
                                values=own | more)  # fmt: skip
 
     def save(self, sub: Any) -> dict[str, Any]:
@@ -463,3 +465,75 @@ def test_what_a_rule_table_fills_again_takes_the_formulas_over_it_along(
 
     assert run(16) == kept[0] == {"risk": 16, "fee": 1600}
     assert run(5) == {"risk": 16, "fee": 1600}  # tried again: what the first try saved
+
+
+@pytest.mark.parametrize(
+    ("op", "sent", "total"),
+    [
+        ("on_or_before", 26, None),
+        ("on_or_before", 27, 6),
+        ("on_or_after", 27, 6),  # shown when it was sent, hidden by the time it is saved
+        ("on_or_after", 28, None),
+    ],
+)
+def test_a_late_commit_reads_a_rule_on_today_as_when_it_was_sent(
+    monkeypatch: pytest.MonkeyPatch, op: str, sent: int, total: int | None
+) -> None:
+    """Greptile on #654: hidden until the 27th, the total was sent as null on the 26th, and the
+    engine has it so; saved days later, it isn't worked out again."""
+    number = {"type": "number"}
+    shown = {"field": "opens", "op": op, "value": "today"}
+    fields = {
+        "opens": {"type": "date", "label": "Opens"},
+        "a": {**number, "label": "A"},
+        "b": {**number, "label": "B"},
+        "total": {"type": "computed", "label": "Total", "formula": "a + b", "visible_if": shown},
+    }
+    rule = {"x-zm-visible-if": shown, "x-zm-timezone": "Asia/Kolkata"}
+    kinds = {"opens": {"x-zm-type": "date"}, "a": {"x-zm-type": "number"}}
+    computed = {"x-zm-type": "computed", "x-zm-formula": "a + b", **rule}
+    form = {"schema": {"properties": {**kinds, "total": computed}}, "layout": []}
+    other = {"schema": {"properties": {"b": {"x-zm-type": "number"}}}, "layout": []}
+    release = SimpleNamespace(workflow={"fields": fields}, forms={"k": form, "o": other})
+    case = dict.fromkeys(tasks.Case.__dataclass_fields__)
+
+    class Conn:
+        async def execute(self, sql: Any, _: Any) -> Any:
+            if "app.releases" in str(sql):
+                return SimpleNamespace(one=lambda: release)
+            if "app.memberships" in str(sql) or "group by form_key" in str(sql):
+                return []
+            return SimpleNamespace(mappings=lambda: SimpleNamespace(one=lambda: case))
+
+    async def latest(*_: Any) -> dict:
+        return {"b": 5}
+
+    monkeypatch.setattr(tasks, "latest_values", latest)
+    sub: Any = SimpleNamespace(
+        values={"opens": "2026-10-27", "a": 1, "total": total},
+        release_version=1, case_id="c", submitted_by="u", form_key="k",
+        created_at=datetime(2026, 10, sent, 12, tzinfo=UTC),
+    )  # fmt: skip
+    assert asyncio.run(tasks._followed(Conn(), sub))["total"] == total  # type: ignore[arg-type]
+
+
+def test_days_going_by_never_empty_a_saved_total() -> None:
+    """The fee was shown when its step was sent; the rate changes once its date rule has turned."""
+    start = {"field": "opens", "op": "on_or_after", "value": "today"}
+    fee = {"x-zm-type": "computed", "x-zm-formula": "area * rate"}
+    fee |= {"x-zm-visible-if": start, "x-zm-timezone": "Asia/Kolkata"}
+    number = {"x-zm-type": "number"}
+    first = {"opens": {"x-zm-type": "date"}, "area": number, "fee": fee}
+    forms = {
+        "a": {"schema": {"properties": first}, "layout": []},
+        "b": {"schema": {"properties": {"rate": number}}, "layout": []},
+    }
+    case = {"opens": "2020-12-10", "area": 100, "rate": 5, "fee": 500}
+    then = {"a": datetime(2020, 12, 1, tzinfo=UTC)}
+    found = tasks.recomputed({"fields": {}}, forms, "b", {"rate": 6}, case, sent_at=then)
+    assert found == {"fee": 600}
+    # and one hidden when its step was sent stays so
+    late = {"a": datetime(2020, 12, 11, tzinfo=UTC)}
+    assert tasks.recomputed({"fields": {}}, forms, "b", {"rate": 6}, case, sent_at=late) == {
+        "fee": None
+    }
