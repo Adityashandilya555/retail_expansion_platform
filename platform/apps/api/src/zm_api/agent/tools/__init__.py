@@ -23,7 +23,7 @@ import json
 import logging
 import re
 from collections import Counter
-from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, dataclass
 from typing import Annotated, Any, Literal, NamedTuple, get_args
@@ -85,7 +85,14 @@ from zm_schema import (
 )
 from zm_schema import approvals as policy
 from zm_schema import rules as rule_tables
-from zm_schema.blocks import blocks_in, is_step, stage_steps, tasks_in, waiting_steps
+from zm_schema.blocks import (
+    blocks_in,
+    is_step,
+    stage_steps,
+    steps_in,
+    tasks_in,
+    waiting_steps,
+)
 from zm_schema.conditions import (
     FieldLeaf,
     comparable,
@@ -121,11 +128,10 @@ from zm_schema.models import (
     StatusDef,
     TriggerNeeds,
     Unit,
-    WorkflowV1,
     after_keys,
     after_words,
 )
-from zm_schema.semantics import engine_names
+from zm_schema.semantics import reserved_names
 from zm_schema.session import object_unsettled, session
 from zm_schema.versioning import dated_slas, upgrade
 
@@ -7288,15 +7294,25 @@ KEEPS_NAMES = {"load_template"}
 """Edits that bring a whole document, whose fields keep the names they have."""
 
 
-def _structure(doc: Doc) -> WorkflowV1:
-    return WorkflowV1.model_validate(upgrade(dict(doc)), context={"structural_only": True})
+def _engine_names(doc: Doc) -> dict[str, tuple[str, str] | None]:
+    """The `reserved_names` of a draft as it is stored: other parts of it may be broken still."""
+    units = [*doc.get("flows", []), *(doc.get("subflows") or {}).values()]
+    stages = [s for unit in units for s in unit.get("stages", []) if "key" in s]
+    steps = [t for s in stages for t in steps_in(stage_steps(s)) if "id" in t]
+    rules = (doc.get("rules") or {}).items()
+    return reserved_names(
+        [s["key"] for s in stages],
+        [t["id"] for t in steps if not is_step(t)],
+        [t["id"] for t in steps if "start_case" in t],
+        {k: [o["key"] for o in r.get("outputs", []) if "key" in o] for k, r in rules},
+    )
 
 
-def _reserved(wf: WorkflowV1) -> set[str]:
-    """The fields whose name the engine uses (`engine_names`). Not a hidden one: nothing new can
-    read it, and it can be neither renamed nor removed."""
-    names = engine_names(wf)
-    return {k for k, f in wf.fields.items() if k in names and not f.hidden}
+def _reserved(doc: Doc) -> set[str]:
+    """The fields whose name the engine uses. Not a hidden one: nothing new can read it, and it can
+    be neither renamed nor removed."""
+    names = _engine_names(doc)
+    return {k for k, f in doc.get("fields", {}).items() if k in names and not f.get("hidden")}
 
 
 def _no_reserved(before: Doc, after: Doc) -> None:
@@ -7306,30 +7322,35 @@ def _no_reserved(before: Doc, after: Doc) -> None:
     if all(before.get(k) == after.get(k) for k in ("fields", "flows", "subflows", "rules")):
         return
     try:
-        was, wf = _structure(before), _structure(after)
-    except (ValidationError, SchemaVersionError):  # the draft's validation says what is wrong
+        new = sorted(_reserved(after) - _reserved(before))
+    except (TypeError, AttributeError, KeyError):  # not a draft's shape: its validation says so
         return
-    if not (new := sorted(_reserved(wf) - _reserved(was))):
+    if not new:
         return
-    name, names = new[0], engine_names(wf)
+    name, names, fields = new[0], _engine_names(after), after["fields"]
     whose = names[name]
 
-    def free(key: str, word: str, sets: Callable[[str], str]) -> str:
-        """`<key>_<word>`, numbered while the name it `sets` is taken too."""
+    def free(key: str, word: str, sets: Callable[[str], Iterable[str]]) -> str:
+        """`<key>_<word>`, numbered while a name it `sets` is taken too."""
         tries = (f"{key}_{word}{'' if n == 1 else n}" for n in itertools.count(1))
-        return next(k for k in tries if sets(k) not in names and sets(k) not in wf.fields)
+        return next(k for k in tries if not any(x in names or x in fields for x in sets(k)))
 
-    if whose is None or name not in was.fields:
+    if whose is None or name not in before.get("fields", {}):
         sets = f"the engine sets for {whose[0]} '{whose[1]}'" if whose else "the engine uses itself"
         raise Conflict(
             f"'{name}' can't be a field's key: it is a name {sets}, so no rule could read the"
-            f" field. Use another, e.g. '{free(name[:33], 'value', str)}'"
+            f" field. Use another, e.g. '{free(name[:33], 'value', lambda k: [k])}'"
         )
     what, key = whose
+    made = [n for n, w in names.items() if w == whose]  # every name the thing gives
+
+    def given(other: str) -> list[str]:
+        return [f"m_{other}" if n == f"m_{key}" else other + n[len(key) :] for n in made]
+
     raise Conflict(
         f"'{key}' can't be the key of a {what}: the engine sets '{name}' for it, which is a field,"
         f" and no rule could read that field then. Use another, e.g."
-        f" '{free(key, what.split()[-1], lambda k: name.replace(key, k, 1))}'"
+        f" '{free(key, what.split()[-1], given)}'"
     )
 
 

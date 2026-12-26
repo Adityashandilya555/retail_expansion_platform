@@ -783,26 +783,44 @@ def roles_used(wf: WorkflowV1) -> dict[str, list[str]]:
 UNREADABLE_WHY = "is an EL word or a name the engine sets"
 
 
-def engine_names(doc: WorkflowV1) -> dict[str, tuple[str, str] | None]:
+def reserved_names(
+    stages: Iterable[str],
+    tasks: Iterable[str],
+    openers: Iterable[str],
+    rules: Mapping[str, Iterable[str]],
+) -> dict[str, tuple[str, str] | None]:
     """What a field so named would read instead of its value: EL words and the engine's own
     objects (None), and the variables the compiler sets, each with what it is set for (`stage`,
-    `step` or `rule table`, and its key). A field that no rule reads may have such a name."""
+    `step` or `rule table`, and its key). A field that no rule reads may have such a name.
+    `openers`: the steps that start a case (#223); `rules`: each rule table's output keys."""
     out: dict[str, tuple[str, str] | None] = {}
-    for unit in [*doc.flows, *doc.subflows.values()]:
-        for s in unit.stages:
-            out |= dict.fromkeys((f"m_{s.key}", f"{s.key}_result"), ("stage", s.key))  # #216
-            if not isinstance(s, Stage):
-                continue
-            for t, _, _ in stage_tasks(s, ""):
-                out |= dict.fromkeys((f"{t.id}_outcome", f"{t.id}_comment"), ("step", t.id))
-            for i, _, _ in stage_items(s.tasks, "", Place(())):
-                if isinstance(i, StartCaseStep):  # #223
-                    sets = (f"{i.id}_{x}" for x in ("outcome", "comment", "child", "result"))
-                    out |= dict.fromkeys(sets, ("step", i.id))
-    for k, table in doc.rules.items():
-        sets = (rule_tables.var(k, o.key) for o in table.outputs)
-        out |= dict.fromkeys(sets, ("rule table", k))
+    for k in stages:
+        out |= dict.fromkeys((f"m_{k}", f"{k}_result"), ("stage", k))  # #216
+    for k in tasks:
+        out |= dict.fromkeys((f"{k}_outcome", f"{k}_comment"), ("step", k))
+    for k in openers:
+        sets = (f"{k}_{x}" for x in ("outcome", "comment", "child", "result"))
+        out |= dict.fromkeys(sets, ("step", k))
+    for k, outputs in rules.items():
+        out |= dict.fromkeys((rule_tables.var(k, o) for o in outputs), ("rule table", k))
     return out | dict.fromkeys(UNREADABLE)
+
+
+def engine_names(doc: WorkflowV1) -> dict[str, tuple[str, str] | None]:
+    """The `reserved_names` of a document."""
+    stages = [s for unit in [*doc.flows, *doc.subflows.values()] for s in unit.stages]
+    real = [s for s in stages if isinstance(s, Stage)]  # sub-flow uses have no tasks
+    return reserved_names(
+        [s.key for s in stages],
+        [t.id for s in real for t, _, _ in stage_tasks(s, "")],
+        [
+            i.id
+            for s in real
+            for i, _, _ in stage_items(s.tasks, "", Place(()))
+            if isinstance(i, StartCaseStep)
+        ],
+        {k: [o.key for o in table.outputs] for k, table in doc.rules.items()},
+    )
 
 
 def empty_errors(doc: WorkflowV1) -> list[Error]:

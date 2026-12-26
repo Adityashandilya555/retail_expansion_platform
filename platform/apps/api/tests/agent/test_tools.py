@@ -26,7 +26,9 @@ from zm_api.templates import load_templates
 from zm_compiler import compile as compile_release
 from zm_schema import coverage, migrate
 from zm_schema.blocks import blocks_in, tasks_in
-from zm_schema.models import FieldType, Unit
+from zm_schema.models import FieldType, Unit, WorkflowV1
+from zm_schema.semantics import engine_names
+from zm_schema.versioning import upgrade
 
 from ..test_catalogue import manifests
 from ..test_draft import (  # noqa: F401 (pilot: the vault fixture)
@@ -5680,6 +5682,28 @@ def test_a_key_that_would_reserve_a_fields_name_is_refused(held: SimpleNamespace
     assert "'handover' can't be the key of a stage" in refused["summary"]
     assert "e.g. 'handover_stage2'" in refused["summary"], refused  # the first is a field's too
     assert call(held, "add_stage", {**stage_, "key": "handover_stage2", "tasks": [step]})["ok"]
+
+
+def test_a_suggested_key_is_free_in_every_name_it_gives(held: SimpleNamespace) -> None:
+    """Greptile on #651."""
+    for key in ("m_handover", "handover_stage_result"):
+        assert call(held, "add_field", sent("add_field", {**ADD_FIELD, "key": key}))["ok"]
+    refused = call(held, "add_stage", ARGS["add_stage"])
+    assert "e.g. 'handover_stage2'" in refused["summary"], refused
+
+
+def test_a_reserved_name_is_refused_though_another_part_of_the_draft_is_broken(
+    held: SimpleNamespace,
+) -> None:
+    """Greptile on #651: once that part is fixed, the field would be there already."""
+    task(held.doc, "bd_upload_loi")["sla"] = {"due": 5}
+    refused = call(held, "add_field", sent("add_field", {**ADD_FIELD, "key": "empty"}))
+    assert refused["ok"] is False and "e.g. 'empty_value'" in refused["summary"], refused
+
+
+def test_a_drafts_reserved_names_are_the_validators() -> None:
+    wf = matrix_retail()
+    assert tools._engine_names(wf) == engine_names(WorkflowV1.model_validate(upgrade(wf)))
 
 
 def test_a_draft_that_has_a_reserved_name_already_keeps_it(held: SimpleNamespace) -> None:
