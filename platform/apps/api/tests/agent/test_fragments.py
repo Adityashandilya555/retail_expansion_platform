@@ -849,3 +849,34 @@ def test_a_table_that_collects_brings_the_field_it_fills() -> None:
     assert task["documents_from"] == "p_papers"
     step = {"id": "r", "name": "R", "rule": "approver_matrix"}
     assert fragments._filled_by(src, {"key": "s", "tasks": [step]}) == {"score"}
+
+
+def test_an_import_never_takes_the_name_of_a_field_the_draft_has(held: SimpleNamespace) -> None:  # noqa: F811
+    """Issue 485: the engine names variables after a stage's and a step's key."""
+    held.doc["fields"]["store_design_result"] = {"type": "text", "label": "Finding"}
+    held.doc["fields"]["q_store_design_result"] = {"type": "text", "label": "Finding"}
+    before = copy.deepcopy(held.doc)
+    refused = call(held, "import_fragment", stage_of("store_design"))
+    assert refused["ok"] is False and held.doc == before
+    assert refused["summary"].endswith("with these ids: store_design. Pass a prefix"), refused
+    refused = call(held, "import_fragment", stage_of("store_design", prefix="q"))
+    assert refused["ok"] is False and held.doc == before
+    assert "'q_store_design'" in refused["summary"] and "another prefix" in refused["summary"]
+    done = call(held, "import_fragment", stage_of("store_design", prefix="r"))
+    assert done["ok"] and "renamed store_design→r_store_design" in done["summary"], done
+
+
+def test_an_imported_field_with_a_name_the_engine_uses_is_renamed(held: SimpleNamespace) -> None:  # noqa: F811
+    src = qsr()
+    flow = src["flows"][0]
+    legal = next(s for s in held.doc["flows"][0]["stages"])["key"]
+    pick = next(s for s in flow["stages"] if s["key"] == "store_design")
+    form = next(t["form"] for t in pick["tasks"] if t.get("form"))
+    name = f"{legal}_result"
+    src["fields"][name] = {"type": "text", "label": "Finding"}
+    src["forms"][form]["sections"][0]["rows"].append([{"field": name}])
+    where = SimpleNamespace(flow="store_launch", after=[])
+    what = SimpleNamespace(flow=None, stage=SimpleNamespace(flow=flow["key"], key="store_design"))
+    with pytest.raises(drafts.Conflict, match=f"with these ids: {name}. Pass a prefix"):
+        fragments.plan(held.doc, src, what, where, None, {name})
+    assert fragments.plan(held.doc, src, what, where, "q", {name}).remaps[name] == f"q_{name}"

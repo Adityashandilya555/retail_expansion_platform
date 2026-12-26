@@ -5645,6 +5645,7 @@ CARPET_AREA = {
     [
         ("empty", "the engine uses itself", "empty_value"),
         ("stage", "the engine uses itself", "stage_value"),
+        ("sum", "the engine uses itself", "sum_value"),
         ("legal_result", "for stage 'legal'", "legal_result_value"),
         ("m_legal", "for stage 'legal'", "m_legal_value"),
         (
@@ -5697,8 +5698,49 @@ def test_a_reserved_name_is_refused_though_another_part_of_the_draft_is_broken(
 ) -> None:
     """Greptile on #651: once that part is fixed, the field would be there already."""
     task(held.doc, "bd_upload_loi")["sla"] = {"due": 5}
-    refused = call(held, "add_field", sent("add_field", {**ADD_FIELD, "key": "empty"}))
-    assert refused["ok"] is False and "e.g. 'empty_value'" in refused["summary"], refused
+    for key in ("empty", "sum"):
+        refused = call(held, "add_field", sent("add_field", {**ADD_FIELD, "key": key}))
+        assert refused["ok"] is False and f"e.g. '{key}_value'" in refused["summary"], refused
+
+
+def rent_table(*outputs: str) -> Doc:
+    columns = [{"key": o, "label": o, "type": "text", "options": None} for o in outputs]
+    return {"label": "Rent", "inputs": [], "outputs": columns, "rows": []}
+
+
+def test_a_suggested_key_is_never_a_rule_table_the_draft_has() -> None:
+    """`set_rule_table` replaces the whole table of that key."""
+    before: Doc = {"fields": {"rent__level": {"type": "text", "label": "Level"}}, "flows": []}
+    before["rules"] = {"rent_table": rent_table("else_out")}
+    after = {**before, "rules": {**before["rules"], "rent": rent_table("level")}}
+    with pytest.raises(drafts.Conflict, match="e.g. 'rent_table2'"):
+        tools._no_reserved(before, after)
+
+
+def test_an_output_added_to_a_rule_table_is_the_one_to_rename() -> None:
+    before: Doc = {"fields": {"rent__note": {"type": "text", "label": "Note"}}, "flows": []}
+    before["rules"] = {"rent": rent_table("level", "note_value")}
+    after = {**before, "rules": {"rent": rent_table("level", "note_value", "note")}}
+    with pytest.raises(drafts.Conflict) as e:
+        tools._no_reserved(before, after)
+    assert "'note' can't be an output of the rule table 'rent'" in str(e.value.detail)
+    assert "e.g. 'note_value2'" in str(e.value.detail)
+
+
+def test_a_line_items_fields_total_and_count_are_taken_names() -> None:
+    """Whichever comes first; a draft that has both keeps them."""
+
+    def doc(**types: str) -> Doc:
+        return {"fields": {k: {"type": t, "label": k} for k, t in types.items()}, "flows": []}
+
+    rows, both = doc(spend="line_items"), doc(spend="line_items", spend_sum="number")
+    with pytest.raises(drafts.Conflict, match="for line-items field 'spend'.*'spend_sum_value'"):
+        tools._no_reserved(rows, both)
+    with pytest.raises(drafts.Conflict, match="'spend' can't be the key of a line-items field.*"
+                       "e.g. 'spend_items'"):  # fmt: skip
+        tools._no_reserved(doc(spend_sum="number"), both)
+    tools._no_reserved(both, {**both, "flows": [{}]})
+    tools._no_reserved(rows, doc(spend="line_items", spend_total="number"))
 
 
 def test_a_drafts_reserved_names_are_the_validators() -> None:

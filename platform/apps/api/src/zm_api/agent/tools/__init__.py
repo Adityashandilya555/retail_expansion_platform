@@ -87,9 +87,11 @@ from zm_schema import approvals as policy
 from zm_schema import rules as rule_tables
 from zm_schema.blocks import (
     blocks_in,
+    count_var,
     is_step,
     stage_steps,
     steps_in,
+    sum_var,
     tasks_in,
     waiting_steps,
 )
@@ -5235,12 +5237,13 @@ async def import_fragment(ctx: ClientContext, author: UUID, a: ImportFragment) -
         src, name = await _release_of(ctx, s.client, s.version), f"{s.client} v{s.version}"
     src = _dated(src)  # its SLAs keep their timing in a draft of another schema version
     what = f"flow {a.pick.flow}" if a.pick.flow else f"stage {a.pick.stage.key}"  # type: ignore[union-attr]
-    first = fragments.plan(draft, src, a.pick, a.into, a.prefix)
+    first = fragments.plan(draft, src, a.pick, a.into, a.prefix, _taken_names(draft))
     detail = "added " + (", ".join(first.added) if first.added else "nothing else")
     if first.remaps:
         detail += "; renamed " + ", ".join(f"{k}→{v}" for k, v in first.remaps.items())
     if first.dropped:
         detail += "; dropped: " + ", ".join(first.dropped)
+    detail += _import_names(draft, drafts._apply(draft, first.patch))
     summary = f"Imported {what} from {name} into {a.into.flow}: {detail}"
     change = await drafts.apply_change(
         ctx,
@@ -5248,7 +5251,9 @@ async def import_fragment(ctx: ClientContext, author: UUID, a: ImportFragment) -
         "import_fragment",
         lambda doc: with_object_views(  # #351: a flow comes with its pages
             doc,
-            fragments.plan(doc, src if s.draft is False else doc, a.pick, a.into, a.prefix).patch,
+            fragments.plan(
+                doc, src if s.draft is False else doc, a.pick, a.into, a.prefix, _taken_names(doc)
+            ).patch,
         ),
         summary,
         draft_sha256=a.draft_sha256,
@@ -7308,32 +7313,50 @@ def _engine_names(doc: Doc) -> dict[str, tuple[str, str] | None]:
     )
 
 
+def _taken_names(doc: Doc) -> dict[str, tuple[str, str] | None]:
+    """The names no new field may have: `_engine_names`, `sum`, which is a formula's own word, and
+    those a rule reads a line-items field's total and row count as. Validation doesn't refuse the
+    last until a rule reads one: a live release may have such a field."""
+    lists = [k for k, f in doc.get("fields", {}).items() if f.get("type") == "line_items"]
+    totals = {v: ("line-items field", k) for k in lists for v in (sum_var(k), count_var(k))}
+    return {"sum": None, **totals, **_engine_names(doc)}
+
+
 def _reserved(doc: Doc) -> set[str]:
-    """The fields whose name the engine uses. Not a hidden one: nothing new can read it, and it can
-    be neither renamed nor removed."""
-    names = _engine_names(doc)
+    """The fields whose name is taken. Not a hidden one: nothing new can read it, and it can be
+    neither renamed nor removed."""
+    names = _taken_names(doc)
     return {k for k, f in doc.get("fields", {}).items() if k in names and not f.get("hidden")}
+
+
+def _newly_reserved(before: Doc, after: Doc) -> list[str]:
+    """The fields that have a taken name only after an edit (issue 485)."""
+    if all(before.get(k) == after.get(k) for k in ("fields", "flows", "subflows", "rules")):
+        return []
+    try:
+        return sorted(_reserved(after) - _reserved(before))
+    except (TypeError, AttributeError, KeyError):  # not a draft's shape: its validation says so
+        return []
 
 
 def _no_reserved(before: Doc, after: Doc) -> None:
     """Issue 485: refuses an edit after which a field has a name the engine uses: a new field, or
     one a new stage, step or rule table takes the name of. No rule could read it, which would show
     only once one does, and a field's key never changes. One the draft had already may stay."""
-    if all(before.get(k) == after.get(k) for k in ("fields", "flows", "subflows", "rules")):
-        return
-    try:
-        new = sorted(_reserved(after) - _reserved(before))
-    except (TypeError, AttributeError, KeyError):  # not a draft's shape: its validation says so
-        return
+    new = _newly_reserved(before, after)
     if not new:
         return
-    name, names, fields = new[0], _engine_names(after), after["fields"]
+    name, names, fields = new[0], _taken_names(after), after["fields"]
     whose = names[name]
 
-    def free(key: str, word: str, sets: Callable[[str], Iterable[str]]) -> str:
-        """`<key>_<word>`, numbered while a name it `sets` is taken too."""
+    def free(key: str, word: str, sets: Callable[[str], Iterable[str]], used: Any = ()) -> str:
+        """`<key>_<word>`, numbered while it is `used` or a name it `sets` is taken too."""
         tries = (f"{key}_{word}{'' if n == 1 else n}" for n in itertools.count(1))
-        return next(k for k in tries if not any(x in names or x in fields for x in sets(k)))
+        return next(
+            k
+            for k in tries
+            if k not in used and not any(x in names or x in fields for x in sets(k))
+        )
 
     if whose is None or name not in before.get("fields", {}):
         sets = f"the engine sets for {whose[0]} '{whose[1]}'" if whose else "the engine uses itself"
@@ -7343,15 +7366,43 @@ def _no_reserved(before: Doc, after: Doc) -> None:
         )
     what, key = whose
     made = [n for n, w in names.items() if w == whose]  # every name the thing gives
+    if what == "rule table" and key in (before.get("rules") or {}):  # it only gained an output
+        output, own = name[len(rule_tables.var(key, "")) :], after["rules"][key]["outputs"]
+        other = free(output, "value", lambda o: [rule_tables.var(key, o)], {o["key"] for o in own})
+        raise Conflict(
+            f"'{output}' can't be an output of the rule table '{key}': the engine sets '{name}'"
+            f" for it, which is a field, and no rule could read that field then. Use another key"
+            f" for the output, e.g. '{other}'"
+        )
 
     def given(other: str) -> list[str]:
         return [f"m_{other}" if n == f"m_{key}" else other + n[len(key) :] for n in made]
 
+    used = {w[1] for w in names.values() if w and w[0] == what} | set(after.get("rules") or {})
+    word = "items" if what == "line-items field" else what.split()[-1]
     raise Conflict(
         f"'{key}' can't be the key of a {what}: the engine sets '{name}' for it, which is a field,"
         f" and no rule could read that field then. Use another, e.g."
-        f" '{free(key, what.split()[-1], given)}'"
+        f" '{free(key, word, given, used | set(fields))}'"
     )
+
+
+def _import_names(before: Doc, after: Doc) -> str:
+    """Issue 485, of an import: 409 when a stage, step or rule table it brings takes the name of a
+    field the draft has, which another prefix settles; what to add to its summary for a field it
+    brings under a taken name, which keeps its name."""
+    names, had = _taken_names(after), before.get("fields", {})
+    new = _newly_reserved(before, after)
+    for name in new:
+        if name in had and (whose := names[name]):
+            raise Conflict(
+                f"The imported {whose[0]} would be '{whose[1]}', for which the engine sets"
+                f" '{name}': that is a field of this draft, and no rule could read it then. Pass"
+                " another prefix"
+            )
+    if not new:
+        return ""
+    return "; no rule can read these fields, whose names the engine uses: " + ", ".join(new)
 
 
 async def call(
