@@ -147,6 +147,24 @@ def test_a_holiday_removed_too_late_makes_nothing_fire_at_once() -> None:
     assert escalation < stamp(now)
 
 
+def test_a_later_holiday_moves_what_counts_from_a_due_date_that_stayed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(releases, "release_for_task", release_of(from_due("working")))
+    db, engine = Db([(MONDAY, None)]), Engine(FRIDAY)
+    a_pass(db, engine)
+    due, escalation, _ = dues(engine)
+    assert (due, escalation) == tuple(stamp(ist(2026, 12, d, 17, 0)) for d in (16, 17))
+    now = ist(2026, 12, 15, 18, 0)  # without Monday's holiday it was due an hour ago: it stays
+    db.holidays = []
+    a_pass(db, engine, now)
+    assert dues(engine)[:2] == (due, escalation)
+    db.holidays = [(date(2026, 12, 17), None)]
+    a_pass(db, engine, now)
+    assert dues(engine)[:2] == (due, stamp(ist(2026, 12, 18, 17, 0)))
+    assert a_pass(db, engine, now) == Counter()
+
+
 def test_a_failure_part_way_is_finished_by_the_next_pass() -> None:
     db, engine = Db(), Engine(FRIDAY)
     a_pass(db, engine)
@@ -249,6 +267,26 @@ def test_a_date_already_past_stays_when_its_day_becomes_a_holiday(
     engine.day = "2026-12-17"
     assert a_pass(db, engine, now)["date_followed"] == 1
     assert engine.tasks["t1"]["due"] == stamp(ist(2026, 12, 17, 23, 59))
+
+
+def test_a_past_date_corrected_to_where_the_holiday_would_put_it_is_followed(
+    on_monday: tuple[Db, Dated], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db, engine = on_monday
+    now, forgot = ist(2026, 12, 15, 9, 0), list[str]()
+
+    async def forget(_: Any, task_id: str, __: Any) -> None:
+        forgot.append(task_id)
+
+    monkeypatch.setattr(wd, "_forget_sent", forget)
+    db.holidays = [(MONDAY, None)]
+    for _ in range(2):  # Monday's stays overdue, however many passes see it
+        a_pass(db, engine, now)
+        assert engine.tasks["t1"]["due"] == stamp(ist(2026, 12, 14, 23, 59)) and not forgot
+    engine.day = "2026-12-15"
+    assert a_pass(db, engine, now)["date_followed"] == 1 and forgot == ["t1"]
+    assert dues(engine)[:2] == (stamp(ist(2026, 12, 15, 23, 59)), stamp(ist(2026, 12, 16, 23, 59)))
+    assert a_pass(db, engine, now) == Counter()
 
 
 def test_a_date_moved_back_into_the_past_by_a_holiday_stays(
