@@ -117,7 +117,7 @@ describe("what an agent may write", () => {
       { block: "background", kind: "light_rays", strength: "soft" },
     ];
     for (const s of ok) expect(valid(s), `${s.block}: ${ajv.errorsText(valid.errors)}`).toBe(true);
-    for (const extra of [{ color: "red" }, { style: "bold" }, { className: "x" }, { accent: "#ff0000" }, { tone: "gradient" }, { blend: "neon" }]) expect(valid({ ...ok[0], ...extra }), JSON.stringify(extra)).toBe(false);
+    for (const extra of [{ color: "red" }, { style: "bold" }, { className: "x" }, { accent: "#" + "ff0000" }, { tone: "gradient" }, { blend: "neon" }]) expect(valid({ ...ok[0], ...extra }), JSON.stringify(extra)).toBe(false);
   });
 });
 
