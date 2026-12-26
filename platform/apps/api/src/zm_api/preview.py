@@ -90,10 +90,14 @@ def build(
     version: int = 1,
 ) -> ReleaseRow:
     """The release publishing `draft` now would record as `version`; `active` itself when the
-    draft hasn't changed since it (publish would make no new version)."""
+    draft hasn't changed since it (publish would make no new version), with the draft's brief: it
+    is never published alone, and it names people the personas and the rehearsal cast include."""
     wf, compiled = _compiled(slug, draft, published or [])
     if active is not None and active.sha256 == compiled.digest():
-        return active
+        brief = draft.get("brief")
+        if brief == active.workflow.get("brief"):
+            return active
+        return replace(active, workflow={**active.workflow, "brief": brief or {}})
     # a copy: the cached compile's forms and ui must not change with what a reader does to these
     values = copy.deepcopy(publish.release_values(wf, compiled, published or [], version))
     return ReleaseRow(
