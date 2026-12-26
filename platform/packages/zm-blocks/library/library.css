@@ -289,6 +289,11 @@ button.zl-row {
   min-height: 33rem;
   padding: 1rem;
 }
+/* the page's own rows, under the photos */
+.zl-places-found {
+  display: grid;
+  gap: 1rem;
+}
 .zl-places-back,
 .zl-places-glass {
   position: absolute;
@@ -972,8 +977,13 @@ button.zl-row {
 .zl-map-list {
   margin: 0 1.25rem 1.25rem;
 }
+/* ten rows and a bit of the next, so it shows there are more */
 .zl-map-list > .zl-terrace {
+  max-height: calc(10.5 * 2.125rem);
   margin: 0.8rem 0.4rem 0.8rem 0.8rem;
+  overflow: hidden auto;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--k-ink) 30%, transparent) transparent;
 }
 /* the map beside its words and list; with room to spare, the words move onto the map's empty corner */
 @container (min-width: 38rem) {

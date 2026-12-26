@@ -119,7 +119,7 @@ function CityMap({ settings, data, cityOf }: Props) {
       </div>
       <India points={points} picked={now.key} onPick={setKey} nameOfCity={cityOf ?? ((p) => p.long ?? p.label)} />
       <div className="zl-glass zl-map-list">
-        <Rows points={points.slice(0, 10)} settings={settings} fill={settings.fill} inside tall={false} picked={now.key} onPick={setKey} label={settings.title} />
+        <Rows points={points} settings={settings} fill={settings.fill} inside tall={false} picked={now.key} onPick={setKey} label={settings.title} />
       </div>
     </div>
   );

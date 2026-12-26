@@ -5,7 +5,7 @@ import { act, fireEvent, render, renderHook, screen, within } from "@testing-lib
 import { ajv } from "@zm/forms";
 import { ACCENTS, createZmTheme, KPI_TONES, PRESETS } from "@zm/ui";
 import { BACKDROPS, BUTTON_KINDS, contrastRatio } from "@zm/ui/kit";
-import { expectNoAxeViolations } from "@zm/ui/test";
+import { expectNoAxeViolations, renderWithZm } from "@zm/ui/test";
 import type { ReactElement } from "react";
 import { MemoryRouter } from "react-router";
 import { describe, expect, test, vi } from "vitest";
@@ -202,6 +202,20 @@ describe("finding", () => {
   });
 });
 
+test.each(["one_line", "filter_rail", "photo_search"] as const)("%s: a page's own rows are drawn, before and after a city is chosen", (layout) => {
+  const settings: SearchSettings = { block: "search", layout, filters: ["city", "trade"], photos: "city", style: "bold" };
+  const Page = () => <SearchBlock settings={settings} finder={useFinder(source)} show={(rows) => <p data-testid="own">{rows.map((r) => r.title).join(", ")}</p>} />;
+  draw(<Page />);
+  expect(screen.getByTestId("own").textContent).toContain("Bandra West");
+  const field = screen.getByRole("combobox");
+  fireEvent.change(field, { target: { value: "beng" } });
+  fireEvent.keyDown(field, { key: "Enter" });
+  expect(screen.getByTestId("own").textContent).toBe("Indiranagar, Koramangala");
+  fireEvent.change(field, { target: { value: "nowhere" } });
+  expect(screen.queryByTestId("own")).toBeNull();
+  expect(screen.getAllByText("Nothing matches.")).toHaveLength(1);
+});
+
 describe("photos", () => {
   const files = Object.keys(import.meta.glob("./photos/*.webp")).map((path) => path.replace("./photos/", ""));
   const all = CITIES.flatMap((c) => c.photos);
@@ -288,6 +302,29 @@ describe("charts", () => {
     expect(screen.getByRole("region", { name: "Stores" })).toBeTruthy();
   });
 
+  test("one known value is a level line through it", () => {
+    for (const values of [[4], [null, 4, null]]) {
+      const { container, unmount } = draw(<Chart settings={chart("line")} data={{ points: points(...values) }} />);
+      const d = container.querySelector(".zl-front")?.getAttribute("d") ?? "";
+      expect(d).toMatch(/^M[\d.]+ [\d.]+(L[\d.]+ [\d.]+){2}$/);
+      expect(new Set([...d.matchAll(/ ([\d.]+)/g)].map((m) => m[1])).size).toBe(1);
+      unmount();
+    }
+  });
+
+  test("every city of a map can be reached by keyboard, however many there are", () => {
+    draw(<Chart settings={chart("map")} data={{ points: points(...Array.from({ length: 14 }, (_, i) => 20 - i)) }} />);
+    const reader = screen.getByRole("slider");
+    const says = () => [reader.getAttribute("aria-valuenow"), reader.getAttribute("aria-valuemax"), reader.getAttribute("aria-valuetext")];
+    expect(says()).toEqual(["1", "14", "P0: 20"]);
+    fireEvent.keyDown(reader, { key: "End" });
+    expect(says()).toEqual(["14", "14", "P13: 7"]);
+    fireEvent.keyDown(reader, { key: "ArrowUp" });
+    expect(says()).toEqual(["13", "14", "P12: 8"]);
+    fireEvent.keyDown(reader, { key: "Home" });
+    expect(says()).toEqual(["1", "14", "P0: 20"]);
+  });
+
   test("the arrow keys read each figure, and the figures are a table too", () => {
     draw(<Chart settings={chart("skyline", { value_label: "Opened", unit: "stores" })} data={{ points: points(2, 5, 1) }} />);
     const reader = screen.getByRole("slider");
@@ -346,6 +383,15 @@ describe("tasks", () => {
     unmount();
     draw(<TaskMenu task={task({ holder: "Ravi" })} />);
     expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  test("an action from the menu that fails says so", async () => {
+    const fail = vi.fn(() => Promise.reject(new Error("Only the holder can release it.")));
+    renderWithZm(<MemoryRouter><TaskMenu task={task({ mine: true, holder: "You", can: { release: fail } })} /></MemoryRouter>);
+    fireEvent.click(screen.getByRole("button", { name: "More for Check the title, MX-0001" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Release" }));
+    expect(await screen.findByText("Only the holder can release it.")).toBeTruthy();
+    expect(fail).toHaveBeenCalledOnce();
   });
 
   test("Take shows it worked, or gives the button back when it didn't", async () => {

@@ -254,7 +254,7 @@ function PhotoSearch({ settings, finder: f, onOpen, show }: Props) {
   const split = status ? tally(source, state, status.key) : {};
   const top = status?.options.filter((o) => split[o]).sort((a, b) => (split[b] ?? 0) - (split[a] ?? 0)).slice(0, 2) ?? [];
   const part = source.rows.length ? Math.round((f.rows.length / source.rows.length) * 100) : 0;
-  return (
+  const photosAndFilters = (
     <Ground on={groundOf(settings)} className="zl-places" data-open={open ? "" : undefined}>
       <div className="zl-places-back" aria-hidden>
         {main.options.filter((o) => o === behind || o === near).map((o) => (
@@ -307,7 +307,7 @@ function PhotoSearch({ settings, finder: f, onOpen, show }: Props) {
           </div>
           <div className="zl-places-main">
             <p className="zk-label">{main.options.length === shown.length ? "Cities" : `${shown.length} ${shown.length === 1 ? "city" : "cities"}`}</p>
-            {shown.length === 0 && <Nothing finder={f} />}
+            {f.rows.length === 0 && <Nothing finder={f} />}
             <ul className="zl-strip">
               {shown.map((o) => (
                 <li key={o}>
@@ -334,6 +334,13 @@ function PhotoSearch({ settings, finder: f, onOpen, show }: Props) {
         </div>
       )}
     </Ground>
+  );
+  if (!show) return photosAndFilters;
+  return (
+    <div className="zl-places-found">
+      {photosAndFilters}
+      {f.rows.length > 0 ? show(f.rows) : open && <Nothing finder={f} />}
+    </div>
   );
 }
 

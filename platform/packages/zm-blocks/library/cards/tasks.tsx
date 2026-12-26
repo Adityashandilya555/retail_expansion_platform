@@ -13,13 +13,13 @@ import "../library.css";
 /** The order they are offered in; the words are case_tasks' own. */
 export const TASK_ACTIONS = ["take", "ask", "reassign", "escalate", "follow_up", "release"] as const;
 export type TaskAction = (typeof TASK_ACTIONS)[number];
-const SAYS: Record<TaskAction, { label: string; done: string; icon: LucideIcon }> = {
-  take: { label: "Take", done: "Taken", icon: HandHelping },
-  ask: { label: "Ask a colleague", done: "Asked", icon: MessageCircleQuestion },
-  reassign: { label: "Reassign", done: "Reassigned", icon: UserRoundPen },
-  escalate: { label: "Escalate", done: "Escalated", icon: TriangleAlert },
-  follow_up: { label: "Follow up…", done: "Put aside", icon: CalendarClock },
-  release: { label: "Release", done: "Released", icon: CornerUpLeft },
+const SAYS: Record<TaskAction, { label: string; done: string; failed: string; icon: LucideIcon }> = {
+  take: { label: "Take", done: "Taken", failed: "Couldn't take the task.", icon: HandHelping },
+  ask: { label: "Ask a colleague", done: "Asked", failed: "Couldn't ask about the task.", icon: MessageCircleQuestion },
+  reassign: { label: "Reassign", done: "Reassigned", failed: "Couldn't reassign the task.", icon: UserRoundPen },
+  escalate: { label: "Escalate", done: "Escalated", failed: "Couldn't escalate the task.", icon: TriangleAlert },
+  follow_up: { label: "Follow up…", done: "Put aside", failed: "Couldn't set the follow-up.", icon: CalendarClock },
+  release: { label: "Release", done: "Released", failed: "Couldn't release the task.", icon: CornerUpLeft },
 };
 
 export type Task = {
@@ -38,9 +38,11 @@ export type Task = {
   mine?: boolean;
   /** Put aside until this day. */
   later?: string | null;
-  /** What this person may do. One that returns a promise shows its button busy, then done. */
+  /** What this person may do. One may return a promise: Take shows it busy, then done, and any that fails says so. */
   can?: Partial<Record<TaskAction, () => unknown>>;
 };
+
+const sayFailed = (action: TaskAction, e: unknown) => notifyError(e instanceof Error && e.message ? e.message : SAYS[action].failed);
 
 /** Untaken and takeable: Take. Otherwise its page. */
 export const mainAction = (t: Task): "take" | "open" => (t.can?.take && !t.holder ? "take" : "open");
@@ -65,7 +67,7 @@ export function TaskButton({ task, size = "sm", strong = false }: { task: Task; 
       timer.current = setTimeout(() => setState("idle"), DONE_MS);
     } catch (e) {
       setState("idle");
-      notifyError(e instanceof Error ? e.message : "Couldn't take the task.");
+      sayFailed("take", e);
     }
   };
   return (
@@ -80,6 +82,13 @@ export function TaskMenu({ task }: { task: Task }) {
   const main = mainAction(task);
   const rest = TASK_ACTIONS.filter((a) => task.can?.[a] && a !== main);
   if (rest.length === 0 && main === "open") return null;
+  const run = async (action: TaskAction) => {
+    try {
+      await task.can?.[action]?.();
+    } catch (e) {
+      sayFailed(action, e);
+    }
+  };
   return (
     <Menu position="bottom-end" withinPortal>
       <Menu.Target>
@@ -96,7 +105,7 @@ export function TaskMenu({ task }: { task: Task }) {
         {rest.map((a) => {
           const { label, icon: Icon } = SAYS[a];
           return (
-            <Menu.Item key={a} leftSection={<Icon size={15} strokeWidth={1.8} aria-hidden />} onClick={() => void task.can?.[a]?.()}>
+            <Menu.Item key={a} leftSection={<Icon size={15} strokeWidth={1.8} aria-hidden />} onClick={() => void run(a)}>
               {label}
             </Menu.Item>
           );

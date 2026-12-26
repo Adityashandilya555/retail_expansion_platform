@@ -2,7 +2,7 @@
 // SVG and HTML, so nothing is loaded for them. Every one is read by pointer, touch and arrow keys alike (`usePick`), and
 // its figures are also a table for assistive tech (Chart.tsx).
 import { clamp, r1, smooth, useWidth } from "../../kpis/drawings/shared";
-import { useId, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { useId, useLayoutEffect, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import type { ChartFill, ChartSettings } from "../settings";
 import { barFill } from "./colours";
 import { nameOf, num, percent, sayer, type ChartData, type ChartPoint } from "./data";
@@ -10,6 +10,13 @@ import INDIA from "./india.json";
 
 type Props = { data: ChartData; settings: ChartSettings };
 type Fact = [name: string, value: string];
+
+/** The item a key moves to from item `at` of `n`; undefined for any other key. */
+const moved = (key: string, along: "x" | "y", at: number, n: number) => {
+  const step = { ArrowRight: 1, ArrowDown: along === "y" ? 1 : -1, ArrowLeft: -1, ArrowUp: along === "y" ? -1 : 1 }[key];
+  const to = key === "Home" ? 0 : key === "End" ? n - 1 : step === undefined ? undefined : at + step;
+  return to === undefined ? undefined : clamp(to, 0, Math.max(0, n - 1));
+};
 
 /** Which item is looked at: by pointer, touch or arrow keys. `along`: which way the items run. */
 function usePick(points: ChartPoint[], start: number, along: "x" | "y", text: (p: ChartPoint) => string, label: string) {
@@ -37,8 +44,7 @@ function usePick(points: ChartPoint[], start: number, along: "x" | "y", text: (p
     "aria-valuenow": pick + 1,
     "aria-valuetext": now ? text(now) : undefined,
     onKeyDown: (e: KeyboardEvent) => {
-      const step = { ArrowRight: 1, ArrowDown: along === "y" ? 1 : -1, ArrowLeft: -1, ArrowUp: along === "y" ? -1 : 1 }[e.key];
-      const to = e.key === "Home" ? 0 : e.key === "End" ? points.length - 1 : step === undefined ? undefined : pick + step;
+      const to = moved(e.key, along, pick, points.length);
       if (to === undefined) return;
       e.preventDefault();
       go(to);
@@ -207,8 +213,8 @@ export function Line({ data: { points, beside = [] }, settings }: Props) {
   const trace = (values: (number | null)[]) => {
     const seen = values.flatMap((v, i) => (v === null ? [] : [[x(i), y(v)] as [number, number]]));
     const [a, b] = [seen[0], seen.at(-1)];
-    // the line runs on to both edges, level
-    return a && b ? { d: `M0 ${r1(a[1])}L${smooth(seen).slice(1)}L${r1(width)} ${r1(b[1])}`, end: b } : undefined;
+    // the line runs on to both edges, level; one known value is a level line through it
+    return a && b ? { d: `M0 ${r1(a[1])}L${smooth(seen).slice(1) || `${r1(a[0])} ${r1(a[1])}`}L${r1(width)} ${r1(b[1])}`, end: b } : undefined;
   };
   const front = trace(points.map((p) => p.value));
   const band = width / n;
@@ -290,10 +296,20 @@ export function Rows({ points, settings, fill = "solid", inside = false, tall = 
     if (p) onPick?.(p.key);
   };
   const onKeyDown = (e: KeyboardEvent) => {
-    reader.onKeyDown(e);
-    const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key];
-    if (step && onPick) choose(clamp(chosen + step, 0, points.length - 1));
+    const to = moved(e.key, "y", chosen, points.length);
+    if (to === undefined) return;
+    e.preventDefault();
+    choose(to);
   };
+  // a list longer than its box (a map's) keeps the chosen row in view, moving only itself, never the page
+  useLayoutEffect(() => {
+    const box = ref.current;
+    const row = box?.children[chosen];
+    if (!box || !row || box.scrollHeight <= box.clientHeight) return;
+    const [b, r] = [box.getBoundingClientRect(), row.getBoundingClientRect()];
+    if (r.top < b.top) box.scrollTop -= b.top - r.top;
+    else if (r.bottom > b.bottom) box.scrollTop += r.bottom - b.bottom;
+  }, [ref, chosen]);
   return (
     <span ref={ref} className="zl-terrace" data-tall={tall || undefined} {...reader} onKeyDown={onKeyDown} aria-valuenow={chosen + 1} aria-valuetext={points[chosen] && `${nameOf(points[chosen])}: ${text(points[chosen])}`}>
       {points.map((p, i) => {
