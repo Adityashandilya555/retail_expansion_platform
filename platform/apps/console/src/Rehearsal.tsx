@@ -57,6 +57,7 @@ function Members({ clientId, workspaceCode }: { clientId: string; workspaceCode:
       queries.setQueryData(key, await must(api.POST("/owner/clients/{client_id}/rehearsal/cast", path)));
     } catch (e) {
       notifyError(message(e, "Couldn't create the cast."));
+      await queries.invalidateQueries({ queryKey: key }); // a refusal may come after some have been retired
     } finally {
       setCasting(false);
     }

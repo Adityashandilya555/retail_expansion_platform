@@ -220,3 +220,11 @@ def test_making_the_cast_again_retires_who_the_draft_no_longer_needs(world: Worl
     world.sign_in("kitchen.l1", password)
     draft(matrix_retail())
     cast()
+    # activated by hand, they are the owner's: a cast that needs them doesn't take them back
+    vault_sql(VAULT, "update app.users set status = 'active' where id = %s", cook["id"])
+    draft(with_kitchen)
+    cast()
+    draft(matrix_retail())
+    assert world.email("kitchen.l1") in cast()
+    assert vault_sql(VAULT, status, cook["id"]) == [("active", "retired")]
+    vault_sql(VAULT, "update app.users set status = 'deactivated' where id = %s", cook["id"])

@@ -20,7 +20,8 @@ person fields a site has passed name members of the cast, so every open step has
 import logging
 import random
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Annotated, Any
 from uuid import UUID
@@ -163,6 +164,24 @@ def leaving(rows: Iterable[Any], needed: Iterable[str]) -> list[UUID]:
     return [r.id for r in out if stays or not r.admin]
 
 
+@asynccontextmanager
+async def _casting(ctx: ClientContext) -> AsyncIterator[None]:
+    """One cast at a time, from reading the draft on: an older one would retire the people a newer
+    one has just made. 409 while another runs. A session's lock, on a connection of its own: no
+    transaction stays open while the engine is called."""
+    async with ctx.db.connect() as held:
+        got = await held.execute(text("select pg_try_advisory_lock(hashtext('zm_rehearsal_cast'))"))
+        taken = got.scalar_one()
+        await held.commit()  # the lock outlives the transaction that took it
+        if not taken:
+            raise Conflict("The cast is being made right now. Try again in a moment")
+        try:
+            yield
+        finally:
+            await held.execute(text("select pg_advisory_unlock(hashtext('zm_rehearsal_cast'))"))
+            await held.commit()
+
+
 async def retire(ctx: ClientContext, needed: Sequence[str]) -> None:
     """Deactivates the people an earlier cast made whose email isn't one of `needed` (issue 529),
     as People does: they leave the pickers and inboxes, and each step they hold goes back to its
@@ -228,10 +247,11 @@ async def create_cast(client_id: UUID, ctx: RehearsalClient) -> list[UserOut]:
     are deactivated, and the steps they hold go back to their group. Members added by hand stay.
     Answers every member. 422 when the draft can't be published."""
     password = people.rehearsal_password(ctx.client)
-    workflow = (await preview.draft_release(ctx)).workflow
-    cast = cast_of(ctx.client.slug, workflow)
-    await seed_users(ctx, cast, password=password, rehearsal=True, cast=True)
-    await retire(ctx, [m["email"] for m in cast])
+    async with _casting(ctx):
+        workflow = (await preview.draft_release(ctx)).workflow
+        cast = cast_of(ctx.client.slug, workflow)
+        await seed_users(ctx, cast, password=password, rehearsal=True, cast=True)
+        await retire(ctx, [m["email"] for m in cast])
     return await members(ctx)
 
 

@@ -231,7 +231,8 @@ async def seed_users(
                     await conn.execute(
                         text(
                             "update app.users set status = 'active', cast_as = 'member'"
-                            " where id = :id and cast_as = 'retired'"
+                            # one a person has activated since stays theirs
+                            " where id = :id and cast_as = 'retired' and status = 'deactivated'"
                         ),
                         {"id": existing},
                     )

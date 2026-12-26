@@ -173,7 +173,9 @@ def test_the_cast_marks_who_it_makes_and_brings_back_only_who_it_retired(
     [made] = [p for s, p in db.calls if s.startswith("insert into app.users")]
     assert (made["e"], made["c"]) == ("a@x.test", "member")
     [(sql, back)] = [(s, p) for s, p in db.calls if "cast_as = 'member'" in s]
-    assert back == {"id": by_hand} and sql.endswith("where id = :id and cast_as = 'retired'")
+    assert back == {"id": by_hand} and sql.endswith(
+        "cast_as = 'retired' and status = 'deactivated'"
+    )
     db = _Users()
     db.seed(monkeypatch, rows, password="p", rehearsal=True)  # added by hand
     assert [p["c"] for s, p in db.calls if s.startswith("insert into app.users")] == [None, None]
@@ -280,15 +282,25 @@ class _Vault:
 
     def __init__(self, taken: set[str] = frozenset(), members: dict[uuid.UUID, str] | None = None):
         self.taken, self.members = taken, members or {}
+        self.locks = []
 
     @asynccontextmanager
     async def connect(self) -> Any:
         yield self
 
-    async def execute(self, sql: object, params: dict[str, Any]) -> Any:
-        assert "where id = :id and rehearsal" in str(
-            sql
-        )  # the manager; seed_users checks the email
+    busy = False
+    """Another cast is being made."""
+    locks: list[str]
+
+    async def commit(self) -> None:
+        pass
+
+    async def execute(self, sql: object, params: dict[str, Any] | None = None) -> Any:
+        if "advisory" in str(sql):
+            self.locks.append("free" if "unlock" in str(sql) else "take")
+            return SimpleNamespace(scalar_one=lambda: not self.busy)
+        assert "where id = :id and rehearsal" in str(sql) and params is not None
+        # the manager; seed_users checks the email
         found = self.members.get(params["id"])
         return SimpleNamespace(scalar_one_or_none=lambda: found, first=lambda: found)
 
@@ -338,6 +350,29 @@ def test_the_cast_route_seeds_every_persona_with_the_test_password(
     with pytest.raises(Conflict, match="test password"):
         no_password = SimpleNamespace(client=rehearsing(rows["pilot-local"], password=None))
         asyncio.run(rehearsal.create_cast(uuid.uuid4(), no_password))
+
+
+def test_one_cast_is_made_at_a_time(
+    rows: dict[str, Client], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Greptile on #652: an older one would retire whom a newer one has just made."""
+    vault = _Vault()
+    r = _routes(monkeypatch, vault, rows)
+    asyncio.run(rehearsal.create_cast(uuid.uuid4(), r.ctx))
+    assert vault.locks == ["take", "free"]
+    vault.busy = True
+    with pytest.raises(Conflict, match="being made right now"):
+        asyncio.run(rehearsal.create_cast(uuid.uuid4(), r.ctx))
+    assert len(r.seeded) == 1 and vault.locks == ["take", "free", "take"]
+
+    async def fails(*_: Any) -> None:
+        raise Conflict("busy")
+
+    vault.busy = False
+    monkeypatch.setattr(rehearsal, "retire", fails)
+    with pytest.raises(Conflict, match="busy"):
+        asyncio.run(rehearsal.create_cast(uuid.uuid4(), r.ctx))
+    assert vault.locks[-2:] == ["take", "free"]
 
 
 def test_a_member_is_checked_against_the_draft(
