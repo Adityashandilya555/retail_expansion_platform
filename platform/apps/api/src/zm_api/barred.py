@@ -12,12 +12,15 @@ When that is everyone who could take an open step, its own people and whoever th
 - Nothing, or the fallback is barred too: the step says why nobody can act, and it is under Needs
   attention (`zm_api.unreachable`), where a client admin gives it to someone.
 
+Another step says itself whose doers are kept from it (`not_done_by`, issue 504). It has no
+fallback: when that is everyone who could take it, it is under Needs attention too.
+
 It is read as things stand, not kept: once someone else can do the step, the bar holds again.
 """
 
 import logging
 from collections import Counter, defaultdict
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
@@ -41,11 +44,14 @@ from zm_api.errors import ApiError, Conflict
 from zm_api.operaton import Json
 from zm_schema import group_id, role_group
 from zm_schema.approvals import approver
+from zm_schema.blocks import stage_steps, tasks_in
 
 _log = logging.getLogger(__name__)
 
 ALLOW = "allow_with_reason"
+ASK_ADMIN = "A client admin can give it to someone else, under Needs attention"
 WHY = "Everyone who could approve this did the work or has decided part of it"
+WHY_STEP = "Everyone who could do this step did one it is kept apart from"
 
 
 def _fallback(approval: Mapping[str, Any]) -> str | None:
@@ -112,13 +118,15 @@ async def refusal(
     links = await ctx.operaton.identity_links(task["id"])
     could = _could(task, links, _groups_of(await reassign.people(ctx)))
     step = approvals.step_of(workflow, key)
-    if step is not None and could and could <= out:
+    if could and could <= out:
         could |= await _takers(ctx, workflow, task, case)
+    if step is None and could and could <= out:
+        return f"{WHY_STEP}. {ASK_ADMIN}", False
     if step is not None and could and could <= out:
         if step.approval.get("if_all_barred") != ALLOW or not (could & kept) - decided:
             to = _fallback(step.approval)
             if to is None or any(x.get("groupId") == to for x in links):
-                then = "A client admin can give it to someone else, under Needs attention"
+                then = ASK_ADMIN
             else:
                 then = f"It goes to {escalate.group_label(workflow, to)} within a minute"
             return f"{WHY}. {then}", False
@@ -126,7 +134,8 @@ async def refusal(
             return None, True
     if not editable:
         return None, False
-    return (tasks.SELF_APPROVAL if user_id in kept else tasks.ALREADY_DECIDED), False
+    why = tasks.bar_reason(workflow, key) if user_id in kept else tasks.ALREADY_DECIDED
+    return why, False
 
 
 def with_reason(form: Mapping[str, Any], key: str) -> dict[str, Any]:
@@ -151,7 +160,7 @@ def with_reason(form: Mapping[str, Any], key: str) -> dict[str, Any]:
 
 @dataclass(frozen=True)
 class Stuck:
-    """An open approval step everyone who could take it is kept from."""
+    """An open step everyone who could take it is kept from."""
 
     task: Json
     name: str
@@ -161,7 +170,7 @@ class Stuck:
     people: tuple[str, ...]
     """The people it names: its holder or candidates."""
     to: str | None
-    """The group its approval falls back to."""
+    """The group its approval falls back to; None for any other step."""
 
     @property
     def cause(self) -> str:
@@ -169,10 +178,64 @@ class Stuck:
         return "barred:" + ",".join(self.groups or self.people)
 
 
-async def stuck(ctx: ClientContext) -> list[Stuck]:
+async def _apart_keys(conn: AsyncConnection) -> list[str]:
+    """Every step of a release some open case runs on that is `not_done_by` another's doers, and
+    those others: reopened, one is kept from the doers of the first."""
+    from zm_api.lookups import CASE_STATUS_SQL, ENDING_SQL  # it reads this module's own
+
+    rows = await conn.execute(
+        text(
+            # by its text first: most clients have none, and a workflow is large
+            "select r.workflow from app.releases r where r.workflow::text like '%\"not_done_by\"%'"
+            f" and exists (select 1 from app.cases c {CASE_STATUS_SQL}"
+            # or its cleanup still runs: that has steps too
+            f" where c.release_version = r.version and ({ENDING_SQL} = 'open'"
+            " or cs.v like 'closing%' or cs.v like 'rejecting%'))"
+        )
+    )
+    return sorted({key for (workflow,) in rows for f in _holders(workflow) for key in _apart_in(f)})
+
+
+PEOPLE = {"from_field", "people_from_field", "manager_of", "initiator"}
+"""What an approver or a performer names people by, rather than a level or a role."""
+
+
+def _performer(workflow: Mapping[str, Any], key: str) -> Mapping[str, Any]:
+    """Who does an ordinary step; empty for one that isn't in the workflow."""
+    return next((t.get("performer") or {} for f in _holders(workflow) for t in _steps(f)
+                 if t["id"] == key), {})  # fmt: skip
+
+
+def _holders(workflow: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    return [*workflow["flows"], *(workflow.get("subflows") or {}).values()]
+
+
+def _steps(holder: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
+    """The steps of a flow or sub-flow that people do, its broadcasts' too."""
+    for s in holder["stages"]:
+        yield from tasks_in(stage_steps(s))
+    for b in holder.get("broadcasts") or []:
+        yield b["step"]
+
+
+def _apart_in(holder: Mapping[str, Any]) -> Iterator[str]:
+    for t in _steps(holder):
+        if apart := t.get("not_done_by"):
+            yield t["id"]
+            yield from apart
+
+
+async def stuck(ctx: ClientContext, *, approvals_only: bool = False) -> list[Stuck]:
     """Every such step, but one its approval lets them decide with a reason."""
+    apart: list[str] = []
+    if not approvals_only:
+        async with ctx.db.connect() as conn:
+            apart = await _apart_keys(conn)
     found = await ctx.operaton.all_tasks({"taskDefinitionKeyLike": "%appr%"})
-    by_id = {t["id"]: t for t in found if "__appr_" in t["taskDefinitionKey"]}
+    found = [t for t in found if "__appr_" in t["taskDefinitionKey"]]
+    if apart:
+        found += await ctx.operaton.all_tasks({"taskDefinitionKeyIn": apart})
+    by_id = {t["id"]: t for t in found}
     if not by_id:
         return []
     rows = await tasks._items(ctx, list(by_id.values()), None)  # steps of no case are left out
@@ -189,17 +252,20 @@ async def stuck(ctx: ClientContext) -> list[Stuck]:
         task, workflow = by_id[item.id], workflows[case.release_version]
         key = task["taskDefinitionKey"]
         step = approvals.step_of(workflow, key)
-        if step is None:
+        if step is None and not (
+            approvals.kept_apart(workflow, key) or approvals.standing_on(workflow, case.flow, key)
+        ):
             continue
         kept = await tasks._barred(ctx, workflow, key, case, seen[case.id])
         decided = (await tasks._deciders(ctx, workflow, key, case, seen[case.id])).keys()
         barred = kept | decided
         holder = tasks._person_uuid(task.get("assignee"))
         # the engine is asked who it is offered to only when that could be nobody else: a level or
-        # role wholly barred, or a chain that names people (a field or a manager)
-        picks = any(
-            {"from_field", "manager_of"} & a.keys() for a in map(approver, step.approval["chain"])
+        # role wholly barred, or a step or chain that names people (a field or a manager)
+        offers = (
+            [approver(x) for x in step.approval["chain"]] if step else [_performer(workflow, key)]
         )
+        picks = any(PEOPLE & a.keys() for a in offers)
         if not picks and holder not in barred and not any(w <= barred for w in holders.values()):
             continue
         links = await ctx.operaton.identity_links(item.id)
@@ -208,18 +274,19 @@ async def stuck(ctx: ClientContext) -> list[Stuck]:
             could |= await _takers(ctx, workflow, task, case)
         if not could or not could <= barred:
             continue
-        if step.approval.get("if_all_barred") == ALLOW and (could & kept) - decided:
+        approval = step.approval if step else {}
+        if approval.get("if_all_barred") == ALLOW and (could & kept) - decided:
             continue
         offered = tuple(sorted({x["groupId"] for x in links if x.get("groupId")}))
         named = tuple(sorted({x["userId"] for x in links if x.get("userId")}))
-        out.append(Stuck(task, item.name, case, offered, named, _fallback(step.approval)))
+        out.append(Stuck(task, item.name, case, offered, named, _fallback(approval)))
     return out
 
 
 async def fall_back(ctx: ClientContext) -> Counter[str]:
     """The worker's pass: offer each stuck step to its approval's fallback. Counts `fell_back`."""
     out: Counter[str] = Counter()
-    for s in await stuck(ctx):
+    for s in await stuck(ctx, approvals_only=True):  # no other step has a fallback
         holder = tasks._person_uuid(s.task.get("assignee"))
         # there already, and barred too; a held case (issue 220) waits for its resume
         if s.to is None or (s.to in s.groups and holder is None) or s.task.get("suspended"):

@@ -1491,6 +1491,15 @@
           "description": "False: nobody may ask a colleague to help with this step (#232).",
           "type": "boolean"
         },
+        "not_done_by": {
+          "default": [],
+          "description": "Earlier steps of the flow whose doers may not do this one (issue 504), e.g. the checklist a\nverdict is on: whoever submitted one of them in this case can't take the step or be given it.\nAn approval keeps its task's doer out by itself (`Approval.allow_self`).",
+          "items": {
+            "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+            "type": "string"
+          },
+          "type": "array"
+        },
         "draft_visible_to": {
           "default": "holder",
           "description": "Who sees the answers saved but not submitted yet (issue 478): `holder` only whoever holds the\nstep, `holder_and_supervisors` also those who may reassign it, `step_group` also the people the\nstep is offered to.",
@@ -7632,6 +7641,15 @@
           "default": true,
           "description": "False: nobody may ask a colleague to help with this step (#232).",
           "type": "boolean"
+        },
+        "not_done_by": {
+          "default": [],
+          "description": "Earlier steps of the flow whose doers may not do this one (issue 504), e.g. the checklist a\nverdict is on: whoever submitted one of them in this case can't take the step or be given it.\nAn approval keeps its task's doer out by itself (`Approval.allow_self`).",
+          "items": {
+            "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+            "type": "string"
+          },
+          "type": "array"
         },
         "draft_visible_to": {
           "default": "holder",

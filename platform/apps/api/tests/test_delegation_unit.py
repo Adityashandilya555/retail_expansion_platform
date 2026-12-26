@@ -929,6 +929,17 @@ def test_a_leavers_steps_go_back_to_their_group_or_to_a_person(
     assert run(delegation.hand_over(ctx, ASHA, BOB, CAT)) == 2
     assert engine.calls == [("assignee", "t1", str(BOB)), ("assignee", "t2", str(BOB))]
     assert db.ran("insert into app.task_reassignments")[-1]["to"] == BOB
+
+    # Bob did what these steps must be kept apart from (issue 504): they go to their group instead
+    async def barred(*_: Any) -> set[uuid.UUID]:
+        return {BOB}
+
+    with monkeypatch.context() as mp:
+        apart = Engine()
+        kept = sweep_world(mp, Db(), apart, ["t1"])
+        mp.setattr(tasks, "_barred", barred)
+        assert run(delegation.hand_over(kept, ASHA, BOB, CAT)) == 1
+    assert apart.calls == [("unclaim", "t1")]
     # issue 500: Bob hears of each step; the leaver, gone, of none
     told = db.ran("insert into app.events")
     assert [e["kind"] for e in told] == ["step_released"] * 2 + [

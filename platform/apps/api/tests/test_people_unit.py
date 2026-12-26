@@ -266,15 +266,24 @@ def test_deactivate_sends_open_steps_back_to_the_group(monkeypatch: pytest.Monke
         async def begin(self) -> Any:
             yield Conn()
 
-    async def hand_over(ctx: Any, who: uuid.UUID, to: uuid.UUID | None, by: uuid.UUID) -> int:
+    async def hand_over(
+        ctx: Any, who: uuid.UUID, to: uuid.UUID | None, by: uuid.UUID, returned: list[str]
+    ) -> int:
         handed.append((who, to, by))
+        if to is not None:  # kept from one of them
+            returned.append("t1")
         return 1
 
     async def sync(ctx: Any, user_id: uuid.UUID) -> None:
         return None
 
-    async def user(ctx: Any, user_id: uuid.UUID) -> str:
-        return "done"
+    asha = people.UserOut(
+        id=leaver, email="a@x.test", name="Asha", status="deactivated", is_client_admin=False,
+        memberships=[], roles=[], created_at=datetime(2026, 12, 1, tzinfo=UTC),
+    )  # fmt: skip
+
+    async def user(ctx: Any, user_id: uuid.UUID) -> people.UserOut:
+        return asha
 
     async def lapse(*_: Any) -> None:
         return None
@@ -290,9 +299,10 @@ def test_deactivate_sends_open_steps_back_to_the_group(monkeypatch: pytest.Monke
     def patch(**body: Any) -> Any:
         return asyncio.run(people.update_user(leaver, people.UserPatch(**body), ctx, admin))
 
-    assert patch(status="deactivated") == "done"
-    assert patch(status="deactivated", open_steps=str(heir)) == "done"
-    assert patch(status="active") == "done"  # no hand over
+    assert patch(status="deactivated") == asha
+    # issue 504: the admin hears that one didn't go to the person they chose
+    assert patch(status="deactivated", open_steps=str(heir)).returned_steps == 1
+    assert patch(status="active") == asha  # no hand over
     assert handed == [(leaver, None, admin), (leaver, heir, admin)]
     assert people.UserPatch().open_steps is None  # the group
 

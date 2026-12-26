@@ -900,6 +900,13 @@ class Delegable(_Edit):
     """False: nobody may ask a colleague to help with this step."""
 
 
+class NotDoneBy(_Edit):
+    flow: str
+    task: str
+    steps: list[str]
+    """The earlier tasks whose doers may not do this one, replacing any it names; empty = none."""
+
+
 class DraftVisibility(_Edit):
     flow: str
     task: str
@@ -3305,6 +3312,11 @@ def set_delegable(doc: Doc, a: Delegable) -> Patch:
     if a.delegable:  # the default: the member goes
         return [{"op": "remove", "path": f"{at}/delegable"}] if "delegable" in task else []
     return [{"op": "add", "path": f"{at}/delegable", "value": False}]
+
+
+def set_not_done_by(doc: Doc, a: NotDoneBy) -> Patch:
+    at, task = _task_of(doc, a.flow, a.task)
+    return _set(at, task, {"not_done_by": list(dict.fromkeys(a.steps))})
 
 
 def set_draft_visibility(doc: Doc, a: DraftVisibility) -> Patch:
@@ -6660,6 +6672,19 @@ TOOLS: dict[str, Tool] = {
         Delegable,
         edit=set_delegable,
         summary=lambda a: f"Task {a.task} {'can' if a.delegable else 'cannot'} be delegated",
+        strict=False,
+    ),
+    "set_not_done_by": Tool(
+        "Keep whoever did certain earlier tasks of a case from doing one task (a verdict is not"
+        " given by whoever filled in the checklist). An approval keeps its task's doer out by"
+        " itself.",
+        NotDoneBy,
+        edit=set_not_done_by,
+        summary=lambda a: (
+            f"{a.task} is not done by whoever did {', '.join(a.steps)}"
+            if a.steps
+            else f"Anyone it is for may do {a.task}"
+        ),
         strict=False,
     ),
     "set_draft_visibility": Tool(

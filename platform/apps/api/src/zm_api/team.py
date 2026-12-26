@@ -16,7 +16,7 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import reassign, releases, scope, takeover, tasks
+from zm_api import approvals, reassign, releases, scope, takeover, tasks
 from zm_api.context import ClientContext
 from zm_schema.blocks import stage_steps, tasks_in
 
@@ -209,8 +209,9 @@ async def _judged(
             continue
         secret = source in newly | tasks.hidden_fields(workflow, me.levels)
         takes = not secret and standing == "takes" and item.assignee is None
-        if takes and "__appr_" in rule[2]:  # never offered where the claim would be refused
-            # shortcut: one read of the case's decisions per free approval the policy gives them
+        # never offered where the claim would be refused: separation of duties
+        if takes and ("__appr_" in rule[2] or approvals.kept_apart(workflow, rule[2])):
+            # shortcut: one read of the case's decisions per free such step the policy gives them
             takes = me.id not in await tasks._barred(ctx, workflow, rule[2], case)
             takes = takes and me.id not in await tasks._deciders(ctx, workflow, rule[2], case)
         out.append(

@@ -2819,7 +2819,7 @@ async def decisions_of(
     rows = await conn.execute(
         text(
             "select s.case_id, s.id, s.task_def_key, s.outcome, s.submitted_by, u.name,"
-            " s.created_at, s.status"
+            " s.created_at, s.status, s.item"
             " from app.submissions s left join app.users u on u.id = s.submitted_by"
             # a submission the engine took but not committed yet still starts a round, so a
             # resubmission awaiting the reconciler never shows the old round's decisions
@@ -2836,12 +2836,23 @@ async def decisions_of(
 SELF_APPROVAL = "You submitted this or approved an earlier step; someone else must approve"
 
 
+def bar_reason(workflow: Mapping[str, Any], key: str) -> str:
+    """Why whoever `_barred` names may not do the step."""
+    apart = approvals.kept_apart(workflow, key)
+    for flow in workflow.get("flows", []):
+        apart += [t for _, t, _ in approvals.standing_on(workflow, flow["key"], key)]
+    names = " or ".join(dict.fromkeys(f"“{t['name']}”" for t in apart))
+    return f"Whoever did {names} can't do this step; someone else must" if names else SELF_APPROVAL
+
+
 async def barred_approvers(ctx: ClientContext, view: "TaskView") -> set[UUID]:
     """Separation of duties (#217): who may not complete this approval step. The bar covers
     everyone who submitted the task it approves in this case (any round), and also anyone who
     decided another step of the same chain this round (so one person can't approve twice); and
     the initiator when a relative step fell back to the department's top level, as they may be
-    in it. Empty for any other step, or when the approval allows it (every one before schema v3)."""
+    in it. Empty when the approval allows it (every one before schema v3). For any other step:
+    whoever submitted one of the steps it is `not_done_by` in this case, any round (issue 504),
+    and, when it was reopened on its own, whoever did a step kept apart from it that stands."""
     return await _barred(ctx, view.release.workflow, view.task["taskDefinitionKey"], view.case)
 
 
@@ -2853,7 +2864,55 @@ async def _barred(
     seen: list[dict[str, Any]] | None = None,
 ) -> set[UUID]:
     """`seen`: the case's `decisions`, when the caller read them."""
+    if standing := approvals.standing_on(workflow, case.flow, key):
+        if seen is None:
+            seen = await decisions(ctx, case.id)
+        barred = await _standing(ctx, standing, key, case, seen)
+    else:
+        barred = set()
+    return barred | await _kept(ctx, workflow, key, case, seen)
+
+
+async def _standing(
+    ctx: ClientContext,
+    standing: list[tuple[str, dict[str, Any], bool]],
+    key: str,
+    case: "Case",
+    seen: list[dict[str, Any]],
+) -> set[UUID]:
+    """Whoever did one of the `standing` steps last (for a list, each item's last, and everyone
+    whose item isn't known), while its stage is not to run again: a repair that starts it again
+    takes its mark away first. However often step `key` was reopened and done since, that work
+    stands. Asks the engine only when there is someone."""
+    if not any(d["task_def_key"] == key for d in seen):
+        return set()  # its first time
+    done = []
+    for stage, t, looped in standing:
+        last: dict[Any, UUID] = {}
+        for i, d in enumerate(seen):
+            if d["task_def_key"] == t["id"]:
+                # an item the engine couldn't be asked for: it may be any, so it replaces none
+                item = (d.get("item") or i) if looped else None
+                last[item] = d["submitted_by"]
+        done += [(stage, who) for who in last.values()]
+    if not done:
+        return set()
+    marks = await ctx.operaton.values(case.process_instance_id)
+    return {who for stage, who in done if marks.get(f"m_{stage}")}
+
+
+async def _kept(
+    ctx: ClientContext,
+    workflow: Mapping[str, Any],
+    key: str,
+    case: "Case",
+    seen: list[dict[str, Any]] | None,
+) -> set[UUID]:
     step = approvals.step_of(workflow, key)
+    if apart := {t["id"] for t in approvals.kept_apart(workflow, key)}:
+        if seen is None:
+            seen = await decisions(ctx, case.id)
+        return {d["submitted_by"] for d in seen if d["task_def_key"] in apart}
     if step is None or policy.allows_self(step.approval, workflow.get("schema_version")):
         return set()
     if seen is None:
@@ -2927,7 +2986,7 @@ async def refuse_self_approval(ctx: ClientContext, view: "TaskView", user_id: UU
     """403 when `user_id` is barred from the step, unless it was opened as theirs to decide with a
     reason (issue 503)."""
     if not view.own_work and user_id in await barred_approvers(ctx, view):
-        raise Forbidden(SELF_APPROVAL)
+        raise Forbidden(bar_reason(view.release.workflow, view.task["taskDefinitionKey"]))
 
 
 async def submit(

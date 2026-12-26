@@ -2844,4 +2844,13 @@ def compile(wf: WorkflowV1, client_slug: str, *, rules: bool = True) -> Release:
             for t in _tasks(stage)
             if t.approval and t.approval.if_all_barred
         },
+        not_done_by={
+            t.id: t.not_done_by
+            for holder in [*wf.flows, *wf.subflows.values()]
+            for t in [
+                *(t for s in holder.stages if isinstance(s, Stage) for t in _tasks(s)),
+                *(b.step for b in (holder.broadcasts if isinstance(holder, Flow) else [])),
+            ]
+            if t.not_done_by
+        },
     )

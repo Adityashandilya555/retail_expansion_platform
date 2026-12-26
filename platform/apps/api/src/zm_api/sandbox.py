@@ -1157,6 +1157,8 @@ def _task(
     version: int = policy.ALLOW_SELF_FROM,
 ) -> list[str]:
     out = [f"{pad}- {t['name']}: {who_words(t['performer'], fields, names)}"]
+    if apart := t.get("not_done_by"):  # issue 504
+        out.append(f"{pad}  not by whoever did {', '.join(steps.get(k, k) for k in apart)}")
     if t.get("after"):  # issue 548
         how = t.get("if_not_met")
         fails = f" (if that can't happen: {_not_met(how, t['name'])})" if how else ""

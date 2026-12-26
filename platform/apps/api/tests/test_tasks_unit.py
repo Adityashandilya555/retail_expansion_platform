@@ -1384,7 +1384,7 @@ def test_the_submitter_of_a_task_cannot_approve_it(
     view = SimpleNamespace(
         release=SimpleNamespace(workflow=wf),
         task={"taskDefinitionKey": f"{tid}__appr_bd_L2"},
-        case=SimpleNamespace(id=uuid.uuid4()),
+        case=SimpleNamespace(id=uuid.uuid4(), flow=wf["flows"][0]["key"]),
         own_work=False,
     )
     run = tasks.refuse_self_approval(None, view, me)  # type: ignore[arg-type]

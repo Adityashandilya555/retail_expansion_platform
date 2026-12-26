@@ -270,7 +270,7 @@ async def delegate(
         raise _cannot("Ask someone else, who is active here")
     link = await _approval_link(ctx, view)
     if to in await tasks.barred_approvers(ctx, view):  # separation of duties (#217)
-        raise _cannot(tasks.SELF_APPROVAL)
+        raise _cannot(tasks.bar_reason(view.release.workflow, view.task["taskDefinitionKey"]))
     if not _could_approve(link, colleague.levels, colleague.regions, colleague.roles):
         raise _cannot("This approval goes only to someone who could approve it")
     async with handovers.handing(ctx, view.case.id, [task_id]) as conn:
@@ -706,23 +706,36 @@ class _Row:
 # --- a leaver's steps --------------------------------------------------------------------------
 
 
-async def hand_over(ctx: ClientContext, leaver: UUID, to: UUID | None, by: UUID) -> int:
+async def hand_over(
+    ctx: ClientContext,
+    leaver: UUID,
+    to: UUID | None,
+    by: UUID,
+    returned: list[str] | None = None,
+) -> int:
     """Each open step personally assigned to `leaver` goes back to its group (`to` None) or to
     `to` (`kind='leave'`); returns how many moved. Called as the person is deactivated. A case
     someone else is changing doesn't hold up the others: 409 once they moved, and sent again it
-    moves what is left."""
+    moves what is left. `returned` gets the id of each step that went back to its group though a
+    person was chosen: separation of duties keeps them from it."""
     held = await ctx.operaton.all_tasks({"assignee": str(leaver)})
     moved, busy = 0, None
     for item, case, _ in await tasks._items(ctx, held, None):
         task = next(t for t in held if t["id"] == item.id)
-        group = None
-        if to is None:
+        group, new = None, to
+        if to is not None:  # separation of duties (#217, issue 504): not to someone kept from it
+            release = await releases.release_for_task(ctx, task["processDefinitionId"])
+            if to in await tasks._barred(ctx, release.workflow, task["taskDefinitionKey"], case):
+                new = None
+        if new is None:
             group = ",".join(await reassign.groups_of(ctx, item.id)) or None
+            if group is None:  # it has none to go back to: Needs attention lists it
+                new = to
         try:
             async with handovers.handing(ctx, case.id, [item.id]) as conn:
                 await handovers.refuse_if_moved(ctx, task)
-                await ctx.operaton.hand(item.id, str(to) if to else None)
-                if to is not None and await handovers.granted(ctx, item.id):
+                await ctx.operaton.hand(item.id, str(new) if new else None)
+                if new is not None and await handovers.granted(ctx, item.id):
                     await handovers.grant(ctx, item.id, None)
                 async with conn.begin():
                     await reassign.record(
@@ -732,7 +745,7 @@ async def hand_over(ctx: ClientContext, leaver: UUID, to: UUID | None, by: UUID)
                         item.id,
                         by,
                         from_user=leaver,
-                        to_user=to,
+                        to_user=new,
                         kind="leave",
                         to_group=group,
                     )
@@ -742,6 +755,8 @@ async def hand_over(ctx: ClientContext, leaver: UUID, to: UUID | None, by: UUID)
         except Conflict:  # they submitted it, or it was handed on, before leaving: it stays so
             continue
         moved += 1
+        if returned is not None and to is not None and new is None:
+            returned.append(item.id)
     if busy is not None:
         raise busy
     return moved

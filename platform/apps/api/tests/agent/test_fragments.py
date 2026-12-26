@@ -849,3 +849,22 @@ def test_a_table_that_collects_brings_the_field_it_fills() -> None:
     assert task["documents_from"] == "p_papers"
     step = {"id": "r", "name": "R", "rule": "approver_matrix"}
     assert fragments._filled_by(src, {"key": "s", "tasks": [step]}) == {"score"}
+
+
+def test_a_stage_copied_alone_drops_what_its_steps_were_kept_apart_from(
+    held: SimpleNamespace,  # noqa: F811
+) -> None:
+    """Issue 504: refused, or worse, kept from an unrelated step of the draft with that id."""
+    src = qsr()
+    tasks = next(s for s in src["flows"][0]["stages"] if s["key"] == "store_design")["tasks"]
+    first, second = tasks[0]["id"], tasks[1]["id"]
+    tasks[0]["not_done_by"] = ["bd_submit_loi"]
+    tasks[1]["not_done_by"] = ["elsewhere", first]
+    where = SimpleNamespace(flow="store_launch", after=[])
+    key = SimpleNamespace(flow=src["flows"][0]["key"], key="store_design")
+    found = fragments.plan(held.doc, src, SimpleNamespace(flow=None, stage=key), where, None)
+    said = [f"{first} (not done by bd_submit_loi)", f"{second} (not done by elsewhere)"]
+    assert [x for x in found.dropped or [] if "not done by" in x] == said
+    after = drafts._apply(held.doc, found.patch)
+    copied = stage(after, "store_design")["tasks"]
+    assert "not_done_by" not in copied[0] and copied[1]["not_done_by"] == [first]
