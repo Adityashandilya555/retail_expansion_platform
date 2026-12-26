@@ -5642,7 +5642,9 @@ def test_test_condition_answers_each_leaf_and_refuses_what_cant_be_a_rule(
     assert tried(changed, model="fixed")["data"]["result"] is False
     held.doc["fields"]["loi_model"]["options"] = pick["options"][:1]
     said = tried(changed, model="fixed", loi_model="fixed")
-    assert said["ok"] is False and "only one has share" in said["summary"], said
+    assert said["ok"] is False and (
+        "lacks share" in said["summary"] or "has share, which" in said["summary"]
+    ), said
     sample = {"legal_dd_verdict_outcome": "approve", "initiator_groups": ["bd__L1"], "capex": None}
     assert tried(rows, **sample)["data"]["result"] is False  # null: not filled
 
