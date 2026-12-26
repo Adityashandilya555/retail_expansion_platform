@@ -2,7 +2,7 @@
 
 Operaton's business calendars count calendar time (`DueDateBusinessCalendar.resolveDuedate` adds
 an ISO period to the start, v2.2.2), and a custom `BusinessCalendar` would need an engine plugin.
-So the compiler gives each `count: working` SLA timer and task due a dormant `P3650D`
+So the compiler gives each SLA timer and task due that working days decide a dormant `P3650D`
 (`zm_compiler.compile.DORMANT`; an escalation's has its index as seconds), and every pass this
 worker:
 
@@ -20,6 +20,9 @@ a deadline already past is set as it is and fires at the engine's next job acqui
 gets the new due date, and its timers count from it again. A date is due when its day ends in the
 client's timezone (issue 515, `date_due`); the engine sets that itself, and the same pass moves a
 `count: working` one off a day off, by holidays only the vault knows.
+
+A reminder, escalation or `on_breach` may count other days than its deadline (issue 518): one of
+calendar days that counts from a working-day due date is set here too, and moves with that date.
 
 `follow_holidays` (issue 522) runs after it: when a holiday was added or removed since, the open
 deadlines it counts for are counted again from where they started, so once or twice gives the same.
@@ -70,6 +73,12 @@ _FROM_DATE = re.compile(r"^DATE: .*\.plusSeconds\((?P<s>-?\d+)\)")
 """A calendar timer that counts from the due date's field (`zm_compiler.compile.sla_timer`)."""
 
 
+def _plus(start: datetime, duration: str, count: str, cal: WorkCalendar) -> datetime:
+    if count == "working":
+        return add(start, duration, cal)
+    return start + timedelta(seconds=duration_seconds(duration))
+
+
 def moment(
     sla: Sla,
     x: Reminder | Escalation | Breach,
@@ -77,20 +86,18 @@ def moment(
     due: datetime | None,
     cal: WorkCalendar,
 ) -> datetime | None:
-    """When `x` happens (issue 514), counted from the step's opening or its due date, on working
-    days for `count: working`; None while the one it counts from isn't known."""
+    """When `x` happens (issue 514), counted from the step's opening or its due date, on the days
+    `x` counts; None while the one it counts from isn't known."""
     start = opened if x.from_ == "created" else due
     if start is None:
         return None
     if not duration_seconds(x.after or x.before or ""):  # right then, on a day off too
         return start
-    if sla.count == "working":
-        if x.before is not None:
-            return subtract(start, x.before, cal)
-        return add(start, x.after or "", cal)
-    if x.before is not None:
-        return start - timedelta(seconds=duration_seconds(x.before))
-    return start + timedelta(seconds=duration_seconds(x.after or ""))
+    if x.before is None:
+        return _plus(start, x.after or "", sla.counts(x), cal)
+    if sla.counts(x) == "working":
+        return subtract(start, x.before, cal)
+    return start - timedelta(seconds=duration_seconds(x.before))
 
 
 # ── a release's SLAs ────────────────────────────────────────────────────────
@@ -198,14 +205,14 @@ class Calendars:
         return any(p.end is None for p in self.stood.get(instance, ()))
 
     def later(
-        self, at: datetime, opened: datetime, instance: str, sla: Sla, cal: WorkCalendar
+        self, at: datetime, opened: datetime, instance: str, count: str, cal: WorkCalendar
     ) -> datetime:
-        """`at`, counted from the step's opening, moved on by the case's pauses since then."""
+        """`at`, `count` days from the step's opening, moved on by the case's pauses since then."""
         for p in self.stood.get(instance, ()):
             if p.end is None or p.end <= opened:
                 continue
             start = max(p.start, opened)
-            if sla.count == "working":
+            if count == "working":
                 at = forward(at, working_time(start, p.end, cal), cal)
             else:
                 at += p.end - start
@@ -259,12 +266,13 @@ class Calendars:
     async def due(
         self, sla: Sla, opened: datetime, instance: str, cal: WorkCalendar
     ) -> datetime | None:
-        """When a working-day step is due; None without a due date, or while its field is empty."""
+        """When a step is due; None without a due date, or while its field is empty."""
         if isinstance(sla.due, DueField):
             return await self.date(instance, sla.due.field, sla, cal)
         if sla.due is None:
             return None
-        return self.later(add(opened, sla.due, cal), opened, instance, sla, cal)
+        due = _plus(opened, sla.due, sla.count, cal)
+        return self.later(due, opened, instance, sla.count, cal)
 
     async def timer(
         self,
@@ -274,14 +282,17 @@ class Calendars:
         instance: str,
         cal: WorkCalendar,
     ) -> datetime | None:
-        """When a working-day step's `x` happens; None while its date is empty."""
-        if isinstance(sla.due, DueField):
-            due = await self.date(instance, sla.due.field, sla, cal)
+        """When a step's `x` that the worker sets happens; None while its date is empty."""
+        mixed = x.from_ == "due" and sla.counts(x) != sla.count
+        if mixed or isinstance(sla.due, DueField):  # the due date has its pauses in it
+            due = await self.due(sla, opened, instance, cal)
         else:
             due = add(opened, sla.due, cal) if sla.due else None
         at = moment(sla, x, opened, due, cal)
-        if at is not None and (x.from_ == "created" or not isinstance(sla.due, DueField)):
-            at = self.later(at, opened, instance, sla, cal)
+        if at is not None and (
+            x.from_ == "created" or not (mixed or isinstance(sla.due, DueField))
+        ):
+            at = self.later(at, opened, instance, sla.counts(x), cal)
         return at
 
 
@@ -299,11 +310,13 @@ async def _record(
         )
 
 
-def remind_key(r: Reminder) -> str:
-    """How a reminder is named in its claim (`remind:<key>`) and its `due_soon` event."""
+def remind_key(sla: Sla, r: Reminder) -> str:
+    """How a reminder is named in its claim (`remind:<key>`) and its `due_soon` event; one that
+    counts other days than its deadline says so: 2 days and 2 working days are two reminders."""
+    other = "" if sla.counts(r) == sla.count else f":{r.count}"
     if r.before is not None:
-        return str(duration_seconds(r.before))
-    return f"{r.from_}+{duration_seconds(r.after or '')}"
+        return f"{duration_seconds(r.before)}{other}"
+    return f"{r.from_}+{duration_seconds(r.after or '')}{other}"
 
 
 async def _forget_sent(conn: AsyncConnection, task_id: str, sla: Sla) -> None:
@@ -311,7 +324,7 @@ async def _forget_sent(conn: AsyncConnection, task_id: str, sla: Sla) -> None:
     `overdue` event, may happen again: their claims go, and their events (kept: the bell lists
     them) give up the `dedupe` key. The keys hold no date, so nothing sent before this existed is
     sent twice."""
-    reminds = [remind_key(r) for r in sla.reminders if r.from_ == "due"]
+    reminds = [remind_key(sla, r) for r in sla.reminders if r.from_ == "due"]
     managers = [
         f"escalate_manager:{i}"
         for i, e in enumerate(sla.escalate)
@@ -440,7 +453,7 @@ async def adjust(ctx: ClientContext, now: datetime | None = None) -> Counter[str
                 continue
             task_key, x = found.timers[key]
             sla, instance = found.slas[task_key], job.get("processInstanceId") or ""
-            if sla.count != "working":  # the engine's own, dormant while its date is empty
+            if not sla.set_by_worker(x):  # the engine's own, dormant while its date is empty
                 continue
             if cals.is_paused(instance):  # the resume or restore moves it, then it is set here
                 continue
@@ -564,7 +577,7 @@ async def _recount(
     done = {task["id"], *(j["id"] for j, _ in jobs)}
     found = await cals.plan(task.get("processDefinitionId") or "")
     sla = found.slas.get(task.get("taskDefinitionKey") or "") if found else None
-    if found is None or sla is None or sla.count != "working":  # it changed release since
+    if found is None or sla is None:  # it changed release since
         return done
     cal, dormant = await cals.of(found, instance), now + DORMANT_AFTER
     is_due = _time(task["due"]) if task.get("due") else None
@@ -574,7 +587,7 @@ async def _recount(
         if key not in found.timers:
             continue
         x, opened, is_at = found.timers[key][1], _time(job["createTime"]), _time(job["dueDate"])
-        if is_at > dormant:
+        if is_at > dormant or not sla.set_by_worker(x):
             continue
         then = await cals.of(found, instance, old[job["id"]])
         was = await cals.timer(sla, x, opened, instance, then)
@@ -589,7 +602,9 @@ async def _recount(
             await ctx.operaton.set_job_due(job["id"], at)
             out["holiday_moved"] += 1
         await _record(ctx, job["id"], key, counted, await cals.off())
-    if task["id"] not in old or due is None or is_due is None or is_due > dormant:
+    if sla.count != "working" or task["id"] not in old:
+        return done
+    if due is None or is_due is None or is_due > dormant:
         return done
     then = await cals.of(found, instance, old[task["id"]])
     was = await cals.due(sla, _time(task["created"]), instance, then)

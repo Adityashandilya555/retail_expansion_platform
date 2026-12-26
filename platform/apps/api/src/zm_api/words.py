@@ -47,7 +47,8 @@ def deadline_words(sla: Mapping[str, Any], x: Mapping[str, Any], version: int = 
     e.g. "30 days after it was due". Before schema v7 a missing `from` meant the opening."""
     opened = (x.get("from") or ("due" if version >= 7 else "created")) == "created"
     start = "it opened" if opened else "it was due"
-    span = span_words(x.get("after") or x.get("before") or "", sla.get("count") == "working")
+    working = (x.get("count") or sla.get("count")) == "working"
+    span = span_words(x.get("after") or x.get("before") or "", working)
     return f"{span} {'after' if x.get('after') else 'before'} {start}" if span else f"when {start}"
 
 

@@ -889,6 +889,9 @@ class _SlaTime(_SlaModel):
     """How long before the due date."""
     from_: Literal["due", "created"] = Field(default="due", alias="from")
     """`due`: the task's due date, and it moves with it. `created`: when the task opened."""
+    count: Literal["calendar", "working"] | None = None
+    """Issue 518: what the days of `after` or `before` count, as the SLA's `count`; unset: as that
+    says. The due date it may count from keeps the SLA's own."""
 
     @model_validator(mode="after")
     def _one_time(self) -> Self:
@@ -953,7 +956,16 @@ class Sla(_SlaModel):
     on_breach: Breach | None = None
     count: Literal["calendar", "working"] = "calendar"
     """Issue 257: `working` counts days on the client's working days (`org.calendar`, holidays
-    skipped) and is set by the worker; `calendar` counts every hour, as the engine does."""
+    skipped) and is set by the worker; `calendar` counts every hour, as the engine does. A reminder,
+    an escalation or `on_breach` may have its own."""
+
+    def counts(self, x: _SlaTime) -> Literal["calendar", "working"]:
+        return x.count or self.count
+
+    def set_by_worker(self, x: _SlaTime) -> bool:
+        """Whether working days decide when `x` happens, its own or its due date's: the engine
+        can't time it."""
+        return "working" in (self.counts(x), self.count if x.from_ == "due" else None)
 
     @property
     def reminders(self) -> list[Reminder]:

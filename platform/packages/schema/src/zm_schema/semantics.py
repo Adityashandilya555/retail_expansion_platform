@@ -6,6 +6,7 @@
 
 import calendar
 import itertools
+import math
 import re
 from collections import Counter
 from collections.abc import (
@@ -60,6 +61,7 @@ from zm_schema.models import (
     Breach,
     BriefPerson,
     ByField,
+    Calendar,
     Condition,
     DateRule,
     Decision,
@@ -494,6 +496,45 @@ def sla_offset(sla: Sla, x: Reminder | Escalation | Breach) -> tuple[bool, int]:
     if isinstance(sla.due, DueField):
         return True, by
     return False, duration_seconds(sla.due) + by
+
+
+def sla_later(
+    sla: Sla, a: Reminder | Escalation | Breach, b: Reminder | Escalation | Breach
+) -> bool:
+    """Whether `a` surely happens after `b`: not when they count from different starts, nor when it
+    depends on which days are off (issue 518)."""
+    (dated, at), (other, last) = sla_offset(sla, a), sla_offset(sla, b)
+    if dated != other:
+        return False
+    both = a.from_ == b.from_ == "due"  # whenever that is
+    spans = []
+    for x in (a, b):
+        parts = [
+            (duration_seconds(x.after or x.before or "") * (1 if x.after else -1), sla.counts(x))
+        ]
+        if x.from_ == "due" and not both and isinstance(sla.due, str):
+            parts.append((duration_seconds(sla.due), sla.count))
+        spans.append([(n, count) for n, count in parts if n])
+    if len({count for _, count in spans[0] + spans[1]}) < 2:
+        return at > last
+    # days off, and holidays, only make working days take longer
+    least = sum(-math.inf if n < 0 and count == "working" else n for n, count in spans[0])
+    most = sum(math.inf if n > 0 and count == "working" else n for n, count in spans[1])
+    return least > most
+
+
+def before_opening(sla: Sla, x: Reminder | Escalation | Breach, weekly_off: int) -> bool:
+    """Whether `x` can fall before the step opens, holidays aside. Where it counts other days than
+    the due date (issue 518) both are taken in calendar time, on the days least in its favour."""
+    if x.before is None or not isinstance(sla.due, str):
+        return False
+    due, by, week = duration_seconds(sla.due), duration_seconds(x.before), (7 - weekly_off) * 86_400
+    if sla.counts(x) != sla.count:
+        if sla.count == "working":
+            due += due // week * weekly_off * 86_400
+        else:
+            by += math.ceil(by / week) * weekly_off * 86_400
+    return by > due
 
 
 def breaches(step: object) -> list[tuple[str, Breach]]:
@@ -1389,6 +1430,7 @@ def semantic_errors(
     ) -> None:
         """#219: `approval` set: the SLA of steps of its chain; else the task's own. `steps_of`:
         each step it is for, in words, with its performer or approver."""
+        weekly_off = len(set((doc.org.calendar or Calendar()).weekly_off))
         steps = [
             *((join("remind", i), r) for i, r in enumerate(sla.reminders)),
             *((join("escalate", i), e) for i, e in enumerate(sla.escalate)),
@@ -1401,25 +1443,21 @@ def semantic_errors(
                     "counts from the due date, and there is none: set due, or use from: created",
                 )
             # a reminder may: published releases have them, and it goes out as the step opens
-            elif (
-                not isinstance(x, Reminder)
-                and isinstance(sla.due, str)
-                and sla_offset(sla, x)[1] < 0
-            ):
+            elif not isinstance(x, Reminder) and before_opening(sla, x, weekly_off):
                 err(join(path, where), "falls before the step opens: due is sooner than that")
-        if sla.count == "working":  # issue 257: a week of working days isn't a fixed length
-            durations = [
-                *((("due", sla.due),) if isinstance(sla.due, str) else ()),
-                *(
-                    (join(where, k), d)
-                    for where, x in steps
-                    for k, d in (("after", x.after), ("before", x.before))
-                    if d is not None
-                ),
-            ]
-            for where, d in durations:
-                if "W" in d:
-                    err(join(path, where), "a working-day SLA counts days: use P5D, not P1W")
+        # issue 257: a week of working days isn't a fixed length
+        durations = [
+            *((("due", sla.due, sla.count),) if isinstance(sla.due, str) else ()),
+            *(
+                (join(where, k), d, sla.counts(x))
+                for where, x in steps
+                for k, d in (("after", x.after), ("before", x.before))
+                if d is not None
+            ),
+        ]
+        for where, d, count in durations:
+            if count == "working" and "W" in d:
+                err(join(path, where), "a working-day SLA counts days: use P5D, not P1W")
         if isinstance(sla.due, DueField):
             f = doc.fields.get(sla.due.field)
             if f is None or f.type != "date":
@@ -1493,8 +1531,7 @@ def semantic_errors(
             return
         bp = join(path, "on_breach", "do")
         for ei, e in enumerate(sla.escalate if rules else []):  # issue 516
-            (dated, at), (last_dated, last) = sla_offset(sla, e), sla_offset(sla, b)
-            if dated == last_dated and at > last:
+            if sla_later(sla, e, b):
                 err(join(path, "escalate", ei), "never happens: on_breach ends the step by then")
         if (b.outcome is not None) != (b.do == "outcome"):
             say = "say which outcome" if b.do == "outcome" else "only do: outcome takes one"

@@ -1245,7 +1245,8 @@ export interface Sla {
   on_breach?: Breach | null;
   /**
    * Issue 257: `working` counts days on the client's working days (`org.calendar`, holidays
-   * skipped) and is set by the worker; `calendar` counts every hour, as the engine does.
+   * skipped) and is set by the worker; `calendar` counts every hour, as the engine does. A reminder,
+   * an escalation or `on_breach` may have its own.
    */
   count?: "calendar" | "working";
 }
@@ -1268,6 +1269,11 @@ export interface Reminder {
    * `due`: the task's due date, and it moves with it. `created`: when the task opened.
    */
   from?: "due" | "created";
+  /**
+   * Issue 518: what the days of `after` or `before` count, as the SLA's `count`; unset: as that
+   * says. The due date it may count from keeps the SLA's own.
+   */
+  count?: ("calendar" | "working") | null;
 }
 export interface Escalation {
   /**
@@ -1282,6 +1288,11 @@ export interface Escalation {
    * `due`: the task's due date, and it moves with it. `created`: when the task opened.
    */
   from?: "due" | "created";
+  /**
+   * Issue 518: what the days of `after` or `before` count, as the SLA's `count`; unset: as that
+   * says. The due date it may count from keeps the SLA's own.
+   */
+  count?: ("calendar" | "working") | null;
   /**
    * `next_level`: the level above the performer's (each chain link's, for an approval).
    * `holders_manager` (issue 256): the reporting manager of whoever holds the task then, added by
@@ -1326,6 +1337,11 @@ export interface Breach {
    * `due`: the task's due date, and it moves with it. `created`: when the task opened.
    */
   from?: "due" | "created";
+  /**
+   * Issue 518: what the days of `after` or `before` count, as the SLA's `count`; unset: as that
+   * says. The due date it may count from keeps the SLA's own.
+   */
+  count?: ("calendar" | "working") | null;
   /**
    * `approve`, `reject`: an approval's own outcomes. `send_back`: an approval's, or a task's to
    * an earlier step (`to`). `outcome`: a task's button (`outcome`) is taken, with its routes.
