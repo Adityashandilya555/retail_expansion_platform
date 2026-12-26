@@ -1,5 +1,5 @@
 // /dev/library (dev server only, never in production builds): the design library in example pages of the real app frame,
-// then piece by piece. `?page=home|sites|cities|site|signin|pieces`, `&preset=`, `&accent=`, `&scheme=` as elsewhere.
+// then piece by piece. `?page=home|sites|cities|site|backgrounds|signin|pieces`, `&preset=`, `&accent=`, `&scheme=` as elsewhere.
 import { PasswordInput, SimpleGrid, Stack, Text, TextInput, UnstyledButton, useMantineColorScheme } from "@mantine/core";
 import { KpiCard, kpiTemplate, type KpiData } from "@zm/blocks/kpis";
 import {
@@ -25,9 +25,9 @@ import {
   type Task,
 } from "@zm/blocks/library";
 import { AppFrame, notifyInfo, PageHeader, StageTracker, ZmProvider, type KpiTone, type ZmClientLook } from "@zm/ui";
-import { Backdrop, BACKDROPS, FilterChips, Ground, KitButton, KitIconButton, KitTabs } from "@zm/ui/kit";
+import { Backdrop, BACKDROPS, FilterChips, Ground, KitButton, KitIconButton, KitTabs, type BackdropKind, type BackdropSettings, type KitGround } from "@zm/ui/kit";
 import { sampleUi } from "@zm/blocks/test";
-import { Building2, FileText, House, LayoutGrid, MapPinned, Plus, Settings2, Store } from "lucide-react";
+import { Building2, FileText, House, LayoutGrid, MapPinned, Plus, Settings2, Sparkles, Store } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { MemoryRouter, useNavigate } from "react-router";
 import { byCity, fitOut, flow, NOW, opened, reached, reasons, sites, spend, tasksOf } from "./samples";
@@ -40,8 +40,8 @@ const photoUrl = (file: string) => URLS.get(file);
 /** What a button here would do. */
 const say = (text: string) => notifyInfo("Preview", text);
 
-const PAGES = { home: House, sites: Store, cities: MapPinned, site: Building2, pieces: LayoutGrid, signin: Settings2 };
-const NAMES: Record<keyof typeof PAGES, string> = { home: "Home", sites: "Sites", cities: "Cities", site: "Indiranagar", pieces: "All pieces", signin: "Sign in" };
+const PAGES = { home: House, sites: Store, cities: MapPinned, site: Building2, backgrounds: Sparkles, pieces: LayoutGrid, signin: Settings2 };
+const NAMES: Record<keyof typeof PAGES, string> = { home: "Home", sites: "Sites", cities: "Cities", site: "Indiranagar", backgrounds: "Backgrounds", pieces: "All pieces", signin: "Sign in" };
 type PageKey = keyof typeof PAGES;
 const FIELDS = ["city", "format", "rent"];
 const source = casesSource(sites, flow, FIELDS);
@@ -244,35 +244,108 @@ function Site({ tasks }: PageProps) {
   );
 }
 
-function SignIn() {
+function SignInCard() {
   const [state, setState] = useState<"idle" | "busy" | "done">("idle");
   return (
-    <Ground on="bold" className="dl-sign">
-      <Backdrop kind="flickering_grid" strength="strong" />
-      <Ground className="dl-sign-card">
-        <div>
-          <h1 className="zl-title">Matrix Retail</h1>
-          <p className="zl-quiet">Sign in to your workspace.</p>
-        </div>
-        <TextInput label="Email" defaultValue="asha@matrix-retail.demo" />
-        <PasswordInput label="Password" defaultValue="password" />
-        <KitButton
-          kind="main"
-          fullWidth
-          state={state}
-          doneLabel="Signed in"
-          onClick={() => {
-            setState("busy");
-            setTimeout(() => setState("done"), 900);
-            setTimeout(() => setState("idle"), 2800);
-          }}
-        >
-          Sign in
-        </KitButton>
-      </Ground>
+    <Ground className="dl-sign-card">
+      <div>
+        <h1 className="zl-title">Matrix Retail</h1>
+        <p className="zl-quiet">Sign in to your workspace.</p>
+      </div>
+      <TextInput label="Email" defaultValue="asha@matrix-retail.demo" />
+      <PasswordInput label="Password" defaultValue="password" />
+      <KitButton
+        kind="main"
+        fullWidth
+        state={state}
+        doneLabel="Signed in"
+        onClick={() => {
+          setState("busy");
+          setTimeout(() => setState("done"), 900);
+          setTimeout(() => setState("idle"), 2800);
+        }}
+      >
+        Sign in
+      </KitButton>
     </Ground>
   );
 }
+const SignIn = () => (
+  <Ground on="bold" className="dl-sign">
+    <Backdrop kind="flickering_grid" strength="strong" />
+    <SignInCard />
+  </Ground>
+);
+
+const BACK_USE: Record<BackdropKind, string> = {
+  flickering_grid: "Small squares that twinkle",
+  dither: "Printed dots over slow dunes",
+  light_rays: "Beams from above",
+  ripple: "Rings around a centre",
+  animated_grid: "Squares light up on a grid",
+  interactive_grid: "A light wanders, then follows the pointer",
+};
+const backName = (kind: BackdropKind) => kind.charAt(0).toUpperCase() + kind.slice(1).replaceAll("_", " ");
+const words = (list: readonly string[]) => list.map((key) => ({ key, label: key.charAt(0).toUpperCase() + key.slice(1) }));
+type Place = "band" | "sign_in";
+/** Each background large, where it would be used, with the settings the agent may write. */
+function Backgrounds() {
+  const wanted = asked.get("background");
+  const [set, setSet] = useState<Required<BackdropSettings>>({ kind: BACKDROPS.find((k) => k === wanted) ?? "light_rays", strength: "medium", size: "medium", speed: "slow" });
+  const [place, setPlace] = useState<Place>("band");
+  const [on, setOn] = useState<KitGround>("bold");
+  const pick = (kind: BackdropKind) => setSet({ ...set, kind });
+  const choice = <K extends "strength" | "size" | "speed">(key: K, options: readonly Required<BackdropSettings>[K][]) => (
+    <Choice label={key.charAt(0).toUpperCase() + key.slice(1)}>
+      <KitTabs size="sm" label={key} value={set[key]} onChange={(v) => setSet({ ...set, [key]: v })} tabs={words(options)} />
+    </Choice>
+  );
+  return (
+    <Stack gap="md">
+      <PageHeader title="Backgrounds" description="One per page, behind a band or a whole page. Each keeps the words on it readable, in every look." />
+      <div className="dl-choices">
+        <Choice label="Where">
+          <KitTabs size="sm" label="Where" value={place} onChange={(v) => setPlace(v === "sign_in" ? "sign_in" : "band")} tabs={[{ key: "band", label: "Page band" }, { key: "sign_in", label: "Sign in" }]} />
+        </Choice>
+        <Choice label="On">
+          <KitTabs size="sm" label="On" value={on} onChange={(v) => setOn(v === "light" ? "light" : "bold")} tabs={words(["bold", "light"])} />
+        </Choice>
+        {choice("strength", ["soft", "medium", "strong"])}
+        {choice("size", ["small", "medium", "large"])}
+        {choice("speed", ["still", "slow", "lively"])}
+      </div>
+      <Ground on={on} className="dl-stage" data-place={place}>
+        <Backdrop {...set} />
+        {place === "sign_in" ? (
+          <SignInCard />
+        ) : (
+          <div>
+            <h2 className="zl-title">214 sites, 58 open for business</h2>
+            <p>Mumbai and Pune lead. Nine stores opened in December, one more than planned.</p>
+          </div>
+        )}
+      </Ground>
+      <code className="dl-code">{JSON.stringify({ block: "background", ...set })}</code>
+      <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }}>
+        {BACKDROPS.map((kind) => (
+          <button key={kind} type="button" className="dl-pick" aria-pressed={kind === set.kind} onClick={() => pick(kind)}>
+            <Ground on={on} className="dl-back">
+              <Backdrop kind={kind} size="small" />
+            </Ground>
+            <strong>{backName(kind)}</strong>
+            <span>{BACK_USE[kind]}</span>
+          </button>
+        ))}
+      </SimpleGrid>
+    </Stack>
+  );
+}
+const Choice = ({ label, children }: { label: string; children: ReactNode }) => (
+  <div>
+    <span>{label}</span>
+    {children}
+  </div>
+);
 
 function Shelf({ title, about, children }: { title: string; about: string; children: ReactNode }) {
   return (
@@ -402,7 +475,7 @@ function Pieces({ tasks }: PageProps) {
           {BACKDROPS.map((kind, i) => (
             <Ground key={kind} on={i % 2 ? "light" : "bold"} className="dl-back">
               <Backdrop kind={kind} />
-              <span className="zl-heading">{kind.replaceAll("_", " ")}</span>
+              <span className="zl-heading">{backName(kind)}</span>
             </Ground>
           ))}
         </SimpleGrid>
@@ -437,7 +510,7 @@ function Frame() {
     [taken],
   );
   const finder = useFinder(source);
-  const Page = { home: Home, sites: Sites, cities: Cities, site: Site, pieces: Pieces, signin: SignIn }[page];
+  const Page = { home: Home, sites: Sites, cities: Cities, site: Site, backgrounds: Backgrounds, pieces: Pieces, signin: SignIn }[page];
   const go = (key: PageKey) => {
     setPage(key);
     window.scrollTo(0, 0);

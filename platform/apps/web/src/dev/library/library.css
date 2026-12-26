@@ -8,9 +8,9 @@
   min-height: 11rem;
   padding: 1.5rem;
 }
-.dl-hero p {
+.dl-hero p,
+.dl-stage p {
   margin: 0.4rem 0 0;
-  color: var(--zk-quiet);
 }
 .dl-row {
   display: flex;
@@ -56,6 +56,57 @@
   gap: 1rem;
   width: min(24rem, 100%);
   padding: 1.75rem;
+}
+.dl-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem 1.5rem;
+}
+.dl-choices > div {
+  display: grid;
+  gap: 0.35rem;
+  min-width: 0;
+}
+.dl-choices > div > span {
+  color: var(--mantine-color-dimmed);
+  font-size: var(--mantine-font-size-sm);
+}
+.dl-stage {
+  display: grid;
+  align-items: end;
+  min-height: 27rem;
+  padding: 1.75rem;
+}
+.dl-stage[data-place="sign_in"] {
+  place-items: center;
+  min-height: 36rem;
+}
+.dl-code {
+  overflow-wrap: anywhere;
+  color: var(--mantine-color-dimmed);
+  font-size: var(--mantine-font-size-sm);
+}
+.dl-pick {
+  display: grid;
+  gap: 0.1rem;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.dl-pick > .dl-back {
+  margin-bottom: 0.5rem;
+}
+.dl-pick[aria-pressed="true"] > .dl-back {
+  outline: 2px solid var(--mantine-primary-color-filled);
+  outline-offset: 2px;
+}
+.dl-pick > span {
+  color: var(--mantine-color-dimmed);
+  font-size: var(--mantine-font-size-sm);
 }
 .dl-back {
   display: grid;
