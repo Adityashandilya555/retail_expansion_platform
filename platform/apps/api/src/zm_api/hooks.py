@@ -77,7 +77,7 @@ SKEW = 300
 RATE = (120, 60.0)
 """Deliveries a client takes a minute from one address, all events together."""
 NO_CASE = "No case has that code"
-SEVERAL = "Cases of more than one flow have that code"
+SEVERAL = "More than one case has that code"
 NOTHING_WAITS = "Nothing of the case waits for this event now"
 HELD = "The case is on hold"
 
@@ -332,8 +332,8 @@ async def _named(
     conn: AsyncConnection, code: str | None, event_key: str
 ) -> tuple[tasks.Case | None, str]:
     """The case a delivery is for, by its case code or, failing that, its business code (issue
-    482), and why there is none. When cases of several flows have that one, those whose own release
-    waits for the event are meant."""
+    482), and why there is none. When several have that one, those that still run and whose own
+    release waits for the event are meant; more than one of them is for someone to settle."""
     if code is None:
         return None, NO_CASE
     if case := (await tasks._cases_by_code(conn, [code])).get(code):
@@ -341,8 +341,10 @@ async def _named(
     found = await business_codes.find(conn, code)
     if len(found) > 1:
         workflows = {c.id: await _case_workflow(conn, c) for c in found}
-        waits = [c for c in found if wait_departments(workflows[c.id], c.flow, event_key)]
-        found = waits or found
+        ended = {c.id for c in found if await uniques.ending(conn, c.id) != "open"}
+        runs = [c for c in found if c.archived_at is None and c.id not in ended]
+        waits = [c for c in runs if wait_departments(workflows[c.id], c.flow, event_key)]
+        found = waits or runs or found
     if len(found) == 1:
         return found[0], ""
     return None, SEVERAL if found else NO_CASE

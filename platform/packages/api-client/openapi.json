@@ -1598,6 +1598,19 @@
         "title": "CandidatesOut",
         "type": "object"
       },
+      "CaseCodeOut": {
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code"
+        ],
+        "title": "CaseCodeOut",
+        "type": "object"
+      },
       "CaseDetail": {
         "properties": {
           "archived": {
@@ -8576,6 +8589,18 @@
             ],
             "description": "Whom it is asked of, e.g. \"Legal \u00b7 L1\"; null: nobody can fill it in now.",
             "title": "Asked"
+          },
+          "business_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The case's business code (issue 482), if you may see that field.",
+            "title": "Business Code"
           },
           "case_code": {
             "title": "Case Code",
@@ -18974,6 +18999,51 @@
           }
         },
         "summary": "Get Archive",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/case-code": {
+      "get": {
+        "description": "The case a code names, by its case code or its business code (issue 482), as\n`GET /cases/{code}` finds it: for a code with a `/`, which no path can hold. 404 likewise.",
+        "operationId": "find_case_app_case_code_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "maxLength": 200,
+              "minLength": 1,
+              "title": "Code",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CaseCodeOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Find Case",
         "tags": [
           "app"
         ]

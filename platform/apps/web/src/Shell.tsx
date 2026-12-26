@@ -93,12 +93,24 @@ function codePattern(pattern: string): RegExp {
 
 /** `/app/cases/:code`: the release's `case` page for the case's flow, or the built-in one (`casePageFor`).
  * A link may hold the case's business code (issue 482), such as `/app/cases/CA-101`: the API knows the case, whose own link
- * it goes to. */
+ * it goes to. No path of the API can hold a code with a slash (`CA/101`), so that one is asked for on its own first. */
 function CaseRoute({ ui }: { ui: AppUi }) {
   const { code = "" } = useParams();
   const { search, hash } = useLocation();
-  const found = useQuery(caseQuery(api, code)); // the same request as the page's blocks
-  if (found.data && found.data.code !== code) return <Navigate replace to={{ pathname: `/app/cases/${encodeURIComponent(found.data.code)}`, search, hash }} />;
+  const slashed = code.includes("/");
+  const link = useQuery({
+    queryKey: ["app", "case-code", code],
+    enabled: slashed,
+    queryFn: async () => {
+      const { data, response } = await api.GET("/app/case-code", { params: { query: { code } } });
+      if (!data) throw new Error(`GET /app/case-code answered ${response.status}`);
+      return data;
+    },
+  });
+  const found = useQuery({ ...caseQuery(api, code), enabled: !slashed }); // the same request as the page's blocks
+  const own = slashed ? link.data?.code : found.data?.code;
+  if (own !== undefined && own !== code) return <Navigate replace to={{ pathname: `/app/cases/${encodeURIComponent(own)}`, search, hash }} />;
+  if (slashed) return link.isPending ? <Loader aria-label="Loading the case" /> : <NotFound />;
   // until the case is here, the first flow whose pattern its code matches
   const flow = ui.flows.find((f) => f.key === found.data?.flow) ?? ui.flows.find((f) => codePattern(f.case_code).test(code));
   if (!flow) return found.isPending ? <Loader aria-label="Loading the case" /> : <NotFound />;

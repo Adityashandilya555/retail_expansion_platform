@@ -831,7 +831,9 @@ class TeamTaskOut(TaskItem):
 async def team_tasks(ctx: ClientCtx, uid: UserId) -> list[TeamTaskOut]:
     """Exactly the open steps the flows' policies let me reassign, on the cases I see, with their
     holder, age and stage; 403 for someone below level 2 whom no policy names (issue 501)."""
+    found = await delegation.team_tasks(ctx, uid)
+    items = await business_codes.on_tasks(ctx, uid, [t.item for t in found])
     return [
-        TeamTaskOut(**t.item.__dict__, age_hours=t.age_hours, can_take=t.can_take)
-        for t in await delegation.team_tasks(ctx, uid)
+        TeamTaskOut(**item.__dict__, age_hours=t.age_hours, can_take=t.can_take)
+        for t, item in zip(found, items, strict=True)
     ]

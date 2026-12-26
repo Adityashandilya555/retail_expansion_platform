@@ -15,7 +15,17 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from zm_api import business_codes, cases, handovers, hooks, reassign, releases, secrets, tasks
+from zm_api import (
+    business_codes,
+    cases,
+    handovers,
+    hooks,
+    reassign,
+    releases,
+    secrets,
+    tasks,
+    uniques,
+)
 from zm_api.errors import Conflict, Forbidden, FormInvalid, NotFound
 from zm_api.main import create_app
 from zm_api.operaton import OperatonError
@@ -665,7 +675,11 @@ def test_an_event_finds_its_case_by_the_business_code(
         asked.append(value)
         return found
 
+    async def ending(*_: Any) -> str:
+        return "open"
+
     monkeypatch.setattr(business_codes, "find", find)
+    monkeypatch.setattr(uniques, "ending", ending)
     ctx = context(HMAC)
     body = {"data": SIGNED["data"] | {"case": code}}
     assert post(ctx, body, **{"X-Zm-Delivery": "d1"}).json() == {"status": status}

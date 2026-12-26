@@ -36,6 +36,7 @@ from sqlalchemy.engine import Row
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from zm_api import (
+    business_codes,
     case_priority,
     corrections,
     escalate,
@@ -382,6 +383,8 @@ class MissingDetailsOut(BaseModel):
 
     id: UUID
     case_code: str
+    business_code: str | None = None
+    """The case's business code (issue 482), if you may see that field."""
     flow: str
     step: str
     step_name: str
@@ -852,7 +855,8 @@ class GiveDetailsIn(BaseModel):
 @routes.get("/missing-details/{md_id}")
 async def get_missing_details(md_id: UUID, ctx: ClientCtx, uid: UserId) -> MissingDetailsOut:
     """A request asked of you (or any, for a client admin); 404 otherwise."""
-    return await view(ctx, uid, md_id)
+    [found] = await _coded(ctx, uid, [await view(ctx, uid, md_id)])
+    return found
 
 
 @routes.post("/missing-details/{md_id}", status_code=204)
@@ -883,6 +887,16 @@ async def post_give_details(
 
 
 @routes.get("/admin/attention/missing-details", dependencies=[Depends(client_admin)])
-async def get_missing_attention(ctx: ClientCtx) -> list[MissingDetailsAttention]:
+async def get_missing_attention(ctx: ClientCtx, uid: UserId) -> list[MissingDetailsAttention]:
     """Missing details nobody can fill in, and those open more than five working days."""
-    return await attention(ctx)
+    found = await attention(ctx)
+    coded = await _coded(ctx, uid, [a.request for a in found])
+    return [a.model_copy(update={"request": r}) for a, r in zip(found, coded, strict=True)]
+
+
+async def _coded(
+    ctx: ClientContext, user_id: UUID, found: list[MissingDetailsOut]
+) -> list[MissingDetailsOut]:
+    """`found`, each with its case's business code as far as the user may see it."""
+    codes = await business_codes.seen_by(ctx, user_id, {(r.case_code, r.flow) for r in found})
+    return [r.model_copy(update={"business_code": codes.get(r.case_code)}) for r in found]

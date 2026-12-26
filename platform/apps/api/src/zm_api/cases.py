@@ -18,6 +18,7 @@ activity (S2-29, which carries no values); field values hide what the user's lev
 import asyncio
 import logging
 from collections.abc import Collection, Container, Iterable, Mapping
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
@@ -2001,6 +2002,10 @@ def _step_key(t: tasks.TaskItem) -> str:
     return (t.form_key or "").removeprefix("zm:")
 
 
+SHARED_CODE = 5
+"""Of the cases that share a business code, how many a link looks at."""
+
+
 async def get_case(
     ctx: ClientContext, user_id: UUID, code: str, named_by: str | None = None
 ) -> CaseDetail:
@@ -2010,7 +2015,8 @@ async def get_case(
     The sections follow the start form of the newer of the active release and the case's own
     (S2-25): today's labels and fields, with the values the case recorded on its own release.
     A case outside the user's scope (#56) is 404 too. `code` may be its business code (issue 482):
-    the answer's `code` is always its case code. `named_by`: the field that code was the value of;
+    the answer's `code` is always its case code; of several with it, the one the user may see.
+    `named_by`: the field that code was the value of;
     someone it is hidden from gets a 404, so codes can't be guessed."""
     # repair imports this module; the other way round is a call-time import
     from zm_api import (
@@ -2030,9 +2036,17 @@ async def get_case(
         case = (await tasks._cases_by_code(conn, [code])).get(code)
         other = [] if case is not None or named_by else await business_codes.find(conn, code)
         newest = await releases.active_release(conn) if other else None
-    if case is None and len(other) == 1 and newest is not None:
-        field = code_field(newest.workflow, other[0].flow)
-        return await get_case(ctx, user_id, other[0].code, field)
+    if case is None and newest is not None:
+        theirs = []
+        for c in other[:SHARED_CODE]:
+            with suppress(NotFound):  # not one of theirs, so it never hides one that is
+                field = code_field(newest.workflow, c.flow)
+                theirs.append(await get_case(ctx, user_id, c.code, field))
+        if len(theirs) == 1 and len(other) <= SHARED_CODE:
+            return theirs[0]
+        if theirs:
+            names = ", ".join(d.row.code for d in theirs)
+            raise NotFound(f"More than one case has that code: {names}")
     if case is None:
         raise NotFound("No such case")
     if not (await viewer(ctx, user_id, me.levels, mine, case)).admits(case.code):

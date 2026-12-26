@@ -999,6 +999,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/app/case-code": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Find Case
+         * @description The case a code names, by its case code or its business code (issue 482), as
+         *     `GET /cases/{code}` finds it: for a code with a `/`, which no path can hold. 404 likewise.
+         */
+        get: operations["find_case_app_case_code_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/app/cases": {
         parameters: {
             query?: never;
@@ -5218,6 +5239,11 @@ export interface components {
              */
             waits_for?: string | null;
         };
+        /** CaseCodeOut */
+        CaseCodeOut: {
+            /** Code */
+            code: string;
+        };
         /** CaseDetail */
         CaseDetail: {
             /**
@@ -8227,6 +8253,11 @@ export interface components {
              * @description Whom it is asked of, e.g. "Legal · L1"; null: nobody can fill it in now.
              */
             asked: string | null;
+            /**
+             * Business Code
+             * @description The case's business code (issue 482), if you may see that field.
+             */
+            business_code?: string | null;
             /** Case Code */
             case_code: string;
             /** Fields */
@@ -13361,6 +13392,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ArchivedOut"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    find_case_app_case_code_get: {
+        parameters: {
+            query: {
+                code: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaseCodeOut"];
                 };
             };
             /** @description Problem details (RFC 9457) */

@@ -61,6 +61,7 @@ from zm_api.releases import ReleaseRow
 from zm_schema import approvals as policy
 from zm_schema import picks
 from zm_schema.blocks import stage_steps, tasks_in
+from zm_schema.uniques import normalise
 
 # --- the draft as a release ------------------------------------------------------------------
 
@@ -568,8 +569,17 @@ def list_cases(
     ]
 
 
+def _same(one: str, other: str) -> bool:
+    """Whether two business codes read the same, as a unique rule takes them."""
+    return normalise(one, "ignore_format") == normalise(other, "ignore_format")
+
+
 def get_case(view: View, code: str) -> cases.CaseDetail:
-    found = next((s for s in _seen(view) if s.row.code == code), None)
+    seen = _seen(view)
+    found = next((s for s in seen if s.row.code == code), None)
+    if found is None:  # by its business code, as the live app does (issue 482)
+        named = [s for s in seen if s.row.business_code and _same(s.row.business_code, code)]
+        found = named[0] if len(named) == 1 else None
     if found is None:
         raise NotFound("No such case")
     start = view.release.forms.get(f"start:{found.row.flow}")
