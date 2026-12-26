@@ -460,12 +460,15 @@ def test_who_the_cast_made_loses_the_positions_the_draft_took(
         connect = begin
 
         async def execute(self, sql: object, params: dict[str, Any]) -> Any:
+            if str(sql).startswith("select 1 from app.users"):
+                assert params == {"id": asha, "m": "then"} and "unsynced_since = :m" in str(sql)
+                return SimpleNamespace(first=lambda: None if edited else 1)
             if str(sql).startswith("select"):
                 assert "cast_as = 'member'" in str(sql)  # never one added by hand
                 assert params == {"e": ["asha@x.test", "legal.l1@x.test"]}
                 return SimpleNamespace(all=lambda: held)
             did.append((str(sql).split(" where")[0], params))
-            return None
+            return SimpleNamespace(scalar_one=lambda: "then")
 
     async def hand_over(_: Any, who: Any, to: Any, _by: Any, only: Any) -> int:
         assert to is None
@@ -484,6 +487,7 @@ def test_who_the_cast_made_loses_the_positions_the_draft_took(
     monkeypatch.setattr(rehearsal.hooks, "_system_user", system_user)
     ctx = SimpleNamespace(db=Vault())
     busy: set[int] = set()
+    edited = False
     asyncio.run(rehearsal.trim(ctx, cast))  # type: ignore[arg-type]
     taken = [
         ("steps", asha),  # first: a refusal leaves her positions to the next cast
@@ -501,8 +505,14 @@ def test_who_the_cast_made_loses_the_positions_the_draft_took(
     assert did[:5] == taken
     back = [p for sql, p in did[5:] if sql.startswith("insert into")]
     assert [(p.get("d"), p.get("k"), p["r"]) for p in back] == [
-        ("kitchen", None, None), ("legal", None, None), (None, "cfo", None), (None, "chef", "west"),
-    ]  # fmt: skip
+        ("kitchen", None, None),
+        (None, "chef", "west"),
+    ]  # what was taken, and nothing else: an admin may have changed the rest
+    did.clear()
+    edited = True  # on People, meanwhile: that stands
+    with pytest.raises(reassign.Busy):
+        asyncio.run(rehearsal.trim(ctx, cast))  # type: ignore[arg-type]
+    assert did == taken
     did.clear()
     busy = {1}
     with pytest.raises(reassign.Busy):
