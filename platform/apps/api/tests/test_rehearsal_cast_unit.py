@@ -461,14 +461,18 @@ def test_who_the_cast_made_loses_the_positions_the_draft_took(
 
         async def execute(self, sql: object, params: dict[str, Any]) -> Any:
             if str(sql).startswith("select 1 from app.users"):
-                assert params == {"id": asha, "m": "then"} and "unsynced_since = :m" in str(sql)
-                return SimpleNamespace(first=lambda: None if edited else 1)
+                assert "for update" in str(sql)
+                return None
+            if str(sql).startswith("select department"):
+                return [] if edited else [("legal", 1, None)]
+            if str(sql).startswith("select role"):
+                return [("cfo", None)]
             if str(sql).startswith("select"):
                 assert "cast_as = 'member'" in str(sql)  # never one added by hand
                 assert params == {"e": ["asha@x.test", "legal.l1@x.test"]}
                 return SimpleNamespace(all=lambda: held)
             did.append((str(sql).split(" where")[0], params))
-            return SimpleNamespace(scalar_one=lambda: "then")
+            return None
 
     async def hand_over(_: Any, who: Any, to: Any, _by: Any, only: Any) -> int:
         assert to is None

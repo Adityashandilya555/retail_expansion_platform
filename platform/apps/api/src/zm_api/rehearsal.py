@@ -249,16 +249,23 @@ async def retire(ctx: ClientContext, needed: Sequence[str]) -> None:
         raise busy
 
 
-async def _give_back(ctx: ClientContext, user_id: UUID, taken: Any, mark: Any) -> None:
-    """What `trim` took from someone (`taken`: seats, then roles with their region), unless they
-    were changed since: every change sets `unsynced_since`, and `mark` is what `trim` left there."""
+async def _give_back(ctx: ClientContext, user_id: UUID, taken: Any, left: Any) -> None:
+    """What `trim` took from someone (`taken`), unless they no longer hold just what it `left`:
+    then someone has changed them on People since, and that stands. Each is their seats, then their
+    roles with a region. Compared by what they hold: `unsynced_since` changes with every mirror."""
     seats, roles = taken
     async with ctx.db.begin() as conn:
-        same = await conn.execute(
-            text("select 1 from app.users where id = :id and unsynced_since = :m for update"),
-            {"id": user_id, "m": mark},
+        await conn.execute(  # People's edits lock it too
+            text("select 1 from app.users where id = :id for update"), {"id": user_id}
         )
-        if same.first() is None:
+        now = [
+            {tuple(r) for r in await conn.execute(text(sql), {"id": user_id})}
+            for sql in (
+                "select department, level, region from app.memberships where user_id = :id",
+                "select role, region from app.role_holders where user_id = :id",
+            )
+        ]
+        if now != [set(x) for x in left]:
             return
         for d, n, r in seats:
             await conn.execute(
@@ -331,19 +338,16 @@ async def trim(ctx: ClientContext, cast: Iterable[Mapping[str, Any]]) -> None:
                 text("delete from app.role_holders where user_id = :id and role = any(:r)"),
                 {"id": p.id, "r": sorted(old_roles)},
             )
-            marked = await conn.execute(  # `seed_users` mirrors them, or the reconciler does
-                text(
-                    "update app.users set unsynced_since = now() where id = :id"
-                    " returning unsynced_since"
-                ),
-                {"id": p.id},
+            await conn.execute(  # `seed_users` mirrors them, or the reconciler does
+                text("update app.users set unsynced_since = now() where id = :id"), {"id": p.id}
             )
-            mark = marked.scalar_one()
         try:  # a step they took while the first ones were handed back; they can take none now
             await delegation.hand_over(ctx, p.id, None, system, theirs)
         except BaseException:  # the next cast finds them as they were, and does it all again
-            roles_ = [(k, r) for k, r in p.roles if k in old_roles]
-            await _give_back(ctx, p.id, (sorted(old_seats, key=str), roles_), mark)
+            held = {(d, int(n), r) for d, n, r in p.seats}
+            gone = {(k, r) for k, r in p.roles if k in old_roles}
+            left = held - old_seats, {(k, r) for k, r in p.roles} - gone
+            await _give_back(ctx, p.id, (sorted(old_seats, key=str), sorted(gone, key=str)), left)
             raise
 
 
