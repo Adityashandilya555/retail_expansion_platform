@@ -2,6 +2,7 @@
 engine of test_working_days.py. On a real one: test_hold_clock_engine.py."""
 
 import asyncio
+import itertools
 from collections import Counter
 from datetime import date, datetime, timedelta
 from types import SimpleNamespace
@@ -11,6 +12,7 @@ import pytest
 
 from zm_api import releases
 from zm_schema.models import Reminder, Sla
+from zm_schema.semantics import before_opening
 from zm_worker import notify
 from zm_worker import working_days as wd
 
@@ -197,3 +199,31 @@ def test_which_of_two_escalations_to_one_person_came_first(
     conn: Any = Conn()
     sla = {"due": "P10D", "escalate": fits}
     assert asyncio.run(notify._fired(conn, sla, fits, {"taskId": "t"})) is fits[first]
+
+
+@pytest.mark.parametrize("count", ["working", "calendar"])
+@pytest.mark.parametrize(
+    "off", [[], ["sun"], ["fri"], ["sat", "sun"], ["wed", "sun"], ["mon", "wed", "sat"]]
+)
+def test_the_draft_check_refuses_just_what_can_fall_before_the_opening(
+    off: list[str], count: str
+) -> None:
+    """Every weekday it may open on, early and late in the day, as the worker counts it."""
+    days = cal(weekly_off=off)
+    openings = [
+        ist(2026, 12, 14 + d, h, m) for d in range(7) for h, m in ((0, 0), (12, 0), (23, 59))
+    ]
+    other = "calendar" if count == "working" else "working"
+    dues = ["PT4H", "P1D", "P3D", "P4DT12H", "P5D", "P5DT4H", "P6D", "P10D", "P15D"]
+    befores = ["PT4H", *(f"P{n}D" for n in range(1, 24)), "P4DT6H", "P6DT12H"]
+    for due, before in itertools.product(dues, befores):
+        breach = {"before": before, "count": other, "do": "close_case"}
+        sla = Sla.model_validate({"due": due, "count": count, "on_breach": breach})
+        assert sla.on_breach is not None
+        early = False
+        for at in openings:
+            is_due = wd._plus(at, due, count, days)
+            when = wd.moment(sla, sla.on_breach, at, is_due, days)
+            assert when is not None
+            early |= when < at
+        assert before_opening(sla, sla.on_breach, set(off)) == early, (due, before)

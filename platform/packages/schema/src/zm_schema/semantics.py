@@ -22,7 +22,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from datetime import date, timedelta
 from functools import lru_cache
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 from jsonschema import Draft202012Validator
 
@@ -127,6 +127,7 @@ from zm_schema.models import (
     ValueChecks,
     WaitStep,
     Watch,
+    Weekday,
     WorkflowV1,
     after_any,
     after_key,
@@ -523,17 +524,32 @@ def sla_later(
     return least > most
 
 
-def before_opening(sla: Sla, x: Reminder | Escalation | Breach, weekly_off: int) -> bool:
-    """Whether `x` can fall before the step opens, holidays aside. Where it counts other days than
-    the due date (issue 518) both are taken in calendar time, on the days least in its favour."""
+def _days_taken(start: int, days: int, off: Collection[str], by: int) -> int:
+    """Calendar days from the weekday `start` (Monday is 0) to the working day `days` after it
+    (`by` 1) or before it (-1), as `zm_api.workdays` steps."""
+    weeks = max(days - 1, 0) // (7 - len(off))  # from the first working day on, each is alike
+    days -= weeks * (7 - len(off))
+    at = start
+    while days:
+        at += by
+        days -= get_args(Weekday)[at % 7] not in off
+    return weeks * 7 + abs(at - start)
+
+
+def before_opening(sla: Sla, x: Reminder | Escalation | Breach, off: Collection[str]) -> bool:
+    """Whether `x` can fall before the step opens, holidays aside: where it counts other days than
+    the due date (issue 518), on the weekday least in its favour. `off`: the weekly days off."""
     if x.before is None or not isinstance(sla.due, str):
         return False
-    due, by, week = duration_seconds(sla.due), duration_seconds(x.before), (7 - weekly_off) * 86_400
+    due, by = duration_seconds(sla.due), duration_seconds(x.before)
     if sla.counts(x) != sla.count:
+        days, rest = divmod(due if sla.count == "working" else by, 86_400)
         if sla.count == "working":
-            due += due // week * weekly_off * 86_400
-        else:
-            by += math.ceil(by / week) * weekly_off * 86_400
+            due = min(_days_taken(d, days, off, 1) for d in range(7)) * 86_400 + rest
+        else:  # the hours may reach into the day before: on a day off, it is the working one's
+            more = 1 if rest else 0
+            taken = max(_days_taken(d, days + more, off, -1) for d in range(7)) - more
+            by = taken * 86_400 + rest
     return by > due
 
 
@@ -1430,7 +1446,7 @@ def semantic_errors(
     ) -> None:
         """#219: `approval` set: the SLA of steps of its chain; else the task's own. `steps_of`:
         each step it is for, in words, with its performer or approver."""
-        weekly_off = len(set((doc.org.calendar or Calendar()).weekly_off))
+        weekly_off = set((doc.org.calendar or Calendar()).weekly_off)
         steps = [
             *((join("remind", i), r) for i, r in enumerate(sla.reminders)),
             *((join("escalate", i), e) for i, e in enumerate(sla.escalate)),

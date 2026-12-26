@@ -1467,8 +1467,15 @@ def test_a_part_counts_its_own_days(minimal: dict[str, Any]) -> None:
         ("P6D", "calendar", "P5D", False),
         ("P3D", "calendar", "P1D", True),  # from a Monday back to the Friday
         ("P2D", "calendar", "P1D", False),
-        ("P5D", "working", "P7D", True),
-        ("P5D", "working", "P8D", False),
+        ("P5D", "working", "P5D", True),  # opened on a Sunday, due that Friday
+        ("P5D", "working", "P6D", False),
+        ("P5D", "working", "P7D", False),
+        ("P6D", "working", "P8D", True),
+        ("P6D", "working", "P9D", False),
+        ("P10D", "working", "P12D", True),
+        ("P10D", "working", "P13D", False),
+        ("P15D", "working", "P19D", True),
+        ("P15D", "working", "P20D", False),
         ("P4D", "working", "P4D", True),  # Monday to Friday
         ("P4D", "working", "P5D", False),
     ],
