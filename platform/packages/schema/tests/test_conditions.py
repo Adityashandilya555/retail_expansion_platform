@@ -3,6 +3,7 @@ engine encoding of list values, and the v1 → v2 rule migration."""
 
 import copy
 import json
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -10,12 +11,13 @@ import pytest
 from pydantic import TypeAdapter
 
 from zm_schema import migrate, validate
-from zm_schema.conditions import certain, engine_value, evaluate, from_v1
+from zm_schema.conditions import certain, engine_value, evaluate, from_v1, today_in
 from zm_schema.models import Condition
 from zm_schema.versioning import upgrade
 
 HERE = Path(__file__).parent
 VECTORS = json.loads((HERE / "condition_vectors.json").read_text())
+TODAY = json.loads((HERE / "today_vectors.json").read_text())["vectors"]
 TYPES = {k: f["type"] for k, f in VECTORS["fields"].items()}
 CONDITION: TypeAdapter[Any] = TypeAdapter(Condition)
 
@@ -30,6 +32,25 @@ def test_the_evaluator_matches_every_vector(v: dict[str, Any]) -> None:
         k: x if TYPES.get(k) == "line_items" else engine_value(x) for k, x in v["values"].items()
     }
     assert evaluate(cond, engine, TYPES, VECTORS["levels"]) is v["expected"]
+
+
+@pytest.mark.parametrize("v", TODAY, ids=lambda v: v["name"])
+def test_a_date_is_compared_with_today_where_the_client_is(v: dict[str, Any]) -> None:
+    """Issue 497; conditions.test.ts holds the browser to the same moments."""
+    cond = CONDITION.validate_python(v["condition"])
+    today = today_in(v["zone"], datetime.fromisoformat(v["now"]))
+    assert evaluate(cond, v["values"], {"expiry": "date"}, None, today) is v["expected"]
+
+
+def test_a_rule_on_today_is_never_answered_without_the_date() -> None:
+    rule = CONDITION.validate_python({"field": "expiry", "op": "before", "value": "today"})
+    types = {"expiry": "date"}
+    with pytest.raises(ValueError, match="today's date"):
+        evaluate(rule, {"expiry": "2026-01-01"}, types)
+    assert certain(rule, {"expiry": "2026-01-01"}, types) is None  # never widens access
+    # a text field that says "today" is only that
+    text = CONDITION.validate_python({"field": "note", "op": "eq", "value": "today"})
+    assert evaluate(text, {"note": "today"}, {"note": "text"}) is True
 
 
 def test_lists_and_documents_reach_the_engine_as_strings() -> None:
@@ -134,6 +155,76 @@ def test_a_rule_is_checked_against_its_fields(
     found = _with_rule(minimal, skip_if=rule)
     assert [p for p, _ in found] == [path], found
     assert message in found[0][1]
+
+
+@pytest.mark.parametrize("value", ["today", "P30D", "+P2W", "-P1M", "P100Y"])
+def test_a_rule_read_as_the_case_comes_to_it_may_compare_with_today(
+    minimal: dict[str, Any], value: str
+) -> None:
+    """Issue 497."""
+    rule = {"field": "opened", "op": "before", "value": value}
+    assert _with_rule(minimal, skip_if=rule) == []
+    assert _with_rule(minimal, when=rule) == []
+
+
+@pytest.mark.parametrize(
+    ("value", "why"),
+    [
+        ("tomorrow", "`today` or an offset"),
+        ("P30", "`today` or an offset"),
+        ("P1DT4H", "`today` or an offset"),
+        ("P101Y", "more than 100 years"),
+        ("-P9999W", "more than 100 years"),
+    ],
+)
+def test_an_offset_from_today_is_whole_days_or_more(
+    minimal: dict[str, Any], value: str, why: str
+) -> None:
+    [(path, said)] = _with_rule(minimal, skip_if={"field": "opened", "op": "after", "value": value})
+    assert path == f"{AT}.value" and why in said
+
+
+SOON = {"field": "opened", "op": "before", "value": "P30D"}
+
+
+def test_a_rule_no_day_would_wake_cannot_compare_with_today(minimal: dict[str, Any]) -> None:
+    """Issue 497: a watch, a stage that waits for its rule, who may see a case, a rule table."""
+    doc = copy.deepcopy(minimal)
+    doc["fields"]["opened"] = {"type": "date", "label": "Opened"}
+    doc["forms"]["site_start"]["sections"][0]["rows"].append([{"field": "opened"}])
+    flow = doc["flows"][0]
+    first = flow["stages"][0]
+    task = {"id": "later_do", "name": "Do", "performer": {"initiator": True}}
+    later = {
+        "key": "later", "name": "Later", "department": first["department"],
+        "after": [first["key"]], "run_if": SOON, "tasks": [task],
+    }  # fmt: skip
+    flow["stages"].append(later)
+    assert validate(doc) == []
+    later["if_not_met"] = "wait"
+    assert [(e.path, "isn't started by a day" in e.message) for e in validate(doc)] == [
+        ("flows[0].stages[1].run_if", True)
+    ]
+    later["if_not_met"] = "skip"
+    tell = {"to": "initiator", "channel": "in_app"}
+    first["watch"] = [{"key": "w", "when": SOON, "then": {"notify": [tell]}}]
+    doc["org"]["roles"] = [{"key": "auditor", "name": "Auditor", "sees": {"when": SOON}}]
+    doc["rules"] = {
+        "who": {
+            "name": "Who", "inputs": ["opened"], "outputs": [{"key": "say", "type": "text"}],
+            "rows": [
+                {"when": [{"op": "before", "value": "today"}], "then": {"say": "x"}},
+                {"when": [{"op": "any"}], "then": {"say": "y"}},
+            ],
+        }
+    }  # fmt: skip
+    found = {e.path: e.message for e in validate(doc)}
+    assert set(found) == {
+        "flows[0].stages[0].watch[0].when",
+        "org.roles[0].sees.when",
+        "rules.who.rows[0].when[0]",
+    }, found
+    assert "calendar dates" in found["rules.who.rows[0].when[0]"]
 
 
 def _two_choices(minimal: dict[str, Any], rule: Any, model: Any, loi: Any) -> list[Any]:

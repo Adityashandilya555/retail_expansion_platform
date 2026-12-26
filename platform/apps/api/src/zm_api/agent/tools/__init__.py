@@ -92,13 +92,15 @@ from zm_schema.conditions import (
     leaves,
     op_problem,
     pair_problem,
+    reads_today,
     tested,
+    today_in,
     value_problem,
 )
 from zm_schema.connectors import CONNECTORS
 from zm_schema.errors import loc_to_path
 from zm_schema.forms import submission_errors
-from zm_schema.locale import DEFAULT_FLOW_ICON, flow_icon, locale_of, plural_label
+from zm_schema.locale import DEFAULT_FLOW_ICON, flow_icon, locale_of, plural_label, timezone_of
 from zm_schema.models import (
     DEFAULT_LOCALE,
     Approver,
@@ -5650,7 +5652,8 @@ async def test_condition(ctx: ClientContext, a: ConditionTry) -> Result:
     # a document or a user is only ever tested for being there
     held = {k: v for k, v in given.items() if types.get(k, "user") not in ("document", "user")}
     country = locale_of(doc).country
-    props = {k: field_schema(k, FieldDef.model_validate(fields[k]), country) for k in held}
+    zone = timezone_of(doc)
+    props = {k: field_schema(k, FieldDef.model_validate(fields[k]), country, zone) for k in held}
     schema = {"type": "object", "properties": {k: v for k, v in props.items() if v is not None}}
     if errors := [FieldError(**e) for e in submission_errors(schema, held)]:
         at = errors[0].path.lstrip("/")
@@ -5661,18 +5664,21 @@ async def test_condition(ctx: ClientContext, a: ConditionTry) -> Result:
     values = {"initiator_groups": [], **given}
     levels = {d["key"]: [lv["n"] for lv in d["levels"]] for d in doc["org"]["departments"]}
     names = {d["key"]: d["name"] for d in doc["org"]["departments"]}
+    today = today_in(zone)
     why = []
     try:
-        result = evaluate(rule, values, types, levels)
+        result = evaluate(rule, values, types, levels, today)
         for leaf in leaves(rule):
             words = sandbox.rule_words(leaf.model_dump(mode="json", by_alias=True), fields, names)
             empty = [n for n in fields_of(leaf) if values.get(n) in (None, "", [])]
             note = f" ({', '.join(empty)} not filled)" if empty else ""
-            why.append(f"{words}: {'yes' if evaluate(leaf, values, types, levels) else 'no'}{note}")
+            yes = evaluate(leaf, values, types, levels, today)
+            why.append(f"{words}: {'yes' if yes else 'no'}{note}")
     except (TypeError, ValueError, AttributeError) as e:
         raise UnprocessableContent(f"The values don't fit the rule: {e}") from None
     said = "The rule holds" if result else "The rule doesn't hold"
-    return _ok(said, {"result": result, "reason": "; ".join(why)})
+    told = {"today": today.isoformat()} if reads_today(rule) else {}  # issue 497
+    return _ok(said, {"result": result, "reason": "; ".join(why)} | told)
 
 
 async def explain_flow(ctx: ClientContext, a: FlowToRead) -> Result:

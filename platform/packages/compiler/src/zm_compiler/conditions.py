@@ -2,11 +2,13 @@
 
 The engine evaluates JUEL with no sandbox, so nothing an author wrote reaches it as code: field
 keys are checked identifiers, text is an escaped string literal, numbers are formatted here, and
-the only method called is `String.contains` (on text, and on the comma-wrapped list strings).
+the only methods called are `String.contains` (on text, and on the comma-wrapped list strings) and
+those that work out today's date (`today`, issue 497).
 Every comparison is null-safe and means what `zm_schema.conditions.evaluate` says.
 """
 
 import math
+import re
 from collections.abc import Collection, Iterable, Mapping
 from typing import Any
 
@@ -21,6 +23,7 @@ from zm_schema.conditions import (
     UNREADABLE,
     FieldLeaf,
     fields_of,
+    from_today,
     leaves,
 )
 from zm_schema.groups import level_groups
@@ -41,6 +44,8 @@ from zm_schema.models import (
     SumCondition,
 )
 
+ZONE = re.compile(r"^[A-Za-z0-9_+/-]+$")
+"""An IANA timezone's name, which goes into the expression as text."""
 _CMP = {
     "eq": "==",
     "ne": "!=",
@@ -72,22 +77,40 @@ def literal(x: Any) -> str:
     return repr(x)
 
 
+def today(zone: str | None, months: int, days: int) -> str:
+    """Today in the client's timezone, moved by months or days, as `YYYY-MM-DD` text, which a date
+    field's value is too (issue 497). `dateTime()` is the engine's clock as a Joda DateTime
+    (DateTimeFunctions.java:39), read each time the expression is: no variable holds a date that
+    may be old. `plusMonths` keeps to the month's last day, as `zm_schema.conditions.day_from`."""
+    if zone is None or not ZONE.fullmatch(zone):
+        raise CompileError(f"a rule on today's date needs the client's timezone, not {zone!r}")
+    moved = "".join(
+        f".{'plus' if n > 0 else 'minus'}{unit}({abs(n)})"
+        for unit, n in (("Months", months), ("Days", days))
+        if n
+    )
+    local = f"dateTime().withZone(dateTime().getZone().forID('{zone}')).toLocalDate()"
+    return f"{local}{moved}.toString()"
+
+
 def juel(
     cond: Condition,
     types: Mapping[str, str],
     groups: Mapping[str, Iterable[int]],
     steps: Collection[str] = (),
+    zone: str | None = None,
 ) -> str:
     """`cond` as a JUEL expression (without `${}`). `types`: field key → type; `groups`: each
     department's level numbers (initiator checks read the `initiator_groups` string); `steps`:
-    the ids of start-case steps, whose `{outcome: {task, is}}` reads `<step>_result` (#223)."""
+    the ids of start-case steps, whose `{outcome: {task, is}}` reads `<step>_result` (#223); `zone`:
+    the client's timezone, for a date compared with today."""
     if isinstance(cond, AllOf):
-        return "(" + " && ".join(juel(c, types, groups, steps) for c in cond.all) + ")"
+        return "(" + " && ".join(juel(c, types, groups, steps, zone) for c in cond.all) + ")"
     if isinstance(cond, AnyOf):
-        return "(" + " || ".join(juel(c, types, groups, steps) for c in cond.any) + ")"
+        return "(" + " || ".join(juel(c, types, groups, steps, zone) for c in cond.any) + ")"
     if isinstance(cond, NotOf):
         return (
-            "!(" + juel(cond.not_, types, groups, steps) + ")"
+            "!(" + juel(cond.not_, types, groups, steps, zone) + ")"
         )  # always: `(a) || (b)` isn't one group
     if isinstance(cond, InitiatorAtLeastRule):
         dl = cond.initiator_at_least
@@ -109,7 +132,8 @@ def juel(
     if isinstance(cond, LegacyRule):
         return f"({cond.legacy})"  # a v1 rule of a live release, emitted as it always was
     assert isinstance(cond, FieldLeaf)
-    return _leaf(cond, types.get(cond.field, "") if isinstance(cond, FieldCondition) else "number")
+    ftype = types.get(cond.field, "") if isinstance(cond, FieldCondition) else "number"
+    return _leaf(cond, ftype, zone)
 
 
 def _variable(c: FieldLeaf) -> str:
@@ -131,7 +155,7 @@ def _initiator(ids: list[str]) -> str:
     return "(" + (" || ".join(checks) or "false") + ")"
 
 
-def _leaf(c: FieldLeaf, ftype: str) -> str:
+def _leaf(c: FieldLeaf, ftype: str, zone: str | None) -> str:
     f, op, x = _variable(c), c.op, c.value
     # what counts as empty besides null: "" for text-like values, ",," for an empty list; a number
     # or a yes_no has none (JUEL would coerce '' to 0 or false, and call that empty)
@@ -141,7 +165,7 @@ def _leaf(c: FieldLeaf, ftype: str) -> str:
         read = [f, *([_name(x.field)] if isinstance(x, FieldRef) else [])]
         blank_or = [f"{v} == null" + ("" if empty is None else f" || {v} == {empty}") for v in read]
         settled = c.model_copy(update={"if_empty": None})
-        return "(" + " || ".join([*blank_or, _leaf(settled, ftype)]) + ")"
+        return "(" + " || ".join([*blank_or, _leaf(settled, ftype, zone)]) + ")"
     if op in ("is_set", "is_uploaded"):
         return f"({f} != null)" if empty is None else f"({f} != null && {f} != {empty})"
     if op == "is_empty":
@@ -157,6 +181,8 @@ def _leaf(c: FieldLeaf, ftype: str) -> str:
         other = _name(x.field)
         guards.append(f"{other} != null" + blank.format(other))
         rhs = other
+    elif ftype == "date" and (away := from_today(x)) is not None:
+        rhs = today(zone, *away)
     elif op not in ("between", "in", "not_in", "contains_any", "contains_all"):
         rhs = literal(x)
     if op in _CMP:

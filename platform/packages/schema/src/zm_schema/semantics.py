@@ -40,6 +40,7 @@ from zm_schema.conditions import (
     leaves,
     op_problem,
     pair_problem,
+    reads_today,
     tested,
     value_problem,
 )
@@ -1602,6 +1603,14 @@ def semantic_errors(
         elif rules and f"rule:{c.rule}" not in decided:
             err(join(path, "rule"), f"no step looks up rule table '{c.rule}' before this point")
 
+    def no_today(cond: Condition, path: str, why: str) -> None:
+        """Issue 497: only a rule read as the case comes to it, or as someone looks, may compare a
+        date with today."""
+        if reads_today(cond):
+            err(path, f"it can't compare a date with today: {why}")
+
+    WHO = "who may see or act on a case would change overnight"
+
     def check_rule(
         cond: Condition,
         path: str,
@@ -1846,6 +1855,7 @@ def semantic_errors(
             err(join(path, "when"), "a watch reads only fields: no outcome, initiator or stage")
             return set()
         check_rule(w.when, join(path, "when"), set(doc.fields), set())
+        no_today(w.when, join(path, "when"), "a watch runs when a value changes, not on a day")
         # the engine wakes a watch for one variable; a list's total and its count are two (#214)
         tests = {tested(x) for x in leaves(w.when) if isinstance(x, FieldLeaf)}
         read = watched_fields(w)
@@ -2248,6 +2258,7 @@ def semantic_errors(
                     err(join(ep, "when"), "a policy reads only fields: no outcome or stage")
                 else:
                     check_rule(entry.when, join(ep, "when"), set(doc.fields), set())
+                    no_today(entry.when, join(ep, "when"), WHO)
 
         check_by(policy.by, join(at, "by"))
         stages = flat_stage_models(doc, flow)
@@ -3121,6 +3132,9 @@ def semantic_errors(
                         decided.union(*(d for _, d in met)),
                         runs_after,
                     )
+                    if stage.after and stage.if_not_met == "wait":
+                        why = "a stage that waits until its rule holds isn't started by a day"
+                        no_today(stage.run_if, join(sp, "run_if"), why)
                 done_f, done_d = walk(stage.tasks, join(sp, "tasks"), before, decided)
                 # issue 247: cleanup runs once the stage finished: it sees what the stage did. A
                 # step that undoes one (issue 525) may run earlier: it sees what was there once that
@@ -3858,6 +3872,7 @@ def semantic_errors(
                     break
             else:  # a case's latest values: any field may have been filled
                 check_condition(r.sees.when, join(sp, "when"), set(doc.fields), set(), frozenset())
+                no_today(r.sees.when, join(sp, "when"), WHO)
 
     # ── data lists and lookups (S3-56) ──
     lists_by_key: dict[str, Any] = {}
@@ -3913,6 +3928,9 @@ def semantic_errors(
                 if f.source.where is not None:
                     for name in sorted(_condition_fields(f.source.where) - set(types)):
                         err(join(p, "source.where"), f"flow '{src_flow.key}' has no field '{name}'")
+                    no_today(
+                        f.source.where, join(p, "source.where"), "a lookup's filter reads fields"
+                    )
                 users = [
                     fl.key for fl in doc.flows if key in flow_fields(fl) and fl.key == src_flow.key
                 ]

@@ -7,6 +7,33 @@ type Json = Record<string, unknown>;
 /** A workflow.json rule: `{field, op, value?, if_empty?}`, `{sum, op, value}` or `{count, op, value}` of a line_items field, `{all}`, `{any}`, `{not}`, `{initiator_at_least}`, `{initiator_in}` or `{outcome}`. */
 export type Condition = Json;
 
+/** `today`, or an offset from it (issue 497): zm_schema.conditions.from_today. */
+const FROM_TODAY = /^(?:today|([+-]?)P(\d{1,4})([DWMY]))$/;
+
+/** The date `today` (YYYY-MM-DD) moved as `today`, `P30D`, `-P2W`, `P1M` or `-P1Y` says; null for anything else, a calendar
+ * date too. A month from 31 January is the last day of February. */
+export function dayFrom(x: unknown, today: string): string | null {
+  const m = typeof x === "string" ? FROM_TODAY.exec(x) : null;
+  if (!m) return null;
+  const n = Number(m[2] ?? 0) * (m[1] === "-" ? -1 : 1);
+  const [y, month, day] = today.split("-").map(Number) as [number, number, number];
+  const at = new Date(0); // in UTC, which has no day of 23 or 25 hours
+  if (m[3] === "M" || m[3] === "Y") {
+    const months = month - 1 + n * (m[3] === "Y" ? 12 : 1);
+    at.setUTCFullYear(y, months + 1, 0);
+    at.setUTCDate(Math.min(day, at.getUTCDate()));
+  } else at.setUTCFullYear(y, month - 1, day + n * (m[3] === "W" ? 7 : 1));
+  return `${String(at.getUTCFullYear()).padStart(4, "0")}-${String(at.getUTCMonth() + 1).padStart(2, "0")}-${String(at.getUTCDate()).padStart(2, "0")}`;
+}
+
+/** The date it is in the client's timezone at `now`, wherever the person is; without a zone (no compiled rule on today lacks
+ * one), where they are. */
+export function todayIn(zone: string | undefined, now: Date = new Date()): string {
+  const parts = new Intl.DateTimeFormat("en", { timeZone: zone, calendar: "gregory", numberingSystem: "latn", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(now);
+  const part = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
+  return `${part("year")}-${part("month")}-${part("day")}`;
+}
+
 const LIST = new Set(["multi_select", "checklist"]);
 
 /** A multi_select or checklist value as its items: a list, a checklist object (`{item: yes|no|na}`) or the engine's `,a,b,`. */
@@ -36,11 +63,12 @@ const initiatorIn = (values: Json, groups: string[]) => {
 };
 
 /** Whether `cond` holds for `values` (by field key, as the form or the engine holds them). `types`: each field's type;
- * `levels`: each department's level numbers. A `legacy` rule runs only in the engine: it throws. */
-export function evaluate(cond: Condition, values: Json, types: Record<string, string>, levels: Record<string, number[]> = {}): boolean {
-  if (Array.isArray(cond.all)) return (cond.all as Condition[]).every((c) => evaluate(c, values, types, levels));
-  if (Array.isArray(cond.any)) return (cond.any as Condition[]).some((c) => evaluate(c, values, types, levels));
-  if (cond.not && typeof cond.not === "object") return !evaluate(cond.not as Condition, values, types, levels);
+ * `levels`: each department's level numbers. `today`: the client's date now (`todayIn`), for a date
+ * compared with it (issue 497); without it such a rule throws, as a `legacy` one does, which runs only in the engine. */
+export function evaluate(cond: Condition, values: Json, types: Record<string, string>, levels: Record<string, number[]> = {}, today?: string): boolean {
+  if (Array.isArray(cond.all)) return (cond.all as Condition[]).every((c) => evaluate(c, values, types, levels, today));
+  if (Array.isArray(cond.any)) return (cond.any as Condition[]).some((c) => evaluate(c, values, types, levels, today));
+  if (cond.not && typeof cond.not === "object") return !evaluate(cond.not as Condition, values, types, levels, today);
   if (cond.initiator_at_least) {
     const at = cond.initiator_at_least as { department: string; level: number };
     return initiatorIn(values, groupsFrom(levels, at.department, at.level));
@@ -56,11 +84,11 @@ export function evaluate(cond: Condition, values: Json, types: Record<string, st
     const rows = values[cond.count];
     return leaf(cond, Array.isArray(rows) ? rows.length : 0, values, "number");
   }
-  return leaf(cond, values[cond.field as string], values, types[cond.field as string] ?? "");
+  return leaf(cond, values[cond.field as string], values, types[cond.field as string] ?? "", today);
 }
 
 /** `c`'s op on `v`, the value of what it tests. */
-function leaf(c: Condition, v: unknown, values: Json, type: string): boolean {
+function leaf(c: Condition, v: unknown, values: Json, type: string, today?: string): boolean {
   const op = c.op as string;
   if (LIST.has(type)) v = items(v);
   else if (v === "") v = null; // "" is unset (the JUEL guards `f != ''` too)
@@ -75,6 +103,10 @@ function leaf(c: Condition, v: unknown, values: Json, type: string): boolean {
   // an empty one is false, or true with `if_empty: match`; `{ask}` has a person fill it first (issue 492)
   if (!filled(v) || (!truth && (x === null || x === undefined))) return c.if_empty === "match";
   if (truth) return v === (op === "is_true");
+  if (type === "date" && FROM_TODAY.test(String(x))) {
+    if (today === undefined) throw new Error("a rule on today's date can't be evaluated without it");
+    x = dayFrom(x, today);
+  }
   const a = v as number | string;
   const b = x as number | string;
   switch (op) {

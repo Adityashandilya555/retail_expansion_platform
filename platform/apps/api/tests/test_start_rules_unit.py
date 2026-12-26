@@ -1,11 +1,15 @@
 """#394: `start_rules.offers`, the one evaluator behind the case page's offers and the start."""
 
+from datetime import timedelta
 from typing import Any
 from uuid import uuid4
 
 import pytest
 
-from zm_api.start_rules import CaseState, Offer, offers
+from zm_api import recheck
+from zm_api.start_rules import CaseState, Offer, holds, offers
+from zm_api.words import day_words, rule_words
+from zm_schema.conditions import today_in
 
 ME, OTHER = uuid4(), uuid4()
 STAGE_RULE: dict[str, Any] = {
@@ -323,3 +327,30 @@ def test_two_starts_at_once_of_a_max_open_one_step_give_one_step_and_a_409(
     assert isinstance(second, Conflict) and "already open" in str(second)
     assert opened == ["visit_step"] and len(db.writes) == 1
     assert reads == [True, True]  # each start read the case under the lock
+
+
+@pytest.mark.parametrize("zone", ["Pacific/Kiritimati", "Pacific/Pago_Pago"])
+def test_a_rule_on_today_reads_the_clients_day(zone: str) -> None:
+    """Issue 497: the two zones' dates always differ, so the server's own would be wrong in one.
+    A moved case's changed rule is checked the same way (`recheck`)."""
+    today = today_in(zone)
+    wf = {
+        "org": {"calendar": {"timezone": zone}},
+        "fields": {"expiry": {"type": "date", "label": "Licence expiry"}},
+    }
+    rule = {"field": "expiry", "op": "on_or_before", "value": "today"}
+    for away, want in ((0, True), (1, False)):
+        values = {"expiry": (today + timedelta(days=away)).isoformat()}
+        assert holds({"key": "r", "when": rule}, wf, values) is want
+        facts = recheck.Facts(values, {"expiry": "date"}, {}, zone)
+        assert facts.holds(rule) is want
+
+
+def test_today_in_words() -> None:
+    said = {"today": "today", "P30D": "today + 30 days", "-P1M": "today - 1 month",
+            "P0D": "today", "2026-01-05": "2026-01-05"}  # fmt: skip
+    assert {k: day_words(k) for k in said} == said
+    fields = {"expiry": {"type": "date", "label": "Licence expiry"}, "note": {"type": "text"}}
+    rule = {"field": "expiry", "op": "before", "value": "P1W"}
+    assert rule_words(rule, fields) == "Licence expiry before today + 1 week"
+    assert rule_words({"field": "note", "op": "eq", "value": "P1W"}, fields) == "note is P1W"

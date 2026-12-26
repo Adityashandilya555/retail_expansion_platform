@@ -593,6 +593,67 @@ def test_the_engine_agrees_with_the_evaluator_on_every_condition_vector(rest) ->
         rest.delete(f"/deployment/{response.json()['id']}", params={"cascade": "true"})
 
 
+def test_the_engine_reads_today_in_the_clients_timezone(rest) -> None:
+    """Issue 497: the compiled rule and the evaluator agree on the days around today. The two
+    zones are 25 hours apart, so their dates differ whatever the time is: an engine that read its
+    own zone, or UTC, would be wrong in one of them."""
+    from pydantic import TypeAdapter
+
+    from zm_compiler.bpmn import End, Proc
+    from zm_compiler.conditions import juel
+    from zm_schema.conditions import day_from, evaluate, from_today, today_in
+    from zm_schema.models import Condition
+
+    adapter: TypeAdapter[Any] = TypeAdapter(Condition)
+    types, run = {"expiry": "date"}, uuid.uuid4().hex[:6]
+    files, cases = {}, []
+    offsets = ("today", "P30D", "-P2W", "P1M", "-P1Y")
+    for zone in ("Pacific/Kiritimati", "Pacific/Pago_Pago"):
+        for op in ("before", "on_or_after"):
+            for value in offsets:
+                i = len(cases)
+                cond = adapter.validate_python({"field": "expiry", "op": op, "value": value})
+                expr = juel(cond, types, {}, (), zone)
+                p = Proc(f"zm_today_{run}_{i}", f"{op} {value} {zone}")
+                p.node("start", "start")
+                p.node("gw", "xor")
+                p.flow("start", "gw")
+                p.flow("gw", End("Yes", sets=[("result", "yes")]), f"${{{expr}}}", hint="yes")
+                p.flow("gw", End("No", sets=[("result", "no")]), f"${{!({expr})}}", hint="no")
+                files[f"today_{i}.bpmn"] = (f"today_{i}.bpmn", p.xml(), "application/xml")
+                cases.append((zone, op, value, cond))
+    response = rest.post(
+        "/deployment/create",
+        data={"deployment-name": f"today-{run}", "deployment-source": "zm-compiler-test"},
+        files=files,
+    )
+    assert response.status_code == 200, response.text
+    try:
+        wrong = []
+        for i, (zone, op, value, cond) in enumerate(cases):
+            for away in (-1, 0, 1, None):
+                for _ in range(2):  # again when midnight fell between the two readings
+                    today = today_in(zone)
+                    offset = from_today(value)
+                    assert offset is not None
+                    day = day_from(today, *offset)
+                    at = None if away is None else (day + timedelta(days=away)).isoformat()
+                    started = rest.post(
+                        f"/process-definition/key/zm_today_{run}_{i}/start",
+                        json={"variables": _engine_variables({"expiry": at})},
+                    )
+                    assert started.status_code == 200, (zone, op, value, started.text)
+                    if today_in(zone) == today:
+                        break
+                want = "yes" if evaluate(cond, {"expiry": at}, types, None, today) else "no"
+                got = main_variable(rest, started.json()["id"], "result")
+                if got != [want]:
+                    wrong.append((zone, op, value, at, got))
+        assert wrong == []
+    finally:
+        rest.delete(f"/deployment/{response.json()['id']}", params={"cascade": "true"})
+
+
 def test_a_case_walks_through_a_shared_subflow(rest, deploy) -> None:
     """Two flows use `kyc`: each case does its own BD step, then the inner steps (the inner
     instances run under the sub-flow's process), then moves on; a close (or reject) inside it ends

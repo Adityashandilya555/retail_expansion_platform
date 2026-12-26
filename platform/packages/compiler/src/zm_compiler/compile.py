@@ -746,7 +746,8 @@ class _Compiler:
             for item, _, _ in stage_items(st.tasks, "", Place(()))
             if isinstance(item, StartCaseStep)
         }
-        return juel(rule, types, self.levels, steps)
+        zone = (self.wf.org.calendar or Calendar()).timezone
+        return juel(rule, types, self.levels, steps, zone)
 
     def rule_fields(self, flow: Flow) -> list[str]:
         """Fields any rule or assignee of the flow reads, the `<field>_sum` and `<field>_count`

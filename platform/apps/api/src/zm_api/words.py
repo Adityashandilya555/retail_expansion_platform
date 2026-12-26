@@ -51,6 +51,18 @@ def deadline_words(sla: Mapping[str, Any], x: Mapping[str, Any], version: int = 
     return f"{span} {'after' if x.get('after') else 'before'} {start}" if span else f"when {start}"
 
 
+def day_words(value: Any) -> Any:
+    """`today`, or an offset from it (`P30D`) as "today + 30 days"; a calendar date as it is."""
+    m = re.fullmatch(r"([+-]?)P(\d+)([DWMY])", value) if isinstance(value, str) else None
+    if m is None:
+        return value
+    n = int(m[2])
+    unit = {"D": "day", "W": "week", "M": "month", "Y": "year"}[m[3]]
+    return (
+        f"today {'-' if m[1] == '-' else '+'} {n} {unit}{'' if n == 1 else 's'}" if n else "today"
+    )
+
+
 def rule_words(
     rule: Any,
     fields: Mapping[str, Any],
@@ -104,6 +116,8 @@ def rule_words(
     value = rule.get("value")
     if isinstance(value, dict) and "field" in value:
         value = label(value["field"])
+    elif (fields.get(rule.get("field")) or {}).get("type") == "date":  # issue 497
+        value = day_words(value)
     return f"{what} {_OPS.get(op, op)} {value}{then}"
 
 

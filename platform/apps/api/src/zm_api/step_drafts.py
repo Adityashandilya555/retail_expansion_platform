@@ -342,7 +342,7 @@ async def keep(conn: AsyncConnection, sub: Any) -> None:
             {"k": sub.form_key, "v": sub.release_version},
         )
     ).scalar_one()
-    hidden = form_rules.hidden_fields(form["schema"], sub.values)
+    hidden = form_rules.hidden_fields(form["schema"], sub.values, sub.created_at)
     kept = {k: v for k, v in tasks.without_computed(form, sub.values).items() if k not in hidden}
     if sub.comment is not None:
         kept[f"{sub.form_key}_comment"] = sub.comment

@@ -42,8 +42,8 @@ from zm_api.operaton import OperatonClient
 from zm_api.releases import ReleaseRow
 from zm_schema.approvals import step_ids
 from zm_schema.blocks import is_block, is_step, sequences, steps_in, watch_steps
-from zm_schema.conditions import evaluate
-from zm_schema.models import Condition
+from zm_schema.conditions import evaluate, today_in
+from zm_schema.models import DEFAULT_TIMEZONE, Condition
 from zm_schema.rules import INITIATOR, ROW, person_var
 
 _CONDITION: TypeAdapter[Any] = TypeAdapter(Condition)
@@ -162,6 +162,8 @@ class Facts:
     """Its latest field values and step outcomes (`<task>_outcome`), plus `initiator_groups`."""
     types: dict[str, str]
     levels: dict[str, list[int]]
+    zone: str = DEFAULT_TIMEZONE
+    """The client's timezone: a rule on today's date is read on the day of the check (497)."""
     done: dict[str, list[datetime]] = field(default_factory=dict)
     """Task id → when it was submitted (`app.submissions`)."""
     at: Mapping[str, set[str]] = field(default_factory=dict)
@@ -178,7 +180,13 @@ class Facts:
         if not _needs(cond) <= self.values.keys():
             return None
         try:
-            return evaluate(_CONDITION.validate_python(cond), self.values, self.types, self.levels)
+            return evaluate(
+                _CONDITION.validate_python(cond),
+                self.values,
+                self.types,
+                self.levels,
+                today_in(self.zone),
+            )
         except (ValidationError, ValueError, TypeError):
             return None
 

@@ -23,7 +23,15 @@ from decimal import Decimal
 from operator import eq
 from typing import Any
 
-from zm_schema.conditions import CONTROL, NUMBER, TEXT, evaluate, value_problem
+from zm_schema.conditions import (
+    CONTROL,
+    NUMBER,
+    OR_TODAY,
+    TEXT,
+    evaluate,
+    from_today,
+    value_problem,
+)
 from zm_schema.forms import percent_checks
 from zm_schema.groups import group_id, region_group, role_group
 from zm_schema.models import FieldCondition, FieldDef, Org, PersonIs, RuleCell, RuleRow, RuleTable
@@ -354,8 +362,10 @@ def _cell_problem(
     options = None if f.options_from is not None else [o.id for o in f.options or []]
     c = FieldCondition(field=key, op=cell.op, value=cell.value)
     if bad := value_problem(c, ftype, options):
-        return bad
+        return bad.removesuffix(OR_TODAY)
     values = cell.value if isinstance(cell.value, list) else [cell.value]
+    if ftype == "date" and any(from_today(v) is not None for v in values):  # issue 497
+        return "a rule table compares with calendar dates (YYYY-MM-DD), not with today"
     return next((f"a value {bad}" for v in values if (bad := _text_problem(v))), None)
 
 

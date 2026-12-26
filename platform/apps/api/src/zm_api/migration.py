@@ -85,6 +85,7 @@ from zm_compiler.compile import (
 from zm_schema import approvals as policy
 from zm_schema.blocks import blocks_in, count_var, steps_in, sum_var, tasks_in
 from zm_schema.groups import level_groups
+from zm_schema.locale import timezone_of
 from zm_schema.models import (
     StepRef,
     after_any,
@@ -1232,6 +1233,7 @@ async def _assess(
                 },
                 types=tasks.field_types(new.workflow, new.workflow.get("fields", {})),
                 levels=tasks._org_levels(new.workflow),
+                zone=timezone_of(new.workflow),
                 done=rec.done,
                 at=at,
                 # ponytail: the main process's marks; a sub-flow's stage marks its own process
