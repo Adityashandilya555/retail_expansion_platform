@@ -378,3 +378,52 @@ test("S3-40: `view: cards` draws the same figures as cards with icons, which fil
   expect(screen.queryByRole("button")).toBeNull();
   await expectNoAxeViolations();
 });
+
+/** The grid's columns by container width, narrowest first, from the style Mantine writes for it. */
+const cols = () => {
+  const css = [...document.querySelectorAll("style")].map((s) => s.textContent).find((t) => t.includes("--sg-cols")) ?? "";
+  return [...new Set([...css.matchAll(/--sg-cols:\s*(\d+)/g)].map((m) => Number(m[1])))]; // the base is written twice
+};
+const SIX = ["open_cases", "awaiting_me", "overdue", "done"].map((kind) => ({ kind })).concat([{ kind: "in_stage", stage: "legal" }, { kind: "done", stage: "legal" }] as never[]);
+const titled = (tiles: unknown[], props: Record<string, unknown> = {}): UiPage => ({
+  key: "home",
+  layout: "standard",
+  regions: { main: [{ block: "kpi_strip", props: { title: "Pipeline", tiles, ...props } }] },
+});
+
+test.each(["tiles", "cards"])("issue 459: 6 figures under a title sit in two rows of 3 (view: %s)", async (view) => {
+  drawPage(titled(SIX, { view }), { routes });
+  const group = screen.getByRole("region", { name: "Pipeline" });
+  expect(within(group).getByRole("heading", { level: 2, name: "Pipeline" })).toBeTruthy();
+  await waitFor(() => expect(within(group).getByText("In Legal").closest(".mantine-Paper-root")?.textContent).toBe("In Legal1"));
+  expect(group.querySelectorAll(".mantine-Paper-root")).toHaveLength(6);
+  expect(cols()).toEqual([1, 2, 3]);
+  await expectNoAxeViolations();
+});
+
+test.each([
+  [5, 3], // 3 and 2
+  [7, 4],
+  [8, 4],
+])("issue 459: %i tiles sit in two rows of at most %i", (n, wide) => {
+  drawPage(titled([...SIX, ...SIX].slice(0, n)), { routes });
+  expect(cols()).toEqual([1, 2, wide]);
+});
+
+test("issue 459: up to 4 tiles without a title stay one row, with no heading or named group", async () => {
+  drawPage(stripOnly(SIX.slice(0, 4)), { routes });
+  await waitFor(() => expect(card(/^Open sites$/).textContent).toContain("3"));
+  expect(cols()).toEqual([1, 2, 4]);
+  expect(screen.queryByRole("heading", { level: 2 })).toBeNull();
+  expect(screen.queryByRole("region")).toBeNull();
+});
+
+test("issue 459: figures the user may not see leave no gap, and no title over nothing", async () => {
+  const hidden = ["a", "b"].map((kpi) => ({ kind: "kpi", kpi }));
+  drawPage(titled([...SIX.slice(0, 4), ...hidden]), { routes: { ...routes, "GET /app/kpis": () => [] } });
+  await waitFor(() => expect(cols()).toEqual([1, 2, 4]));
+  expect(screen.getByRole("heading", { name: "Pipeline" })).toBeTruthy();
+  cleanup();
+  drawPage(titled(hidden), { routes: { ...routes, "GET /app/kpis": () => [] } });
+  await waitFor(() => expect(screen.queryByRole("heading", { name: "Pipeline" })).toBeNull());
+});

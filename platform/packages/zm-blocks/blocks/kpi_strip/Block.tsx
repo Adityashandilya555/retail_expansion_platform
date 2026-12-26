@@ -1,12 +1,12 @@
-import { Group, SegmentedControl, SimpleGrid, Stack, UnstyledButton } from "@mantine/core";
-import { useState } from "react";
+import { Group, SegmentedControl, SimpleGrid, Stack, Title, UnstyledButton } from "@mantine/core";
+import { useId, useState } from "react";
 import { useSearchParams } from "react-router";
 import { Failed, kpiTileKey, kpiTileOf, tileKey, type KpiTile, type KpiValue, type KpiView, type Tile } from "../../src/cases";
 import { isKpi, MetricCard, metricCols, useMetrics } from "../../src/metrics";
 import type { BlockProps } from "../../src/registry";
 
 /** `props` as manifest.json allows them (the renderer has already validated them). */
-type Props = { flow?: string; tiles: (Tile | KpiTile)[]; view?: "tiles" | "cards" };
+type Props = { flow?: string; title?: string; tiles: (Tile | KpiTile)[]; view?: "tiles" | "cards" };
 
 /** Whose cases the figures count, when the client's `kpi_scope` lets the user pick (`switchable`). */
 function ScopeSwitch({ kpis, view, onChange }: { kpis: KpiValue[] | undefined; view: KpiView | undefined; onChange: (v: KpiView) => void }) {
@@ -33,11 +33,12 @@ function ScopeSwitch({ kpis, view, onChange }: { kpis: KpiValue[] | undefined; v
  * case_table over that flow); a tile picks (or clears) `?kpi=`, which filters that table to the
  * cases the tile counts. A `kpi` tile shows one of the release's KPIs (S3-41) and lists the cases it counts the same
  * way (issue 458), unless it counts days or the page has no such table; one the user may not see (its `visible_to`)
- * shows no tile. `view: cards` (v2, S3-40): the same figures, filtering nothing. */
+ * shows no tile. `view: cards` (v2, S3-40): the same figures, filtering nothing. `title` (v3, issue 459) names the group. */
 // ponytail: counted in the browser from GET /app/cases, the request case_table makes anyway. It
 // sends the newest 500, so past that a tile shows "N+" (at least N); a `kpi` tile is exact
 export function KpiStrip({ props, ui, page }: BlockProps) {
-  const { flow, tiles, view: look } = props as Props;
+  const { flow, title, tiles, view: look } = props as Props;
+  const headingId = useId();
   const [params, setParams] = useSearchParams();
   const picked = params.get("kpi");
   const asked = kpiTileOf(picked);
@@ -66,9 +67,20 @@ export function KpiStrip({ props, ui, page }: BlockProps) {
     // a picked KPI lists the cases of the view it now counts
     if (shown) setParams((p) => (p.set("kpi", kpiTileKey(shown.kpi, to)), p), { replace: true });
   };
+  const scopeSwitch = <ScopeSwitch kpis={kpis} view={view} onChange={switchView} />;
+  const titled = !!title && metrics.length > 0; // no title over nothing: the user may see none of its KPIs
   return (
-    <Stack gap="xs">
-      <ScopeSwitch kpis={kpis} view={view} onChange={switchView} />
+    <Stack gap="xs" component={titled ? "section" : "div"} aria-labelledby={titled ? headingId : undefined}>
+      {titled ? (
+        <Group justify="space-between" gap="xs">
+          <Title order={2} size="h4" id={headingId}>
+            {title}
+          </Title>
+          {scopeSwitch}
+        </Group>
+      ) : (
+        scopeSwitch
+      )}
       <SimpleGrid type="container" cols={metricCols(metrics.length)}>
         {metrics.map((m, i) => {
           if (look === "cards" || (isKpi(m.tile) && !m.lists)) return <MetricCard key={i} metric={m} icon />;

@@ -42,7 +42,7 @@ def test_pages_that_fit_their_layouts_are_valid(minimal: dict[str, Any]) -> None
     assert errors(minimal, home, site) == []
 
 
-def test_a_kpi_strip_has_2_to_4_tiles_and_in_stage_names_its_stage(minimal: dict[str, Any]) -> None:
+def test_a_kpi_strip_has_2_to_8_tiles_and_in_stage_names_its_stage(minimal: dict[str, Any]) -> None:
     """#94: the manifest's rules hold here as in the shell (an `if`/`then` per tile)."""
     strip = {"block": "kpi_strip", "props": {"tiles": [{"kind": "in_stage"}]}}
     home = {"key": "home", "layout": "standard", "regions": {"hero": [strip]}}
@@ -51,6 +51,19 @@ def test_a_kpi_strip_has_2_to_4_tiles_and_in_stage_names_its_stage(minimal: dict
         f"apps.pages[0].regions.hero[0].props.tiles: {on}: [{{'kind': 'in_stage'}}] is too short",
         f"apps.pages[0].regions.hero[0].props.tiles[0]: {on}: 'stage' is a required property",
     ]
+    # issue 459: a title, and 8 tiles at most
+    strip["props"] = {"title": "Pipeline", "tiles": [{"kind": "done"}] * 8}
+    assert errors(minimal, home) == []
+    strip["props"]["tiles"] = [{"kind": "done"}] * 9
+    [error] = errors(minimal, home)
+    assert error.endswith("is too long")
+
+
+def test_issue_459_older_kpi_strip_versions_keep_their_4_tiles() -> None:
+    versions = catalogue.load()["blocks"]["kpi_strip"]
+    props = {v: m["props"]["properties"] for v, m in versions.items()}
+    assert {v: p["tiles"]["maxItems"] for v, p in props.items()} == {"1": 4, "2": 4, "3": 8}
+    assert [v for v, p in props.items() if "title" in p] == ["3"]
 
 
 def test_kpi_tiles_and_case_table_stages_are_stages_of_their_flow(minimal: dict[str, Any]) -> None:
