@@ -323,6 +323,12 @@ describe("charts", () => {
     expect(says()).toEqual(["13", "14", "P12: 8"]);
     fireEvent.keyDown(reader, { key: "Home" });
     expect(says()).toEqual(["1", "14", "P0: 20"]);
+    // a pointer that moves over a row chooses it; a row that scrolls under a resting one is left alone
+    const row = within(reader).getByText("P3");
+    fireEvent.pointerEnter(row);
+    expect(says()[2]).toBe("P0: 20");
+    fireEvent.pointerMove(row);
+    expect(says()[2]).toBe("P3: 17");
   });
 
   test("the arrow keys read each figure, and the figures are a table too", () => {
@@ -434,5 +440,6 @@ test("a whole page of pieces has no accessibility fault", async () => {
     </main>
   );
   draw(<Page />);
+  for (const name of ["Search the sites", "Sites by city: look at each with the arrow keys"]) expect(screen.getByLabelText(name)).toBeTruthy();
   await expectNoAxeViolations();
 });

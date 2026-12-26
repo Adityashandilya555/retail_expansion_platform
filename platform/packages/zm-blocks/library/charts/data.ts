@@ -28,12 +28,12 @@ export function headline(design: ChartSettings["design"], { points }: ChartData,
   const seen = points.filter((p) => p.value !== null);
   const [first, last] = [seen[0], seen.at(-1)];
   if (!first || !last) return { value: null };
-  const top = seen.reduce((a, b) => (num(b.value) > num(a.value) ? b : a));
+  const top = seen.reduce((a, b) => (num(b.value) > num(a.value) ? b : a), first);
   const planned = points.some((p) => p.plan != null);
   const plan = (settings.plan_label ?? "plan").toLowerCase();
   if (design === "steps") {
     const kept = seen.slice(1).map((p, i) => ({ p, before: seen[i] as ChartPoint, share: percent(num(p.value), num(seen[i]?.value)) }));
-    const least = kept.length > 0 ? kept.reduce((a, b) => (b.share < a.share ? b : a)) : undefined;
+    const least = kept.reduce<(typeof kept)[number] | undefined>((a, b) => (!a || b.share < a.share ? b : a), undefined);
     return { value: percent(num(last.value), num(first.value)), unit: "%", note: least && `The fewest go on from ${nameOf(least.before)} to ${nameOf(least.p)}: ${least.share}%.` };
   }
   if (design === "line") {

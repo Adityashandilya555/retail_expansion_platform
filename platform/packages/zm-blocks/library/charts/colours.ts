@@ -21,7 +21,7 @@ export function chartColors(theme: MantineTheme, scheme: "light" | "dark", tone:
   };
   const [first, last] = [own ? drawn(own) : base.mark, pair ? drawn(pair[1]) : own ? drawn(own) : base.mark].map((c) => readable(c, base.bg, 3)) as [string, string];
   const worst = (ink: string) => Math.min(contrastRatio(ink, first), contrastRatio(ink, last));
-  const on = worst(base.bg) >= 4.6 ? base.bg : [base.ink, inkOn(first), inkOn(last)].reduce((a, b) => (worst(b) > worst(a) ? b : a));
+  const on = worst(base.bg) >= 4.6 ? base.bg : [base.ink, inkOn(first), inkOn(last)].reduce((a, b) => (worst(b) > worst(a) ? b : a), base.ink);
   const [mark, second] = [readable(first, on, 4.6), readable(last, on, 4.6)];
   const away = contrastRatio(on, mixHex(theme.black, theme.black, 0)) > contrastRatio(on, mixHex(theme.white, theme.white, 0)) ? theme.black : theme.white;
   // a bar at rest: a step toward the words' colour, smaller where they would drown in it, else a step away from it

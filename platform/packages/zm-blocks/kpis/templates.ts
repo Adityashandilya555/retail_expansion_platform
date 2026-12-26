@@ -57,7 +57,7 @@ export function captionOf(template: KpiTemplate, data: KpiData, nouns?: Nouns): 
     left: data.of != null && data.value !== null ? Math.max(data.of - data.value, 0) : null,
     min: values.length ? Math.min(...values) : null,
     max: values.length ? Math.max(...values) : null,
-    top: groups.length ? groups.reduce((a, b) => ((b.value as number) > (a.value as number) ? b : a)).label : null,
+    top: groups.reduce<(typeof groups)[number] | undefined>((a, b) => (!a || (b.value as number) > (a.value as number) ? b : a), undefined)?.label ?? null,
     at: groups.find((g) => g.key === data.at)?.label,
   };
   let missing = false;

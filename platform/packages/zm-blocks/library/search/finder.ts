@@ -121,7 +121,7 @@ export function casesSource(rows: CaseRow[], flow: NonNullable<FlowOf>, fields: 
         const all = options(f.key);
         const place = all.some((o) => cityOf(o));
         // a field that names each case ("Site name") is searched by its words, not a filter
-        return all.length > 1 && all.length < Math.max(8, rows.length * 0.6) ? [{ key: f.key, label: f.label, kind: "choice", options: all.sort(), ...(place && { place }) }] : [];
+        return all.length > 1 && all.length < Math.max(8, rows.length * 0.6) ? [{ key: f.key, label: f.label, kind: "choice", options: [...all].sort((a, b) => a.localeCompare(b)), ...(place && { place }) }] : [];
       }),
       { key: "stage", label: "Stage", kind: "choice", options: inOrder },
       ...(options("status").length > 1 ? [{ key: "status", label: "Status", kind: "choice" as const, options: options("status") }] : []),

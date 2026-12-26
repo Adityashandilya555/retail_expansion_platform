@@ -128,7 +128,7 @@ export function Columns({ data: { points }, settings }: Props) {
   const inside = points.every((p) => high(num(p.value)) > (steps ? 74 : 34));
   const { every, at: stand } = names(points, band, width);
   const share = (p: ChartPoint, i: number) => (ghostOf(p, i) > 0 && p.value !== null && !(steps && i === 0) ? `${percent(num(p.value), ghostOf(p, i))}%` : undefined);
-  const said = points.map(share);
+  const said = points.map((p, i) => share(p, i));
   const { seen, end } = callouts(said, (i) => i * band, width, pick, 64);
   const facts = now ? factsOf(now) : [];
   const noteH = 34 + facts.length * 21;
@@ -301,6 +301,11 @@ export function Rows({ points, settings, fill = "solid", inside = false, tall = 
     e.preventDefault();
     choose(to);
   };
+  // moving, not entering: when the keys scroll the list under a resting pointer, the row that arrives there isn't chosen
+  const point = (e: PointerEvent) => {
+    const i = [...e.currentTarget.children].findIndex((row) => row.contains(e.target as Node));
+    if (i >= 0 && i !== chosen) choose(i);
+  };
   // a list longer than its box (a map's) keeps the chosen row in view, moving only itself, never the page
   useLayoutEffect(() => {
     const box = ref.current;
@@ -311,14 +316,14 @@ export function Rows({ points, settings, fill = "solid", inside = false, tall = 
     else if (r.bottom > b.bottom) box.scrollTop += r.bottom - b.bottom;
   }, [ref, chosen]);
   return (
-    <span ref={ref} className="zl-terrace" data-tall={tall || undefined} {...reader} onKeyDown={onKeyDown} aria-valuenow={chosen + 1} aria-valuetext={points[chosen] && `${nameOf(points[chosen])}: ${text(points[chosen])}`}>
+    <span ref={ref} className="zl-terrace" data-tall={tall || undefined} {...reader} onKeyDown={onKeyDown} onPointerMove={point} onPointerDown={point} aria-valuenow={chosen + 1} aria-valuetext={points[chosen] && `${nameOf(points[chosen])}: ${text(points[chosen])}`}>
       {points.map((p, i) => {
         const over = p.plan != null && num(p.value) > num(p.plan);
         const strong = inside ? i === chosen : fill === "focus" ? over : true;
         const bar = wide(p.value);
         const fits = inside && letters(p.label) + 26 < bar;
         return (
-          <span key={p.key} className="zl-shelf" data-on={(inside && i === chosen) || undefined} aria-hidden onPointerEnter={() => choose(i)} onPointerDown={() => choose(i)}>
+          <span key={p.key} className="zl-shelf" data-on={(inside && i === chosen) || undefined} aria-hidden>
             {!inside && (
               <span className="zl-shelf-name" style={{ width: column }} title={nameOf(p)}>
                 {p.label}

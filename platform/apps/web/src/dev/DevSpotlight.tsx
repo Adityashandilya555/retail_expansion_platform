@@ -11,7 +11,7 @@ import { FilterBar, SplitBy, Spotlight, type Part, type Photo } from "./spotligh
 type Split = "city" | "format" | "stage";
 type Picks = Record<Split, string | null>;
 const SPLITS: { value: Split; label: string; all: string; options: readonly string[] }[] = [
-  { value: "city", label: "City", all: "All cities", options: [...new Set(SITES.map((s) => s.city))].sort() },
+  { value: "city", label: "City", all: "All cities", options: [...new Set(SITES.map((s) => s.city))].sort((a, b) => a.localeCompare(b)) },
   { value: "format", label: "Format", all: "All formats", options: FORMATS },
   { value: "stage", label: "Stage", all: "All stages", options: STAGES },
 ];

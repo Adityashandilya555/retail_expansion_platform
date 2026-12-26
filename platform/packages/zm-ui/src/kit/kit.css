@@ -210,8 +210,9 @@
   overflow: hidden;
   pointer-events: none;
   -webkit-mask:
-    linear-gradient(black 0 0) content-box exclude,
+    linear-gradient(black 0 0) content-box,
     linear-gradient(black 0 0);
+  -webkit-mask-composite: xor;
   mask:
     linear-gradient(black 0 0) content-box exclude,
     linear-gradient(black 0 0);
