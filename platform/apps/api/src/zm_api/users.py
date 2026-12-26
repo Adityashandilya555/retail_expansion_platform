@@ -180,6 +180,7 @@ async def seed_users(
     password: str | None = None,
     rehearsal: bool = False,
     only_new: bool = False,
+    cast: bool = False,
 ) -> list[Seeded]:
     """Demo users until invites exist (S2-23): `[{email, name, department, level}]`, each
     optionally with `region`, `role` (a role key it holds), `reports_to` (a manager's email: one in
@@ -189,7 +190,8 @@ async def seed_users(
     they hold it for already stays). Creates missing users as active
     with `password`, else a generated one, sets each one's membership, then mirrors them into
     Operaton. `rehearsal` marks new users as a rehearsal's (#359) and refuses (409) an email a real
-    user has; `only_new` refuses any email someone has, checked by the insert itself. Either
+    user has; `cast` marks those it creates as the cast's own and brings back one it had retired
+    (issue 529); `only_new` refuses any email someone has, checked by the insert itself. Either
     refusal changes nobody. Managers and client admins are set only on users this run created or,
     in a rehearsal, on rehearsal users. Running it again changes nobody's password. A mirror that
     fails is left to the reconciler (`unsynced_since`, as `resync` reads it): the new passwords are
@@ -205,8 +207,9 @@ async def seed_users(
                 existing = (
                     await conn.execute(
                         text(
-                            "insert into app.users (email, name, password_hash, status, rehearsal)"
-                            " values (:e, :n, :h, 'active', :r)"
+                            "insert into app.users"
+                            " (email, name, password_hash, status, rehearsal, cast_as)"
+                            " values (:e, :n, :h, 'active', :r, :c)"
                             " on conflict (email) do nothing returning id"
                         ),
                         {
@@ -214,6 +217,7 @@ async def seed_users(
                             "n": u["name"],
                             "h": fixed or auth.hash_password(new),
                             "r": rehearsal,
+                            "c": "member" if cast else None,
                         },
                     )
                 ).scalar_one_or_none()
@@ -223,6 +227,14 @@ async def seed_users(
                 existing, was_rehearsal = found
                 if only_new or (rehearsal and not was_rehearsal):
                     raise Conflict(f"{u['email']} is taken")  # rolls the whole run back
+                if cast:
+                    await conn.execute(
+                        text(
+                            "update app.users set status = 'active', cast_as = 'member'"
+                            " where id = :id and cast_as = 'retired'"
+                        ),
+                        {"id": existing},
+                    )
             for m in _memberships(u):
                 await conn.execute(
                     text(

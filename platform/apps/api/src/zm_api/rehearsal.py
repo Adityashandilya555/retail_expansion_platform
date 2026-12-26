@@ -7,7 +7,8 @@ mirrored into its Operaton by `users.seed_users`. A member holds every departmen
 of its persona (#528): a role outside departments makes a member with that role and no department.
 Managers are the next level up in the member's first department, and the first top-level "admin"
 persona is the test client admin. Each member's email comes from its persona, so running it again
-creates nobody. Every route is a 409 unless the client's stage is `rehearsal`.
+adds only who is missing, and retires the ones it made that the draft no longer needs (issue 529),
+never a member added by hand. Every route is a 409 unless the client's stage is `rehearsal`.
 
 Sample sites (#360): `POST .../rehearsal/sites` makes cases with `preview_mock.dataset` (values and
 stage positions) and starts each through the import path (`imports.start_imported`) as the test
@@ -16,6 +17,7 @@ lists the flow's lookups and list-backed selects read get sample rows under the 
 person fields a site has passed name members of the cast, so every open step has someone (#530).
 """
 
+import logging
 import random
 import re
 from collections.abc import Iterable, Mapping, Sequence
@@ -28,7 +30,20 @@ from pydantic import BaseModel, Field
 from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
 
-from zm_api import imports, lists, lookups, people, preview, preview_mock, release, tasks
+from zm_api import (
+    delegation,
+    hooks,
+    imports,
+    junk,
+    lists,
+    lookups,
+    people,
+    preview,
+    preview_mock,
+    reassign,
+    release,
+    tasks,
+)
 from zm_api.context import MAX_SEATS, ClientContext, Preview, Seat, owner_router
 from zm_api.drafts import owner_client
 from zm_api.errors import (
@@ -40,10 +55,12 @@ from zm_api.errors import (
     UnprocessableContent,
 )
 from zm_api.people import Name, UserOut
-from zm_api.users import seed_users
+from zm_api.users import seed_users, sync_user
 from zm_schema.blocks import stage_steps, tasks_in
 from zm_schema.missing import Placed
 from zm_schema.uniques import Rule, fingerprint, rules_for
+
+_log = logging.getLogger("zm_api.rehearsal")
 
 NOT_REHEARSAL = "Only a client in rehearsal has a rehearsal cast"
 
@@ -127,9 +144,78 @@ def _level_name(departments: Mapping[str, Any], seat: Seat) -> str:
     )
 
 
+MEMBERS = "u.rehearsal and (u.cast_as is distinct from 'retired' or u.status = 'active')"
+"""The rehearsal's people, without those the cast has retired."""
+
+
 async def members(ctx: ClientContext) -> list[UserOut]:
     async with ctx.db.connect() as conn:
-        return await people._users(conn, "u.rehearsal")
+        return await people._users(conn, MEMBERS)
+
+
+def leaving(rows: Iterable[Any], needed: Iterable[str]) -> list[UUID]:
+    """Which of `rows` (`id`, `email`, `made`: active and the cast's own, `admin`: an active client
+    admin) the cast `needed` (emails) retires; an admin only while another one stays."""
+    keep = {e.lower() for e in needed}
+    out = [r for r in rows if r.made and str(r.email).lower() not in keep]
+    gone = {r.id for r in out}
+    stays = any(r.admin and r.id not in gone for r in rows)
+    return [r.id for r in out if stays or not r.admin]
+
+
+async def retire(ctx: ClientContext, needed: Sequence[str]) -> None:
+    """Deactivates the people an earlier cast made whose email isn't one of `needed` (issue 529),
+    as People does: they leave the pickers and inboxes, and each step they hold goes back to its
+    group; one with nobody left to do it shows under Needs attention. Not a member added by hand,
+    nor one someone activated again since. The client keeps an active client admin. A step whose
+    case someone is changing is a 409 once all else is done: the next cast hands it over."""
+    async with ctx.db.begin() as conn:
+        found = await conn.execute(
+            text(  # locked in id order, with every active admin, as `people.update_user` does
+                "select id, email, coalesce(cast_as = 'member', false) and status = 'active'"
+                " as made, is_client_admin and status = 'active' as admin from app.users"
+                " where not is_system and (cast_as = 'member'"
+                " or (is_client_admin and status = 'active')) order by id for update"
+            )
+        )
+        out = leaving(found.all(), needed)
+        for user_id in out:
+            await conn.execute(
+                text(
+                    "update app.users set cast_as = 'retired', unsynced_since = now()"
+                    " where id = :id"
+                ),
+                {"id": user_id},
+            )
+            await people.deactivate(conn, user_id)
+        for user_id in out:  # after every row: it takes the last lock
+            await junk.lapse(conn, user_id)
+    async with ctx.db.connect() as conn:
+        gone = await conn.execute(  # an earlier run's too: it may have been stopped half-way
+            text(
+                "select id, unsynced_since is not null as unsynced from app.users"
+                " where cast_as = 'retired' and status = 'deactivated' order by id"
+            )
+        )
+        retired = gone.all()
+        if not retired:
+            return
+        system = await hooks._system_user(conn)
+    busy = None
+    for r in retired:
+        try:
+            await delegation.hand_over(ctx, r.id, None, system)
+        except reassign.Busy as e:
+            busy = e
+        if r.unsynced:
+            try:
+                await sync_user(ctx, r.id)
+            except Exception:  # engine down: the reconciler mirrors them later
+                _log.exception(
+                    "mirroring retired member %s failed", r.id, extra={"client": ctx.client.slug}
+                )
+    if busy is not None:
+        raise busy
 
 
 routes = owner_router()
@@ -137,11 +223,15 @@ routes = owner_router()
 
 @routes.post("/clients/{client_id}/rehearsal/cast")
 async def create_cast(client_id: UUID, ctx: RehearsalClient) -> list[UserOut]:
-    """One rehearsal member per persona of the draft, with the test password (409 until set);
-    again, it creates nobody new. Answers every member. 422 when the draft can't be published."""
+    """One rehearsal member per persona of the draft, with the test password (409 until set).
+    Again, it adds who is missing and retires those it made that the draft no longer needs: they
+    are deactivated, and the steps they hold go back to their group. Members added by hand stay.
+    Answers every member. 422 when the draft can't be published."""
     password = people.rehearsal_password(ctx.client)
     workflow = (await preview.draft_release(ctx)).workflow
-    await seed_users(ctx, cast_of(ctx.client.slug, workflow), password=password, rehearsal=True)
+    cast = cast_of(ctx.client.slug, workflow)
+    await seed_users(ctx, cast, password=password, rehearsal=True, cast=True)
+    await retire(ctx, [m["email"] for m in cast])
     return await members(ctx)
 
 

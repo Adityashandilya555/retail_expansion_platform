@@ -78,7 +78,7 @@ function Members({ clientId, workspaceCode }: { clientId: string; workspaceCode:
           </Button>
         </Group>
       </Group>
-      <Text size="sm">The cast is one test member for each department level, region approver and role of the draft. Creating it again adds only who is missing.</Text>
+      <Text size="sm">The cast is one test member for each department level, region approver and role of the draft. Creating it again adds who is missing and retires the test members it made that the draft no longer needs; those you added stay.</Text>
       <TestPassword clientId={clientId} />
       <DataTable
         caption="Rehearsal members"

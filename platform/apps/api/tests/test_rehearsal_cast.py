@@ -170,3 +170,53 @@ def test_the_owner_adds_a_member_checked_against_the_draft(world: World) -> None
     wrong = {"name": "Ravi", "department": "legal", "level": 9}
     refused = world.http.post(world.path("members"), json=wrong, headers=world.owner)
     assert (refused.status_code, refused.json()["errors"][0]["path"]) == (422, "/level")
+
+
+def test_making_the_cast_again_retires_who_the_draft_no_longer_needs(world: World) -> None:
+    """Issue 529: a department leaves the draft and its test people leave with it, but nobody
+    added by hand; it comes back, and so do they."""
+
+    def cast() -> dict[str, dict[str, object]]:
+        made = world.http.post(world.path("cast"), headers=world.owner)
+        assert made.status_code == 200, made.text
+        return {m["email"]: m for m in made.json()}
+
+    def draft(workflow: dict[str, object]) -> None:
+        vault_sql(VAULT, "update app.drafts set workflow = %s::jsonb", json.dumps(workflow))
+
+    def groups(user_id: object) -> set[str]:
+        with engine_client(VAULT) as op:
+            return {g["id"] for g in op.get("group", params={"member": str(user_id)}).json()}
+
+    password = world.http.get(world.path("password"), headers=world.owner).json()["password"]
+    # `kitchen.l2`: the email the cast would give, but added by hand before it
+    with_kitchen = matrix_retail()
+    levels = [{"n": n, "name": f"Kitchen {n}"} for n in (1, 2)]
+    with_kitchen["org"]["departments"].append(
+        {"key": "kitchen", "name": "Kitchen", "levels": levels}
+    )
+    draft(with_kitchen)
+    by_hand = {"name": "Kitchen L2", "department": "kitchen", "level": 2}
+    added = world.http.post(world.path("members"), json=by_hand, headers=world.owner)
+    assert (added.status_code, added.json()["email"]) == (201, world.email("kitchen.l2"))
+    cook = cast()[world.email("kitchen.l1")]
+    session = world.sign_in("kitchen.l1", password)
+    assert groups(cook["id"]) == {"kitchen__L1"}
+
+    draft(matrix_retail())
+    left = cast()
+    assert world.email("kitchen.l1") not in left and world.email("kitchen.l2") in left
+    assert world.email("legal.l1") in left
+    status = "select status, cast_as from app.users where id = %s"
+    assert vault_sql(VAULT, status, cook["id"]) == [("deactivated", "retired")]
+    assert vault_sql(VAULT, status, added.json()["id"]) == [("active", None)]
+    assert groups(cook["id"]) == set()
+    assert world.http.get("/app/tasks", headers=session).status_code == 401
+
+    draft(with_kitchen)
+    back = cast()[world.email("kitchen.l1")]
+    assert (back["id"], back["status"]) == (cook["id"], "active")
+    assert groups(cook["id"]) == {"kitchen__L1"}
+    world.sign_in("kitchen.l1", password)
+    draft(matrix_retail())
+    cast()
