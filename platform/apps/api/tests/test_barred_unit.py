@@ -544,6 +544,22 @@ def test_a_step_reopened_on_its_own_isnt_for_whoever_judged_it(
     assert asyncio.run(tasks._barred(ctx, wf, "check", case, seen)) == set()
 
 
+def test_of_a_lists_verdicts_only_each_items_last_one_bars() -> None:
+    """Greptile on #647: the stage ran again, and Cora gave site 1's verdict anew."""
+    level = {"performer": {"department": "bd", "level": 1}}
+    verdict = {"id": "verdict", "name": "Verdict", "not_done_by": ["check"], **level}
+    each = {"key": "each", "for_each": "sites", "steps": [verdict]}
+    stages = [{"key": "a", "tasks": [{"id": "check", "name": "Check", **level}]},
+              {"key": "b", "tasks": [each]}]  # fmt: skip
+    wf = {"flows": [{"key": "f", "stages": stages}], "org": {}}
+    ctx: Any = SimpleNamespace(operaton=SimpleNamespace(values=_async({"m_b": "done"})))
+    case: Any = SimpleNamespace(id=uuid.uuid4(), flow="f", process_instance_id="p")
+    seen: Any = [{"task_def_key": "check", "submitted_by": SAM, "item": None}]
+    seen += [{"task_def_key": "verdict", "submitted_by": u, "item": i}
+             for u, i in ((ANA, "1"), (SAM, "2"), (CFO, "1"))]  # fmt: skip
+    assert asyncio.run(tasks._barred(ctx, wf, "check", case, seen)) == {SAM, CFO}
+
+
 def test_steps_someone_else_can_do_cost_no_engine_call_each(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

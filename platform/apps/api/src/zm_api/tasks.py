@@ -2819,7 +2819,7 @@ async def decisions_of(
     rows = await conn.execute(
         text(
             "select s.case_id, s.id, s.task_def_key, s.outcome, s.submitted_by, u.name,"
-            " s.created_at, s.status"
+            " s.created_at, s.status, s.item"
             " from app.submissions s left join app.users u on u.id = s.submitted_by"
             # a submission the engine took but not committed yet still starts a round, so a
             # resubmission awaiting the reconciler never shows the old round's decisions
@@ -2880,7 +2880,8 @@ async def _standing(
     case: "Case",
     seen: list[dict[str, Any]],
 ) -> set[UUID]:
-    """Whoever did one of the `standing` steps last (each of its items' doers), while its stage is
+    """Whoever did one of the `standing` steps last (for a list, each item's last), while its
+    stage is
     not to run again: a repair that starts it again takes its mark away first. However often step
     `key` was reopened and done since, that work stands. Asks the engine only when there is
     someone."""
@@ -2888,8 +2889,11 @@ async def _standing(
         return set()  # its first time
     done = []
     for stage, t, looped in standing:
-        who = [d["submitted_by"] for d in seen if d["task_def_key"] == t["id"]]
-        done += [(stage, u) for u in (who if looped else who[-1:])]
+        last: dict[Any, UUID] = {}
+        for d in seen:
+            if d["task_def_key"] == t["id"]:
+                last[d.get("item") if looped else None] = d["submitted_by"]
+        done += [(stage, who) for who in last.values()]
     if not done:
         return set()
     marks = await ctx.operaton.values(case.process_instance_id)
