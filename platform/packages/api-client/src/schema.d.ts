@@ -3494,7 +3494,8 @@ export interface paths {
         };
         /**
          * List Changes
-         * @description The change log, newest first.
+         * @description The change log, newest first. `standing_of`: only what that conversation changed and nobody
+         *     has undone, however long ago (issue 534).
          */
         get: operations["list_changes_owner_clients__client_id__draft_changes_get"];
         put?: never;
@@ -3699,8 +3700,10 @@ export interface paths {
         put?: never;
         /**
          * Undo Change
-         * @description Undo the newest change not yet undone; 409 when there is none or it can't be undone (the
-         *     draft was written outside the log since, or a published field would be deleted or retyped).
+         * @description Undo one change, `change_id`, and keep what came after it; without it, the newest not yet
+         *     undone. 409 when there is none or it can't be undone (a later change touched the same part or
+         *     builds on it, the draft was written outside the log since, or a published field would be deleted
+         *     or retyped).
          */
         post: operations["undo_change_owner_clients__client_id__draft_undo_post"];
         delete?: never;
@@ -17596,6 +17599,7 @@ export interface operations {
         parameters: {
             query?: {
                 limit?: number;
+                standing_of?: string | null;
             };
             header?: never;
             path: {
@@ -17925,7 +17929,9 @@ export interface operations {
     };
     undo_change_owner_clients__client_id__draft_undo_post: {
         parameters: {
-            query?: never;
+            query?: {
+                change_id?: number | null;
+            };
             header?: never;
             path: {
                 client_id: string;

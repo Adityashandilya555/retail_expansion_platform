@@ -2059,6 +2059,12 @@ class FlowName(_Args):
     flow: str
 
 
+class Undo(_Args):
+    change_id: int | None = None
+    """Which of your changes, by the `change_id` its edit answered; null: the last one made in
+    this conversation. Outside the console there is no conversation: it is required."""
+
+
 class ChangeCount(_Args):
     limit: int = Field(ge=1, le=100)
 
@@ -5137,12 +5143,33 @@ async def get_flow(ctx: ClientContext, a: FlowName) -> Result:
 async def list_changes(ctx: ClientContext, a: ChangeCount) -> Result:
     async with ctx.db.connect() as conn:
         found = await drafts.changes(conn, a.limit)
-    keep = {"id", "at", "tool", "summary", "author_owner_id", "undoes"}
+    keep = {"id", "at", "tool", "summary", "author_owner_id", "conversation_id", "undoes"}
     return _ok("Changes, newest first", [c.model_dump(mode="json", include=keep) for c in found])
 
 
-async def undo_change(ctx: ClientContext, author: UUID, _: NoArgs) -> Result:
-    change = await drafts.undo(ctx, author, own_only=True)
+class By(NamedTuple):
+    """Where a call comes from: a console conversation, or an outside assistant (`mcp`)."""
+
+    conversation: UUID | None = None
+    via: str | None = None
+
+    def tool(self, name: str) -> str:
+        """How the change log names the tool."""
+        return f"{self.via}:{name}" if self.via else name
+
+
+SCRIPT = By()  # neither: the demo's reset
+
+
+async def undo_change(ctx: ClientContext, author: UUID, a: Undo, by: By) -> Result:
+    change = await drafts.undo(
+        ctx,
+        author,
+        own_only=True,
+        change_id=a.change_id,
+        conversation_id=by.conversation,
+        via=by.via,
+    )
     return {
         "ok": True,
         "summary": change.summary,
@@ -5172,7 +5199,7 @@ async def _template_of(ctx: ClientContext, key: str) -> tuple[Doc, bool]:
     raise NotFound(f"No template '{key}'")
 
 
-async def reset_draft(ctx: ClientContext, author: UUID, a: ResetDraft) -> Result:
+async def reset_draft(ctx: ClientContext, author: UUID, a: ResetDraft, by: By = SCRIPT) -> Result:
     if not a.confirmed:
         raise Conflict(
             "This replaces the whole draft. Ask the owner, then call again with confirmed: true"
@@ -5196,9 +5223,10 @@ async def reset_draft(ctx: ClientContext, author: UUID, a: ResetDraft) -> Result
     change = await drafts.apply_change(
         ctx,
         author,
-        "reset_draft",
+        by.tool("reset_draft"),
         [{"op": "replace", "path": "", "value": doc}],
         summary,
+        by.conversation,
         draft_sha256=a.draft_sha256,
     )
     if change is None:
@@ -5213,7 +5241,7 @@ async def reset_draft(ctx: ClientContext, author: UUID, a: ResetDraft) -> Result
     }
 
 
-async def import_fragment(ctx: ClientContext, author: UUID, a: ImportFragment) -> Result:
+async def import_fragment(ctx: ClientContext, author: UUID, a: ImportFragment, by: By) -> Result:
     s = a.source
     draft = (await _draft(ctx))[0]
     if s.draft:
@@ -5235,12 +5263,13 @@ async def import_fragment(ctx: ClientContext, author: UUID, a: ImportFragment) -
     change = await drafts.apply_change(
         ctx,
         author,
-        "import_fragment",
+        by.tool("import_fragment"),
         lambda doc: with_object_views(  # #351: a flow comes with its pages
             doc,
             fragments.plan(doc, src if s.draft is False else doc, a.pick, a.into, a.prefix).patch,
         ),
         summary,
+        by.conversation,
         draft_sha256=a.draft_sha256,
     )
     if change is None:
@@ -5831,6 +5860,23 @@ async def _people_on_removed_levels(
     return ""
 
 
+async def nobody_left_behind(conn: AsyncConnection, before: Doc, after: Doc) -> None:
+    """Both checks above, for every department an undo takes away or shortens."""
+    if not before.get("org", {}).get("departments") or "departments" not in after.get("org", {}):
+        return  # a draft kept broken has none to compare
+    for key in [d["key"] for d in before["org"]["departments"]]:
+        kept = _ladder(after, key)
+        if not _ladder(before, key) - kept:
+            continue
+        counts, away = await _people_at(conn, key), _moves_away(after, key)
+        left = {n: c for n, c in counts.items() if c and n not in kept and not away(n)}
+        if left:
+            raise UnprocessableContent(
+                f"'{key}' still has {sum(left.values())} people at levels this would remove"
+                f" ({_per_level(left)}): move them first with move_department or renumber_levels"
+            )
+
+
 async def _department_move_note(
     _: ClientContext, conn: AsyncConnection, before: Doc, after: Doc, a: DepartmentMove
 ) -> str:
@@ -5890,7 +5936,7 @@ class Tool:
     explain: Callable[[Doc, Any], str] | None = None
     """Reads the draft the summary is about: what the change touches there. Appended to the
     summary (`<summary> (<explain>)`) when it says anything."""
-    act: Callable[[ClientContext, UUID, Any], Awaitable[Result]] | None = None
+    act: Callable[[ClientContext, UUID, Any, By], Awaitable[Result]] | None = None
     """An action that isn't a patch (undo)."""
     unused: Callable[[Doc, Doc, Any], None] | None = None
     """Whether what the edit removes is still in use: given the draft before the edit and the end
@@ -5941,8 +5987,8 @@ TOOLS: dict[str, Tool] = {
         read=get_flow,
     ),
     "list_changes": Tool(
-        "The draft's last changes, newest first: id, at, tool, summary, author_owner_id and"
-        " undoes.",
+        "The draft's last changes, newest first: id, at, tool, summary, author_owner_id,"
+        " conversation_id (null outside the console) and undoes.",
         ChangeCount,
         read=list_changes,
     ),
@@ -7028,9 +7074,11 @@ TOOLS: dict[str, Tool] = {
         strict=False,
     ),
     "undo_change": Tool(
-        "Undo your last change to the draft (as the console's Undo); refused when the last change"
-        " is someone else's.",
-        NoArgs,
+        "Undo one of your changes to the draft: the last one made in this conversation, or the one"
+        " `change_id` names (each edit answers its own). Changes made after it, in another session"
+        " or by someone else, stay; when one of them touched the same part or builds on it, the"
+        " undo is refused and names it.",
+        Undo,
         act=undo_change,
     ),
     "reset_draft": Tool(
@@ -7311,7 +7359,7 @@ async def _call(
     try:
         a = tool.args.model_validate(args)
         if tool.act is not None:
-            return await tool.act(ctx, author, a)
+            return await tool.act(ctx, author, a, By(conversation_id, via))
         if tool.read is not None:
             return await tool.read(ctx, a)
         # the draft as it is now; apply_change refuses it if another is there by then
