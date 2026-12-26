@@ -1,0 +1,153 @@
+/* The spotlight sample. No colours here: --k-* are the KPI cards' own (kpiToneVariables in @zm/ui's theme.ts).
+   Only transform, opacity and clip-path move; nothing shifts the layout. */
+[data-mantine-color-scheme="light"] .sp { color-scheme: light; }
+[data-mantine-color-scheme="dark"] .sp { color-scheme: dark; }
+.sp-page { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; width: 100%; max-width: 80rem; margin-inline: auto; }
+.sp-page > * { min-width: 0; }
+.sp {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+  overflow: hidden;
+  container-type: inline-size;
+  isolation: isolate;
+}
+.sp-say { position: relative; z-index: 2; display: flex; flex-direction: column; gap: 1.125rem; padding: 1.5rem; }
+
+/* Picking one */
+.sp-chips { display: flex; flex-wrap: wrap; gap: 0.375rem; }
+.sp-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  min-height: 2.25rem;
+  padding: 0 0.75rem;
+  border: 1px solid var(--k-edge);
+  border-radius: 99px;
+  font-size: var(--mantine-font-size-sm);
+  font-weight: 500;
+  white-space: nowrap;
+  transition: transform 160ms ease, border-color 160ms ease;
+}
+.sp-chip span { color: var(--k-dim); font-variant-numeric: tabular-nums; }
+.sp-chip:hover { border-color: var(--k-mark); }
+.sp-chip:active, .sp-figure:is(button):active { transform: scale(0.96); }
+.sp-chip[aria-pressed="true"] { background: var(--mantine-primary-color-filled); border-color: transparent; color: var(--mantine-primary-color-contrast); }
+.sp-chip[aria-pressed="true"] span { color: inherit; opacity: 0.85; }
+
+.sp-title { font-size: clamp(1.75rem, 3.4cqi, 2.6rem); line-height: 1.1; }
+.sp-head { animation: sp-in 420ms cubic-bezier(0.2, 0.8, 0.3, 1) backwards; }
+
+.sp-figures { display: grid; grid-template-columns: repeat(4, minmax(0, auto)); justify-content: start; gap: 0.25rem; margin-inline: -0.625rem; }
+.sp-figure { display: grid; gap: 0.125rem; padding: 0.5rem 0.625rem; border-radius: var(--mantine-radius-md); border: 1px solid transparent; min-width: 0; transition: transform 160ms ease; }
+.sp-figure:is(button):hover { background: var(--k-wash); }
+.sp-figure[aria-pressed="true"] { background: var(--k-wash); border-color: var(--k-mark); }
+.sp-label { font-size: var(--mantine-font-size-sm); color: var(--k-dim); white-space: nowrap; }
+.sp-value { font-size: 1.625rem; font-weight: 700; line-height: 1.15; }
+
+.sp-track { height: 0.5rem; border-radius: 99px; overflow: hidden; background: var(--k-faint); }
+.sp-track span { display: block; height: 100%; background: var(--k-mark); transform-origin: 0 50%; transition: transform 700ms cubic-bezier(0.2, 0.8, 0.3, 1); }
+
+/* The town: a building per part, a window per site, lit once it is open */
+.sp-art { position: relative; min-height: 22rem; }
+.sp-town {
+  position: absolute;
+  inset: 1rem 1.25rem 2.75rem 0.5rem;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: clamp(4px, 0.8cqi, 10px);
+  --cell: min(1.6rem, calc(14.75rem / var(--floors)));
+  transition: opacity 380ms ease;
+}
+.sp-town::after { content: ""; position: absolute; inset: auto 0 2.5rem; border-bottom: 1.5px solid var(--k-mid); }
+.sp-town[data-away] { opacity: 0; pointer-events: none; transition-delay: 260ms; }
+.sp-tower { position: relative; flex: 0 1 4.75rem; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center; transition: opacity 260ms ease, transform 200ms ease; }
+.sp-town[style*="--cols: 6"] .sp-tower { flex-basis: 7.5rem; }
+.sp-tower[data-dim] { opacity: 0.38; }
+.sp-tower:hover { opacity: 1; }
+.sp-tower:active .sp-block { transform: scale(0.97); }
+.sp-n { font-weight: 700; font-size: var(--mantine-font-size-sm); font-variant-numeric: tabular-nums; margin-bottom: 0.25rem; }
+.sp-block {
+  display: grid;
+  grid-template-columns: repeat(var(--cols), minmax(0, 0.8rem));
+  grid-auto-rows: calc(var(--cell) - 0.35rem);
+  gap: 0.35rem 0.3rem;
+  justify-content: center;
+  width: 100%;
+  padding: 0.45rem 0.35rem 0.6rem;
+  border-radius: 0.3rem 0.3rem 0 0;
+  background: var(--k-faint);
+  transform-origin: 50% 100%;
+  animation: sp-grow 620ms cubic-bezier(0.2, 0.9, 0.3, 1) calc(var(--i) * 45ms) backwards;
+  transition: transform 160ms ease;
+}
+.sp-tower:hover .sp-block, .sp-tower[aria-pressed="true"] .sp-block { box-shadow: inset 0 0 0 1.5px var(--k-mark); }
+.sp-block i, .sp-key i { border-radius: 1.5px; background: var(--k-mid); opacity: 0.62; transition: opacity 260ms ease; }
+.sp-block i[data-done], .sp-key i[data-done] { background: var(--k-mark); opacity: 1; }
+.sp-block i[data-done] { animation: sp-lamp 5.2s ease-in-out var(--p) infinite; }
+.sp-block i[data-off] { opacity: 0.14; animation: none; }
+.sp-roof { height: 0.4rem; width: 34%; border-radius: 2px 2px 0 0; background: var(--k-faint); animation: sp-in 400ms ease calc(420ms + var(--i) * 45ms) backwards; }
+.sp-roof[data-kind="0"] { width: 2px; height: 0.9rem; background: var(--k-mid); }
+.sp-roof[data-kind="1"] { justify-self: start; margin-left: 14%; }
+.sp-roof[data-kind="2"] { height: 0; }
+.sp-name { display: grid; align-items: start; height: 2.5rem; padding-top: 0.4rem; font-size: var(--mantine-font-size-xs); line-height: 1.2; text-align: center; color: var(--k-dim); }
+/* many of them: every other name a line lower, so two long ones never touch */
+.sp-town[data-many] .sp-name { white-space: nowrap; }
+.sp-town[data-many] .sp-tower:nth-child(even) .sp-name { padding-top: 1.35rem; }
+.sp-tower[aria-pressed="true"] .sp-name { color: var(--k-ink); font-weight: 600; }
+.sp-key { position: absolute; right: 1.25rem; bottom: 0.875rem; }
+.sp-key i { display: inline-block; width: 0.55rem; height: 0.7rem; vertical-align: -1px; }
+.sp-key i:not(:first-child) { margin-left: 0.5rem; }
+
+/* The client's photo, opening out of its building and melting into the panel */
+.sp-photo { position: absolute; inset: 0; margin: 0; clip-path: inset(0); animation: sp-open 760ms cubic-bezier(0.6, 0, 0.15, 1) backwards; }
+.sp-photo::before { content: ""; position: absolute; inset: 0; }
+.sp-photo img { width: 100%; height: 100%; object-fit: cover; display: block; mask-image: linear-gradient(90deg, transparent, black 38%); animation: sp-settle 1400ms cubic-bezier(0.2, 0.8, 0.3, 1) backwards; }
+.sp-credit { position: absolute; right: 0.75rem; bottom: 0.75rem; padding: 0.2rem 0.6rem; border-radius: 99px; font-size: var(--mantine-font-size-xs); background: color-mix(in srgb, black 62%, transparent); color: white; animation: sp-in 400ms ease 700ms backwards; }
+
+/* Search and filters */
+.sp-bar { position: sticky; top: 4.5rem; z-index: 20; display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; padding: 0.625rem; transition: box-shadow 200ms ease; }
+.sp-bar[data-stuck] { box-shadow: var(--mantine-shadow-md); background-color: var(--mantine-color-body); }
+.sp-search { flex: 1 1 14rem; }
+.sp-list { padding: 0.75rem 1rem; }
+.sp-select { flex: 0 1 9.5rem; }
+.sp-edge { height: 1px; }
+.sp-edge + .sp-bar { margin-top: calc(-1rem - 1px); }
+.sp-count { padding-inline: 0.5rem; font-variant-numeric: tabular-nums; }
+
+/* The KPI cards that follow it */
+.sp-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(17rem, 100%), 1fr)); gap: 1rem; }
+.sp-kpis > button { height: 100%; border-radius: var(--mantine-radius-md); transition: transform 180ms cubic-bezier(0.2, 0.8, 0.3, 1); }
+.sp-kpis > button:active { transform: scale(0.975); }
+.sp-kpis > button[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--mantine-primary-color-filled); }
+
+@keyframes sp-in { from { opacity: 0; transform: translateY(8px); } }
+@keyframes sp-grow { from { transform: scaleY(0); } }
+@keyframes sp-lamp { 0%, 78%, 100% { opacity: 1; } 86% { opacity: 0.55; } }
+@keyframes sp-open { from { clip-path: var(--from); } to { clip-path: inset(0 round 0); } }
+@keyframes sp-settle { from { transform: scale(1.12); } }
+.sp[data-still], .sp[data-still] * { animation: none !important; transition: none !important; }
+@media (prefers-reduced-motion: reduce) {
+  .sp, .sp *, .sp-kpis > button { animation: none !important; transition: none !important; }
+}
+
+/* A phone, or a narrow column: the picture on top, a few buildings of it */
+@media (max-width: 70em) {
+  .sp { grid-template-columns: minmax(0, 1fr); }
+  .sp-art { order: -1; min-height: 17rem; }
+  .sp-town { inset: 1.25rem 0.75rem 2.75rem; --cell: min(0.95rem, calc(10rem / var(--floors))); }
+  .sp-photo img { mask-image: linear-gradient(0deg, transparent, black 32%); }
+  .sp-credit { top: 0.75rem; bottom: auto; }
+}
+@media (max-width: 40em) {
+  .sp-say { padding: 1rem; }
+  .sp-chips { flex-wrap: nowrap; overflow-x: auto; margin-inline: -1rem; padding: 2px 1rem; scrollbar-width: none; }
+  .sp-chip { flex: none; }
+  .sp-figures { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sp-tower[data-rank]:not([data-rank="0"], [data-rank="1"], [data-rank="2"], [data-rank="3"], [data-rank="4"], [aria-pressed="true"]) { display: none; }
+  .sp-art { min-height: 19rem; }
+  .sp-town { bottom: 3.25rem; }
+  .sp-key { inset-inline: 1rem; }
+  .sp-town[data-many] .sp-tower .sp-name.sp-name { padding-top: 0.4rem; }
+  .sp-select { flex: 1 1 7rem; }
+}
