@@ -1470,10 +1470,12 @@ class _Trip:
                 raise ValueError("too many values to try")
             yield case | dict(zip(new, values, strict=True))
 
-    def _hold(self, holds: list[Holds], case: dict[str, Any], has: frozenset[str]) -> bool:
+    def _hold(
+        self, holds: list[Holds], case: dict[str, Any], has: frozenset[str], day: date = TODAY
+    ) -> bool:
         seen = {k: v for k, v in case.items() if k in has}
         types, levels = self.r.types, self.r.levels
-        return all(evaluate(c, seen, types, levels, TODAY) is want for c, want in holds)
+        return all(evaluate(c, seen, types, levels, day) is want for c, want in holds)
 
     def _met(self, entry: Entry, case: Mapping[str, Any]) -> bool | None:
         """Whether the triggers of `entry` are met in this case; None: it can't tell."""
@@ -1541,15 +1543,12 @@ class _Trip:
         tables = {n for n in names if n.startswith("rule:")}
         if names & (murky - has) or tables - has:
             return False
-        if any(  # days go by on the way round: one that will compare otherwise with today gets out
-            (v := case.get(leaf.field)) and v >= day_from(TODAY, *away).isoformat()
-            for hs in rules
-            for c, _ in hs
-            for leaf, away in _on_today(c)
-        ):
-            return False
-        return self._hold(self.holds, case, has) and not any(
-            self._hold(hs, case, has) for hs in self.shut
+        # days go by on the way round (issue 497): it must be sent back on each of them
+        days = {d for hs in rules for c, _ in hs for d in _days(c, case, ahead=True)} | {TODAY}
+        return all(
+            self._hold(self.holds, case, has, d)
+            and not any(self._hold(hs, case, has, d) for hs in self.shut)
+            for d in days
         )
 
     def _next(
@@ -1719,16 +1718,17 @@ def _on_today(cond: Condition) -> Iterator[tuple[FieldCondition, tuple[int, int]
             yield leaf, away
 
 
-def _days(cond: Condition, case: Mapping[str, Any]) -> set[date]:
-    """The days up to `TODAY` that together stand for every one `cond` may have been read on: those
-    around where one of its comparisons with today changes."""
+def _days(cond: Condition, case: Mapping[str, Any], *, ahead: bool = False) -> set[date]:
+    """The days up to `TODAY` that together stand for every one `cond` may have been read on, or
+    (`ahead`) from it for every one it may still be: those around where one of its comparisons with
+    today changes."""
     out = {TODAY}
     for leaf, (months, days) in _on_today(cond):
         if v := case.get(leaf.field):
             turns = day_from(date.fromisoformat(v), -months, -days)
             around = 4 if months else 1  # a month back and one on may end some days apart
             out |= {turns + timedelta(days=n) for n in range(-around, around + 1)}
-    return {d for d in out if d <= TODAY}
+    return {d for d in out if (d >= TODAY if ahead else d <= TODAY)}
 
 
 def _literals(tests: Iterable[FieldCondition], key: str | None) -> list[Any]:

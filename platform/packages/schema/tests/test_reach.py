@@ -1127,6 +1127,19 @@ def test_a_route_back_on_a_date_that_stays_before_today_is_endless(value: str) -
         assert endless(draft(expiry("after", value))) == []
 
 
+def test_a_date_that_comes_is_no_way_out_of_a_rule_that_holds_all_the_same() -> None:
+    """Greptile on #654: the stage takes only cases whose date is ahead."""
+
+    def draft(when: Any) -> dict[str, Any]:
+        return dated(task("a"), task("t", route=back(when)), task("z"), run_if=expiry("after"))
+
+    assert endless(draft({"any": [over(100), expiry("after")]})) == [ROUTE.format(1, 0)]
+    assert endless(draft({"all": [over(100), expiry("after")]})) == []
+    assert endless(draft({"any": [expiry("before"), expiry("on_or_after")]})) == [
+        ROUTE.format(1, 0)
+    ]
+
+
 def test_a_rule_on_today_rules_out_only_what_no_day_allows() -> None:
     def skips(run_if: Any, skip_if: Any) -> list[str]:
         return ids(dated(task("t", skip_if=skip_if), task("z"), run_if=run_if), "skip")
