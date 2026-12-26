@@ -288,6 +288,7 @@ class _Vault:
     async def connect(self) -> Any:
         yield self
 
+    retired: frozenset[str] = frozenset()
     busy = False
     """Another cast is being made."""
     locks: list[str]
@@ -299,6 +300,8 @@ class _Vault:
         if "advisory" in str(sql):
             self.locks.append("free" if "unlock" in str(sql) else "take")
             return SimpleNamespace(scalar_one=lambda: not self.busy)
+        if "cast_as = 'retired'" in str(sql):
+            return SimpleNamespace(first=lambda: params["e"] in self.retired or None)
         assert "where id = :id and rehearsal" in str(sql) and params is not None
         # the manager; seed_users checks the email
         found = self.members.get(params["id"])
@@ -329,7 +332,14 @@ def _routes(monkeypatch: pytest.MonkeyPatch, vault: _Vault, rows: dict[str, Clie
         assert seeded  # whoever takes over is there first
         retired.append(needed)
 
+    trimmed: list[Any] = []
+
+    async def trim(_ctx: Any, cast: list[dict[str, Any]]) -> None:
+        assert not seeded or len(trimmed) == len(seeded)  # before the new positions are added
+        trimmed.append(cast)
+
     monkeypatch.setattr(rehearsal, "retire", retire)
+    monkeypatch.setattr(rehearsal, "trim", trim)
     monkeypatch.setattr(rehearsal.people, "_users", listed)
     client = rehearsing(rows["pilot-local"])
     ctx = SimpleNamespace(client=client, db=vault)
@@ -406,3 +416,73 @@ def test_a_member_is_checked_against_the_draft(
     assert [e.path for e in taken.value.errors] == ["/name"]
     assert all(kw["only_new"] for _, kw in r.seeded)  # the insert decides, not a pre-check
     assert not any(kw.get("cast") for _, kw in r.seeded) and r.retired == []  # issue 529
+
+
+def test_a_name_a_retired_member_has_says_so(
+    rows: dict[str, Client], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nobody on the list has that email: the owner couldn't tell whose it is."""
+    email = "kitchen.l1@pilot-local.rehearsal.test"
+    vault = _Vault(taken={email})
+    r = _routes(monkeypatch, vault, rows)
+    body = rehearsal.MemberIn(name="Kitchen L1", department="legal", level=1)
+    for retired, said in ((frozenset(), "pick another name"), ({email}, "the cast retired")):
+        vault.retired = retired  # type: ignore[assignment]
+        with pytest.raises(Conflict) as e:
+            asyncio.run(rehearsal.add_member(uuid.uuid4(), body, r.ctx))
+        assert e.value.errors and said in e.value.errors[0].message
+
+
+def test_who_the_cast_made_loses_the_positions_the_draft_took(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The brief's Asha keeps her email, which is her name, whatever she holds."""
+    asha, same = uuid.uuid4(), uuid.uuid4()
+    seats = [["kitchen", 1, None], ["legal", 1, None]]
+    held = [
+        SimpleNamespace(id=asha, email="asha@x.test", seats=seats, roles=["cfo", "chef"]),
+        SimpleNamespace(id=same, email="legal.l1@x.test", seats=[["legal", 1, None]], roles=[]),
+    ]
+    legal = {"memberships": [{"department": "legal", "level": 1, "region": None}]}
+    cast = [
+        {"email": "Asha@x.test", **legal, "roles": ["cfo"]},
+        {"email": "legal.l1@x.test", **legal, "roles": []},
+    ]
+    did: list[tuple[str, Any]] = []
+
+    class Vault:
+        @asynccontextmanager
+        async def begin(self) -> Any:
+            yield self
+
+        connect = begin
+
+        async def execute(self, sql: object, params: dict[str, Any]) -> Any:
+            if str(sql).startswith("select"):
+                assert "cast_as = 'member'" in str(sql)  # never one added by hand
+                assert params == {"e": ["asha@x.test", "legal.l1@x.test"]}
+                return SimpleNamespace(all=lambda: held)
+            did.append((str(sql).split(" where")[0], params))
+            return None
+
+    async def hand_over(_: Any, who: Any, to: Any, _by: Any, only: Any) -> int:
+        assert to is None
+        did.append(("steps", who))
+        assert only({"kitchen__L1", "kitchen__L2"}) and only({"role__chef"})
+        assert not only({"legal__L1"}) and not only({"kitchen__L1", "role__cfo"})
+        assert not only(set()) and not only({"finance__L1"})  # not through what she lost
+        return 1
+
+    async def system_user(_: Any) -> uuid.UUID:
+        return uuid.uuid4()
+
+    monkeypatch.setattr(rehearsal.delegation, "hand_over", hand_over)
+    monkeypatch.setattr(rehearsal.hooks, "_system_user", system_user)
+    ctx = SimpleNamespace(db=Vault())
+    asyncio.run(rehearsal.trim(ctx, cast))  # type: ignore[arg-type]
+    assert did == [
+        ("steps", asha),  # first: a refusal leaves her positions to the next cast
+        ("delete from app.memberships", {"id": asha, "d": "kitchen", "n": 1}),
+        ("delete from app.role_holders", {"id": asha, "r": ["chef"]}),
+        ("update app.users set unsynced_since = now()", {"id": asha}),
+    ]

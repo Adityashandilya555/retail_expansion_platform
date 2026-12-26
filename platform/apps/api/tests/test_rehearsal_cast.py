@@ -228,3 +228,31 @@ def test_making_the_cast_again_retires_who_the_draft_no_longer_needs(world: Worl
     assert world.email("kitchen.l1") in cast()
     assert vault_sql(VAULT, status, cook["id"]) == [("active", "retired")]
     vault_sql(VAULT, "update app.users set status = 'deactivated' where id = %s", cook["id"])
+
+
+def test_a_person_of_the_brief_loses_the_department_the_draft_took(world: World) -> None:
+    """Issue 529: the same person, by name, with one position less; one added by hand keeps all."""
+    draft = matrix_retail()
+    seats = [{"department": "legal", "level": 1}, {"department": "bd", "level": 1}]
+
+    def cast(held: list[dict[str, object]]) -> dict[str, dict[str, object]]:
+        item = {"id": "who", "part": "actors", "ask": "Who?", "state": "answered", "answer": "Asha"}
+        item["people"] = [{"name": "Zoya Khan", "memberships": held, "roles": []}]
+        draft["brief"] = {"items": [*matrix_retail()["brief"]["items"], item]}
+        vault_sql(VAULT, "update app.drafts set workflow = %s::jsonb", json.dumps(draft))
+        made = world.http.post(world.path("cast"), headers=world.owner)
+        assert made.status_code == 200, made.text
+        return {m["email"]: m for m in made.json()}
+
+    zoya = cast(seats)[world.email("zoya.khan")]
+    assert {m["department"] for m in zoya["memberships"]} == {"legal", "bd"}  # type: ignore[attr-defined]
+    after = cast([{"department": "bd", "level": 1}, {"department": "legal", "level": 2}])
+    now = after[world.email("zoya.khan")]
+    assert now["id"] == zoya["id"]
+    assert {(m["department"], m["level"]) for m in now["memberships"]} == {("bd", 1), ("legal", 2)}  # type: ignore[attr-defined]
+    after = cast([{"department": "bd", "level": 1}, {"department": "management", "level": 1}])
+    held = {m["department"] for m in after[world.email("zoya.khan")]["memberships"]}  # type: ignore[attr-defined]
+    assert held == {"bd", "management"}
+    with engine_client(VAULT) as op:
+        groups = op.get("group", params={"member": str(zoya["id"])}).json()
+    assert {g["id"] for g in groups} == {"bd__L1", "management__L1"}

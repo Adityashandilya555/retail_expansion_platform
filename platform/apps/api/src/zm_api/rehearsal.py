@@ -56,7 +56,7 @@ from zm_api.errors import (
     UnprocessableContent,
 )
 from zm_api.people import Name, UserOut
-from zm_api.users import seed_users, sync_user
+from zm_api.users import groups_for, seed_users, sync_user
 from zm_schema.blocks import stage_steps, tasks_in
 from zm_schema.missing import Placed
 from zm_schema.uniques import Rule, fingerprint, rules_for
@@ -143,6 +143,18 @@ def _level_name(departments: Mapping[str, Any], seat: Seat) -> str:
     return next(
         lv.get("name", "") for lv in departments[seat.department]["levels"] if lv["n"] == seat.level
     )
+
+
+async def _retired(ctx: ClientContext, email: str) -> bool:
+    async with ctx.db.connect() as conn:
+        found = await conn.execute(
+            text(
+                "select 1 from app.users where email = :e and cast_as = 'retired'"
+                " and status = 'deactivated'"
+            ),
+            {"e": email},
+        )
+        return found.first() is not None
 
 
 MEMBERS = "u.rehearsal and (u.cast_as is distinct from 'retired' or u.status = 'active')"
@@ -237,19 +249,78 @@ async def retire(ctx: ClientContext, needed: Sequence[str]) -> None:
         raise busy
 
 
+async def trim(ctx: ClientContext, cast: Iterable[Mapping[str, Any]]) -> None:
+    """Takes from the people the cast made (`cast`: its rows now) the departments, levels and roles
+    the draft no longer gives them: `seed_users` only adds. One the brief describes keeps their
+    email, which is their name, when their positions change. A step they hold only through one they
+    lose goes back to its group first, so a 409 (a case being changed) leaves the rest to the next
+    cast. Members added by hand, or activated again by someone, are left alone."""
+    wanted = {str(m["email"]).lower(): m for m in cast}
+    async with ctx.db.connect() as conn:
+        rows = await conn.execute(
+            text(
+                "select u.id, u.email,"
+                " coalesce((select jsonb_agg(jsonb_build_array(m.department, m.level, m.region))"
+                " from app.memberships m where m.user_id = u.id), '[]') as seats,"
+                " coalesce((select jsonb_agg(r.role) from app.role_holders r"
+                " where r.user_id = u.id), '[]') as roles"
+                " from app.users u where u.cast_as = 'member' and lower(u.email) = any(:e)"
+                " order by u.id"
+            ),
+            {"e": sorted(wanted)},
+        )
+        people_ = rows.all()
+    system = None
+    for p in people_:
+        want = wanted[str(p.email).lower()]
+        seats = {(m["department"], int(m["level"]), m["region"]) for m in want["memberships"]}
+        roles = set(want["roles"])
+        old_seats = {(d, int(n), r) for d, n, r in p.seats} - seats
+        old_roles = set(p.roles) - roles
+        if not old_seats and not old_roles:
+            continue
+        lost, kept = groups_for(old_seats, old_roles), groups_for(seats, roles)
+
+        def theirs(groups: set[str], lost: set[str] = lost, kept: set[str] = kept) -> bool:
+            return bool(groups & lost) and not groups & kept
+
+        if system is None:
+            async with ctx.db.connect() as conn:
+                system = await hooks._system_user(conn)
+        await delegation.hand_over(ctx, p.id, None, system, theirs)
+        async with ctx.db.begin() as conn:
+            for d, n, _r in sorted(old_seats, key=str):
+                await conn.execute(
+                    text(
+                        "delete from app.memberships"
+                        " where user_id = :id and department = :d and level = :n"
+                    ),
+                    {"id": p.id, "d": d, "n": n},
+                )
+            await conn.execute(
+                text("delete from app.role_holders where user_id = :id and role = any(:r)"),
+                {"id": p.id, "r": sorted(old_roles)},
+            )
+            await conn.execute(  # `seed_users` mirrors them, or the reconciler does
+                text("update app.users set unsynced_since = now() where id = :id"), {"id": p.id}
+            )
+
+
 routes = owner_router()
 
 
 @routes.post("/clients/{client_id}/rehearsal/cast")
 async def create_cast(client_id: UUID, ctx: RehearsalClient) -> list[UserOut]:
     """One rehearsal member per persona of the draft, with the test password (409 until set).
-    Again, it adds who is missing and retires those it made that the draft no longer needs: they
-    are deactivated, and the steps they hold go back to their group. Members added by hand stay.
+    Again, it adds who is missing, takes back positions the draft no longer gives, and retires
+    those it made that the draft no longer needs: they are deactivated. The steps they held go back
+    to their group. Members added by hand stay.
     Answers every member. 422 when the draft can't be published."""
     password = people.rehearsal_password(ctx.client)
     async with _casting(ctx):
         workflow = (await preview.draft_release(ctx)).workflow
         cast = cast_of(ctx.client.slug, workflow)
+        await trim(ctx, cast)
         await seed_users(ctx, cast, password=password, rehearsal=True, cast=True)
         await retire(ctx, [m["email"] for m in cast])
     return await members(ctx)
@@ -376,9 +447,15 @@ async def add_member(client_id: UUID, body: MemberIn, ctx: RehearsalClient) -> U
     try:  # the insert decides: two adds of one name at once give one 201 and one 409
         [seeded] = await seed_users(ctx, [row], password=password, rehearsal=True, only_new=True)
     except Conflict:
+        why = f"{email} is taken: pick another name"
+        if await _retired(ctx, email):  # nobody the list shows has it
+            why = (
+                f"{email} belongs to a test person the cast retired: pick another name, or"
+                " activate them again on the People page"
+            )
         raise Conflict(
             "Email taken",
-            errors=[FieldError(path="/name", message=f"{email} is taken: pick another name")],
+            errors=[FieldError(path="/name", message=why)],
         ) from None
     async with ctx.db.connect() as conn:
         return (await people._users(conn, "u.id = :id", id=seeded.id))[0]

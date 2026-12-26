@@ -1,4 +1,4 @@
--- 0072: who the rehearsal cast made (issue 529), so that making it again can retire the test people
+-- 0073: who the rehearsal cast made (issue 529), so that making it again can retire the test people
 -- the draft no longer needs. Null: added by hand (or a real person), whom it never touches; an
 -- added member's email can be the one the cast would give, so the email doesn't tell.
 --   member:  made by the cast

@@ -4078,8 +4078,9 @@ export interface paths {
         /**
          * Create Cast
          * @description One rehearsal member per persona of the draft, with the test password (409 until set).
-         *     Again, it adds who is missing and retires those it made that the draft no longer needs: they
-         *     are deactivated, and the steps they hold go back to their group. Members added by hand stay.
+         *     Again, it adds who is missing, takes back positions the draft no longer gives, and retires
+         *     those it made that the draft no longer needs: they are deactivated. The steps they held go back
+         *     to their group. Members added by hand stay.
          *     Answers every member. 422 when the draft can't be published.
          */
         post: operations["create_cast_owner_clients__client_id__rehearsal_cast_post"];
