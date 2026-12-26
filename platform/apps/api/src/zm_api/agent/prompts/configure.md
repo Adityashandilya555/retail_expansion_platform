@@ -278,6 +278,9 @@ afterwards with `set_page` and `place_block`, using blocks and props from `list_
   admins, under Other details. For everyone who opens the case page, name `_other` in its `sections`,
   and only when the owner wants that: no form's level rules hide such a value. Name `_steps` and the
   start form's sections too, or the block shows nothing else.
+- A case page's tabs are Overview, Tasks, Activity and Documents. When the owner wants another order or
+  other names, send `tabs` in `set_page`: `[{"region": "tasks", "label": null}, {"region": "documents",
+  "label": "Files"}]` puts Tasks first, then Files, then the ones left out. There are no other tabs.
 In a manifest, `x-zm-holds` says what a string prop names and `x-zm-or` the other values it takes.
 Use keys the draft has: a `field` is any field the block's flow fills, a `start_field` only one on
 its start form. A name that doesn't exist is refused with the nearest one: check that it is the

@@ -236,6 +236,52 @@ test("issue 470: a page without case_comments opens its first tab for a comment 
   expect(screen.getByRole("tab", { name: "Overview" }).getAttribute("aria-selected")).toBe("true");
 });
 
+const tabNames = () => screen.getAllByRole("tab").map((t) => t.textContent);
+const openTab = () => screen.getByRole("tab", { selected: true }).textContent;
+/** The built-in case page with a file block, whose tabs the client arranged. */
+const arranged = (tabs: UiPage["tabs"]): UiPage => {
+  const page = defaultCasePage("store_launch");
+  return { ...page, tabs, regions: { ...page.regions, documents: [{ block: "document_checklist", props: {} }] } };
+};
+
+test("issue 464: a client puts Tasks first and renames Documents: the case page follows it", async () => {
+  draw(arranged([{ region: "tasks" }, { region: "documents", label: "Files" }, { region: "overview" }, { region: "activity" }]), {
+    path: "/app/cases/MX-0001",
+  });
+  expect(tabNames()).toEqual(["Tasks", "Files", "Overview", "Activity"]);
+  expect(openTab()).toBe("Tasks"); // the first one opens
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("tab", { name: "Files" }));
+  expect(screen.getByTestId("search").textContent).toBe("?tab=documents"); // the URL keeps the region's key
+  expect(screen.getByRole("tabpanel", { name: "Files" })).toBeDefined();
+  await user.keyboard("{ArrowRight}"); // arrow keys follow the order on screen
+  expect(openTab()).toBe("Overview");
+  await expectNoAxeViolations();
+});
+
+test("issue 464: a link opens its tab by key after a rename and a new order", () => {
+  const tabs = [{ region: "documents", label: "Files" }, { region: "activity", label: "Talk" }];
+  const { unmount } = draw(arranged(tabs), { path: "/app/cases/MX-0001?tab=tasks&task=t1" });
+  expect(openTab()).toBe("Tasks");
+  unmount();
+  draw(arranged(tabs), { path: "/app/cases/MX-0001?comment=7" }); // a mention's notice
+  expect(openTab()).toBe("Talk");
+});
+
+test("issue 464: no tabs set, null included, is the layout's own order and names", () => {
+  for (const tabs of [undefined, null]) {
+    const { unmount } = draw(arranged(tabs));
+    expect(tabNames()).toEqual(["Overview", "Tasks", "Activity", "Documents"]);
+    unmount();
+  }
+});
+
+test("issue 464: a tab left out of the list comes after it, and one without blocks isn't drawn", () => {
+  const page = arranged([{ region: "documents", label: "Files" }, { region: "tasks" }]);
+  draw({ ...page, regions: { ...page.regions, documents: [] } });
+  expect(tabNames()).toEqual(["Tasks", "Overview", "Activity"]);
+});
+
 test("a case page with no block falls back to the built-in one; one with blocks is used as it is", () => {
   const empty: UiPage = { key: "site", layout: "case", flow: "store_launch", regions: { header: [], tasks: [] } };
   expect(casePageFor([empty], "store_launch")).toEqual(defaultCasePage("store_launch"));

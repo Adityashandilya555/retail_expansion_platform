@@ -62,6 +62,7 @@ const site: UiPage = {
     activity: [{ block: "case_activity", props: {} }],
     documents: [{ block: "document_checklist", props: {} }],
   },
+  tabs: [{ region: "tasks" }, { region: "documents", label: "Files" }], // the others follow (issue 464)
 };
 const FEED = [
   { case_code: "MX-0001", flow: "store_launch", kind: "stage_done", at: "2026-10-20T09:00:00Z", stage: "BD qualification", task_name: null, outcome: null, by_name: null },

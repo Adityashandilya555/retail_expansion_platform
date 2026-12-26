@@ -256,6 +256,62 @@ def test_a_case_page_needs_a_flow(minimal: dict[str, Any]) -> None:
     assert errors(minimal, site) == ["apps.pages[0].flow: page 'site': layout 'case' needs flow"]
 
 
+def case_page(tabs: list[dict[str, Any]] | None) -> dict[str, Any]:
+    regions = {"header": [{"block": "case_header"}], "tasks": [{"block": "case_tasks"}]}
+    page = {"key": "site", "layout": "case", "flow": "site_launch", "regions": regions}
+    return page if tabs is None else page | {"tabs": tabs}
+
+
+@pytest.mark.parametrize(
+    "tabs",
+    [
+        None,
+        [{"region": "tasks"}, {"region": "documents", "label": "Files"}],
+        [{"region": "tasks", "label": "Overview"}, {"region": "overview", "label": "Tasks"}],
+    ],
+)
+def test_464_a_case_page_may_order_and_name_its_tabs(
+    minimal: dict[str, Any], tabs: list[dict[str, Any]] | None
+) -> None:
+    assert errors(minimal, case_page(tabs)) == []
+
+
+@pytest.mark.parametrize(
+    ("tabs", "problem"),
+    [
+        ([{"region": "files"}], "[0].region: page 'site': layout 'case' has no tab 'files'"),
+        ([{"region": "header"}], "[0].region: page 'site': layout 'case' has no tab 'header'"),
+        (
+            [{"region": "tasks"}, {"region": "tasks", "label": "To do"}],
+            "[1].region: page 'site': tab 'tasks' is listed twice",
+        ),
+        (
+            [{"region": "tasks", "label": "Work"}, {"region": "documents", "label": "work"}],
+            "[1].label: page 'site': two tabs are named 'work'",
+        ),
+        (  # Activity isn't listed: it comes after the listed ones, under its own name
+            [{"region": "documents", "label": "Activity"}],
+            "[0].label: page 'site': two tabs are named 'Activity'",
+        ),
+        ([{"region": "tasks", "label": "  "}], "[0].label: String should have at least 1 char"),
+        ([{"region": "tasks", "label": "x" * 31}], "[0].label: String should have at most 30 char"),
+        ([], ": List should have at least 1 item"),
+    ],
+)
+def test_464_tabs_that_cant_be_drawn_are_refused(
+    minimal: dict[str, Any], tabs: list[dict[str, Any]], problem: str
+) -> None:
+    [error] = errors(minimal, case_page(tabs))
+    assert error.startswith(f"apps.pages[0].tabs{problem}")
+
+
+def test_464_only_a_case_page_has_tabs(minimal: dict[str, Any]) -> None:
+    home = {"key": "home", "layout": "standard", "tabs": [{"region": "main"}]}
+    assert errors(minimal, home) == [
+        "apps.pages[0].tabs: page 'home': only a page of layout 'case' has tabs"
+    ]
+
+
 def test_an_unknown_layout_or_region(minimal: dict[str, Any]) -> None:
     dash = {"key": "dash", "layout": "dashboard"}
     home = {"key": "home", "layout": "standard", "regions": {"sidebar": [{"block": "task_inbox"}]}}

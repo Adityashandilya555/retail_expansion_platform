@@ -3700,6 +3700,25 @@ def semantic_errors(
             if getattr(page, need, None) is None:
                 err(join(pp, need), f"{on}: layout '{page.layout}' needs {need}")
         regions = {r["key"]: r for r in layout["regions"]}
+        if page.tabs and page.layout != "case":
+            err(join(pp, "tabs"), f"{on}: only a page of layout 'case' has tabs")
+        elif page.tabs:
+            listed: set[str] = set()
+            # a tab left out is drawn after the listed ones, under its region's name
+            names = regions.keys() - {"header"} - {t.region for t in page.tabs}
+            for ti, tab in enumerate(page.tabs):
+                tp = join(pp, "tabs", ti)
+                if tab.region == "header" or tab.region not in regions:
+                    err(join(tp, "region"), f"{on}: layout 'case' has no tab '{tab.region}'")
+                    continue
+                if tab.region in listed:
+                    err(join(tp, "region"), f"{on}: tab '{tab.region}' is listed twice")
+                    continue
+                listed.add(tab.region)
+                name = tab.label or tab.region
+                if name.casefold() in names:
+                    err(join(tp, "label"), f"{on}: two tabs are named '{name}'")
+                names.add(name.casefold())
         for key, placed in page.regions.items():
             rp = join(pp, "regions", key)
             region = regions.get(key)

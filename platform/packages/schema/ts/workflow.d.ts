@@ -2977,12 +2977,28 @@ export interface Page {
   regions?: {
     [k: string]: BlockRef[];
   };
+  /**
+   * A `case` page's tabs in order (issue 464); one left out comes after these, under its own
+   * name, and one whose region has no block isn't shown. Absent: the layout's own. Left out of a
+   * dump when unset, so a page without it keeps its release's digest.
+   */
+  tabs?: [PageTab, ...PageTab[]] | null;
 }
 export interface BlockRef {
   block: string;
   props?: {
     [k: string]: unknown;
   };
+}
+export interface PageTab {
+  /**
+   * A region of the page's layout, `header` aside. Links name the tab by it (`?tab=`).
+   */
+  region: string;
+  /**
+   * The tab's name; absent: the region's own ("Tasks").
+   */
+  label?: string | null;
 }
 /**
  * The client's logo, square mark and photos (S3-39), each a key in its bucket.

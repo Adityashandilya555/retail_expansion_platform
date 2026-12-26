@@ -469,3 +469,17 @@ def test_an_approval_steps_own_deadline_reads_as_words(controlled: dict[str, Any
     task["approval"]["chain"][0]["sla"] = {"due": "P2D", "escalate": [up]}
     lines = str(said(live, new))
     assert "its own deadline: due 2 days" in lines
+
+
+def test_a_case_pages_tabs_read_as_the_tabs_in_order() -> None:
+    """Issue 464."""
+    live = template()
+    [site] = [p for p in live["apps"]["pages"] if p["key"] == "site"]
+    draft = copy.deepcopy(live)
+    [page] = [p for p in draft["apps"]["pages"] if p["key"] == "site"]
+    page["tabs"] = [{"region": "tasks"}, {"region": "documents", "label": "Files"}]
+    [line] = said(live, draft)["pages"]
+    assert line == "Page “site”: tabs the layout's own → Tasks, Documents as “Files”"
+    site["tabs"] = page["tabs"][::-1]
+    [line] = said(live, draft)["pages"]
+    assert line == "Page “site”: tabs Documents as “Files”, Tasks → Tasks, Documents as “Files”"
