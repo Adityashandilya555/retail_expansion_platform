@@ -4,6 +4,7 @@ export { Backdrop, BACKDROPS, type BackdropKind, type BackdropSettings } from ".
 export { Beam, useRounds } from "./Beam";
 export { BUTTON_KINDS, KitButton, KitIconButton, type ButtonKind, type KitButtonProps } from "./Buttons";
 export { KIT_GROUNDS, kitColors, kitVariables, type KitColors, type KitGround } from "./colours";
+export { DITHER_PATTERNS, type DitherPattern } from "./dither";
 export { FilterChips, RangeFilter, type ChipOption } from "./Filters";
 export { Ground, useOwnColours } from "./Ground";
 export { KitTabs, type KitTab } from "./KitTabs";

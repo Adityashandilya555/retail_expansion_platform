@@ -5,17 +5,18 @@
 import { useMantineTheme } from "@mantine/core";
 import { useEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { motionOff, useMotionLevel } from "../motion";
+import { type DitherPattern, ditherShade, DOT_MOST, dotAt, noise } from "./dither";
 import { useGround } from "./Ground";
 
 export const BACKDROPS = ["flickering_grid", "dither", "light_rays", "ripple", "animated_grid", "interactive_grid"] as const;
 export type BackdropKind = (typeof BACKDROPS)[number];
-export type BackdropSettings = { kind: BackdropKind; strength?: "soft" | "medium" | "strong"; size?: "small" | "medium" | "large"; speed?: "still" | "slow" | "lively" };
+export type BackdropSettings = { kind: BackdropKind; /** `dither` only: what its dots show. */ pattern?: DitherPattern; strength?: "soft" | "medium" | "strong"; size?: "small" | "medium" | "large"; speed?: "still" | "slow" | "lively" };
 
 const STRENGTH = { soft: 0.6, medium: 1, strong: 1.5 };
 const ON_BOLD = 1.6; // a band swallows faint lines
 const SIZE = { small: 0.75, medium: 1, large: 1.5 };
 const SPEED = { still: 0, slow: 0.6, lively: 1.4 };
-type Draw = { strength: number; size: number; speed: number; still: boolean; w: number; h: number };
+type Draw = { pattern: DitherPattern; strength: number; size: number; speed: number; still: boolean; w: number; h: number };
 const CELL = 46;
 
 /** Whether the element is on screen. */
@@ -45,14 +46,8 @@ function useSize(ref: RefObject<HTMLElement | null>) {
   return size;
 }
 
-/** A value from 0 to 1 that looks random and is the same every time for the same `n`. */
+/** A value from 0 to 1 for each `n`, evenly spread; `noise` has no order in it, for many side by side. */
 const spread = (n: number, seed = 0.754877) => (n * seed + 0.31) % 1;
-/** The same without any order in it: `spread` lines up in rows where many stand side by side. */
-const noise = (n: number) => {
-  const v = Math.sin(n * 127.1 + 311.7) * 43758.5453;
-  return v - Math.floor(v);
-};
-
 type Paint = (c: CanvasRenderingContext2D, w: number, h: number, t: number) => void;
 /** A canvas its parent's size, painted in the ground's dot colour: once, then `fps` times a second unless `still`. */
 function Canvas({ paint, fps, still }: { paint: Paint; fps: number; still: boolean }) {
@@ -114,19 +109,16 @@ function FlickeringGrid(draw: Draw) {
   return <Canvas paint={paint} fps={12} still={draw.still} />;
 }
 
-const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
-/** Printed dots (ordered dithering) over slow dunes. */
-const ditherPaint = ({ strength, size, speed }: Draw): Paint => {
+/** Printed dots (ordered dithering), more of them where the pattern is denser: never more than a quarter of the area. */
+const ditherPaint = ({ strength, size, speed, pattern }: Draw): Paint => {
   const cell = Math.max(3, Math.round(4 * size));
   return (c, w, h, t) => {
-    const go = t * speed * 0.7;
+    const shadeAt = ditherShade(pattern, { w, h, cell }, t * speed * 1.6);
     for (let y = 0; y * cell < h; y++)
       for (let x = 0; x * cell < w; x++) {
-        const [u, v] = [(x * cell) / 260, (y * cell) / 260];
-        const dune = 0.5 + 0.5 * Math.sin(v * 5.2 + Math.sin(u * 1.7 + go) * 1.6 + go * 0.7);
-        const shade = dune ** 1.5 * (0.35 + 0.65 * ((y * cell) / h));
-        if (shade * 16 <= (BAYER[(y % 4) * 4 + (x % 4)] ?? 0) + 0.5) continue;
-        c.globalAlpha = Math.min(1, (0.16 + 0.34 * shade) * strength);
+        const shade = shadeAt(x * cell, y * cell);
+        if (!dotAt(shade, x, y)) continue;
+        c.globalAlpha = Math.min(DOT_MOST, (0.2 + 0.4 * shade) * strength);
         c.fillRect(x * cell, y * cell, cell / 2, cell / 2);
       }
   };
@@ -228,7 +220,7 @@ function InteractiveGrid({ size, speed, still }: Draw) {
 
 const DRAW = { flickering_grid: FlickeringGrid, dither: Dither, light_rays: LightRays, ripple: Ripple, animated_grid: AnimatedGrid, interactive_grid: InteractiveGrid };
 
-export function Backdrop({ kind, strength = "medium", size = "medium", speed = "slow" }: BackdropSettings) {
+export function Backdrop({ kind, pattern = "dunes", strength = "medium", size = "medium", speed = "slow" }: BackdropSettings) {
   const level = useMotionLevel();
   const ref = useRef<HTMLDivElement>(null);
   const seen = useSeen(ref);
@@ -236,11 +228,11 @@ export function Backdrop({ kind, strength = "medium", size = "medium", speed = "
   const bold = useGround() === "bold";
   const still = !seen || speed === "still" || motionOff(level);
   const Drawing = DRAW[kind];
-  const set = { strength: STRENGTH[strength] * (bold ? ON_BOLD : 1), size: SIZE[size], speed: SPEED[speed], still, w, h };
+  const set = { pattern, strength: STRENGTH[strength] * (bold ? ON_BOLD : 1), size: SIZE[size], speed: SPEED[speed], still, w, h };
   return (
-    <div ref={ref} className="zk-back" data-kind={kind} data-still={still || undefined} style={style({ "--s": set.strength, "--cell": `${CELL * set.size}px`, "--pace": `${3.6 / (set.speed || 1)}s` })} aria-hidden>
+    <div ref={ref} className="zk-back" data-kind={kind} data-pattern={kind === "dither" ? pattern : undefined} data-still={still || undefined} style={style({ "--s": set.strength, "--cell": `${CELL * set.size}px`, "--pace": `${3.6 / (set.speed || 1)}s` })} aria-hidden>
       {/* a changed setting starts the drawing over */}
-      <Drawing key={`${kind}:${strength}:${size}:${speed}:${bold}`} {...set} />
+      <Drawing key={`${kind}:${pattern}:${strength}:${size}:${speed}:${bold}`} {...set} />
     </div>
   );
 }

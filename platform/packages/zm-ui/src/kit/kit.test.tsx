@@ -6,7 +6,8 @@ import { useState, type ReactElement } from "react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { MotionScope } from "../motion";
 import { ACCENTS, createZmTheme, PRESETS, type Preset } from "../theme";
-import { BACKDROPS, Backdrop, contrastRatio, FilterChips, Ground, KIT_GROUNDS, KitButton, kitColors, KitTabs, RangeFilter, SearchBar, type SearchOption } from "./index";
+import { ditherShade, DOT_MOST, dotAt } from "./dither";
+import { BACKDROPS, Backdrop, contrastRatio, DITHER_PATTERNS, FilterChips, Ground, KIT_GROUNDS, KitButton, kitColors, KitTabs, RangeFilter, SearchBar, type SearchOption } from "./index";
 import css from "./kit.css?raw";
 
 const draw = (ui: ReactElement) => render(<MantineProvider>{ui}</MantineProvider>);
@@ -217,6 +218,68 @@ describe("backgrounds that move", () => {
   test("more rays where there is more room", () => {
     const { container } = draw(<Ground on="bold"><Backdrop kind="light_rays" size="small" /></Ground>);
     expect(container.querySelectorAll(".zk-ray")).toHaveLength(Math.round(W / 67.5));
+  });
+});
+
+describe("dither", () => {
+  const VIEWS = [{ w: 1168, h: 432, cell: 4 }, { w: 390, h: 844, cell: 6 }, { w: 220, h: 120, cell: 3 }];
+  const shades = (pattern: (typeof DITHER_PATTERNS)[number], view: (typeof VIEWS)[number], t: number) => {
+    const at = ditherShade(pattern, view, t);
+    const all: number[] = [];
+    for (let y = 0; y < view.h; y += view.cell * 2) for (let x = 0; x < view.w; x += view.cell * 2) all.push(at(x, y));
+    return all;
+  };
+
+  test.each(DITHER_PATTERNS)("%s has light and empty places on a band, a phone and a tile, and moves", (pattern) => {
+    for (const view of VIEWS) {
+      const [now, later] = [shades(pattern, view, 0), shades(pattern, view, 4)];
+      for (const s of [now, later, shades(pattern, view, 5000)]) {
+        expect(s.every((v) => v >= 0 && v <= 1)).toBe(true);
+        expect(Math.max(...s)).toBeGreaterThan(0.35);
+        expect(Math.min(...s)).toBeLessThan(0.15);
+      }
+      expect(now.filter((v, i) => Math.abs(v - (later[i] ?? 0)) > 0.03).length / now.length).toBeGreaterThan(0.02);
+    }
+  });
+
+  test("a shade is that share of dots, spread out", () => {
+    for (const shade of [0, 0.25, 0.5, 1]) {
+      const dots = Array.from({ length: 64 }, (_, i) => dotAt(shade, i % 8, i >> 3));
+      expect(dots.filter(Boolean)).toHaveLength(64 * shade);
+    }
+    // half the dots is a chessboard, not a block
+    expect(dotAt(0.5, 0, 0)).not.toBe(dotAt(0.5, 1, 0));
+  });
+
+  test("words read on its densest part in every look: a dot in every place", () => {
+    const light = (hex: string) => [0.2126, 0.7152, 0.0722].reduce((sum, share, i) => {
+      const c = parseInt(hex.slice(1 + i * 2, 3 + i * 2), 16) / 255;
+      return sum + share * (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+    }, 0);
+    const weak: string[] = [];
+    for (const preset of Object.values(PRESETS)) {
+      const theme = mergeMantineTheme(DEFAULT_THEME, createZmTheme({ preset, accent: preset.defaultAccent }));
+      for (const scheme of ["light", "dark"] as const)
+        for (const ground of KIT_GROUNDS) {
+          const c = kitColors(theme, scheme, ground);
+          for (const under of [c.from, c.to]) {
+            const [back, ink] = [light(under) * (1 - DOT_MOST / 4) + light(c.dot) * (DOT_MOST / 4), light(c.ink)];
+            const ratio = (Math.max(back, ink) + 0.05) / (Math.min(back, ink) + 0.05);
+            if (ratio < 4.5) weak.push(`${preset.key} ${scheme} ${ground}: ${ratio.toFixed(2)}`);
+          }
+        }
+    }
+    expect(weak).toEqual([]);
+  });
+
+  test("the pattern is the dither's own setting", () => {
+    const { container, rerender } = draw(<Backdrop kind="dither" />);
+    const back = () => container.querySelector(".zk-back")?.getAttribute("data-pattern");
+    expect(back()).toBe("dunes");
+    rerender(<MantineProvider><Backdrop kind="dither" pattern="contour" /></MantineProvider>);
+    expect(back()).toBe("contour");
+    rerender(<MantineProvider><Backdrop kind="ripple" pattern="contour" /></MantineProvider>);
+    expect(back()).toBeNull();
   });
 });
 
