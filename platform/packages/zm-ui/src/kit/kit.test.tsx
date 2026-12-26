@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { DEFAULT_THEME, MantineProvider, mergeMantineTheme } from "@mantine/core";
 import userEvent from "@testing-library/user-event";
 import { useState, type ReactElement } from "react";
-import { describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { MotionScope } from "../motion";
 import { ACCENTS, createZmTheme, PRESETS, type Preset } from "../theme";
 import { BACKDROPS, Backdrop, contrastRatio, FilterChips, Ground, KIT_GROUNDS, KitButton, kitColors, KitTabs, RangeFilter, SearchBar, type SearchOption } from "./index";
@@ -27,6 +27,7 @@ test.each(Object.values(PRESETS))("$key: every part reads on both grounds, light
           ["a chosen chip", c["on-ink"], c.on, 4.5],
           ["a chosen chip among the others", c.on, c.chip, 1.5],
           ["the main button", c["act-ink"], c.act, 4.5],
+          ["words on a background at its strongest", c.ink, c.wash, 4.5],
           ["a drawing, one side", c.mark, c.from, 3],
           ["a drawing, other side", c.mark, c.to, 3],
           ["words in the field", c["field-ink"], c.field, 4.5],
@@ -172,6 +173,51 @@ test("a background is decoration: hidden from assistive tech, and it takes no cl
     unmount();
   }
   expect(css).toMatch(/\.zk-back \{[^}]*pointer-events: none/);
+});
+
+describe("backgrounds that move", () => {
+  const [W, H, CELL] = [460, 230, 46];
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.stubGlobal("IntersectionObserver", class { constructor(private readonly told: (e: { isIntersecting: boolean }[]) => void) {} observe() { this.told([{ isIntersecting: true }]); } unobserve() {} disconnect() {} });
+    vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(W);
+    vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(H);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+  const squares = (root: Element) => [...root.querySelectorAll<HTMLElement>(".zk-square")];
+  const inside = (all: HTMLElement[]) => all.every((s) => parseFloat(s.style.left) >= 0 && parseFloat(s.style.left) < W && parseFloat(s.style.top) >= 0 && parseFloat(s.style.top) < H);
+
+  test("the animated grid lights squares inside its own area, each somewhere else the next time", () => {
+    const { container } = draw(<Ground on="bold"><Backdrop kind="animated_grid" /></Ground>);
+    const before = squares(container).map((s) => `${s.style.left} ${s.style.top}`);
+    expect(before.length).toBeGreaterThanOrEqual(5);
+    expect(inside(squares(container))).toBe(true);
+    for (let round = 0; round < 4; round++) for (const s of squares(container)) fireEvent(s, new Event("webkitAnimationIteration", { bubbles: true })); // the name React listens for in jsdom
+    expect(inside(squares(container))).toBe(true);
+    expect(squares(container).map((s) => `${s.style.left} ${s.style.top}`)).not.toEqual(before);
+  });
+
+  test("the interactive grid wanders by itself, follows the pointer, and rests when told to be still", () => {
+    const { container, rerender } = draw(<Ground on="bold"><Backdrop kind="interactive_grid" /></Ground>);
+    act(() => void vi.advanceTimersByTime(3000));
+    expect(squares(container).length).toBeGreaterThan(3);
+    expect(inside(squares(container))).toBe(true);
+    const ground = container.querySelector(".zk-ground") as Element;
+    fireEvent(ground, new MouseEvent("pointermove", { bubbles: true, clientX: 3 * CELL + 5, clientY: 2 * CELL + 5 }));
+    expect(squares(container).at(-1)?.style).toMatchObject({ left: `${3 * CELL}px`, top: `${2 * CELL}px` });
+    rerender(<MantineProvider><Ground on="bold"><Backdrop kind="interactive_grid" speed="still" /></Ground></MantineProvider>);
+    act(() => void vi.advanceTimersByTime(3000));
+    expect(squares(container)).toHaveLength(0);
+  });
+
+  test("more rays where there is more room", () => {
+    const { container } = draw(<Ground on="bold"><Backdrop kind="light_rays" size="small" /></Ground>);
+    expect(container.querySelectorAll(".zk-ray")).toHaveLength(Math.round(W / 67.5));
+  });
 });
 
 test("a drawn background takes the new colour when the accent or its ground changes", () => {

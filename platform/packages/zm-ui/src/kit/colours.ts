@@ -13,8 +13,8 @@ export type KitColors = Record<
   | "from" | "to" | "ink" | "quiet" | "line"
   // a resting chip, tab or quiet button; what is chosen; the main action
   | "chip" | "chip-ink" | "on" | "on-ink" | "act" | "act-ink"
-  // what a drawing is about (3:1), and a pattern's dots
-  | "mark" | "dot"
+  // what a drawing is about (3:1), a pattern's dots and lines, and the strongest a wide part of a pattern gets: words read on it
+  | "mark" | "dot" | "wash"
   // the search field, the same shape on both grounds
   | "field" | "field-ink" | "field-quiet" | "field-line"
   // glass over a photo, top and bottom (solid colours; kit.css makes them see-through)
@@ -29,6 +29,15 @@ function toward(colour: string, goal: string, ground: string, ratio: number): st
     if (contrastRatio(c, ground) >= ratio) return c;
   }
   return mixHex(goal, goal, 0);
+}
+
+/** `dot` on `ground`, as strong as `most` and as `ink` allows. Anything between the two reads too, so overlapping layers do. */
+function washOf(ground: string, dot: string, ink: string, most: number): string {
+  for (let t = most; t > 0; t -= 0.02) {
+    const c = mixHex(ground, dot, t);
+    if (contrastRatio(ink, c) >= 4.6) return c;
+  }
+  return mixHex(ground, ground, 0);
 }
 
 export function kitColors(theme: MantineTheme, scheme: "light" | "dark", ground: KitGround): KitColors {
@@ -65,6 +74,7 @@ export function kitColors(theme: MantineTheme, scheme: "light" | "dark", ground:
       "act-ink": inkOn(act),
       mark: panel.mark,
       dot: light ? accent : second,
+      wash: washOf(panel.bg, light ? accent : second, panel.ink, 0.36),
       ...box,
       "field-line": mixHex(field, light ? strong : white, 0.24),
       glass: mixHex(panel.bg, accent, light ? 0.05 : 0.08),
@@ -88,6 +98,8 @@ export function kitColors(theme: MantineTheme, scheme: "light" | "dark", ground:
     "act-ink": wordsOn(on),
     mark: on,
     dot: second,
+    // light, with a touch of the second colour: the colour itself turns muddy where the two are opposites (yellow on blue)
+    wash: washOf(to, mixHex(second, white, 0.72), white, 0.6),
     ...box,
     "field-line": light ? white : mixHex(field, white, 0.2),
     glass: mixHex(from, to, 0.45),

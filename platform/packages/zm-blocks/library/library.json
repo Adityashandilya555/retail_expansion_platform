@@ -211,7 +211,7 @@
       "key": "background.interactive_grid",
       "family": "backgrounds",
       "name": "Interactive grid",
-      "use_when": "Sign-in on a computer: it answers the pointer.",
+      "use_when": "Sign-in on a computer: a light wanders over it, then follows the pointer.",
       "places": [
         "behind"
       ],
