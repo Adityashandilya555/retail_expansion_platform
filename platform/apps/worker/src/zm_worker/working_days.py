@@ -481,7 +481,8 @@ async def adjust(ctx: ClientContext, now: datetime | None = None) -> Counter[str
             if cals.is_paused(instance):
                 continue
             due = await cals.due(sla, opened, instance, await cals.of(found, instance))
-            assert due is not None  # a duration's
+            if due is None:  # never: a duration's
+                continue
             await _record(ctx, task["id"], "due", due, await cals.off())
             await ctx.operaton.set_task_due(task["id"], due)
             out["due_adjusted"] += 1
@@ -591,23 +592,27 @@ async def _recount(
             continue
         then = await cals.of(found, instance, old[job["id"]])
         was = await cals.timer(sla, x, opened, instance, then)
-        at = counted = await cals.timer(sla, x, opened, instance, cal)
-        if counted is None:
+        at = await cals.timer(sla, x, opened, instance, cal)
+        if stays and x.from_ == "due":  # both from the date that stands, or its holidays are missed
+            was, at = (moment(sla, x, opened, is_due, c) for c in (then, cal))
+        if at is None:
             continue
-        if stays and x.from_ == "due":
-            at = moment(sla, x, opened, is_due, cal)
-        assert at is not None
-        at = at.replace(microsecond=0)  # as the engine is told
-        if was != counted and at != is_at and min(is_at, at) > now:
+        differs, at = was != at, at.replace(microsecond=0)  # as the engine is told
+        if differs and at != is_at and min(is_at, at) > now:
             await ctx.operaton.set_job_due(job["id"], at)
             out["holiday_moved"] += 1
-        await _record(ctx, job["id"], key, counted, await cals.off())
+        await _record(ctx, job["id"], key, at, await cals.off())
     if sla.count != "working" or task["id"] not in old:
         return done
     if due is None or is_due is None or is_due > dormant:
         return done
     then = await cals.of(found, instance, old[task["id"]])
     was = await cals.due(sla, _time(task["created"]), instance, then)
+    if was != due and stays and isinstance(sla.due, DueField):
+        # shortcut: its row keeps the holidays of the date that stands, for `follow_dates` to tell a
+        # corrected field by, so every pass comes here until the step is done; keep the field's
+        # value in a column if clients have many
+        return done - {task["id"]}
     if was != due and not stays:
         if task.get("suspended"):  # the engine refuses: on its resume
             return done - {task["id"]}

@@ -14,7 +14,7 @@ from zm_schema.models import Reminder, Sla
 from zm_worker import notify
 from zm_worker import working_days as wd
 
-from .test_new_holidays import MONDAY, a_pass
+from .test_new_holidays import MONDAY, TUESDAY, a_pass
 from .test_working_days import (
     FRIDAY,
     Dated,
@@ -136,6 +136,44 @@ def test_a_calendar_date_with_a_working_day_escalation(monkeypatch: pytest.Monke
     db.holidays = [(MONDAY, None)]
     assert a_pass(db, engine) == Counter(holiday_moved=1)
     assert times(engine) == (stamp(ist(2026, 12, 13, 23, 59)), stamp(ist(2026, 12, 15, 23, 59)))
+
+
+def test_a_later_holiday_moves_a_working_day_part_of_a_calendar_date_gone_by(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The due date a restore or a hold left, not the one counted anew, is what it counts from."""
+    mixed(monkeypatch, "P3D", "calendar", "P3D")
+    db, engine = Db(), opened(Engine(FRIDAY), THREE_DAYS)  # Monday the 14th, 17:00
+    a_pass(db, engine)
+    assert times(engine)[1] == stamp(ist(2026, 12, 17, 17, 0))
+    moved = stamp(ist(2026, 12, 15, 17, 0))
+    engine.tasks["t1"]["due"] = moved
+    engine.jobs["j_esc"]["dueDate"] = stamp(ist(2026, 12, 18, 17, 0))
+    now = ist(2026, 12, 15, 18, 0)
+    # Friday the 18th: off for the three days from the 15th, but not for those from the 14th
+    db.holidays = [(date(2026, 12, 18), None)]
+    assert a_pass(db, engine, now) == Counter(holiday_moved=1)
+    assert times(engine) == (moved, stamp(ist(2026, 12, 21, 17, 0)))
+    assert a_pass(db, engine, now) == Counter()
+
+
+def test_a_calendar_part_of_a_working_day_due_that_stays_stays_too(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mixed(monkeypatch, "P2D", "working", "P5D")
+    db, engine = Db([(MONDAY, None)]), opened(Engine(FRIDAY))
+    a_pass(db, engine)
+    stood = (stamp(ist(2026, 12, 16, 17, 0)), stamp(ist(2026, 12, 21, 17, 0)))
+    assert times(engine) == stood
+    now = ist(2026, 12, 15, 18, 0)  # without Monday's holiday it was due an hour ago: it stays
+    for days_off in ([], [(date(2026, 12, 17), None)], [(date(2026, 12, 21), None)]):
+        db.holidays = days_off
+        assert a_pass(db, engine, now) == Counter()
+        assert times(engine) == stood
+    # due again after now, so counted anew: the escalation is five days from it still
+    db.holidays = [(MONDAY, None), (TUESDAY, None)]
+    assert a_pass(db, engine, now) == Counter(holiday_moved=2)
+    assert times(engine) == (stamp(ist(2026, 12, 17, 17, 0)), stamp(ist(2026, 12, 22, 17, 0)))
 
 
 @pytest.mark.parametrize(
