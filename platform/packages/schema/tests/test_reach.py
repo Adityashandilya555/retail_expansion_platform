@@ -504,6 +504,32 @@ def test_fields_compared_with_each_other_can_be_equal_or_in_any_order() -> None:
     assert "route:t:0" in routed(dates, before)
 
 
+def test_choices_compared_with_each_other_can_be_the_same_or_differ() -> None:
+    """Issue 491: fixed options, and a list's rows, which no rule names."""
+    fixed = {"type": "select", "options": [{"id": i, "label": i} for i in ("a", "b")]}
+    rows = {"type": "select", "options_from": {"list": "models", "label": "name"}}
+
+    def than(a: str, op: str, b: str) -> dict[str, Any]:
+        return {"field": a, "op": op, "value": {"field": b}}
+
+    def routed(choice: dict[str, Any], when: Any) -> list[str]:
+        route = [{"when": when, "to": "z", "label": "A"}]
+        d = doc(stage("s", task("t", route=route), task("u"), task("z")))
+        cols = [{"key": "name", "label": "Name", "type": "text"}]
+        d["lists"] = [{"key": "models", "label": "Models", "columns": cols}]
+        d["fields"] |= {k: {"label": k, "required": True, **choice} for k in ("na", "nb", "nc")}
+        d["forms"]["start"]["sections"][0]["rows"] += [[{"field": k}] for k in ("na", "nb", "nc")]
+        return ids(d, "route")
+
+    for choice in (fixed, rows):
+        for op in ("eq", "ne"):
+            assert routed(choice, than("na", op, "nb")) == ["route:t:0", "route:t:otherwise"], op
+    # each of three its own: a list may have that many rows, two options can't
+    apart = {"all": [than("na", "ne", "nb"), than("nb", "ne", "nc"), than("na", "ne", "nc")]}
+    assert "route:t:0" in routed(rows, apart)
+    assert routed(fixed, apart) == ["route:t:otherwise"]
+
+
 def test_a_required_checklist_with_nothing_ticked_is_empty() -> None:
     d = doc(stage("s", task("t", skip_if={"field": "kit", "op": "is_empty"}), task("u")))
     options = [{"id": "keys", "label": "Keys"}, {"id": "meter", "label": "Meter"}]

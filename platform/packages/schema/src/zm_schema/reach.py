@@ -1731,8 +1731,9 @@ def _samples(
                   for c in itertools.combinations(named, n)]  # fmt: skip
         return ["\u2026", *named, *around]
     if f.type == "select":
-        if f.options_from is not None:
-            return [*named, "\u2026"]
+        if f.options_from is not None:  # a row for each field compared with it (issue 491)
+            rows = [f"\u2026{n}" for n in range(1, room + 1)] if paired else ["\u2026"]
+            return [*(v for v in named if isinstance(v, str)), *rows]
         return [o.id for o in f.options or [] if not must or o.id in must]
     if f.type in LIST:
         if f.type == "checklist":  # its `must` says answers, not items

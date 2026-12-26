@@ -98,7 +98,11 @@ AT = "flows[0].stages[0].tasks[0].skip_if"
         ({"field": "site_name", "op": "eq", "value": "a\uffff"}, f"{AT}.value", "control"),
         ({"field": "opened", "op": "before", "value": "2026-13-45"}, f"{AT}.value", "a date"),
         ({"field": "city", "op": "in", "value": []}, f"{AT}.value", "list of options"),
-        ({"field": "city", "op": "eq", "value": {"field": "site_name"}}, f"{AT}.value", "literal"),
+        (
+            {"field": "city", "op": "eq", "value": {"field": "site_name"}},
+            f"{AT}.value.field",
+            "is a text field",
+        ),
         ({"initiator_in": "legal"}, f"{AT}.initiator_in", "unknown department 'legal'"),
         ({"outcome": {"task": "ghost", "is": "x"}}, f"{AT}.outcome.task", "unknown task"),
         ({"legacy": "area > 1"}, AT, "rewrite it as a condition"),
@@ -130,6 +134,89 @@ def test_a_rule_is_checked_against_its_fields(
     found = _with_rule(minimal, skip_if=rule)
     assert [p for p, _ in found] == [path], found
     assert message in found[0][1]
+
+
+def _two_choices(minimal: dict[str, Any], rule: Any, model: Any, loi: Any) -> list[Any]:
+    """A rule on the "Rent model" field against the LOI's, the two fields as given."""
+    doc = copy.deepcopy(minimal)
+    doc["lists"] = [
+        {"key": k, "label": k, "columns": [{"key": c, "label": c, "type": "text"} for c in "xy"]}
+        for k in ("models", "others")
+    ]
+    doc["fields"]["model"] = {"label": "Rent model", **model}
+    doc["fields"]["loi_model"] = {"label": "LOI rent model", **loi}
+    doc["forms"]["site_start"]["sections"][0]["rows"] += [
+        [{"field": "model"}],
+        [{"field": "loi_model"}],
+    ]
+    doc["flows"][0]["stages"][0]["tasks"][0]["skip_if"] = rule
+    return [(e.path, e.message) for e in validate(doc)]
+
+
+def _choice(*ids: str, **more: Any) -> dict[str, Any]:
+    return {"type": "select", "options": [{"id": i, "label": i.title()} for i in ids], **more}
+
+
+def _listed(name: str, label: str = "x") -> dict[str, Any]:
+    return {"type": "select", "options_from": {"list": name, "label": label}}
+
+
+CHANGED = {"field": "model", "op": "ne", "value": {"field": "loi_model"}}
+
+
+@pytest.mark.parametrize(
+    ("model", "loi"),
+    [
+        (_choice("fixed", "share"), _choice("fixed", "share")),
+        (_choice("fixed", "share"), _choice("share", "fixed")),  # in any order
+        (_listed("models"), _listed("models")),
+    ],
+)
+def test_two_choice_fields_with_the_same_options_can_be_compared(
+    minimal: dict[str, Any], model: Any, loi: Any
+) -> None:
+    """Issue 491: "rent model changed" is one rule, not one pair per option."""
+    for rule in (CHANGED, {**CHANGED, "op": "eq"}, {**CHANGED, "if_empty": "match"}):
+        assert _two_choices(minimal, rule, model, loi) == []
+
+
+@pytest.mark.parametrize(
+    ("rule", "model", "loi", "path", "why"),
+    [
+        (CHANGED, _choice("a", "b"), _choice("a", "c"), ".value.field", "lacks b and has c, which"),
+        (
+            CHANGED,
+            _choice("a"),
+            _choice("a", "b"),
+            ".value.field",
+            "has b, which the field compared",
+        ),
+        (CHANGED, _choice("a"), _listed("models"), ".value.field", "same list"),
+        (CHANGED, _listed("models"), _listed("others"), ".value.field", "same list"),
+        (CHANGED, _listed("models"), _listed("models", "y"), ".value.field", "same list"),
+        (
+            CHANGED,
+            _choice("a"),
+            _choice("a", type="multi_select"),
+            ".value.field",
+            "a multi_select field",
+        ),
+        ({**CHANGED, "op": "in"}, _choice("a"), _choice("a"), ".value", "takes a literal"),
+        (
+            {**CHANGED, "op": "contains"},
+            _choice("a", type="multi_select"),
+            _choice("a"),
+            ".value",
+            "takes a literal",
+        ),
+    ],
+)
+def test_choice_fields_whose_picks_can_not_match_are_refused(
+    minimal: dict[str, Any], rule: Any, model: Any, loi: Any, path: str, why: str
+) -> None:
+    [(at, message)] = _two_choices(minimal, rule, model, loi)
+    assert at == AT + path
+    assert why in message
 
 
 def test_a_rule_tests_a_line_items_field_by_its_total_or_rows(minimal: dict[str, Any]) -> None:

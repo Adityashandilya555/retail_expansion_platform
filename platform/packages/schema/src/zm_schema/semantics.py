@@ -35,11 +35,11 @@ from zm_schema.conditions import (
     UNREADABLE,
     FieldLeaf,
     asks_for,
-    comparable,
     depth_and_leaves,
     fields_of,
     leaves,
     op_problem,
+    pair_problem,
     tested,
     value_problem,
 )
@@ -1713,8 +1713,8 @@ def semantic_errors(
             elif rules and c.value.field in unreadable:
                 msg = f"'{c.value.field}' {UNREADABLE_WHY}: rename the field"
                 err(join(path, "value.field"), msg)
-            elif other.type not in comparable(ftype):
-                err(join(path, "value.field"), f"'{c.value.field}' is a {other.type} field")
+            elif problem := pair_problem(ftype, f, c.value.field, other):
+                err(join(path, "value.field"), problem)
             elif rules and c.value.field not in before:
                 err(join(path, "value.field"), too_early(c.value.field))
         if rules and name not in before:
