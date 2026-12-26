@@ -1,0 +1,558 @@
+/* KPI cards and their drawings. No colours here: a card's tone sets every --k-* variable (kpiToneVariables in
+   @zm/ui's theme.ts). Two kinds of motion:
+   - arriving: a drawing is built up once, when the card first comes into view (up to about 1.6 s);
+   - living: it keeps moving. `--k-loop` runs or pauses every loop at once: `data-play` says when (always, or while the
+     card is pointed at or focused), and a card out of sight (`data-off`) always rests.
+   Every rule's own state is the finished drawing, so with no animation at all (`still`, the look's `none` level,
+   prefers-reduced-motion) a card reads the same. Only transform, opacity, offsets along a path and dash offsets move:
+   nothing shifts the layout. */
+
+.zm-kpi {
+  --k-loop: paused;
+  --k-in: 640ms;
+  --k-spring: cubic-bezier(0.3, 1.55, 0.5, 1);
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 14.25rem;
+  padding: 1.125rem 1.25rem 1rem;
+  container-type: inline-size;
+  color: var(--k-ink);
+  text-align: start;
+  overflow: hidden;
+}
+.zm-kpi:not([data-tone="plain"]) {
+  background: var(--k-bg);
+}
+.zm-kpi[data-with-border] {
+  border-color: var(--k-edge);
+}
+.zm-kpi[data-play="always"],
+.zm-kpi[data-play="hover"]:is(:hover, :focus-within),
+:is(a, button):focus-visible > .zm-kpi[data-play="hover"] {
+  --k-loop: running;
+}
+.zm-kpi.zm-kpi[data-off] {
+  --k-loop: paused;
+}
+:is(a, button):is(:hover, :focus-visible) > .zm-kpi {
+  border-color: var(--k-mark);
+}
+
+/* The words */
+.k-head {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  min-height: 2.25rem;
+}
+.k-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 2.25rem;
+  height: 2.25rem;
+  border-radius: 0.625rem;
+  background: var(--k-wash);
+  color: var(--k-mark);
+}
+.k-label {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--mantine-font-size-sm);
+  font-weight: 600;
+  line-height: 1.3;
+  text-wrap: balance;
+}
+.k-open {
+  flex: none;
+  display: grid;
+  color: var(--k-dim);
+  transition: transform var(--zm-dur) var(--zm-ease), color var(--zm-dur) var(--zm-ease);
+}
+:is(a, button):is(:hover, :focus-visible) > .zm-kpi .k-open {
+  color: var(--k-mark);
+  transform: translate(2px, -2px);
+}
+.k-body {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding-block: 0.5rem;
+}
+/* figures sit at one height along a row, whether the caption takes one line or two */
+.k-say {
+  flex: 1;
+  align-self: flex-start;
+  min-width: 0;
+  padding-top: 0.75rem;
+}
+.k-figure {
+  display: block;
+  font-size: 2.625rem;
+  font-weight: var(--mantine-heading-font-weight);
+  line-height: 1.05;
+  letter-spacing: -0.025em;
+  /* every look's font to one digit height: a condensed serif is as large as a wide sans */
+  font-size-adjust: cap-height 0.72;
+  white-space: nowrap;
+}
+/* a headline is no column: its digits keep their own widths (Num sets them tabular) */
+.k-figure [data-num] {
+  font-variant-numeric: normal !important;
+}
+.k-unit {
+  font-size-adjust: none;
+  margin-inline-start: 0.35rem;
+  font-family: var(--mantine-font-family);
+  font-size: var(--mantine-font-size-sm);
+  font-weight: 450;
+  letter-spacing: 0;
+  color: var(--k-dim);
+}
+.k-caption {
+  display: block;
+  margin-top: 0.5rem;
+  font-size: var(--mantine-font-size-sm);
+  line-height: 1.4;
+  color: var(--k-dim);
+  text-wrap: pretty;
+}
+.k-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  min-height: 2.5rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--k-rule);
+  font-size: var(--mantine-font-size-xs);
+  color: var(--k-dim);
+}
+.k-delta {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+  flex: none;
+  padding: 0.125rem 0.5rem 0.125rem 0.375rem;
+  border-radius: 1rem;
+  background: var(--k-pill);
+  font-size: var(--mantine-font-size-xs);
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.k-delta[data-good="true"] {
+  color: var(--k-good);
+}
+.k-delta[data-good="false"] {
+  color: var(--k-bad);
+}
+/* a wide drawing: across the card's base, under the words */
+.zm-kpi[data-wide] .k-body {
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: space-between; /* figures line up along a row, however long each caption is */
+  gap: 0.875rem;
+  padding-bottom: 0;
+}
+.zm-kpi[data-wide] .k-say {
+  flex: none;
+  align-self: stretch;
+  padding-top: 0.25rem;
+}
+.k-line2 {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.5rem;
+  min-height: 1.625rem;
+  margin-top: 0.375rem;
+}
+.k-line2 .k-caption {
+  margin-top: 0.125rem;
+}
+
+/* The drawing's place */
+.k-art {
+  display: block;
+  flex: none;
+  width: 10rem;
+}
+.k-art svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+  fill: none;
+  stroke-linecap: round;
+}
+.zm-kpi[data-wide] .k-art {
+  width: 100%;
+}
+.k-wide {
+  display: block;
+  height: 4rem;
+}
+.k-wide svg {
+  width: 100%;
+  height: 100%;
+}
+@container (max-width: 19rem) {
+  .k-art {
+    width: 7.5rem;
+  }
+  .k-figure {
+    font-size: 2.125rem;
+  }
+}
+
+/* The palette of a drawing */
+.k-mark { fill: var(--k-mark); }
+.k-mid { fill: var(--k-mid); }
+.k-faint { fill: var(--k-faint); }
+.k-wash { fill: var(--k-wash); }
+.k-bg { fill: var(--k-bg); }
+.k-line { stroke: var(--k-mark); }
+.k-line-mid { stroke: var(--k-mid); }
+.k-line-faint { stroke: var(--k-faint); }
+.k-line-wash { stroke: var(--k-wash); }
+.k-line-bg { stroke: var(--k-bg); }
+.k-line-bud { stroke: color-mix(in srgb, var(--k-mark) 72%, var(--k-bg)); }
+.k-hollow,
+.k-page { fill: var(--k-bg); stroke: var(--k-mid); }
+.k-bud { fill: var(--k-bg); stroke: color-mix(in srgb, var(--k-mark) 72%, var(--k-bg)); }
+.k-cell { fill: var(--k-mark); stroke: var(--k-mark); }
+.k-empty { fill: var(--k-wash); stroke: var(--k-bg); }
+.k-vacant { fill: var(--k-wash); }
+.k-shut { fill: var(--k-bg); stroke: var(--k-faint); }
+.k-slats { fill: color-mix(in srgb, var(--k-wash) 60%, var(--k-bg)); }
+.k-sheet-back { fill: var(--k-bg); stroke: var(--k-faint); }
+.k-ship,
+.k-shop { fill: var(--k-bg); stroke: var(--k-mark); }
+.k-halo { fill: var(--k-mark); opacity: 0.2; }
+.k-coin-side { fill: color-mix(in srgb, var(--k-mark) 74%, var(--k-bg)); stroke: var(--k-bg); }
+.k-coin { fill: var(--k-mark); stroke: var(--k-bg); }
+.k-coin-face { stroke: color-mix(in srgb, var(--k-mark) 45%, var(--k-bg)); }
+.k-over {
+  --k-mark: var(--k-late);
+  --k-mid: color-mix(in srgb, var(--k-late) 52%, var(--k-bg));
+}
+
+/* Arriving */
+@keyframes k-draw {
+  from { stroke-dasharray: 1 1; stroke-dashoffset: 1; }
+  to { stroke-dasharray: 1 1; stroke-dashoffset: 0; }
+}
+@keyframes k-fade { from { opacity: 0; } }
+@keyframes k-pop { from { opacity: 0; transform: scale(0); } }
+@keyframes k-rise { from { opacity: 0; transform: translateY(10px); } }
+@keyframes k-grow { from { transform: scaleY(0); } }
+@keyframes k-drop { from { opacity: 0; transform: translateY(-28px); } }
+@keyframes k-swing { from { transform: rotate(var(--from)); } }
+@keyframes k-roll-up { from { transform: scaleY(1); } }
+@keyframes k-wipe { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0 0 0 0); } }
+@keyframes k-slide { from { opacity: 0; transform: translateX(-14px); } }
+.k-draw { animation: k-draw var(--dur, 1100ms) cubic-bezier(0.5, 0, 0.2, 1) var(--d, 0ms) backwards; }
+.k-wipe { animation: k-wipe 1100ms cubic-bezier(0.5, 0, 0.2, 1) backwards; }
+.k-slide { animation: k-slide var(--k-in) var(--zm-ease) var(--d, 0ms) backwards; }
+.k-fade { animation: k-fade var(--k-in) ease-out var(--d, 0ms) backwards; }
+.k-pop { transform-box: fill-box; transform-origin: center; animation: k-pop 460ms var(--k-spring) var(--d, 0ms) backwards; }
+.k-rise { animation: k-rise var(--k-in) var(--zm-ease) var(--d, 0ms) backwards; }
+.k-grow { transform-box: fill-box; transform-origin: bottom; animation: k-grow var(--k-in) var(--zm-ease) var(--d, 0ms) backwards; }
+.k-drop { animation: k-drop 520ms var(--k-spring) var(--d, 0ms) backwards; }
+.k-swing { animation: k-swing 1200ms cubic-bezier(0.3, 1.35, 0.45, 1) 200ms backwards; }
+
+/* Living: radar */
+@keyframes k-turn { to { transform: rotate(360deg); } }
+@keyframes k-blip {
+  0% { opacity: 1; transform: scale(1.7); }
+  45%, 100% { opacity: 0; transform: scale(1); }
+}
+.k-radar { animation: k-turn 6s linear infinite var(--k-loop); }
+.k-blip { opacity: 0; transform-box: fill-box; transform-origin: center; animation: k-blip 6s ease-out var(--p) infinite var(--k-loop); }
+
+/* branch */
+@keyframes k-sway {
+  from { transform: rotate(calc(var(--turn) * -0.6)); }
+  to { transform: rotate(var(--turn)); }
+}
+@keyframes k-breathe {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.22); }
+}
+@keyframes k-travel {
+  0% { offset-distance: 0%; opacity: 0; }
+  8%, 88% { opacity: 1; }
+  100% { offset-distance: 100%; opacity: 0; }
+}
+.k-sway { animation: k-sway var(--t) ease-in-out infinite alternate var(--k-loop); }
+.k-breathe { transform-box: fill-box; transform-origin: center; animation: k-breathe 3.2s ease-in-out var(--p, 0s) infinite var(--k-loop); }
+.k-travel { opacity: 0; animation: k-travel var(--t) ease-in-out 1.4s infinite var(--k-loop); }
+
+/* markets: each live pin hops in turn, its shadow shrinking under it */
+@keyframes k-pin {
+  0%, 16%, 100% { transform: translateY(0) scale(1); }
+  3% { transform: translateY(0) scale(1.08, 0.9); }
+  8% { transform: translateY(-9px) scale(1); }
+  13% { transform: translateY(0) scale(1.06, 0.93); }
+}
+@keyframes k-pin-shade {
+  0%, 16%, 100% { transform: scale(1); opacity: 1; }
+  8% { transform: scale(0.55); opacity: 0.5; }
+}
+.k-pin { transform-box: fill-box; transform-origin: bottom; animation: k-pin 5.6s ease-in-out calc(1.5s + var(--p)) infinite var(--k-loop); }
+.k-pin-shade { transform-box: fill-box; transform-origin: center; animation: k-pin-shade 5.6s ease-in-out calc(1.5s + var(--p)) infinite var(--k-loop); }
+
+/* catchment */
+@keyframes k-ripple {
+  0%, 26%, 100% { opacity: var(--full); transform: scale(1); }
+  10% { opacity: calc(var(--full) * 0.6); transform: scale(0.8); }
+}
+.k-ripple { opacity: var(--full); transform-box: fill-box; transform-origin: center; animation: k-ripple 4.2s ease-in-out calc(1s + var(--p)) infinite var(--k-loop); }
+
+/* street */
+@keyframes k-glow { 50% { opacity: 0.55; } }
+@keyframes k-awning { 50% { transform: scaleY(1.09); } }
+.k-shutter { transform-box: fill-box; transform-origin: top; transform: scaleY(0.12); animation: k-roll-up 900ms cubic-bezier(0.6, 0, 0.2, 1) var(--d) backwards; }
+.k-glow { opacity: 0; animation: k-glow 4.4s ease-in-out var(--p) infinite var(--k-loop); }
+/* the visitor walks up, goes in, and another comes along */
+@keyframes k-walk {
+  0% { transform: translateX(-4px); opacity: 0; }
+  6% { opacity: 1; }
+  62% { transform: translateX(var(--to)); opacity: 1; }
+  68%, 100% { transform: translateX(var(--to)); opacity: 0; }
+}
+@keyframes k-stride { to { transform: translateY(-1.6px); } }
+.k-walk { opacity: 0; animation: k-walk 7s linear 1.6s infinite var(--k-loop); }
+.k-person { stroke: var(--k-bg); paint-order: stroke; }
+.k-stride { animation: k-stride 260ms ease-in-out infinite alternate var(--k-loop); }
+.k-awning { transform-box: fill-box; transform-origin: top; animation: k-awning 2.8s ease-in-out var(--p) infinite var(--k-loop); }
+
+/* launch: one flight in; then rest, fade off, fly again (9 s) */
+@keyframes k-lift-off { from { offset-distance: 0%; } to { offset-distance: 100%; } }
+@keyframes k-fly {
+  0%, 42% { offset-distance: 100%; opacity: 1; }
+  47% { offset-distance: 100%; opacity: 0; }
+  47.1% { offset-distance: 0%; opacity: 0; }
+  51% { offset-distance: 0%; opacity: 1; animation-timing-function: cubic-bezier(0.55, 0, 0.3, 1); }
+  80%, 100% { offset-distance: 100%; opacity: 1; }
+}
+@keyframes k-pass {
+  0%, 11%, 100% { transform: scale(1); }
+  4% { transform: scale(1.55); }
+}
+@keyframes k-bob { 50% { transform: translateY(-1.8px); } }
+@keyframes k-flame { to { transform: scaleX(0.6); } }
+@keyframes k-dashes { to { stroke-dashoffset: -14; } }
+.k-flight {
+  offset-distance: 100%;
+  offset-rotate: auto;
+  animation: k-lift-off 1600ms cubic-bezier(0.55, 0, 0.25, 1) backwards, k-fly 9s linear 1600ms infinite;
+  animation-play-state: running, var(--k-loop);
+}
+.k-pass { transform-box: fill-box; transform-origin: center; animation: k-pass 9s ease-out calc(1.6s + var(--p)) infinite var(--k-loop); }
+.k-bob { animation: k-bob 1.9s ease-in-out infinite var(--k-loop); }
+.k-flame { transform-box: fill-box; transform-origin: right center; animation: k-flame 180ms ease-in-out infinite alternate var(--k-loop); }
+.k-dashes { animation: k-fade var(--k-in) ease-out backwards, k-dashes 1.6s linear infinite; animation-play-state: running, var(--k-loop); }
+
+/* calendar */
+@keyframes k-day {
+  0%, 18%, 100% { transform: translateY(0); }
+  7% { transform: translateY(-3px); }
+}
+.k-day { transform-box: fill-box; transform-origin: center; animation: k-day 5.5s ease-in-out calc(1.6s + var(--p)) infinite var(--k-loop); }
+
+/* steps */
+@keyframes k-climb {
+  0% { offset-distance: 0%; opacity: 0; }
+  8% { offset-distance: 0%; opacity: 1; }
+  62%, 84% { offset-distance: 100%; opacity: 1; }
+  94%, 100% { offset-distance: 100%; opacity: 0; }
+}
+.k-climb { offset-rotate: 0deg; opacity: 0; animation: k-climb var(--t) cubic-bezier(0.45, 0, 0.3, 1) 1.6s infinite var(--k-loop); }
+
+/* hourglass: the sand runs for 80% of the 9 s (levels by volume: SUNK in drawings/time.tsx), then the glass turns over, which is where it began */
+@keyframes k-set-down { from { opacity: 0; transform: rotate(-115deg); } }
+.k-set-down { animation: k-set-down 900ms cubic-bezier(0.3, 1.2, 0.5, 1) backwards; }
+@keyframes k-glass {
+  0%, 81% { transform: rotate(0); animation-timing-function: cubic-bezier(0.6, 0, 0.2, 1); }
+  97%, 100% { transform: rotate(180deg); }
+}
+@keyframes k-sand-top {
+  0% { transform: translateY(0); }
+  10% { transform: translateY(3.8px); }
+  20% { transform: translateY(7.7px); }
+  30% { transform: translateY(11.6px); }
+  40% { transform: translateY(15.7px); }
+  50% { transform: translateY(20px); }
+  60% { transform: translateY(24.7px); }
+  70% { transform: translateY(30.5px); }
+  80%, 100% { transform: translateY(42px); }
+}
+@keyframes k-sand-low {
+  0% { transform: translateY(42px); }
+  10% { transform: translateY(38.2px); }
+  20% { transform: translateY(34.3px); }
+  30% { transform: translateY(30.4px); }
+  40% { transform: translateY(26.3px); }
+  50% { transform: translateY(22px); }
+  60% { transform: translateY(17.3px); }
+  70% { transform: translateY(11.5px); }
+  80%, 100% { transform: translateY(0); }
+}
+@keyframes k-stream { to { stroke-dashoffset: -12; } }
+@keyframes k-stream-on {
+  0%, 78% { opacity: 1; }
+  80%, 100% { opacity: 0; }
+}
+.k-glass { animation: k-glass 9s linear var(--p) infinite var(--k-loop); }
+.k-sand-top { transform: translateY(var(--at)); animation: k-sand-top 9s linear var(--p) infinite var(--k-loop); }
+.k-sand-low { transform: translateY(var(--at)); animation: k-sand-low 9s linear var(--p) infinite var(--k-loop); }
+.k-stream { animation: k-stream 500ms linear infinite var(--k-loop), k-stream-on 9s linear var(--p) infinite var(--k-loop); }
+
+/* trend: a marker runs along the line */
+@keyframes k-ride {
+  0%, 2% { offset-distance: 0%; opacity: 0; }
+  8%, 52% { opacity: 1; }
+  60%, 100% { offset-distance: 100%; opacity: 0; }
+}
+.k-ride { offset-rotate: 0deg; opacity: 0; animation: k-ride 4.6s ease-in-out 1.2s infinite var(--k-loop); }
+
+/* columns and ticks */
+.k-columns,
+.k-ticks {
+  display: flex;
+  align-items: flex-end;
+  gap: 0.3125rem;
+}
+.k-columns > span,
+.k-ticks > span {
+  display: block;
+  flex: 1;
+  min-width: 0;
+}
+.k-column,
+.k-tick {
+  display: block;
+  height: 100%;
+  border-radius: 0.25rem 0.25rem 0.0625rem 0.0625rem;
+  background: var(--k-faint);
+}
+.k-about { background: var(--k-mark); }
+.k-ticks { gap: clamp(2px, 0.8cqw, 4px); }
+.k-ticks > span { height: 3.25rem; }
+.k-tick { border-radius: 2px; transform-origin: bottom; }
+/* a light passes along the row; the marks the card is about answer it */
+@keyframes k-pass-by {
+  0%, 26%, 100% { opacity: 0; }
+  9% { opacity: 1; }
+}
+@keyframes k-stir {
+  0%, 30%, 100% { transform: scaleY(1); }
+  12% { transform: scaleY(var(--stir)); }
+}
+.k-column:not(.k-about)::after,
+.k-tick:not(.k-about)::after {
+  content: "";
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--k-mid);
+  opacity: 0;
+  animation: k-pass-by 4s ease-in-out calc(1.2s + var(--p)) infinite var(--k-loop);
+}
+.k-column.k-about { --stir: 1.13; transform-origin: bottom; animation: k-stir 4s ease-in-out calc(1.2s + var(--p)) infinite var(--k-loop); }
+.k-tick.k-about { --stir: 1.28; animation: k-stir 3.4s ease-in-out calc(1.2s + var(--p)) infinite var(--k-loop); }
+
+/* tokens */
+@keyframes k-lift {
+  0%, 20%, 100% { transform: translateY(0); }
+  8% { transform: translateY(-7px); }
+}
+.k-lift { animation: k-lift 4.4s ease-in-out calc(1.2s + var(--p)) infinite var(--k-loop); }
+
+/* gauge: a light runs up the spent part, the needle never quite rests */
+@keyframes k-shine {
+  0% { opacity: 0; stroke-dashoffset: 0; }
+  12%, 44% { opacity: 0.3; }
+  58%, 100% { opacity: 0; stroke-dashoffset: -0.8; }
+}
+.k-shine { stroke: var(--k-bg); stroke-dasharray: 0.2 1.3; opacity: 0; animation: k-shine 4.4s ease-in-out 1.4s infinite var(--k-loop); }
+@keyframes k-tremble {
+  0%, 100% { transform: rotate(-1.4deg); }
+  30% { transform: rotate(1.1deg); }
+  55% { transform: rotate(-0.5deg); }
+  80% { transform: rotate(1.6deg); }
+}
+.k-tremble { animation: k-tremble 2.6s ease-in-out infinite var(--k-loop); }
+
+/* funnel */
+@keyframes k-float {
+  0% { offset-distance: 0%; opacity: 0; }
+  14%, 74% { opacity: 0.95; }
+  100% { offset-distance: 100%; opacity: 0; }
+}
+.k-float { offset-rotate: 0deg; opacity: 0; animation: k-float 4.2s cubic-bezier(0.4, 0.1, 0.6, 0.9) calc(900ms + var(--p)) infinite var(--k-loop); }
+
+/* floor plan */
+@keyframes k-hatch { to { transform: translateX(9.9px); } }
+@keyframes k-door {
+  0%, 46%, 100% { transform: rotate(0); }
+  60%, 78% { transform: rotate(-45deg); }
+}
+.k-hatch { animation: k-hatch 1.3s linear infinite var(--k-loop); }
+.k-door { animation: k-door 6s ease-in-out infinite var(--k-loop); }
+
+/* signing: the pen writes once, rests, then writes again (7.5 s) */
+@keyframes k-write {
+  from { stroke-dasharray: 1 1; stroke-dashoffset: 1; }
+  to { stroke-dasharray: 1 1; stroke-dashoffset: 0; }
+}
+@keyframes k-rewrite {
+  0%, 46% { stroke-dasharray: 1 1; stroke-dashoffset: 0; opacity: 1; }
+  52% { stroke-dasharray: 1 1; stroke-dashoffset: 0; opacity: 0; }
+  52.1%, 60% { stroke-dasharray: 1 1; stroke-dashoffset: 1; opacity: 1; animation-timing-function: cubic-bezier(0.4, 0, 0.5, 1); }
+  88%, 100% { stroke-dasharray: 1 1; stroke-dashoffset: 0; opacity: 1; }
+}
+@keyframes k-pen { from { offset-distance: 0%; } to { offset-distance: 100%; } }
+@keyframes k-pen-again {
+  0%, 46% { offset-distance: 100%; animation-timing-function: ease-in-out; }
+  60% { offset-distance: 0%; animation-timing-function: cubic-bezier(0.4, 0, 0.5, 1); }
+  88%, 100% { offset-distance: 100%; }
+}
+.k-sign { animation: k-write 1500ms cubic-bezier(0.4, 0, 0.5, 1) 500ms backwards, k-rewrite 7.5s linear 2s infinite; animation-play-state: running, var(--k-loop); }
+.k-pen {
+  offset-distance: 100%;
+  offset-rotate: 0deg;
+  animation: k-pen 1500ms cubic-bezier(0.4, 0, 0.5, 1) 500ms backwards, k-pen-again 7.5s linear 2s infinite;
+  animation-play-state: running, var(--k-loop);
+}
+
+/* desks: a paper stops at each, which looks at it (8 s: a fifth per desk, the last to start over) */
+@keyframes k-errand {
+  0%, 10% { offset-distance: 0%; opacity: 1; }
+  20%, 30% { offset-distance: 33.33%; }
+  40%, 50% { offset-distance: 66.67%; }
+  60%, 99% { offset-distance: 100%; opacity: 1; }
+  100% { offset-distance: 100%; opacity: 0; }
+}
+@keyframes k-desk {
+  0%, 24%, 100% { opacity: 0; transform: scale(1); }
+  5%, 14% { opacity: 1; transform: scale(1.35); }
+}
+.k-errand { offset-rotate: 0deg; opacity: 0; animation: k-errand 8s cubic-bezier(0.5, 0, 0.3, 1) 1.6s infinite var(--k-loop); }
+.k-desk { opacity: 0; transform-box: fill-box; transform-origin: center; animation: k-desk 8s ease-out calc(1.6s + var(--p)) infinite var(--k-loop); }
+
+/* Not in view yet: nothing drawn, so it arrives when it is */
+.zm-kpi[data-wait] .k-art { visibility: hidden; }
+.zm-kpi[data-wait] .k-art *,
+.zm-kpi[data-play="still"] .k-art *,
+.zm-kpi:is([data-wait], [data-play="still"]) .k-art ::after { animation: none; }
+@media (prefers-reduced-motion: reduce) {
+  .zm-kpi .k-art *,
+  .zm-kpi .k-art ::after { animation: none !important; }
+}

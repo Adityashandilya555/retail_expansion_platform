@@ -44,6 +44,7 @@ for (const file of files) {
   const name = relative(dist, file);
   if (text.includes("Every @zm/ui extra") || /DevUi/.test(text)) problems.push(`${name}: contains the /dev/ui preview`);
   if (text.includes("/dev/layouts") || /DevLayouts/.test(text)) problems.push(`${name}: contains the /dev/layouts preview`);
+  if (text.includes("/dev/kpis") || /DevKpis/.test(text)) problems.push(`${name}: contains the /dev/kpis preview`);
   if (text.includes("fonts.googleapis.com")) problems.push(`${name}: references fonts.googleapis.com`);
   // S3-40: the chart library loads only with trend_chart (a page without one never requests it)
   if (initial.has(file) && text.includes("recharts-wrapper")) problems.push(`${name}: the initial JS contains recharts`);
@@ -67,5 +68,5 @@ if (problems.length) {
   process.exit(1);
 }
 console.log(
-  `check-build: ok (no /dev/ui or /dev/layouts, no Google Fonts, initial JS ${kB(jsGzip)}, lazy chunks ${kB(lazyGzip)}, all JS ${kB(totalGzip)} gzip)`,
+  `check-build: ok (no /dev/ui, /dev/layouts or /dev/kpis, no Google Fonts, initial JS ${kB(jsGzip)}, lazy chunks ${kB(lazyGzip)}, all JS ${kB(totalGzip)} gzip)`,
 );

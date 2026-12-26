@@ -5,7 +5,7 @@ import { App } from "./App";
 
 startSentry(import.meta.env.VITE_SENTRY_DSN);
 
-// /dev/ui and /dev/layouts exist only on the dev server: in production builds this branch and the
+// /dev/ui, /dev/layouts and /dev/kpis exist only on the dev server: in production builds this branch and the
 // pages' chunks are dropped.
 const Dev = !import.meta.env.DEV
   ? null
@@ -13,7 +13,9 @@ const Dev = !import.meta.env.DEV
     ? lazy(() => import("./dev/DevUi"))
     : window.location.pathname.startsWith("/dev/layouts")
       ? lazy(() => import("./dev/DevLayouts"))
-      : null;
+      : window.location.pathname.startsWith("/dev/kpis")
+        ? lazy(() => import("./dev/DevKpis"))
+        : null;
 
 const root = document.getElementById("root");
 if (!root) throw new Error("#root missing");
