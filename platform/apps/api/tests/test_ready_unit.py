@@ -440,8 +440,11 @@ def test_a_step_kept_apart_whose_only_person_may_do_the_other_is_warned_about() 
     [said] = alone(wf, person(legal=1), person(legal=2))
     assert 'Legal L2 has 1 person for step "Verdict", who may also do "Check"' in said
     assert alone(wf, person(legal=2), person(legal=2)) == []
-    del wf["flows"][0]["stages"][0]["tasks"][1]["not_done_by"]
+    [verdict] = [wf["flows"][0]["stages"][0]["tasks"].pop()]
     assert alone(wf, person(legal=2)) == []
+    wf["flows"][0]["broadcasts"] = [{"key": "v", "step": verdict}]  # sent on demand
+    [said] = alone(wf, person(legal=2))
+    assert 'step "Verdict", who may also do "Check"' in said
 
 
 def test_a_fallback_nobody_real_holds_is_a_gap() -> None:

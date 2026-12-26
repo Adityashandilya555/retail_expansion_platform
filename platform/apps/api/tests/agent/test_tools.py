@@ -565,9 +565,9 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
     ),
     (
         "set_not_done_by",
-        {"flow": "store_launch", "task": "launch_confirm", "steps": ["bd_upload_loi"]},
+        {"flow": "store_launch", "task": "launch_confirm", "steps": ["launch_send"]},
         lambda d: task(d, "launch_confirm")["not_done_by"],
-        ["bd_upload_loi"],
+        ["launch_send"],
     ),
     (
         "set_draft_visibility",

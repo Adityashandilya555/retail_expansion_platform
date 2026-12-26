@@ -20,6 +20,7 @@ from zm_schema.models import (
     Parallel,
     Stage,
     StepRef,
+    Subflow,
     SubflowUse,
     Task,
     Trigger,
@@ -100,14 +101,14 @@ class _Pairs:
         cross([items, *added])
         return [*items, *(w for one in added for w in one)], beside
 
-    def stages(
+    def laid(
         self,
         entries: Sequence[Stage | SubflowUse],
         p: str,
         early: set[str],
         broadcasts: Sequence[Broadcast] = (),
-    ) -> list[Step]:
-        """The steps of all `entries`, those of stages that run beside each other compared."""
+    ) -> tuple[dict[str, list[Step]], list[tuple[str, Step, str, Step]]]:
+        """The steps of each of `entries`, and those beside each other, each with its stage."""
         sent = [
             (b, (b.step, join(p, "broadcasts", i, "step"), Place(())))
             for i, b in enumerate(broadcasts)
@@ -128,11 +129,33 @@ class _Pairs:
         for i, one in enumerate(own):
             for two in list(own)[i + 1 :]:
                 beside += [(one, a, two, b) for a in steps[one] for b in steps[two]]
+        return steps, beside
+
+    def before(
+        self,
+        entries: Sequence[Stage | SubflowUse],
+        steps: Mapping[str, list[Step]],
+        early: set[str],
+    ) -> dict[tuple[str, str], set[tuple[str, str]]]:
+        """What is surely over once each step opens, by its stage's and its own triggers: not the
+        steps before it in its own sequence."""
+        own = {s.key: s for s in entries}
 
         def done(k: str, step: Step) -> set[tuple[str, str]]:
             return self.over(own, steps, k, early) | self.waited(own, steps, k, step, early)
 
-        before = {(k, x[1]): done(k, x) for k, found in steps.items() for x in found}
+        return {(k, x[1]): done(k, x) for k, found in steps.items() for x in found}
+
+    def stages(
+        self,
+        entries: Sequence[Stage | SubflowUse],
+        p: str,
+        early: set[str],
+        broadcasts: Sequence[Broadcast] = (),
+    ) -> list[Step]:
+        """The steps of all `entries`, those of stages that run beside each other compared."""
+        steps, beside = self.laid(entries, p, early, broadcasts)
+        before = self.before(entries, steps, early)
         for one, a, two, b in beside:
             at, there = (one, a[1]), (two, b[1])
             if at not in before[there] and there not in before[at]:
@@ -249,6 +272,15 @@ def sure(at: str, path: str) -> bool:
     branch of a decision that the other isn't in."""
     here = [at[: m.end()] for m in re.finditer(r"\.(?:branches\[\d+\]|otherwise)", at)]
     return all(path.startswith(x) for x in here)
+
+
+def surely_over(
+    doc: WorkflowV1, flow: Flow | Subflow, p: str
+) -> dict[tuple[str, str], set[tuple[str, str]]]:
+    """For each step of the flow at `p`, as (stage, path): the steps of other sequences that are
+    surely over, or were skipped, once it opens."""
+    pairs, early = _Pairs(doc), _early(flow) if isinstance(flow, Flow) else set[str]()
+    return pairs.before(flow.stages, pairs.laid(flow.stages, p, early)[0], early)
 
 
 def shared_fields(doc: WorkflowV1) -> list[Error]:

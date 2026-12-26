@@ -593,15 +593,16 @@ def _too_few_apart(all_: _Needs, doc: Doc, people: Sequence[Person]) -> list[Gap
     """The same of a level or role that does a step kept apart from an earlier one (issue 504)."""
     out = []
     for flow in doc["flows"]:
-        stages = [(s, t) for s in flat_stages(doc, flow) for t in tasks_in(stage_steps(s))]
-        by_id = {t["id"]: (s, t) for s, t in stages}
-        for _, t in stages:
+        steps = [(s, t) for s in flat_stages(doc, flow) for t in tasks_in(stage_steps(s))]
+        steps += [(None, b["step"]) for b in flow.get("broadcasts") or []]
+        by_id = {t["id"]: (s, t) for s, t in steps}
+        for _, t in steps:
             earlier = [by_id[k] for k in t.get("not_done_by") or [] if k in by_id]
             if not earlier or not {"department", "role"} & t["performer"].keys():
                 continue
             does = [w for _, e in earlier for w in all_.doers(e["performer"], flow)]
             for s, e in earlier:
-                by = takeover.by_of(flow, s, e["id"])
+                by = takeover.by_of(flow, s, e["id"]) if s else []
                 does += [all_.entry({"or_above": True, **x}) for x in by if isinstance(x, dict)]
             [who] = all_.doers(t["performer"], flow)
             able = [p for p in people if who.fits(p)]

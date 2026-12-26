@@ -2082,10 +2082,12 @@ def semantic_errors(
             to = ", ".join(dict.fromkeys(f"'{o.to}'" for o in task.outcomes))
             err(at, f"every button of '{step}' leads elsewhere ({to}): name a step they lead to")
 
-    def check_not_done_by(flow: Flow | Subflow, fp: str, order: Mapping[str, set[str]]) -> None:
-        """Issue 504: a step is kept apart from steps done before it, or their doer could still do
-        them after it. `order`: the stages each stage comes after. A step that opens on demand (a
-        watch's, a broadcast) has no fixed place, so its order isn't checked."""
+    def check_not_done_by(flow: Flow | Subflow, fp: str) -> None:
+        """Issue 504: a step is kept apart from steps that are surely over when it opens, or their
+        doer could still do them after it. One that opens on demand (a watch's, a broadcast) has no
+        fixed place, so its order isn't checked."""
+        from zm_schema.at_once import surely_over
+
         mine: list[tuple[str, Task, str, Place]] = []
         known: dict[str, tuple[str, Task, str, Place]] = {}
         for si, s in enumerate(flow.stages):
@@ -2093,36 +2095,26 @@ def semantic_errors(
             if isinstance(s, Stage):
                 mine += [(s.key, t, tp, place) for t, tp, place in stage_tasks(s, sp)]
             elif (sub := doc.subflows.get(s.use)) is not None:
-                for inner in sub.stages:
-                    if isinstance(inner, Stage):
-                        for t, _, place in stage_tasks(inner, ""):
-                            known[t.id] = (s.key, t, "", place)
+                for ii, inner in enumerate(sub.stages):
+                    ip = join("subflows", s.use, "stages", ii)
+                    known |= {t.id: (s.key, t, tp, at) for t, tp, at in stage_tasks(inner, ip)}
         for bi, b in enumerate(flow.broadcasts if isinstance(flow, Flow) else []):
             mine.append(("", b.step, join(fp, "broadcasts", bi, "step"), Place(())))
         known |= {x[1].id: x for x in mine}
-
-        def past(stages: Iterable[str]) -> set[str]:
-            """`stages` and all before them."""
-            seen, todo = set[str](), list(stages)
-            while todo:
-                if (k := todo.pop()) not in seen:
-                    seen.add(k)
-                    todo += order.get(k, ())
-            return seen
+        if not any(x[1].not_done_by for x in mine):
+            return
+        over = surely_over(doc, flow, fp)
 
         def earlier(one: tuple[str, Task, str, Place], other: tuple[str, Task, str, Place]) -> bool:
-            (at, t, tp, place), (there, o, op, oplace) = one, other
+            (at, _, tp, place), (there, o, op, oplace) = one, other
             if "" in (at, there) or any(p.endswith("then.add_step") for p in (tp, op)):
                 return True
-            if there != at:
-                waits = [k for k in after_keys(t.after) if k != at]
-                return there in past([*order.get(at, ()), *waits]) - {at}
-            if is_cleanup(tp) and not is_cleanup(op):
+            if is_cleanup(tp) != is_cleanup(op):  # a cleanup opens once every other step is gone
+                return is_cleanup(tp)
+            if (there, op) in over.get((at, tp), ()):
                 return True
-            before = [a.step for a in after_triggers(t.after) if isinstance(a, StepRef)]
-            return comes_after(tp, place, op, oplace) or any(
-                b == o.id or (b in known and comes_after(*known[b][2:], op, oplace)) for b in before
-            )
+            # what follows a step that doesn't hold its stage may find it open still (issue 507)
+            return there == at and o.holds_stage and comes_after(tp, place, op, oplace)
 
         for one in mine:
             _, t, tp, _ = one
@@ -2133,7 +2125,8 @@ def semantic_errors(
                 elif (other := known.get(key)) is None:
                     err(at, f"'{key}' is not a step of this flow that a person does")
                 elif not earlier(one, other):
-                    err(at, f"'{key}' isn't done before '{t.id}': name steps that come earlier")
+                    err(at, f"'{key}' may still be open when '{t.id}' opens, and one person could"
+                            f" do both then: name steps that are over by then")  # fmt: skip
                 elif isinstance(t.performer, InitiatorPerformer | FieldPerformer) and (
                     t.performer == other[1].performer
                 ):
@@ -2815,7 +2808,7 @@ def semantic_errors(
                 del pending[k]
             for deps in pending.values():
                 deps.difference_update(ready)
-        check_not_done_by(flow, fp, order)
+        check_not_done_by(flow, fp)
         if not pending and (loop := trigger_loop(flow.stages)):
             err(join(fp, "stages"), f"these wait for each other in a loop: {', '.join(loop)}")
 
