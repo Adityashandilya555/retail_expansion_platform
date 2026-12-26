@@ -2210,6 +2210,19 @@ def test_set_sla_changes_one_part_and_says_it_in_words(held: SimpleNamespace) ->
     assert said == (
         "tells the holder's manager when due; rejects the case 30 working days after due (No LOI)"
     )
+    # issue 518: a part that counts other days than the deadline says so
+    said = change(
+        due="P30D",
+        count="calendar",
+        remind=[{"before": "P5D", "count": "working"}, "P1D"],
+        escalate=[{"after": "P2D", "to": "initiator", "count": "working"}],
+    )
+    assert said == (
+        "due 30 days after it opens; counts calendar time; reminds 5 working days before due and"
+        " 1 day before due; escalates 2 working days after due to the initiator"
+    )
+    assert task(held.doc, "bd_upload_loi")["sla"]["remind"][0]["count"] == "working"
+    change(due="P5D", count="working")
     change(on_breach=None)
     assert change(remind=None, escalate=None) == "no reminders; no escalation"
     assert task(held.doc, "bd_upload_loi")["sla"] == {"due": "P5D", "count": "working"}

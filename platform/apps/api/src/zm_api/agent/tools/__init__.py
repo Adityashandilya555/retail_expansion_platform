@@ -1576,7 +1576,10 @@ class SlaIn(_Edit):
     of a button to press); on an approval also `approve`, `reject` or `send_back`. `reason`
     shows in the case's history, `sets_status` is a key of the flow's statuses. `count`:
     `calendar` (default, every hour) or `working` (days on the client's working days,
-    set_calendar; no weeks)."""
+    set_calendar; no weeks). It is for the due date and everything else; a reminder (written as an
+    object), an escalation or `on_breach` that counts the other days gets a `count` of its own:
+    30 calendar days with a reminder 5 working days before is `{due: "P30D", remind: [{before:
+    "P5D", count: "working"}]}`."""
 
 
 class DocumentSlot(_Edit):
@@ -4402,7 +4405,8 @@ def sla_words(doc: Doc, a: SlaIn) -> str:
 
     def when(x: models.Reminder | models.Escalation | models.Breach) -> str:
         start = "due" if x.from_ == "due" else "it opens"
-        span = span_words(x.after or x.before or "", working)
+        own = x.count == "working" if x.count else working
+        span = span_words(x.after or x.before or "", own)
         if not span:
             return f"when {start}"
         return f"{span} {'before' if x.after is None else 'after'} {start}"

@@ -837,6 +837,22 @@
           ],
           "type": "string"
         },
+        "count": {
+          "anyOf": [
+            {
+              "enum": [
+                "calendar",
+                "working"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Issue 518: what the days of `after` or `before` count, as the SLA's `count`; unset: as that\nsays. The due date it may count from keeps the SLA's own."
+        },
         "do": {
           "description": "`approve`, `reject`: an approval's own outcomes. `send_back`: an approval's, or a task's to\nan earlier step (`to`). `outcome`: a task's button (`outcome`) is taken, with its routes.\n`end_stage`: ends the stage with the result `rejected`. `reject_case`, `close_case`: ends the\ncase as rejected or closed.",
           "enum": [
@@ -2161,6 +2177,22 @@
             "created"
           ],
           "type": "string"
+        },
+        "count": {
+          "anyOf": [
+            {
+              "enum": [
+                "calendar",
+                "working"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Issue 518: what the days of `after` or `before` count, as the SLA's `count`; unset: as that\nsays. The due date it may count from keeps the SLA's own."
         },
         "to": {
           "description": "`next_level`: the level above the performer's (each chain link's, for an approval).\n`holders_manager` (issue 256): the reporting manager of whoever holds the task then, added by\nthe worker. `performer` (issue 516), with `notify` only: whoever holds the task, else those it\nis offered to.",
@@ -5680,6 +5712,22 @@
             "created"
           ],
           "type": "string"
+        },
+        "count": {
+          "anyOf": [
+            {
+              "enum": [
+                "calendar",
+                "working"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Issue 518: what the days of `after` or `before` count, as the SLA's `count`; unset: as that\nsays. The due date it may count from keeps the SLA's own."
         }
       },
       "title": "Reminder",
@@ -6587,7 +6635,7 @@
         },
         "count": {
           "default": "calendar",
-          "description": "Issue 257: `working` counts days on the client's working days (`org.calendar`, holidays\nskipped) and is set by the worker; `calendar` counts every hour, as the engine does.",
+          "description": "Issue 257: `working` counts days on the client's working days (`org.calendar`, holidays\nskipped) and is set by the worker; `calendar` counts every hour, as the engine does. A reminder,\nan escalation or `on_breach` may have its own.",
           "enum": [
             "calendar",
             "working"
