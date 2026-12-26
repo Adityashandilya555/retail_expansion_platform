@@ -26,7 +26,9 @@ from zm_api.templates import load_templates
 from zm_compiler import compile as compile_release
 from zm_schema import coverage, migrate
 from zm_schema.blocks import blocks_in, tasks_in
-from zm_schema.models import FieldType, Unit
+from zm_schema.models import FieldType, Unit, WorkflowV1
+from zm_schema.semantics import FIELD_KEY, engine_names
+from zm_schema.versioning import upgrade
 
 from ..test_catalogue import manifests
 from ..test_draft import (  # noqa: F401 (pilot: the vault fixture)
@@ -5636,6 +5638,137 @@ CARPET_AREA = {
     "options_from": None,
     "pick_from": None,
 }
+
+
+@pytest.mark.parametrize(
+    ("key", "whose", "other"),
+    [
+        ("empty", "the engine uses itself", "empty_value"),
+        ("stage", "the engine uses itself", "stage_value"),
+        ("sum", "the engine uses itself", "sum_value"),
+        ("legal_result", "for stage 'legal'", "legal_result_value"),
+        ("m_legal", "for stage 'legal'", "m_legal_value"),
+        (
+            "legal_dd_verdict_outcome",
+            "for step 'legal_dd_verdict'",
+            "legal_dd_verdict_outcome_value",
+        ),
+    ],
+)
+def test_a_reserved_field_key_is_refused_with_another(
+    held: SimpleNamespace, key: str, whose: str, other: str
+) -> None:
+    """Issue 485: when the field is made, not once a rule reads it."""
+    field = {**ADD_FIELD, "key": key}
+    before = copy.deepcopy(held.doc)
+    refused = call(held, "add_field", sent("add_field", field))
+    assert refused["ok"] is False and held.doc == before
+    assert whose in refused["summary"] and f"e.g. '{other}'" in refused["summary"], refused
+    refused = call(held, "apply_batch", batch([{"tool": "add_field", "args": field}]))
+    assert refused["ok"] is False and f"e.g. '{other}'" in refused["summary"]
+    assert call(held, "add_field", sent("add_field", {**field, "key": other}))["ok"]
+
+
+def test_a_key_that_would_reserve_a_fields_name_is_refused(held: SimpleNamespace) -> None:
+    """Issue 485: a stage or step made after the field can take its name too."""
+    for key in ("handover_result", "handover_stage_result", "handover_accept_comment"):
+        assert call(held, "add_field", sent("add_field", {**ADD_FIELD, "key": key}))["ok"]
+    stage_ = ARGS["add_stage"]
+    refused = call(held, "add_stage", stage_)
+    assert refused["ok"] is False
+    assert "'handover_accept' can't be the key of a step" in refused["summary"]
+    assert "e.g. 'handover_accept_step'" in refused["summary"], refused
+    step = {**stage_["tasks"][0], "id": "handover_accept_step"}
+    refused = call(held, "add_stage", {**stage_, "tasks": [step]})
+    assert "'handover' can't be the key of a stage" in refused["summary"]
+    assert "e.g. 'handover_stage2'" in refused["summary"], refused  # the first is a field's too
+    assert call(held, "add_stage", {**stage_, "key": "handover_stage2", "tasks": [step]})["ok"]
+
+
+def test_a_suggested_key_is_free_in_every_name_it_gives(held: SimpleNamespace) -> None:
+    """Greptile on #651."""
+    for key in ("m_handover", "handover_stage_result"):
+        assert call(held, "add_field", sent("add_field", {**ADD_FIELD, "key": key}))["ok"]
+    refused = call(held, "add_stage", ARGS["add_stage"])
+    assert "e.g. 'handover_stage2'" in refused["summary"], refused
+
+
+def test_a_reserved_name_is_refused_though_another_part_of_the_draft_is_broken(
+    held: SimpleNamespace,
+) -> None:
+    """Greptile on #651: once that part is fixed, the field would be there already."""
+    task(held.doc, "bd_upload_loi")["sla"] = {"due": 5}
+    for key in ("empty", "sum"):
+        refused = call(held, "add_field", sent("add_field", {**ADD_FIELD, "key": key}))
+        assert refused["ok"] is False and f"e.g. '{key}_value'" in refused["summary"], refused
+
+
+def rent_table(*outputs: str) -> Doc:
+    columns = [{"key": o, "label": o, "type": "text", "options": None} for o in outputs]
+    return {"label": "Rent", "inputs": [], "outputs": columns, "rows": []}
+
+
+def test_a_suggested_key_is_never_a_rule_table_the_draft_has() -> None:
+    """`set_rule_table` replaces the whole table of that key."""
+    before: Doc = {"fields": {"rent__level": {"type": "text", "label": "Level"}}, "flows": []}
+    before["rules"] = {"rent_table": rent_table("else_out")}
+    after = {**before, "rules": {**before["rules"], "rent": rent_table("level")}}
+    with pytest.raises(drafts.Conflict, match="e.g. 'rent_table2'"):
+        tools._no_reserved(before, after)
+
+
+def test_an_output_added_to_a_rule_table_is_the_one_to_rename() -> None:
+    before: Doc = {"fields": {"rent__note": {"type": "text", "label": "Note"}}, "flows": []}
+    before["rules"] = {"rent": rent_table("level", "note_value")}
+    after = {**before, "rules": {"rent": rent_table("level", "note_value", "note")}}
+    with pytest.raises(drafts.Conflict) as e:
+        tools._no_reserved(before, after)
+    assert "'note' can't be an output of the rule table 'rent'" in str(e.value.detail)
+    assert "e.g. 'note_value2'" in str(e.value.detail)
+    # however long the table's own key is
+    table = "rent_of_each_shop_by_city_and_size"
+    before = {"fields": {f"{table}__n": {"type": "text", "label": "N"}}, "flows": []}
+    before["rules"] = {table: rent_table("level")}
+    with pytest.raises(drafts.Conflict, match="e.g. 'n_value'"):
+        tools._no_reserved(before, {**before, "rules": {table: rent_table("level", "n")}})
+
+
+def test_a_line_items_fields_total_and_count_are_taken_names() -> None:
+    """Whichever comes first; a draft that has both keeps them."""
+
+    def doc(**types: str) -> Doc:
+        return {"fields": {k: {"type": t, "label": k} for k, t in types.items()}, "flows": []}
+
+    rows, both = doc(spend="line_items"), doc(spend="line_items", spend_sum="number")
+    with pytest.raises(drafts.Conflict, match="for line-items field 'spend'.*'spend_sum_value'"):
+        tools._no_reserved(rows, both)
+    with pytest.raises(drafts.Conflict, match="'spend' can't be the key of a line-items field.*"
+                       "e.g. 'spend_items'"):  # fmt: skip
+        tools._no_reserved(doc(spend_sum="number"), both)
+    long = "spend_on_the_fit_out_of_each_new_shop"
+    with pytest.raises(drafts.Conflict) as e:
+        tools._no_reserved(doc(**{f"{long}_sum": "number"}),
+                           doc(**{long: "line_items", f"{long}_sum": "number"}))  # fmt: skip
+    other = str(e.value.detail).rpartition("e.g. '")[2].rstrip("'")
+    assert other.endswith("_items") and FIELD_KEY.fullmatch(other)
+    tools._no_reserved(both, {**both, "flows": [{}]})
+    tools._no_reserved(rows, doc(spend="line_items", spend_total="number"))
+
+
+def test_a_drafts_reserved_names_are_the_validators() -> None:
+    wf = matrix_retail()
+    assert tools._engine_names(wf) == engine_names(WorkflowV1.model_validate(upgrade(wf)))
+
+
+def test_a_draft_that_has_a_reserved_name_already_keeps_it(held: SimpleNamespace) -> None:
+    """Issue 485: no rule reads it, so it does no harm; a hidden one stands in nothing's way."""
+    text_field = {"type": "text", "label": "Finding"}
+    held.doc["fields"]["legal_result"] = dict(text_field)
+    assert call(held, "add_field", ARGS["add_field"])["ok"]
+    changed = {**ARGS["update_field"], "key": "legal_result", "label": "Legal finding"}
+    assert call(held, "update_field", changed)["ok"]
+    held.doc["fields"]["handover_result"] = {**text_field, "hidden": True}
+    assert call(held, "add_stage", ARGS["add_stage"])["ok"]
 
 
 def test_add_field_takes_a_unit_and_says_it(held: SimpleNamespace) -> None:

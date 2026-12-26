@@ -16,7 +16,7 @@ rule table with the same definition is reused.
 
 import copy
 import re
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from typing import Any
 
@@ -26,11 +26,13 @@ from zm_schema import approvals as policy
 from zm_schema import flat_stages, picks
 from zm_schema.blocks import (
     blocks_in,
+    count_var,
     is_block,
     is_step,
     sequences,
     stage_steps,
     steps_in,
+    sum_var,
     tasks_in,
     waiting_steps,
 )
@@ -38,6 +40,7 @@ from zm_schema.connectors import PLACEHOLDER, input_fields
 from zm_schema.forms import limits_from
 from zm_schema.models import after_keys
 from zm_schema.rules import INITIATOR
+from zm_schema.semantics import reserved_names
 
 Doc = dict[str, Any]
 _PUBLISH_MARKS = ("since", "required_from_version")
@@ -594,10 +597,34 @@ def _drop_show(doc: Doc, src: Doc, target: Doc, entry: Doc, after: list[str]) ->
     return dropped
 
 
-def plan(doc: Doc, src: Doc, pick: Any, into: Any, prefix: str | None) -> Imported:
+def _sets(
+    stage: str = "", task: str = "", opens: bool = False, table: tuple[str, Doc] | None = None
+) -> set[str]:
+    """The names the engine uses once a draft has this stage, step or rule table (issue 485)."""
+    tasks = [task] if task else []
+    rules = {table[0]: [o["key"] for o in table[1]["outputs"]]} if table else {}
+    found = reserved_names([stage] if stage else [], tasks, tasks if opens else [], rules)
+    return {name for name, whose in found.items() if whose}
+
+
+def _totals(key: str) -> set[str]:
+    """What rules read a line-items field's total and row count as."""
+    return {sum_var(key), count_var(key)}
+
+
+def plan(
+    doc: Doc,
+    src: Doc,
+    pick: Any,
+    into: Any,
+    prefix: str | None,
+    names: Collection[str] = (),
+) -> Imported:
     """The import as a patch of `doc`. `pick` has `.flow` or `.stage` (`.flow`, `.key`); `into`
     has `.flow` and `.after`. 404 for a missing pick or target, 422 for a stage inside a sub-flow
-    or an impossible `into`, 409 for ids the draft has, with no `prefix`."""
+    or an impossible `into`, 409 for ids the draft has, with no `prefix`.
+    `names`: those no field of the draft may have (issue 485); an id that would give a field one,
+    or take one's name for the engine, needs the prefix too."""
     src_subflows = src.get("subflows") or {}
     dropped: list[str] = []
     start: Doc | None = None
@@ -673,13 +700,21 @@ def plan(doc: Doc, src: Doc, pick: Any, into: Any, prefix: str | None) -> Import
     have_rules = doc.get("rules") or {}
     maps = _Maps({}, {}, {}, {}, {}, {}, {})
 
-    def taken(kind: dict[str, str], old: str) -> None:
-        collided.append(old)
+    reserved: list[str] = []
+    shown = {k for k, f in have_fields.items() if not f.get("hidden")}
+
+    def taken(kind: dict[str, str], old: str, why: list[str] = collided) -> None:
+        why.append(old)
         kind[old] = f"{prefix}_{old}" if prefix else old
 
     for key in needs.fields:
         if key in have_fields and _definition(have_fields[key]) != _definition(src["fields"][key]):
             taken(maps.fields, key)
+        elif key not in have_fields and (
+            key in names
+            or (src["fields"][key].get("type") == "line_items" and _totals(key) & shown)
+        ):
+            taken(maps.fields, key, reserved)
     for key in needs.forms:
         form = _rename_form(src["forms"][key], maps.fields)
         if key in have_forms and have_forms[key] != form:
@@ -687,6 +722,8 @@ def plan(doc: Doc, src: Doc, pick: Any, into: Any, prefix: str | None) -> Import
     for key in needs.rules:
         if key in have_rules and have_rules[key] != _rename_table(src["rules"][key], maps):
             taken(maps.rules, key)
+        elif key not in have_rules and _sets(table=(key, src["rules"][key])) & shown:
+            taken(maps.rules, key, reserved)
     reused: set[str] = set()
     for key, sub in used.items():
         renamed = {**sub, "stages": [_rename_stage(s, maps, after=False) for s in sub["stages"]]}
@@ -703,9 +740,13 @@ def plan(doc: Doc, src: Doc, pick: Any, into: Any, prefix: str | None) -> Import
     for s in fresh:
         if s["key"] in stage_keys:
             taken(maps.stages, s["key"])
+        elif _sets(stage=s["key"]) & shown:
+            taken(maps.stages, s["key"], reserved)
         for t in steps_in(stage_steps(s)):
             if t["id"] in task_ids:
                 taken(maps.tasks, t["id"])
+            elif _sets(task=t["id"], opens="start_case" in t) & shown:
+                taken(maps.tasks, t["id"], reserved)
     watch_keys = _watch_keys(doc)
     picked = flow.get("watch", []) if pick.flow is not None else []
     for w in [*picked, *(w for s in fresh for w in s.get("watch", []))]:
@@ -713,6 +754,11 @@ def plan(doc: Doc, src: Doc, pick: Any, into: Any, prefix: str | None) -> Import
             taken(maps.watches, w["key"])
     if collided and not prefix:
         raise Conflict(f"These ids exist already: {', '.join(collided)}. Pass a prefix")
+    if reserved and not prefix:
+        raise Conflict(
+            "A field would have a name the engine uses, and no rule could read it, with these ids:"
+            f" {', '.join(reserved)}. Pass a prefix"
+        )
     # a generated name must be free too: an `add` would replace what is there
     existing = (
         (maps.fields, have_fields),
@@ -724,6 +770,19 @@ def plan(doc: Doc, src: Doc, pick: Any, into: Any, prefix: str | None) -> Import
         (maps.watches, watch_keys),
     )
     clash = [new for kind, have in existing for new in kind.values() if new in have]
+    # and among what comes: two of them under one key would be one
+    steps = [t["id"] for s in fresh for t in steps_in(stage_steps(s))]
+    coming: tuple[tuple[dict[str, str], Iterable[str]], ...] = (
+        (maps.fields, needs.fields),
+        (maps.forms, needs.forms),
+        (maps.subflows, used),
+        (maps.rules, needs.rules),
+        (maps.stages, [s["key"] for s in fresh]),
+        (maps.tasks, steps),
+    )
+    for kind, keys in coming:
+        kept = {k for k in keys if k not in kind}
+        clash += [new for new in kind.values() if new in kept]
     if clash:
         raise Conflict(f"These names exist already: {', '.join(clash)}. Pass another prefix")
 
