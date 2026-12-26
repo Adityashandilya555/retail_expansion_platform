@@ -82,7 +82,7 @@ platform/packages/compiler/   workflow.json → BPMN/DMN + form/UI specs → rel
 platform/packages/schema/     workflow.json JSON Schema v1 + Pydantic; TS types generated
 platform/packages/zm-ui/      Mantine theme + client presets, ZmProvider, appearance menu, AppFrame and extras (installed once; previews at /dev/ui)
 platform/packages/zm-forms/   form renderer on Mantine inputs + Ajv 2020
-platform/packages/zm-blocks/  layouts (`standard`, `case`) and blocks, each with manifest.json (name, description, allowed props, no styling) — what the agent can place (previews at /dev/layouts); catalogue.json, generated from the registry, is what validation and the API read
+platform/packages/zm-blocks/  layouts (`standard`, `case`) and blocks, each with manifest.json (name, description, allowed props, no styling; design library pieces take named tones, accents and blends only, D19b) — what the agent can place (previews at /dev/layouts); catalogue.json, generated from the registry, is what validation and the API read
 platform/packages/zm-ui/src/kit/     design library parts (`@zm/ui/kit`): buttons, tabs, search bar, filter chips, moving backgrounds, coloured by the look
 platform/packages/zm-blocks/kpis/    KPI card templates (`@zm/blocks/kpis`), previews at /dev/kpis
 platform/packages/zm-blocks/library/ design library blocks (`@zm/blocks/library`): searches, charts, site and task cards, city photos; what each is for and where it goes: library.json; previews at /dev/library. Not in the registry or catalogue yet, so no client page has them
