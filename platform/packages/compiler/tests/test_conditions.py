@@ -90,6 +90,11 @@ def test_an_el_word_is_never_a_rule_variable(key: str) -> None:
             {"field": "name", "op": "eq", "value": {"field": "name2"}},
             "(name != null && name != '' && name2 != null && name2 != '' && name == name2)",
         ),
+        (  # issue 491
+            {"field": "city", "op": "ne", "value": {"field": "old_city"}},
+            "(city != null && city != '' && old_city != null && old_city != ''"
+            " && city != old_city)",
+        ),
         ({"legacy": "not empty vendor_code"}, "(not empty vendor_code)"),
         (
             {"sum": "capex", "op": "gt", "value": {"field": "budget"}},

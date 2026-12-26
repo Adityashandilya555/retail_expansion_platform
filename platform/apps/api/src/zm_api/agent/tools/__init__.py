@@ -87,11 +87,11 @@ from zm_schema import rules as rule_tables
 from zm_schema.blocks import blocks_in, is_step, stage_steps, tasks_in, waiting_steps
 from zm_schema.conditions import (
     FieldLeaf,
-    comparable,
     evaluate,
     fields_of,
     leaves,
     op_problem,
+    pair_problem,
     tested,
     value_problem,
 )
@@ -5637,9 +5637,9 @@ async def test_condition(ctx: ClientContext, a: ConditionTry) -> Result:
             if bad[1]:
                 raise UnprocessableContent(f"Not a rule on '{name}': {bad[1]}")
             if with_field := getattr(leaf.value, "field", None):
-                other = fields[with_field]["type"]
-                if other not in comparable(f["type"] if key == "field" else "number"):
-                    said = f"'{with_field}' is a {other} field"
+                mine, other = (FieldDef.model_validate(x) for x in (f, fields[with_field]))
+                ftype = mine.type if key == "field" else "number"
+                if said := pair_problem(ftype, mine, with_field, other):
                     raise UnprocessableContent(f"Not a rule on '{name}': {said}")
     types = {k: f["type"] for k, f in fields.items()}
     given = {k: v for k, v in a.values.items() if v is not None}

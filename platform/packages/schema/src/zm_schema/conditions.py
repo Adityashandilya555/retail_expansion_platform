@@ -35,6 +35,7 @@ from zm_schema.models import (
     Condition,
     CountCondition,
     FieldCondition,
+    FieldDef,
     FieldRef,
     InitiatorAtLeastRule,
     InitiatorInRule,
@@ -415,6 +416,25 @@ def comparable(ftype: str) -> set[str]:
     return next((g for g in (NUMBER, TEXT, {"date"}) if ftype in g), {ftype})
 
 
+def pair_problem(ftype: str, f: FieldDef, name: str, other: FieldDef) -> str | None:
+    """Why a rule can't compare field `f`, tested as `ftype`, with the field `name`, or None. Two
+    selects must offer the same choices, by id (what a case stores) in any order, or from the same
+    column of the same list (issue 491): a pick only one of them offers could never be equal, so
+    `ne` would say "changed" of every case with it."""
+    if other.type not in comparable(ftype):
+        return f"'{name}' is a {other.type} field"
+    if ftype != "select":
+        return None
+    if f.options_from is not None or other.options_from is not None:
+        if f.options_from == other.options_from:
+            return None
+        return f"'{name}' doesn't take its options from the same list: a rule can't compare them"
+    if odd := {o.id for o in f.options or []} ^ {o.id for o in other.options or []}:
+        some = ", ".join(sorted(odd)[:5]) + (", …" if len(odd) > 5 else "")
+        return f"'{name}' has other options (only one has {some}): give both fields the same ones"
+    return None
+
+
 def value_problem(c: FieldLeaf, ftype: str, options: list[str] | None) -> str | None:
     """Why `c.value` doesn't suit op `c.op` on a field of type `ftype`, or None. A `{field}`
     value is checked by the caller (it needs the other field). `options` None: a select whose
@@ -426,7 +446,7 @@ def value_problem(c: FieldLeaf, ftype: str, options: list[str] | None) -> str | 
     if x is None:
         return f"'{op}' needs a value"
     if isinstance(x, FieldRef):
-        refs = ftype in NUMBER | {"date"} or (ftype in TEXT and op in ("eq", "ne"))
+        refs = ftype in NUMBER | {"date"} or (ftype in TEXT | {"select"} and op in ("eq", "ne"))
         return None if refs and op != "between" else f"'{op}' takes a literal, not {{field}}"
     if any(isinstance(w, str) and CONTROL.search(w) for w in (x if isinstance(x, list) else [x])):
         return "a rule value can't hold control characters (line breaks, tabs)"

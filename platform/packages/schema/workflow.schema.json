@@ -2420,7 +2420,7 @@
             }
           ],
           "default": null,
-          "description": "A literal, a list (`between`: [low, high]; `in`, `not_in`, `contains_any`,\n`contains_all`: option ids) or `{field}`; absent for the `is_*` ops."
+          "description": "A literal, a list (`between`: [low, high]; `in`, `not_in`, `contains_any`,\n`contains_all`: option ids) or `{field}`, a field of its kind: a number, a date, a text (`eq`,\n`ne`) or a select with the same options (`eq`, `ne`); absent for the `is_*` ops."
         },
         "if_empty": {
           "anyOf": [
