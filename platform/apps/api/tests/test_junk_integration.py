@@ -663,8 +663,8 @@ def test_who_may(world: World, bucket: Bucket) -> None:
     [row] = world.call("gail", "GET", "/app/junk")
     assert (row["can_take_out"], row["can_delete"]) == (False, True)
     ask(world, code, "gail", 422, typed="JK-0000")
-    # out of the person's reach: 404, not 403 (a scope that changes alone isn't live yet, #573)
-    live(world, scope="own", **GOOD, junk={"admins": True})
+    # out of the person's reach: 404, not 403
+    live(world, scope="own", **GOOD)
     ask(world, code, "gail", 404)
     ask(world, code, "asha", 403)  # it is hers, but the flow doesn't name her
     live(world, **GOOD)
@@ -855,8 +855,7 @@ def test_linked_cases_out_of_reach_are_only_counted(world: World, bucket: Bucket
         *(world.users["gail"], child),
     )
     into_junk(world, child)
-    # a scope that changes alone isn't live yet (#573)
-    live(world, scope="own", **GOOD, junk={"admins": True})
+    live(world, scope="own", **GOOD)
     found = world.call("gail", "GET", f"/app/cases/{child}/junk/delete")
     assert found["parent"] == {"code": None, "waiting": True}
     assert (found["children"], found["hidden_children"]) == ([], 0)

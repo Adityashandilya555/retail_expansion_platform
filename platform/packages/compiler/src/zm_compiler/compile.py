@@ -13,7 +13,7 @@ from zm_compiler.bpmn import CompileError, End, Proc, set_var
 from zm_compiler.conditions import fields_read, juel
 from zm_compiler.dmn import decision_key, dmn
 from zm_compiler.forms import build_form
-from zm_compiler.release import FormSpec, Group, Release
+from zm_compiler.release import FormSpec, Group, Release, document
 from zm_schema import WorkflowV1, flat_stage_models, formula, group_id, role_group, validate
 from zm_schema.approvals import approver_levels, manager_var, step_ids, step_name, up_var
 from zm_schema.blocks import ask_id, blocks_in, count_var, stage_steps, steps_in, sum_var
@@ -2820,28 +2820,5 @@ def compile(wf: WorkflowV1, client_slug: str, *, rules: bool = True) -> Release:
         routing_vars=c.routing,
         process_keys=keys,
         subflow_keys=subflow_keys,
-        unique={f.key: [r.model_dump(mode="json") for r in f.unique] for f in wf.flows if f.unique},
-        close={
-            f.key: f.controls.close.model_dump(mode="json")
-            for f in wf.flows
-            if f.controls and f.controls.close
-        },
-        archive={
-            f.key: f.controls.model_dump(mode="json", include={"archive", "restore"}, by_alias=True)
-            for f in wf.flows
-            if f.controls and (f.controls.archive or f.controls.restore)
-        },
-        junk={
-            f.key: f.controls.model_dump(mode="json", include={"junk", "delete"})
-            for f in wf.flows
-            if f.controls and (f.controls.junk or f.controls.delete)
-        },
-        if_all_barred={
-            t.id: t.approval.model_dump(mode="json", include={"if_all_barred"})
-            for holder in [*wf.flows, *wf.subflows.values()]
-            for stage in holder.stages
-            if isinstance(stage, Stage)
-            for t in _tasks(stage)
-            if t.approval and t.approval.if_all_barred
-        },
+        document=document(wf),
     )

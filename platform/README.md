@@ -261,7 +261,7 @@ curl -X POST -H "Authorization: Bearer <owner token>" $API_BASE_URL/owner/client
 `zm_api.publish.publish()` does the following:
 1. Compiles the draft.
 2. Creates any missing `<dept>__L<n>` groups.
-3. Deploys every BPMN resource plus `zm-release.json` as `<slug>-release`, with duplicate filtering and `deploy-changed-only=false`. An unchanged draft gives back the same deployment and no new version. Any change, even a form label, redeploys every resource as the next version.
+3. Deploys every BPMN resource plus `zm-release.json` as `<slug>-release`, with duplicate filtering and `deploy-changed-only=false`. An unchanged draft gives back the same deployment and no new version. Any change, even a form label or a setting the engine never sees (a deadline's reminder, the calendar), redeploys every resource as the next version.
 4. Records `app.releases` vN (forms, ui, routing vars, process keys) and the `platform.releases` index row.
 
 Running cases keep their version: `release_for_task()` resolves a task's forms through its process definition's deployment, case pages use the case's `release_version`, and nav, home and new cases use the active release (`apps/api/tests/test_publish_flow.py` walks v1 → v2 through the API).

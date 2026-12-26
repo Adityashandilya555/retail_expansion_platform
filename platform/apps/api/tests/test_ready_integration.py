@@ -155,15 +155,14 @@ def test_release_waits_for_each_check_then_goes_on(site: Site) -> None:
     assert s.call("POST", "/release", 202)["stage"] == "releasing"
 
 
-def test_a_setting_that_makes_no_version_never_traps_the_owner(site: Site) -> None:
+def test_a_changed_setting_alone_is_published_like_any_change(site: Site) -> None:
     s = site
     s.call("POST", "/publish")
     s.doc["flows"][0]["reassign"] = {"by": "same_or_above"}
     s.save()
-    assert s.call("POST", "/publish")["created"] is False  # issue 573
-    found = {c["rule"]: c for c in s.call("GET", "/checks?step=release")["checks"]}
-    assert "draft_unpublished" not in found
-    assert not found["draft_settings"]["stops"] and found["draft_settings"]["problems"]
+    assert "draft_unpublished" in s.stopping("release")
+    assert s.call("POST", "/publish")["created"] is True  # issue 573
+    assert "draft_unpublished" not in s.stopping("release")
 
 
 def test_passes_are_kept_by_the_next_publish_and_logged_at_release(site: Site) -> None:
