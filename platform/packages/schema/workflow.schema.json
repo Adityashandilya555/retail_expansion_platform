@@ -837,6 +837,22 @@
           ],
           "type": "string"
         },
+        "count": {
+          "anyOf": [
+            {
+              "enum": [
+                "calendar",
+                "working"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Issue 518: what the days of `after` or `before` count, as the SLA's `count`; unset: as that\nsays. The due date it may count from keeps the SLA's own."
+        },
         "do": {
           "description": "`approve`, `reject`: an approval's own outcomes. `send_back`: an approval's, or a task's to\nan earlier step (`to`). `outcome`: a task's button (`outcome`) is taken, with its routes.\n`end_stage`: ends the stage with the result `rejected`. `reject_case`, `close_case`: ends the\ncase as rejected or closed.",
           "enum": [
@@ -1201,6 +1217,18 @@
           "description": "e.g. `MX-{seq:4}`; must contain `{seq:N}`.",
           "pattern": "\\{seq:[1-9]\\}",
           "type": "string"
+        },
+        "field": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A field whose value is the case's business code, e.g. its CA code (issue 482): it shows\nbeside the case code once it is filled, and an event or a link finds the case by either. A\n`unique` rule on that field alone, which refuses clashes, keeps two cases from sharing one."
         }
       },
       "required": [
@@ -1490,6 +1518,15 @@
           "default": true,
           "description": "False: nobody may ask a colleague to help with this step (#232).",
           "type": "boolean"
+        },
+        "not_done_by": {
+          "default": [],
+          "description": "Earlier steps of the flow whose doers may not do this one (issue 504), e.g. the checklist a\nverdict is on: whoever submitted one of them in this case can't take the step or be given it.\nAn approval keeps its task's doer out by itself (`Approval.allow_self`).",
+          "items": {
+            "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+            "type": "string"
+          },
+          "type": "array"
         },
         "draft_visible_to": {
           "default": "holder",
@@ -2162,6 +2199,22 @@
           ],
           "type": "string"
         },
+        "count": {
+          "anyOf": [
+            {
+              "enum": [
+                "calendar",
+                "working"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Issue 518: what the days of `after` or `before` count, as the SLA's `count`; unset: as that\nsays. The due date it may count from keeps the SLA's own."
+        },
         "to": {
           "description": "`next_level`: the level above the performer's (each chain link's, for an approval).\n`holders_manager` (issue 256): the reporting manager of whoever holds the task then, added by\nthe worker. `performer` (issue 516), with `notify` only: whoever holds the task, else those it\nis offered to.",
           "oneOf": [
@@ -2263,7 +2316,7 @@
           "type": "string"
         },
         "case_code_from": {
-          "description": "Where the case code is in the payload.",
+          "description": "Where the case code is in the payload; its business code (`case_code.field`) finds it too.",
           "maxLength": 200,
           "pattern": "^[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+)*$",
           "type": "string"
@@ -2420,7 +2473,7 @@
             }
           ],
           "default": null,
-          "description": "A literal, a list (`between`: [low, high]; `in`, `not_in`, `contains_any`,\n`contains_all`: option ids) or `{field}`; absent for the `is_*` ops."
+          "description": "A literal, a list (`between`: [low, high]; `in`, `not_in`, `contains_any`,\n`contains_all`: option ids) or `{field}`, a field of its kind: a number, a date, a text (`eq`,\n`ne`) or a select with the same options (`eq`, `ne`); absent for the `is_*` ops."
         },
         "if_empty": {
           "anyOf": [
@@ -5015,6 +5068,22 @@
           },
           "default": {},
           "type": "object"
+        },
+        "tabs": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/PageTab"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A `case` page's tabs in order (issue 464); one left out comes after these, under its own\nname, and one whose region has no block isn't shown. Absent: the layout's own. Left out of a\ndump when unset, so a page without it keeps its release's digest."
         }
       },
       "required": [
@@ -5022,6 +5091,34 @@
         "layout"
       ],
       "title": "Page",
+      "type": "object"
+    },
+    "PageTab": {
+      "additionalProperties": false,
+      "properties": {
+        "region": {
+          "description": "A region of the page's layout, `header` aside. Links name the tab by it (`?tab=`).",
+          "type": "string"
+        },
+        "label": {
+          "anyOf": [
+            {
+              "maxLength": 30,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The tab's name; absent: the region's own (\"Tasks\")."
+        }
+      },
+      "required": [
+        "region"
+      ],
+      "title": "PageTab",
       "type": "object"
     },
     "Parallel": {
@@ -5680,6 +5777,22 @@
             "created"
           ],
           "type": "string"
+        },
+        "count": {
+          "anyOf": [
+            {
+              "enum": [
+                "calendar",
+                "working"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Issue 518: what the days of `after` or `before` count, as the SLA's `count`; unset: as that\nsays. The due date it may count from keeps the SLA's own."
         }
       },
       "title": "Reminder",
@@ -6587,7 +6700,7 @@
         },
         "count": {
           "default": "calendar",
-          "description": "Issue 257: `working` counts days on the client's working days (`org.calendar`, holidays\nskipped) and is set by the worker; `calendar` counts every hour, as the engine does.",
+          "description": "Issue 257: `working` counts days on the client's working days (`org.calendar`, holidays\nskipped) and is set by the worker; `calendar` counts every hour, as the engine does. A reminder,\nan escalation or `on_breach` may have its own.",
           "enum": [
             "calendar",
             "working"
@@ -7632,6 +7745,15 @@
           "default": true,
           "description": "False: nobody may ask a colleague to help with this step (#232).",
           "type": "boolean"
+        },
+        "not_done_by": {
+          "default": [],
+          "description": "Earlier steps of the flow whose doers may not do this one (issue 504), e.g. the checklist a\nverdict is on: whoever submitted one of them in this case can't take the step or be given it.\nAn approval keeps its task's doer out by itself (`Approval.allow_self`).",
+          "items": {
+            "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+            "type": "string"
+          },
+          "type": "array"
         },
         "draft_visible_to": {
           "default": "holder",

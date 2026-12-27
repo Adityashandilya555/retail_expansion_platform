@@ -97,6 +97,7 @@ from zm_schema.semantics import (
     duration_seconds,
     skips_unruled,
     sla_at,
+    sla_later,
     sla_offset,
     stage_fills,
     stage_items,
@@ -900,18 +901,16 @@ class _Compiler:
         for i, e in enumerate(escalate):
             eid, (kind, who) = f"{tid}_esc{i}", targets[i]
             # a working-day one's index is in its seconds: all the worker can tell it by
-            when = f"{DORMANT}T{i}S" if sla.count == "working" else sla_timer(sla, e, self.calendar)
+            when = f"{DORMANT}T{i}S" if sla.set_by_worker(e) else sla_timer(sla, e, self.calendar)
             if e.action == "reassign":
                 # the task is the target's alone: no assignee, and none of the links it has by
                 # then (its own groups, and what escalations before this one added) can claim it
                 timeouts.append((eid, when, UNASSIGN))
-                dated, mine = sla_offset(sla, e)
                 gone = [("group", g) for g in groups] + [
                     targets[j]
                     for j, other in enumerate(escalate)
-                    # one counted from the other start may come first: dropped to be sure
-                    if j != i
-                    and (sla_offset(sla, other)[0] != dated or sla_offset(sla, other)[1] <= mine)
+                    # one that may come first, from the other start say: dropped to be sure
+                    if j != i and not sla_later(sla, other, e)
                 ]
                 links = [x for k, x in enumerate(gone) if x != (kind, who) and x not in gone[:k]]
                 for k, (gk, g) in enumerate(links):
@@ -2474,8 +2473,8 @@ def day_end(due: DueField, cal: Calendar) -> str:
 def sla_timer(sla: Sla, x: Escalation | Breach, cal: Calendar) -> str:
     """When `x` happens, as the engine times it: a duration from the task's creation, an
     expression that reads the due date's field (issue 514; dormant while that is empty), or
-    dormant for `count: working`."""
-    if sla.count == "working":
+    dormant when working days decide it."""
+    if sla.set_by_worker(x):
         return DORMANT
     dated, seconds = sla_offset(sla, x)
     if dated:

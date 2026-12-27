@@ -29,6 +29,7 @@ import { FlowMap } from "../blocks/flow_map/lazy";
 import { KpiStrip } from "../blocks/kpi_strip/Block";
 import kpiStripManifest from "../blocks/kpi_strip/manifest.json";
 import kpiStripManifestV2 from "../blocks/kpi_strip/manifest.v2.json";
+import kpiStripManifestV3 from "../blocks/kpi_strip/manifest.v3.json";
 import { StagePipeline } from "../blocks/stage_pipeline/Block";
 import stagePipelineManifest from "../blocks/stage_pipeline/manifest.json";
 import { TaskInbox } from "../blocks/task_inbox/Block";
@@ -76,8 +77,8 @@ export type LayoutManifest = {
 };
 /** Only non-empty regions are passed. */
 /** `regions`: each non-empty region drawn; `placed`: the names of the blocks in each, in order (the case layout opens
- * the tab holding `case_comments` when a link names a comment). */
-export type LayoutProps = { regions: Partial<Record<string, ReactNode>>; placed?: Partial<Record<string, string[]>> };
+ * the tab holding `case_comments` when a link names a comment); `tabs`: the page's own order and names of its tabs. */
+export type LayoutProps = { regions: Partial<Record<string, ReactNode>>; placed?: Partial<Record<string, string[]>>; tabs?: UiPage["tabs"] };
 export type LayoutEntry = { manifest: LayoutManifest; Layout: ComponentType<LayoutProps> };
 
 /** Every block the shell can draw (task_inbox #30; the case blocks #92; kpi_strip, case_activity #94; batch 2, S2-12). */
@@ -101,8 +102,12 @@ export const blocks: BlockRegistry = {
   case_tasks: { 1: { manifest: caseTasksManifest, Block: CaseTasks }, 2: { manifest: caseTasksManifestV2, Block: CaseTasks } },
   case_activity: { 1: { manifest: caseActivityManifest, Block: CaseActivity } },
   case_comments: { 1: { manifest: caseCommentsManifest, Block: CaseComments } },
-  // v2 adds `view: cards` (S3-40)
-  kpi_strip: { 1: { manifest: kpiStripManifest, Block: KpiStrip }, 2: { manifest: kpiStripManifestV2, Block: KpiStrip } },
+  // v2 adds `view: cards` (S3-40), v3 `title` and up to 8 tiles (issue 459)
+  kpi_strip: {
+    1: { manifest: kpiStripManifest, Block: KpiStrip },
+    2: { manifest: kpiStripManifestV2, Block: KpiStrip },
+    3: { manifest: kpiStripManifestV3, Block: KpiStrip },
+  },
   // batch 2 (S2-12)
   stage_pipeline: { 1: { manifest: stagePipelineManifest, Block: StagePipeline } },
   flow_map: { 1: { manifest: flowMapManifest, Block: FlowMap } },

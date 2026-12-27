@@ -543,7 +543,8 @@ class FieldCondition(_Model):
     op: Op
     value: Number | StrictStr | list[Number] | list[StrictStr] | FieldRef | None = None
     """A literal, a list (`between`: [low, high]; `in`, `not_in`, `contains_any`,
-    `contains_all`: option ids) or `{field}`; absent for the `is_*` ops."""
+    `contains_all`: option ids) or `{field}`, a field of its kind: a number, a date, a text (`eq`,
+    `ne`) or a select with the same options (`eq`, `ne`); absent for the `is_*` ops."""
     if_empty: Emptiness | AskEmpty | None = None
     """What a comparison answers when a field it reads is empty (issue 492): `no_match` (null
     too, but then the draft warns when the field may be empty), `match`, or `{ask}`: a person
@@ -889,6 +890,9 @@ class _SlaTime(_SlaModel):
     """How long before the due date."""
     from_: Literal["due", "created"] = Field(default="due", alias="from")
     """`due`: the task's due date, and it moves with it. `created`: when the task opened."""
+    count: Literal["calendar", "working"] | None = None
+    """Issue 518: what the days of `after` or `before` count, as the SLA's `count`; unset: as that
+    says. The due date it may count from keeps the SLA's own."""
 
     @model_validator(mode="after")
     def _one_time(self) -> Self:
@@ -953,7 +957,16 @@ class Sla(_SlaModel):
     on_breach: Breach | None = None
     count: Literal["calendar", "working"] = "calendar"
     """Issue 257: `working` counts days on the client's working days (`org.calendar`, holidays
-    skipped) and is set by the worker; `calendar` counts every hour, as the engine does."""
+    skipped) and is set by the worker; `calendar` counts every hour, as the engine does. A reminder,
+    an escalation or `on_breach` may have its own."""
+
+    def counts(self, x: _SlaTime) -> Literal["calendar", "working"]:
+        return x.count or self.count
+
+    def set_by_worker(self, x: _SlaTime) -> bool:
+        """Whether working days decide when `x` happens, its own or its due date's: the engine
+        can't time it."""
+        return "working" in (self.counts(x), self.count if x.from_ == "due" else None)
 
     @property
     def reminders(self) -> list[Reminder]:
@@ -1159,6 +1172,10 @@ class Task(_Model):
     """None: Operaton's default, 50 (#250)."""
     delegable: bool = True
     """False: nobody may ask a colleague to help with this step (#232)."""
+    not_done_by: list[Id] = []
+    """Earlier steps of the flow whose doers may not do this one (issue 504), e.g. the checklist a
+    verdict is on: whoever submitted one of them in this case can't take the step or be given it.
+    An approval keeps its task's doer out by itself (`Approval.allow_self`)."""
     draft_visible_to: Literal["holder", "holder_and_supervisors", "step_group"] = "holder"
     """Who sees the answers saved but not submitted yet (issue 478): `holder` only whoever holds the
     step, `holder_and_supervisors` also those who may reassign it, `step_group` also the people the
@@ -1862,6 +1879,10 @@ StageEntry = Annotated[
 class CaseCode(_Model):
     pattern: Annotated[str, StringConstraints(pattern=r"\{seq:[1-9]\}")]
     """e.g. `MX-{seq:4}`; must contain `{seq:N}`."""
+    field: str | None = None
+    """A field whose value is the case's business code, e.g. its CA code (issue 482): it shows
+    beside the case code once it is filled, and an event or a link finds the case by either. A
+    `unique` rule on that field alone, which refuses clashes, keeps two cases from sharing one."""
 
 
 class Start(_Model):
@@ -2356,6 +2377,15 @@ class NavItem(_Model):
     """`"<dept>"` (any level), `"<dept>:<n>"` (level n or above), or `"*"` for everyone (#56)."""
 
 
+class PageTab(_Model):
+    region: str
+    """A region of the page's layout, `header` aside. Links name the tab by it (`?tab=`)."""
+    label: (
+        Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=30)] | None
+    ) = None
+    """The tab's name; absent: the region's own ("Tasks")."""
+
+
 class Page(_Model):
     key: Id
     layout: Annotated[str, StringConstraints(min_length=1)]
@@ -2365,6 +2395,10 @@ class Page(_Model):
     visible_to: Audience | None = Field(default=None, min_length=1)
     """Who may open the page (#56), as a nav item's; absent = whoever its nav items show to."""
     regions: dict[str, list[BlockRef]] = {}
+    tabs: list[PageTab] | None = Field(default=None, min_length=1, exclude_if=lambda v: v is None)
+    """A `case` page's tabs in order (issue 464); one left out comes after these, under its own
+    name, and one whose region has no block isn't shown. Absent: the layout's own. Left out of a
+    dump when unset, so a page without it keeps its release's digest."""
 
 
 AssetKey = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9-]{0,63}\.(svg|png|webp)$")]
@@ -2532,7 +2566,7 @@ class EventDef(_Model):
     label: Text
     """What people see, e.g. "Vendor signed"."""
     case_code_from: EventPath
-    """Where the case code is in the payload."""
+    """Where the case code is in the payload; its business code (`case_code.field`) finds it too."""
     sets: list[EventSet] = []
     """Values it fills, saved as a submission by the system user."""
 

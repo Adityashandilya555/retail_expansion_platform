@@ -72,7 +72,7 @@ export function Holidays() {
     <Stack gap="md">
       <PageHeader
         title="Holidays"
-        description={`Days nobody works. Deadlines counted in working days skip them and the weekly days off${found.data ? `, in ${found.data.timezone} time` : ""}. A deadline already set keeps its date.`}
+        description={`Days nobody works. Deadlines counted in working days skip them and the weekly days off${found.data ? `, in ${found.data.timezone} time` : ""}. Open deadlines move within a few minutes; one that has passed stays.`}
       />
       <form onSubmit={(e) => void add(e)}>
         <Group gap="sm" align="flex-start">

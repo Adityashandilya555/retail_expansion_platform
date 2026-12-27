@@ -56,6 +56,7 @@ SETTINGS: dict[str, Callable[[dict[str, Any]], Any]] = {
     "a stage's sla_days": lambda d: flow(d)["stages"][0].update(sla_days=5),
     "a reminder": lambda d: task(d)["sla"].update(remind=["P1D"]),
     "if_all_barred": lambda d: task(d)["approval"].update(if_all_barred="allow_with_reason"),
+    "not_done_by": lambda d: flow(d)["stages"][1]["tasks"][0].update(not_done_by=[task(d)["id"]]),
 }
 
 
@@ -67,6 +68,16 @@ def test_changing_only_this_setting_is_a_new_release(name: str) -> None:
     after = compile(migrate(raw), "t")
     assert after.bpmn == before.bpmn and after.forms == before.forms  # only the document differs
     assert after.digest() != before.digest()
+
+
+def test_changing_only_the_business_code_is_a_new_release() -> None:
+    """Issue 482; apart from the others, since the field needs its unique rule first."""
+    raw = base()
+    SETTINGS["unique"](raw)
+    before = compile(migrate(raw), "t")
+    flow(raw)["case_code"]["field"] = "site_name"
+    after = compile(migrate(raw), "t")
+    assert after.bpmn == before.bpmn and after.digest() != before.digest()
 
 
 def test_what_publish_writes_and_the_brief_are_no_change() -> None:

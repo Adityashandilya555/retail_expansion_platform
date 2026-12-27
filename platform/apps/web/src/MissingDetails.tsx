@@ -49,7 +49,7 @@ export default function MissingDetailsPage() {
   return (
     <Stack maw={760}>
       <PageHeader
-        title={`Missing details · ${r.case_code}`}
+        title={`Missing details · ${[r.case_code, r.business_code].filter(Boolean).join(" · ")}`}
         description={`Release v${r.release_version} needs ${fieldList(r)} for this site. Its ${r.step_name} step is behind it, so it is asked here.`}
       />
       <Group gap="xs">
@@ -165,6 +165,11 @@ export function MissingDetails() {
                     <Anchor component={Link} to={`/app/cases/${encodeURIComponent(l.request.case_code)}`} size="sm">
                       {l.request.case_code}
                     </Anchor>{" "}
+                    {l.request.business_code && (
+                      <Text span size="xs" c="dimmed" fw={400}>
+                        {l.request.business_code}{" "}
+                      </Text>
+                    )}
                     {fieldList(l.request)}
                   </Text>
                   <Text size="xs" c="dimmed">

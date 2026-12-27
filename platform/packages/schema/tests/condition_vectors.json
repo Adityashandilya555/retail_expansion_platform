@@ -70,6 +70,14 @@
     },
     "pick": {
       "type": "lookup"
+    },
+    "old_city": {
+      "type": "select",
+      "options": [
+        "mumbai",
+        "delhi",
+        "pune"
+      ]
     }
   },
   "levels": {
@@ -2354,6 +2362,175 @@
       },
       "values": {
         "capex": []
+      },
+      "expected": false
+    },
+    {
+      "name": "choices differ",
+      "condition": {
+        "field": "city",
+        "op": "ne",
+        "value": {
+          "field": "old_city"
+        }
+      },
+      "values": {
+        "city": "pune",
+        "old_city": "delhi"
+      },
+      "expected": true
+    },
+    {
+      "name": "choices the same",
+      "condition": {
+        "field": "city",
+        "op": "ne",
+        "value": {
+          "field": "old_city"
+        }
+      },
+      "values": {
+        "city": "pune",
+        "old_city": "pune"
+      },
+      "expected": false
+    },
+    {
+      "name": "choices equal",
+      "condition": {
+        "field": "city",
+        "op": "eq",
+        "value": {
+          "field": "old_city"
+        }
+      },
+      "values": {
+        "city": "pune",
+        "old_city": "pune"
+      },
+      "expected": true
+    },
+    {
+      "name": "choices not equal",
+      "condition": {
+        "field": "city",
+        "op": "eq",
+        "value": {
+          "field": "old_city"
+        }
+      },
+      "values": {
+        "city": "pune",
+        "old_city": "delhi"
+      },
+      "expected": false
+    },
+    {
+      "name": "a choice against an unset one is not a change",
+      "condition": {
+        "field": "city",
+        "op": "ne",
+        "value": {
+          "field": "old_city"
+        }
+      },
+      "values": {
+        "city": "pune",
+        "old_city": null
+      },
+      "expected": false
+    },
+    {
+      "name": "an unset choice against one is not a change",
+      "condition": {
+        "field": "city",
+        "op": "ne",
+        "value": {
+          "field": "old_city"
+        }
+      },
+      "values": {
+        "city": null,
+        "old_city": "pune"
+      },
+      "expected": false
+    },
+    {
+      "name": "two unset choices are not equal",
+      "condition": {
+        "field": "city",
+        "op": "eq",
+        "value": {
+          "field": "old_city"
+        }
+      },
+      "values": {
+        "city": null,
+        "old_city": null
+      },
+      "expected": false
+    },
+    {
+      "name": "an empty text choice is unset",
+      "condition": {
+        "field": "city",
+        "op": "ne",
+        "value": {
+          "field": "old_city"
+        }
+      },
+      "values": {
+        "city": "pune",
+        "old_city": ""
+      },
+      "expected": false
+    },
+    {
+      "name": "not of equal choices holds when one is unset",
+      "condition": {
+        "not": {
+          "field": "city",
+          "op": "eq",
+          "value": {
+            "field": "old_city"
+          }
+        }
+      },
+      "values": {
+        "city": "pune",
+        "old_city": null
+      },
+      "expected": true
+    },
+    {
+      "name": "choices differ, empty matches, other unset",
+      "condition": {
+        "field": "city",
+        "op": "ne",
+        "value": {
+          "field": "old_city"
+        },
+        "if_empty": "match"
+      },
+      "values": {
+        "city": "pune",
+        "old_city": null
+      },
+      "expected": true
+    },
+    {
+      "name": "choices differ, empty matches, both set the same",
+      "condition": {
+        "field": "city",
+        "op": "ne",
+        "value": {
+          "field": "old_city"
+        },
+        "if_empty": "match"
+      },
+      "values": {
+        "city": "pune",
+        "old_city": "pune"
       },
       "expected": false
     }

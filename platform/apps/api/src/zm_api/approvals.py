@@ -16,7 +16,7 @@ from uuid import UUID
 from zm_api.errors import FieldError, FormInvalid
 from zm_schema import approvals as policy
 from zm_schema import flat_stages
-from zm_schema.blocks import stage_steps, tasks_in
+from zm_schema.blocks import blocks_in, stage_steps, tasks_in
 
 SEND_BACK = "send_back"
 SEND_BACK_TO = "send_back__"
@@ -79,6 +79,39 @@ def step_of(workflow: Mapping[str, Any], task_def_key: str) -> Step | None:
             roles = {r["key"]: r["name"] for r in workflow["org"].get("roles") or []}
             return Step(t, stage_tasks, ids, rules, roles) if task_def_key in ids else None
     return None
+
+
+def kept_apart(workflow: Mapping[str, Any], task_def_key: str) -> list[dict[str, Any]]:
+    """The steps whose doers may not do the task (`not_done_by`, issue 504); none for an approval's
+    step, which has its own separation of duties."""
+    sent = [b["step"] for f in workflow.get("flows", []) for b in f.get("broadcasts") or []]
+    steps = {t["id"]: t for t in [*(t for t, _ in _tasks(workflow)), *sent]}
+    return [steps[k] for k in steps.get(task_def_key, {}).get("not_done_by") or [] if k in steps]
+
+
+def standing_on(
+    workflow: Mapping[str, Any], flow_key: str, task_def_key: str
+) -> list[tuple[str, dict[str, Any], bool]]:
+    """The steps of the flow's other stages that are `not_done_by` whoever does the task, each with
+    its stage's key and whether it is done for each item of a list. Reopened on its own, the task
+    comes after such a step, which may not come again (`tasks._barred`); one of the task's own
+    stage always does. A sub-flow's isn't told."""
+    flow = next((f for f in workflow.get("flows", []) if f["key"] == flow_key), {})
+    out = []
+    for stage in flow.get("stages", []):
+        if "use" in stage:
+            continue
+        found = list(tasks_in(stage_steps(stage)))
+        if any(t["id"] == task_def_key for t in found):
+            continue
+        loops = [b for b in blocks_in(stage_steps(stage)) if "for_each" in b]
+        looped = {t["id"] for t in tasks_in(loops)}
+        out += [
+            (stage["key"], t, t["id"] in looped)
+            for t in found
+            if task_def_key in (t.get("not_done_by") or [])
+        ]
+    return out
 
 
 def _button(

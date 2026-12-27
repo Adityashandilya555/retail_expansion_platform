@@ -1,5 +1,6 @@
 """Golden files: set ZM_UPDATE_GOLDEN=1 to rewrite them after an intended change."""
 
+import copy
 import json
 import os
 from pathlib import Path
@@ -220,3 +221,58 @@ def test_working_day_sla_timers_are_dormant() -> None:
     assert 'operaton:dueDate="P3650D"' in text
     for kept in ('id="bd_small_esc0"', 'id="bd_small_esc1"', 'id="bd_small_breach"'):
         assert kept in text
+
+
+def test_only_what_working_days_decide_is_dormant() -> None:
+    """Issue 518: each part by the days it counts, or that the due date it counts from does. One the
+    engine times has its own duration, and an escalation keeps its index."""
+    fixture = json.loads((Path(__file__).parent / "fixtures" / "every_construct.json").read_text())
+
+    def compiled(**sla: Any) -> str:
+        raw = copy.deepcopy(fixture)
+        tasks = raw["flows"][0]["stages"][0]["tasks"]
+        next(t for t in tasks if t["id"] == "bd_small")["sla"] = sla
+        return compile(doc(raw), "ec").bpmn["zm_ec__every__bd.bpmn"].decode()
+
+    def up(after: str, **more: str) -> dict[str, str]:
+        return {"after": after, "from": "due", "to": "initiator", **more}
+
+    late = {"after": "P9D", "from": "due", "do": "close_case"}
+    text = compiled(due="P30D", escalate=[up("P1D"), up("P2D", count="working")], on_breach=late)
+    assert 'operaton:dueDate="P30D"' in text
+    for timer in ("P31D", "P3650DT1S", "P39D"):
+        assert text.count(f"<bpmn:timeDuration>{timer}</bpmn:timeDuration>") == 1, timer
+    assert "P3650DT0S" not in text
+
+    text = compiled(
+        due="P5D",
+        count="working",
+        escalate=[up("P1D", count="calendar"), up("P2D", count="calendar") | {"from": "created"}],
+        on_breach=late | {"count": "calendar"},
+    )
+    assert 'operaton:dueDate="P3650D"' in text
+    for timer in ("P3650DT0S", "P2D", "P3650D"):  # only one counts from the opening
+        assert text.count(f"<bpmn:timeDuration>{timer}</bpmn:timeDuration>") == 1, timer
+
+
+def test_a_reassign_takes_the_step_from_whoever_may_have_got_it_before() -> None:
+    """Issue 518: five working days may come before or after six others, seven can't come before
+    six."""
+    fixture = json.loads((Path(__file__).parent / "fixtures" / "every_construct.json").read_text())
+    tasks = fixture["flows"][0]["stages"][0]["tasks"]
+    task = next(t for t in tasks if t["id"] == "bd_small")
+    for days, dropped in (("P5D", True), ("P7D", False)):
+        task["sla"] = {
+            "due": "P30D",
+            "escalate": [
+                {"after": days, "from": "due", "to": "initiator", "count": "working"},
+                {
+                    "after": "P6D",
+                    "from": "due",
+                    "to": {"department": "bd", "level": 2},
+                    "action": "reassign",
+                },
+            ],
+        }
+        text = compile(doc(fixture), "ec").bpmn["zm_ec__every__bd.bpmn"].decode()
+        assert ("deleteCandidateUser(initiator)" in text) is dropped, days

@@ -1432,6 +1432,115 @@ def test_counting_from_due_needs_a_due(minimal: dict[str, Any]) -> None:
     assert validate(minimal) == []
 
 
+# ── issue 518: a part may count other days than its deadline ──
+
+
+def test_a_part_counts_its_own_days(minimal: dict[str, Any]) -> None:
+    minimal["schema_version"] = 9
+    minimal["org"]["calendar"] = {"weekly_off": ["sat", "sun"]}
+    base = "flows[0].stages[0].tasks[0].sla"
+    sla = _task(minimal)["sla"] = {
+        "due": "P30D",
+        "remind": ["P1W", {"before": "P5D", "count": "working"}],
+        "escalate": [{"before": "P3D", "to": "initiator", "count": "working"}],
+        "on_breach": {"after": "P1W", "do": "close_case"},
+    }
+    assert validate(minimal) == []
+    # weeks are refused where working days are counted, and only there
+    sla["remind"][1]["before"] = sla["escalate"][0]["before"] = "P1W"
+    assert [e.path for e in validate(minimal)] == [
+        f"{base}.remind[1].before",
+        f"{base}.escalate[0].before",
+    ]
+    _task(minimal)["sla"] = {
+        "due": "P5D",
+        "count": "working",
+        "remind": [{"before": "P1W", "count": "calendar"}],
+    }
+    assert validate(minimal) == []
+
+
+@pytest.mark.parametrize(
+    ("due", "count", "before", "fits"),
+    [
+        ("P7D", "calendar", "P5D", True),  # five working days are a week, whichever they are
+        ("P6D", "calendar", "P5D", False),
+        ("P3D", "calendar", "P1D", True),  # from a Monday back to the Friday
+        ("P2D", "calendar", "P1D", False),
+        ("P5D", "working", "P5D", True),  # opened on a Sunday, due that Friday
+        ("P5D", "working", "P6D", False),
+        ("P5D", "working", "P7D", False),
+        ("P6D", "working", "P8D", True),
+        ("P6D", "working", "P9D", False),
+        ("P10D", "working", "P12D", True),
+        ("P10D", "working", "P13D", False),
+        ("P15D", "working", "P19D", True),
+        ("P15D", "working", "P20D", False),
+        ("P4D", "working", "P4D", True),  # Monday to Friday
+        ("P4D", "working", "P5D", False),
+    ],
+)
+def test_nothing_of_other_days_falls_before_the_opening(
+    minimal: dict[str, Any], due: str, count: str, before: str, fits: bool
+) -> None:
+    minimal["schema_version"] = 9
+    minimal["org"]["calendar"] = {"weekly_off": ["sat", "sun"]}
+    other = "calendar" if count == "working" else "working"
+    late = {"before": before, "do": "close_case", "count": other}
+    _task(minimal)["sla"] = {"due": due, "count": count, "on_breach": late}
+    assert [e.path for e in validate(minimal)] == (
+        [] if fits else ["flows[0].stages[0].tasks[0].sla.on_breach"]
+    )
+
+
+def test_working_days_on_both_sides_fall_before_an_opening_on_a_day_off(
+    minimal: dict[str, Any],
+) -> None:
+    """Opened on a Sunday: due on Monday night, a working day before which is Friday's."""
+    minimal["schema_version"] = 9
+    late = {"before": "P1D", "do": "close_case"}
+    sla = _task(minimal)["sla"] = {"due": "P1DT12H", "count": "working", "on_breach": late}
+    for off, due, fits in (
+        (["sat", "sun"], "P1DT12H", False),
+        (["sat", "sun"], "P1D", False),
+        (["sat", "sun"], "P2D", True),
+        ([], "P1DT12H", True),
+        ([], "P1D", True),
+    ):
+        minimal["org"]["calendar"] = {"weekly_off": off}
+        sla["due"] = due
+        found = [e.path for e in validate(minimal)]
+        assert found == ([] if fits else ["flows[0].stages[0].tasks[0].sla.on_breach"]), (off, due)
+
+
+@pytest.mark.parametrize(
+    ("due", "tell", "end", "never"),
+    [
+        ("P30D", {"after": "P2D", "count": "working"}, {"after": "PT0S"}, True),
+        ("P30D", {"after": "P3D", "count": "working"}, {"after": "P2D"}, True),
+        # which comes first depends on the days off
+        ("P30D", {"after": "P6D"}, {"after": "P5D", "count": "working"}, False),
+        ("P30D", {"after": "P2D", "count": "working"}, {"after": "P2D"}, False),
+        # from the same due date, however many days off come before it
+        ("P30D", {"after": "P3D", "count": "working"}, {"after": "P2D", "count": "working"}, True),
+        ("P30D", {"before": "P2D", "count": "working"}, {"before": "P1D"}, False),
+        ("P30D", {"before": "P1D"}, {"before": "P2D", "count": "working"}, True),
+        ("P2D", {"after": "P5D", "count": "working"}, {"after": "P4D", "from": "created"}, True),
+    ],
+)
+def test_what_surely_comes_after_the_end_never_happens(
+    minimal: dict[str, Any], due: str, tell: dict[str, Any], end: dict[str, Any], never: bool
+) -> None:
+    minimal["schema_version"] = 9
+    _task(minimal)["sla"] = {
+        "due": due,
+        "escalate": [{**tell, "to": "initiator", "action": "notify"}],
+        "on_breach": {**end, "do": "close_case"},
+    }
+    said = [e.message for e in validate(minimal)]
+    assert said == (["never happens: on_breach ends the step by then"] if never else [])
+
+
 # ── issue 519: each approval step its own deadline ──
 
 CHAIN = "flows[0].stages[0].tasks[0].approval.chain"
