@@ -2,6 +2,7 @@
 manifests (catalogue.json, #37) when the draft validates. test_tools runs a row per tool; these
 are the acceptance criteria and the refusals, on the Matrix Retail draft held in memory."""
 
+import asyncio
 import json
 import re
 from types import SimpleNamespace
@@ -11,7 +12,7 @@ import pytest
 from zm_api.agent import tools
 
 from ..test_publish_unit import matrix_retail
-from .test_tools import ARGS, Doc, call, held, page, sent  # noqa: F401 (held: the fixture)
+from .test_tools import ARGS, OWNER, Doc, call, held, page, sent  # noqa: F401 (held: the fixture)
 
 INBOX = {
     "page": "home",
@@ -213,3 +214,53 @@ def test_an_empty_visible_to_is_refused_not_dropped(held: SimpleNamespace) -> No
     result = call(held, "set_page", sent("set_page", args))
     assert result["ok"] is False and "can't be empty" in str(result)
     assert held.doc == matrix_retail()
+
+
+def test_an_outside_assistant_puts_home_together_from_the_library(
+    held: SimpleNamespace,  # noqa: F811
+) -> None:
+    """The Home the page recipe describes, over /mcp and with nothing but what its tools answer:
+    the recipe with the blocks, the blocks' newest manifests, then one batch."""
+
+    def ask(tool: str, args: Doc) -> Doc:
+        result = asyncio.run(tools.call(held.ctx, OWNER, tool, args, via="mcp"))
+        assert result["ok"], result
+        return result
+
+    found = ask("list_blocks", {})
+    recipe = found["recipes"].partition("- Home ")[2].partition("\n- ")[0]
+    home = {
+        "hero": [("welcome_hero", {"start": True, "find": True, "tiles": [
+            {"kind": "open_cases"}, {"kind": "overdue"}, {"kind": "awaiting_me"},
+        ]})],
+        "main": [
+            ("task_inbox", {"scope": "mine", "view": "cards"}),
+            ("kpi_strip", {"view": "cards", "title": "Portfolio", "tiles": [
+                {"kind": "kpi", "kpi": "sites_launched", "card": "launches_against_plan"},
+                {"kind": "kpi", "kpi": "stage_days", "card": "days_in_stage"},
+            ]}),
+        ],
+        "aside": [("case_chart", {"design": "ranked", "by": "stage"}), ("activity_feed", {})],
+    }  # fmt: skip
+    goes_in = {b["name"]: b["goes_in"].get("standard", []) for b in found["data"]}
+    for region, blocks in home.items():
+        for block, props in blocks:
+            assert f"`{block}`" in recipe and region in goes_in[block]
+            taken = ask("get_block_manifest", {"block": block})["data"]["props"]["properties"]
+            assert props.keys() <= taken.keys(), block
+    at = {"key": "home", "layout": "standard", "department": None, "flow": None}
+    ops = [
+        *({"tool": "remove_block", "args": {"page": "home", "region": r, "index": 0}}
+          for r in ("hero", "main", "main", "aside")),
+        {"tool": "set_page", "args": {**at, "visible_to": None, "tabs": None,
+                                      "backdrop": {"kind": "light_rays"}}},
+        *({"tool": "place_block", "args": {"page": "home", "region": r, "block": b, "props": p}}
+          for r, blocks in home.items() for b, p in blocks),
+    ]  # fmt: skip
+    sha256 = ask("get_page", {"page": "home"})["draft_sha256"]
+    ask("apply_batch", {"draft_sha256": sha256, "label": "A new Home", "ops": ops})
+    drawn = page(held.doc, "home")
+    assert drawn["backdrop"]["kind"] == "light_rays"
+    for region, blocks in home.items():
+        assert [(b["block"], b["props"]) for b in drawn["regions"][region]] == blocks
+    assert [c["tool"] for c in held.log] == ["mcp:apply_batch"]  # one change, one undo

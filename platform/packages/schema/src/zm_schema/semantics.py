@@ -3921,6 +3921,11 @@ def semantic_errors(
                         f" doesn't take block '{ref.block}'",
                     )
                     continue
+                # case_search's one_line has one even when `behind` isn't sent
+                moves = "behind" in ref.props or ref.props.get("layout") == "one_line"
+                if page.backdrop and moves:
+                    msg = "the page has its own moving background (`backdrop`), and takes only one"
+                    err(join(bp, "props"), f"{on}: {msg}")
                 # A page names no block version: props any version takes pass (the shell draws the
                 # newest that takes them, PageRenderer's Slot); otherwise the newest one's errors.
                 if any(

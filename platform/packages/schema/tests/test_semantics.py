@@ -5,9 +5,9 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from zm_schema import WorkflowV1, group_id, validate
+from zm_schema import WorkflowV1, catalogue, group_id, validate
 from zm_schema.approvals import task_sla
-from zm_schema.models import Sla, Task
+from zm_schema.models import Backdrop, Sla, Task
 from zm_schema.semantics import breaches, roles_used, sla_at
 
 
@@ -1266,6 +1266,19 @@ def test_a_plan_is_a_date_of_a_count_and_a_scene_is_dithers(two_flows: dict[str,
         "kpis[2].plan": "a open KPI takes no 'plan'",
         "apps.pages[0].backdrop.scene": f"page '{page['key']}': only 'dither' takes a scene",
     }
+    page |= {"layout": "standard", "backdrop": {"kind": "light_rays"}}
+    moving = {"block": "welcome_hero", "props": {"behind": "ripple"}}
+    page["regions"] = {"hero": [moving]}
+    errors = {e.path: e.message for e in validate(two_flows)}
+    assert "takes only one" in errors["apps.pages[0].regions.hero[0].props"]
+
+
+def test_a_pages_backdrops_are_the_design_librarys() -> None:
+    hero = max(catalogue.load()["blocks"]["welcome_hero"].values(), key=lambda m: m["version"])
+    names = Backdrop.model_json_schema()["properties"]
+    of_hero = hero["props"]["properties"]
+    assert names["kind"]["enum"] == of_hero["behind"]["enum"]
+    assert names["scene"]["anyOf"][0]["enum"] == of_hero["pattern"]["enum"]
 
 
 def test_a_count_names_a_reason_and_a_value_its_flow_has(two_flows: dict[str, Any]) -> None:
