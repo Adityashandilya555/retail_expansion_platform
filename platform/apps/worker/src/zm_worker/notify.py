@@ -56,7 +56,7 @@ from zm_schema import approvals as policy
 from zm_schema import flat_stages, group_id, role_group
 from zm_schema.blocks import tasks_in
 from zm_schema.models import Escalation, Sla
-from zm_schema.semantics import sla_offset, watch_of_start
+from zm_schema.semantics import sla_later, sla_offset, watch_of_start
 from zm_worker import invites, reminders, working_days
 
 log = logging.getLogger("zm_worker.notify")
@@ -446,9 +446,10 @@ async def _fired(
     if len(fits) == 1:
         return fits[0]
     whole = Sla.model_validate(sla)
-    timed = [(sla_offset(whole, Escalation.model_validate(e)), e) for e in fits]
-    if len({dated for (dated, _), _ in timed}) == 1:  # else no order is certain: as listed
-        timed.sort(key=lambda t: t[0])
+    timed = [(Escalation.model_validate(e), e) for e in fits]
+    every = [x for x, _ in timed]
+    if len({sla_offset(whole, x)[0] for x in every}) == 1:  # else no order is certain: as listed
+        timed.sort(key=lambda t: sum(sla_later(whole, t[0], x) for x in every))
     before = (
         await conn.execute(
             text(

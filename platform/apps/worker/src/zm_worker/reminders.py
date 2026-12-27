@@ -197,7 +197,7 @@ async def missed(
     for i, e in enumerate(sla.escalate):
         at = working_days.moment(sla, e, opened, due, cal) if e.action == "notify" else None
         if at is not None and e.from_ == "created":
-            at = cals.later(at, opened, instance, sla, cal)
+            at = cals.later(at, opened, instance, sla.counts(e), cal)
         if at is not None and at <= ended:
             late.append(i)
     overdue = key in plan.overdue and due is not None and due <= ended
@@ -295,12 +295,12 @@ async def send(
         for r in sla.reminders:
             opens = working_days.moment(sla, r, opened, due, cal)
             if opens is not None and opened is not None and r.from_ == "created":
-                opens = cals.later(opens, opened, instance, sla, cal)
+                opens = cals.later(opens, opened, instance, sla.counts(r), cal)
             if opens is None or now < opens:
                 continue
             if due is not None and opens < due <= now:
                 continue  # meant for before the due date: too late to send
-            which = working_days.remind_key(r)
+            which = working_days.remind_key(sla, r)
             kind = f"remind:{which}"
             if due is None:
                 head, says = "Reminder", "is still open"
@@ -421,7 +421,7 @@ async def escalate_to_managers(ctx: ClientContext, now: datetime | None = None) 
             cal = await cals.of(plan, instance)
             at = working_days.moment(sla, e, opened, due, cal)
             if at is not None and e.from_ == "created":
-                at = cals.later(at, opened, instance, sla, cal)
+                at = cals.later(at, opened, instance, sla.counts(e), cal)
             if at is None or at > now:
                 continue
             kind = f"escalate_manager:{i}"
