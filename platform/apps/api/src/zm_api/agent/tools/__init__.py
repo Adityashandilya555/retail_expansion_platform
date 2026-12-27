@@ -18,11 +18,12 @@ an edit's `summary` is its change chip, and a done edit adds its `change_id` (th
 """
 
 import copy
+import itertools
 import json
 import logging
 import re
 from collections import Counter
-from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, dataclass
 from typing import Annotated, Any, Literal, NamedTuple, get_args
@@ -84,7 +85,16 @@ from zm_schema import (
 )
 from zm_schema import approvals as policy
 from zm_schema import rules as rule_tables
-from zm_schema.blocks import blocks_in, is_step, stage_steps, tasks_in, waiting_steps
+from zm_schema.blocks import (
+    blocks_in,
+    count_var,
+    is_step,
+    stage_steps,
+    steps_in,
+    sum_var,
+    tasks_in,
+    waiting_steps,
+)
 from zm_schema.conditions import (
     FieldLeaf,
     evaluate,
@@ -125,6 +135,7 @@ from zm_schema.models import (
     after_keys,
     after_words,
 )
+from zm_schema.semantics import reserved_names
 from zm_schema.session import object_unsettled, session
 from zm_schema.versioning import dated_slas, upgrade
 
@@ -851,7 +862,8 @@ class NewEvent(_Edit):
     label: str
     """What people see, e.g. "Vendor signed"."""
     case_code_from: str
-    """A dot path to the case code in the payload, e.g. `data.case_code`."""
+    """A dot path to the case code in the payload, e.g. `data.case_code`; the flow's business code
+    (`update_flow`) names the case too."""
     sets: list[EventSetIn] = []
     """The values it fills, each into a field of the draft; [] = none."""
 
@@ -900,6 +912,13 @@ class Delegable(_Edit):
     task: str
     delegable: bool
     """False: nobody may ask a colleague to help with this step."""
+
+
+class NotDoneBy(_Edit):
+    flow: str
+    task: str
+    steps: list[str]
+    """The earlier tasks whose doers may not do this one, replacing any it names; empty = none."""
 
 
 class DraftVisibility(_Edit):
@@ -1089,6 +1108,11 @@ class FlowChanges(_Edit):
     icon: Icon
     """As add_flow's."""
     case_code: str
+    business_code: str | None = None
+    """A text, number or computed field whose value is the case's own code in the client's business
+    ("CA code"): it shows beside the case code once filled, and events and links find the case by
+    it. It needs a `set_unique` rule on that field alone that refuses clashes. Null keeps it, "" is
+    none."""
 
 
 class FlowStart(_Edit):
@@ -1613,7 +1637,8 @@ class OptionIn(_Args):
 
 class NewField(_Edit):
     key: str
-    """Lowercase letters, digits and `_`, 2 to 41 characters; it never changes."""
+    """Lowercase letters, digits and `_`, 2 to 41 characters; it never changes. Not a name the
+    engine uses (`stage`, `empty`, `<stage>_result`, `<step>_outcome`, …): a refusal gives one."""
     type: FieldType
     """From list_field_types; a document field comes from add_document_slot."""
     label: str
@@ -2059,6 +2084,12 @@ class Batch(_Edit):
 
 class FlowName(_Args):
     flow: str
+
+
+class Undo(_Args):
+    change_id: int | None = None
+    """Which of your changes, by the `change_id` its edit answered; null: the last one made in
+    this conversation. Outside the console there is no conversation: it is required."""
 
 
 class ChangeCount(_Args):
@@ -2940,8 +2971,10 @@ def update_flow(doc: Doc, a: FlowChanges) -> Patch:
     patch: Patch = [
         {"op": "replace", "path": f"{at}/name", "value": a.name},
         {"op": "replace", "path": f"{at}/case_label", "value": a.case_label},
-        {"op": "replace", "path": f"{at}/case_code", "value": {"pattern": a.case_code}},
     ]
+    field = flow["case_code"].get("field") if a.business_code is None else a.business_code
+    code = {"pattern": a.case_code, **({"field": field} if field else {})}
+    patch.append({"op": "replace", "path": f"{at}/case_code", "value": code})
     if plural := _plural(a.case_label, a.case_label_plural):
         patch.append({"op": "add", "path": f"{at}/case_label_plural", **_value(plural)})
     elif "case_label_plural" in flow:
@@ -3307,6 +3340,11 @@ def set_delegable(doc: Doc, a: Delegable) -> Patch:
     if a.delegable:  # the default: the member goes
         return [{"op": "remove", "path": f"{at}/delegable"}] if "delegable" in task else []
     return [{"op": "add", "path": f"{at}/delegable", "value": False}]
+
+
+def set_not_done_by(doc: Doc, a: NotDoneBy) -> Patch:
+    at, task = _task_of(doc, a.flow, a.task)
+    return _set(at, task, {"not_done_by": list(dict.fromkeys(a.steps))})
 
 
 def set_draft_visibility(doc: Doc, a: DraftVisibility) -> Patch:
@@ -4987,6 +5025,7 @@ def overview(doc: Doc) -> Doc:
                 "case_label_plural": plural_label(f),
                 "icon": flow_icon(f),
                 "case_code": f["case_code"]["pattern"],
+                **({"business_code": of} if (of := f["case_code"].get("field")) else {}),
                 "starters": [
                     f"{p['department']} L{p['level']}{'+' if p.get('or_above') else ''}"
                     if "department" in p
@@ -5139,12 +5178,33 @@ async def get_flow(ctx: ClientContext, a: FlowName) -> Result:
 async def list_changes(ctx: ClientContext, a: ChangeCount) -> Result:
     async with ctx.db.connect() as conn:
         found = await drafts.changes(conn, a.limit)
-    keep = {"id", "at", "tool", "summary", "author_owner_id", "undoes"}
+    keep = {"id", "at", "tool", "summary", "author_owner_id", "conversation_id", "undoes"}
     return _ok("Changes, newest first", [c.model_dump(mode="json", include=keep) for c in found])
 
 
-async def undo_change(ctx: ClientContext, author: UUID, _: NoArgs) -> Result:
-    change = await drafts.undo(ctx, author, own_only=True)
+class By(NamedTuple):
+    """Where a call comes from: a console conversation, or an outside assistant (`mcp`)."""
+
+    conversation: UUID | None = None
+    via: str | None = None
+
+    def tool(self, name: str) -> str:
+        """How the change log names the tool."""
+        return f"{self.via}:{name}" if self.via else name
+
+
+SCRIPT = By()  # neither: the demo's reset
+
+
+async def undo_change(ctx: ClientContext, author: UUID, a: Undo, by: By) -> Result:
+    change = await drafts.undo(
+        ctx,
+        author,
+        own_only=True,
+        change_id=a.change_id,
+        conversation_id=by.conversation,
+        via=by.via,
+    )
     return {
         "ok": True,
         "summary": change.summary,
@@ -5174,7 +5234,7 @@ async def _template_of(ctx: ClientContext, key: str) -> tuple[Doc, bool]:
     raise NotFound(f"No template '{key}'")
 
 
-async def reset_draft(ctx: ClientContext, author: UUID, a: ResetDraft) -> Result:
+async def reset_draft(ctx: ClientContext, author: UUID, a: ResetDraft, by: By = SCRIPT) -> Result:
     if not a.confirmed:
         raise Conflict(
             "This replaces the whole draft. Ask the owner, then call again with confirmed: true"
@@ -5198,9 +5258,10 @@ async def reset_draft(ctx: ClientContext, author: UUID, a: ResetDraft) -> Result
     change = await drafts.apply_change(
         ctx,
         author,
-        "reset_draft",
+        by.tool("reset_draft"),
         [{"op": "replace", "path": "", "value": doc}],
         summary,
+        by.conversation,
         draft_sha256=a.draft_sha256,
     )
     if change is None:
@@ -5215,7 +5276,7 @@ async def reset_draft(ctx: ClientContext, author: UUID, a: ResetDraft) -> Result
     }
 
 
-async def import_fragment(ctx: ClientContext, author: UUID, a: ImportFragment) -> Result:
+async def import_fragment(ctx: ClientContext, author: UUID, a: ImportFragment, by: By) -> Result:
     s = a.source
     draft = (await _draft(ctx))[0]
     if s.draft:
@@ -5227,22 +5288,28 @@ async def import_fragment(ctx: ClientContext, author: UUID, a: ImportFragment) -
         src, name = await _release_of(ctx, s.client, s.version), f"{s.client} v{s.version}"
     src = _dated(src)  # its SLAs keep their timing in a draft of another schema version
     what = f"flow {a.pick.flow}" if a.pick.flow else f"stage {a.pick.stage.key}"  # type: ignore[union-attr]
-    first = fragments.plan(draft, src, a.pick, a.into, a.prefix)
+    first = fragments.plan(draft, src, a.pick, a.into, a.prefix, _taken_names(draft))
     detail = "added " + (", ".join(first.added) if first.added else "nothing else")
     if first.remaps:
         detail += "; renamed " + ", ".join(f"{k}→{v}" for k, v in first.remaps.items())
     if first.dropped:
         detail += "; dropped: " + ", ".join(first.dropped)
+    detail += _import_names(draft, drafts._apply(draft, first.patch))
     summary = f"Imported {what} from {name} into {a.into.flow}: {detail}"
+
+    def edit(doc: Doc) -> Patch:
+        source = src if s.draft is False else doc
+        found = fragments.plan(doc, source, a.pick, a.into, a.prefix, _taken_names(doc)).patch
+        _import_names(doc, drafts._apply(doc, found))  # again: the draft may have changed since
+        return with_object_views(doc, found)  # #351: a flow comes with its pages
+
     change = await drafts.apply_change(
         ctx,
         author,
-        "import_fragment",
-        lambda doc: with_object_views(  # #351: a flow comes with its pages
-            doc,
-            fragments.plan(doc, src if s.draft is False else doc, a.pick, a.into, a.prefix).patch,
-        ),
+        by.tool("import_fragment"),
+        edit,
         summary,
+        by.conversation,
         draft_sha256=a.draft_sha256,
     )
     if change is None:
@@ -5837,6 +5904,23 @@ async def _people_on_removed_levels(
     return ""
 
 
+async def nobody_left_behind(conn: AsyncConnection, before: Doc, after: Doc) -> None:
+    """Both checks above, for every department an undo takes away or shortens."""
+    if not before.get("org", {}).get("departments") or "departments" not in after.get("org", {}):
+        return  # a draft kept broken has none to compare
+    for key in [d["key"] for d in before["org"]["departments"]]:
+        kept = _ladder(after, key)
+        if not _ladder(before, key) - kept:
+            continue
+        counts, away = await _people_at(conn, key), _moves_away(after, key)
+        left = {n: c for n, c in counts.items() if c and n not in kept and not away(n)}
+        if left:
+            raise UnprocessableContent(
+                f"'{key}' still has {sum(left.values())} people at levels this would remove"
+                f" ({_per_level(left)}): move them first with move_department or renumber_levels"
+            )
+
+
 async def _department_move_note(
     _: ClientContext, conn: AsyncConnection, before: Doc, after: Doc, a: DepartmentMove
 ) -> str:
@@ -5896,7 +5980,7 @@ class Tool:
     explain: Callable[[Doc, Any], str] | None = None
     """Reads the draft the summary is about: what the change touches there. Appended to the
     summary (`<summary> (<explain>)`) when it says anything."""
-    act: Callable[[ClientContext, UUID, Any], Awaitable[Result]] | None = None
+    act: Callable[[ClientContext, UUID, Any, By], Awaitable[Result]] | None = None
     """An action that isn't a patch (undo)."""
     unused: Callable[[Doc, Doc, Any], None] | None = None
     """Whether what the edit removes is still in use: given the draft before the edit and the end
@@ -5947,8 +6031,8 @@ TOOLS: dict[str, Tool] = {
         read=get_flow,
     ),
     "list_changes": Tool(
-        "The draft's last changes, newest first: id, at, tool, summary, author_owner_id and"
-        " undoes.",
+        "The draft's last changes, newest first: id, at, tool, summary, author_owner_id,"
+        " conversation_id (null outside the console) and undoes.",
         ChangeCount,
         read=list_changes,
     ),
@@ -6341,7 +6425,7 @@ TOOLS: dict[str, Tool] = {
     ),
     "update_flow": Tool(
         "Set a flow's name, case label and its plural, icon and case code, all of them (start"
-        " from get_overview).",
+        " from get_overview), and the field that is its cases' business code.",
         FlowChanges,
         edit=update_flow,
         summary=lambda a: (
@@ -6666,6 +6750,19 @@ TOOLS: dict[str, Tool] = {
         Delegable,
         edit=set_delegable,
         summary=lambda a: f"Task {a.task} {'can' if a.delegable else 'cannot'} be delegated",
+        strict=False,
+    ),
+    "set_not_done_by": Tool(
+        "Keep whoever did certain earlier tasks of a case from doing one task (a verdict is not"
+        " given by whoever filled in the checklist). An approval keeps its task's doer out by"
+        " itself.",
+        NotDoneBy,
+        edit=set_not_done_by,
+        summary=lambda a: (
+            f"{a.task} is not done by whoever did {', '.join(a.steps)}"
+            if a.steps
+            else f"Anyone it is for may do {a.task}"
+        ),
         strict=False,
     ),
     "set_draft_visibility": Tool(
@@ -7034,9 +7131,11 @@ TOOLS: dict[str, Tool] = {
         strict=False,
     ),
     "undo_change": Tool(
-        "Undo your last change to the draft (as the console's Undo); refused when the last change"
-        " is someone else's.",
-        NoArgs,
+        "Undo one of your changes to the draft: the last one made in this conversation, or the one"
+        " `change_id` names (each edit answers its own). Changes made after it, in another session"
+        " or by someone else, stay; when one of them touched the same part or builds on it, the"
+        " undo is refused and names it.",
+        Undo,
         act=undo_change,
     ),
     "reset_draft": Tool(
@@ -7286,6 +7385,118 @@ def _patch_of(tool: Tool, doc: Doc, a: Any) -> Patch:
     return patch
 
 
+KEEPS_NAMES = {"load_template"}
+"""Edits that bring a whole document, whose fields keep the names they have."""
+
+
+def _engine_names(doc: Doc) -> dict[str, tuple[str, str] | None]:
+    """The `reserved_names` of a draft as it is stored: other parts of it may be broken still."""
+    units = [*doc.get("flows", []), *(doc.get("subflows") or {}).values()]
+    stages = [s for unit in units for s in unit.get("stages", []) if "key" in s]
+    steps = [t for s in stages for t in steps_in(stage_steps(s)) if "id" in t]
+    rules = (doc.get("rules") or {}).items()
+    return reserved_names(
+        [s["key"] for s in stages],
+        [t["id"] for t in steps if not is_step(t)],
+        [t["id"] for t in steps if "start_case" in t],
+        {k: [o["key"] for o in r.get("outputs", []) if "key" in o] for k, r in rules},
+    )
+
+
+def _taken_names(doc: Doc) -> dict[str, tuple[str, str] | None]:
+    """The names no new field may have: `_engine_names`, `sum`, which is a formula's own word, and
+    those a rule reads a line-items field's total and row count as. Validation doesn't refuse the
+    last until a rule reads one: a live release may have such a field."""
+    lists = [k for k, f in doc.get("fields", {}).items() if f.get("type") == "line_items"]
+    totals = {v: ("line-items field", k) for k in lists for v in (sum_var(k), count_var(k))}
+    return {"sum": None, **totals, **_engine_names(doc)}
+
+
+def _reserved(doc: Doc) -> set[str]:
+    """The fields whose name is taken. Not a hidden one: nothing new can read it, and it can be
+    neither renamed nor removed."""
+    names = _taken_names(doc)
+    return {k for k, f in doc.get("fields", {}).items() if k in names and not f.get("hidden")}
+
+
+def _newly_reserved(before: Doc, after: Doc) -> list[str]:
+    """The fields that have a taken name only after an edit (issue 485)."""
+    if all(before.get(k) == after.get(k) for k in ("fields", "flows", "subflows", "rules")):
+        return []
+    try:
+        return sorted(_reserved(after) - _reserved(before))
+    except (TypeError, AttributeError, KeyError):  # not a draft's shape: its validation says so
+        return []
+
+
+def _no_reserved(before: Doc, after: Doc) -> None:
+    """Issue 485: refuses an edit after which a field has a name the engine uses: a new field, or
+    one a new stage, step or rule table takes the name of. No rule could read it, which would show
+    only once one does, and a field's key never changes. One the draft had already may stay."""
+    new = _newly_reserved(before, after)
+    if not new:
+        return
+    name, names, fields = new[0], _taken_names(after), after["fields"]
+    whose = names[name]
+
+    def free(key: str, word: str, sets: Callable[[str], Iterable[str]], used: Any = ()) -> str:
+        """`<key>_<word>`, numbered while it is `used` or a name it `sets` is taken too; the key cut
+        so that a field may have the whole (41 characters)."""
+        ends = (f"_{word}{'' if n == 1 else n}" for n in itertools.count(1))
+        tries = (key[: 41 - len(end)] + end for end in ends)
+        return next(
+            k
+            for k in tries
+            if k not in used and not any(x in names or x in fields for x in sets(k))
+        )
+
+    if whose is None or name not in before.get("fields", {}):
+        sets = f"the engine sets for {whose[0]} '{whose[1]}'" if whose else "the engine uses itself"
+        raise Conflict(
+            f"'{name}' can't be a field's key: it is a name {sets}, so no rule could read the"
+            f" field. Use another, e.g. '{free(name, 'value', lambda k: [k])}'"
+        )
+    what, key = whose
+    made = [n for n, w in names.items() if w == whose]  # every name the thing gives
+    if what == "rule table" and key in (before.get("rules") or {}):  # it only gained an output
+        output, own = name[len(rule_tables.var(key, "")) :], after["rules"][key]["outputs"]
+        other = free(output, "value", lambda o: [rule_tables.var(key, o)], {o["key"] for o in own})
+        raise Conflict(
+            f"'{output}' can't be an output of the rule table '{key}': the engine sets '{name}'"
+            f" for it, which is a field, and no rule could read that field then. Use another key"
+            f" for the output, e.g. '{other}'"
+        )
+
+    def given(other: str) -> list[str]:
+        return [f"m_{other}" if n == f"m_{key}" else other + n[len(key) :] for n in made]
+
+    used = {w[1] for w in names.values() if w and w[0] == what} | set(after.get("rules") or {})
+    word = "items" if what == "line-items field" else what.split()[-1]
+    raise Conflict(
+        f"'{key}' can't be the key of a {what}: the engine sets '{name}' for it, which is a field,"
+        f" and no rule could read that field then. Use another, e.g."
+        f" '{free(key, word, given, used | set(fields))}'"
+    )
+
+
+def _import_names(before: Doc, after: Doc) -> str:
+    """Issue 485, of an import: 409 when a stage, step or rule table it brings takes the name of a
+    field the draft has, which another prefix settles; what to add to its summary for a field it
+    brings under a taken name, which keeps its name."""
+    names, had = _taken_names(after), before.get("fields", {})
+    new = _newly_reserved(before, after)
+    for name in new:
+        if name in had and (whose := names[name]):
+            raise Conflict(
+                f"The imported {whose[0]} would be '{whose[1]}', for which the engine sets"
+                f" '{name}': that is a field of this draft, and no rule could read it then. Pass"
+                " another prefix"
+            )
+    if not new:
+        return ""
+    return "; no rule can read these fields, whose names the engine uses: " + ", ".join(new)
+
+
 async def call(
     ctx: ClientContext,
     author: UUID,
@@ -7317,7 +7528,7 @@ async def _call(
     try:
         a = tool.args.model_validate(args)
         if tool.act is not None:
-            return await tool.act(ctx, author, a)
+            return await tool.act(ctx, author, a, By(conversation_id, via))
         if tool.read is not None:
             return await tool.read(ctx, a)
         # the draft as it is now; apply_change refuses it if another is there by then
@@ -7325,6 +7536,13 @@ async def _call(
         summary = tool.summary(_named(doc, a))
         if tool.explain is not None and (found := tool.explain(doc, a)):
             summary = f"{summary} ({found})"
+
+        def edit(doc: Doc) -> Patch:
+            patch = _patch_of(tool, doc, a)
+            if name not in KEEPS_NAMES:
+                _no_reserved(doc, drafts._apply(doc, patch))
+            return patch
+
         checked = [op for op in _ops_of(name, tool, a) if op.tool.check is not None]
         notes: list[str] = []
 
@@ -7340,15 +7558,13 @@ async def _call(
         if ctx.working is not None:
             if checked:  # nobody's people or cases are a working copy's to change
                 raise UnprocessableContent("This can't be changed here")
-            change = await ctx.working.apply(
-                name, lambda doc: _patch_of(tool, doc, a), summary, a.draft_sha256
-            )
+            change = await ctx.working.apply(name, edit, summary, a.draft_sha256)
         else:
             change = await drafts.apply_change(
                 ctx,
                 author,
                 f"{via}:{name}" if via else name,
-                lambda doc: _patch_of(tool, doc, a),
+                edit,
                 summary,
                 conversation_id,
                 change_request_id,

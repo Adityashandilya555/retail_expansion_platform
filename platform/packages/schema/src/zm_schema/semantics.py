@@ -138,7 +138,7 @@ from zm_schema.models import (
     enough_words,
 )
 from zm_schema.subflows import flat_stage_models
-from zm_schema.uniques import UNIQUE_TYPES
+from zm_schema.uniques import CODE_TYPES, UNIQUE_TYPES, keeps_codes
 
 EVENT_TYPES = {
     "text",
@@ -784,6 +784,46 @@ def roles_used(wf: WorkflowV1) -> dict[str, list[str]]:
 UNREADABLE_WHY = "is an EL word or a name the engine sets"
 
 
+def reserved_names(
+    stages: Iterable[str],
+    tasks: Iterable[str],
+    openers: Iterable[str],
+    rules: Mapping[str, Iterable[str]],
+) -> dict[str, tuple[str, str] | None]:
+    """What a field so named would read instead of its value: EL words and the engine's own
+    objects (None), and the variables the compiler sets, each with what it is set for (`stage`,
+    `step` or `rule table`, and its key). A field that no rule reads may have such a name.
+    `openers`: the steps that start a case (#223); `rules`: each rule table's output keys."""
+    out: dict[str, tuple[str, str] | None] = {}
+    for k in stages:
+        out |= dict.fromkeys((f"m_{k}", f"{k}_result"), ("stage", k))  # #216
+    for k in tasks:
+        out |= dict.fromkeys((f"{k}_outcome", f"{k}_comment"), ("step", k))
+    for k in openers:
+        sets = (f"{k}_{x}" for x in ("outcome", "comment", "child", "result"))
+        out |= dict.fromkeys(sets, ("step", k))
+    for k, outputs in rules.items():
+        out |= dict.fromkeys((rule_tables.var(k, o) for o in outputs), ("rule table", k))
+    return out | dict.fromkeys(UNREADABLE)
+
+
+def engine_names(doc: WorkflowV1) -> dict[str, tuple[str, str] | None]:
+    """The `reserved_names` of a document."""
+    stages = [s for unit in [*doc.flows, *doc.subflows.values()] for s in unit.stages]
+    real = [s for s in stages if isinstance(s, Stage)]  # sub-flow uses have no tasks
+    return reserved_names(
+        [s.key for s in stages],
+        [t.id for s in real for t, _, _ in stage_tasks(s, "")],
+        [
+            i.id
+            for s in real
+            for i, _, _ in stage_items(s.tasks, "", Place(()))
+            if isinstance(i, StartCaseStep)
+        ],
+        {k: [o.key for o in table.outputs] for k, table in doc.rules.items()},
+    )
+
+
 def empty_errors(doc: WorkflowV1) -> list[Error]:
     """Issue 536: each flow with no stage and each stage with no step. A draft may hold them while
     it is built; nothing that is compiled may, since a case would have nowhere to go."""
@@ -1190,7 +1230,7 @@ def semantic_errors(
         if not FIELD_KEY.fullmatch(key):
             err(p, f"field key '{key}' must match {FIELD_KEY.pattern}")
         elif key == "sum":  # a formula's own word: no formula could read a field named so
-            err(p, "'sum' is reserved: formulas use it")
+            err(p, "'sum' is reserved: formulas use it. Name it e.g. 'sum_value'")
         if (
             f.type in {"select", "multi_select", "checklist"}
             and not f.options
@@ -1535,9 +1575,7 @@ def semantic_errors(
         if isinstance(i, StartCaseStep)
     }
     outcomes_of |= {k: set(CASE_RESULTS) for k in waits}  # a set each: none is shared
-    # what a field so named would read instead of its value: EL words, the engine's own objects,
-    # and the variables the compiler sets (`m_<stage>`, `<task>_outcome`, `<task>_comment`)
-    unreadable = UNREADABLE | {f"m_{s.key}" for s in units_stages}
+    unreadable = engine_names(doc).keys()
     # issue 218: the fields filled inside the for-each being walked. Every item writes them to
     # the one case at once, so nothing inside may read them back (rules, show, assignees, SLAs)
     each_filled: set[str] = set()
@@ -1554,11 +1592,7 @@ def semantic_errors(
         )
 
     EACH_WHY = "is filled inside the for-each, and every item overwrites it"
-    unreadable |= {f"{t}_{x}" for t in outcomes_of for x in ("outcome", "comment")}
-    unreadable |= {f"{s.key}_result" for s in units_stages}  # #216
     all_stage_keys = {s.key for s in units_stages}
-    unreadable |= {f"{t}_{x}" for t in waits for x in ("child", "result")}
-    unreadable |= {rule_tables.var(k, o.key) for k, tb in doc.rules.items() for o in tb.outputs}
     if (cal := doc.org.calendar) is not None:  # issue 257
         if len(set(cal.weekly_off)) != len(cal.weekly_off):
             err("org.calendar.weekly_off", "each weekly off day once")
@@ -2091,6 +2125,57 @@ def semantic_errors(
         elif task.outcomes and all(o.to is not None for o in task.outcomes):
             to = ", ".join(dict.fromkeys(f"'{o.to}'" for o in task.outcomes))
             err(at, f"every button of '{step}' leads elsewhere ({to}): name a step they lead to")
+
+    def check_not_done_by(flow: Flow | Subflow, fp: str) -> None:
+        """Issue 504: a step is kept apart from steps that are surely over when it opens, or their
+        doer could still do them after it. One that opens on demand (a watch's, a broadcast) has no
+        fixed place, so its order isn't checked."""
+        from zm_schema.at_once import surely_over
+
+        mine: list[tuple[str, Task, str, Place]] = []
+        known: dict[str, tuple[str, Task, str, Place]] = {}
+        for si, s in enumerate(flow.stages):
+            sp = join(fp, "stages", si)
+            if isinstance(s, Stage):
+                mine += [(s.key, t, tp, place) for t, tp, place in stage_tasks(s, sp)]
+            elif (sub := doc.subflows.get(s.use)) is not None:
+                for ii, inner in enumerate(sub.stages):
+                    ip = join("subflows", s.use, "stages", ii)
+                    known |= {t.id: (s.key, t, tp, at) for t, tp, at in stage_tasks(inner, ip)}
+        for bi, b in enumerate(flow.broadcasts if isinstance(flow, Flow) else []):
+            mine.append(("", b.step, join(fp, "broadcasts", bi, "step"), Place(())))
+        known |= {x[1].id: x for x in mine}
+        if not any(x[1].not_done_by for x in mine):
+            return
+        over = surely_over(doc, flow, fp)
+
+        def earlier(one: tuple[str, Task, str, Place], other: tuple[str, Task, str, Place]) -> bool:
+            (at, _, tp, place), (there, o, op, oplace) = one, other
+            if "" in (at, there) or any(p.endswith("then.add_step") for p in (tp, op)):
+                return True
+            if is_cleanup(tp) != is_cleanup(op):  # a cleanup opens once every other step is gone
+                return is_cleanup(tp)
+            if (there, op) in over.get((at, tp), ()):
+                return True
+            # what follows a step that doesn't hold its stage may find it open still (issue 507)
+            return there == at and o.holds_stage and comes_after(tp, place, op, oplace)
+
+        for one in mine:
+            _, t, tp, _ = one
+            for i, key in enumerate(t.not_done_by):
+                at = join(tp, "not_done_by", i)
+                if key == t.id:
+                    err(at, "a step can't be kept apart from itself")
+                elif (other := known.get(key)) is None:
+                    err(at, f"'{key}' is not a step of this flow that a person does")
+                elif not earlier(one, other):
+                    err(at, f"'{key}' may still be open when '{t.id}' opens, and one person could"
+                            f" do both then: name steps that are over by then")  # fmt: skip
+                elif isinstance(t.performer, InitiatorPerformer | FieldPerformer) and (
+                    t.performer == other[1].performer
+                ):
+                    err(at, f"'{key}' and '{t.id}' always go to the same person, so nobody could"
+                            f" do '{t.id}'")  # fmt: skip
 
     def check_step_after(
         stage: Stage, t: Task, tp: str, own: Mapping[int, Stage], flow: Flow | Subflow
@@ -2768,6 +2853,7 @@ def semantic_errors(
                 del pending[k]
             for deps in pending.values():
                 deps.difference_update(ready)
+        check_not_done_by(flow, fp)
         if not pending and (loop := trigger_loop(flow.stages)):
             err(join(fp, "stages"), f"these wait for each other in a loop: {', '.join(loop)}")
 
@@ -3621,6 +3707,19 @@ def semantic_errors(
                 err(join(pp, "table.rule"), msg)
 
     for i, flow in enumerate(doc.flows):
+        if (named := flow.case_code.field) is not None:  # issue 482
+            at, of = join("flows", i, "case_code.field"), doc.fields.get(named)
+            binding = [
+                *flow.unique,
+                *(r for f in doc.flows for r in f.unique if flow.key in r.across),
+            ]
+            if of is None:
+                err(at, f"unknown field '{named}'")
+            elif of.type not in CODE_TYPES:
+                err(at, f"'{named}' is a {of.type} field: a business code is a text or a number")
+            elif not any(keeps_codes(r.fields, r.on_clash, named) for r in binding):
+                err(at, f"two cases could share a code: give '{flow.key}' a unique rule on"
+                        f" '{named}' alone that refuses clashes")  # fmt: skip
         for ri, rule in enumerate(flow.unique):
             rp = join("flows", i, "unique", ri)
             if any(r.key == rule.key for r in flow.unique[:ri]):

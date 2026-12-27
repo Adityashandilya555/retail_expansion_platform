@@ -80,6 +80,39 @@ def rules_for(workflow: Mapping[str, Any], flow: str) -> list[Rule]:
     return [r for r in rules_of(workflow) if flow in r.flows]
 
 
+CODE_TYPES = {"text", "number", "computed"}
+"""Field types whose value can be a case's business code (issue 482): one a person can type."""
+
+
+def code_field(workflow: Mapping[str, Any], flow: str) -> str | None:
+    """The field that holds the business code of the flow's cases (issue 482)."""
+    found = next((f for f in workflow.get("flows", []) if f["key"] == flow), {})
+    return (found.get("case_code") or {}).get("field")
+
+
+def code_rule(workflow: Mapping[str, Any], flow: str) -> Rule | None:
+    """The unique rule that keeps the flow's business codes apart."""
+    field = code_field(workflow, flow)
+    if field is None:
+        return None
+    return next(
+        (r for r in rules_for(workflow, flow) if keeps_codes(r.fields, r.on_clash, field)), None
+    )
+
+
+def keeps_codes(fields: Iterable[str], on_clash: str, field: str) -> bool:
+    """Whether a unique rule lets no two cases share a business code: on that field alone (another
+    field's value could tell two equal codes apart), refusing a clash."""
+    return tuple(fields) == (field,) and on_clash == "refuse"
+
+
+def code_text(value: Any) -> str | None:
+    """A business code as people read it; None while its field is empty."""
+    if (number := _number(value)) is not None:
+        return number
+    return (value.strip() or None) if isinstance(value, str) else None
+
+
 def address_line(value: Mapping[str, Any]) -> str:
     """An address as the one line people read (`addressText` in @zm/forms). Its parts and its
     place on the map add nothing: an address saved before it had parts holds the line alone."""

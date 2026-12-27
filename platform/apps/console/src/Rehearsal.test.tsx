@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { screen, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { components } from "@zm/api-client";
 import { expectNoAxeViolations, renderWithZm } from "@zm/ui/test";
@@ -15,7 +15,7 @@ const member = (id: string, name: string, department: string, level: number, is_
   name,
   status: "active",
   is_client_admin,
-  unassigned: false,
+  unassigned: false, returned_steps: 0,
   memberships: [{ department, level, scope: "own", retired: false }],
   roles: [],
   role_regions: {},
@@ -318,4 +318,13 @@ test("issue 542: each check links to where it is fixed, and what only warns is t
   await user.keyboard("{Escape}"); // closing it goes nowhere
   await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(went).toHaveLength(2);
+});
+
+test("issue 529: a cast that is refused reads the members again, as some may have been retired", async () => {
+  const sent = draw(); // the API refuses it here
+  await screen.findByRole("table", { name: "Rehearsal members" });
+  const reads = () => sent.filter((x) => x.call === "GET /rehearsal/members").length;
+  expect(reads()).toBe(1);
+  await userEvent.setup().click(screen.getByRole("button", { name: "Create the cast" }));
+  await waitFor(() => expect(reads()).toBe(2));
 });

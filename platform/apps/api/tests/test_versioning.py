@@ -254,9 +254,9 @@ class Newest:
     async def begin(self) -> AsyncIterator["Newest"]:
         yield self
 
-    async def execute(self, _sql: Any) -> Any:
+    async def execute(self, _sql: Any, _params: Any = None) -> Any:
         row = {**self.log[-1], "id": len(self.log), "current": True}
-        return SimpleNamespace(mappings=lambda: SimpleNamespace(one_or_none=lambda: row))
+        return SimpleNamespace(mappings=lambda: SimpleNamespace(one_or_none=lambda: row, all=list))
 
 
 def test_undo_cant_delete_a_field_published_since(

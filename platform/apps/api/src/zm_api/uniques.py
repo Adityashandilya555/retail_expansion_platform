@@ -305,6 +305,12 @@ async def holders(conn: AsyncConnection, rule: Rule, values: Collection[str]) ->
     return {r.fingerprint: r.code for r in rows if _counts(rule, r)}
 
 
+async def every_holder(conn: AsyncConnection, rule: Rule, value: str) -> list[str]:
+    """The code of each counted case that holds `value`. A rule that refuses a clash may still find
+    several: the owner kept them at Publish, or the rule only warned when they were saved."""
+    return sorted({h.code for h in await _others(conn, rule, value, None)})
+
+
 async def recheck(conn: AsyncConnection, case_id: UUID, state: str | None = None) -> None:
     """A closed case is about to be reopened, or an archived one restored to `state`: `Taken` when
     another took one of its values meanwhile (a rule that doesn't count such cases). Only checks,

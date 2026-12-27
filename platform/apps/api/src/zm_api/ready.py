@@ -39,7 +39,7 @@ from zm_api.errors import ApiError
 from zm_api.operaton import OperatonError
 from zm_schema import Gap, flat_stages, picks
 from zm_schema import approvals as policy
-from zm_schema.blocks import stage_steps, steps_in, tasks_in
+from zm_schema.blocks import blocks_in, stage_steps, steps_in, tasks_in
 from zm_schema.groups import REGION_SEP
 
 Doc = Mapping[str, Any]
@@ -546,6 +546,7 @@ def alone(doc: Doc, people: Sequence[Person], *, rehearsal: bool) -> list[Gap]:
     out: an approval that says who decides then, or lets them approve their own work, and a manager
     or a picked person, who is one person in each case. In a rehearsal a level nobody real has is
     `real_person`'s."""
+    # so are steps kept apart from an earlier one (`_too_few_apart`).
     # shortcut: one person is kept from a step at a time; two who did different parts of the same
     # case aren't foreseen, Needs attention lists the step then
     all_ = _Needs(doc, people)
@@ -572,7 +573,7 @@ def alone(doc: Doc, people: Sequence[Person], *, rehearsal: bool) -> list[Gap]:
                         uses = found.setdefault(who.key, (who, len(able), count, []))[3]
                         if (use := f'step "{t["name"]}"') not in uses:
                             uses.append(use)
-    out = []
+    out = _too_few_apart(all_, doc, people)
     for key, (who, have, count, uses) in found.items():
         n = "nobody" if not have else "1 person" if have == 1 else f"{have} people"
         more = f" and {len(uses) - SHOWN} more" if len(uses) > SHOWN else ""
@@ -585,6 +586,53 @@ def alone(doc: Doc, people: Sequence[Person], *, rehearsal: bool) -> list[Gap]:
         message = f"{who.name} has {n} for the approval of {', '.join(uses[:SHOWN])}{more}, {why}"
         about = "\n".join([repr(key), *uses])
         out.append(_gap("approver_alone", "flows", message, who.name, about))
+    return out
+
+
+def _too_few_apart(all_: _Needs, doc: Doc, people: Sequence[Person]) -> list[Gap]:
+    """The same of a level or role that does a step kept apart from an earlier one (issue 504)."""
+    out = []
+    for flow in doc["flows"]:
+        steps = [(s, t) for s in flat_stages(doc, flow) for t in tasks_in(stage_steps(s))]
+        steps += [(None, b["step"]) for b in flow.get("broadcasts") or []]
+        by_id = {t["id"]: (s, t) for s, t in steps}
+        loops = [
+            {t["id"] for t in tasks_in([b])}
+            for s in flat_stages(doc, flow)
+            for b in blocks_in(stage_steps(s))
+            if "for_each" in b
+        ]
+        for _, t in steps:
+            earlier = [by_id[k] for k in t.get("not_done_by") or [] if k in by_id]
+            if not earlier or not {"department", "role"} & t["performer"].keys():
+                continue
+            does = [w for _, e in earlier for w in all_.doers(e["performer"], flow)]
+            for s, e in earlier:
+                by = takeover.by_of(flow, s, e["id"]) if s else []
+                does += [all_.entry({"or_above": True, **x}) for x in by if isinstance(x, dict)]
+            [who] = all_.doers(t["performer"], flow)
+            able = [p for p in people if who.fits(p)]
+            if not able or not all(any(w.fits(p) for w in does) for p in able):
+                continue
+            # done for one item, it keeps them from every item
+            looped = any(t["id"] in x and any(e["id"] in x for _, e in earlier) for x in loops)
+            if len(able) != 1 and not looped:
+                continue
+            names = ", ".join(f'"{e["name"]}"' for _, e in earlier)
+            step = f'step "{t["name"]}"'
+            if len(able) == 1:
+                message = (
+                    f"{who.name} has 1 person for {step}, who may also do {names}, and then"
+                    " nobody can do it: give someone else this level or role"
+                )
+            else:
+                message = (
+                    f"{who.name} has {len(able)} people for {step}, and all of them may also do"
+                    f" {names}. Whoever does that for one item can't do this step for any item, so"
+                    " once each has done one, nobody can: give the two steps to different people"
+                )
+            about = "\n".join([repr(who.key), t["id"]])
+            out.append(_gap("approver_alone", "flows", message, who.name, about))
     return out
 
 

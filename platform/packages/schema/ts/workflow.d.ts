@@ -645,6 +645,12 @@ export interface CaseCode {
    * e.g. `MX-{seq:4}`; must contain `{seq:N}`.
    */
   pattern: string;
+  /**
+   * A field whose value is the case's business code, e.g. its CA code (issue 482): it shows
+   * beside the case code once it is filled, and an event or a link finds the case by either. A
+   * `unique` rule on that field alone, which refuses clashes, keeps two cases from sharing one.
+   */
+  field?: string | null;
 }
 export interface Start {
   /**
@@ -1021,6 +1027,12 @@ export interface Task {
    * False: nobody may ask a colleague to help with this step (#232).
    */
   delegable?: boolean;
+  /**
+   * Earlier steps of the flow whose doers may not do this one (issue 504), e.g. the checklist a
+   * verdict is on: whoever submitted one of them in this case can't take the step or be given it.
+   * An approval keeps its task's doer out by itself (`Approval.allow_self`).
+   */
+  not_done_by?: string[];
   /**
    * Who sees the answers saved but not submitted yet (issue 478): `holder` only whoever holds the
    * step, `holder_and_supervisors` also those who may reassign it, `step_group` also the people the
@@ -1773,6 +1785,12 @@ export interface CleanupTask {
    */
   delegable?: boolean;
   /**
+   * Earlier steps of the flow whose doers may not do this one (issue 504), e.g. the checklist a
+   * verdict is on: whoever submitted one of them in this case can't take the step or be given it.
+   * An approval keeps its task's doer out by itself (`Approval.allow_self`).
+   */
+  not_done_by?: string[];
+  /**
    * Who sees the answers saved but not submitted yet (issue 478): `holder` only whoever holds the
    * step, `holder_and_supervisors` also those who may reassign it, `step_group` also the people the
    * step is offered to.
@@ -2251,6 +2269,12 @@ export interface Task1 {
    * False: nobody may ask a colleague to help with this step (#232).
    */
   delegable?: boolean;
+  /**
+   * Earlier steps of the flow whose doers may not do this one (issue 504), e.g. the checklist a
+   * verdict is on: whoever submitted one of them in this case can't take the step or be given it.
+   * An approval keeps its task's doer out by itself (`Approval.allow_self`).
+   */
+  not_done_by?: string[];
   /**
    * Who sees the answers saved but not submitted yet (issue 478): `holder` only whoever holds the
    * step, `holder_and_supervisors` also those who may reassign it, `step_group` also the people the
@@ -3341,7 +3365,7 @@ export interface EventDef {
    */
   label: string;
   /**
-   * Where the case code is in the payload.
+   * Where the case code is in the payload; its business code (`case_code.field`) finds it too.
    */
   case_code_from: string;
   /**

@@ -12,7 +12,7 @@ import re
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, get_args
@@ -28,7 +28,9 @@ from zm_compiler import compile as compile_release
 from zm_schema import coverage, migrate
 from zm_schema.blocks import blocks_in, tasks_in
 from zm_schema.conditions import today_in
-from zm_schema.models import FieldType, Unit
+from zm_schema.models import FieldType, Unit, WorkflowV1
+from zm_schema.semantics import FIELD_KEY, engine_names
+from zm_schema.versioning import upgrade
 
 from ..test_catalogue import manifests
 from ..test_draft import (  # noqa: F401 (pilot: the vault fixture)
@@ -564,6 +566,12 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         {"flow": "store_launch", "task": "bd_upload_loi", "delegable": False},
         lambda d: task(d, "bd_upload_loi")["delegable"],
         False,
+    ),
+    (
+        "set_not_done_by",
+        {"flow": "store_launch", "task": "launch_confirm", "steps": ["launch_send"]},
+        lambda d: task(d, "launch_confirm")["not_done_by"],
+        ["launch_send"],
     ),
     (
         "set_draft_visibility",
@@ -1698,7 +1706,7 @@ def own_brief(held: SimpleNamespace) -> None:
 def held(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """`drafts.apply_change` runs as it is, on a draft and log kept here."""
     state = SimpleNamespace(
-        doc=matrix_retail(), log=[], open={}, tasks={}
+        doc=matrix_retail(), log=[], left=[], open={}, tasks={}
     )  # open: process key -> cases; tasks: candidate group -> open tasks
 
     async def count_instances(key: str) -> int:
@@ -1724,6 +1732,7 @@ def held(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     async def log(_conn: Any, after: Doc, change: Doc) -> SimpleNamespace:
         state.doc = after
         state.log.append(change)
+        state.left.append(sha(after))
         return SimpleNamespace(**change, id=len(state.log), after_sha256=sha(after))
 
     async def none(_conn: Any) -> None:
@@ -3276,6 +3285,20 @@ def test_overview_lists_each_flow_with_starters_and_case_code(held: SimpleNamesp
     )["flows"][0]["starters"] == ["bd L2", '{"initiator":true}']
 
 
+def test_update_flow_names_the_business_code_and_a_rename_keeps_it(held: SimpleNamespace) -> None:
+    """Issue 482."""
+    args = ARGS["update_flow"]
+    refused = call(held, "update_flow", sent("update_flow", args | {"business_code": "site_name"}))
+    assert not refused["ok"] and "two cases could share a code" in json.dumps(refused)
+    held.doc["flows"][0]["unique"] = [{"key": "site", "fields": ["site_name"]}]
+    for given in ({"business_code": "site_name"}, {}):  # left out: kept
+        assert call(held, "update_flow", sent("update_flow", args | given))["ok"]
+        assert held.doc["flows"][0]["case_code"]["field"] == "site_name"
+    assert tools.overview(held.doc)["flows"][0]["business_code"] == "site_name"
+    assert call(held, "update_flow", sent("update_flow", args | {"business_code": ""}))["ok"]
+    assert "field" not in held.doc["flows"][0]["case_code"]
+
+
 def test_overview_shows_a_flows_plural_and_icon_so_a_rename_keeps_them(
     held: SimpleNamespace,
 ) -> None:
@@ -3506,22 +3529,40 @@ def test_a_document_slot_does_not_reuse_a_documents_section_with_a_level_thresho
 # --- #224: atomic batches, full reads, change log and undo ----------------------------------------
 
 
+AT = datetime(2026, 12, 21, 9, 30, tzinfo=UTC)
+
+
 def undoable(state: SimpleNamespace) -> None:
-    """`drafts.undo` runs as it is on the log kept in `state`: the vault's one query is answered
-    with the newest change not yet undone."""
+    """`drafts.undo` runs as it is on the log kept in `state`: the vault's queries are answered
+    from it, newest first."""
 
     @asynccontextmanager
     async def begin() -> AsyncIterator[SimpleNamespace]:
         undone = {c.get("undoes") for c in state.log}
         rows = [
-            {**c, "id": i, "current": True}
-            for i, c in enumerate(state.log, 1)
-            if "undoes" not in c and i not in undone
-        ]
-        last = rows[-1] if rows else None
+            {"at": AT, "conversation_id": None, "undoes": None, **c, "id": i, "after_sha256": left}
+            | {"current": left == sha(state.doc)}
+            | {"closed": c.get("undoes") is not None or i in undone}
+            | {"open": c.get("undoes") is None and i not in undone}
+            for i, (c, left) in enumerate(zip(state.log, state.left, strict=True), 1)
+        ][::-1]
 
-        async def execute(*_: Any) -> SimpleNamespace:
-            return SimpleNamespace(mappings=lambda: SimpleNamespace(one_or_none=lambda: last))
+        async def execute(sql: Any, params: Any = None) -> SimpleNamespace:
+            p = params or {}
+            if "d" in p:  # who holds a level of the department
+                return [(n,) for n in state.ctx.db.people.get(p["d"], [])]  # type: ignore[return-value]
+            if "w" in p:
+                return SimpleNamespace(scalar_one=lambda: sha(json.loads(p["w"])) == p["sha"])
+            if "id > :id" in str(sql):
+                later = [r for r in rows if r["id"] > p["id"]]
+                return SimpleNamespace(mappings=lambda: SimpleNamespace(all=lambda: later))
+            if "id" in p:
+                found = [r for r in rows if r["id"] == p["id"]]
+            else:
+                found = [r for r in rows if not r["closed"]]
+                found = [r for r in found if p.get("c") in (None, r["conversation_id"])]
+            row = found[0] if found else None
+            return SimpleNamespace(mappings=lambda: SimpleNamespace(one_or_none=lambda: row))
 
         yield SimpleNamespace(execute=execute)
 
@@ -3666,7 +3707,14 @@ def test_list_changes_newest_first_with_limit(
     monkeypatch.setattr(drafts, "changes", changes)
     result = call(held, "list_changes", {"limit": 2})
     assert [c["id"] for c in result["data"]] == [3, 2]
-    assert set(result["data"][0]) == {"id", "at", "tool", "summary", "author_owner_id", "undoes"}
+    assert set(result["data"][0]) == {
+        "id",
+        "at",
+        "tool",
+        "summary",
+        "author_owner_id",
+        "conversation_id",
+    } | {"undoes"}
     assert result["data"][0]["author_owner_id"] == str(OWNER)
     assert call(held, "list_changes", {"limit": 0})["ok"] is False
 
@@ -3683,10 +3731,282 @@ def test_undo_change_refuses_someone_elses_last_change(held: SimpleNamespace) ->
             "inverse": [],
         }
     )
+    held.left.append(sha(held.doc))
     before = copy.deepcopy(held.doc)
     result = call(held, "undo_change", {})
     assert result["ok"] is False and "someone else" in result["summary"]
     assert held.doc == before and len(held.log) == 1
+
+
+def from_(state: SimpleNamespace, tool: str, args: Doc, where: Any = "mcp") -> Doc:
+    """One call of a session: a console conversation's (its id), or an outside assistant's."""
+    by = {"via": where} if isinstance(where, str) else {"conversation_id": where}
+    return asyncio.run(tools.call(state.ctx, OWNER, tool, {**args}, **by))
+
+
+def added(state: SimpleNamespace, key: str, where: Any = "mcp") -> int:
+    found = from_(state, "get_overview", {})["draft_sha256"]
+    args = {**ADD_FIELD, "key": key, "label": key, "draft_sha256": found}
+    result = from_(state, "add_field", args, where)
+    assert result["ok"], result
+    return result["change_id"]
+
+
+def test_of_two_sessions_each_undoes_only_its_own_change(held: SimpleNamespace) -> None:
+    """Issue 534. Two console conversations, then two outside assistants, of one owner."""
+    undoable(held)
+    a, b = uuid.uuid4(), uuid.uuid4()
+    added(held, "from_a", a)
+    second = added(held, "from_b", b)
+    undone = from_(held, "undo_change", {}, a)
+    assert undone["ok"] and undone["summary"] == "Undo: Added: from_a", undone
+    assert "from_a" not in held.doc["fields"] and "from_b" in held.doc["fields"]
+    assert undone["draft_sha256"] == sha(held.doc)
+    again = from_(held, "undo_change", {}, a)
+    assert again["ok"] is False and "this conversation has changed nothing" in again["summary"]
+    # an undo of the undo's side of the log still finds the other's change whole
+    assert from_(held, "undo_change", {}, b)["ok"] and held.log[-1]["undoes"] == second
+    assert held.doc == matrix_retail()
+
+    first = added(held, "one")
+    added(held, "two")
+    undone = from_(held, "undo_change", {"change_id": first})
+    assert undone["ok"] and undone["summary"] == "Undo: Added: one"
+    assert "one" not in held.doc["fields"] and "two" in held.doc["fields"]
+    twice = from_(held, "undo_change", {"change_id": first})
+    assert twice["summary"] == f"Change {first} is undone already"
+    itself = from_(held, "undo_change", {"change_id": undone["change_id"]})
+    assert itself["summary"].endswith("is an undo itself")
+
+
+def test_an_undo_that_a_later_change_stands_in_the_way_of_names_it(held: SimpleNamespace) -> None:
+    """Issue 534: the same part, or something built on it; never the other's work undone."""
+    undoable(held)
+    a, b = uuid.uuid4(), uuid.uuid4()
+    first = added(held, "shared", a)
+    added(held, "apart", b)
+    label = {**ADD_FIELD, "key": "shared", "label": "Theirs"}
+    del label["type"]
+    label["draft_sha256"] = sha(held.doc)
+    changed = from_(held, "update_field", {k: v for k, v in label.items()}, b)
+    assert changed["ok"], changed
+    added(held, "later", b)
+    before = copy.deepcopy(held.doc)
+    said = from_(held, "undo_change", {}, a)
+    assert said["ok"] is False and held.doc == before
+    assert f"change {changed['change_id']} 'Updated field: shared'" in said["summary"], said
+    assert "you, in a console conversation, 21 Dec 09:30 UTC" in said["summary"]
+    assert "/fields/shared" in said["summary"]
+    # that one first, by its own session, then ours
+    assert from_(held, "undo_change", {"change_id": changed["change_id"]}, b)["ok"]
+    # a form that shows the field: another part of the draft, but it needs the field
+    form = next(iter(held.doc["forms"]))
+    patch = [{"op": "add", "path": f"/forms/{form}/sections/0/rows/-",
+              "value": [{"field": "shared"}]}]  # fmt: skip
+    asyncio.run(drafts.apply_change(held.ctx, uuid.uuid4(), "x", patch, "Placed it"))
+    said = from_(held, "undo_change", {"change_id": first})
+    assert said["ok"] is False and "'Placed it' (another owner" in said["summary"], said
+    assert "the draft needs it now" in said["summary"]
+
+
+def test_an_undo_never_takes_back_a_later_choice_that_reads_the_same(
+    held: SimpleNamespace,
+) -> None:
+    """Greptile on #653: X to Y, then someone's Y to Z and back to Y: Y is their choice now."""
+    undoable(held)
+
+    def named(label: str, who: uuid.UUID) -> int:
+        patch = [{"op": "replace", "path": "/fields/site_name/label", "value": label}]
+        change = asyncio.run(drafts.apply_change(held.ctx, who, "x", patch, f"Named {label}"))
+        assert change is not None
+        return change.id
+
+    first = named("Y", OWNER)
+    named("Z", uuid.uuid4())
+    back = named("Y", uuid.uuid4())
+    assert held.doc["fields"]["site_name"]["label"] == "Y"
+    said = from_(held, "undo_change", {"change_id": first})
+    assert said["ok"] is False and "'Named Z' (another owner" in said["summary"], said
+    added(held, "apart")  # and once something else has changed too
+    said = from_(held, "undo_change", {"change_id": first})
+    assert said["ok"] is False and "changed the same part" in said["summary"], said
+    # both undone, in the console: ours is the last word again
+    for change in (back, back - 1):
+        asyncio.run(drafts.undo(held.ctx, uuid.uuid4(), change_id=change))
+    assert from_(held, "undo_change", {"change_id": first})["ok"]
+    assert held.doc["fields"]["site_name"] == matrix_retail()["fields"]["site_name"]
+    assert "apart" in held.doc["fields"]
+
+
+def test_an_undo_that_is_a_whole_draft_keeps_later_edits(held: SimpleNamespace) -> None:
+    """Greptile on #653: `inverse` may be the whole earlier draft."""
+    undoable(held)
+    first = added(held, "one")
+    held.log[-1]["inverse"] = [{"op": "replace", "path": "", "value": matrix_retail()}]
+    added(held, "two")
+    assert from_(held, "undo_change", {"change_id": first})["ok"]
+    assert "one" not in held.doc["fields"] and "two" in held.doc["fields"]
+
+
+def test_an_outside_undo_must_name_its_change(held: SimpleNamespace) -> None:
+    """Issue 534: two assistants on one account can't be told apart, so neither gets "the last"."""
+    undoable(held)
+    mine = added(held, "from_d")
+    theirs = added(held, "from_e")
+    said = from_(held, "undo_change", {})
+    assert said["ok"] is False and "Give the change_id" in said["summary"], said
+    assert f"change {theirs} 'Added: from_e'" in said["summary"]
+    assert {"from_d", "from_e"} <= held.doc["fields"].keys()
+    assert from_(held, "undo_change", {"change_id": mine})["ok"]
+    assert "from_d" not in held.doc["fields"] and "from_e" in held.doc["fields"]
+
+
+def edit(state: SimpleNamespace, summary: str, change: Callable[[Doc], None]) -> int:
+    """`change` as one logged edit of another owner."""
+    after = copy.deepcopy(state.doc)
+    change(after)
+    patch = drafts.inverse(after, state.doc)
+    done = asyncio.run(drafts.apply_change(state.ctx, uuid.uuid4(), "x", patch, summary))
+    assert done is not None
+    return done.id
+
+
+def test_two_sessions_on_one_flow_can_both_undo(held: SimpleNamespace) -> None:
+    """Issue 534: a step is the same step wherever later edits left it in its stage."""
+    undoable(held)
+    was = matrix_retail()["flows"][0]["stages"]
+
+    def extra(d: Doc) -> None:
+        intro = {"id": "intro", "name": "Intro", "performer": {"department": "bd", "level": 1}}
+        d["flows"][0]["stages"][0]["tasks"].insert(0, intro)
+
+    def renamed(d: Doc) -> None:
+        d["flows"][0]["stages"][0]["tasks"][-1]["name"] = "Renamed"
+
+    def last(d: Doc) -> None:
+        new = copy.deepcopy(d["flows"][0]["stages"][0])
+        new = {"key": "extra", "name": "Extra", "department": "bd", "tasks": [new["tasks"][0]]}
+        new["tasks"][0]["id"] = "extra_step"
+        d["flows"][0]["stages"].append(new)
+
+    def stages() -> list[Doc]:
+        return held.doc["flows"][0]["stages"]
+
+    mine = edit(held, "Renamed a step", renamed)
+    edit(held, "Added a stage", last)
+    theirs = edit(held, "Added a step before it", extra)
+    undone = from_(held, "undo_change", {"change_id": mine})
+    assert undone["ok"] is False and "someone else" in undone["summary"]
+    asyncio.run(drafts.undo(held.ctx, OWNER, change_id=mine))
+    assert stages()[0]["tasks"][1:] == was[0]["tasks"] and stages()[-1]["key"] == "extra"
+    again = edit(held, "Renamed a step again", renamed)
+    asyncio.run(drafts.undo(held.ctx, OWNER, change_id=theirs))
+    assert (
+        stages()[0]["tasks"][-1]["name"] == "Renamed" and stages()[0]["tasks"][0]["id"] != "intro"
+    )
+    asyncio.run(drafts.undo(held.ctx, OWNER, change_id=again))
+    assert stages()[:-1] == was
+
+
+def test_an_undo_never_deletes_a_step_someone_moved_since(held: SimpleNamespace) -> None:
+    """Greptile on #653: where it stands is a later choice about the step."""
+    undoable(held)
+
+    def tasks_of(d: Doc) -> list[Doc]:
+        return d["flows"][0]["stages"][0]["tasks"]
+
+    new = {"id": "intro", "name": "Intro", "performer": {"department": "bd", "level": 1}}
+    mine = edit(held, "Added a step", lambda d: tasks_of(d).append(dict(new)))
+    edit(held, "Moved it", lambda d: tasks_of(d).insert(0, tasks_of(d).pop()))
+    with pytest.raises(drafts.Conflict, match="'Moved it'"):
+        asyncio.run(drafts.undo(held.ctx, OWNER, change_id=mine))
+    assert tasks_of(held.doc)[0]["id"] == "intro"
+
+
+def test_an_undo_in_the_way_is_never_named_as_one_to_undo(held: SimpleNamespace) -> None:
+    undoable(held)
+    mine = added(held, "shared")
+
+    def shown(d: Doc) -> None:
+        form = d["forms"][next(iter(d["forms"]))]
+        form["sections"][0]["rows"].append([{"field": "shared"}])
+
+    placed = edit(held, "Placed it", shown)
+    taken = edit(held, "Took it off", lambda d: d["forms"].update(matrix_retail()["forms"]))
+    asyncio.run(drafts.undo(held.ctx, OWNER, change_id=taken))
+    said = from_(held, "undo_change", {"change_id": mine})
+    assert said["ok"] is False and "'Undo: Took it off'" in said["summary"], said
+    assert "Undo that one first" not in said["summary"]
+    assert placed
+
+
+def test_a_refused_undo_far_back_validates_few_drafts(
+    held: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A validation takes long, and one per later change stopped everything else."""
+    undoable(held)
+    mine = added(held, "shared")
+    added(held, "a_first")
+    form = next(iter(held.doc["forms"]))
+
+    def shown(d: Doc) -> None:
+        d["forms"][form]["sections"][0]["rows"].append([{"field": "shared"}])
+
+    placed = edit(held, "Placed it", shown)
+    for i in range(30):  # as logged, without validating each
+        held.doc = copy.deepcopy(held.doc)
+        held.doc["fields"][f"f_{i}"] = {"type": "text", "label": f"F {i}"}
+        held.log.append(
+            {"author_owner_id": OWNER, "tool": "x", "summary": f"F {i}", "patch": []}
+            | {"inverse": [{"op": "remove", "path": f"/fields/f_{i}"}]}
+        )
+        held.left.append(sha(held.doc))
+    tried, real = [], drafts.patched
+    monkeypatch.setattr(drafts, "patched", lambda *a: tried.append(1) or real(*a))
+    said = from_(held, "undo_change", {"change_id": mine})
+    assert said["ok"] is False and f"change {placed} 'Placed it'" in said["summary"], said
+    assert len(tried) <= 7
+
+
+def test_an_undo_never_takes_a_department_people_are_in(held: SimpleNamespace) -> None:
+    undoable(held)
+    audit = {"key": "audit", "name": "Audit", "levels": [{"n": 1, "name": "Auditor"}]}
+    mine = edit(held, "Added audit", lambda d: d["org"]["departments"].append(audit))
+    held.ctx.db.people = {"audit": [1, 1]}
+    for _ in range(2):  # as the newest change, and past a later one
+        with pytest.raises(drafts.Conflict, match=r"'audit' still has 2 people .*\(2 at L1\)"):
+            asyncio.run(drafts.undo(held.ctx, OWNER, change_id=mine))
+        added(held, f"later_{len(held.log)}")
+    held.ctx.db.people = {}
+    asyncio.run(drafts.undo(held.ctx, OWNER, change_id=mine))
+    assert "audit" not in [d["key"] for d in held.doc["org"]["departments"]]
+
+
+def test_an_undo_past_a_publish_that_moved_people_says_so(held: SimpleNamespace) -> None:
+    undoable(held)
+    held.doc["org"]["moves"] = []
+    mine = added(held, "one")
+    move = {"from": {"department": "bd", "level": 1}, "to": {"department": "legal", "level": 1}}
+    edit(held, "Moved people", lambda d: d["org"].update(moves=[move]))
+    held.doc = {**held.doc, "org": {**held.doc["org"], "moves": []}}
+    held.log.append(
+        {"author_owner_id": OWNER, "tool": "publish", "patch": [], "inverse": []}
+        | {"summary": "Published v2: its org moves are done"}
+    )
+    held.left.append(sha(held.doc))
+    said = from_(held, "undo_change", {"change_id": mine})
+    assert said["ok"] is False and "'Published v2: its org moves are done'" in said["summary"], said
+    assert "outside the change log" not in said["summary"]
+
+
+def test_an_undo_after_a_change_outside_the_log_is_refused(held: SimpleNamespace) -> None:
+    undoable(held)
+    first = added(held, "one")
+    held.doc = {**held.doc, "apps": {**held.doc["apps"], "accent": "copper"}}  # SQL, a reseed
+    assert "outside the change log" in from_(held, "undo_change", {"change_id": first})["summary"]
+    added(held, "two")  # the log's newest is the draft again, but it doesn't lead back to `one`
+    assert "outside the change log" in from_(held, "undo_change", {"change_id": first})["summary"]
+    assert from_(held, "undo_change", {"change_id": 99})["summary"].startswith("No change 99")
 
 
 def test_overview_has_task_flags_and_form_section_audiences(held: SimpleNamespace) -> None:
@@ -3849,6 +4169,19 @@ def test_set_draft_visibility(held: SimpleNamespace) -> None:
     assert call(held, "set_draft_visibility", holder)["ok"]
     assert "draft_visible_to" not in task(held.doc, "bd_upload_loi")
     assert call(held, "set_draft_visibility", holder)["summary"] == "Nothing changed"
+
+
+def test_set_not_done_by(held: SimpleNamespace) -> None:
+    args = {"flow": "store_launch", "task": "launch_confirm", "steps": ["bd_upload_loi"]}
+    assert call(held, "set_not_done_by", sent("set_not_done_by", args))["ok"]
+    itself = call(
+        held, "set_not_done_by", sent("set_not_done_by", args | {"steps": [args["task"]]})
+    )
+    assert not itself["ok"] and "kept apart from itself" in json.dumps(itself)
+    none = sent("set_not_done_by", args | {"steps": []})
+    assert call(held, "set_not_done_by", none)["ok"]
+    assert "not_done_by" not in task(held.doc, "launch_confirm")
+    assert call(held, "set_not_done_by", none)["summary"] == "Nothing changed"
 
 
 def test_set_on_return(held: SimpleNamespace) -> None:
@@ -5668,6 +6001,137 @@ CARPET_AREA = {
     "options_from": None,
     "pick_from": None,
 }
+
+
+@pytest.mark.parametrize(
+    ("key", "whose", "other"),
+    [
+        ("empty", "the engine uses itself", "empty_value"),
+        ("stage", "the engine uses itself", "stage_value"),
+        ("sum", "the engine uses itself", "sum_value"),
+        ("legal_result", "for stage 'legal'", "legal_result_value"),
+        ("m_legal", "for stage 'legal'", "m_legal_value"),
+        (
+            "legal_dd_verdict_outcome",
+            "for step 'legal_dd_verdict'",
+            "legal_dd_verdict_outcome_value",
+        ),
+    ],
+)
+def test_a_reserved_field_key_is_refused_with_another(
+    held: SimpleNamespace, key: str, whose: str, other: str
+) -> None:
+    """Issue 485: when the field is made, not once a rule reads it."""
+    field = {**ADD_FIELD, "key": key}
+    before = copy.deepcopy(held.doc)
+    refused = call(held, "add_field", sent("add_field", field))
+    assert refused["ok"] is False and held.doc == before
+    assert whose in refused["summary"] and f"e.g. '{other}'" in refused["summary"], refused
+    refused = call(held, "apply_batch", batch([{"tool": "add_field", "args": field}]))
+    assert refused["ok"] is False and f"e.g. '{other}'" in refused["summary"]
+    assert call(held, "add_field", sent("add_field", {**field, "key": other}))["ok"]
+
+
+def test_a_key_that_would_reserve_a_fields_name_is_refused(held: SimpleNamespace) -> None:
+    """Issue 485: a stage or step made after the field can take its name too."""
+    for key in ("handover_result", "handover_stage_result", "handover_accept_comment"):
+        assert call(held, "add_field", sent("add_field", {**ADD_FIELD, "key": key}))["ok"]
+    stage_ = ARGS["add_stage"]
+    refused = call(held, "add_stage", stage_)
+    assert refused["ok"] is False
+    assert "'handover_accept' can't be the key of a step" in refused["summary"]
+    assert "e.g. 'handover_accept_step'" in refused["summary"], refused
+    step = {**stage_["tasks"][0], "id": "handover_accept_step"}
+    refused = call(held, "add_stage", {**stage_, "tasks": [step]})
+    assert "'handover' can't be the key of a stage" in refused["summary"]
+    assert "e.g. 'handover_stage2'" in refused["summary"], refused  # the first is a field's too
+    assert call(held, "add_stage", {**stage_, "key": "handover_stage2", "tasks": [step]})["ok"]
+
+
+def test_a_suggested_key_is_free_in_every_name_it_gives(held: SimpleNamespace) -> None:
+    """Greptile on #651."""
+    for key in ("m_handover", "handover_stage_result"):
+        assert call(held, "add_field", sent("add_field", {**ADD_FIELD, "key": key}))["ok"]
+    refused = call(held, "add_stage", ARGS["add_stage"])
+    assert "e.g. 'handover_stage2'" in refused["summary"], refused
+
+
+def test_a_reserved_name_is_refused_though_another_part_of_the_draft_is_broken(
+    held: SimpleNamespace,
+) -> None:
+    """Greptile on #651: once that part is fixed, the field would be there already."""
+    task(held.doc, "bd_upload_loi")["sla"] = {"due": 5}
+    for key in ("empty", "sum"):
+        refused = call(held, "add_field", sent("add_field", {**ADD_FIELD, "key": key}))
+        assert refused["ok"] is False and f"e.g. '{key}_value'" in refused["summary"], refused
+
+
+def rent_table(*outputs: str) -> Doc:
+    columns = [{"key": o, "label": o, "type": "text", "options": None} for o in outputs]
+    return {"label": "Rent", "inputs": [], "outputs": columns, "rows": []}
+
+
+def test_a_suggested_key_is_never_a_rule_table_the_draft_has() -> None:
+    """`set_rule_table` replaces the whole table of that key."""
+    before: Doc = {"fields": {"rent__level": {"type": "text", "label": "Level"}}, "flows": []}
+    before["rules"] = {"rent_table": rent_table("else_out")}
+    after = {**before, "rules": {**before["rules"], "rent": rent_table("level")}}
+    with pytest.raises(drafts.Conflict, match="e.g. 'rent_table2'"):
+        tools._no_reserved(before, after)
+
+
+def test_an_output_added_to_a_rule_table_is_the_one_to_rename() -> None:
+    before: Doc = {"fields": {"rent__note": {"type": "text", "label": "Note"}}, "flows": []}
+    before["rules"] = {"rent": rent_table("level", "note_value")}
+    after = {**before, "rules": {"rent": rent_table("level", "note_value", "note")}}
+    with pytest.raises(drafts.Conflict) as e:
+        tools._no_reserved(before, after)
+    assert "'note' can't be an output of the rule table 'rent'" in str(e.value.detail)
+    assert "e.g. 'note_value2'" in str(e.value.detail)
+    # however long the table's own key is
+    table = "rent_of_each_shop_by_city_and_size"
+    before = {"fields": {f"{table}__n": {"type": "text", "label": "N"}}, "flows": []}
+    before["rules"] = {table: rent_table("level")}
+    with pytest.raises(drafts.Conflict, match="e.g. 'n_value'"):
+        tools._no_reserved(before, {**before, "rules": {table: rent_table("level", "n")}})
+
+
+def test_a_line_items_fields_total_and_count_are_taken_names() -> None:
+    """Whichever comes first; a draft that has both keeps them."""
+
+    def doc(**types: str) -> Doc:
+        return {"fields": {k: {"type": t, "label": k} for k, t in types.items()}, "flows": []}
+
+    rows, both = doc(spend="line_items"), doc(spend="line_items", spend_sum="number")
+    with pytest.raises(drafts.Conflict, match="for line-items field 'spend'.*'spend_sum_value'"):
+        tools._no_reserved(rows, both)
+    with pytest.raises(drafts.Conflict, match="'spend' can't be the key of a line-items field.*"
+                       "e.g. 'spend_items'"):  # fmt: skip
+        tools._no_reserved(doc(spend_sum="number"), both)
+    long = "spend_on_the_fit_out_of_each_new_shop"
+    with pytest.raises(drafts.Conflict) as e:
+        tools._no_reserved(doc(**{f"{long}_sum": "number"}),
+                           doc(**{long: "line_items", f"{long}_sum": "number"}))  # fmt: skip
+    other = str(e.value.detail).rpartition("e.g. '")[2].rstrip("'")
+    assert other.endswith("_items") and FIELD_KEY.fullmatch(other)
+    tools._no_reserved(both, {**both, "flows": [{}]})
+    tools._no_reserved(rows, doc(spend="line_items", spend_total="number"))
+
+
+def test_a_drafts_reserved_names_are_the_validators() -> None:
+    wf = matrix_retail()
+    assert tools._engine_names(wf) == engine_names(WorkflowV1.model_validate(upgrade(wf)))
+
+
+def test_a_draft_that_has_a_reserved_name_already_keeps_it(held: SimpleNamespace) -> None:
+    """Issue 485: no rule reads it, so it does no harm; a hidden one stands in nothing's way."""
+    text_field = {"type": "text", "label": "Finding"}
+    held.doc["fields"]["legal_result"] = dict(text_field)
+    assert call(held, "add_field", ARGS["add_field"])["ok"]
+    changed = {**ARGS["update_field"], "key": "legal_result", "label": "Legal finding"}
+    assert call(held, "update_field", changed)["ok"]
+    held.doc["fields"]["handover_result"] = {**text_field, "hidden": True}
+    assert call(held, "add_stage", ARGS["add_stage"])["ok"]
 
 
 def test_add_field_takes_a_unit_and_says_it(held: SimpleNamespace) -> None:

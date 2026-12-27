@@ -101,3 +101,12 @@ def test_reset_says_unchanged_only_when_it_did_nothing(
     demo: ModuleType, drafted: bool, people: int, requests: int, unchanged: bool
 ) -> None:
     assert ("unchanged" in demo.said("pilot", drafted, people, requests)) is unchanged
+
+
+def test_reset_calls_the_agents_tool_as_it_is() -> None:
+    """The reset itself runs only against the local stack: a new argument must have a default."""
+    import inspect
+
+    from zm_api.agent.tools import reset_draft
+
+    inspect.signature(reset_draft).bind("ctx", "by", "args")

@@ -1162,6 +1162,10 @@ class Task(_Model):
     """None: Operaton's default, 50 (#250)."""
     delegable: bool = True
     """False: nobody may ask a colleague to help with this step (#232)."""
+    not_done_by: list[Id] = []
+    """Earlier steps of the flow whose doers may not do this one (issue 504), e.g. the checklist a
+    verdict is on: whoever submitted one of them in this case can't take the step or be given it.
+    An approval keeps its task's doer out by itself (`Approval.allow_self`)."""
     draft_visible_to: Literal["holder", "holder_and_supervisors", "step_group"] = "holder"
     """Who sees the answers saved but not submitted yet (issue 478): `holder` only whoever holds the
     step, `holder_and_supervisors` also those who may reassign it, `step_group` also the people the
@@ -1865,6 +1869,10 @@ StageEntry = Annotated[
 class CaseCode(_Model):
     pattern: Annotated[str, StringConstraints(pattern=r"\{seq:[1-9]\}")]
     """e.g. `MX-{seq:4}`; must contain `{seq:N}`."""
+    field: str | None = None
+    """A field whose value is the case's business code, e.g. its CA code (issue 482): it shows
+    beside the case code once it is filled, and an event or a link finds the case by either. A
+    `unique` rule on that field alone, which refuses clashes, keeps two cases from sharing one."""
 
 
 class Start(_Model):
@@ -2535,7 +2543,7 @@ class EventDef(_Model):
     label: Text
     """What people see, e.g. "Vendor signed"."""
     case_code_from: EventPath
-    """Where the case code is in the payload."""
+    """Where the case code is in the payload; its business code (`case_code.field`) finds it too."""
     sets: list[EventSet] = []
     """Values it fills, saved as a submission by the system user."""
 
