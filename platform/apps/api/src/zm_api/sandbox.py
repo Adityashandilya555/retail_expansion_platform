@@ -560,6 +560,7 @@ class _Case:
             await one_value.put_back(self.engine, told)
 
     async def _continue(self, definitions: Sequence[str]) -> None:
+        quiet = False
         for _ in range(50):
             found = [
                 j
@@ -574,7 +575,13 @@ class _Case:
                 )
             ]
             if not found and not await self._fill():
-                return
+                if quiet:
+                    return
+                # read twice: the job executor may finish one process's job, which starts another
+                # process's, between the reads of the two
+                quiet = True
+                continue
+            quiet = False
             for job in found:
                 with contextlib.suppress(ApiError):  # the job executor took it first
                     await self.engine.execute_job(job["id"])
