@@ -102,7 +102,8 @@ def places(
         hidden = hidden_fields(schema, values)
         for k in schema.get("required", []):
             if (
-                k not in hidden
+                k in fields  # not the step's button (`<step>_outcome`): nothing to fill in
+                and k not in hidden
                 and not (fields.get(k) or {}).get("hidden")
                 and _empty(values.get(k))
             ):
@@ -296,14 +297,18 @@ async def open_requests(conn: AsyncConnection, release: ReleaseRow, found: Seque
 # --- reading -----------------------------------------------------------------------------------
 
 _OPEN = (
-    "select d.id, d.case_id, d.flow, d.step, d.fields, d.release_version, d.status, d.assignee,"
-    " d.reason, d.created_at, d.done_by, c.code, c.created_by, c.archived_at"
+    "select d.id, d.case_id, d.flow, d.step,"
+    " array_remove(d.fields, d.step || '_outcome') as fields, d.release_version, d.status,"
+    " d.assignee, d.reason, d.created_at, d.done_by, c.code, c.created_by, c.archived_at"
     " from app.missing_details d"
     " join app.cases c on c.id = d.case_id"
 )
 
 
-LISTED = "d.status = 'open' and c.archived_at is null"
+ASKS = "d.status = 'open' and d.fields <> array[d.step || '_outcome']"
+"""Open, and asking for a field: one opened before `places` left out the step's button may ask for
+that alone."""
+LISTED = f"{ASKS} and c.archived_at is null"
 
 
 async def _rows(conn: AsyncConnection, where: str, params: Mapping[str, Any]) -> list[Row[Any]]:
@@ -344,7 +349,7 @@ async def items(
     """The open requests asked of `users` or of anyone of `groups`, for an inbox; `archived`: those
     of archived cases too (`tasks.list_tasks`)."""
     async with ctx.db.connect() as conn:
-        rows = await _rows(conn, "d.status = 'open'" if archived else LISTED, {})
+        rows = await _rows(conn, ASKS if archived else LISTED, {})
         if not rows:
             return []
         live = await releases.active_release(conn)
@@ -731,7 +736,7 @@ async def refuse_if_missing(
     """409 while an open request of the case holds a field a rule of a stage it hasn't finished
     reads: that rule would take its default branch. A stage it is in counts as ahead."""
     async with ctx.db.connect() as conn:
-        rows = await _rows(conn, "d.case_id = :c and d.status = 'open'", {"c": case.id})
+        rows = await _rows(conn, f"d.case_id = :c and {ASKS}", {"c": case.id})
     flow = tasks._flow(workflow, case.flow)
     if not rows or flow is None:
         return

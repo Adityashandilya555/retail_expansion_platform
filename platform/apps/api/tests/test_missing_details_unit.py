@@ -112,6 +112,15 @@ def test_a_site_past_legal_is_asked_for_fire_noc_and_not_for_a_new_sites_only_fi
     assert md.places(WF, FORMS, "site", 2, HAS)["gst"] == [("legal_check", "legal")]
 
 
+def test_the_button_of_a_step_behind_the_site_is_not_a_detail_to_ask_for() -> None:
+    """A form requires its `<step>_outcome` too: which button was pressed, not a field."""
+    forms = {**FORMS, "survey": form("rent", "survey_outcome", required=("rent", "survey_outcome"))}
+    assert "survey_outcome" not in md.places(WF, forms, "site", 1, HAS)
+    # requests opened before this: the button is left out, and one with nothing else isn't listed
+    assert "array_remove(d.fields, d.step || '_outcome') as fields" in md._OPEN
+    assert "d.fields <> array[d.step || '_outcome']" in md.ASKS
+
+
 def test_a_field_whose_step_is_still_ahead_is_left_to_its_form() -> None:
     """AC5: Legal is ahead of the site: its form asks, no request."""
     at = md.places(WF, FORMS, "site", 1, HAS)

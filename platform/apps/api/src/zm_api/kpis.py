@@ -114,6 +114,8 @@ class Facts:
     runs: Sequence[Run]
     pauses: Mapping[str, Sequence[Pause]] = field(default_factory=dict)
     """When a case stood still while it ran: in no duration, and never overdue for it."""
+    away: Mapping[str, Sequence[Pause]] = field(default_factory=dict)
+    """Of those, when it was archived: not open then, as a case on hold is."""
     deleted: Sequence["Counted"] = ()
     """What is kept of cases deleted for good (issue 556): in `count` only, over every case."""
     days_off: workdays.Holidays = field(default_factory=list)
@@ -286,6 +288,7 @@ class _Index:
     began: dict[tuple[str, str], datetime]
     """(case, stage) → when the stage first started (skips aside)."""
     pauses: Mapping[str, Sequence[Pause]] = field(default_factory=dict)
+    away: Mapping[str, Sequence[Pause]] = field(default_factory=dict)
     deleted: Sequence[Counted] = ()
     values: Mapping[tuple[str, str], Sequence[tuple[datetime, Any]]] = field(default_factory=dict)
     regions: Mapping[str, str] = field(default_factory=dict)
@@ -346,6 +349,7 @@ class _Index:
             reached,
             began,
             facts.pauses,
+            facts.away,
             deleted,
             values=facts.values,
             statuses=facts.statuses,
@@ -354,13 +358,14 @@ class _Index:
         )
 
 
-def _open_at(c: CaseSpan, t: datetime, pauses: Iterable[Pause] = ()) -> bool:
-    """Open at `t`, and not archived then: now, or (`pauses`) before it was restored."""
+def _open_at(c: CaseSpan, t: datetime, away: Iterable[Pause] = ()) -> bool:
+    """Open at `t`, and not archived then: now, or (`away`) before it was restored. On hold is
+    open."""
     return (
         c.started_at < t
         and (c.ended_at is None or c.ended_at >= t)
         and (c.archived_at is None or c.archived_at >= t)
-        and not any(p.start < t <= p.end for p in pauses)
+        and not any(p.start < t and (p.end is None or t <= p.end) for p in away)
     )
 
 
@@ -436,7 +441,7 @@ def _total(kind: str, amounts: Collection[float]) -> float | None:
 
 
 def _running(ix: _Index, t: datetime) -> set[str]:
-    return {c.case for c in ix.cases if _open_at(c, t, ix.pauses.get(c.case, ()))}
+    return {c.case for c in ix.cases if _open_at(c, t, ix.away.get(c.case, ()))}
 
 
 def split(
@@ -785,6 +790,7 @@ async def load_facts(
         cases=cases,
         runs=[Run(r[0], r[1], r[2], r[3], r[4], r[5]) for r in runs],
         pauses=await pauses.by_code(conn),
+        away=await pauses.by_code(conn, archived=True),
         days_off=await workdays.holidays(conn),
         regions={code: region for code, region in regions if isinstance(region, str)},
         values=values,
