@@ -201,6 +201,22 @@ async def as_saved(ctx: ClientContext, sub: "tasks.Submission") -> None:
     await tell_others(ctx.operaton, case[0], back)
 
 
+async def take_back(ctx: ClientContext, case: "tasks.Case", values: Mapping[str, Any]) -> None:
+    """`values` are off the case again: their step was never sent, but its process may have been
+    told of them, with no clear answer. It gets what the case has. Logged when that fails too: the
+    next step or correction that saves the field tells it."""
+    try:
+        both, _ = await shared_of(ctx, case.release_version, values)
+        back = await current(ctx, case.id, case.release_version, both)
+        await tell_others(ctx.operaton, case.code, back)
+    except Exception:
+        _log.exception(
+            "couldn't take back what case %s was told",
+            case.code,
+            extra={"client": ctx.client.slug},
+        )
+
+
 async def of_submission(
     ctx: ClientContext, sub: "tasks.Submission", values: Mapping[str, Any]
 ) -> tuple[tuple[str, str], dict[str, Any]]:

@@ -190,9 +190,6 @@ class Engine:
         self.error: Exception | None = None
 
     async def waiting_for(self, message: str, key: str) -> list[str]:
-        down = isinstance(self.error, OperatonError) and self.error.upstream_status != 400
-        if self.error is not None and down:
-            raise self.error
         return ["pi-2"] * self.takes
 
     async def correlate_all(self, message: str, key: str, values: dict[str, Any]) -> int:
@@ -399,6 +396,76 @@ def test_an_engine_outage_is_503_keeps_the_values_and_lets_the_sender_retry() ->
     assert post(ctx, SIGNED, **{"X-Zm-Delivery": "d1"}).json() == {"status": "matched"}
 
 
+def test_an_event_leaves_no_values_when_the_engine_cant_say_who_waits() -> None:
+    """The message never went out, so the case can't show its values (#645): were the wait over
+    before the sender tries again, nothing would take them off it."""
+    ctx = context(HMAC)
+    waits = ctx.operaton.waiting_for
+
+    async def down(message: str, key: str) -> list[str]:
+        raise OperatonError("waiting_for", None, None)
+
+    ctx.operaton.waiting_for = down
+    assert post(ctx, SIGNED, **{"X-Zm-Delivery": "d1"}).status_code == 503
+    assert ctx.db.submissions == {} and ctx.db.values == [] and ctx.db.inbox == {}
+    assert ctx.operaton.calls == []
+    ctx.operaton.waiting_for, ctx.operaton.takes = waits, 0  # and the wait is over by the retry
+    assert post(ctx, SIGNED, **{"X-Zm-Delivery": "d1"}).json() == {"status": "unmatched"}
+    assert ctx.db.submissions == {} and ctx.db.values == []
+
+
+@pytest.mark.parametrize("answer", [None, 502], ids=["timed out", "server error"])
+def test_an_event_leaves_no_values_when_the_case_cant_be_told_them(
+    monkeypatch: pytest.MonkeyPatch, answer: int | None
+) -> None:
+    """Between the look at who waits and the message, the case's main process is told (#645): it
+    may have them although it didn't say so, and gets back what the case has."""
+    monkeypatch.setitem(ROUTING, "review", ["vendor_signed_on"])  # another step sends it too
+    ctx = context(HMAC)
+    main: dict[str, Any] = {"vendor_signed_on": "2026-01-01"}
+    before, failed = dict(main), []
+
+    async def current(_: Any, case_id: Any, version: int, names: Any) -> Any:
+        return names if ctx.db.submissions else {k: before[k] for k in names}
+
+    async def held(instance: str) -> dict[str, Any]:
+        return dict(main)
+
+    async def tell(instance: str, values: dict[str, Any]) -> None:
+        main.update(values)
+        if not failed:
+            failed.append(instance)
+            raise OperatonError("set_variables", answer, None)
+
+    async def running(query: Any) -> list[dict[str, Any]]:
+        return [{"id": CASE.process_instance_id}]
+
+    monkeypatch.setattr(one_value, "current", current)
+    ctx.operaton.values, ctx.operaton.set_variables = held, tell
+    ctx.operaton.find_instances = running
+    assert post(ctx, SIGNED, **{"X-Zm-Delivery": "d1"}).status_code == 503
+    assert failed == [CASE.process_instance_id] and ctx.operaton.calls == []  # never sent
+    assert ctx.db.submissions == {} and ctx.db.values == [] and main == before
+
+
+def test_an_event_the_engine_rolled_back_leaves_no_values_and_is_sent_again() -> None:
+    """Its own error (a lost lock, a failing rule) comes after the rollback: it has nothing."""
+    ctx = context(HMAC)
+    ctx.operaton.error = OperatonError("correlate_all", 500, "OptimisticLockingException")
+    ctx.operaton.waiting_for = Engine().waiting_for
+    assert post(ctx, SIGNED, **{"X-Zm-Delivery": "d1"}).status_code == 503
+    assert len(ctx.operaton.calls) == 1
+    assert ctx.db.submissions == {} and ctx.db.values == [] and ctx.db.inbox == {}
+
+
+def test_an_event_leaves_no_values_when_the_wait_ends_before_it_arrives() -> None:
+    ctx = context(HMAC, takes=0)
+    ctx.operaton.waiting_for = Engine().waiting_for  # it waited a moment ago
+    assert post(ctx, SIGNED, **{"X-Zm-Delivery": "d1"}).json() == {"status": "unmatched"}
+    assert len(ctx.operaton.calls) == 1
+    assert ctx.db.submissions == {} and ctx.db.values == []
+
+
 def test_an_engine_refusal_is_unmatched() -> None:
     ctx = context(HMAC)
     ctx.operaton.error = OperatonError("correlate_all", 400, "InvalidRequestException")
@@ -589,7 +656,7 @@ def test_the_owner_delivers_an_unmatched_delivery_again() -> None:
 def test_a_failed_delivery_again_stays_unmatched() -> None:
     ctx = context(HMAC, takes=0)
     post(ctx, SIGNED, **{"X-Zm-Delivery": "d1"})
-    ctx.operaton.error = OperatonError("correlate_all", 502, None)
+    ctx.operaton.takes, ctx.operaton.error = 1, OperatonError("correlate_all", 502, None)
     with pytest.raises(Exception, match="unavailable"):
         asyncio.run(hooks.deliver_again(uuid.uuid4(), 1, ctx))
     assert ctx.db.inbox["vendor_signed", "d1"]["status"] == "unmatched"

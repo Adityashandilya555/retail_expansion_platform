@@ -17,9 +17,9 @@ client's system user (issue 246) with the source `event:<key>` and the delivery 
 whatever waits for it, with only the values a rule reads (D5, the release's
 `routing_vars["event:<key>"]`). Waits for it in a for-each's items all take the one delivery.
 Nothing waiting (the case is past the wait or not yet at it, on hold, or
-there is no such case): the submission goes again, and the delivery is kept as `unmatched` for the
-console, where an owner can deliver it again. The engine unreachable: 503 and nothing kept but the
-values (the outcome is unknown), so the sender retries.
+there is no such case): no submission is left, and the delivery is kept as `unmatched` for the
+console, where an owner can deliver it again. The engine unreachable: 503, so the sender retries,
+and nothing kept, but for the values when the message was sent and its outcome is unknown.
 
 "Mark received" (`POST /app/cases/{code}/events/{key}`) is the same by hand: someone of the
 department of a stage that waits for the event saves the values they enter as their submission and
@@ -55,6 +55,7 @@ from zm_api import (
 from zm_api.context import ClientContext, owner_router
 from zm_api.drafts import OwnedClient
 from zm_api.errors import (
+    ApiError,
     Conflict,
     FieldError,
     Forbidden,
@@ -89,6 +90,7 @@ NO_CASE = "No case has that code"
 SEVERAL = "More than one case has that code"
 NOTHING_WAITS = "Nothing of the case waits for this event now"
 HELD = "The case is on hold"
+ENGINE_DOWN = "The process engine is unavailable; try again"
 
 _MISSING = object()
 
@@ -285,7 +287,15 @@ async def _deliver(
     who: UUID | None,
 ) -> UUID | None:
     """`deliver` within `reassign.moving`, on its connection."""
-    key = f"event:{event_key}"
+    key, message = f"event:{event_key}", event_message(event_key)
+    try:  # asked before anything is saved: an event that can't be sent leaves no values
+        waiting = await ctx.operaton.waiting_for(message, case.code)
+    except OperatonError as e:
+        if _down(e):
+            raise ServiceUnavailable(ENGINE_DOWN) from None
+        waiting = []  # it refused the message
+    if not waiting:
+        return None
     async with uniques.said(ctx, who, values), ctx.db.begin() as conn:
         await uniques._hold_case(conn, case.id)  # what the case has stays as `follow` reads it
         values = await tasks.follow(conn, case, key, values)
@@ -293,23 +303,39 @@ async def _deliver(
             conn, case, key=key, source=source, form_key=key, values=values, by=by
         )
         engine = await tasks.step_routing(conn, case, key, values)
+    sent = False
     try:
-        took, message = 0, event_message(event_key)
-        if waiting := await ctx.operaton.waiting_for(message, case.code):
-            async with one_value.everywhere(ctx, case, waiting, engine) as told:
-                took = await ctx.operaton.correlate_all(message, case.code, told.values)
-                told.taken = bool(took)
-    except OperatonError as e:
-        if e.upstream_status is None or e.upstream_status >= 500:
-            # unknown whether it took it: the values stay, the sender (or person) tries again
-            raise ServiceUnavailable("The process engine is unavailable; try again") from None
-        took = 0  # it refused the message
-    if took:
-        return submission
-    async with ctx.db.begin() as conn:  # its values go with it
+        async with one_value.everywhere(ctx, case, waiting, engine) as told:
+            sent = True
+            took = await ctx.operaton.correlate_all(message, case.code, told.values)
+            told.taken = bool(took)
+    except Exception as e:
+        refused = isinstance(e, ApiError) and tasks.refused(e)
+        if refused or not sent:  # else it may have taken it: the values stay
+            await _forget(ctx, case, submission)
+            if not refused:
+                await one_value.take_back(ctx, case, engine)
+        if _down(e):
+            raise ServiceUnavailable(ENGINE_DOWN) from None  # the sender (or person) tries again
+        if not refused:
+            raise
+        return None
+    if not took:  # what waited has gone since
+        await _forget(ctx, case, submission)
+        return None
+    return submission
+
+
+def _down(e: Exception) -> bool:
+    """The engine didn't answer, or failed: the same call may work later."""
+    return isinstance(e, OperatonError) and (e.upstream_status is None or e.upstream_status >= 500)
+
+
+async def _forget(ctx: ClientContext, case: tasks.Case, submission: UUID | None) -> None:
+    """The event didn't reach the case: its submission goes, and its values with it."""
+    async with ctx.db.begin() as conn:
         await conn.execute(text("delete from app.submissions where id = :s"), {"s": submission})
         await uniques.settle(conn, case.id)  # it holds its earlier values again
-    return None
 
 
 # --- the webhook ---------------------------------------------------------------------------------
