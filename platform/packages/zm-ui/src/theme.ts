@@ -589,12 +589,37 @@ export const TYPE_SCALE = {
 const COMPACT_SPACING = { xs: "0.5rem", sm: "0.625rem", md: "0.75rem", lg: "1rem", xl: "1.5rem" };
 const ROW_SPACING: Record<Density, string> = { comfortable: "xs", compact: "0.375rem" };
 
+/** The strong and second colours of the looks without a `menu` and `highlight` of their own, from the palette catalogue
+ * (vault 40-Research/palette-preview.html). Only the kit and the KPI cards draw with them: the app's menu and hero stay
+ * as they are in these looks. */
+const PAIRS: Record<string, [strong: string, second: string]> = {
+  quartz: ["#1b263b", "#778da9"],
+  warm: ["#22333b", "#c6ac8f"],
+  espresso: ["#463f3a", "#e0afa0"],
+  linen: ["#3b2a22", "#e0a458"],
+  midnight: ["#0b132b", "#5bc0be"],
+  forest: ["#2f3e46", "#84a98c"],
+  saffron: ["#3a2412", "#f5b33c"],
+  graphite: ["#34373a", "#6fc3d8"],
+  sage: ["#1e3a2b", "#a3c9a8"],
+  plum_noir: ["#2e1c38", "#d7a6ee"],
+  harbor: ["#022b3a", "#bfdbf7"],
+  rose: ["#43172a", "#f2a3bf"],
+};
+
 /** The look's own tokens beyond Mantine's, carried on the theme for `zmCssVariablesResolver`. */
-type Look = { canvas: "body" | "tinted"; surface: Surface; background: Background; menu?: string; highlight?: string };
+type Look = { canvas: "body" | "tinted"; surface: Surface; background: Background; menu?: string; highlight?: string; pair?: [strong: string, second: string] };
 
 function lookOf(preset: Preset): Look {
   const { canvas = "body", surface = "flat", background = "plain", menu, highlight } = preset.overrides;
-  return { canvas, surface, background, ...(menu && highlight && { menu, highlight }) };
+  const pair = PAIRS[preset.key];
+  return { canvas, surface, background, ...(menu && highlight ? { menu, highlight } : pair && { pair }) };
+}
+
+/** The look's strong colour (its menu's, where it has one) and its second colour. */
+export function lookPair(theme: MantineTheme): [strong: string, second: string] {
+  const own = theme.other["look"] as Look | undefined;
+  return own?.menu && own.highlight ? [own.menu, own.highlight] : (own?.pair ?? (PAIRS[DEFAULT_PRESET] as [string, string]));
 }
 
 /** Whether the theme's look has its own menu colour: AppFrame marks the side menu for looks.css. */
@@ -778,13 +803,13 @@ function look(theme: MantineTheme, scheme: "light" | "dark") {
 }
 
 /** WCAG 2 contrast ratio of two `#rrggbb` colours. */
-const contrastRatio = (a: string, b: string) => {
+export const contrastRatio = (a: string, b: string) => {
   const [hi = 0, lo = 0] = [luminance(a), luminance(b)].sort((x, y) => y - x);
   return (hi + 0.05) / (lo + 0.05);
 };
 
 /** White or black, whichever reads better on `bg`. */
-const inkOn = (bg: string) => (contrastRatio(bg, "#ffffff") >= contrastRatio(bg, "#000000") ? "#ffffff" : "#000000");
+export const inkOn = (bg: string) => (contrastRatio(bg, "#ffffff") >= contrastRatio(bg, "#000000") ? "#ffffff" : "#000000");
 
 /** The colours text sits on in this look (see LookSurfaces). */
 export function lookSurfaces(preset: Preset, accent: Accent, scheme: "light" | "dark"): LookSurfaces {
@@ -834,4 +859,67 @@ export const zmCssVariablesResolver: CSSVariablesResolver = (theme) => {
 export function presetCssVariables(preset: Preset, accent: Accent, scheme: "light" | "dark"): Record<string, string> {
   const { variables, light, dark } = zmCssVariablesResolver(mergeMantineTheme(DEFAULT_THEME, createZmTheme({ preset, accent })));
   return { ...variables, ...(scheme === "light" ? light : dark) };
+}
+
+/** What a KPI card may sit on, by its part in the look (never a colour): `plain` a panel, `soft` a tint of the accent,
+ * `solid` the accent, `deep` the look's strong colour (its menu's), `bright` its second colour (`lookPair`). */
+export const KPI_TONES = ["plain", "soft", "solid", "deep", "bright"] as const;
+export type KpiTone = (typeof KPI_TONES)[number];
+
+/** `colour` moved toward the ink that reads on `bg`, just far enough to reach `ratio`. */
+export function readable(colour: string, bg: string, ratio: number): string {
+  const ink = inkOn(bg);
+  for (let t = 0; t < 1; t += 0.04) {
+    const c = mixHex(colour, ink, t);
+    if (contrastRatio(c, bg) >= ratio) return c;
+  }
+  return ink;
+}
+
+export type KpiToneColors = Record<"bg" | "edge" | "rule" | "ink" | "dim" | "mark" | "mid" | "faint" | "wash" | "pill" | "even" | "good" | "bad" | "late", string>;
+
+/** A KPI card's colours in one scheme: `ink` the figure, `dim` its words (both AA), `mark` what a drawing is about
+ * (3:1), `mid`, `faint` and `wash` its quieter parts; `good`, `bad` and `even` (neither) read on `pill`, `late` on the card. */
+export function kpiToneColors(theme: MantineTheme, scheme: "light" | "dark", tone: KpiTone, accent: Accent): KpiToneColors {
+  const { gray, dark, green, orange } = theme.colors;
+  const at = (tuple: MantineColorsTuple | undefined, i: number) => tuple?.[i] ?? "#000";
+  const a = theme.colors[accent];
+  const { surface } = (theme.other["look"] as Look | undefined) ?? lookOf(PRESETS[DEFAULT_PRESET] as Preset);
+  const [menu, highlight] = lookPair(theme);
+  const light = scheme === "light";
+  const card = light ? "#ffffff" : at(dark, surface === "flat" ? 6 : 7);
+  const night = mixHex(at(a, 9), "#000000", 0.35);
+  const [bg, ink, mark] = {
+    plain: [card, light ? at(gray, 9) : mixHex(at(dark, 0), "#ffffff", 0.6), at(a, light ? 6 : 4)],
+    soft: [light ? mixHex(card, at(a, 6), 0.11) : mixHex(card, at(a, 8), 0.5), light ? night : mixHex(at(a, 0), "#ffffff", 0.5), at(a, light ? 6 : 4)],
+    solid: [at(a, light ? 6 : 8), "#ffffff", highlight],
+    deep: [menu, "#ffffff", highlight],
+    bright: [mixHex(highlight, "#000000", light ? 0 : 0.2), mixHex(menu, "#000000", 0.25), menu],
+  }[tone] as [string, string, string];
+  const text = readable(ink, bg, 7);
+  const line = readable(mark, bg, 3);
+  const filled = tone === "solid" || tone === "deep" || tone === "bright";
+  const pill = filled || (light && tone === "soft") ? "#ffffff" : mixHex(bg, text, light ? 0.06 : 0.12);
+  return {
+    bg,
+    edge: tone === "plain" ? (light ? at(gray, 3) : at(dark, 4)) : light && filled ? bg : mixHex(bg, filled ? "#ffffff" : line, 0.16),
+    rule: mixHex(bg, text, 0.13),
+    ink: text,
+    dim: readable(mixHex(text, bg, 0.36), bg, 4.6),
+    mark: line,
+    mid: mixHex(bg, line, 0.56),
+    faint: mixHex(bg, line, 0.24),
+    wash: mixHex(bg, line, light ? 0.11 : 0.16),
+    pill,
+    even: readable(filled || light ? at(gray, 7) : at(dark, 1), pill, 4.6),
+    good: readable(at(green, filled || light ? 7 : 4), pill, 4.6),
+    bad: readable(at(orange, filled || light ? 9 : 4), pill, 4.6),
+    late: readable(at(orange, light ? 7 : 5), bg, 3),
+  };
+}
+
+/** The same as `--k-*` variables for both schemes at once: the browser picks by the element's `color-scheme`. */
+export function kpiToneVariables(theme: MantineTheme, tone: KpiTone, accent: Accent = theme.primaryColor as Accent): Record<string, string> {
+  const [light, dark] = [kpiToneColors(theme, "light", tone, accent), kpiToneColors(theme, "dark", tone, accent)];
+  return Object.fromEntries(Object.keys(light).map((k) => [`--k-${k}`, `light-dark(${light[k as keyof KpiToneColors]}, ${dark[k as keyof KpiToneColors]})`]));
 }

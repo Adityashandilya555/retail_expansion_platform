@@ -74,3 +74,15 @@ test.each(["light", "dark"] as const)("passes axe in %s", async (scheme) => {
   );
   await expectNoAxeViolations();
 });
+
+test("the top bar holds a search only when the page gives one", () => {
+  const { unmount } = frame();
+  expect(screen.queryByRole("searchbox")).toBeNull();
+  unmount();
+  renderWithZm(
+    <AppFrame clientName="Matrix Retail" nav={nav} activeKey="home" search={<input type="search" aria-label="Search the sites" />}>
+      <p>Page content</p>
+    </AppFrame>,
+  );
+  expect(screen.getByRole("banner").contains(screen.getByRole("searchbox", { name: "Search the sites" }))).toBe(true);
+});

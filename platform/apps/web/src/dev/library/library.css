@@ -1,0 +1,196 @@
+/* /dev/library: what an example page adds around the pieces */
+.dl-hero {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  justify-content: space-between;
+  gap: 1.25rem 2rem;
+  min-height: 11rem;
+  padding: 1.5rem;
+}
+.dl-hero p,
+.dl-stage p {
+  margin: 0.4rem 0 0;
+}
+.dl-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+}
+.dl-pad {
+  padding: 1.25rem;
+}
+.dl-site {
+  display: grid;
+  gap: 1rem;
+  padding: 0.5rem;
+}
+.dl-site-words {
+  display: grid;
+  gap: 0.75rem;
+  align-content: center;
+  padding: 1rem;
+}
+.dl-site-art {
+  position: relative;
+  min-height: 12rem;
+  border-radius: calc(var(--zk-round) - 2px);
+  overflow: hidden;
+}
+@media (min-width: 62em) {
+  .dl-site {
+    grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+  }
+}
+.dl-sign {
+  display: grid;
+  place-items: center;
+  min-height: 100vh;
+  padding: 1rem;
+  border: 0;
+  border-radius: 0;
+}
+.dl-sign-card {
+  display: grid;
+  gap: 1rem;
+  width: min(24rem, 100%);
+  padding: 1.75rem;
+}
+.dl-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem 1.5rem;
+}
+.dl-choices > div {
+  display: grid;
+  gap: 0.35rem;
+  min-width: 0;
+}
+.dl-choices > div > span {
+  color: var(--mantine-color-dimmed);
+  font-size: var(--mantine-font-size-sm);
+}
+.dl-stage {
+  display: grid;
+  align-items: end;
+  min-height: 27rem;
+  padding: 1.75rem;
+}
+.dl-stage[data-place="sign_in"] {
+  place-items: center;
+  min-height: 36rem;
+}
+.dl-code {
+  overflow-wrap: anywhere;
+  color: var(--mantine-color-dimmed);
+  font-size: var(--mantine-font-size-sm);
+}
+.dl-pick {
+  display: grid;
+  align-content: start;
+  gap: 0.1rem;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.dl-back[data-size="small"] {
+  height: 7.5rem;
+}
+.dl-sets {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr));
+  gap: 0.75rem;
+}
+.dl-set {
+  display: grid;
+  align-content: start;
+  gap: 0.15rem;
+  padding: 0.75rem;
+  border: 1px solid var(--mantine-color-default-border);
+  border-radius: var(--mantine-radius-default);
+  background: var(--mantine-color-default);
+}
+.dl-set[aria-pressed="true"] {
+  outline: 2px solid var(--mantine-primary-color-filled);
+  outline-offset: -1px;
+}
+.dl-set > span:last-child {
+  color: var(--mantine-color-dimmed);
+  font-size: var(--mantine-font-size-sm);
+}
+.dl-set-row {
+  display: flex;
+  gap: 3px;
+  height: 1.75rem;
+  margin-bottom: 0.4rem;
+}
+.dl-set-row > i {
+  flex: 1;
+  border-radius: 0.25rem;
+}
+.dl-coloured {
+  display: grid;
+  grid-template-rows: 1fr auto;
+  justify-items: start;
+  gap: 0.4rem;
+  min-width: 0;
+}
+.dl-coloured > :first-child {
+  width: 100%;
+}
+.dl-swatches {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 0.15rem;
+}
+.dl-swatch {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-width: 0;
+  padding: 0.25rem 0.4rem;
+  border-radius: var(--mantine-radius-sm);
+  font-size: var(--mantine-font-size-sm);
+}
+.dl-swatch:hover,
+.dl-swatch[aria-pressed="true"] {
+  background: var(--mantine-color-default-hover);
+}
+.dl-swatch > i {
+  flex: none;
+  width: 1.1rem;
+  height: 1.1rem;
+  border-radius: 0.3rem;
+}
+.dl-line {
+  margin: 0.6rem 0;
+  border: 0;
+  border-top: 1px solid var(--mantine-color-default-border);
+}
+.dl-pick > .dl-back {
+  margin-bottom: 0.5rem;
+}
+.dl-pick[aria-pressed="true"] > .dl-back {
+  outline: 2px solid var(--mantine-primary-color-filled);
+  outline-offset: 2px;
+}
+.dl-pick > span {
+  color: var(--mantine-color-dimmed);
+  font-size: var(--mantine-font-size-sm);
+}
+.dl-back {
+  display: grid;
+  place-items: end start;
+  height: 14rem;
+  padding: 1rem;
+}
+@media (min-width: 75em) {
+  .dl-wide {
+    grid-column: 1 / -1;
+  }
+}

@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The KPI template library (templates.json): cards the agent and the compiler pick by purpose and by the KPI's type. A template says what it shows and with which drawing, never its colours: those are the client's look, a tone and an accent.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "purposes", "templates"],
+  "$defs": {
+    "key": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+    "text": { "type": "string", "minLength": 1, "not": { "pattern": "—" } },
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["value"],
+      "properties": {
+        "value": { "type": ["number", "null"] },
+        "of": { "type": ["number", "null"] },
+        "series": { "type": "array", "items": { "type": ["number", "null"] } },
+        "groups": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["key", "label", "value"],
+            "properties": { "key": { "type": "string" }, "label": { "$ref": "#/$defs/text" }, "value": { "type": ["number", "null"] } }
+          }
+        },
+        "at": { "type": "string" },
+        "delta": { "type": "number" }
+      }
+    }
+  },
+  "properties": {
+    "$schema": { "type": "string" },
+    "version": { "const": 1 },
+    "purposes": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["key", "label", "description"],
+        "properties": { "key": { "$ref": "#/$defs/key" }, "label": { "$ref": "#/$defs/text" }, "description": { "$ref": "#/$defs/text" } }
+      }
+    },
+    "templates": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["key", "purpose", "label", "description", "icon", "drawing", "fits", "needs", "sample"],
+        "properties": {
+          "key": { "$ref": "#/$defs/key" },
+          "purpose": { "$ref": "#/$defs/key" },
+          "label": { "$ref": "#/$defs/text" },
+          "description": { "$ref": "#/$defs/text" },
+          "unit": { "$ref": "#/$defs/text" },
+          "caption": { "$ref": "#/$defs/text" },
+          "period": { "$ref": "#/$defs/text" },
+          "icon": { "type": "string" },
+          "drawing": { "type": "string" },
+          "options": { "type": "object", "additionalProperties": false, "properties": { "spread": { "type": "boolean" }, "sign": { "type": "string", "maxLength": 3 } } },
+          "format": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": { "currency": { "type": "boolean" }, "decimals": { "type": "integer" }, "compact": { "type": "boolean" } }
+          },
+          "fits": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": { "enum": ["duration", "count", "open", "overdue", "rejected", "closed", "stage_duration", "sum", "average"] }
+          },
+          "needs": { "type": "array", "uniqueItems": true, "items": { "enum": ["of", "series", "groups"] } },
+          "better": { "enum": ["more", "less"] },
+          "sample": { "$ref": "#/$defs/data" }
+        }
+      }
+    }
+  }
+}

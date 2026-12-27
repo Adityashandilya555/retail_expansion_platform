@@ -1,6 +1,6 @@
 // #20 acceptance, run after `pnpm --filter @zm/web build` (CI `web` job): the production build
 // leaves out /dev/ui, loads no Google Fonts, keeps the initial JS within 315 kB gzip and all of its
-// JS, lazy chunks included, within 625 kB gzip (December 2026: initial 281, flow_map's React Flow 59 (#53),
+// JS, lazy chunks included, within 700 kB gzip (December 2026: initial 281, flow_map's React Flow 59 (#53),
 // Sentry 30 (#60); about 50 kB to spare, as when the budget was set). S3-40 raised the total from 420 kB for
 // trend_chart's @mantine/charts + recharts 3 (about 130 kB, the issue's chosen chart library): lazy, so only a
 // page that places a chart loads it. S3-46 then raised the initial budget from 300 kB
@@ -9,6 +9,8 @@
 // and to 615 kB (Adi, 2026-12-22): #508 took it to 605.3 kB, and the Archive page (#555) and Junk (#556) follow.
 // Both went up again (Adi, 2026-12-25), to 315 kB and 625 kB: #458 took them to 309.5 and 615.0 kB, #558 to 615.3 kB in total,
 // and more open PRs each add a little.
+// The total then went to 700 kB (Adi, 2026-12-26) for the design library (@zm/blocks/kpis and @zm/blocks/library): with both
+// reached by lazy imports it measured 663.0 kB, 46.5 more, so every page keeps loading them lazily and the initial budget stays.
 import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,7 +18,7 @@ import { gzipSync } from "node:zlib";
 
 const dist = join(dirname(fileURLToPath(import.meta.url)), "..", "dist");
 const BUDGET_GZIP = 315 * 1024;
-const TOTAL_BUDGET_GZIP = 625 * 1024;
+const TOTAL_BUDGET_GZIP = 700 * 1024;
 const kB = (bytes) => `${(bytes / 1024).toFixed(1)} kB`;
 
 const walk = (dir) =>
@@ -44,6 +46,9 @@ for (const file of files) {
   const name = relative(dist, file);
   if (text.includes("Every @zm/ui extra") || /DevUi/.test(text)) problems.push(`${name}: contains the /dev/ui preview`);
   if (text.includes("/dev/layouts") || /DevLayouts/.test(text)) problems.push(`${name}: contains the /dev/layouts preview`);
+  if (text.includes("/dev/kpis") || /DevKpis/.test(text)) problems.push(`${name}: contains the /dev/kpis preview`);
+  if (text.includes("/dev/library") || /DevLibrary/.test(text)) problems.push(`${name}: contains the /dev/library preview`);
+  if (text.includes("/dev/spotlight") || /DevSpotlight/.test(text)) problems.push(`${name}: contains the /dev/spotlight preview`);
   if (text.includes("fonts.googleapis.com")) problems.push(`${name}: references fonts.googleapis.com`);
   // S3-40: the chart library loads only with trend_chart (a page without one never requests it)
   if (initial.has(file) && text.includes("recharts-wrapper")) problems.push(`${name}: the initial JS contains recharts`);
@@ -60,12 +65,12 @@ for (const file of initial) if (!files.includes(file)) problems.push(`index.html
 if (initial.size > 0 && jsGzip === 0) problems.push("the initial JS measured 0 bytes");
 if (jsGzip > BUDGET_GZIP) problems.push(`initial JS is ${kB(jsGzip)} gzip (budget 315 kB)`);
 const totalGzip = jsGzip + lazyGzip;
-if (totalGzip > TOTAL_BUDGET_GZIP) problems.push(`all JS is ${kB(totalGzip)} gzip (budget 625 kB)`);
+if (totalGzip > TOTAL_BUDGET_GZIP) problems.push(`all JS is ${kB(totalGzip)} gzip (budget 700 kB)`);
 
 if (problems.length) {
   for (const p of problems) console.error(`check-build: ${p}`);
   process.exit(1);
 }
 console.log(
-  `check-build: ok (no /dev/ui or /dev/layouts, no Google Fonts, initial JS ${kB(jsGzip)}, lazy chunks ${kB(lazyGzip)}, all JS ${kB(totalGzip)} gzip)`,
+  `check-build: ok (no /dev/ui, /dev/layouts, /dev/kpis, /dev/library or /dev/spotlight, no Google Fonts, initial JS ${kB(jsGzip)}, lazy chunks ${kB(lazyGzip)}, all JS ${kB(totalGzip)} gzip)`,
 );
