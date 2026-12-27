@@ -294,6 +294,9 @@ button.zl-row {
   display: grid;
   gap: 1rem;
 }
+.zl-places-found > .zl-places {
+  min-height: 26rem;
+}
 .zl-places-back,
 .zl-places-glass {
   position: absolute;

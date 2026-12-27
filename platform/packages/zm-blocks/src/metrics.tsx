@@ -29,7 +29,7 @@ export function tileLabel(t: Tile, flow: Flow): string {
 /** A change against the period before: "+4" (days: one decimal), which way, and whether that is good news. */
 type Change = { text: string; up: boolean | null; good: boolean | null };
 /** How a figure is written: short (₹6L, 12.5), an amount in the thousands in full (₹45,000, 1,250), days to one decimal. */
-function written(value: number, unit: KpiValue["unit"] | undefined) {
+export function written(value: number, unit: KpiValue["unit"] | undefined) {
   const thousands = (unit === "currency" || unit === "number") && Math.abs(value) >= 1000 && Math.abs(value) < 100000;
   const decimals = unit === "days" ? 1 : thousands && !Number.isInteger(value) ? 2 : 0;
   return { currency: unit === "currency", decimals, compact: unit !== "days" && !thousands };
@@ -64,6 +64,8 @@ export type Metric = {
   unit?: KpiValue["unit"];
   /** The unit of a field it adds up, e.g. `sq_ft`. */
   fieldUnit?: string | null;
+  /** The cases a count is part of: the open ones, or all of them for `done`. */
+  of?: number;
   /** The figure per department, status or option (a KPI with `by`, issue 457). */
   groups?: KpiValue["groups"];
   /** Whose cases, when wider than the user's own. */
@@ -101,7 +103,8 @@ export function useMetrics(ui: AppUi, page: UiPage, flowKey: string | undefined,
     .map((t) => {
       if (!isKpi(t)) {
         const own = t.kind === "in_stage" ? flow.stages.find((s) => s.key === t.stage)?.icon : null;
-        return { tile: t, label: tileLabel(t, flow), value: scoped?.filter((c) => inTile(t, c)).length, plus: cases.data?.truncated, icon: own ?? tileIcon(t.kind, flow) };
+        const whole = t.kind === "done" ? scoped : t.kind === "open_cases" ? undefined : scoped?.filter((c) => c.status === "open");
+        return { tile: t, label: tileLabel(t, flow), value: scoped?.filter((c) => inTile(t, c)).length, of: whole?.length, plus: cases.data?.truncated, icon: own ?? tileIcon(t.kind, flow) };
       }
       const k = byKey.get(t.kpi);
       return {
@@ -131,10 +134,13 @@ const iconOf = (name: string) => {
 };
 const TINT = { true: TONE_COLORS.success, false: TONE_COLORS.warning };
 
+/** The word after a figure: "days", "%", "sq ft". */
+export const wordOf = (value: number, unit?: Metric["unit"], fieldUnit?: string | null) => (unit === "days" ? "days" : unit === "percent" ? "%" : fieldUnit ? unitWord(fieldUnit, value) : null);
+
 /** A figure in what it is in: 6, 55.0 days, ₹6L, 12.5 %, 1,250 sq ft; an em dash alone when there is none. */
 function Figure({ value, unit, fieldUnit, headline = false }: { value: number | null; unit?: Metric["unit"]; fieldUnit?: string | null; headline?: boolean }) {
   if (value === null) return <Num value={null} {...(headline && { ff: "heading" as const })} />;
-  const word = unit === "days" ? "days" : unit === "percent" ? "%" : fieldUnit ? unitWord(fieldUnit, value) : null;
+  const word = wordOf(value, unit, fieldUnit);
   return (
     <>
       <Num value={value} {...written(value, unit)} {...(headline && { animate: true, ff: "heading" as const })} />

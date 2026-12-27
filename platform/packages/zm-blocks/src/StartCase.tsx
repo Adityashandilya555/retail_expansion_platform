@@ -5,13 +5,17 @@ import { Button, Group, Modal, useMatches } from "@mantine/core";
 import { useQueryClient } from "@tanstack/react-query";
 import { ZmForm, type FormSchema, type ZmFormProps } from "@zm/forms";
 import { notifyError, notifyInfo } from "@zm/ui";
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router";
 import { fileApi, peopleLoader, picksLoader, uniqueChecker, useBlocksApi } from "./api";
 import type { AppUi } from "./registry";
 
 /** Extra `ZmForm` props are forwarded to the form over its own `files` and `loadPeople`. */
-export type StartCaseProps = Omit<ZmFormProps, "schema" | "layout" | "onSubmit"> & { flow: AppUi["flows"][number] };
+export type StartCaseProps = Omit<ZmFormProps, "schema" | "layout" | "onSubmit"> & {
+  flow: AppUi["flows"][number];
+  /** Draws the button that opens the form; a plain one unless given. */
+  button?: (label: string, open: () => void) => ReactNode;
+};
 
 /** How long a start may take before the modal unlocks and says so (S3-10); a retry sends the same key. */
 export const START_TIMEOUT_MS = 30_000;
@@ -35,7 +39,7 @@ function fnv1a(text: string): string {
  * answer lands on the case the first request started. Closing (Escape, the close button) keeps
  * what was typed, and a click outside doesn't close; only a case started or Discard clears it. A
  * request with no answer in 30 s unlocks the modal. */
-export function StartCase({ flow, ...form }: StartCaseProps) {
+export function StartCase({ flow, button, ...form }: StartCaseProps) {
   const api = useBlocksApi();
   const queries = useQueryClient();
   const navigate = useNavigate();
@@ -107,7 +111,7 @@ export function StartCase({ flow, ...form }: StartCaseProps) {
   };
   return (
     <>
-      <Button onClick={() => setOpened(true)}>{title}</Button>
+      {button ? button(title, () => setOpened(true)) : <Button onClick={() => setOpened(true)}>{title}</Button>}
       <Modal
         opened={opened}
         onClose={() => setOpened(false)}

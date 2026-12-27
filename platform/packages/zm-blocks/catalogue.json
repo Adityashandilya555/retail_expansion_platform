@@ -58,6 +58,7 @@
           "description": "Across the top of the page, e.g. a KPI strip.",
           "max": 1,
           "allowed_blocks": [
+            "case_search",
             "kpi_strip",
             "welcome_hero"
           ]
@@ -67,6 +68,8 @@
           "description": "The main column: inboxes, case tables.",
           "allowed_blocks": [
             "activity_feed",
+            "case_chart",
+            "case_search",
             "case_table",
             "flow_map",
             "kpi_strip",
@@ -80,6 +83,7 @@
           "description": "A narrow column beside main; main takes the full width when it's empty.",
           "allowed_blocks": [
             "activity_feed",
+            "case_chart",
             "stage_pipeline",
             "task_inbox"
           ]
@@ -127,6 +131,216 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {}
+        }
+      }
+    },
+    "case_chart": {
+      "1": {
+        "name": "case_chart",
+        "version": 1,
+        "description": "A flow's cases in one of the design library's charts, each with its headline figure and a sentence about it. Over time, with a `measure` as trend_chart's (`{\"stage_done\": <stage>}`, `{\"started\": true}` or `{\"kpi\": <a count KPI per month>}`) and `months` (6 or 12, the default): `skyline` (a column per month, for a count) or `line` (how it moved). Counted `by` a field, `stage` or `status`: `ranked` (which cities, reasons or stages hold most; past eight the rest are one bar) or `map` (a city field: where they are, on a map of India). `count`: `open` cases (the default) or `all`. A case open in two stages counts under both. `title` replaces the default (\"Sites through Launch\", \"Open sites by city\"). `tone` is the part of the look it sits on (`plain`, `soft`, `solid`, `deep`, `bright`), in one `accent`, or a `blend` of two with `fill: blend`; at most two strong ones (`solid`, `deep`, `bright`) per page. Counted in the browser over the newest 500 cases. For planned cases ahead use trend_chart.",
+        "regions": [
+          "main",
+          "aside"
+        ],
+        "props": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "design"
+          ],
+          "properties": {
+            "flow": {
+              "type": "string",
+              "x-zm-holds": "flow"
+            },
+            "title": {
+              "type": "string",
+              "x-zm-holds": "text"
+            },
+            "design": {
+              "enum": [
+                "skyline",
+                "line",
+                "ranked",
+                "map"
+              ]
+            },
+            "measure": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "stage_done"
+                  ],
+                  "properties": {
+                    "stage_done": {
+                      "type": "string",
+                      "x-zm-holds": "stage"
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "started"
+                  ],
+                  "properties": {
+                    "started": {
+                      "const": true
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "kpi"
+                  ],
+                  "properties": {
+                    "kpi": {
+                      "type": "string",
+                      "x-zm-holds": "kpi"
+                    }
+                  }
+                }
+              ]
+            },
+            "months": {
+              "enum": [
+                6,
+                12
+              ]
+            },
+            "by": {
+              "type": "string",
+              "x-zm-holds": "field",
+              "x-zm-or": [
+                "stage",
+                "status"
+              ]
+            },
+            "count": {
+              "enum": [
+                "open",
+                "all"
+              ]
+            },
+            "tone": {
+              "enum": [
+                "plain",
+                "soft",
+                "solid",
+                "deep",
+                "bright"
+              ]
+            },
+            "accent": {
+              "enum": [
+                "slate",
+                "blue",
+                "indigo",
+                "teal",
+                "green",
+                "copper",
+                "plum",
+                "pink",
+                "caramel",
+                "terracotta",
+                "brass",
+                "saffron",
+                "orchid",
+                "ocean",
+                "electric",
+                "navy",
+                "cyan",
+                "charcoal"
+              ]
+            },
+            "fill": {
+              "enum": [
+                "solid",
+                "fade",
+                "blend",
+                "focus"
+              ]
+            },
+            "blend": {
+              "enum": [
+                "sunset",
+                "lagoon",
+                "berry",
+                "orchard",
+                "dusk",
+                "ember",
+                "tide",
+                "clay",
+                "peacock",
+                "iris",
+                "rosewood",
+                "candy",
+                "canyon",
+                "storm",
+                "spruce",
+                "wine"
+              ]
+            }
+          },
+          "dependentRequired": {
+            "blend": [
+              "fill"
+            ]
+          },
+          "if": {
+            "properties": {
+              "design": {
+                "enum": [
+                  "skyline",
+                  "line"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "measure"
+            ],
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "by"
+                  ]
+                },
+                {
+                  "required": [
+                    "count"
+                  ]
+                }
+              ]
+            }
+          },
+          "else": {
+            "required": [
+              "by"
+            ],
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "measure"
+                  ]
+                },
+                {
+                  "required": [
+                    "months"
+                  ]
+                }
+              ]
+            }
+          }
         }
       }
     },
@@ -195,6 +409,139 @@
                 "type": "string",
                 "x-zm-holds": "field"
               }
+            }
+          }
+        }
+      }
+    },
+    "case_search": {
+      "1": {
+        "name": "case_search",
+        "version": 1,
+        "description": "The design library's search over a flow's cases: one bar that turns words into filters, with counts, city photos and what it finds. `layout`: `one_line` (people come to open one thing, or few filters: a big bar on a moving background and the first few rows), `photo_search` (people start from the city: a wall of city photos; needs a city field in `filters`, and at least four cities with photos), `filter_rail` (a long list with three or more filters or a number range: filters beside the cards). `filters`: 1 to 6 fields, the main one first, or `stage` and `status`; one that names each case (its name) is searched by words instead. `range`: a number field as a slider (`filter_rail`). `stages` keeps to the cases open in one of these stages. `photos: none` leaves the pictures out. `ground`: the look's strong colour (`bold`, the default) or a quiet panel (`light`). `behind` and `pattern`: the moving background of `one_line` (as welcome_hero's; one per page). `photo_search` and `filter_rail` show the cases as cards: `subtitle_fields` under the title, `detail_fields` by name, at most `most` before \"Show all\" (12). Whoever may start a case gets the \"New <case>\" button, so the page needs no case_table for it; keep a case_table for comparing many values. Searches the newest 500 cases. One per page.",
+        "regions": [
+          "hero",
+          "main"
+        ],
+        "props": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "layout",
+            "filters"
+          ],
+          "properties": {
+            "flow": {
+              "type": "string",
+              "x-zm-holds": "flow"
+            },
+            "layout": {
+              "enum": [
+                "one_line",
+                "photo_search",
+                "filter_rail"
+              ]
+            },
+            "title": {
+              "type": "string",
+              "x-zm-holds": "text"
+            },
+            "hint": {
+              "type": "string",
+              "x-zm-holds": "text"
+            },
+            "filters": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 6,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "x-zm-holds": "field",
+                "x-zm-or": [
+                  "stage",
+                  "status"
+                ]
+              }
+            },
+            "range": {
+              "type": "string",
+              "x-zm-holds": "field"
+            },
+            "stages": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "x-zm-holds": "stage"
+              }
+            },
+            "photos": {
+              "enum": [
+                "city",
+                "none"
+              ]
+            },
+            "ground": {
+              "enum": [
+                "bold",
+                "light"
+              ]
+            },
+            "behind": {
+              "enum": [
+                "flickering_grid",
+                "dither",
+                "light_rays",
+                "ripple",
+                "animated_grid",
+                "interactive_grid"
+              ]
+            },
+            "pattern": {
+              "enum": [
+                "dunes",
+                "waves",
+                "clouds",
+                "ridgeline",
+                "contour",
+                "glow",
+                "aurora",
+                "horizon",
+                "veil",
+                "sunset",
+                "planet",
+                "moonrise",
+                "orbit",
+                "meridian",
+                "eclipse",
+                "corona",
+                "orb"
+              ]
+            },
+            "subtitle_fields": {
+              "type": "array",
+              "maxItems": 3,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "x-zm-holds": "field"
+              }
+            },
+            "detail_fields": {
+              "type": "array",
+              "maxItems": 4,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "x-zm-holds": "field"
+              }
+            },
+            "most": {
+              "type": "integer",
+              "minimum": 3,
+              "maximum": 24
             }
           }
         }
@@ -1128,6 +1475,180 @@
             }
           }
         }
+      },
+      "4": {
+        "name": "kpi_strip",
+        "version": 4,
+        "description": "2 to 8 count tiles over a flow's cases (`flow`, else the release's first, as case_table; within the `stages` of the page's case_table for that flow), e.g. on a department page:`open_cases`, `in_stage` (needs `stage`), `awaiting_me` (cases with a task for the user), `overdue` (longer in an open stage than its `sla_days`), `done` (completed cases) and `kpi` (one of the client's KPIs, named by `kpi`, with its change against the period before when the KPI compares). `stage` narrows a tile to cases in that stage, or for `done` to cases past it; `label` replaces the default label. Picking a tile filters the page's case table to the cases it counts (kept in the URL); picking it again clears it; a `kpi` tile does the same with the cases it counts in its period, except one in days. `view: cards` draws each tile as a card with an icon, a compact figure (₹1.2Cr) and, for a `kpi` tile, its change and a sparkline when the KPI has them: for a page that presents figures; cards filter nothing. The default, `tiles`, is for a page with a case table. `title` (v3) is a heading over the strip that names the group, e.g. \"Approvals\"; without one the strip has none. Up to 4 tiles sit in one row, 5 to 8 (v3) in two where there is room. A tile's `card` draws it as one of the design library's KPI cards, with a small drawing of the figure, on a `tone` of the look (`plain`, the default, `soft`, `solid`, `deep`, `bright`; at most two strong ones per strip) and in an `accent`. Pick the card by what the tile has. Any tile: `leases_signed`, `upcoming_openings`, `days_in_stage`. A count of some of the cases (`in_stage`, `awaiting_me`, `overdue`, `done`): `cases_qualified`, `cases_in_fit_out`, `stores_trading`, `launches_against_plan`, `overdue_cases`, `overdue_tasks`, `budget_used`. A `kpi` with `per`: `case_pipeline`, `cases_launched`, `cost_per_case`, `offer_to_launch` (days). A `kpi` with `by`: `cases_by_city`, `cases_by_status`, `awaiting_approval`, `in_department`. A card whose figures the tile doesn't have is drawn as the plain card. The words on it are always the tile's own label.",
+        "regions": [
+          "hero",
+          "main"
+        ],
+        "props": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "tiles"
+          ],
+          "properties": {
+            "flow": {
+              "type": "string",
+              "x-zm-holds": "flow"
+            },
+            "title": {
+              "type": "string",
+              "x-zm-holds": "text"
+            },
+            "tiles": {
+              "type": "array",
+              "minItems": 2,
+              "maxItems": 8,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "kind"
+                ],
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "open_cases",
+                      "in_stage",
+                      "awaiting_me",
+                      "overdue",
+                      "done",
+                      "kpi"
+                    ]
+                  },
+                  "stage": {
+                    "type": "string",
+                    "x-zm-holds": "stage"
+                  },
+                  "label": {
+                    "type": "string",
+                    "x-zm-holds": "text"
+                  },
+                  "kpi": {
+                    "type": "string",
+                    "x-zm-holds": "kpi"
+                  },
+                  "card": {
+                    "enum": [
+                      "nearest_rival",
+                      "case_pipeline",
+                      "cases_qualified",
+                      "active_markets",
+                      "catchment_covered",
+                      "cases_by_city",
+                      "rejected_by_reason",
+                      "site_score",
+                      "in_department",
+                      "offer_conversion",
+                      "leases_signed",
+                      "awaiting_approval",
+                      "days_to_approve",
+                      "rent_to_sales",
+                      "budget_used",
+                      "cost_per_case",
+                      "payments_released",
+                      "fit_out_progress",
+                      "snags_open",
+                      "handovers_done",
+                      "cases_in_fit_out",
+                      "upcoming_openings",
+                      "on_time_openings",
+                      "cases_launched",
+                      "offer_to_launch",
+                      "stores_trading",
+                      "launches_against_plan",
+                      "overdue_tasks",
+                      "overdue_cases",
+                      "support_tickets",
+                      "days_in_stage",
+                      "cases_by_status"
+                    ]
+                  },
+                  "tone": {
+                    "enum": [
+                      "plain",
+                      "soft",
+                      "solid",
+                      "deep",
+                      "bright"
+                    ]
+                  },
+                  "accent": {
+                    "enum": [
+                      "slate",
+                      "blue",
+                      "indigo",
+                      "teal",
+                      "green",
+                      "copper",
+                      "plum",
+                      "pink",
+                      "caramel",
+                      "terracotta",
+                      "brass",
+                      "saffron",
+                      "orchid",
+                      "ocean",
+                      "electric",
+                      "navy",
+                      "cyan",
+                      "charcoal"
+                    ]
+                  }
+                },
+                "allOf": [
+                  {
+                    "if": {
+                      "properties": {
+                        "kind": {
+                          "const": "in_stage"
+                        }
+                      }
+                    },
+                    "then": {
+                      "required": [
+                        "stage"
+                      ]
+                    }
+                  },
+                  {
+                    "if": {
+                      "properties": {
+                        "kind": {
+                          "const": "kpi"
+                        }
+                      }
+                    },
+                    "then": {
+                      "required": [
+                        "kpi"
+                      ]
+                    }
+                  }
+                ],
+                "dependentRequired": {
+                  "tone": [
+                    "card"
+                  ],
+                  "accent": [
+                    "card"
+                  ]
+                }
+              }
+            },
+            "view": {
+              "enum": [
+                "tiles",
+                "cards"
+              ],
+              "default": "tiles"
+            }
+          }
+        }
       }
     },
     "stage_pipeline": {
@@ -1431,6 +1952,147 @@
                 ]
               }
             }
+          }
+        }
+      },
+      "2": {
+        "name": "welcome_hero",
+        "version": 2,
+        "description": "A greeting across the top of a page, e.g. Home: \"Good afternoon, <first name>\" (the user's local time of day), today's date, and with `summary: tasks` (the default) how many tasks wait for the user (\"Nothing is waiting for your sign-off\", \"3 tasks are waiting for you\"); `none` leaves that out. `tiles` (0 to 4) adds metric cards, counted as kpi_strip counts them over `flow`'s cases (else the release's first): `open_cases`, `in_stage` (needs `stage`), `awaiting_me`, `overdue`, `done`, and `kpi` (one of the client's KPIs, named by `kpi`, with its change and a sparkline when the KPI has them); `label` replaces a tile's default label. Cards show compact figures (₹1.2Cr) and filter nothing. `image` names a brand image key; until the client has that image, the hero shows the look's pattern. `behind` puts one of six moving backgrounds in the look's colours in the pattern's place: `flickering_grid` or `light_rays` (a welcome), `animated_grid` (a page header), `ripple`, `interactive_grid` (lights up under the pointer), `dither` (a drawing in dots; `pattern` picks which: `dunes` to `veil` fill any width, `sunset` to `orb` are pictures for a hero with few words). It stands still for people who ask for less motion. `ground`: the look's strong colour (`bold`, the default) or a quiet panel (`light`). At most one moving background per page. `start: true` adds the flow's \"New <case>\" button for those who may start one.",
+        "regions": [
+          "hero"
+        ],
+        "props": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "flow": {
+              "type": "string",
+              "x-zm-holds": "flow"
+            },
+            "image": {
+              "type": "string",
+              "x-zm-holds": "image"
+            },
+            "summary": {
+              "enum": [
+                "tasks",
+                "none"
+              ]
+            },
+            "tiles": {
+              "type": "array",
+              "maxItems": 4,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "kind"
+                ],
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "open_cases",
+                      "in_stage",
+                      "awaiting_me",
+                      "overdue",
+                      "done",
+                      "kpi"
+                    ]
+                  },
+                  "stage": {
+                    "type": "string",
+                    "x-zm-holds": "stage"
+                  },
+                  "label": {
+                    "type": "string",
+                    "x-zm-holds": "text"
+                  },
+                  "kpi": {
+                    "type": "string",
+                    "x-zm-holds": "kpi"
+                  }
+                },
+                "allOf": [
+                  {
+                    "if": {
+                      "properties": {
+                        "kind": {
+                          "const": "in_stage"
+                        }
+                      }
+                    },
+                    "then": {
+                      "required": [
+                        "stage"
+                      ]
+                    }
+                  },
+                  {
+                    "if": {
+                      "properties": {
+                        "kind": {
+                          "const": "kpi"
+                        }
+                      }
+                    },
+                    "then": {
+                      "required": [
+                        "kpi"
+                      ]
+                    }
+                  }
+                ]
+              }
+            },
+            "behind": {
+              "enum": [
+                "flickering_grid",
+                "dither",
+                "light_rays",
+                "ripple",
+                "animated_grid",
+                "interactive_grid"
+              ]
+            },
+            "pattern": {
+              "enum": [
+                "dunes",
+                "waves",
+                "clouds",
+                "ridgeline",
+                "contour",
+                "glow",
+                "aurora",
+                "horizon",
+                "veil",
+                "sunset",
+                "planet",
+                "moonrise",
+                "orbit",
+                "meridian",
+                "eclipse",
+                "corona",
+                "orb"
+              ]
+            },
+            "ground": {
+              "enum": [
+                "bold",
+                "light"
+              ]
+            },
+            "start": {
+              "type": "boolean"
+            }
+          },
+          "dependentRequired": {
+            "pattern": [
+              "behind"
+            ],
+            "ground": [
+              "behind"
+            ]
           }
         }
       }

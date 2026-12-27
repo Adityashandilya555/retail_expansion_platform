@@ -1,0 +1,35 @@
+{
+  "name": "case_search",
+  "version": 1,
+  "description": "The design library's search over a flow's cases: one bar that turns words into filters, with counts, city photos and what it finds. `layout`: `one_line` (people come to open one thing, or few filters: a big bar on a moving background and the first few rows), `photo_search` (people start from the city: a wall of city photos; needs a city field in `filters`, and at least four cities with photos), `filter_rail` (a long list with three or more filters or a number range: filters beside the cards). `filters`: 1 to 6 fields, the main one first, or `stage` and `status`; one that names each case (its name) is searched by words instead. `range`: a number field as a slider (`filter_rail`). `stages` keeps to the cases open in one of these stages. `photos: none` leaves the pictures out. `ground`: the look's strong colour (`bold`, the default) or a quiet panel (`light`). `behind` and `pattern`: the moving background of `one_line` (as welcome_hero's; one per page). `photo_search` and `filter_rail` show the cases as cards: `subtitle_fields` under the title, `detail_fields` by name, at most `most` before \"Show all\" (12). Whoever may start a case gets the \"New <case>\" button, so the page needs no case_table for it; keep a case_table for comparing many values. Searches the newest 500 cases. One per page.",
+  "regions": ["hero", "main"],
+  "props": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["layout", "filters"],
+    "properties": {
+      "flow": { "type": "string", "x-zm-holds": "flow" },
+      "layout": { "enum": ["one_line", "photo_search", "filter_rail"] },
+      "title": { "type": "string", "x-zm-holds": "text" },
+      "hint": { "type": "string", "x-zm-holds": "text" },
+      "filters": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 6,
+        "uniqueItems": true,
+        "items": { "type": "string", "x-zm-holds": "field", "x-zm-or": ["stage", "status"] }
+      },
+      "range": { "type": "string", "x-zm-holds": "field" },
+      "stages": { "type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "x-zm-holds": "stage"} },
+      "photos": { "enum": ["city", "none"] },
+      "ground": { "enum": ["bold", "light"] },
+      "behind": { "enum": ["flickering_grid", "dither", "light_rays", "ripple", "animated_grid", "interactive_grid"] },
+      "pattern": {
+        "enum": ["dunes", "waves", "clouds", "ridgeline", "contour", "glow", "aurora", "horizon", "veil", "sunset", "planet", "moonrise", "orbit", "meridian", "eclipse", "corona", "orb"]
+      },
+      "subtitle_fields": { "type": "array", "maxItems": 3, "uniqueItems": true, "items": {"type": "string", "x-zm-holds": "field"} },
+      "detail_fields": { "type": "array", "maxItems": 4, "uniqueItems": true, "items": {"type": "string", "x-zm-holds": "field"} },
+      "most": { "type": "integer", "minimum": 3, "maximum": 24 }
+    }
+  }
+}

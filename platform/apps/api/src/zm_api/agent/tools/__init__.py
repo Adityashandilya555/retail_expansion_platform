@@ -6238,7 +6238,7 @@ TOOLS: dict[str, Tool] = {
     ),
     "remove_kpi": Tool(
         "Remove a KPI. Refused while a block shows it (a kpi_strip or welcome_hero tile, a"
-        " trend_chart); the refusal names the blocks and pages.",
+        " trend_chart or case_chart); the refusal names the blocks and pages.",
         KpiRef,
         edit=remove_kpi,
         unused=_kpi_unused,

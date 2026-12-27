@@ -7,7 +7,7 @@ What the agent can place, and what people see, reviewed in every theme preset, l
 
 1. **Automated gate, CI job `design-qa`** in four shards (`pnpm --filter @zm/e2e design`, `e2e/design/qa.spec.ts`). It runs Chromium against the dev previews, which draw from fixtures with no API:
    - `/dev/ui`: every `@zm/ui` component, `@zm/forms` on compiled forms, and Mantine inputs;
-   - `/dev/layouts`: the `standard` Sites page and the `case` page, each tab in turn.
+   - `/dev/layouts`: the `standard` Sites page and the `case` page, each tab in turn, and the design library on client pages (`?new=home` and `?new=sites`; `cities`, `find` and `empty` to look at by hand).
 
    Each page is checked in **every preset × light/dark**, each in its own default accent and more: `quartz` in **every accent**, every other look in three accents taken in turn round the list (S3-38: 12 looks × 15 accents would be 360 page loads per view; `theme.test.ts` proves each accent's contrast on every look numerically). The lists come from `catalogue.json`, so a new one is checked at once. A look that starts dark is checked in light too: the suite picks the scheme as a person would. Each page first proves it drew: its own content, in the scheme and accent asked for. Then:
    - axe-core's WCAG 2.0/2.1/2.2 A and AA rules, colour contrast included (the jsdom unit tests can't compute contrast); contrast axe can't decide (text over an overlap or gradient) is reported with the run for a look by eye;

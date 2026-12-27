@@ -1,0 +1,44 @@
+{
+  "name": "kpi_strip",
+  "version": 4,
+  "description": "2 to 8 count tiles over a flow's cases (`flow`, else the release's first, as case_table; within the `stages` of the page's case_table for that flow), e.g. on a department page:`open_cases`, `in_stage` (needs `stage`), `awaiting_me` (cases with a task for the user), `overdue` (longer in an open stage than its `sla_days`), `done` (completed cases) and `kpi` (one of the client's KPIs, named by `kpi`, with its change against the period before when the KPI compares). `stage` narrows a tile to cases in that stage, or for `done` to cases past it; `label` replaces the default label. Picking a tile filters the page's case table to the cases it counts (kept in the URL); picking it again clears it; a `kpi` tile does the same with the cases it counts in its period, except one in days. `view: cards` draws each tile as a card with an icon, a compact figure (₹1.2Cr) and, for a `kpi` tile, its change and a sparkline when the KPI has them: for a page that presents figures; cards filter nothing. The default, `tiles`, is for a page with a case table. `title` (v3) is a heading over the strip that names the group, e.g. \"Approvals\"; without one the strip has none. Up to 4 tiles sit in one row, 5 to 8 (v3) in two where there is room. A tile's `card` draws it as one of the design library's KPI cards, with a small drawing of the figure, on a `tone` of the look (`plain`, the default, `soft`, `solid`, `deep`, `bright`; at most two strong ones per strip) and in an `accent`. Pick the card by what the tile has. Any tile: `leases_signed`, `upcoming_openings`, `days_in_stage`. A count of some of the cases (`in_stage`, `awaiting_me`, `overdue`, `done`): `cases_qualified`, `cases_in_fit_out`, `stores_trading`, `launches_against_plan`, `overdue_cases`, `overdue_tasks`, `budget_used`. A `kpi` with `per`: `case_pipeline`, `cases_launched`, `cost_per_case`, `offer_to_launch` (days). A `kpi` with `by`: `cases_by_city`, `cases_by_status`, `awaiting_approval`, `in_department`. A card whose figures the tile doesn't have is drawn as the plain card. The words on it are always the tile's own label.",
+  "regions": ["hero", "main"],
+  "props": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["tiles"],
+    "properties": {
+      "flow": { "type": "string", "x-zm-holds": "flow" },
+      "title": { "type": "string", "x-zm-holds": "text" },
+      "tiles": {
+        "type": "array",
+        "minItems": 2,
+        "maxItems": 8,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind"],
+          "properties": {
+            "kind": { "enum": ["open_cases", "in_stage", "awaiting_me", "overdue", "done", "kpi"] },
+            "stage": { "type": "string", "x-zm-holds": "stage" },
+            "label": { "type": "string", "x-zm-holds": "text" },
+            "kpi": { "type": "string", "x-zm-holds": "kpi" },
+            "card": {
+              "enum": ["nearest_rival", "case_pipeline", "cases_qualified", "active_markets", "catchment_covered", "cases_by_city", "rejected_by_reason", "site_score", "in_department", "offer_conversion", "leases_signed", "awaiting_approval", "days_to_approve", "rent_to_sales", "budget_used", "cost_per_case", "payments_released", "fit_out_progress", "snags_open", "handovers_done", "cases_in_fit_out", "upcoming_openings", "on_time_openings", "cases_launched", "offer_to_launch", "stores_trading", "launches_against_plan", "overdue_tasks", "overdue_cases", "support_tickets", "days_in_stage", "cases_by_status"]
+            },
+            "tone": { "enum": ["plain", "soft", "solid", "deep", "bright"] },
+            "accent": {
+              "enum": ["slate", "blue", "indigo", "teal", "green", "copper", "plum", "pink", "caramel", "terracotta", "brass", "saffron", "orchid", "ocean", "electric", "navy", "cyan", "charcoal"]
+            }
+          },
+          "allOf": [
+            { "if": {"properties": {"kind": {"const": "in_stage"}}}, "then": {"required": ["stage"]} },
+            { "if": {"properties": {"kind": {"const": "kpi"}}}, "then": {"required": ["kpi"]} }
+          ],
+          "dependentRequired": { "tone": ["card"], "accent": ["card"] }
+        }
+      },
+      "view": { "enum": ["tiles", "cards"], "default": "tiles" }
+    }
+  }
+}

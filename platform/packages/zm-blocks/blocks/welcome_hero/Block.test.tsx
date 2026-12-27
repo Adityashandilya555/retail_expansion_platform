@@ -1,9 +1,9 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expectNoAxeViolations } from "@zm/ui/test";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { UiPage } from "../../src";
-import { problem, sampleCases, sampleMe, sampleTask } from "../../src/test";
+import { problem, sampleCases, sampleMe, sampleTask, startableUi } from "../../src/test";
 import { drawPage } from "../../src/test/render";
 import { greeting, waiting } from "./Block";
 
@@ -91,4 +91,18 @@ test.each(["light", "dark"] as const)("passes axe in %s", async (scheme) => {
   drawPage(home({ tiles: TILES }), { routes, scheme });
   await screen.findByText("2 tasks are waiting for you");
   await expectNoAxeViolations();
+});
+
+test("v2: a moving background and the button to start a site, only for whoever may; the client's photo wins", async () => {
+  const props = { behind: "dither", pattern: "dunes", start: true };
+  drawPage(home(props), { routes, ui: startableUi });
+  await waitFor(() => expect(document.querySelector(".zk-back")?.getAttribute("data-pattern")).toBe("dunes"));
+  expect(screen.getByRole("heading", { name: "Good afternoon, Asha" })).toBeDefined();
+  expect(screen.getByRole("button", { name: "New Site" })).toBeDefined();
+  await expectNoAxeViolations(document.body);
+  cleanup();
+  drawPage(home({ ...props, image: "hero" }), { routes, brand: () => "/photo.webp" });
+  await screen.findByRole("heading", { name: "Good afternoon, Asha" });
+  expect(document.querySelector(".zk-back")).toBeNull();
+  expect(screen.queryByRole("button", { name: "New Site" })).toBeNull();
 });

@@ -1,0 +1,43 @@
+{
+  "name": "case_chart",
+  "version": 1,
+  "description": "A flow's cases in one of the design library's charts, each with its headline figure and a sentence about it. Over time, with a `measure` as trend_chart's (`{\"stage_done\": <stage>}`, `{\"started\": true}` or `{\"kpi\": <a count KPI per month>}`) and `months` (6 or 12, the default): `skyline` (a column per month, for a count) or `line` (how it moved). Counted `by` a field, `stage` or `status`: `ranked` (which cities, reasons or stages hold most; past eight the rest are one bar) or `map` (a city field: where they are, on a map of India). `count`: `open` cases (the default) or `all`. A case open in two stages counts under both. `title` replaces the default (\"Sites through Launch\", \"Open sites by city\"). `tone` is the part of the look it sits on (`plain`, `soft`, `solid`, `deep`, `bright`), in one `accent`, or a `blend` of two with `fill: blend`; at most two strong ones (`solid`, `deep`, `bright`) per page. Counted in the browser over the newest 500 cases. For planned cases ahead use trend_chart.",
+  "regions": ["main", "aside"],
+  "props": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["design"],
+    "properties": {
+      "flow": { "type": "string", "x-zm-holds": "flow" },
+      "title": { "type": "string", "x-zm-holds": "text" },
+      "design": { "enum": ["skyline", "line", "ranked", "map"] },
+      "measure": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["stage_done"],
+            "properties": { "stage_done": {"type": "string", "x-zm-holds": "stage"} }
+          },
+          { "type": "object", "additionalProperties": false, "required": ["started"], "properties": {"started": {"const": true}} },
+          { "type": "object", "additionalProperties": false, "required": ["kpi"], "properties": {"kpi": {"type": "string", "x-zm-holds": "kpi"}} }
+        ]
+      },
+      "months": { "enum": [6, 12] },
+      "by": { "type": "string", "x-zm-holds": "field", "x-zm-or": ["stage", "status"] },
+      "count": { "enum": ["open", "all"] },
+      "tone": { "enum": ["plain", "soft", "solid", "deep", "bright"] },
+      "accent": {
+        "enum": ["slate", "blue", "indigo", "teal", "green", "copper", "plum", "pink", "caramel", "terracotta", "brass", "saffron", "orchid", "ocean", "electric", "navy", "cyan", "charcoal"]
+      },
+      "fill": { "enum": ["solid", "fade", "blend", "focus"] },
+      "blend": {
+        "enum": ["sunset", "lagoon", "berry", "orchard", "dusk", "ember", "tide", "clay", "peacock", "iris", "rosewood", "candy", "canyon", "storm", "spruce", "wine"]
+      }
+    },
+    "dependentRequired": { "blend": ["fill"] },
+    "if": { "properties": {"design": {"enum": ["skyline", "line"]}} },
+    "then": { "required": ["measure"], "not": {"anyOf": [{"required": ["by"]}, {"required": ["count"]}]} },
+    "else": { "required": ["by"], "not": {"anyOf": [{"required": ["measure"]}, {"required": ["months"]}]} }
+  }
+}

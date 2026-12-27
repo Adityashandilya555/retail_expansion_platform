@@ -11,6 +11,7 @@ import { AppFrame, PageHeader, Workbench, ZmProvider, type ZmClientLook } from "
 import { useState } from "react";
 import { MemoryRouter, Route, Routes } from "react-router";
 import template from "../../../../packages/templates/matrix-retail/workflow.json";
+import { Designed, PAGES } from "./Designed";
 
 const sites: UiPage = {
   key: "sites",
@@ -79,7 +80,7 @@ const FEED = [
 const SAMPLE_FILES = [
   { id: "f-loi", field: "loi_file", version: 1, name: "loi-mx-0001.pdf", size_bytes: 182_000, content_type: "application/pdf", uploaded_by: "u-bd2", uploaded_by_name: "BD Manager", uploaded_at: "2026-10-19T10:00:00Z" },
 ];
-const VIEWS = { sites: "/app/sites", home: "/app/home", site: "/app/cases/MX-0001?tab=tasks&task=t-dd", workflow: "/app/workflow" };
+const VIEWS = { sites: "/app/sites", home: "/app/home", site: "/app/cases/MX-0001?tab=tasks&task=t-dd", workflow: "/app/workflow", new: "/app/new/home" };
 const workflow = read(template);
 
 function Workflow() {
@@ -129,11 +130,13 @@ function demoApi() {
 /** `?preset=warm&accent=teal` draws the page in another preset and accent (the design QA suite, #59,
  * walks them all). */
 const asked = new URLSearchParams(window.location.search);
+/** `?new=sites` opens the new look on one of its pages. */
+const designed = asked.get("new");
 const look = { ...sampleUi.client, ...(asked.get("preset") && { theme: asked.get("preset") }), ...(asked.get("accent") && { accent: asked.get("accent") }) };
 
 /** `look`: a preset and accent other than the URL's (tests draw every preset). */
 export default function DevLayouts({ look: asLook = look }: { look?: ZmClientLook } = {}) {
-  const [view, setView] = useState<keyof typeof VIEWS>("sites");
+  const [view, setView] = useState<keyof typeof VIEWS>(designed ? "new" : "sites");
   const [api] = useState(demoApi);
   const [queries] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: false } } }));
   return (
@@ -147,6 +150,7 @@ export default function DevLayouts({ look: asLook = look }: { look?: ZmClientLoo
               { key: "home", label: "Home" },
               { key: "site", label: "MX-0001" },
               { key: "workflow", label: "Workflow" },
+              { key: "new", label: "New look" },
             ]}
             activeKey={view}
             onNavigate={(key) => setView(key in VIEWS ? (key as keyof typeof VIEWS) : "sites")}
@@ -154,12 +158,15 @@ export default function DevLayouts({ look: asLook = look }: { look?: ZmClientLoo
           >
             <PageHeader
               title="/dev/layouts"
-              description="Each layout with each block it takes: the Sites list with its counts above and My work beside it, Home with its greeting, trend and site cards, MX-0001's case page, and the workflow canvas, drawn by the real blocks from fixtures (no API). Switch scheme and accent in the top bar."
+              description="Each layout with each block it takes: the Sites list with its counts above and My work beside it, Home with its greeting, trend and site cards, MX-0001's case page, the workflow canvas, and the design library on client pages, drawn by the real blocks from fixtures (no API). Switch scheme and accent in the top bar."
             />
-            <MemoryRouter key={view} initialEntries={[VIEWS[view]]}>
+            <MemoryRouter key={view} initialEntries={[view === "new" && designed ? `/app/new/${designed}` : VIEWS[view]]}>
               <Routes>
                 <Route path="/app/cases/:code" element={<PageRenderer page={site} ui={ui} />} />
                 <Route path="/app/workflow" element={<Workflow />} />
+                {Object.keys(PAGES).map((key) => (
+                  <Route key={key} path={`/app/new/${key}`} element={<Designed show={key as keyof typeof PAGES} />} />
+                ))}
                 <Route path="/app/home" element={<PageRenderer page={home} ui={ui} />} />
                 <Route path="*" element={<PageRenderer page={sites} ui={ui} />} />
               </Routes>

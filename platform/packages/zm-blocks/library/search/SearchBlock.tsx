@@ -7,7 +7,7 @@ import { useState, type ReactNode } from "react";
 import { CityPhoto, cityOf } from "../photos/photos";
 import "../library.css";
 import type { SearchSettings } from "../settings";
-import { countText, found, sayNumber, tally, type ChoiceField, type Finder, type NumberField, type SearchRow } from "./finder";
+import { countText, found, has, sayNumber, tally, type ChoiceField, type Finder, type NumberField, type SearchRow } from "./finder";
 
 const ICONS: Record<string, LucideIcon> = { city: MapPin, stage: Store, status: Tag, trade: Hammer };
 const iconOf = (f: ChoiceField) => ICONS[f.key] ?? (f.place ? MapPin : CircleDot);
@@ -47,7 +47,7 @@ export function Bar({ settings, finder: f, onOpen, size = "full" }: Omit<Props, 
     return x.options.filter((o) => n[o]).map((o) => ({ x, o, n: n[o] ?? 0 }));
   });
   const likely = words
-    ? every.filter(({ x, o }) => o.toLowerCase().includes(words) || (x.place && source.rows.some((r) => r.values[x.key] === o && r.words.split(" ").some((w) => w.startsWith(words) && !r.title.toLowerCase().includes(w))))).slice(0, onOpen ? 4 : 6)
+    ? every.filter(({ x, o }) => o.toLowerCase().includes(words) || (x.place && source.rows.some((r) => has(r, x.key, o) && r.words.split(" ").some((w) => w.startsWith(words) && !r.title.toLowerCase().includes(w))))).slice(0, onOpen ? 4 : 6)
     : free.slice(0, 2).flatMap((x) => every.filter((e) => e.x === x).sort((a, b) => b.n - a.n).slice(0, 3));
   const rows = words && onOpen ? f.rows.slice(0, 3) : [];
   const options: SearchOption[] = [

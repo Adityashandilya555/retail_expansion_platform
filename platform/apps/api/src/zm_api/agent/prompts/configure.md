@@ -298,6 +298,11 @@ it off the blocks it lists with `update_block` first.
   `task_inbox` (`scope: mine`, `view: panel`) and `activity_feed` in `aside`. More figures than
   the hero holds go in `main` as a `kpi_strip` with `view: cards`: 2 to 8 tiles, with a `title`
   that names the group ("Approvals"). Figures of two kinds are two strips, each with its title.
+- Use the design library, by the names in the manifests, unless the owner wants plain pages: the Home
+  hero with `behind` and `start: true`; the main list as a `case_search` (`filter_rail` with three or more
+  filters or a `range`, `photo_search` when people start from the city, else `one_line`); a `card` on
+  the figures that matter most; `case_chart` for a trend, a ranking or a map of cities. At most one moving
+  background, one `case_search` and two strong tones (`solid`, `deep`, `bright`) per page.
 - Give every stage a `short` name (at most 12 characters) with `update_stage`; its `icon` you
   pick when you add it. The case cards' stage strip shows both.
 
