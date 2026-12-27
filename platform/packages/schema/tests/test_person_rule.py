@@ -52,9 +52,9 @@ def test_what_a_rule_on_a_person_says(cond: dict[str, Any], holds: bool) -> None
     values = {
         "initiator_groups": ",bd__L2,bd__L2__r_west,role__cfo,",
         "owner_groups": ["bd__L2", "legal__L1"],
-        "zm_did__check": ",legal__L1,",
-        "zm_did__skipped": None,
-        "zm_did__gone": ",,",
+        "zm_by__check": ",legal__L1,",
+        "zm_by__skipped": None,
+        "zm_by__gone": ",,",
     }
     assert evaluate(RULE.validate_python(cond), values, {}, LEVELS) is holds
 

@@ -206,7 +206,7 @@ def test_a_rule_on_today_carries_the_clients_timezone_to_the_engine_and_the_form
         ),
         (
             {"person": {"did": "check"}, "is": {"level": 2, "region": "west"}, "if_empty": "match"},
-            "(zm_did__check == null || (zm_did__check.contains(',legal__L2__r_west,')))",
+            "(zm_by__check == null || (zm_by__check.contains(',legal__L2__r_west,')))",
         ),
     ],
 )
@@ -215,3 +215,50 @@ def test_a_rule_on_a_person_tests_their_groups(cond: dict[str, Any], expr: str) 
     rule = CONDITION.validate_python(cond)
     assert juel(rule, TYPES, {"legal": [1, 2]}) == expr
     assert fields_read(rule) == [expr.split(" ")[0][1:]]
+
+
+def test_whoever_did_a_step_is_kept_for_the_case() -> None:
+    """Greptile on #663: a stage beside the step's gives no stale copy back; a skip, or a deadline
+    that ends the step, leaves nobody; and the name is none of a stage's own marks."""
+    release = compile_release(migrate(_two_beside()), "t")
+    var = "zm_by__review"
+    assert var in release.routing_vars["review"]
+    beside = release.bpmn["zm_t__f__b.bpmn"].decode()
+    assert f"removeVariable('{var}')" in beside
+    own = release.bpmn["zm_t__f__a.bpmn"].decode()
+    assert f"removeVariable('{var}')" not in own
+    assert own.count(f"execution.setVariable('{var}', null)") == 2
+
+
+def _two_beside() -> dict[str, Any]:
+    level = {"department": "ops", "level": 1}
+    late = {"due": "P1D", "on_breach": {"after": "P1D", "do": "outcome", "outcome": "ok"}}
+    skip = {"field": "name", "op": "eq", "value": "x"}
+    review = {
+        "id": "review", "name": "Review", "performer": level, "sla": late, "skip_if": skip,
+        "outcomes": [{"id": "ok", "label": "OK"}],
+    }  # fmt: skip
+    did = {"person": {"did": "review"}, "is": {"level": 1}}
+    then = {"id": "then", "name": "Then", "performer": level, "skip_if": did}
+
+    def stage(key: str, task: dict[str, Any], *after: str) -> dict[str, Any]:
+        return {"key": key, "name": key, "department": "ops", "tasks": [task], "after": list(after)}
+
+    rows = [[{"field": "name"}]]
+    return {
+        "schema_version": 9,
+        "org": {"departments": [
+            {"key": "ops", "name": "Ops", "levels": [{"n": 1, "name": "Exec"}]}
+        ]},
+        "fields": {"name": {"type": "text", "label": "Name", "required": True}},
+        "forms": {"start": {"sections": [{"key": "s", "title": "S", "rows": rows}]}},
+        "flows": [{
+            "key": "f", "name": "F", "case_label": "Case", "case_code": {"pattern": "F-{seq:3}"},
+            "start": {"performers": [level], "form": "start"},
+            "stages": [
+                stage("a", review),
+                stage("b", {"id": "other", "name": "Other", "performer": level}),
+                stage("c", then, "a", "b"),
+            ],
+        }],
+    }  # fmt: skip

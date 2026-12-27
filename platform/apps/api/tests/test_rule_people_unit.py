@@ -160,11 +160,11 @@ def test_a_rule_reads_the_groups_of_whoever_did_a_step() -> None:
     def sent(key: str, values: dict[str, Any]) -> dict[str, Any]:
         return dict(asyncio.run(tasks.with_groups(conn, doc, values, (key, person))))
 
-    assert sent(STEP, {}) == {f"zm_did__{STEP}": groups}
+    assert sent(STEP, {}) == {f"zm_by__{STEP}": groups}
     assert sent("another", {"amount": 1}) == {"amount": 1}
     assert sent("another", {"owner": str(person)})["owner_groups"] == groups
     [found] = asyncio.run(tasks.case_counts(conn, [case], doc)).values()
-    assert found[f"zm_did__{STEP}"] == groups and found["owner_groups"] is None
+    assert found[f"zm_by__{STEP}"] == groups and found["owner_groups"] is None
 
 
 def test_a_script_says_who_did_a_step() -> None:
@@ -195,8 +195,8 @@ def test_a_changed_rule_on_a_person_is_checked_on_running_cases() -> None:
     """The recheck of a move reads the same groups, and says nothing when a case has none kept."""
     rule = {"person": {"did": "check"}, "is": {"department": "finance"}}
     facts = lambda **v: recheck.Facts(v, {}, {"finance": [1, 3]})  # noqa: E731
-    assert facts(zm_did__check=",finance__L3,").holds(rule) is True
-    assert facts(zm_did__check=",bd__L1,").holds(rule) is False
+    assert facts(zm_by__check=",finance__L3,").holds(rule) is True
+    assert facts(zm_by__check=",bd__L1,").holds(rule) is False
     assert facts().holds(rule) is None
     assert recheck.names({"person": "initiator", "is": {"level": 3}}) == {"initiator_groups"}
 

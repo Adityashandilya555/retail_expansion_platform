@@ -33,8 +33,9 @@ def level_groups(
 
 
 def did_var(step: str) -> str:
-    """The case variable holding the groups of whoever last submitted a step (issue 493)."""
-    return f"zm_did__{step}"
+    """The case variable holding the groups of whoever last submitted a step (issue 493); not
+    `zm_did_…`, a stage's own marks of what its cleanup undoes (issue 525)."""
+    return f"zm_by__{step}"
 
 
 def place_groups(levels: Mapping[str, Iterable[int]], who: Any) -> list[str]:

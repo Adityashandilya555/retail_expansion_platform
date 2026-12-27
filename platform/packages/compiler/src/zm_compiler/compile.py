@@ -1955,7 +1955,7 @@ class _Compiler:
             due = f"({self.due[tid]}) && " if tid in self.due else ""  # else it is skipped
             self.ask(p, tid + "_skip", (tid, 0), t.name, t.skip_if, due)
             self.unless(p, tid + "_skip", tid, c, t.skip_if)
-            p.flow(tid + "_skip", nxt, f"${{{c}}}", "Skip")
+            p.flow(tid + "_skip", nxt, f"${{{c}}}", "Skip", listeners=self.nobody(tid, rule_fields))
         perf = t.performer
         if isinstance(perf, InitiatorPerformer):
             who = {"assignee": "${initiator}"}
@@ -2010,11 +2010,7 @@ class _Compiler:
                     listeners=[
                         ("take", set_var(f"{tid}_outcome", chosen.id)),
                         ("take", set_var(f"{tid}_comment", BREACH_COMMENTS["outcome"])),
-                        *(  # issue 493: nobody did it this time
-                            ("take", f"${{execution.setVariable('{v}', null)}}")
-                            for v in (did_var(tid),)
-                            if v in rule_fields
-                        ),
+                        *self.nobody(tid, rule_fields),
                     ],
                 )
             else:  # a send-back goes past the step's skip rule, as an approval's
@@ -2051,6 +2047,15 @@ class _Compiler:
             self.branches(p, t, after, target)
         if approval_ids:
             self.approvals(p, t, approval_ids, done)
+
+    @staticmethod
+    def nobody(step: str, rule_fields: Collection[str]) -> list[tuple[str, str]]:
+        """Issue 493: a step skipped or ended by its deadline has nobody who did it, whoever did it
+        the time before."""
+        var = did_var(step)
+        if var not in rule_fields:
+            return []
+        return [("take", f"${{execution.setVariable('{var}', null)}}")]
 
     def side_step(self, p: Proc, t: Task, nxt: str, rule_fields: list[str]) -> None:
         """Issue 507: a step its stage doesn't wait for. The stage's process ends with everything in
