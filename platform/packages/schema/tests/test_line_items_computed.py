@@ -85,7 +85,8 @@ def test_a_computed_field_reads_its_form_or_an_earlier_step_and_no_loop(
 
 def test_sum_is_not_a_field_key(minimal: dict[str, Any]) -> None:
     minimal["fields"]["sum"] = {"type": "number", "label": "Sum"}
-    assert errors(minimal)["fields.sum"] == "'sum' is reserved: formulas use it"
+    said = "'sum' is reserved: formulas use it. Name it e.g. 'sum_value'"
+    assert errors(minimal)["fields.sum"] == said
 
 
 def test_a_computed_field_shows_no_more_than_what_it_reads(minimal: dict[str, Any]) -> None:
