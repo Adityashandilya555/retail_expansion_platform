@@ -26,6 +26,8 @@ from collections import Counter
 from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, dataclass
+from functools import cache
+from pathlib import Path
 from typing import Annotated, Any, Literal, NamedTuple, get_args
 from uuid import UUID
 
@@ -5440,6 +5442,14 @@ async def list_layouts(_ctx: ClientContext, _: NoArgs) -> Result:
     return _ok("Layouts", list(catalogue.load()["layouts"].values()))
 
 
+@cache
+def recipes() -> str:
+    """The prompt's Pages section: how blocks go together into a page. It comes with the blocks,
+    since an outside assistant's client cuts the server's instructions long before it."""
+    prompt = (Path(__file__).parents[1] / "prompts" / "configure.md").read_text()
+    return prompt.partition("\n## Pages\n")[2].partition("\n## ")[0].strip()
+
+
 async def list_blocks(_ctx: ClientContext, _: NoArgs) -> Result:
     found = [
         {
@@ -5450,7 +5460,7 @@ async def list_blocks(_ctx: ClientContext, _: NoArgs) -> Result:
         }
         for name, versions in catalogue.load()["blocks"].items()
     ]
-    return _ok("Blocks", found)
+    return _ok("Blocks", found, recipes=recipes())
 
 
 async def get_block_manifest(_ctx: ClientContext, a: BlockName) -> Result:
@@ -5504,6 +5514,11 @@ def _open_part(found: Doc) -> str:
     return f"{said}: ask its {asks} questions (`session.ask`) in one message" if asks else said
 
 
+SCRIPTS = 40
+"""At most this many of `next_steps`' scripts at once: a site lifecycle has over a hundred paths,
+and all their skeletons ran to 70,000 characters on every call."""
+
+
 async def next_steps(ctx: ClientContext, _: NoArgs) -> Result:
     """#353: the phase to work on, every phase's gaps, and the brief's open items to ask. What
     each gap stops is decided as Publish and Release decide it (issue 539, `zm_api.checks`)."""
@@ -5545,7 +5560,7 @@ async def next_steps(ctx: ClientContext, _: NoArgs) -> Result:
         # #354: a skeleton script per path not proved yet, to fill in and run
         left = {c.gap.name for c in found if c.gap.rule == "paths_proved"}
         try:
-            out["scripts"] = [p.as_dict() for p in paths.paths(doc) if p.id in left]
+            out["scripts"] = [p.as_dict() for p in paths.paths(doc) if p.id in left][:SCRIPTS]
         except (AttributeError, KeyError, TypeError, ValueError):
             out["scripts"] = []
     return out
@@ -7057,7 +7072,9 @@ TOOLS: dict[str, Tool] = {
     ),
     "list_blocks": Tool(
         "The blocks a page can show: what each is and where it goes (`goes_in`: each layout's"
-        " regions that take it); get_block_manifest gives its props.",
+        " regions that take it), and `recipes`: how to put them together into Home, a list and a"
+        " case page. Call it before you add or change a page; get_block_manifest gives a block's"
+        " props.",
         NoArgs,
         read=list_blocks,
     ),
@@ -7188,7 +7205,7 @@ TOOLS: dict[str, Tool] = {
         " (`part`, null once all are settled) and what is left to ask in it (`ask`, each with"
         " the `id` to record it under and a `default` to offer); follow it before `phase`, as"
         " get_procedure says; a named change to a client that is set up needs none of it."
-        " `phases`: each phase's gaps and the brief parts it builds. `gaps`: every"
+        " `phases`: how many gaps each phase has and the brief parts it builds. `gaps`: every"
         " gap, errors first, with its `rule`, `severity` (an error stops Publish), `path`,"
         " `message`, `phase`, the `tool` that closes it (empty: a person does, in the console or"
         " on People) and `stops`: `publish`, `release` (only Release to client, while the client"
@@ -7198,10 +7215,10 @@ TOOLS: dict[str, Tool] = {
         " `paths_proved` gaps (phase 7) name the paths (branches, routes, buttons that jump, skip"
         " rules, conditional stages, rejects, send-backs, waits, events, watches, broadcasts,"
         " connectors, a stage started by another's step and what happens when that step can't,"
-        " rule table rows) not proved on this draft; `scripts` holds a skeleton for each with the"
-        " `tool` that proves it: fill in its values and run it with that tool (simulate_case, or"
-        " test_rule_table for a row). Call it first, and again after each set of edits until no"
-        " error is left.",
+        " rule table rows) not proved on this draft; `scripts` holds a skeleton for each of the"
+        f" first {SCRIPTS} with the `tool` that proves it: fill in its values and run it with that"
+        " tool (simulate_case, or test_rule_table for a row), then call this again for the next"
+        " ones. Call it first, and again after each set of edits until no error is left.",
         NoArgs,
         read=next_steps,
     ),

@@ -89,7 +89,8 @@ reassign or repair (`set_flow_controls`, `set_flow_policy`).
 department's highest level already (`top_level_to`: a role, a level, the holder's manager), and
 whether an approver of a chain has a time of their own (`approval_step`).
 
-**8. Pages.** `add_object_views`, `add_department_page`, Home's hero and tiles, business statuses.
+**8. Pages.** `add_object_views`, `add_department_page`, Home (its recipe comes with `list_blocks`),
+business statuses.
 
 ## From the settled brief to Release
 

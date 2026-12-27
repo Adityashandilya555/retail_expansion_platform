@@ -182,17 +182,15 @@ class Found(Protocol):
     @property
     def severity(self) -> str: ...
 
-    def as_dict(self) -> dict[str, Any]: ...
-
 
 def phases(gaps: Sequence[Found]) -> list[dict[str, Any]]:
-    """Every phase in order with its gaps (as dicts) and the brief parts it builds."""
+    """Every phase in order with how many gaps it has and the brief parts it builds."""
     return [
         {
             "phase": n,
             "name": name,
             "parts": [part for part, at in PART_PHASE.items() if at == n],
-            "gaps": [g.as_dict() for g in gaps if g.phase == n],
+            "gaps": sum(g.phase == n for g in gaps),
         }
         for n, name in enumerate(PHASES, 1)
     ]
