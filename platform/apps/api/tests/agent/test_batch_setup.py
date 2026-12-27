@@ -414,7 +414,7 @@ def test_an_argument_that_would_clear_something_is_never_optional() -> None:
         "add_kpi": {"visible_to"},
         "update_event": {"sets"},
         "update_task": {"form", "show"},
-        "set_page": {"visible_to", "department"},
+        "set_page": {"visible_to", "department", "tabs"},
         "add_nav_item": {"visible_to"},
         "set_skip_if": {"condition"},
         "set_flow_controls": {"withdraw", "hold"},
