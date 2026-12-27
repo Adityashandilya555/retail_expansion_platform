@@ -1,0 +1,103 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "if": {
+    "properties": {
+      "bd_task__appr_bd_L2_outcome": {
+        "enum": [
+          "send_back",
+          "reject"
+        ]
+      }
+    },
+    "required": [
+      "bd_task__appr_bd_L2_outcome"
+    ]
+  },
+  "properties": {
+    "bd_task__appr_bd_L2_comment": {
+      "title": "Comment",
+      "type": "string",
+      "x-zm-type": "textarea"
+    },
+    "bd_task__appr_bd_L2_outcome": {
+      "enum": [
+        "approve",
+        "send_back",
+        "reject"
+      ],
+      "title": "Decision",
+      "type": "string",
+      "x-zm-options": [
+        {
+          "id": "approve",
+          "label": "Approve"
+        },
+        {
+          "id": "send_back",
+          "label": "Send back"
+        },
+        {
+          "id": "reject",
+          "label": "Reject"
+        }
+      ],
+      "x-zm-type": "outcome"
+    },
+    "board_date": {
+      "format": "date",
+      "title": "Board approval date",
+      "type": "string",
+      "x-zm-type": "date"
+    },
+    "cost": {
+      "title": "Agreed cost",
+      "type": "number",
+      "x-zm-type": "number",
+      "x-zm-validate": {
+        "min": 0
+      }
+    }
+  },
+  "required": [
+    "board_date",
+    "bd_task__appr_bd_L2_outcome"
+  ],
+  "then": {
+    "properties": {
+      "bd_task__appr_bd_L2_comment": {
+        "minLength": 1
+      }
+    },
+    "required": [
+      "bd_task__appr_bd_L2_comment"
+    ]
+  },
+  "type": "object",
+  "x-zm-asked-for": [
+    "approve"
+  ],
+  "x-zm-layout": [
+    {
+      "key": "s",
+      "rows": [
+        [
+          {
+            "field": "board_date",
+            "span": 12
+          }
+        ],
+        [
+          {
+            "field": "cost",
+            "span": 12
+          }
+        ]
+      ],
+      "title": "Approval"
+    }
+  ],
+  "x-zm-show": [
+    "rent"
+  ]
+}

@@ -1093,6 +1093,12 @@ class ApprovalStep(_Model):
     sla: Sla | None = None
     """This step's own deadline settings (issue 519), instead of all of the approval's `sla`; unset:
     the approval's. An empty one: no deadline."""
+    name: Text | None = None
+    """What the step is called in an inbox and the case's history (issue 505), e.g. "Publish the
+    licence"; unset: the task's name and who approves."""
+    form: str | None = None
+    """What the approver fills in (issue 505), e.g. the date of the approval: asked for and saved
+    only with Approve. Mode `one` only: several people would write over each other's answers."""
 
 
 class RejectTo(_Model):
@@ -1188,6 +1194,13 @@ class Task(_Model):
     its fields, `empty` nothing."""
     sets_status: Id | None = None
     """A key of the flow's `statuses`: the case shows it once the task completes (#231)."""
+
+    @property
+    def forms(self) -> list[str]:
+        """The forms filled in on the step: its own, then its approvers' (issue 505)."""
+        chain = self.approval.chain if self.approval else []
+        return [f for f in (self.form, *(s.form for s in chain)) if f is not None]
+
     after: list["Trigger | AnyTrigger"] = []
     """What this step waits for once the case gets to it (issue 548), as a stage's `after`: steps
     or whole stages of the flow, its own stage's other steps too. The step before it in its lane

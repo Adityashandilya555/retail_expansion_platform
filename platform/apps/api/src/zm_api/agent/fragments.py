@@ -298,6 +298,7 @@ class _Needs:
                 approver = policy.approver(step)  # #217: a step is {approver, when}
                 self.performer(approver)  # a level, a role (issue 509) or a field
                 self.rule(step.get("when"))
+                self.form(step.get("form"))  # issue 505
         for step in _connectors(stage):
             it = step["integration"]
             for key in [f for v in it["inputs"].values() for f in input_fields(v)]:
@@ -497,6 +498,8 @@ def _rename_task(t: Doc, m: _Maps) -> None:
         _rename_performer(policy.approver(step), m)
         if step.get("when") is not None:
             step["when"] = _sub(step["when"], m.fields)
+        if step.get("form") is not None:  # issue 505
+            step["form"] = m.forms.get(step["form"], step["form"])
     if approval and approval.get("send_back_to") is not None:
         back = approval["send_back_to"]
         approval["send_back_to"] = (
@@ -543,7 +546,9 @@ def _filled_by(doc: Doc, entry: Doc) -> set[str]:
         if "use" in entry
         else [entry]
     )
-    found = {f for s in stages for t in _tasks(s) for f in _cells(doc, t.get("form"))}
+    found = {
+        f for s in stages for t in _tasks(s) for k in policy.forms_of(t) for f in _cells(doc, k)
+    }
     for s in stages:
         for c in _connectors(s):
             found |= set((c["integration"].get("outputs") or {}).values())
@@ -608,7 +613,7 @@ def _drop_show(doc: Doc, src: Doc, target: Doc, entry: Doc, after: list[str]) ->
                     item.pop("show", None)
                 if late := [k for k in item.pop("show_unfilled", []) if k in keep]:
                     item["show_unfilled"] = late
-                before |= _cells(src, item.get("form"))
+                before = before.union(*(_cells(src, k) for k in policy.forms_of(item)))
         return before
 
     walk(entry["tasks"], before)

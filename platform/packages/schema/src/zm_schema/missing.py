@@ -595,8 +595,9 @@ class _Check:
         for it, _, _ in stage_items(items, "", Place(())):
             if isinstance(it, Task | StartCaseStep):
                 out.add(f"outcome:{it.id}")
-            if isinstance(it, Task) and (form := self.doc.forms.get(it.form or "")):
-                out |= {c.field for s in form.sections for row in s.rows for c in row}
+            if isinstance(it, Task):
+                forms = [self.doc.forms[k] for k in it.forms if k in self.doc.forms]
+                out |= {c.field for f in forms for s in f.sections for row in s.rows for c in row}
             elif isinstance(it, IntegrationStep):
                 out |= set(it.integration.outputs.values())
             elif isinstance(it, RuleStep):
@@ -873,6 +874,13 @@ class _Check:
             if sla is not None and sla.on_breach is not None and sla.on_breach.do == "end_stage":
                 why = f"the approval of step '{t.id}' passes its deadline"
                 run.ends.append((self._ended(here, run.stage, "rejected"), why))
+            if link.form is not None:  # issue 505: filled in with Approve, not by a deadline's
+                sent = self.fill(here, link.form, f"approval {i + 1} of step '{t.id}'")
+                late = sla is not None and sla.on_breach is not None and sla.on_breach.do
+                why = f"approval {i + 1} of step '{t.id}' passes its deadline"
+                here = _either([(sent, ""), (here, why)]) if late == "approve" else sent
+                if link.when is None:
+                    st = here
             if link.when is not None:
                 st = _either([(here, ""), (self.assume(st, link.when, False), "")])
         return st

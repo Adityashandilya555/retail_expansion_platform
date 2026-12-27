@@ -434,6 +434,32 @@
           ],
           "default": null,
           "description": "This step's own deadline settings (issue 519), instead of all of the approval's `sla`; unset:\nthe approval's. An empty one: no deadline."
+        },
+        "name": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "What the step is called in an inbox and the case's history (issue 505), e.g. \"Publish the\nlicence\"; unset: the task's name and who approves."
+        },
+        "form": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "What the approver fills in (issue 505), e.g. the date of the approval: asked for and saved\nonly with Approve. Mode `one` only: several people would write over each other's answers."
         }
       },
       "required": [

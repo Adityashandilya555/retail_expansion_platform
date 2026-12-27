@@ -23,6 +23,7 @@ from zm_schema.groups import level_groups, region_group
 from zm_schema.models import (
     PRIORITY_VALUES,
     AnyTrigger,
+    ApprovalStep,
     Breach,
     Broadcast,
     Calendar,
@@ -2042,7 +2043,7 @@ class _Compiler:
         else:
             self.branches(p, t, after, target)
         if approval_ids:
-            self.approvals(p, t, approval_ids, done)
+            self.approvals(p, t, approval_ids, done, rule_fields)
 
     def side_step(self, p: Proc, t: Task, nxt: str, rule_fields: list[str]) -> None:
         """Issue 507: a step its stage doesn't wait for. The stage's process ends with everything in
@@ -2113,6 +2114,10 @@ class _Compiler:
                 continue
             if found is None or x.id == step or comes_after(*found, path, there):
                 names += self.routing.get(x.id, [])
+                if isinstance(x, Task):  # issue 505: what its approvers filled in
+                    for aid in self.approval_ids(x):
+                        decided = (f"{aid}_outcome", f"{aid}_comment")
+                        names += [n for n in self.routing.get(aid, []) if n not in decided]
                 if isinstance(x, RuleStep):
                     names += self.outputs(x)
                 elif isinstance(x, WaitStep):
@@ -2280,14 +2285,18 @@ class _Compiler:
         ns = approver_levels(chain, i, self.levels.get(a.department, []))
         return [group_id(a.department, n) for n in ns]
 
-    def judged(self, t: Task) -> list[str]:
-        """An approval step's read-only panel: what `t` was shown, then what `t` filled (its
+    def judged(self, t: Task, i: int = 0) -> list[str]:
+        """Approval step `i`'s read-only panel: what `t` was shown, then what `t` filled (its
         answers and documents), so the approver sees, and can open, what they approve. Inside a
         for-each (issue 218) it leaves out what the block fills: the panel reads the case's
         latest value, which may be another item's, so the approver sees the item's name (the
-        task's label) and what was filled before the block, never another item's answers."""
-        each = self.each_filled.get(t.id, set())
-        return [f for f in dict.fromkeys([*t.show, *_filled(self.wf, t)]) if f not in each]
+        task's label) and what was filled before the block, never another item's answers. Then
+        what the approvers before it filled in (issue 505), but for what its own form asks."""
+        chain = t.approval.chain if t.approval else []
+        earlier = [f for x in chain[:i] for f in _filled(self.wf, x)]
+        asked = _filled(self.wf, chain[i]) if chain else []
+        out = self.each_filled.get(t.id, set()).union(asked)
+        return [f for f in dict.fromkeys([*t.show, *_filled(self.wf, t), *earlier]) if f not in out]
 
     def stage_tasks(self, t: Task) -> list[Task]:
         """Every task of the stage that holds `t` (send-back targets are among them)."""
@@ -2310,7 +2319,7 @@ class _Compiler:
             return End("Rejected", terminate=True, sets=[result, *self.finished])
         return REJECTED if on_reject == "reject_case" else CLOSED
 
-    def approvals(self, p: Proc, t: Task, ids: list[str], nxt: str) -> None:
+    def approvals(self, p: Proc, t: Task, ids: list[str], nxt: str, rule_fields: list[str]) -> None:
         """One user task + gateway per approval chain entry after `t` (send back, reject)."""
         assert t.approval is not None
         chain = t.approval.chain
@@ -2442,13 +2451,16 @@ class _Compiler:
                 )
             self.forms[aid] = build_form(
                 self.wf,
-                None,
+                self.wf.forms.get(step.form) if step.form else None,
                 outcome_var=f"{aid}_outcome",
                 outcomes=outcomes,
-                show=self.judged(t),
+                show=self.judged(t, i),
                 unfilled=t.show_unfilled,
+                asked_for=["approve"],
             )
-            self.routing[aid] = [f"{aid}_outcome", f"{aid}_comment"]
+            routing = [f for f in self.filled(self.form_fields(step.form)) if f in rule_fields]
+            routing += self.counts(step.form, rule_fields)
+            self.routing[aid] = [*routing, f"{aid}_outcome", f"{aid}_comment"]
         # an N-of-M step's counters start at 0 on each way in (a send-back's rework comes again)
         for f in p.flows:
             if f["tgt"] in counted:
@@ -2511,7 +2523,7 @@ def _sla_fields(sla: Sla | None) -> list[str]:
     return keys + [e.to.from_field for e in sla.escalate if isinstance(e.to, FieldPerformer)]
 
 
-def _filled(wf: WorkflowV1, t: Task) -> list[str]:
+def _filled(wf: WorkflowV1, t: Task | ApprovalStep) -> list[str]:
     """The fields `t`'s own form asks for, in layout order: what an approver of `t` judges."""
     form = wf.forms.get(t.form) if t.form else None
     out: list[str] = []

@@ -2,6 +2,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expectNoAxeViolations, renderWithZm } from "@zm/ui/test";
 import { expect, test, vi } from "vitest";
+import approverForm from "../../schema/tests/fixtures/approver_form.schema.json";
 import { sampleApproval as APPR } from "./samples";
 import type { FormSchema } from "./validate";
 import { ZmForm, type ZmFormProps } from "./ZmForm";
@@ -139,4 +140,18 @@ test("issue 503: approving one's own work needs the reason, whatever the decisio
   await user.type(reason, "I am the only one here");
   await user.click(screen.getByRole("button", { name: "Approve" }));
   await waitFor(() => expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ [OUTCOME]: "approve", [COMMENT]: "I am the only one here" })));
+});
+
+// issue 505: an approver's own form goes with Approve alone
+test("the approver's form is asked for with Approve, and left out of a send-back", async () => {
+  const form = approverForm as unknown as FormSchema;
+  const { user, onSubmit } = render({ schema: form, layout: form["x-zm-layout"] ?? [] });
+  await user.click(screen.getByRole("button", { name: "Approve" }));
+  expect(await screen.findByText("Required")).toBeDefined();
+  expect(onSubmit).not.toHaveBeenCalled();
+
+  await user.type(screen.getByLabelText(/Agreed cost/), "5");
+  await user.type(screen.getByLabelText(/Comment/), "Wrong rent");
+  await user.click(screen.getByRole("button", { name: "Send back" }));
+  await waitFor(() => expect(onSubmit).toHaveBeenCalledWith({ bd_task__appr_bd_L2_outcome: "send_back", bd_task__appr_bd_L2_comment: "Wrong rent" }));
 });

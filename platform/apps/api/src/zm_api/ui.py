@@ -195,7 +195,7 @@ def document_fields(wf: WorkflowV1, flow: Any, hidden: set[str]) -> list[UiField
     """A flow's document fields, start form first then its steps' forms in stage order, each once,
     without those hidden from the user (#53)."""
     forms = [flow.start.form] + [
-        t.form for s in flat_stage_models(wf, flow) for t, _, _ in stage_tasks(s, "") if t.form
+        k for s in flat_stage_models(wf, flow) for t, _, _ in stage_tasks(s, "") for k in t.forms
     ]
     seen: dict[str, UiField] = {}
     for form in forms:

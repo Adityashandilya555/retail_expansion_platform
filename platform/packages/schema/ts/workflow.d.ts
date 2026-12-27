@@ -1185,6 +1185,16 @@ export interface ApprovalStep {
    * the approval's. An empty one: no deadline.
    */
   sla?: Sla | null;
+  /**
+   * What the step is called in an inbox and the case's history (issue 505), e.g. "Publish the
+   * licence"; unset: the task's name and who approves.
+   */
+  name?: string | null;
+  /**
+   * What the approver fills in (issue 505), e.g. the date of the approval: asked for and saved
+   * only with Approve. Mode `one` only: several people would write over each other's answers.
+   */
+  form?: string | null;
 }
 export interface LevelApprover {
   department: string;

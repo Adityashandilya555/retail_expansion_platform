@@ -245,7 +245,9 @@ def build_form(
     outcomes: list[Outcome] | None = None,
     show: list[str] | None = None,
     unfilled: Sequence[str] = (),
+    asked_for: Sequence[str] = (),
 ) -> FormSpec:
+    """`asked_for`: the outcomes the form's own fields go with (issue 505); none: every one."""
     props: dict[str, Any] = {}
     required: list[str] = []
     info: dict[str, Any] = {}  # S3-55: guidance the form shows, with no value
@@ -314,4 +316,6 @@ def build_form(
             schema["x-zm-show-unfilled"] = late
     if info:
         schema["x-zm-info"] = info
+    if form is not None and asked_for:
+        schema["x-zm-asked-for"] = list(asked_for)
     return FormSpec(schema=schema, layout=layout)

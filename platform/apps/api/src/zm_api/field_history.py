@@ -322,7 +322,9 @@ async def history(ctx: ClientContext, uid: UUID, code: str, field: str | None) -
             if name not in hidden and (name == field if field is not None else name in defs):
                 details.append(d)
     flow_def = tasks._flow(workflow, case.flow)
-    steps = {t["id"]: t["name"] for t in tasks._flow_tasks(flow_def)} if flow_def else {}
+    steps: dict[str, str] = {}
+    for t in tasks._flow_tasks(flow_def) if flow_def else ():
+        steps |= {t["id"]: t["name"]} | cases.approver_forms(workflow, t)
     labels = tasks.field_labels(workflow, {*defs, *(v.field for v in values)})
     found = merge(
         values,

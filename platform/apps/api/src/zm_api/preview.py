@@ -540,7 +540,7 @@ def _asked(view: View, flow: Mapping[str, Any], case: preview_mock.MockCase) -> 
     it submitted. It has a value for every field of the draft, other flows' included."""
     done = {e.task for e in case.events if e.kind == "submitted"}
     keys = [flow["start"]["form"]]
-    keys += [t.get("form") for t in tasks._flow_tasks(flow) if t["id"] in done]
+    keys += [f for t in tasks._flow_tasks(flow) for at, f in policy.step_forms(t) if at in done]
     return {f for k in keys for f in cases.form_fields(view.workflow, k)}
 
 
@@ -548,7 +548,8 @@ def _not_yet(view: View, flow: Mapping[str, Any], case: preview_mock.MockCase) -
     """The fields only steps the mock case hasn't submitted fill, a broadcast's among them: a live
     one has none of these yet (issue 462)."""
     steps = [*tasks._flow_tasks(flow), *(b["step"] for b in flow.get("broadcasts") or [])]
-    every = {f for t in steps for f in cases.form_fields(view.workflow, t.get("form"))}
+    forms = {k for t in steps for k in policy.forms_of(t)}
+    every = {f for k in forms for f in cases.form_fields(view.workflow, k)}
     return every - _asked(view, flow, case)
 
 
@@ -597,7 +598,7 @@ def get_case(view: View, code: str) -> cases.CaseDetail:
     asked = _asked(view, flow, found.case) - unseen
     filled = {k: v for k, v in found.case.values.items() if k in asked}
     done = {e.task for e in found.case.events if e.kind == "submitted"}
-    steps = cases.step_forms(flow, view.release.forms, view.levels, (), done)
+    steps = cases.step_forms(view.workflow, flow, view.release.forms, view.levels, (), done)
     names = _names(found.case)
     lines = [
         holders.line_of(

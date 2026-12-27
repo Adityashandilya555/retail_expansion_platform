@@ -1,0 +1,12 @@
+[
+  { "name": "approve with the form", "values": { "bd_task__appr_bd_L2_outcome": "approve", "board_date": "2026-12-20", "cost": 5 }, "paths": [] },
+  { "name": "approve without a required answer", "values": { "bd_task__appr_bd_L2_outcome": "approve" }, "paths": ["/board_date"], "messages": { "/board_date": "Required" } },
+  { "name": "approve with an answer its check refuses", "values": { "bd_task__appr_bd_L2_outcome": "approve", "board_date": "2026-12-20", "cost": -1 }, "paths": ["/cost"] },
+  { "name": "reject asks for the comment, not the form", "values": { "bd_task__appr_bd_L2_outcome": "reject" }, "paths": ["/bd_task__appr_bd_L2_comment"] },
+  {
+    "name": "send back with a half-filled form",
+    "values": { "bd_task__appr_bd_L2_outcome": "send_back", "bd_task__appr_bd_L2_comment": "Wrong rent", "cost": -1 },
+    "paths": []
+  },
+  { "name": "no decision yet", "values": {}, "paths": ["/bd_task__appr_bd_L2_outcome", "/board_date"] }
+]

@@ -752,7 +752,7 @@ def _known_in_flow(doc: WorkflowV1, flow: Flow, fills: Collection[str]) -> dict[
     start = doc.forms.get(flow.start.form)
     if start is None:
         return known
-    steps = [doc.forms.get(t.form or "") for s in stages for t, _, _ in stage_tasks(s, "")]
+    steps = [doc.forms.get(k) for s in stages for t, _, _ in stage_tasks(s, "") for k in t.forms]
 
     def placed(form: Form | None, *types: str) -> list[str]:
         cells = [c.field for s in (form.sections if form else []) for r in s.rows for c in r]
@@ -1213,6 +1213,30 @@ def semantic_errors(
             err(join(path, "mode"), "a field names one person: only mode one fits it")
         if isinstance(step.approver, ManagerApprover):  # issue 256
             err(join(path, "mode"), "a manager is one person: only mode one fits it")
+        if step.form is not None:  # issue 505
+            err(
+                join(path, "form"),
+                "several people decide this step, each writing over the others' answers: ask"
+                " on a step of its own",
+            )
+
+    def check_approval_form(t: Task, step: ApprovalStep, path: str) -> set[str]:
+        """Issue 505: what an approver names their step and fills in; the fields it holds."""
+        if step.name is not None:
+            check_text(step.name, join(path, "name"))
+        held = check_form(step.form, join(path, "form"))
+        for key in sorted(held & form_fields.get(t.form or "", set())):
+            if (f := doc.fields.get(key)) is not None and f.type != "info":
+                err(
+                    join(path, "form"),
+                    f"'{key}' is filled in by '{t.id}', the step this approves, and the approver"
+                    " would write over it: give the approver a field of their own",
+                )
+        return held
+
+    def fills_of(t: Task) -> set[str]:
+        """The fields the forms of a step and its approvers hold."""
+        return {f for k in t.forms for f in form_fields.get(k, ())}
 
     def check_for_each(b: ForEachBlock, path: str, before: set[str]) -> None:
         """Issue 218: a list field filled before the block; inside, nothing the engine would share
@@ -1264,6 +1288,12 @@ def semantic_errors(
                         err(
                             join(ip, "approval.chain", ci, "mode"),
                             "inside a for-each an approval step has one approver",
+                        )
+                    if step.form is not None:  # issue 505
+                        err(
+                            join(ip, "approval.chain", ci, "form"),
+                            "inside a for-each an approver has no form: ask on a step after the"
+                            " approval",
                         )
 
     def check_audience(visible_to: list[str] | None, path: str, *, roles: bool = True) -> None:
@@ -2901,6 +2931,9 @@ def semantic_errors(
                         at = join(tp, "approval.chain", ci, "approver")
                         check_approver(step.approver, at, flow)
                         check_mode(step, join(tp, "approval.chain", ci))
+                        held = check_approval_form(t, step, join(tp, "approval.chain", ci))
+                        if t.id in tasks_by_stage.get(stage.key, ()):
+                            filled_by_stage[stage.key] |= held
 
         # stage order: no cycles
         order = {
@@ -3014,7 +3047,7 @@ def semantic_errors(
                     err(at, f"option '{o.id}' of '{key}' is not a document field on this form")
 
         def check_task(t: Task, tp: str, before: set[str], decided: set[str]) -> set[str]:
-            """Checks one task's `show` and rules; returns the fields its form fills."""
+            """Checks one task's `show` and rules; returns the fields its forms fill."""
             if known is not None:
                 known[tp] = set(before)
             for shi, key in enumerate(t.show):
@@ -3073,7 +3106,8 @@ def semantic_errors(
                 at = join(tp, "route", ri, "when")
                 check_rule(r.when, at, before | mine, decided, stops=True)
             for ci, step in enumerate(t.approval.chain if t.approval else []):
-                # an approval step runs after its task: it reads what the task filled
+                # an approval step runs after its task: it reads what the task filled, and the
+                # approvers before it (issue 505)
                 at = join(tp, "approval.chain", ci)
                 if step.when is not None:
                     known_ = decided | {t.id}
@@ -3109,6 +3143,10 @@ def semantic_errors(
                     )
                 if rules and read in each_filled:
                     err(join(at, "approver", attr), f"'{read}' {EACH_WHY}: it can't pick a step")
+                asked = form_fields.get(step.form or "", set())
+                check_pick_regions(step.form, before | mine | asked, asked)
+                check_taken(step.form, before | mine)
+                mine = mine | asked
             if isinstance(t.priority, PriorityRule):  # read when the task is created
                 check_rule(t.priority.when, join(tp, "priority.when"), before, decided)
             return mine
@@ -3123,7 +3161,7 @@ def semantic_errors(
                 err(path, "only a sequential for-each stops early: set order to sequential")
             inside = [t for t, _, _ in stage_items(b.steps, path, Place(()))]
             mine = {t.id for t in inside if isinstance(t, Task | StartCaseStep)}
-            mine |= {f for t in inside if isinstance(t, Task) for f in form_fields.get(t.form, ())}
+            mine |= {f for t in inside if isinstance(t, Task) for f in fills_of(t)}
             reads = [
                 x
                 for leaf in leaves(b.until)
@@ -3240,7 +3278,7 @@ def semantic_errors(
                 elif isinstance(item, WaitStep):
                     held |= event_sets.get(item.wait.event or "", set())
             for t, _, _ in stage_tasks(s, ""):
-                asked_for = form_fields.get(t.form or "", set())
+                asked_for = fills_of(t)
                 if t.holds_stage:
                     held |= asked_for
                 else:
@@ -3291,7 +3329,7 @@ def semantic_errors(
                 # step that undoes one (issue 525) may run earlier: it sees what was there once that
                 # was done, and what the clean-up steps surely done before it filled
                 seen = {None: (done_f, done_d)}
-                fills: dict[str, set[str]] = {}
+                done_by: dict[str, set[str]] = {}
                 sure = None
                 if len({c.undoes for c in stage.cleanup}) > 1:
                     from zm_schema.reach import surely_cleaned
@@ -3301,9 +3339,9 @@ def semantic_errors(
                     f, d = seen.get(c.undoes) or passed.get(c.undoes or "", (done_f, done_d))
                     for b in stage.cleanup[:ci]:
                         if b.undoes != c.undoes and sure and sure(b, c):
-                            f, d = f | fills[b.id], d | {b.id}
-                    fills[c.id] = check_task(c, join(sp, "cleanup", ci), f, d)
-                    seen[c.undoes] = f | fills[c.id], d | {c.id}
+                            f, d = f | done_by[b.id], d | {b.id}
+                    done_by[c.id] = check_task(c, join(sp, "cleanup", ci), f, d)
+                    seen[c.undoes] = f | done_by[c.id], d | {c.id}
                 for wi, w in enumerate(stage.watch):
                     wp = join(sp, "watch", wi)
                     read = check_watch(w, wp, unseen)
@@ -3311,7 +3349,7 @@ def semantic_errors(
                     if step is not None:  # opens mid-stage, once what it reads is written
                         check_task(step, join(wp, "then.add_step"), before | read, decided)
                         # a write of the same value fires a repeat again: its own submit would
-                        if w.repeat and read & form_fields.get(step.form or "", set()):
+                        if w.repeat and read & fills_of(step):
                             msg = "its own step fills a field it reads: each submit would reopen it"
                             err(join(wp, "repeat"), msg)
             # issue 548: a step may wait for one of a stage checked after its own: again, until
@@ -3482,6 +3520,20 @@ def semantic_errors(
                         f"'{needed[0]}' is required, but {d} L{n} fills this form and can't see it",
                     )
 
+    def approver_fillers(t: Task, picker: dict[str, str], starters: list[dict[str, int]]) -> None:
+        """Whoever approves sees what their form requires too (issue 505). A level's: that level
+        and, with `or_above`, those above it; a manager's or a rule table's isn't known."""
+        for step in t.approval.chain if t.approval else []:
+            a = step.approver
+            if isinstance(a, RoleApprover):
+                check_fillers(step.form, [], role=True)
+            elif isinstance(a, DeptLevel):
+                above = sorted(levels.get(a.department, set())) if a.or_above else [a.level]
+                check_fillers(step.form, [{a.department: n} for n in above if n >= a.level])
+            elif isinstance(a, FieldApprover):
+                who = FieldPerformer(from_field=a.from_field)
+                check_fillers(step.form, fillers(who, picker, starters))
+
     for path, key, who in asks:  # issue 492: they must see the field they are asked for
         held = [s for fm in doc.forms.values() for s in fm.sections]
         held = [s for s in held if any(c.field == key for row in s.rows for c in row)]
@@ -3505,6 +3557,7 @@ def semantic_errors(
                 check_comment(t, tp, who)
                 if by_role(t.performer):
                     check_fillers(t.form, [], role=True)
+                approver_fillers(t, {}, [])
             continue
         picker: dict[str, str] = {}
         for st, t, _ in steps:
@@ -3522,6 +3575,7 @@ def semantic_errors(
             check_comment(t, tp, who)
             if by_role(t.performer):
                 check_fillers(t.form, [], role=True)
+            approver_fillers(t, picker, starters)
 
     # ── date rules and schedules (issue 246) ──
     flows_by_key = {f.key: f for f in doc.flows}
@@ -3531,7 +3585,7 @@ def semantic_errors(
         used = set(form_fields.get(flow.start.form, set()))
         for st in flat_stage_models(doc, flow):
             for t, _, _ in stage_tasks(st, ""):
-                used |= form_fields.get(t.form or "", set())
+                used |= fills_of(t)
         return used
 
     def check_period(value: str, path: str) -> None:
@@ -3662,7 +3716,7 @@ def semantic_errors(
                 if isinstance(item, ForEachBlock):
                     for t, _, _ in stage_items(item.steps, "", Place(())):
                         if isinstance(t, Task):
-                            out |= form_fields.get(t.form or "", set())
+                            out |= fills_of(t)
         return out
 
     def placed(flow: Flow) -> Iterator[tuple[int, Stage]]:
@@ -3684,7 +3738,7 @@ def semantic_errors(
             for i, u in enumerate(flow.stages)
             if isinstance(u, SubflowUse) and u.use in doc.subflows
         }
-        fills: list[tuple[int, str, str, Place]] = []
+        filling: list[tuple[int, str, str, Place]] = []
         approvals: list[tuple[int, str, str, Place]] = []
         for i, st in placed(flow):
             for item, path, place in stage_items(st.tasks, "tasks", Place(("tasks",))):
@@ -3696,14 +3750,14 @@ def semantic_errors(
                 elif isinstance(item, WaitStep) and item.wait.event is not None:
                     got = event_sets.get(item.wait.event, set())
                 elif isinstance(item, Task):
-                    got = form_fields.get(item.form or "", set())
+                    got = fills_of(item)
                     if item.approval:
                         approvals.append((i, st.key, path, place))
                 if got & set(wanted):
-                    fills.append((i, st.key, path, place))
+                    filling.append((i, st.key, path, place))
             for t, path, place in watch_steps(st, ""):  # at any moment of the stage
-                if form_fields.get(t.form or "", set()) & set(wanted):
-                    fills.append((i, st.key, path, place))
+                if fills_of(t) & set(wanted):
+                    filling.append((i, st.key, path, place))
                     if t.approval:
                         approvals.append((i, st.key, path, place))
 
@@ -3714,7 +3768,7 @@ def semantic_errors(
                 return f[1] in ancestors_ended(inner.get(a[0], {}), a[1], ())
             return a[2] == f[2] or comes_after(a[2], a[3], f[2], f[3])
 
-        return not approvals or any(not any(follows(a, f) for a in approvals) for f in fills)
+        return not approvals or any(not any(follows(a, f) for a in approvals) for f in filling)
 
     def copied(src: str, dst: str, rule: UniqueRule) -> bool:
         """Some copy hands every field of the rule from a case of `src` to a new one of `dst`."""
@@ -4307,9 +4361,8 @@ def stage_fills(doc: WorkflowV1, stage: Stage) -> set[str]:
         elif isinstance(item, RuleStep):
             out |= rule_tables.rule_fills(doc.rules, item.rule)
     for t, _, _ in stage_tasks(stage, ""):
-        form = doc.forms.get(t.form) if t.form else None
-        for section in form.sections if form else []:
-            out |= {c.field for row in section.rows for c in row}
+        for form in (doc.forms[k] for k in t.forms if k in doc.forms):
+            out |= {c.field for s in form.sections for row in s.rows for c in row}
     return out
 
 

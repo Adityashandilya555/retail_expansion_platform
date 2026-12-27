@@ -497,6 +497,8 @@ def task_name(workflow: Mapping[str, Any], task_def_key: str) -> str:
     step = approvals.step_of(workflow, task_def_key)
     if step is not None:
         link = step.approval["chain"][step.ids.index(task_def_key)]
+        if link.get("name"):  # issue 505
+            return policy.step_name(workflow, step.task["name"], link)
         names = {d["key"]: d["name"] for d in workflow["org"]["departments"]}
         fields = tasks.field_labels(workflow, workflow.get("fields", {}))
         who = approvals.approver_name(link, names, fields, step.rules, step.roles)
@@ -1975,6 +1977,7 @@ def sections(
 
 
 def step_forms(
+    workflow: Mapping[str, Any],
     flow_def: Mapping[str, Any],
     forms: Mapping[str, Any],
     levels: Mapping[str, int],
@@ -1982,13 +1985,29 @@ def step_forms(
     done: Container[str],
 ) -> list[tuple[str, str, dict[str, Any]]]:
     """(task id, name, form as the user sees it) of each of the flow's steps, the submitted ones
-    (`done`) first: a field on two forms belongs to the step that filled it, not a skipped one."""
+    (`done`) first: a field on two forms belongs to the step that filled it, not a skipped one.
+    An approval step with a form of its own (issue 505) comes after the step it approves."""
     steps = [*tasks._flow_tasks(flow_def), *(b["step"] for b in flow_def.get("broadcasts") or [])]
-    return [
-        (t["id"], t["name"], tasks.visible_form(forms[t["id"]], levels, newly))
-        for t in sorted(steps, key=lambda t: t["id"] not in done)
-        if t["id"] in forms
+    named = [
+        (key, name)
+        for t in steps
+        for key, name in ((t["id"], t["name"]), *approver_forms(workflow, t).items())
     ]
+    return [
+        (key, name, tasks.visible_form(forms[key], levels, newly))
+        for key, name in sorted(named, key=lambda x: x[0] not in done)
+        if key in forms
+    ]
+
+
+def approver_forms(workflow: Mapping[str, Any], task: Mapping[str, Any]) -> dict[str, str]:
+    """Each approval step of the task that has a form (issue 505), with its name."""
+    chain = (task.get("approval") or {}).get("chain") or []
+    return {
+        aid: policy.step_name(workflow, task["name"], link)
+        for aid, link in zip(approvals.step_ids(task), chain, strict=True)
+        if link.get("form")
+    }
 
 
 def _assigned_from(flow_def: Mapping[str, Any], t: tasks.TaskItem) -> str | None:
@@ -2442,7 +2461,7 @@ async def get_case(
             workflow.get("fields", {}),
             release_properties(forms),
             steps=step_forms(
-                flow_def, forms, me.levels, newly, {d.task_def_key for d in decisions}
+                workflow, flow_def, forms, me.levels, newly, {d.task_def_key for d in decisions}
             ),
             correctable=corrections.correctable(
                 workflow, case.flow, me.levels, me.roles, bool(admin)

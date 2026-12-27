@@ -213,10 +213,11 @@ def fill_errors(doc: Any, published: Sequence[dict[str, Any]] = ()) -> list[Erro
     except ValueError:  # ValidationError and SchemaVersionError are ValueErrors
         return []
     reached = {flow.start.form for flow in wf.flows} | {
-        t.form
+        key
         for flow in wf.flows
         for stage in flat_stage_models(wf, flow)
         for t, _, _ in stage_tasks(stage, "")
+        for key in t.forms
     }
     passes = FILLABLE | {"info", "computed"}
     released = {key for fields in published for key in fields}

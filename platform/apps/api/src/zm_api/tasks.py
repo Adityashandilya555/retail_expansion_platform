@@ -603,7 +603,8 @@ def _filled_in(workflow: Mapping[str, Any], steps: Iterable[Any]) -> set[str]:
     return {
         cell["field"]
         for t in tasks_in(steps)
-        for section in forms.get(t.get("form"), {}).get("sections", [])
+        for form in policy.forms_of(t)
+        for section in forms.get(form, {}).get("sections", [])
         for row in section["rows"]
         for cell in row
     }
@@ -3486,7 +3487,9 @@ async def check(
     # the fills first (S3-56 review): a rule over a filled field, and a filled field a rule
     # shows, read the filled value; a field its rule hides is then cleared (issue 221)
     merged = await filled(ctx, view.release.workflow, view.form, merged, view.case.id)
-    hidden = form_rules.hidden_fields(view.form["schema"], merged)
+    # issue 505: an approver who doesn't approve fills in nothing, and what the case holds stays
+    unasked = form_rules.unasked_fields(view.form["schema"], merged)
+    hidden = form_rules.hidden_fields(view.form["schema"], merged) - unasked
     merged = _shown(view.form, merged)
     uploads = _document_keys(view.form, merged)
     documents = await step_documents(ctx, view, user_id, uploads)
@@ -3522,7 +3525,7 @@ async def check(
     )
     # null, not left out: an earlier form's value of it must not drive a route
     merged |= dict.fromkeys(hidden & view.form["schema"].get("properties", {}).keys())
-    return merged, outcome, comment, uploads
+    return {k: v for k, v in merged.items() if k not in unasked}, outcome, comment, uploads
 
 
 def _claimed(e: ApiError) -> bool:

@@ -1534,6 +1534,34 @@ def _rules_view() -> Any:
     )
 
 
+def test_an_approver_who_does_not_approve_fills_in_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Issue 505: what they typed isn't saved, and what the case holds isn't cleared; with Approve
+    the form is asked for as any other."""
+
+    async def none(*_: Any) -> dict[str, Any]:
+        return {}
+
+    monkeypatch.setattr(tasks, "_documents", none)
+    key = "bd_task__appr_bd_L2"
+    schema = json.loads((FIXTURES / "approver_form.schema.json").read_text())
+    form = {"schema": schema, "layout": schema["x-zm-layout"]}
+    view = _rules_view()
+    view.form_key, view.form, view.task["taskDefinitionKey"] = key, form, key
+    view.release = SimpleNamespace(forms={key: form}, workflow={"flows": []})
+
+    def submit(outcome: str, comment: str | None, **values: Any) -> Any:
+        run = tasks.check(None, view, uuid.uuid4(), values, outcome, comment, None)  # type: ignore[arg-type]
+        return asyncio.run(run)[:3]
+
+    assert submit("send_back", "Wrong rent", cost=5) == ({}, "send_back", "Wrong rent")
+    assert submit("approve", None, board_date="2026-12-20") == (
+        {"board_date": "2026-12-20"}, "approve", None,
+    )  # fmt: skip
+    with pytest.raises(FormInvalid) as e:
+        submit("approve", None, cost=5)
+    assert [(f.path, f.message) for f in e.value.errors] == [("/board_date", "Required")]
+
+
 def test_a_submit_clears_a_hidden_field_and_refuses_a_rule_at_its_field(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
