@@ -25,7 +25,7 @@ call.
 
 import logging
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from typing import Any
@@ -706,18 +706,32 @@ class _Row:
 # --- a leaver's steps --------------------------------------------------------------------------
 
 
-async def hand_over(ctx: ClientContext, leaver: UUID, to: UUID | None, by: UUID) -> int:
+async def hand_over(
+    ctx: ClientContext,
+    leaver: UUID,
+    to: UUID | None,
+    by: UUID,
+    only: Callable[[set[str]], bool] | None = None,
+) -> int:
     """Each open step personally assigned to `leaver` goes back to its group (`to` None) or to
-    `to` (`kind='leave'`); returns how many moved. Called as the person is deactivated. A case
-    someone else is changing doesn't hold up the others: 409 once they moved, and sent again it
-    moves what is left."""
+    `to` (`kind='leave'`); returns how many moved. So does one a colleague or an away cover has
+    for them, whose question is closed: answered, it would come back to someone who has left.
+    Called as the person is deactivated; `only`: just the steps whose candidate groups it takes.
+    A case someone else is changing doesn't hold up the others: 409 once they moved, and sent
+    again it moves what is left."""
     held = await ctx.operaton.all_tasks({"assignee": str(leaver)})
+    lent = await ctx.operaton.all_tasks({"owner": str(leaver)})
+    mine = {t["id"] for t in held}
+    held += [t for t in lent if reassign._asked(t) and t["id"] not in mine]
     moved, busy = 0, None
     for item, case, _ in await tasks._items(ctx, held, None):
         task = next(t for t in held if t["id"] == item.id)
         group = None
-        if to is None:
-            group = ",".join(await reassign.groups_of(ctx, item.id)) or None
+        if to is None or only is not None:
+            groups = await reassign.groups_of(ctx, item.id)
+            if only is not None and not only(set(groups)):
+                continue
+            group = ",".join(groups) or None if to is None else None
         try:
             async with handovers.handing(ctx, case.id, [item.id]) as conn:
                 await handovers.refuse_if_moved(ctx, task)

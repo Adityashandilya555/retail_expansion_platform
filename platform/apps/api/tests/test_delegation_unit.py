@@ -1125,3 +1125,36 @@ def test_a_held_case_refuses_a_submit(monkeypatch: pytest.MonkeyPatch) -> None:
         run(tasks.submit(ctx, ASHA, "t1", {}, idempotency_key="k"))
     assert refused.value.status == 409
     assert ctx.db.log == []
+
+
+def test_a_leavers_step_a_colleague_has_comes_back_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Answered, it would go back to someone who has left. One whose question is over stays."""
+    db, engine = Db(), Engine()
+    ctx = sweep_world(monkeypatch, db, engine, ["t1", "t2"])
+    asked = {"assignee": str(BOB), "owner": str(ASHA)}
+
+    async def all_tasks(query: dict) -> list[dict]:
+        if "assignee" in query:
+            return []
+        assert query == {"owner": str(ASHA)}
+        return [
+            {"id": "t1", "taskDefinitionKey": "k", **asked, "delegationState": "PENDING"},
+            {"id": "t2", "taskDefinitionKey": "k", **asked, "delegationState": None},
+        ]
+
+    async def get_task(task_id: str) -> dict:
+        return {"id": task_id, **asked, "delegationState": "PENDING"}
+
+    async def hand(task_id: str, to: str | None) -> None:
+        engine.calls.append(("hand", task_id, to))
+
+    monkeypatch.setattr(engine, "all_tasks", all_tasks)
+    monkeypatch.setattr(engine, "get_task", get_task)
+    monkeypatch.setattr(engine, "hand", hand)
+    assert run(delegation.hand_over(ctx, ASHA, None, CAT)) == 1
+    assert engine.calls == [("hand", "t1", None)]
+    [row] = db.ran("insert into app.task_reassignments")
+    assert (row["k"], row["fr"], row["to"], row["g"]) == ("leave", ASHA, None, "finance__L1")
+    # and only the steps held through some groups, when so asked
+    assert run(delegation.hand_over(ctx, ASHA, None, CAT, lambda g: "legal__L1" in g)) == 0
+    assert run(delegation.hand_over(ctx, ASHA, None, CAT, lambda g: "finance__L1" in g)) == 1

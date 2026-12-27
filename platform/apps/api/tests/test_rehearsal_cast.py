@@ -170,3 +170,89 @@ def test_the_owner_adds_a_member_checked_against_the_draft(world: World) -> None
     wrong = {"name": "Ravi", "department": "legal", "level": 9}
     refused = world.http.post(world.path("members"), json=wrong, headers=world.owner)
     assert (refused.status_code, refused.json()["errors"][0]["path"]) == (422, "/level")
+
+
+def test_making_the_cast_again_retires_who_the_draft_no_longer_needs(world: World) -> None:
+    """Issue 529: a department leaves the draft and its test people leave with it, but nobody
+    added by hand; it comes back, and so do they."""
+
+    def cast() -> dict[str, dict[str, object]]:
+        made = world.http.post(world.path("cast"), headers=world.owner)
+        assert made.status_code == 200, made.text
+        return {m["email"]: m for m in made.json()}
+
+    def draft(workflow: dict[str, object]) -> None:
+        vault_sql(VAULT, "update app.drafts set workflow = %s::jsonb", json.dumps(workflow))
+
+    def groups(user_id: object) -> set[str]:
+        with engine_client(VAULT) as op:
+            return {g["id"] for g in op.get("group", params={"member": str(user_id)}).json()}
+
+    password = world.http.get(world.path("password"), headers=world.owner).json()["password"]
+    # `kitchen.l2`: the email the cast would give, but added by hand before it
+    with_kitchen = matrix_retail()
+    levels = [{"n": n, "name": f"Kitchen {n}"} for n in (1, 2)]
+    with_kitchen["org"]["departments"].append(
+        {"key": "kitchen", "name": "Kitchen", "levels": levels}
+    )
+    draft(with_kitchen)
+    by_hand = {"name": "Kitchen L2", "department": "kitchen", "level": 2}
+    added = world.http.post(world.path("members"), json=by_hand, headers=world.owner)
+    assert (added.status_code, added.json()["email"]) == (201, world.email("kitchen.l2"))
+    cook = cast()[world.email("kitchen.l1")]
+    session = world.sign_in("kitchen.l1", password)
+    assert groups(cook["id"]) == {"kitchen__L1"}
+
+    draft(matrix_retail())
+    left = cast()
+    assert world.email("kitchen.l1") not in left and world.email("kitchen.l2") in left
+    assert world.email("legal.l1") in left
+    status = "select status, cast_as from app.users where id = %s"
+    assert vault_sql(VAULT, status, cook["id"]) == [("deactivated", "retired")]
+    assert vault_sql(VAULT, status, added.json()["id"]) == [("active", None)]
+    assert groups(cook["id"]) == set()
+    assert world.http.get("/app/tasks", headers=session).status_code == 401
+
+    draft(with_kitchen)
+    back = cast()[world.email("kitchen.l1")]
+    assert (back["id"], back["status"]) == (cook["id"], "active")
+    assert groups(cook["id"]) == {"kitchen__L1"}
+    world.sign_in("kitchen.l1", password)
+    draft(matrix_retail())
+    cast()
+    # activated by hand, they are the owner's: a cast that needs them doesn't take them back
+    vault_sql(VAULT, "update app.users set status = 'active' where id = %s", cook["id"])
+    draft(with_kitchen)
+    cast()
+    draft(matrix_retail())
+    assert world.email("kitchen.l1") in cast()
+    assert vault_sql(VAULT, status, cook["id"]) == [("active", "retired")]
+    vault_sql(VAULT, "update app.users set status = 'deactivated' where id = %s", cook["id"])
+
+
+def test_a_person_of_the_brief_loses_the_department_the_draft_took(world: World) -> None:
+    """Issue 529: the same person, by name, with one position less; one added by hand keeps all."""
+    draft = matrix_retail()
+    seats = [{"department": "legal", "level": 1}, {"department": "bd", "level": 1}]
+
+    def cast(held: list[dict[str, object]]) -> dict[str, dict[str, object]]:
+        item = {"id": "who", "part": "actors", "ask": "Who?", "state": "answered", "answer": "Asha"}
+        item["people"] = [{"name": "Zoya Khan", "memberships": held, "roles": []}]
+        draft["brief"] = {"items": [*matrix_retail()["brief"]["items"], item]}
+        vault_sql(VAULT, "update app.drafts set workflow = %s::jsonb", json.dumps(draft))
+        made = world.http.post(world.path("cast"), headers=world.owner)
+        assert made.status_code == 200, made.text
+        return {m["email"]: m for m in made.json()}
+
+    zoya = cast(seats)[world.email("zoya.khan")]
+    assert {m["department"] for m in zoya["memberships"]} == {"legal", "bd"}  # type: ignore[attr-defined]
+    after = cast([{"department": "bd", "level": 1}, {"department": "legal", "level": 2}])
+    now = after[world.email("zoya.khan")]
+    assert now["id"] == zoya["id"]
+    assert {(m["department"], m["level"]) for m in now["memberships"]} == {("bd", 1), ("legal", 2)}  # type: ignore[attr-defined]
+    after = cast([{"department": "bd", "level": 1}, {"department": "management", "level": 1}])
+    held = {m["department"] for m in after[world.email("zoya.khan")]["memberships"]}  # type: ignore[attr-defined]
+    assert held == {"bd", "management"}
+    with engine_client(VAULT) as op:
+        groups = op.get("group", params={"member": str(zoya["id"])}).json()
+    assert {g["id"] for g in groups} == {"bd__L1", "management__L1"}
