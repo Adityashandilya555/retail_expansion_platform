@@ -46,6 +46,7 @@ from zm_schema.models import (
     InitiatorInRule,
     LegacyRule,
     LevelPerformer,
+    LimitRef,
     NotOf,
     OutcomeRule,
     RuleOutputRule,
@@ -215,6 +216,17 @@ def today_in(zone: str, now: datetime | None = None) -> date:
     return (now or datetime.now(UTC)).astimezone(ZoneInfo(zone)).date()
 
 
+def limit_var(key: str) -> str:
+    """The case variable holding the limit a case started with (issue 494)."""
+    return f"zm_limit__{key}"
+
+
+def limits_of(cond: Condition) -> list[str]:
+    """The limits `cond` compares with (issue 494)."""
+    found = (getattr(leaf, "value", None) for leaf in leaves(cond))
+    return [x.limit for x in found if isinstance(x, LimitRef)]
+
+
 def reads_today(cond: Condition) -> bool:
     """Whether some part of `cond` compares a date with today."""
     return any(from_today(getattr(leaf, "value", None)) is not None and _on_date(leaf)
@@ -288,6 +300,8 @@ def _leaf(
     if isinstance(x, FieldRef):
         x = values.get(x.field)
         x = None if x == "" else x
+    elif isinstance(x, LimitRef):  # issue 494: the case's, else the published one
+        x = own if (own := values.get(limit_var(x.limit))) is not None else x._published
     if not _set(v) or (x is None and op not in ("is_true", "is_false")):
         return getattr(c, "if_empty", None) == "match"
     if op in ("is_true", "is_false"):
@@ -512,6 +526,9 @@ def value_problem(c: FieldLeaf, ftype: str, options: list[str] | None) -> str | 
     if isinstance(x, FieldRef):
         refs = ftype in NUMBER | {"date"} or (ftype in TEXT | {"select"} and op in ("eq", "ne"))
         return None if refs and op != "between" else f"'{op}' takes a literal, not {{field}}"
+    if isinstance(x, LimitRef):  # that there is such a limit is the caller's to check
+        fits = ftype in NUMBER and op != "between"
+        return None if fits else f"'{op}' on a {ftype} field takes no {{limit}}: it is one number"
     if any(isinstance(w, str) and CONTROL.search(w) for w in (x if isinstance(x, list) else [x])):
         return "a rule value can't hold control characters (line breaks, tabs)"
     if any(isinstance(w, int) and abs(w) > MAX_LONG for w in (x if isinstance(x, list) else [x])):

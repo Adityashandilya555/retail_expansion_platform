@@ -120,6 +120,8 @@ def rule_words(
     value = rule.get("value")
     if isinstance(value, dict) and "field" in value:
         value = label(value["field"])
+    elif isinstance(value, dict) and "limit" in value:  # issue 494
+        value = f"the limit {value['limit']}"
     elif op in _DATE_OPS or (fields.get(rule.get("field")) or {}).get("type") == "date":
         # issue 497. A date's own ops say so where the caller has no fields (the draft's diff)
         value = day_words(value)

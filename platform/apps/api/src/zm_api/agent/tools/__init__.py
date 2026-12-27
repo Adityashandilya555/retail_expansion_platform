@@ -357,6 +357,20 @@ class LocaleIn(_Edit):
     field's regions and postal code."""
 
 
+class LimitSetting(_Edit):
+    key: str
+    """Short id, e.g. `cfo_above`; it never changes."""
+    label: str
+    """What the client's admins read, e.g. "CFO approves above"."""
+    help: str | None = None
+    type: Literal["number", "currency", "percent"] = "number"
+    value: float | None
+    """What it starts at; null removes the limit (no rule may read it any more)."""
+    min: float | None = None
+    max: float | None = None
+    """The bounds an admin's change stays between; ask the owner for them."""
+
+
 class NewDateRule(_Edit):
     key: str
     """Short id, e.g. `renewal`; it never changes."""
@@ -2723,6 +2737,22 @@ def set_locale(doc: Doc, a: LocaleIn) -> Patch:
     """`org.locale`: money, numbers, dates and addresses as the client writes them."""
     value = {"currency": a.currency, "number_format": a.number_format, "country": a.country}
     return [{"op": "add", "path": "/org/locale", "value": value}]
+
+
+def set_limit(doc: Doc, a: LimitSetting) -> Patch:
+    """Issue 494: a limit the client's admins may change; rules read it as `{limit: <key>}`."""
+    if a.value is None:
+        if a.key not in (doc.get("limits") or {}):
+            raise NotFound(f"No limit '{a.key}' in the draft")
+        return [{"op": "remove", "path": _ptr("limits", a.key)}]
+    value = {k: _whole(v) for k, v in a.model_dump(exclude={"key"}, exclude_none=True).items()}
+    if "limits" not in doc:
+        return [{"op": "add", "path": "/limits", "value": {a.key: value}}]
+    return [{"op": "add", "path": _ptr("limits", a.key), "value": value}]
+
+
+def _whole(x: Any) -> Any:
+    return int(x) if isinstance(x, float) and x.is_integer() else x
 
 
 def explain_regions(doc: Doc, a: Regions) -> str:
@@ -6175,6 +6205,21 @@ TOOLS: dict[str, Tool] = {
         LocaleIn,
         edit=set_locale,
         summary=lambda a: f"Set the locale: {a.currency}, {a.number_format}, {a.country}",
+        strict=False,
+    ),
+    "set_limit": Tool(
+        "Make a number the client's admins change by themselves, with no publish: the amount above"
+        " which the CFO approves, the highest rent an L1 may agree. Then compare with"
+        ' `{"limit": <key>}` in place of the number, in a skip rule, a route, a decision, an'
+        " approval step's `when` or a stage's run_if. Only when the owner says the client should"
+        " change it, with the bounds they give. A case keeps the limit it started with.",
+        LimitSetting,
+        edit=set_limit,
+        summary=lambda a: (
+            f"Removed limit: {a.key}"
+            if a.value is None
+            else f"Limit {a.label}: {_whole(a.value)}, which client admins may change"
+        ),
         strict=False,
     ),
     "add_date_rule": Tool(

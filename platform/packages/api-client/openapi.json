@@ -4030,6 +4030,9 @@
               },
               {
                 "$ref": "#/components/schemas/FieldRef"
+              },
+              {
+                "$ref": "#/components/schemas/LimitRef"
               }
             ],
             "title": "Value"
@@ -5936,10 +5939,13 @@
                 "$ref": "#/components/schemas/FieldRef"
               },
               {
+                "$ref": "#/components/schemas/LimitRef"
+              },
+              {
                 "type": "null"
               }
             ],
-            "description": "A literal, a list (`between`: [low, high]; `in`, `not_in`, `contains_any`,\n`contains_all`: option ids) or `{field}`, a field of its kind: a number, a date, a text (`eq`,\n`ne`) or a select with the same options (`eq`, `ne`); absent for the `is_*` ops. A date's\nliteral is YYYY-MM-DD, or `today` or an offset from it (`P30D`, `-P1M`) in the client's\ntimezone (issue 497).",
+            "description": "A literal, a list (`between`: [low, high]; `in`, `not_in`, `contains_any`,\n`contains_all`: option ids) or `{field}`, a field of its kind: a number, a date, a text (`eq`,\n`ne`) or a select with the same options (`eq`, `ne`), or, on a number, `{limit}`, one the\nclient's admin may change (issue 494); absent for the `is_*` ops. A date's\nliteral is YYYY-MM-DD, or `today` or an offset from it (`P30D`, `-P1M`) in the client's\ntimezone (issue 497).",
             "title": "Value"
           }
         },
@@ -7992,6 +7998,227 @@
           "level"
         ],
         "title": "LevelTarget",
+        "type": "object"
+      },
+      "LimitChangeOut": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "by_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "By Name"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "new": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "New"
+          },
+          "old": {
+            "title": "Old",
+            "type": "number"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "id",
+          "key",
+          "label",
+          "old",
+          "new",
+          "reason",
+          "by_name",
+          "at"
+        ],
+        "title": "LimitChangeOut",
+        "type": "object"
+      },
+      "LimitIn": {
+        "properties": {
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "seen": {
+            "title": "Seen",
+            "type": "number"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          }
+        },
+        "required": [
+          "value",
+          "seen"
+        ],
+        "title": "LimitIn",
+        "type": "object"
+      },
+      "LimitOut": {
+        "properties": {
+          "help": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Help"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "max": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max"
+          },
+          "min": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Min"
+          },
+          "published": {
+            "title": "Published",
+            "type": "number"
+          },
+          "type": {
+            "enum": [
+              "number",
+              "currency",
+              "percent"
+            ],
+            "title": "Type",
+            "type": "string"
+          },
+          "value": {
+            "title": "Value",
+            "type": "number"
+          }
+        },
+        "required": [
+          "key",
+          "label",
+          "help",
+          "type",
+          "value",
+          "published",
+          "min",
+          "max"
+        ],
+        "title": "LimitOut",
+        "type": "object"
+      },
+      "LimitRef": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "description": "Compare with a limit the client's admin may change (issue 494): a key of `limits`.",
+            "title": "Limit",
+            "type": "string"
+          }
+        },
+        "required": [
+          "limit"
+        ],
+        "title": "LimitRef",
+        "type": "object"
+      },
+      "LimitsOut": {
+        "properties": {
+          "changes": {
+            "items": {
+              "$ref": "#/components/schemas/LimitChangeOut"
+            },
+            "title": "Changes",
+            "type": "array"
+          },
+          "limits": {
+            "items": {
+              "$ref": "#/components/schemas/LimitOut"
+            },
+            "title": "Limits",
+            "type": "array"
+          }
+        },
+        "required": [
+          "limits",
+          "changes"
+        ],
+        "title": "LimitsOut",
         "type": "object"
       },
       "LinkedCase": {
@@ -14129,6 +14356,9 @@
               },
               {
                 "$ref": "#/components/schemas/FieldRef"
+              },
+              {
+                "$ref": "#/components/schemas/LimitRef"
               }
             ],
             "title": "Value"
@@ -18179,6 +18409,83 @@
           }
         },
         "summary": "Values",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/admin/limits": {
+      "get": {
+        "operationId": "get_limits_app_admin_limits_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LimitsOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Limits",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/admin/limits/{key}": {
+      "put": {
+        "description": "Change a limit for the cases that start from now on; those that run keep theirs.",
+        "operationId": "change_limit_app_admin_limits__key__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LimitIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Change Limit",
         "tags": [
           "app"
         ]

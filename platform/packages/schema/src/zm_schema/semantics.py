@@ -39,6 +39,7 @@ from zm_schema.conditions import (
     depth_and_leaves,
     fields_of,
     leaves,
+    limits_of,
     op_problem,
     pair_problem,
     reads_today,
@@ -86,6 +87,7 @@ from zm_schema.models import (
     KpiWhere,
     LegacyRule,
     LevelPerformer,
+    LimitRef,
     ListSource,
     ManagerApprover,
     NotMetReject,
@@ -1665,6 +1667,15 @@ def semantic_errors(
             for problem in region_field_problems(cal.region_field):
                 err("org.calendar.region_field", problem)
 
+    # ── limits a client admin may change (issue 494) ──
+    for lk, limit in doc.limits.items():
+        lp = join("limits", lk)
+        low, high = limit.min, limit.max
+        if low is not None and high is not None and low > high:
+            err(join(lp, "min"), f"min ({low}) is more than max ({high})")
+        elif (low is not None and limit.value < low) or (high is not None and limit.value > high):
+            err(join(lp, "value"), "the published value is outside its own min and max")
+
     # ── rule tables (#228) ──
     org_groups = rule_tables.org_groups(doc.org)
     for rk, table in doc.rules.items():
@@ -1708,6 +1719,13 @@ def semantic_errors(
         if reads_today(cond):
             err(path, f"it can't compare a date with today: {why}")
 
+    def no_limit(cond: Condition, path: str, ok: bool = False) -> None:
+        """Issue 494: a case keeps the limit it started with: only a rule on its way reads one."""
+        if limits_of(cond) and not ok:
+            err(path, "a limit is read only on a case's way: a step's skip rule, routes and "
+                      "priority, a decision, an approval step's `when`, a for-each's `until` or a "
+                      "stage's `run_if`")  # fmt: skip
+
     WHO = "who may see or act on a case would change overnight"
 
     def check_rule(
@@ -1718,13 +1736,16 @@ def semantic_errors(
         stages: frozenset[str] = frozenset(),
         *,
         stops: bool = False,
+        limits: bool = False,
     ) -> None:
         """A rule (#214): every field it reads exists, takes its op and value, and is filled
         before the rule runs (`before`); every outcome it reads is of a task decided by then.
         Without `rules` (a live release's deploy gate) only what the compiler needs is checked:
         a migrated v1 rule ran before, and a field filled later reads null, as it always did.
         `stages`: the stages whose result it may read (a stage's `run_if`: those before it).
-        `stops`: whether the case can wait there for a person to fill a field (issue 492)."""
+        `stops`: whether the case can wait there for a person to fill a field (issue 492).
+        `limits`: whether the engine reads it for a case, which holds the client's limits (494)."""
+        no_limit(cond, path, limits)
         depth, count = depth_and_leaves(cond)
         if rules and depth > MAX_DEPTH:
             err(path, f"nests {depth} levels deep: {MAX_DEPTH} at most")
@@ -1814,6 +1835,9 @@ def semantic_errors(
         listed = None if f.options_from is not None else options
         if problem := value_problem(c, ftype, listed):
             err(join(path, "value"), problem)
+        elif isinstance(c.value, LimitRef):
+            if c.value.limit not in doc.limits:
+                err(join(path, "value.limit"), f"unknown limit '{c.value.limit}': add it first")
         elif isinstance(c.value, FieldRef):
             other = doc.fields.get(c.value.field)
             if other is None:
@@ -3068,16 +3092,18 @@ def semantic_errors(
                         t.approval.sla, join(tp, "approval.sla"), t, t.approval, before, shared
                     )
             if t.skip_if is not None:
-                check_rule(t.skip_if, join(tp, "skip_if"), before, decided, stops=True)
+                check_rule(t.skip_if, join(tp, "skip_if"), before, decided, stops=True, limits=True)
             for ri, r in enumerate(t.route):
                 at = join(tp, "route", ri, "when")
-                check_rule(r.when, at, before | mine, decided, stops=True)
+                check_rule(r.when, at, before | mine, decided, stops=True, limits=True)
             for ci, step in enumerate(t.approval.chain if t.approval else []):
                 # an approval step runs after its task: it reads what the task filled
                 at = join(tp, "approval.chain", ci)
                 if step.when is not None:
                     known_ = decided | {t.id}
-                    check_rule(step.when, join(at, "when"), before | mine, known_, stops=True)
+                    check_rule(
+                        step.when, join(at, "when"), before | mine, known_, stops=True, limits=True
+                    )
                 a = step.approver
                 if rules and isinstance(a, RuleApprover) and f"rule:{a.rule}" not in decided:
                     err(
@@ -3110,7 +3136,7 @@ def semantic_errors(
                 if rules and read in each_filled:
                     err(join(at, "approver", attr), f"'{read}' {EACH_WHY}: it can't pick a step")
             if isinstance(t.priority, PriorityRule):  # read when the task is created
-                check_rule(t.priority.when, join(tp, "priority.when"), before, decided)
+                check_rule(t.priority.when, join(tp, "priority.when"), before, decided, limits=True)
             return mine
 
         def check_until(b: ForEachBlock, path: str, after_item: tuple[set[str], set[str]]) -> None:
@@ -3118,7 +3144,7 @@ def semantic_errors(
             items' open tasks), reading what the block fills or decides: else it never changes
             between items."""
             assert b.until is not None
-            check_rule(b.until, path, *after_item)
+            check_rule(b.until, path, *after_item, limits=True)
             if b.order != "sequential":
                 err(path, "only a sequential for-each stops early: set order to sequential")
             inside = [t for t, _, _ in stage_items(b.steps, path, Place(()))]
@@ -3176,7 +3202,9 @@ def semantic_errors(
                     ends = []
                     for bi, b in enumerate(item.branches):
                         bp = join(ip, "branches", bi)
-                        check_rule(b.when, join(bp, "when"), before, decided, stops=True)
+                        check_rule(
+                            b.when, join(bp, "when"), before, decided, stops=True, limits=True
+                        )
                         if asks_for(b.when):  # the decision's name is the asking step's
                             check_text(item.name, join(ip, "name"))
                         ends.append(walk(b.steps, join(bp, "steps"), before, decided))
@@ -3282,6 +3310,7 @@ def semantic_errors(
                         before.union(*(f for f, _ in met)),
                         decided.union(*(d for _, d in met)),
                         runs_after,
+                        limits=True,
                     )
                     if stage.after and stage.if_not_met == "wait":
                         why = "a stage that waits until its rule holds isn't started by a day"
@@ -4054,6 +4083,7 @@ def semantic_errors(
                     err(join(sp, "when"), msg)
                     break
             else:  # a case's latest values: any field may have been filled
+                no_limit(r.sees.when, join(sp, "when"))
                 check_condition(r.sees.when, join(sp, "when"), set(doc.fields), set(), frozenset())
                 no_today(r.sees.when, join(sp, "when"), WHO)
 

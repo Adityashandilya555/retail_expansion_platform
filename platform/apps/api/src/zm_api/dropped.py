@@ -23,7 +23,7 @@ from fastapi import Path
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import text
 
-from zm_api import case_controls, cases, endings, imports, releases, tasks, uniques
+from zm_api import case_controls, cases, endings, imports, limits, releases, tasks, uniques
 from zm_api.context import ClientContext, OwnerCtx, owner_router
 from zm_api.drafts import OwnedClient
 from zm_api.errors import ApiError, Conflict, NotFound, UnprocessableContent
@@ -444,6 +444,7 @@ async def _start_values(
         **await tasks.field_managers(ctx, flow, values),
         "initiator": initiator,
         "initiator_groups": groups,
+        **await limits.at_start(ctx, release.workflow),
     }
 
 

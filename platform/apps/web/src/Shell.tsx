@@ -5,7 +5,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { BlocksApi, PageRenderer, casePageFor, caseQuery, tasksQuery } from "@zm/blocks";
 import { AppFrame, ZmProvider, iconFor, setLocale } from "@zm/ui";
 import { setCaseNouns } from "./nouns";
-import { Archive as ArchiveIcon, Bell, Bot, CalendarOff, CircleAlert, FilePen, Layers, ListTree, LogOut, UsersRound, Users, Workflow as FlowIcon } from "lucide-react";
+import { Archive as ArchiveIcon, Bell, Bot, CalendarOff, CircleAlert, FilePen, Gauge, Layers, ListTree, LogOut, UsersRound, Users, Workflow as FlowIcon } from "lucide-react";
 import { lazy, Suspense, useEffect, useState, type ComponentType } from "react";
 import { Link, Navigate, Route, Routes, useLocation, useNavigate, useParams } from "react-router";
 import { Team } from "./Team";
@@ -33,6 +33,7 @@ const Attention = adminPage((pages) => pages.Attention);
 const Bulk = adminPage((pages) => pages.Bulk);
 const ChangeRequests = adminPage((pages) => pages.ChangeRequests);
 const Holidays = adminPage((pages) => pages.Holidays);
+const Limits = adminPage((pages) => pages.Limits);
 const Import = adminPage((pages) => pages.Import);
 const Lists = adminPage((pages) => pages.Lists);
 const People = adminPage((pages) => pages.People);
@@ -46,6 +47,7 @@ const CHANGES = "admin/change-requests";
 const ASSISTANTS = "admin/assistants";
 const LISTS = "admin/lists";
 const HOLIDAYS = "admin/holidays";
+const LIMITS = "admin/limits";
 const BULK = "admin/bulk";
 const IMPORT = "admin/import";
 // the lead's page (S3-34): level 2 and above anywhere
@@ -59,6 +61,7 @@ const ADMIN_NAV = [
   { key: PEOPLE, label: "People", icon: Users },
   { key: LISTS, label: "Lists", icon: ListTree },
   { key: HOLIDAYS, label: "Holidays", icon: CalendarOff },
+  { key: LIMITS, label: "Limits", icon: Gauge },
   { key: BULK, label: "Bulk actions", icon: Layers },
   { key: IMPORT, label: "Import", icon: ListTree },
   { key: WORKFLOW, label: "Workflow", icon: FlowIcon },
@@ -339,6 +342,8 @@ export function Shell({ workspace }: { workspace: Workspace | null }) {
           <Lists />
         ) : admin && path === HOLIDAYS ? (
           <Holidays />
+        ) : admin && path === LIMITS ? (
+          <Limits />
         ) : admin && path === BULK && release ? (
           <Bulk ui={release} />
         ) : admin && path === IMPORT ? (

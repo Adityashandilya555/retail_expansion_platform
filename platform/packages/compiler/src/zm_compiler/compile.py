@@ -17,7 +17,7 @@ from zm_compiler.release import FormSpec, Group, Release, document
 from zm_schema import WorkflowV1, flat_stage_models, formula, group_id, role_group, validate
 from zm_schema.approvals import approver_levels, manager_var, step_ids, step_name, up_var
 from zm_schema.blocks import ask_id, blocks_in, count_var, stage_steps, steps_in, sum_var
-from zm_schema.conditions import MAX_ENGINE_TEXT, TEXT, asks_for, reads_today, turns_on
+from zm_schema.conditions import MAX_ENGINE_TEXT, TEXT, asks_for, limit_var, reads_today, turns_on
 from zm_schema.formula import parse, references
 from zm_schema.groups import level_groups, region_group
 from zm_schema.models import (
@@ -769,7 +769,7 @@ class _Compiler:
         lists = [k for k, f in self.wf.fields.items() if f.type == "line_items"]
         people = {k for k, f in self.wf.fields.items() if f.type == "user"}
         known = {*self.wf.fields, *map(sum_var, lists), *map(count_var, lists)}
-        known |= set(map(person_var, people))
+        known |= set(map(person_var, people)) | set(map(limit_var, self.wf.limits))
 
         def add(key: str) -> None:
             if key in known and key not in found:
@@ -1020,6 +1020,7 @@ class _Compiler:
             ["initiator", "initiator_groups"]
             + [f for f in self.filled(self.form_fields(flow.start.form)) if f in rule_fields]
             + self.counts(flow.start.form, rule_fields)
+            + [v for v in map(limit_var, self.wf.limits) if v in rule_fields]  # issue 494
         )
         return p
 

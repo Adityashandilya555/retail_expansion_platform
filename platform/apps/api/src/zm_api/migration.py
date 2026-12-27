@@ -84,6 +84,7 @@ from zm_compiler.compile import (
 )
 from zm_schema import approvals as policy
 from zm_schema.blocks import blocks_in, count_var, steps_in, sum_var, tasks_in
+from zm_schema.conditions import limit_var
 from zm_schema.groups import level_groups
 from zm_schema.locale import timezone_of
 from zm_schema.models import (
@@ -1092,6 +1093,8 @@ async def _keep_groups(
     counts, saved = dict(counts), {i: set[str]() for i in instances}
     # a blank field has no groups: none are kept either
     names = {v for k in person_inputs(new.workflow) if counts.get(v := person_var(k)) is not None}
+    # a case keeps the limits it started with too (issue 494)
+    names |= {limit_var(k) for k in new.workflow.get("limits") or {}} & counts.keys()
     flow = tasks._flow(old.workflow, flow_key) if names else None
     if flow is None:
         return counts, saved

@@ -39,7 +39,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import approvals, lookups, pauses, releases, takeover, uniques
+from zm_api import approvals, limits, lookups, pauses, releases, takeover, uniques
 from zm_api.context import ClientContext
 from zm_api.errors import (
     ApiError,
@@ -1266,6 +1266,7 @@ async def case_counts(
     a newer release, a reopen) gets it from here instead."""
     names, people = sorted(count_names(workflow)), sorted(person_inputs(workflow))
     none = {n: rows_value(n, None) for n in names} | {person_var(k): None for k in people}
+    none |= await limits.current(conn, workflow)  # issue 494: for a case that holds none yet
     out: dict[UUID, dict[str, float | str | None]] = {c: dict(none) for c in case_ids}
     if not none or not case_ids:
         return out
@@ -1702,6 +1703,7 @@ async def _start_case(
             # set after Operaton's own `initiator` (the service account): ours wins (#26 plan)
             "initiator": str(user_id),
             "initiator_groups": initiator_groups(me.groups),
+            **await limits.at_start(ctx, release.workflow),
             **ups,
             **bosses,
         }

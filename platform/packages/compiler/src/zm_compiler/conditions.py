@@ -25,6 +25,8 @@ from zm_schema.conditions import (
     fields_of,
     from_today,
     leaves,
+    limit_var,
+    limits_of,
 )
 from zm_schema.groups import level_groups
 from zm_schema.models import (
@@ -37,6 +39,7 @@ from zm_schema.models import (
     InitiatorAtLeastRule,
     InitiatorInRule,
     LegacyRule,
+    LimitRef,
     NotOf,
     OutcomeRule,
     RuleOutputRule,
@@ -181,6 +184,9 @@ def _leaf(c: FieldLeaf, ftype: str, zone: str | None) -> str:
         other = _name(x.field)
         guards.append(f"{other} != null" + blank.format(other))
         rhs = other
+    elif isinstance(x, LimitRef):  # issue 494: null in a case that never held one
+        name = limit_var(x.limit)
+        rhs = f"({name} == null ? {literal(x._published)} : {name})"
     elif ftype == "date" and (away := from_today(x)) is not None:
         rhs = today(zone, *away)
     elif op not in ("between", "in", "not_in", "contains_any", "contains_all"):
@@ -205,6 +211,8 @@ def _leaf(c: FieldLeaf, ftype: str, zone: str | None) -> str:
 
 def fields_read(cond: Condition) -> list[str]:
     """The variables `cond` reads for its fields (a field key, or its `<field>_sum` or
-    `<field>_count`), in order: they must reach the engine (routing vars, D5)."""
+    `<field>_count`), in order, and the limits (issue 494): they must reach the engine (routing
+    vars, D5)."""
     found = [c for c in leaves(cond) if isinstance(c, FieldLeaf)]
-    return list(dict.fromkeys(x for c in found for x in (_variable(c), *fields_of(c)[1:])))
+    names = [x for c in found for x in (_variable(c), *fields_of(c)[1:])]
+    return list(dict.fromkeys([*names, *map(limit_var, limits_of(cond))]))

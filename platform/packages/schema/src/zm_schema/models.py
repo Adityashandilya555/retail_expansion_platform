@@ -18,6 +18,7 @@ from pydantic import (
     ConfigDict,
     Discriminator,
     Field,
+    PrivateAttr,
     StrictBool,
     StrictFloat,
     StrictInt,
@@ -530,6 +531,15 @@ class FieldRef(_Model):
     """Compare with another field's value instead of a literal."""
 
 
+class LimitRef(_Model):
+    limit: str
+    """Compare with a limit the client's admin may change (issue 494): a key of `limits`."""
+
+    _published: float | int | None = PrivateAttr(default=None)
+    """The limit's own value in the document, which `WorkflowV1` puts here: what the rule reads when
+    a case holds no value of the limit."""
+
+
 class AskEmpty(_Model):
     ask: "LevelPerformer"
     """The case stops at the rule until one of them fills the empty field."""
@@ -541,10 +551,11 @@ Emptiness = Literal["no_match", "match"]
 class FieldCondition(_Model):
     field: str
     op: Op
-    value: Number | StrictStr | list[Number] | list[StrictStr] | FieldRef | None = None
+    value: Number | StrictStr | list[Number] | list[StrictStr] | FieldRef | LimitRef | None = None
     """A literal, a list (`between`: [low, high]; `in`, `not_in`, `contains_any`,
     `contains_all`: option ids) or `{field}`, a field of its kind: a number, a date, a text (`eq`,
-    `ne`) or a select with the same options (`eq`, `ne`); absent for the `is_*` ops. A date's
+    `ne`) or a select with the same options (`eq`, `ne`), or, on a number, `{limit}`, one the
+    client's admin may change (issue 494); absent for the `is_*` ops. A date's
     literal is YYYY-MM-DD, or `today` or an offset from it (`P30D`, `-P1M`) in the client's
     timezone (issue 497)."""
     if_empty: Emptiness | AskEmpty | None = None
@@ -562,7 +573,7 @@ class SumCondition(_Model):
 
     sum: str
     op: NumberOp
-    value: Number | list[Number] | FieldRef
+    value: Number | list[Number] | FieldRef | LimitRef
     if_empty: Emptiness | None = None
     """As a field's; the total is empty until every row has an amount."""
 
@@ -572,7 +583,7 @@ class CountCondition(_Model):
 
     count: str
     op: NumberOp
-    value: Number | list[Number] | FieldRef
+    value: Number | list[Number] | FieldRef | LimitRef
 
 
 class AllOf(_Model):
@@ -2679,6 +2690,22 @@ class Checks(_Model):
     draft can't be published until it is settled. Who does or approves a step always is one."""
 
 
+class Limit(_Model):
+    """A number rules compare with that the client's admins change by themselves (issue 494), e.g.
+    from which amount the CFO approves too. A case keeps the value it started with."""
+
+    label: Text
+    help: HelpText | None = None
+    """What it decides, for whoever changes it."""
+    type: Literal["number", "currency", "percent"] = "number"
+    value: Number
+    """The published one: in force until an admin changes it, and what they can go back to. A
+    publish that changes it doesn't undo an admin's."""
+    min: Number | None = None
+    max: Number | None = None
+    """An admin's change stays between these."""
+
+
 class WorkflowV1(_Model):
     """One client's `workflow.json` (the class keeps its v1 name; documents are schema v9)."""
 
@@ -2700,6 +2727,9 @@ class WorkflowV1(_Model):
     """Master data lists (S3-56): their columns; their rows are the client's data."""
     rules: dict[Id, RuleTable] = {}
     """Rule tables (#228): matrices such as region × category × amount → approver level."""
+    limits: dict[Id, Limit] = {}
+    """The numbers a client admin may change with no publish (issue 494); a rule reads one with
+    `{limit: <key>}` in place of a number."""
     events: list[EventDef] = []
     """Events from outside (issue 244): webhooks a wait step can wait for."""
     brief: Brief = Brief()
@@ -2709,6 +2739,10 @@ class WorkflowV1(_Model):
 
     @model_validator(mode="after")
     def _semantics(self, info: ValidationInfo) -> "WorkflowV1":
+        if self.limits:
+            for ref in _limit_refs([self.flows, self.subflows]):
+                if (limit := self.limits.get(ref.limit)) is not None:
+                    ref._published = limit.value
         if isinstance(info.context, dict) and info.context.get("structural_only"):
             return self
         from zm_schema.semantics import semantic_errors
@@ -2720,3 +2754,15 @@ class WorkflowV1(_Model):
         if errors:
             raise ValueError("; ".join(f"{e.path}: {e.message}" for e in errors))
         return self
+
+
+def _limit_refs(node: Any) -> Iterator[LimitRef]:
+    """Every `{limit}` a rule in `node` compares with."""
+    if isinstance(node, LimitRef):
+        yield node
+    elif isinstance(node, BaseModel):
+        for name in type(node).model_fields:
+            yield from _limit_refs(getattr(node, name))
+    elif isinstance(node, dict | list):
+        for x in node.values() if isinstance(node, dict) else node:
+            yield from _limit_refs(x)
