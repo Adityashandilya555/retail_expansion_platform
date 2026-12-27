@@ -2927,6 +2927,11 @@ export interface Apps {
    */
   theme?: string;
   accent?: string | null;
+  /**
+   * The moving background behind every page, until a person picks another (D19c); absent: the
+   * look's own canvas. Left out of a dump when unset, so a release without it keeps its digest.
+   */
+  backdrop?: ("flickering_grid" | "dither" | "light_rays" | "ripple" | "animated_grid" | "interactive_grid") | null;
   nav?: NavItem[];
   pages?: Page[];
   brand?: Brand;
@@ -3026,11 +3031,6 @@ export interface Page {
    * dump when unset, so a page without it keeps its release's digest.
    */
   tabs?: [PageTab, ...PageTab[]] | null;
-  /**
-   * What moves behind the whole page, under its blocks; absent: the look's own canvas. Left out
-   * of a dump when unset, as `tabs`.
-   */
-  backdrop?: Backdrop | null;
 }
 export interface BlockRef {
   block: string;
@@ -3047,36 +3047,6 @@ export interface PageTab {
    * The tab's name; absent: the region's own ("Tasks").
    */
   label?: string | null;
-}
-/**
- * A moving background, by its name in the design library (D19b).
- */
-export interface Backdrop {
-  kind: "flickering_grid" | "dither" | "light_rays" | "ripple" | "animated_grid" | "interactive_grid";
-  /**
-   * What the dots of `dither` show; null for the others.
-   */
-  scene?:
-    | (
-        | "dunes"
-        | "waves"
-        | "clouds"
-        | "ridgeline"
-        | "contour"
-        | "glow"
-        | "aurora"
-        | "horizon"
-        | "veil"
-        | "sunset"
-        | "planet"
-        | "moonrise"
-        | "orbit"
-        | "meridian"
-        | "eclipse"
-        | "corona"
-        | "orb"
-      )
-    | null;
 }
 /**
  * The client's logo, square mark and photos (S3-39), each a key in its bucket.

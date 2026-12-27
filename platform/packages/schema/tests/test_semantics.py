@@ -1,6 +1,6 @@
 import copy
 import json
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 from pydantic import ValidationError
@@ -1247,7 +1247,7 @@ def test_a_sum_or_an_average_reads_a_number_its_flow_fills(two_flows: dict[str, 
     }
 
 
-def test_a_plan_is_a_date_of_a_count_and_a_scene_is_dithers(two_flows: dict[str, Any]) -> None:
+def test_a_plan_is_a_date_of_a_count(two_flows: dict[str, Any]) -> None:
     flow = two_flows["flows"][0]
     two_flows["fields"]["due"] = {"type": "date", "label": "Planned launch"}
     two_flows["fields"]["note"] = {"type": "text", "label": "Note"}
@@ -1259,26 +1259,15 @@ def test_a_plan_is_a_date_of_a_count_and_a_scene_is_dithers(two_flows: dict[str,
         {"key": "a", **base, "plan": "note"},
         {"key": "b", "label": "L", "type": "open", "plan": "due"},
     ]
-    page = two_flows["apps"]["pages"][0]
-    page["backdrop"] = {"kind": "light_rays", "scene": "dunes"}
     assert {e.path: e.message for e in validate(two_flows)} == {
         "kpis[1].plan": f"'note' is not a date filled in '{flow['key']}'",
         "kpis[2].plan": "a open KPI takes no 'plan'",
-        "apps.pages[0].backdrop.scene": f"page '{page['key']}': only 'dither' takes a scene",
     }
-    page |= {"layout": "standard", "backdrop": {"kind": "light_rays"}}
-    moving = {"block": "welcome_hero", "props": {"behind": "ripple"}}
-    page["regions"] = {"hero": [moving]}
-    errors = {e.path: e.message for e in validate(two_flows)}
-    assert "takes only one" in errors["apps.pages[0].regions.hero[0].props"]
 
 
-def test_a_pages_backdrops_are_the_design_librarys() -> None:
+def test_the_apps_backdrops_are_the_design_librarys() -> None:
     hero = max(catalogue.load()["blocks"]["welcome_hero"].values(), key=lambda m: m["version"])
-    names = Backdrop.model_json_schema()["properties"]
-    of_hero = hero["props"]["properties"]
-    assert names["kind"]["enum"] == of_hero["behind"]["enum"]
-    assert names["scene"]["anyOf"][0]["enum"] == of_hero["pattern"]["enum"]
+    assert list(get_args(Backdrop)) == hero["props"]["properties"]["behind"]["enum"]
 
 
 def test_a_count_names_a_reason_and_a_value_its_flow_has(two_flows: dict[str, Any]) -> None:

@@ -1,6 +1,6 @@
 import { Badge, Box, Group, Paper, SimpleGrid, Skeleton, Stack, Text, Title } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
-import { TONE_COLORS, dateFormat } from "@zm/ui";
+import { TONE_COLORS, dateFormat, useAppBackdrop } from "@zm/ui";
 import type { BackdropKind, DitherPattern } from "@zm/ui/kit";
 import { lazy, Suspense, type CSSProperties } from "react";
 import { tasksQuery, useBlocksApi } from "../../src/api";
@@ -42,7 +42,7 @@ const backdrop = (src: string | null): CSSProperties =>
 /** welcome_hero v1 (S3-40): greets the user by first name, says what waits for them, and shows
  * up to 4 metric cards (kpi_strip's tile kinds) over the client's brand image or the look's pattern. v2: `behind`, a
  * moving background in the pattern's place, and `start`, the flow's "New <case>" button. v3: `find`, a search bar over
- * everything the user may see. On a page with its own moving background (`Page.backdrop`) it has no panel of its own. */
+ * everything the user may see. With the app's own background behind every page (D19c) it has no panel. */
 export function WelcomeHero({ props, ui, page }: BlockProps) {
   const { flow: flowKey, image, summary = "tasks", tiles = [], behind, pattern, ground = "bold", start = false, find = false } = props as Props;
   const flow = flowOf(ui, flowKey);
@@ -76,7 +76,7 @@ export function WelcomeHero({ props, ui, page }: BlockProps) {
 
   // the button waits for the hero around it, then for its own code: a form opened before either loads would be lost
   const waits = <Skeleton height={36} width={120} radius="xl" />;
-  const open = !!page.backdrop && !behind && !src;
+  const open = !!useAppBackdrop() && !src;
   const words = (settled: boolean) => (
     <Stack gap="lg">
       <Group justify="space-between" align="flex-start" gap="sm">

@@ -2388,35 +2388,10 @@ class PageTab(_Model):
     """The tab's name; absent: the region's own ("Tasks")."""
 
 
-class Backdrop(_Model):
-    """A moving background, by its name in the design library (D19b)."""
-
-    kind: Literal[
-        "flickering_grid", "dither", "light_rays", "ripple", "animated_grid", "interactive_grid"
-    ]
-    scene: (
-        Literal[
-            "dunes",
-            "waves",
-            "clouds",
-            "ridgeline",
-            "contour",
-            "glow",
-            "aurora",
-            "horizon",
-            "veil",
-            "sunset",
-            "planet",
-            "moonrise",
-            "orbit",
-            "meridian",
-            "eclipse",
-            "corona",
-            "orb",
-        ]
-        | None
-    ) = None
-    """What the dots of `dither` show; null for the others."""
+Backdrop = Literal[
+    "flickering_grid", "dither", "light_rays", "ripple", "animated_grid", "interactive_grid"
+]
+"""A moving background, by its name in the design library (D19b)."""
 
 
 class Page(_Model):
@@ -2432,9 +2407,6 @@ class Page(_Model):
     """A `case` page's tabs in order (issue 464); one left out comes after these, under its own
     name, and one whose region has no block isn't shown. Absent: the layout's own. Left out of a
     dump when unset, so a page without it keeps its release's digest."""
-    backdrop: Backdrop | None = Field(default=None, exclude_if=lambda v: v is None)
-    """What moves behind the whole page, under its blocks; absent: the look's own canvas. Left out
-    of a dump when unset, as `tabs`."""
 
 
 AssetKey = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9-]{0,63}\.(svg|png|webp)$")]
@@ -2477,6 +2449,9 @@ class Apps(_Model):
     theme: Annotated[str, StringConstraints(min_length=1)] = "quartz"
     """Theme preset key (D19)."""
     accent: str | None = None
+    backdrop: Backdrop | None = Field(default=None, exclude_if=lambda v: v is None)
+    """The moving background behind every page, until a person picks another (D19c); absent: the
+    look's own canvas. Left out of a dump when unset, so a release without it keeps its digest."""
     nav: list[NavItem] = []
     pages: list[Page] = []
     brand: Brand = Brand()

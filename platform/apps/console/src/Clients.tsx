@@ -6,6 +6,7 @@ import type { components } from "@zm/api-client";
 import {
   accentLabel,
   AccentSwatches,
+  BackdropSwatches,
   DataTable,
   InviteLink,
   isAccent,
@@ -344,6 +345,12 @@ function Look({ clientId }: { clientId: string }) {
           <Text size="sm">{accentLabel(preset.defaultAccent)}, the preset's default</Text>
         )}
       </Group>
+      <Text size="sm" fw={500}>
+        Default background
+      </Text>
+      <Suspense fallback={null}>
+        <BackdropSwatches value={apps.backdrop ?? "none"} onChange={(choice) => void save({ backdrop: choice === "none" ? null : choice })} />
+      </Suspense>
     </Stack>
   );
 }

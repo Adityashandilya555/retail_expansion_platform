@@ -52,7 +52,11 @@ def api(rows: dict[str, Client]) -> TestClient:
         ({"accent": "x"}, "/accent"),
         ({"accent": "a" * 21}, "/accent"),
         ({"accent": "neon-2"}, "/accent"),
-        ({"accent": "copper", "density": "compact"}, "/density"),  # only colours (D19)
+        ({"backdrop": "url(x)"}, "/backdrop"),
+        (
+            {"accent": "copper", "density": "compact"},
+            "/density",
+        ),  # not one of them (D19, D19c)
     ],
 )
 def test_a_bad_preference_is_422_on_its_field(api: TestClient, body: dict, path: str) -> None:
@@ -102,18 +106,20 @@ def test_dark_and_copper_follow_the_user_to_another_browser(pilot: tuple[str, st
 
     with TestClient(create_app(), base_url="https://testserver") as api:
         first = signed_in(api)
-        unset = {"color_scheme": None, "accent": None, "email_notifications": None}
+        unset = {"color_scheme": None, "accent": None, "backdrop": None}
+        unset |= {"email_notifications": None}
         assert api.get("/app/me", headers=first).json()["preferences"] == unset
         put = api.put("/app/me/preferences", json={"color_scheme": "dark"}, headers=first)
         assert put.status_code == 200
         put = api.put(
             "/app/me/preferences",
-            json={"accent": "copper", "email_notifications": None},
+            json={"accent": "copper", "backdrop": "ripple", "email_notifications": None},
             headers=first,
         )
         assert put.json() == {
             "color_scheme": "dark",
             "accent": "copper",
+            "backdrop": "ripple",
             "email_notifications": None,
         }  # only sent keys change
 
@@ -122,6 +128,7 @@ def test_dark_and_copper_follow_the_user_to_another_browser(pilot: tuple[str, st
         assert me["preferences"] == {
             "color_scheme": "dark",
             "accent": "copper",
+            "backdrop": "ripple",
             "email_notifications": None,
         }
         # the shell owns the accent list: an id it doesn't know is kept, and skipped there
@@ -133,6 +140,7 @@ def test_dark_and_copper_follow_the_user_to_another_browser(pilot: tuple[str, st
         assert neon.json() == {
             "color_scheme": "dark",
             "accent": "neon",
+            "backdrop": "ripple",
             "email_notifications": None,
         }
 

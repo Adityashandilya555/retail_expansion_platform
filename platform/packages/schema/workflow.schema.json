@@ -462,6 +462,26 @@
           ],
           "default": null
         },
+        "backdrop": {
+          "anyOf": [
+            {
+              "enum": [
+                "flickering_grid",
+                "dither",
+                "light_rays",
+                "ripple",
+                "animated_grid",
+                "interactive_grid"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The moving background behind every page, until a person picks another (D19c); absent: the\nlook's own canvas. Left out of a dump when unset, so a release without it keeps its digest."
+        },
         "nav": {
           "default": [],
           "items": {
@@ -605,59 +625,6 @@
         "ask"
       ],
       "title": "AskEmpty",
-      "type": "object"
-    },
-    "Backdrop": {
-      "additionalProperties": false,
-      "description": "A moving background, by its name in the design library (D19b).",
-      "properties": {
-        "kind": {
-          "enum": [
-            "flickering_grid",
-            "dither",
-            "light_rays",
-            "ripple",
-            "animated_grid",
-            "interactive_grid"
-          ],
-          "type": "string"
-        },
-        "scene": {
-          "anyOf": [
-            {
-              "enum": [
-                "dunes",
-                "waves",
-                "clouds",
-                "ridgeline",
-                "contour",
-                "glow",
-                "aurora",
-                "horizon",
-                "veil",
-                "sunset",
-                "planet",
-                "moonrise",
-                "orbit",
-                "meridian",
-                "eclipse",
-                "corona",
-                "orb"
-              ],
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "What the dots of `dither` show; null for the others."
-        }
-      },
-      "required": [
-        "kind"
-      ],
-      "title": "Backdrop",
       "type": "object"
     },
     "BlockRef": {
@@ -5149,18 +5116,6 @@
           ],
           "default": null,
           "description": "A `case` page's tabs in order (issue 464); one left out comes after these, under its own\nname, and one whose region has no block isn't shown. Absent: the layout's own. Left out of a\ndump when unset, so a page without it keeps its release's digest."
-        },
-        "backdrop": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Backdrop"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "What moves behind the whole page, under its blocks; absent: the look's own canvas. Left out\nof a dump when unset, as `tabs`."
         }
       },
       "required": [

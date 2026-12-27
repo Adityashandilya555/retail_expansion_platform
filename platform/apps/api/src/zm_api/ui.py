@@ -33,7 +33,7 @@ from zm_schema import (
     page_names,
 )
 from zm_schema.locale import flow_icon, locale_of, plural_label, timezone_of
-from zm_schema.models import Apps, NavItem, Page
+from zm_schema.models import Apps, Backdrop, NavItem, Page
 from zm_schema.semantics import filled_in, stage_tasks
 from zm_schema.uniques import rules_for
 from zm_schema.versioning import upgrade
@@ -45,6 +45,8 @@ class UiClient(BaseModel):
     """Theme preset key (D19), e.g. `quartz`."""
     accent: str | None
     """The client's default accent; null = the preset's own. A user's own choice wins."""
+    backdrop: Backdrop | None = None
+    """The moving background behind every page (D19c); null = none. A user's own choice wins."""
     brand: BrandOut | None = None
     """Its logo, mark and images behind links signed for the session (S3-39)."""
 
@@ -296,6 +298,7 @@ def visible_ui(
             name=client_name,
             theme=apps.theme,
             accent=apps.accent,
+            backdrop=apps.backdrop,
             brand=None if slug is None else brand_out(slug, release.ui, SESSION_TTL),
         ),
         release=UiRelease(version=release.version),

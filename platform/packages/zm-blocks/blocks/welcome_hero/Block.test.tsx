@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { expectNoAxeViolations } from "@zm/ui/test";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { UiPage } from "../../src";
-import { problem, sampleCases, sampleMe, sampleTask, startableUi } from "../../src/test";
+import { problem, sampleCases, sampleMe, sampleTask, sampleUi, startableUi } from "../../src/test";
 import { drawPage, location } from "../../src/test/render";
 import { greeting, waiting } from "./Block";
 
@@ -149,9 +149,10 @@ test("without the search of people and documents, sites and tasks are still foun
   expect(screen.getAllByRole("option").length).toBeGreaterThan(0);
 });
 
-test("on a page with its own moving background the hero has no panel", async () => {
-  drawPage({ ...home({}), backdrop: { kind: "light_rays", scene: null } }, { routes });
-  expect(await screen.findByTestId("page-backdrop")).toBeDefined();
+test("while the app has a background behind every page, the hero has no panel and draws none of its own", async () => {
+  drawPage(home({ behind: "ripple" }), { routes, ui: { ...sampleUi, client: { ...sampleUi.client, backdrop: "light_rays" } } });
   const hero = await screen.findByRole("region", { name: "Welcome" });
+  await screen.findByRole("heading", { level: 2 });
   expect(hero.className).not.toContain("Paper");
+  expect(document.querySelector(".zk-back")).toBeNull();
 });

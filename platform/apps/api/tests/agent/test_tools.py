@@ -936,7 +936,6 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
             "flow": "store_launch",
             "visible_to": None,
             "tabs": None,
-            "backdrop": None,
         },
         lambda d: page(d, "openings"),
         {
@@ -1430,6 +1429,7 @@ ARGS |= {  # S3-41: test_kpi_tools_add_update_and_remove runs them
     "update_kpi": sent("update_kpi", {**KPI, "stat": "median", "compare": "previous_period"}),
     "remove_kpi": sent("remove_kpi", {"key": "legal_days"}),
     "set_kpi_scope": sent("set_kpi_scope", {"scope": "switchable"}),
+    "set_backdrop": sent("set_backdrop", {"kind": "light_rays"}),
 }
 # every key but `flow` is optional there (a key not given is unchanged): the argument checks below
 # drop and mistype each key, so its row is the bare call, which the other keys' rows extend
@@ -2692,6 +2692,7 @@ NEW_TOOLS = [
     "update_kpi",
     "remove_kpi",
     "set_kpi_scope",
+    "set_backdrop",
     "set_broadcasts",
     "set_start_rules",
     "set_unique",
@@ -4729,6 +4730,15 @@ def test_the_kpi_scope_is_the_clients_and_a_kpi_can_pin_its_own(held: SimpleName
     assert call(held, "set_kpi_scope", sent("set_kpi_scope", {"scope": "everyone"}))["ok"] is False
     assert call(held, "set_kpi_scope", sent("set_kpi_scope", {"scope": None}))["ok"] is True
     assert "kpi_scope" not in held.doc
+
+
+def test_the_background_is_the_apps_by_name_and_null_takes_it_off(held: SimpleNamespace) -> None:
+    said = call(held, "set_backdrop", ARGS["set_backdrop"])
+    assert said["summary"] == "Background: light rays"
+    assert held.doc["apps"]["backdrop"] == "light_rays"
+    assert call(held, "set_backdrop", sent("set_backdrop", {"kind": "stars"}))["ok"] is False
+    assert call(held, "set_backdrop", sent("set_backdrop", {"kind": None}))["ok"] is True
+    assert "backdrop" not in held.doc["apps"]
 
 
 @pytest.mark.parametrize(

@@ -156,6 +156,8 @@ class Preferences(BaseModel):
 
     color_scheme: Literal["light", "dark", "auto"] | None = None
     accent: str | None = Field(default=None, pattern=r"^[a-z]{2,20}$")
+    backdrop: str | None = Field(default=None, pattern=r"^[a-z_]{2,20}$")
+    """The moving background behind every page (D19c), or `none`; null = the client's."""
     email_notifications: Literal["on", "off"] | None = None
     """`off`: no notification mail (S3-33); the bell still lists them. null: no choice yet (on)."""
 

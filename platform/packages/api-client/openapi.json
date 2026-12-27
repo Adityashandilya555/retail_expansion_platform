@@ -1147,60 +1147,6 @@
         "title": "AwayOut",
         "type": "object"
       },
-      "Backdrop": {
-        "additionalProperties": false,
-        "description": "A moving background, by its name in the design library (D19b).",
-        "properties": {
-          "kind": {
-            "enum": [
-              "flickering_grid",
-              "dither",
-              "light_rays",
-              "ripple",
-              "animated_grid",
-              "interactive_grid"
-            ],
-            "title": "Kind",
-            "type": "string"
-          },
-          "scene": {
-            "anyOf": [
-              {
-                "enum": [
-                  "dunes",
-                  "waves",
-                  "clouds",
-                  "ridgeline",
-                  "contour",
-                  "glow",
-                  "aurora",
-                  "horizon",
-                  "veil",
-                  "sunset",
-                  "planet",
-                  "moonrise",
-                  "orbit",
-                  "meridian",
-                  "eclipse",
-                  "corona",
-                  "orb"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "What the dots of `dither` show; null for the others.",
-            "title": "Scene"
-          }
-        },
-        "required": [
-          "kind"
-        ],
-        "title": "Backdrop",
-        "type": "object"
-      },
       "BatchOut": {
         "properties": {
           "completed": {
@@ -10035,17 +9981,6 @@
       "Page": {
         "additionalProperties": false,
         "properties": {
-          "backdrop": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/Backdrop"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "What moves behind the whole page, under its blocks; absent: the look's own canvas. Left out\nof a dump when unset, as `tabs`."
-          },
           "department": {
             "anyOf": [
               {
@@ -10616,6 +10551,18 @@
             ],
             "title": "Accent"
           },
+          "backdrop": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z_]{2,20}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Backdrop"
+          },
           "color_scheme": {
             "anyOf": [
               {
@@ -10666,6 +10613,18 @@
               }
             ],
             "title": "Accent"
+          },
+          "backdrop": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z_]{2,20}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Backdrop"
           },
           "color_scheme": {
             "anyOf": [
@@ -15183,6 +15142,26 @@
             "description": "The client's default accent; null = the preset's own.",
             "title": "Accent"
           },
+          "backdrop": {
+            "anyOf": [
+              {
+                "enum": [
+                  "flickering_grid",
+                  "dither",
+                  "light_rays",
+                  "ripple",
+                  "animated_grid",
+                  "interactive_grid"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The moving background behind every page (D19c); null = none.",
+            "title": "Backdrop"
+          },
           "theme": {
             "anyOf": [
               {
@@ -15333,6 +15312,25 @@
               }
             ],
             "title": "Accent"
+          },
+          "backdrop": {
+            "anyOf": [
+              {
+                "enum": [
+                  "flickering_grid",
+                  "dither",
+                  "light_rays",
+                  "ripple",
+                  "animated_grid",
+                  "interactive_grid"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Backdrop"
           },
           "brand": {
             "anyOf": [
@@ -26752,7 +26750,7 @@
     },
     "/owner/clients/{client_id}/draft/theme": {
       "patch": {
-        "description": "The client's theme preset and default accent (D19); only the keys sent change.",
+        "description": "The client's theme preset, default accent (D19) and default background (D19c); only the keys\nsent change.",
         "operationId": "set_theme_owner_clients__client_id__draft_theme_patch",
         "parameters": [
           {

@@ -3728,7 +3728,8 @@ export interface paths {
         head?: never;
         /**
          * Set Theme
-         * @description The client's theme preset and default accent (D19); only the keys sent change.
+         * @description The client's theme preset, default accent (D19) and default background (D19c); only the keys
+         *     sent change.
          */
         patch: operations["set_theme_owner_clients__client_id__draft_theme_patch"];
         trace?: never;
@@ -5069,22 +5070,6 @@ export interface components {
              * Format: date
              */
             starts_on: string;
-        };
-        /**
-         * Backdrop
-         * @description A moving background, by its name in the design library (D19b).
-         */
-        Backdrop: {
-            /**
-             * Kind
-             * @enum {string}
-             */
-            kind: "flickering_grid" | "dither" | "light_rays" | "ripple" | "animated_grid" | "interactive_grid";
-            /**
-             * Scene
-             * @description What the dots of `dither` show; null for the others.
-             */
-            scene?: ("dunes" | "waves" | "clouds" | "ridgeline" | "contour" | "glow" | "aurora" | "horizon" | "veil" | "sunset" | "planet" | "moonrise" | "orbit" | "meridian" | "eclipse" | "corona" | "orb") | null;
         };
         /** BatchOut */
         BatchOut: {
@@ -8929,11 +8914,6 @@ export interface components {
         };
         /** Page */
         Page: {
-            /**
-             * @description What moves behind the whole page, under its blocks; absent: the look's own canvas. Left out
-             *     of a dump when unset, as `tabs`.
-             */
-            backdrop?: components["schemas"]["Backdrop"] | null;
             /** Department */
             department?: string | null;
             /**
@@ -9193,6 +9173,8 @@ export interface components {
         Preferences: {
             /** Accent */
             accent?: string | null;
+            /** Backdrop */
+            backdrop?: string | null;
             /** Color Scheme */
             color_scheme?: ("light" | "dark" | "auto") | null;
             /** Email Notifications */
@@ -9205,6 +9187,8 @@ export interface components {
         PreferencesIn: {
             /** Accent */
             accent?: string | null;
+            /** Backdrop */
+            backdrop?: string | null;
             /** Color Scheme */
             color_scheme?: ("light" | "dark" | "auto") | null;
             /** Email Notifications */
@@ -11153,6 +11137,11 @@ export interface components {
              */
             accent?: string | null;
             /**
+             * Backdrop
+             * @description The moving background behind every page (D19c); null = none.
+             */
+            backdrop?: ("flickering_grid" | "dither" | "light_rays" | "ripple" | "animated_grid" | "interactive_grid") | null;
+            /**
              * Theme
              * @description Theme preset key (D19), checked as the draft's `apps.theme`.
              */
@@ -11214,6 +11203,8 @@ export interface components {
         UiClient: {
             /** Accent */
             accent: string | null;
+            /** Backdrop */
+            backdrop?: ("flickering_grid" | "dither" | "light_rays" | "ripple" | "animated_grid" | "interactive_grid") | null;
             brand?: components["schemas"]["BrandOut"] | null;
             /** Name */
             name: string;

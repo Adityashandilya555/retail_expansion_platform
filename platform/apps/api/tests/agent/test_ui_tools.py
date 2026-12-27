@@ -28,7 +28,6 @@ NEW_PAGE = {
     "flow": None,
     "visible_to": None,
     "tabs": None,
-    "backdrop": None,
 }
 
 # (tool, arguments, the problem it is refused with as `path: message`; None = done)
@@ -142,7 +141,6 @@ def test_set_page_changes_a_page_and_keeps_its_blocks(held: SimpleNamespace) -> 
         "flow": "store_launch",
         "visible_to": None,
         "tabs": None,
-        "backdrop": None,
     }
     assert call(held, "set_page", sent("set_page", args))["ok"]
     bd = page(matrix_retail(), "bd")
@@ -248,19 +246,17 @@ def test_an_outside_assistant_puts_home_together_from_the_library(
             assert f"`{block}`" in recipe and region in goes_in[block]
             taken = ask("get_block_manifest", {"block": block})["data"]["props"]["properties"]
             assert props.keys() <= taken.keys(), block
-    at = {"key": "home", "layout": "standard", "department": None, "flow": None}
     ops = [
         *({"tool": "remove_block", "args": {"page": "home", "region": r, "index": 0}}
           for r in ("hero", "main", "main", "aside")),
-        {"tool": "set_page", "args": {**at, "visible_to": None, "tabs": None,
-                                      "backdrop": {"kind": "light_rays"}}},
+        {"tool": "set_backdrop", "args": {"kind": "light_rays"}},
         *({"tool": "place_block", "args": {"page": "home", "region": r, "block": b, "props": p}}
           for r, blocks in home.items() for b, p in blocks),
     ]  # fmt: skip
     sha256 = ask("get_page", {"page": "home"})["draft_sha256"]
     ask("apply_batch", {"draft_sha256": sha256, "label": "A new Home", "ops": ops})
     drawn = page(held.doc, "home")
-    assert drawn["backdrop"]["kind"] == "light_rays"
+    assert held.doc["apps"]["backdrop"] == "light_rays"
     for region, blocks in home.items():
         assert [(b["block"], b["props"]) for b in drawn["regions"][region]] == blocks
     assert [c["tool"] for c in held.log] == ["mcp:apply_batch"]  # one change, one undo

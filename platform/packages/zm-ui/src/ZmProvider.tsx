@@ -9,12 +9,13 @@ import "@fontsource-variable/jetbrains-mono";
 import { MantineProvider, localStorageColorSchemeManager, type MantineColorScheme } from "@mantine/core";
 import { Notifications } from "@mantine/notifications";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { BackdropProvider, isBackdropChoice, type BackdropChoice, type BackdropKind } from "./backdrop";
 import { loadDisplayFont } from "./fonts";
 import { MotionProvider } from "./motion";
 import { type Accent, type MotionLevel, type Preset, createZmTheme, isAccent, presetMotion, presetScheme, resolveAccent, resolvePreset, zmCssVariablesResolver } from "./theme";
 
-/** The client's look as the API sends it (`/auth/workspace`, `GET /app/ui`): preset key + default accent. */
-export type ZmClientLook = { theme?: string | null; accent?: string | null };
+/** The client's look as the API sends it (`/auth/workspace`, `GET /app/ui`): preset key, default accent and background. */
+export type ZmClientLook = { theme?: string | null; accent?: string | null; backdrop?: string | null };
 
 /** A look tried on for a preview (S3-42): it wins over the client's look, the person's own accent
  * and their scheme while set, and is never stored. */
@@ -37,6 +38,10 @@ export function accentStorageKey(userId?: string | null): string {
   return `zm:accent:${appearanceScope(userId)}`;
 }
 
+export function backdropStorageKey(userId?: string | null): string {
+  return `zm:backdrop:${appearanceScope(userId)}`;
+}
+
 /** The client look's default scheme (`light`, `dark` or `auto`), kept for the inline script in the
  * client app's index.html: until the person picks a scheme, the next load starts in the look's.
  * One key per origin, not per client, on purpose: the script runs before the workspace is known,
@@ -51,21 +56,33 @@ export function schemeStorageKey(userId?: string | null): string {
 }
 
 /** One pick in the appearance menu, shaped like the client app's `PUT /app/me/preferences` (#93). */
-export type AppearanceChange = { color_scheme?: MantineColorScheme; accent?: Accent };
+export type AppearanceChange = { color_scheme?: MantineColorScheme; accent?: Accent; backdrop?: BackdropChoice };
 
 type Appearance = {
   accent: Accent;
   preset: Preset;
   setAccent: (accent: Accent) => void;
+  /** What moves behind every page; null: nothing. */
+  backdrop: BackdropKind | null;
+  setBackdrop: (choice: BackdropChoice) => void;
   onAppearanceChange?: (change: AppearanceChange) => void;
 };
 const AppearanceContext = createContext<Appearance | null>(null);
 
-function storedAccent(userId?: string | null): string | null {
+function storedPicks(userId?: string | null) {
   try {
-    return localStorage.getItem(accentStorageKey(userId));
+    return { userId, accent: localStorage.getItem(accentStorageKey(userId)), backdrop: localStorage.getItem(backdropStorageKey(userId)) };
   } catch {
-    return null;
+    return { userId, accent: null, backdrop: null };
+  }
+}
+
+/** Keeps a pick in this browser. */
+function store(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // Private mode or blocked storage: the choice lasts for this session only.
   }
 }
 
@@ -119,8 +136,8 @@ export function ZmProvider({
   children: ReactNode;
 }) {
   const preset = useMemo(() => resolvePreset(look?.theme ?? client?.theme), [look?.theme, client?.theme]);
-  const [stored, setStored] = useState(() => ({ userId, accent: storedAccent(userId) }));
-  if (stored.userId !== userId) setStored({ userId, accent: storedAccent(userId) }); // user switched
+  const [stored, setStored] = useState(() => storedPicks(userId));
+  if (stored.userId !== userId) setStored(storedPicks(userId)); // user switched
   const userAccent = stored.accent;
   const colorSchemeManager = useMemo(
     () => localStorageColorSchemeManager({ key: schemeStorageKey(userId) }),
@@ -151,20 +168,26 @@ export function ZmProvider({
 
   const setAccent = useCallback(
     (next: Accent) => {
-      setStored({ userId, accent: next });
-      try {
-        localStorage.setItem(accentStorageKey(userId), next);
-      } catch {
-        // Private mode or blocked storage: the choice lasts for this session only.
-      }
+      setStored((was) => ({ ...was, accent: next }));
+      store(accentStorageKey(userId), next);
     },
     [userId],
   );
+  const setBackdrop = useCallback(
+    (next: BackdropChoice) => {
+      setStored((was) => ({ ...was, backdrop: next }));
+      store(backdropStorageKey(userId), next);
+    },
+    [userId],
+  );
+  // a name this build doesn't know counts as no pick
+  const choice = [stored.backdrop, client?.backdrop].find(isBackdropChoice) ?? "none";
+  const backdrop = choice === "none" ? null : choice;
 
   const theme = useMemo(() => createZmTheme({ preset, accent, motion }), [preset, accent, motion]);
   const appearance = useMemo(
-    () => ({ accent, preset, setAccent, onAppearanceChange }),
-    [accent, preset, setAccent, onAppearanceChange],
+    () => ({ accent, preset, setAccent, backdrop, setBackdrop, onAppearanceChange }),
+    [accent, preset, setAccent, backdrop, setBackdrop, onAppearanceChange],
   );
 
   return (
@@ -179,7 +202,9 @@ export function ZmProvider({
     >
       <Notifications />
       <MotionProvider value={motion}>
-        <AppearanceContext.Provider value={appearance}>{children}</AppearanceContext.Provider>
+        <AppearanceContext.Provider value={appearance}>
+          <BackdropProvider value={backdrop}>{children}</BackdropProvider>
+        </AppearanceContext.Provider>
       </MotionProvider>
     </MantineProvider>
   );

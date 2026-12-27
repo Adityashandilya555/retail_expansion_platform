@@ -1,12 +1,9 @@
-import { Alert, Code, Text } from "@mantine/core";
+import { Alert, Button, Code, Group, Text } from "@mantine/core";
 import { ajv } from "@zm/forms";
-import { Component, lazy, Suspense, useEffect, type CSSProperties, type ReactNode } from "react";
+import { Component, useEffect, type CSSProperties, type ReactNode } from "react";
 import { blocks, layouts, type AppUi, type BlockRef, type BlockRegistry, type LayoutManifest, type UiPage } from "./registry";
 
 type Region = LayoutManifest["regions"][number];
-
-// the design library's moving backgrounds load only for a page that has one
-const PageBackdrop = lazy(() => import("./PageBackdrop"));
 
 /** What `/app/cases/:code` draws when the release has no `case` page for the case's flow. */
 export function defaultCasePage(flow: string): UiPage {
@@ -35,11 +32,20 @@ export function casePageFor(pages: readonly UiPage[], flow: string): UiPage {
   return found && placed ? found : defaultCasePage(flow);
 }
 
-/** Visible stand-in for anything the shell can't draw; the rest of the page keeps working. */
-function Placeholder({ name, problem }: { name: string; problem: string }) {
+/** Visible stand-in for anything the shell can't draw; the rest of the page keeps working. `outdated`: Publish checks every
+ * page, so what this build doesn't know comes from a newer one (a tab left open over an update). */
+function Placeholder({ name, problem, outdated = false }: { name: string; problem: string; outdated?: boolean }) {
   return (
     <Alert variant="outline" color="gray" title="This part of the page can't be shown">
-      <Text size="sm">
+      {outdated && (
+        <Group gap="sm" mb="xs">
+          <Text size="sm">The app was probably updated after you opened it here.</Text>
+          <Button variant="light" size="compact-sm" onClick={() => window.location.reload()}>
+            Reload
+          </Button>
+        </Group>
+      )}
+      <Text size={outdated ? "xs" : "sm"} c={outdated ? "dimmed" : undefined}>
         <Code>{name}</Code>: {problem}
       </Text>
     </Alert>
@@ -79,7 +85,7 @@ function Slot({ at, region, index, page, ui, registry }: { at: BlockRef; region:
     if (problem) console.error(`[zm-blocks] page "${page.key}", region "${region.key}", ${at.block}: ${problem}`);
   }, [problem, page.key, region.key, at.block]);
 
-  if (!entry || problem) return <Placeholder name={at.block} problem={problem ?? ""} />;
+  if (!entry || problem) return <Placeholder name={at.block} problem={problem ?? ""} outdated={!entry} />;
   return <entry.Block props={at.props} ui={ui} page={page} />;
 }
 
@@ -109,14 +115,5 @@ export function PageRenderer({ page, ui, registry = blocks }: { page: UiPage; ui
     }),
   );
   const placed = Object.fromEntries(Object.entries(page.regions).map(([key, refs]) => [key, (refs ?? []).map((at) => at.block)]));
-  const drawn = <layout.Layout regions={regions} placed={placed} tabs={page.tabs} />;
-  if (!page.backdrop) return drawn;
-  return (
-    <div style={{ isolation: "isolate" }}>
-      <Suspense fallback={null}>
-        <PageBackdrop {...page.backdrop} />
-      </Suspense>
-      {drawn}
-    </div>
-  );
+  return <layout.Layout regions={regions} placed={placed} tabs={page.tabs} />;
 }

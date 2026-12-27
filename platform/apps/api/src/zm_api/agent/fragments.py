@@ -967,7 +967,7 @@ def _rename_start(start: Doc, m: _Maps) -> Doc:
     return out
 
 
-_LOOK = ("theme", "accent")
+_LOOK = ("theme", "accent", "backdrop")
 
 
 def reset_doc(
@@ -976,7 +976,8 @@ def reset_doc(
     """`src` as the new draft of a client with releases: every published field `src` lacks stays,
     hidden (the union over `published`, newest definition wins), and a published field whose type
     `src` changes keeps its published definition. With `keep_look` (a copy from another client)
-    the look stays `current`'s: its theme, accent and any brand or logo key under `apps`.
+    the look stays `current`'s: its theme, accent, background and any brand or logo key under
+    `apps`.
     Returns the document and what to tell the owner."""
     doc, notes = copy.deepcopy(src), []
     union: Doc = {}

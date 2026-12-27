@@ -132,7 +132,7 @@ function demoApi() {
 const asked = new URLSearchParams(window.location.search);
 /** `?new=sites` opens the new look on one of its pages. */
 const designed = asked.get("new");
-const look = { ...sampleUi.client, ...(asked.get("preset") && { theme: asked.get("preset") }), ...(asked.get("accent") && { accent: asked.get("accent") }) };
+const look = { ...sampleUi.client, ...(designed && { backdrop: asked.get("backdrop") ?? "light_rays" }), ...(asked.get("preset") && { theme: asked.get("preset") }), ...(asked.get("accent") && { accent: asked.get("accent") }) };
 
 /** `look`: a preset and accent other than the URL's (tests draw every preset). */
 export default function DevLayouts({ look: asLook = look }: { look?: ZmClientLook } = {}) {

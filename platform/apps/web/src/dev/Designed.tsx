@@ -8,7 +8,7 @@ import { useState } from "react";
 import { flow, sites } from "./library/samples";
 
 const ui: AppUi = { ...startableUi, flows: [{ ...flow, start_form: sampleStartForm }] };
-const page = (key: string, regions: UiPage["regions"], backdrop?: UiPage["backdrop"]): UiPage => ({ key, layout: "standard", regions, ...(backdrop && { backdrop }) });
+const page = (key: string, regions: UiPage["regions"]): UiPage => ({ key, layout: "standard", regions });
 export const PAGES = {
   home: page("home", {
     hero: [{ block: "welcome_hero", props: { find: true, start: true, tiles: [{ kind: "open_cases" }, { kind: "awaiting_me" }, { kind: "overdue" }] } }],
@@ -30,7 +30,7 @@ export const PAGES = {
       { block: "case_chart", props: { design: "skyline", measure: { started: true } } },
     ],
     aside: [{ block: "case_chart", props: { design: "ranked", by: "stage" } }],
-  }, { kind: "light_rays", scene: null }),
+  }),
   sites: page("sites", { main: [{ block: "case_search", props: { layout: "filter_rail", filters: ["city", "stage", "format"], range: "rent", subtitle_fields: ["city", "format"], detail_fields: ["rent"] } }] }),
   cities: page("cities", {
     hero: [{ block: "case_search", props: { layout: "photo_search", filters: ["city", "stage", "format"], subtitle_fields: ["city"], most: 6 } }],

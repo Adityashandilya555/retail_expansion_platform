@@ -3859,9 +3859,6 @@ def semantic_errors(
         if page.department is not None and page.department not in levels:
             err(join(pp, "department"), f"unknown department '{page.department}'")
         check_audience(page.visible_to, join(pp, "visible_to"))
-        if page.backdrop and page.backdrop.scene and page.backdrop.kind != "dither":
-            msg = f"page '{page.key}': only 'dither' takes a scene"
-            err(join(pp, "backdrop", "scene"), msg)
         if page.visible_to is not None and page.layout == "case":
             # the shell opens any case on a default page anyway: a rule here would hide nothing
             # (who sees a case is its scope, #56)
@@ -3921,11 +3918,6 @@ def semantic_errors(
                         f" doesn't take block '{ref.block}'",
                     )
                     continue
-                # case_search's one_line has one even when `behind` isn't sent
-                moves = "behind" in ref.props or ref.props.get("layout") == "one_line"
-                if page.backdrop and moves:
-                    msg = "the page has its own moving background (`backdrop`), and takes only one"
-                    err(join(bp, "props"), f"{on}: {msg}")
                 # A page names no block version: props any version takes pass (the shell draws the
                 # newest that takes them, PageRenderer's Slot); otherwise the newest one's errors.
                 if any(

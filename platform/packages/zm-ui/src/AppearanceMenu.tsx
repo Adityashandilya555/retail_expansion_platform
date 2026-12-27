@@ -5,6 +5,7 @@ import {
   Group,
   Popover,
   SegmentedControl,
+  Skeleton,
   Stack,
   Text,
   useMantineColorScheme,
@@ -12,8 +13,13 @@ import {
   type MantineColorScheme,
 } from "@mantine/core";
 import { Palette } from "lucide-react";
+import { lazy, Suspense } from "react";
+import { backdropLabel } from "./backdrop";
 import { ACCENTS, type Accent } from "./theme";
 import { useAppearance } from "./ZmProvider";
+
+// their pictures are drawn by the design library: loaded when they are first shown
+export const BackdropSwatches = lazy(() => import("./BackdropSwatches"));
 
 const SCHEMES: { label: string; value: MantineColorScheme }[] = [
   { label: "Light", value: "light" },
@@ -46,10 +52,10 @@ export function AccentSwatches({ value, onChange }: { value: Accent; onChange: (
   );
 }
 
-/** The only appearance choice users have (D19): colour scheme and accent. */
+/** The only appearance choices users have (D19, D19c): colour scheme, accent and the background behind every page. */
 export function AppearanceMenu() {
   const { colorScheme, setColorScheme } = useMantineColorScheme();
-  const { accent, setAccent, onAppearanceChange } = useAppearance();
+  const { accent, setAccent, backdrop, setBackdrop, onAppearanceChange } = useAppearance();
 
   return (
     <Popover position="bottom-end" shadow="md" width={232}>
@@ -85,6 +91,21 @@ export function AppearanceMenu() {
               onAppearanceChange?.({ accent: option });
             }}
           />
+          <Text size="sm" fw={600}>
+            Background{" "}
+            <Text span size="xs" c="dimmed" fw={400}>
+              {backdropLabel(backdrop ?? "none")}
+            </Text>
+          </Text>
+          <Suspense fallback={<Skeleton height={82} />}>
+            <BackdropSwatches
+              value={backdrop ?? "none"}
+              onChange={(option) => {
+                setBackdrop(option);
+                onAppearanceChange?.({ backdrop: option });
+              }}
+            />
+          </Suspense>
         </Stack>
       </Popover.Dropdown>
     </Popover>

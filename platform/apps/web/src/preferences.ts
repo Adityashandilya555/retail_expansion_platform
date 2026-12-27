@@ -4,10 +4,10 @@
 // A pick the server didn't get stays unsynced, so it wins until a later `GET /app/me` saves it;
 // a choice kept here from before #93 is uploaded when the server has none. ZmProvider skips
 // accents it doesn't know.
-import { accentStorageKey, appearanceScope, isAccent, notifyError, schemeStorageKey, type AppearanceChange } from "@zm/ui";
+import { accentStorageKey, appearanceScope, backdropStorageKey, isAccent, isBackdropChoice, notifyError, schemeStorageKey, type AppearanceChange } from "@zm/ui";
 import { api, type Me } from "./session";
 
-const KEYS = ["color_scheme", "accent"] as const;
+const KEYS = { color_scheme: schemeStorageKey, accent: accentStorageKey, backdrop: backdropStorageKey };
 const unsyncedKey = (userId: string) => `zm:appearance-unsynced:${appearanceScope(userId)}`;
 const unsynced = (userId: string) => localStorage.getItem(unsyncedKey(userId))?.split(",") ?? [];
 
@@ -15,9 +15,11 @@ const unsynced = (userId: string) => localStorage.getItem(unsyncedKey(userId))?.
 function stored(userId: string): AppearanceChange {
   const color_scheme = localStorage.getItem(schemeStorageKey(userId));
   const accent = localStorage.getItem(accentStorageKey(userId));
+  const backdrop = localStorage.getItem(backdropStorageKey(userId));
   return {
     ...((color_scheme === "light" || color_scheme === "dark" || color_scheme === "auto") && { color_scheme }),
     ...(isAccent(accent) && { accent }),
+    ...(isBackdropChoice(backdrop) && { backdrop }),
   };
 }
 
@@ -28,10 +30,9 @@ export function applyPreferences(me: Me | null): Me | null {
     const pending = unsynced(me.id);
     const here = stored(me.id);
     const upload: AppearanceChange = {};
-    for (const key of KEYS) {
+    for (const key of Object.keys(KEYS) as (keyof typeof KEYS)[]) {
       const saved = me.preferences[key];
-      const storageKey = key === "accent" ? accentStorageKey(me.id) : schemeStorageKey(me.id);
-      if (saved && !pending.includes(key)) localStorage.setItem(storageKey, saved);
+      if (saved && !pending.includes(key)) localStorage.setItem(KEYS[key](me.id), saved);
       else if (here[key]) Object.assign(upload, { [key]: here[key] });
     }
     if (Object.keys(upload).length) void put(me.id, upload);

@@ -60,7 +60,7 @@ from zm_schema import (
 from zm_schema.at_once import shared_fields
 from zm_schema.errors import join
 from zm_schema.missing import MAY_BE_EMPTY, missing_values
-from zm_schema.models import Decision, FieldType, ForEachBlock, Parallel, RuleStep
+from zm_schema.models import Backdrop, Decision, FieldType, ForEachBlock, Parallel, RuleStep
 from zm_schema.reach import tight_targets
 from zm_schema.semantics import (
     Place,
@@ -960,6 +960,8 @@ class ThemeIn(BaseModel):
     """Theme preset key (D19), checked as the draft's `apps.theme`."""
     accent: str | None = None
     """The client's default accent; null = the preset's own."""
+    backdrop: Backdrop | None = None
+    """The moving background behind every page (D19c); null = none."""
 
 
 class KpiScopeIn(BaseModel):
@@ -1056,9 +1058,13 @@ async def get_validation(ctx: OwnedClient) -> list[FieldError]:
 
 @routes.patch(DRAFT + "/theme")
 async def set_theme(body: ThemeIn, ctx: OwnedClient, owner: OwnerCtx) -> DraftOut:
-    """The client's theme preset and default accent (D19); only the keys sent change."""
+    """The client's theme preset, default accent (D19) and default background (D19c); only the keys
+    sent change."""
     look = body.model_dump(exclude_unset=True)
-    summary = "; ".join(f"{k.title()}: {v or 'preset default'}" for k, v in look.items())
+    unset = {"backdrop": "none"}
+    summary = "; ".join(
+        f"{k.title()}: {v or unset.get(k, 'preset default')}" for k, v in look.items()
+    )
     async with ctx.db.begin() as conn:
         # the patch is built from the locked draft (`apps` may be missing), never a stale copy
         before = await _draft(conn, lock=True)

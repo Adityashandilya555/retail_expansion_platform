@@ -492,6 +492,11 @@ class KpiScopeIn(_Edit):
     everyone; switchable: each person picks Mine, Department or All. Null: back to viewer."""
 
 
+class BackdropIn(_Edit):
+    kind: Backdrop | None
+    """Null: none, the look's own canvas."""
+
+
 class MatrixCheckIn(_Edit):
     min_conditions: int | None
     """A decision's branches, a task's routes or a chain's conditional steps: at least this many
@@ -1867,10 +1872,6 @@ class PageIn(_Edit):
     """A `case` page's tabs in order; the first opens. One left out comes after these, under its
     own name. Null = the layout's order and names, and sending null removes what the page had:
     send its current ones (get_page) to keep them. Null on any other layout."""
-    backdrop: Backdrop | None
-    """A moving background behind the whole page, for a page people land on (Home). One moving
-    background per page: leave out its blocks' own `behind`. Null = none, and sending null removes
-    the page's (get_page has it)."""
 
 
 class NewBlock(_Edit):
@@ -2829,6 +2830,10 @@ def set_kpi_scope(doc: Doc, a: KpiScopeIn) -> Patch:
     if a.scope is None:
         return [{"op": "remove", "path": "/kpi_scope"}] if "kpi_scope" in doc else []
     return [{"op": "add", "path": "/kpi_scope", "value": a.scope}]
+
+
+def set_backdrop(doc: Doc, a: BackdropIn) -> Patch:
+    return _set("/apps", doc["apps"], {"backdrop": a.kind})
 
 
 def set_matrix_check(doc: Doc, a: MatrixCheckIn) -> Patch:
@@ -6275,6 +6280,15 @@ TOOLS: dict[str, Tool] = {
         KpiScopeIn,
         edit=set_kpi_scope,
         summary=lambda a: f"KPI scope: {a.scope or 'viewer'}",
+        strict=False,
+    ),
+    "set_backdrop": Tool(
+        "Set the one moving background behind every page of the client's app, by its name in the"
+        " design library. Each person may pick another, or none, in the appearance menu. While"
+        " there is one, blocks don't draw their own (`behind`).",
+        BackdropIn,
+        edit=set_backdrop,
+        summary=lambda a: f"Background: {(a.kind or 'none').replace('_', ' ')}",
         strict=False,
     ),
     "set_missing_values_check": Tool(
