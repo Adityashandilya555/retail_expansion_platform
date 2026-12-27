@@ -266,6 +266,7 @@ it("issue 548: a step says what it waits for itself, and a change of that is a c
   // issue 507: a step its stage doesn't wait for
   expect(said({ holds_stage: false })[1]).toEqual(["Holds its stage", "No. When the stage ends, it stays open until the case ends"]);
   expect(said({ holds_stage: false, at_stage_end: "close" })[1]?.[1]).toBe("No. When the stage ends, it closes too");
+  expect(said({ not_done_by: ["loi", "draw"] })[1]).toEqual(["Not done by whoever did", "Sign LOI\nDraw"]);
   expect(diff(draft({}), draft({ after })).get("site/fit/build")).toBe("changed");
 });
 

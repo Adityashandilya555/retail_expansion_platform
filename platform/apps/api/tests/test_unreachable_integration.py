@@ -442,7 +442,10 @@ def _publish(world: World, if_all_barred: Any, takes: Any = None, sees: Any = "a
     filing = doc["flows"][0]["stages"][0]["tasks"][0]["lanes"][1][0]
     if if_all_barred is not None:
         filing["approval"]["if_all_barred"] = if_all_barred
+    _release(world, doc)
 
+
+def _release(world: World, doc: dict[str, Any]) -> None:
     async def go() -> None:
         async with Stack() as stack:
             ctx = await stack.ctx(world.slug)
@@ -612,3 +615,31 @@ def test_nobody_approves_their_own_work_while_the_policy_lets_someone_take_it(wo
     finally:
         vault_sql("pilot", "delete from app.away")
         vault_sql("pilot", "delete from app.role_holders where role = 'cfo'")
+
+
+def test_a_step_is_kept_from_whoever_did_an_earlier_one(world: World) -> None:
+    """Issue 504, on the engine: the review is `not_done_by` whoever filed the licences. Gia, in
+    both levels, files them; she may not take the review or be given it. Nobody else can do it, so
+    the client admin sees it, and gives it to Dana."""
+    doc = workflow()
+    tasks_ = doc["flows"][0]["stages"][0]["tasks"][0]["lanes"]
+    check, filing = tasks_[0][0], tasks_[1][0]
+    del filing["approval"]
+    doc["flows"][0]["stages"][0]["tasks"] = [filing, check | {"not_done_by": ["un_file"]}]
+    _release(world, doc)
+    code = world.start()
+    _submit(world, "gia", world.task("gia", "zm:un_file", code)["id"], {"fssai_no": "FS-1"})
+    task_id = world.task("gia", "zm:un_check", code)["id"]
+    seen = _open(world, "gia", task_id)
+    assert seen["editable"] is False and seen["read_only_reason"].startswith(barred.WHY_STEP)
+    claimed = world.http.post(f"/app/tasks/{task_id}/claim", headers=world.auth("gia"))
+    assert claimed.status_code in (403, 404), claimed.text
+    _submit(world, "gia", task_id, {"fssai_no": "FS-1"}, 403)
+    assert _fall_back(world) == 0
+    cause = world.cause("barred:legal__L3")
+    assert cause is not None and task_id in [s["task_id"] for s in cause["steps"]]
+    refused = world.act("give", task_ids=[task_id], user_id=world.ids["gia"], reason="x").json()
+    assert refused["done"] == [] and "Licence filing" in refused["refused"][0]["reason"]
+    given = world.act("give", task_ids=[task_id], user_id=world.ids["dana"], reason="Gia filed it")
+    assert given.json() == {"done": [task_id], "refused": []}
+    _submit(world, "dana", task_id, {"fssai_no": "FS-1"})

@@ -630,10 +630,8 @@ async def _check(
             raise Conflict(NO_GROUP)
         return _Move(view, None, None, group)
     if to is not None and to in await tasks.barred_approvers(ctx, view):
-        raise UnprocessableContent(
-            tasks.SELF_APPROVAL,
-            errors=[FieldError(path="/user_id", message=tasks.SELF_APPROVAL)],
-        )
+        why = tasks.bar_reason(view.release.workflow, view.task["taskDefinitionKey"])
+        raise UnprocessableContent(why, errors=[FieldError(path="/user_id", message=why)])
     picked = {p.id: p for p in found.pickable.people}.get(str(to))
     if picked is None:
         raise UnprocessableContent(

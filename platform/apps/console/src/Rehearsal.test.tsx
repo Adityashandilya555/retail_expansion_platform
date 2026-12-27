@@ -15,7 +15,7 @@ const member = (id: string, name: string, department: string, level: number, is_
   name,
   status: "active",
   is_client_admin,
-  unassigned: false,
+  unassigned: false, returned_steps: 0,
   memberships: [{ department, level, scope: "own", retired: false }],
   roles: [],
   role_regions: {},

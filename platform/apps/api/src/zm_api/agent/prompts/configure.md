@@ -194,6 +194,9 @@ skip one, reopen it) unset means only platform owners, from the console: no depa
 `repair_by`. Correct (change a value a step already submitted, with a reason) unset means client
 admins, any value. When only some values are theirs ("Finance fixes only what Finance filled in"),
 give the entry `only`: `fields`, `forms` or `departments`. `set_delegable` forbids asking a colleague about one task.
+When one task checks another's work and isn't an approval (a verdict on a checklist, a second count),
+`set_not_done_by` keeps whoever did the earlier one from doing it; give such a task's level or role at
+least two people, or nobody may be left to do it.
 Answers saved on a step before it is submitted stay with the step; `set_draft_visibility` lets its
 supervisors or its whole group see them, not only its holder.
 A step sent back opens with what was submitted on it before; `set_on_return` makes it open with the
