@@ -504,6 +504,9 @@ function Scheme() {
   return null;
 }
 
+/** Outside `Frame`: one made in it would be a new component each time it draws, and lose the choices made on the page. */
+const AskedColours = () => <Colours first={asked.get("set")} />;
+
 function Frame() {
   const first = asked.get("page");
   const [page, setPage] = useState<PageKey>(first && first in PAGES ? (first as PageKey) : "home");
@@ -517,7 +520,7 @@ function Frame() {
     [taken],
   );
   const finder = useFinder(source);
-  const Page = { home: Home, sites: Sites, cities: Cities, site: Site, backgrounds: Backgrounds, colours: () => <Colours first={asked.get("set")} />, pieces: Pieces, signin: SignIn }[page];
+  const Page = { home: Home, sites: Sites, cities: Cities, site: Site, backgrounds: Backgrounds, colours: AskedColours, pieces: Pieces, signin: SignIn }[page];
   const go = (key: PageKey) => {
     setPage(key);
     window.scrollTo(0, 0);
