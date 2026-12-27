@@ -183,6 +183,7 @@ button.zl-row {
 /* Search: one line */
 .zl-one {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   justify-items: center;
   gap: 1rem;
   padding: 2.75rem 1.5rem 1.5rem;
@@ -209,11 +210,13 @@ button.zl-row {
 /* Search: a rail of filters */
 .zl-rail {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 1.25rem;
   padding: 0.75rem;
 }
 .zl-rail-side {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 1.35rem;
   align-content: start;
   align-self: start;
@@ -292,7 +295,11 @@ button.zl-row {
 /* the page's own rows, under the photos */
 .zl-places-found {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 1rem;
+}
+.zl-places-found > .zl-places {
+  min-height: 26rem;
 }
 .zl-places-back,
 .zl-places-glass {
@@ -333,6 +340,7 @@ button.zl-row {
 }
 .zl-places-all {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 1.75rem;
   padding: 1.4rem 0 0 0.4rem;
 }

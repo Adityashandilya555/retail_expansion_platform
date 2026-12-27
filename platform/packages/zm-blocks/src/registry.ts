@@ -6,12 +6,16 @@ import { ActivityFeed } from "../blocks/activity_feed/Block";
 import activityFeedManifest from "../blocks/activity_feed/manifest.json";
 import { CaseActivity } from "../blocks/case_activity/Block";
 import caseActivityManifest from "../blocks/case_activity/manifest.json";
+import { CaseChart } from "../blocks/case_chart/lazy";
+import caseChartManifest from "../blocks/case_chart/manifest.json";
 import { CaseComments } from "../blocks/case_comments/Block";
 import caseCommentsManifest from "../blocks/case_comments/manifest.json";
 import { CaseFields } from "../blocks/case_fields/Block";
 import caseFieldsManifest from "../blocks/case_fields/manifest.json";
 import { CaseHeader } from "../blocks/case_header/Block";
 import caseHeaderManifest from "../blocks/case_header/manifest.json";
+import { CaseSearch } from "../blocks/case_search/lazy";
+import caseSearchManifest from "../blocks/case_search/manifest.json";
 import { CaseTable } from "../blocks/case_table/Block";
 import caseTableManifest from "../blocks/case_table/manifest.json";
 import caseTableManifestV2 from "../blocks/case_table/manifest.v2.json";
@@ -30,6 +34,7 @@ import { KpiStrip } from "../blocks/kpi_strip/Block";
 import kpiStripManifest from "../blocks/kpi_strip/manifest.json";
 import kpiStripManifestV2 from "../blocks/kpi_strip/manifest.v2.json";
 import kpiStripManifestV3 from "../blocks/kpi_strip/manifest.v3.json";
+import kpiStripManifestV4 from "../blocks/kpi_strip/manifest.v4.json";
 import { StagePipeline } from "../blocks/stage_pipeline/Block";
 import stagePipelineManifest from "../blocks/stage_pipeline/manifest.json";
 import { TaskInbox } from "../blocks/task_inbox/Block";
@@ -37,6 +42,7 @@ import { TrendChart } from "../blocks/trend_chart/lazy";
 import trendChartManifest from "../blocks/trend_chart/manifest.json";
 import { WelcomeHero } from "../blocks/welcome_hero/Block";
 import welcomeHeroManifest from "../blocks/welcome_hero/manifest.json";
+import welcomeHeroManifestV2 from "../blocks/welcome_hero/manifest.v2.json";
 import taskInboxManifest from "../blocks/task_inbox/manifest.json";
 import taskInboxManifestV2 from "../blocks/task_inbox/manifest.v2.json";
 import { CaseLayout } from "../layouts/case/Layout";
@@ -102,20 +108,25 @@ export const blocks: BlockRegistry = {
   case_tasks: { 1: { manifest: caseTasksManifest, Block: CaseTasks }, 2: { manifest: caseTasksManifestV2, Block: CaseTasks } },
   case_activity: { 1: { manifest: caseActivityManifest, Block: CaseActivity } },
   case_comments: { 1: { manifest: caseCommentsManifest, Block: CaseComments } },
-  // v2 adds `view: cards` (S3-40), v3 `title` and up to 8 tiles (issue 459)
+  // v2 adds `view: cards` (S3-40), v3 `title` and up to 8 tiles (issue 459), v4 a tile's `card`, `tone` and `accent`
   kpi_strip: {
     1: { manifest: kpiStripManifest, Block: KpiStrip },
     2: { manifest: kpiStripManifestV2, Block: KpiStrip },
     3: { manifest: kpiStripManifestV3, Block: KpiStrip },
+    4: { manifest: kpiStripManifestV4, Block: KpiStrip },
   },
   // batch 2 (S2-12)
   stage_pipeline: { 1: { manifest: stagePipelineManifest, Block: StagePipeline } },
   flow_map: { 1: { manifest: flowMapManifest, Block: FlowMap } },
   document_checklist: { 1: { manifest: documentChecklistManifest, Block: DocumentChecklist } },
   // presentation blocks (S3-40); trend_chart's chart library loads only on a page that places it
-  welcome_hero: { 1: { manifest: welcomeHeroManifest, Block: WelcomeHero } },
+  // welcome_hero v2 adds `behind`, `pattern`, `ground` and `start`
+  welcome_hero: { 1: { manifest: welcomeHeroManifest, Block: WelcomeHero }, 2: { manifest: welcomeHeroManifestV2, Block: WelcomeHero } },
   trend_chart: { 1: { manifest: trendChartManifest, Block: TrendChart } },
   activity_feed: { 1: { manifest: activityFeedManifest, Block: ActivityFeed } },
+  // the design library on client pages (D19b), loaded only on a page that places one
+  case_search: { 1: { manifest: caseSearchManifest, Block: CaseSearch } },
+  case_chart: { 1: { manifest: caseChartManifest, Block: CaseChart } },
 };
 
 export const layouts: Record<string, LayoutEntry> = {

@@ -1,4 +1,4 @@
-// @zm/ui/kit: the design library's own parts, beside Mantine's (nothing in the app uses them yet). What each is for and
+// @zm/ui/kit: the design library's own parts, beside Mantine's (client pages get them through @zm/blocks, loaded lazily). What each is for and
 // where it goes on a page is in @zm/blocks' library.json.
 export { Backdrop, BACKDROPS, type BackdropKind, type BackdropSettings } from "./Backdrop";
 export { Beam, useRounds } from "./Beam";

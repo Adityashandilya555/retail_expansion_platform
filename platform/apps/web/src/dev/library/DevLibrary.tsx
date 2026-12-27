@@ -13,6 +13,7 @@ import {
   factsOf,
   PATTERN_USES,
   PhotoFiles,
+  photoUrl,
   pickSearch,
   SearchBlock,
   SiteCards,
@@ -35,10 +36,6 @@ import { byCity, fitOut, flow, NOW, opened, reached, reasons, sites, spend, task
 import { Colours } from "./Colours";
 import { Choice, sentence, words } from "./parts";
 import "./library.css";
-
-const FILES = import.meta.glob<string>("../../../../../packages/zm-blocks/library/photos/*.webp", { query: "?url", import: "default", eager: true });
-const URLS = new Map(Object.entries(FILES).map(([path, url]) => [path.split("/").at(-1), url]));
-const photoUrl = (file: string) => URLS.get(file);
 
 /** What a button here would do. */
 const say = (text: string) => notifyInfo("Preview", text);

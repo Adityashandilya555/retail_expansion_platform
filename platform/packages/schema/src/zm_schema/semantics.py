@@ -798,7 +798,8 @@ def _trend_kpi(ref: BlockRef, kpis: Mapping[str, Kpi]) -> Iterator[tuple[str, st
     """A trend charts a monthly count (S3-40): adding up a series of snapshots (`open`,
     `overdue`) or medians (`duration`, `stage_duration`) means nothing, and a KPI without
     `per: month` has no monthly points."""
-    key = ref.props["measure"].get("kpi") if ref.block == "trend_chart" else None
+    charts = ref.block in ("trend_chart", "case_chart")
+    key = ref.props.get("measure", {}).get("kpi") if charts else None
     if key in kpis and (kpis[key].type != "count" or kpis[key].per != "month"):
         yield "measure.kpi", f"'{key}' is not a count per month: a trend adds it up"
 

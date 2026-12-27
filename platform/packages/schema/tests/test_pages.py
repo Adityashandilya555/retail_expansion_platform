@@ -62,8 +62,8 @@ def test_a_kpi_strip_has_2_to_8_tiles_and_in_stage_names_its_stage(minimal: dict
 def test_issue_459_older_kpi_strip_versions_keep_their_4_tiles() -> None:
     versions = catalogue.load()["blocks"]["kpi_strip"]
     props = {v: m["props"]["properties"] for v, m in versions.items()}
-    assert {v: p["tiles"]["maxItems"] for v, p in props.items()} == {"1": 4, "2": 4, "3": 8}
-    assert [v for v, p in props.items() if "title" in p] == ["3"]
+    assert {v: p["tiles"]["maxItems"] for v, p in props.items()} == {"1": 4, "2": 4, "3": 8, "4": 8}
+    assert [v for v, p in props.items() if "title" in p] == ["3", "4"]
 
 
 def test_kpi_tiles_and_case_table_stages_are_stages_of_their_flow(minimal: dict[str, Any]) -> None:
@@ -140,8 +140,11 @@ def test_s3_40_presentation_blocks_name_stages_and_kpis_of_the_document(
         ({"type": "count"}, False),  # no series at all
     ],
 )
+@pytest.mark.parametrize(
+    "chart", [("trend_chart", {}), ("case_chart", {"design": "line"})], ids=lambda c: c[0]
+)
 def test_s3_40_a_trend_charts_a_monthly_count_kpi_only(
-    minimal: dict[str, Any], kpi: dict[str, Any], fits: bool
+    minimal: dict[str, Any], kpi: dict[str, Any], fits: bool, chart: tuple[str, dict[str, Any]]
 ) -> None:
     """Review of PR 303: a trend adds up its KPI's monthly points, which only means something
     for a count per month."""
@@ -149,15 +152,16 @@ def test_s3_40_a_trend_charts_a_monthly_count_kpi_only(
     extra = {"from": stages[0], "to": stages[-1]} if kpi["type"] == "duration" else {}
     to = {} if kpi["type"] == "open" else {"to": stages[-1]}
     minimal["kpis"] = [{"key": "k", "label": "K", **to, **kpi, **extra}]
-    chart = {"block": "trend_chart", "props": {"measure": {"kpi": "k"}}}
-    home = {"key": "home", "layout": "standard", "regions": {"main": [chart]}}
+    block, look = chart
+    placed = {"block": block, "props": {"measure": {"kpi": "k"}, **look}}
+    home = {"key": "home", "layout": "standard", "regions": {"main": [placed]}}
     found = errors(minimal, home)
     if fits:
         assert found == []
     else:
         assert found == [
             "apps.pages[0].regions.main[0].props.measure.kpi: page 'home', region 'main':"
-            " block 'trend_chart': 'k' is not a count per month: a trend adds it up"
+            f" block '{block}': 'k' is not a count per month: a trend adds it up"
         ]
 
 
@@ -644,3 +648,27 @@ def test_a_long_stage_name_with_no_short_one_warns_once_its_flow_shows_cards(
     assert warnings(copy.deepcopy(minimal), page("sites", main=[CARDS])) == []
     stage.update(short=None, name="Qualify")  # fits as it is
     assert warnings(minimal, page("sites", main=[CARDS])) == []
+
+
+def test_the_design_library_names_what_the_client_has(minimal: dict[str, Any]) -> None:
+    """case_search and case_chart are checked by their manifests (`x-zm-holds`), and a chart takes
+    either a measure over time or what it counts by."""
+    flow = minimal["flows"][0]["key"]
+    field = next(iter(minimal["forms"][minimal["flows"][0]["start"]["form"]]["sections"]))
+    name = field["rows"][0][0]["field"]
+
+    def said(block: str, props: dict[str, Any]) -> list[str]:
+        regions = {"main": [{"block": block, "props": props}]}
+        return errors(minimal, {"key": "home", "layout": "standard", "regions": regions})
+
+    search = {"layout": "filter_rail", "filters": [name, "stage", "status"]}
+    assert said("case_search", search) == []
+    assert said("case_search", {**search, "filters": ["nowhere"]})[0].startswith(
+        "apps.pages[0].regions.main[0].props.filters[0]: page 'home', region 'main': block"
+        f" 'case_search': 'nowhere' is not a field of flow '{flow}'"
+    )
+    assert said("case_search", {**search, "behind": "fireworks"}) != []
+    assert said("case_chart", {"design": "ranked", "by": "stage", "tone": "solid"}) == []
+    assert said("case_chart", {"design": "skyline", "measure": {"started": True}}) == []
+    assert said("case_chart", {"design": "skyline", "by": "stage"}) != []
+    assert said("case_chart", {"design": "map", "measure": {"started": True}}) != []

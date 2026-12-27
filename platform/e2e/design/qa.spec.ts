@@ -58,6 +58,24 @@ const VIEWS: View[] = [
       await expect(page.getByRole("article", { name: /^MX-0001 / })).toBeVisible();
     },
   },
+  // the design library on client pages: the greeting, KPI cards and charts, then the search with its cards
+  {
+    name: "layout-new-home",
+    path: "/dev/layouts?new=home",
+    drawn: async (page) => {
+      await expect(page.getByRole("heading", { name: /^Good (morning|afternoon|evening), Asha$/ })).toBeVisible();
+      await expect(page.locator(".zk-back")).toBeAttached();
+      await expect(page.getByRole("heading", { name: "Open sites by stage" })).toBeVisible();
+    },
+  },
+  {
+    name: "layout-new-sites",
+    path: "/dev/layouts?new=sites",
+    drawn: async (page) => {
+      await expect(page.getByRole("heading", { name: "48 sites" })).toBeVisible();
+      await expect(page.getByRole("link", { name: "Open MX-0100" })).toBeVisible();
+    },
+  },
   {
     name: "layout-case",
     path: "/dev/layouts",
@@ -72,7 +90,7 @@ const VIEWS: View[] = [
 
 /** The view in `preset` and `accent` (none: the page's own default), checked to be what was asked. */
 async function show(page: Page, view: View, preset: string, scheme: "light" | "dark", accent?: string): Promise<void> {
-  await page.goto(`${view.path}?preset=${preset}${accent ? `&accent=${accent}` : ""}`);
+  await page.goto(`${view.path}${view.path.includes("?") ? "&" : "?"}preset=${preset}${accent ? `&accent=${accent}` : ""}`);
   await view.drawn(page);
   await expect(page.locator("html")).toHaveAttribute("data-mantine-color-scheme", scheme);
   if (accent) {
@@ -154,6 +172,8 @@ for (const view of VIEWS) {
           };
           const over = [...document.querySelectorAll<HTMLElement>("body *")].filter((el) => {
             const r = el.getBoundingClientRect();
+            // decoration (a moving background's rays, a chart's glow) is clipped by its own card, on purpose
+            if (el.closest("[aria-hidden=true]")) return false;
             return r.width > 0 && r.right > limit + 1 && getComputedStyle(el).position !== "fixed" && !scrolls(el);
           });
           // report only the outermost offenders: their children overflow with them

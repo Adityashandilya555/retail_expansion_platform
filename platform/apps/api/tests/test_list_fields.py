@@ -15,7 +15,7 @@ import pytest
 
 from zm_api import cases, holders, preview, preview_mock, releases, scope, tasks, ui
 from zm_api.context import Preview
-from zm_schema import WorkflowV1, validate
+from zm_schema import WorkflowV1, catalogue, validate
 
 from .test_ui import matrix_retail, release
 
@@ -100,6 +100,35 @@ def test_a_block_without_a_flow_shows_the_first_flow_as_the_shell_does() -> None
     assert cases.page_fields({"pages": pages}, doc, "one") == ["a"]
     assert cases.page_fields({"pages": pages}, doc, "two") == ["b", "c", "d"]
     assert cases.page_fields({}, doc, "one") == []
+
+
+def test_every_block_prop_that_names_a_field_reaches_the_row() -> None:
+    """A block left out of PAGE_FIELDS draws a later step's field as empty, and nothing says why."""
+
+    def named(schema: dict[str, Any]) -> bool:
+        return "field" in (schema.get("x-zm-holds"), schema.get("items", {}).get("x-zm-holds"))
+
+    declared: dict[str, set[str]] = {}
+    for block, versions in catalogue.load()["blocks"].items():
+        for manifest in versions.values():
+            props = manifest["props"].get("properties", {})
+            if found := {p for p, schema in props.items() if named(schema)}:
+                declared.setdefault(block, set()).update(found)
+    assert declared == {block: set(props) for block, props in cases.PAGE_FIELDS.items()}
+
+
+def test_the_search_and_the_chart_name_fields_of_a_later_step() -> None:
+    fields = {k: {"type": "text", "label": k} for k in "abcde"}
+    search = {"layout": "one_line", "filters": ["a", "stage"], "range": "b"}
+    search |= {"subtitle_fields": ["c"], "detail_fields": ["d"]}
+    blocks = [
+        {"block": "case_search", "props": search},
+        {"block": "case_chart", "props": {"design": "ranked", "by": "e"}},
+        {"block": "case_chart", "props": {"design": "ranked", "by": "status"}},
+    ]
+    doc = {"fields": fields, "flows": [{"key": "one"}]}
+    pages = [{"regions": {"main": blocks}}]
+    assert cases.page_fields({"pages": pages}, doc, "one") == ["a", "b", "c", "d", "e"]
 
 
 def test_a_hidden_step_field_is_named_hidden_and_never_carried() -> None:

@@ -2,13 +2,13 @@
 // tables below it all read the same one, so a filter chosen anywhere filters everything.
 import { formatNum } from "@zm/ui";
 import { useMemo, useState } from "react";
-import { currentStage, isHidden, shortName, startFieldText, STATUS, type CaseRow, type FlowOf } from "../../src/cases";
+import { isHidden, shortName, stagesOf, startFieldText, STATUS, type CaseRow, type FlowOf } from "../../src/cases";
 import { cityOf } from "../photos/photos";
 
 export type ChoiceField = { key: string; label: string; kind: "choice"; options: string[]; /** Its options are cities: they can show photos. */ place?: boolean };
 export type NumberField = { key: string; label: string; kind: "number"; min: number; max: number; step: number; format?: { currency?: boolean; decimals?: number; compact?: boolean }; unit?: string };
 export type SearchField = ChoiceField | NumberField;
-export type SearchRow = { key: string; title: string; note?: string; side?: string; city?: string; /** Everything its words can match, in lower case. */ words: string; values: Record<string, string | number | undefined> };
+export type SearchRow = { key: string; title: string; note?: string; side?: string; city?: string; /** Everything its words can match, in lower case. */ words: string; /** A list: it counts under each (a case in two stages at once). */ values: Record<string, string | number | string[] | undefined> };
 export type SearchSource = { /** What a row is called: "site", "sites". */ one: string; many: string; fields: SearchField[]; rows: SearchRow[] };
 
 export type SearchState = { words: string; picked: Record<string, string | undefined>; ranges: Record<string, [number, number] | undefined> };
@@ -18,6 +18,9 @@ const SMALL = new Set(["a", "and", "at", "for", "in", "of", "on", "the", "to", "
 /** `sites`, `malls` and `ready` find "site", "mall" and "ready to open". */
 const holds = (words: string, w: string) => words.includes(w) || (w.length > 3 && w.endsWith("s") && words.includes(w.slice(0, -1)));
 
+/** Whether a row has this option. */
+export const has = (r: SearchRow, key: string, option: string) => [r.values[key]].flat().includes(option);
+
 /** The rows that match, leaving out one field's own filter when asked (to count its other options). */
 export function found(source: SearchSource, state: SearchState, except?: string): SearchRow[] {
   const need = state.words.toLowerCase().split(/\s+/).filter((w) => w && !SMALL.has(w));
@@ -26,8 +29,9 @@ export function found(source: SearchSource, state: SearchState, except?: string)
       need.every((w) => holds(r.words, w)) &&
       source.fields.every((f) => {
         if (f.key === except) return true;
+        const picked = state.picked[f.key];
+        if (f.kind === "choice") return !picked || has(r, f.key, picked);
         const v = r.values[f.key];
-        if (f.kind === "choice") return !state.picked[f.key] || v === state.picked[f.key];
         const range = state.ranges[f.key];
         return !range || (typeof v === "number" && v >= range[0] && v <= range[1]);
       }),
@@ -37,8 +41,7 @@ export function found(source: SearchSource, state: SearchState, except?: string)
 export function tally(source: SearchSource, state: SearchState, key: string): Record<string, number> {
   const counts: Record<string, number> = {};
   for (const r of found(source, state, key)) {
-    const v = r.values[key];
-    if (v !== undefined) counts[v] = (counts[v] ?? 0) + 1;
+    for (const v of [r.values[key]].flat()) if (v !== undefined) counts[v] = (counts[v] ?? 0) + 1;
   }
   return counts;
 }
@@ -77,10 +80,8 @@ function stepOf(span: number): number {
 /** A flow's cases as something to search: by stage, status and the fields named (start and step fields; a number becomes a
  * range). A value the person may not see is neither found nor counted. */
 export function casesSource(rows: CaseRow[], flow: NonNullable<FlowOf>, fields: string[] = []): SearchSource {
-  const stage = (c: CaseRow) => {
-    const at = currentStage(c);
-    return at && shortName(flow, at.key);
-  };
+  // a case that is over is in no stage: its status says what became of it
+  const stages = (c: CaseRow) => (c.status === "open" ? stagesOf(c).flatMap((key) => (key ? [shortName(flow, key)] : [])) : []);
   const known = fields.flatMap((key) => {
     const f = [...flow.start_fields, ...(flow.step_fields ?? [])].find((x) => x.key === key);
     return f ? [f] : [];
@@ -91,21 +92,21 @@ export function casesSource(rows: CaseRow[], flow: NonNullable<FlowOf>, fields: 
     return typeof v === "number" ? v : startFieldText(flow, key, v);
   };
   const made = rows.map((c): SearchRow => {
-    const values: SearchRow["values"] = { stage: stage(c), status: STATUS[c.status][1], ...Object.fromEntries(known.map((f) => [f.key, valueOf(c, f.key)])) };
+    const values: SearchRow["values"] = { stage: stages(c), status: STATUS[c.status][1], ...Object.fromEntries(known.map((f) => [f.key, valueOf(c, f.key)])) };
     const city = Object.values(values).find((v) => typeof v === "string" && cityOf(v)) as string | undefined;
-    const names = Object.values(values).filter((v) => typeof v === "string");
+    const names = Object.values(values).flat().filter((v) => typeof v === "string");
     return {
       key: c.code,
       title: c.title,
       note: known.flatMap((f) => (typeof values[f.key] === "string" && values[f.key] !== c.title ? [values[f.key]] : [])).join(", "),
-      side: values["stage"] as string | undefined,
+      side: stages(c).join(", ") || STATUS[c.status][1],
       city,
       words: [c.code, c.title, ...names, ...(cityOf(city)?.also ?? []), cityOf(city)?.state ?? ""].join(" ").toLowerCase(),
       values,
     };
   });
   const options = (key: string) => [...new Set(made.flatMap((r) => (typeof r.values[key] === "string" ? [r.values[key]] : [])))] as string[];
-  const inOrder = flow.stages.map((s) => shortName(flow, s.key)).filter((s) => made.some((r) => r.values["stage"] === s));
+  const inOrder = flow.stages.map((s) => shortName(flow, s.key)).filter((s) => made.some((r) => has(r, "stage", s)));
   return {
     one: flow.case_label.toLowerCase(),
     many: (flow.case_label_plural ?? `${flow.case_label}s`).toLowerCase(),

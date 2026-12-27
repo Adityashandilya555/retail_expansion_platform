@@ -427,3 +427,20 @@ test("issue 459: figures the user may not see leave no gap, and no title over no
   drawPage(titled(hidden), { routes: { ...routes, "GET /app/kpis": () => [] } });
   await waitFor(() => expect(screen.queryByRole("heading", { name: "Pipeline" })).toBeNull());
 });
+
+test("v4: a tile's `card` draws it with the figures it has, still filters, and falls back to the plain card without them", async () => {
+  const tiles = [
+    { kind: "in_stage", stage: "legal", card: "cases_qualified", tone: "soft" },
+    { kind: "awaiting_me", card: "cases_by_city" }, // needs groups, which a count hasn't
+  ];
+  drawPage(legalPage(tiles), { path: "/app/legal", routes });
+  await waitFor(() => expect(document.querySelectorAll(".zm-kpi")).toHaveLength(1));
+  await shows("Of 3 open sites", /^In Legal/);
+  await shows("1", /^Awaiting me/);
+  expect(document.querySelector(".zm-kpi")?.getAttribute("data-tone")).toBe("soft");
+  await userEvent.click(tile(/^In Legal/));
+  expect(location()).toBe("/app/legal?kpi=in_stage.legal");
+  expect(document.querySelector(".zm-kpi")?.getAttribute("data-tone")).toBe("solid");
+  expect(codes()).toEqual(["MX-0001"]);
+  await expectNoAxeViolations(document.body);
+});

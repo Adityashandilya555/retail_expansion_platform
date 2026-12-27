@@ -3,6 +3,7 @@
   "private": true,
   "description": "Z-Matrix UI on Mantine: theme + presets, ZmProvider, appearance menu, AppFrame and extras (S1-12, #20)",
   "type": "module",
+  "sideEffects": ["**/*.css"],
   "exports": {
     ".": "./src/index.ts",
     "./kit": "./src/kit/index.ts",

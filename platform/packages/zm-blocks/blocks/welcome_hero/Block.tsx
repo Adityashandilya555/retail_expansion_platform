@@ -1,15 +1,20 @@
 import { Badge, Box, Group, Paper, SimpleGrid, Skeleton, Stack, Text, Title } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
 import { TONE_COLORS, dateFormat } from "@zm/ui";
-import type { CSSProperties } from "react";
+import type { BackdropKind, DitherPattern } from "@zm/ui/kit";
+import { lazy, Suspense, type CSSProperties } from "react";
 import { tasksQuery, useBlocksApi } from "../../src/api";
 import { useBrandImage } from "../../src/brand";
-import { Failed, type KpiTile, type Tile } from "../../src/cases";
+import { Failed, flowOf, type KpiTile, type Tile } from "../../src/cases";
 import { MetricCard, metricCols, useMetrics } from "../../src/metrics";
 import type { BlockProps } from "../../src/registry";
 
 /** `props` as manifest.json allows them (the renderer has already validated them). */
-type Props = { flow?: string; image?: string; summary?: "tasks" | "none"; tiles?: (Tile | KpiTile)[] };
+type Props = { flow?: string; image?: string; summary?: "tasks" | "none"; tiles?: (Tile | KpiTile)[]; behind?: BackdropKind; pattern?: DitherPattern; ground?: "bold" | "light"; start?: boolean };
+
+// the design library's moving backgrounds and buttons load only for a hero that asks for one
+const Moving = lazy(() => import("./Moving"));
+const StartButton = lazy(() => import("../../src/StartButton").then((m) => ({ default: m.StartButton })));
 
 /** "Good morning" before noon, "Good afternoon" before 17:00, else "Good evening" (local time). */
 export function greeting(now: Date): string {
@@ -34,9 +39,11 @@ const backdrop = (src: string | null): CSSProperties =>
     : { backgroundColor: "var(--mantine-primary-color-light)", backgroundImage: "var(--zm-hero-image)", backgroundSize: "var(--zm-hero-size)", color: "var(--zm-hero-ink)" };
 
 /** welcome_hero v1 (S3-40): greets the user by first name, says what waits for them, and shows
- * up to 4 metric cards (kpi_strip's tile kinds) over the client's brand image or the look's pattern. */
+ * up to 4 metric cards (kpi_strip's tile kinds) over the client's brand image or the look's pattern. v2: `behind`, a
+ * moving background in the pattern's place, and `start`, the flow's "New <case>" button. */
 export function WelcomeHero({ props, ui, page }: BlockProps) {
-  const { flow, image, summary = "tasks", tiles = [] } = props as Props;
+  const { flow: flowKey, image, summary = "tasks", tiles = [], behind, pattern, ground = "bold", start = false } = props as Props;
+  const flow = flowOf(ui, flowKey);
   const api = useBlocksApi();
   const me = useQuery({
     queryKey: ["app", "me"],
@@ -47,7 +54,7 @@ export function WelcomeHero({ props, ui, page }: BlockProps) {
     },
   });
   const tasks = useQuery({ ...tasksQuery(api, "mine"), enabled: summary === "tasks" });
-  const { metrics, failed } = useMetrics(ui, page, flow, tiles);
+  const { metrics, failed } = useMetrics(ui, page, flowKey, tiles);
   const src = useBrandImage(image);
   const now = new Date();
   const first = me.data?.name.trim().split(/\s+/)[0];
@@ -65,33 +72,51 @@ export function WelcomeHero({ props, ui, page }: BlockProps) {
     else told = <Text>{waiting(tasks.data.rows.length)}</Text>;
   }
 
-  return (
+  // the button waits for the hero around it, then for its own code: a form opened before either loads would be lost
+  const waits = <Skeleton height={36} width={120} radius="xl" />;
+  const words = (settled: boolean) => (
+    <Stack gap="lg">
+      <Group justify="space-between" align="flex-start" gap="sm">
+        <Stack gap={4}>
+          <Text size="sm">{date}</Text>
+          <Title order={2}>{first ? `${greeting(now)}, ${first}` : greeting(now)}</Title>
+          {told}
+          {start && flow?.start_form && (
+            <Box mt="sm">
+              <Suspense fallback={waits}>{settled ? <StartButton flow={flow} /> : waits}</Suspense>
+            </Box>
+          )}
+        </Stack>
+        <Badge variant="dot" color={TONE_COLORS.success} size="lg" fw={500} bg="var(--mantine-color-body)">
+          {fetching ? "Updating…" : "Updated just now"}
+        </Badge>
+      </Group>
+      {failed ? (
+        <Failed message="Couldn't load the figures." onRetry={failed.retry} />
+      ) : (
+        metrics.length > 0 && (
+          <SimpleGrid type="container" cols={metricCols(metrics.length)}>
+            {metrics.map((m, i) => (
+              <Box key={i} c="var(--mantine-color-text)">
+                <MetricCard metric={m} />
+              </Box>
+            ))}
+          </SimpleGrid>
+        )
+      )}
+    </Stack>
+  );
+  const still = (settled: boolean) => (
     <Paper withBorder radius="md" p={{ base: "md", sm: "lg" }} style={backdrop(src)} component="section" aria-label="Welcome">
-      <Stack gap="lg">
-        <Group justify="space-between" align="flex-start" gap="sm">
-          <Stack gap={4}>
-            <Text size="sm">{date}</Text>
-            <Title order={2}>{first ? `${greeting(now)}, ${first}` : greeting(now)}</Title>
-            {told}
-          </Stack>
-          <Badge variant="dot" color={TONE_COLORS.success} size="lg" fw={500} bg="var(--mantine-color-body)">
-            {fetching ? "Updating…" : "Updated just now"}
-          </Badge>
-        </Group>
-        {failed ? (
-          <Failed message="Couldn't load the figures." onRetry={failed.retry} />
-        ) : (
-          metrics.length > 0 && (
-            <SimpleGrid type="container" cols={metricCols(metrics.length)}>
-              {metrics.map((m, i) => (
-                <Box key={i} c="var(--mantine-color-text)">
-                  <MetricCard metric={m} />
-                </Box>
-              ))}
-            </SimpleGrid>
-          )
-        )}
-      </Stack>
+      {words(settled)}
     </Paper>
+  );
+  if (!behind || src) return still(true); // the client's own photo wins
+  return (
+    <Suspense fallback={still(false)}>
+      <Moving kind={behind} pattern={pattern} on={ground}>
+        {words(true)}
+      </Moving>
+    </Suspense>
   );
 }
