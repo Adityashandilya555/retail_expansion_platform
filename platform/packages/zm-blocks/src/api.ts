@@ -14,6 +14,18 @@ export function useBlocksApi(): ApiClient {
   return api;
 }
 
+/** `GET /app/cases/{code}`, as the case page's blocks and its route share it: one request. */
+export function caseQuery(api: ApiClient, code: string) {
+  return queryOptions({
+    queryKey: ["app", "case", code],
+    queryFn: async () => {
+      const { data, response } = await api.GET("/app/cases/{code}", { params: { path: { code } } });
+      if (!data) throw new Error(`GET /app/cases/${code} answered ${response.status}`);
+      return data;
+    },
+  });
+}
+
 /** `GET /app/tasks`, as task_inbox and the shell's nav badges (#94) share it: one request per
  * scope and flow. `scope` is the one answered: for someone who leads nobody, `team` falls back to the user's own. */
 export function tasksQuery(api: ApiClient, scope: "mine" | "team", flow?: string) {

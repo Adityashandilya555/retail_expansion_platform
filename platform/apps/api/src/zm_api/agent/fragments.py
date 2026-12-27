@@ -38,6 +38,7 @@ from zm_schema.connectors import PLACEHOLDER, input_fields
 from zm_schema.forms import limits_from
 from zm_schema.models import after_keys
 from zm_schema.rules import INITIATOR
+from zm_schema.uniques import keeps_codes
 
 Doc = dict[str, Any]
 _PUBLISH_MARKS = ("since", "required_from_version")
@@ -787,6 +788,13 @@ def plan(doc: Doc, src: Doc, pick: Any, into: Any, prefix: str | None) -> Import
         for r in new_flow.get("unique", []):  # #481: its own cases only; the others didn't come
             r["fields"] = [maps.fields.get(f, f) for f in r["fields"]]
             r.pop("across", None)
+        if of := new_flow["case_code"].get("field"):  # issue 482: only with the rule it needs
+            named = maps.fields.get(of, of)
+            rules = new_flow.get("unique", [])
+            if any(keeps_codes(r["fields"], r.get("on_clash", "refuse"), named) for r in rules):
+                new_flow["case_code"]["field"] = named
+            else:
+                del new_flow["case_code"]["field"]
         patch.append({"op": "add", "path": "/flows/-", "value": new_flow})
     else:
         for e in new_entries:

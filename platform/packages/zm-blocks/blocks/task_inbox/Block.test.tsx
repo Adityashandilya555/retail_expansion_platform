@@ -1,4 +1,4 @@
-import { screen, within } from "@testing-library/react";
+import { cleanup, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createApiClient, type components } from "@zm/api-client";
@@ -336,4 +336,13 @@ test("issue 558: the inbox filters by priority once its tasks differ", async () 
   expect(cells(screen.getByRole("table")).map((r) => r[1])).toEqual(["Normal one"]);
   await user.click(screen.getByRole("radio", { name: "Later" }));
   expect(screen.getByText("Nothing of this priority")).toBeDefined();
+});
+
+test("issue 482: a task's case shows its business code", async () => {
+  tasksApi(() => json([task({ business_code: "CA-101" })]));
+  draw({ scope: "mine", group_by: "none" });
+  expect((await screen.findByText("CA-101")).parentElement?.textContent).toMatch(/^MX-\d+CA-101$/);
+  cleanup();
+  draw({ scope: "mine", view: "panel" }); // grouped by case: in the case's heading
+  expect((await screen.findByText(/CA-101/, { selector: "span" })).parentElement?.textContent).toMatch(/^MX-\d+ CA-101$/);
 });

@@ -37,6 +37,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from zm_api import (
     auth,
+    business_codes,
     case_priority,
     cases,
     holders,
@@ -60,6 +61,7 @@ from zm_api.releases import ReleaseRow
 from zm_schema import approvals as policy
 from zm_schema import picks
 from zm_schema.blocks import stage_steps, tasks_in
+from zm_schema.uniques import code_field
 
 # --- the draft as a release ------------------------------------------------------------------
 
@@ -504,6 +506,7 @@ def _seen(view: View) -> list[_Seen]:
             hidden=hidden,
             holders=_holders(view, flow, case, unseen),
             priority=rule and rule.by_rule({k: case.values[k] for k in case.values.keys() - later}),
+            business_code=business_codes.shown(view.workflow, case.flow, shown),
         )
         seen = _Seen(case, row, open_tasks, frozenset(mine))
         if _admits(view, seen):
@@ -567,7 +570,19 @@ def list_cases(
 
 
 def get_case(view: View, code: str) -> cases.CaseDetail:
-    found = next((s for s in _seen(view) if s.row.code == code), None)
+    seen = _seen(view)
+    found = next((s for s in seen if s.row.code == code), None)
+    if found is None:  # by its business code, as the live app does (issue 482)
+        doc = view.workflow
+        named = [
+            s
+            for s in seen
+            if s.row.business_code  # which is None for a field they may not see
+            and business_codes.names(
+                doc, s.row.flow, s.case.values.get(code_field(doc, s.row.flow) or ""), code
+            )
+        ]
+        found = named[0] if len(named) == 1 else None
     if found is None:
         raise NotFound("No such case")
     start = view.release.forms.get(f"start:{found.row.flow}")
@@ -610,6 +625,7 @@ def _item(row: cases.CaseRow, mock: preview_mock.MockTask) -> tasks.TaskItem:
         due=mock.due,
         assignee_name=None if mock.assignee is None else mock.assignee.name,
         priority=case_priority.for_step(row.priority, 50, sets_own=bool(mock.step.get("priority"))),
+        business_code=row.business_code,
     )
 
 

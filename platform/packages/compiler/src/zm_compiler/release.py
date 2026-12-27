@@ -49,6 +49,8 @@ class Release:
     """Flow key → who may move a case to Junk and delete it for good (#556): the same."""
     if_all_barred: dict[str, Any] = field(default_factory=dict)
     """Task id → who approves it when everyone who could is barred (issue 503): the same."""
+    business_code: dict[str, str] = field(default_factory=dict)
+    """Flow key → the field that holds its cases' business code (issue 482): the same."""
 
     def canonical(self) -> dict[str, Any]:
         return {
@@ -64,6 +66,7 @@ class Release:
             **({"archive": self.archive} if self.archive else {}),
             **({"junk": self.junk} if self.junk else {}),
             **({"if_all_barred": self.if_all_barred} if self.if_all_barred else {}),
+            **({"business_code": self.business_code} if self.business_code else {}),
         }
 
     def digest(self) -> str:

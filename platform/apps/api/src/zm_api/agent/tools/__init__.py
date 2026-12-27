@@ -849,7 +849,8 @@ class NewEvent(_Edit):
     label: str
     """What people see, e.g. "Vendor signed"."""
     case_code_from: str
-    """A dot path to the case code in the payload, e.g. `data.case_code`."""
+    """A dot path to the case code in the payload, e.g. `data.case_code`; the flow's business code
+    (`update_flow`) names the case too."""
     sets: list[EventSetIn] = []
     """The values it fills, each into a field of the draft; [] = none."""
 
@@ -1087,6 +1088,11 @@ class FlowChanges(_Edit):
     icon: Icon
     """As add_flow's."""
     case_code: str
+    business_code: str | None = None
+    """A text, number or computed field whose value is the case's own code in the client's business
+    ("CA code"): it shows beside the case code once filled, and events and links find the case by
+    it. It needs a `set_unique` rule on that field alone that refuses clashes. Null keeps it, "" is
+    none."""
 
 
 class FlowStart(_Edit):
@@ -2938,8 +2944,10 @@ def update_flow(doc: Doc, a: FlowChanges) -> Patch:
     patch: Patch = [
         {"op": "replace", "path": f"{at}/name", "value": a.name},
         {"op": "replace", "path": f"{at}/case_label", "value": a.case_label},
-        {"op": "replace", "path": f"{at}/case_code", "value": {"pattern": a.case_code}},
     ]
+    field = flow["case_code"].get("field") if a.business_code is None else a.business_code
+    code = {"pattern": a.case_code, **({"field": field} if field else {})}
+    patch.append({"op": "replace", "path": f"{at}/case_code", "value": code})
     if plural := _plural(a.case_label, a.case_label_plural):
         patch.append({"op": "add", "path": f"{at}/case_label_plural", **_value(plural)})
     elif "case_label_plural" in flow:
@@ -4985,6 +4993,7 @@ def overview(doc: Doc) -> Doc:
                 "case_label_plural": plural_label(f),
                 "icon": flow_icon(f),
                 "case_code": f["case_code"]["pattern"],
+                **({"business_code": of} if (of := f["case_code"].get("field")) else {}),
                 "starters": [
                     f"{p['department']} L{p['level']}{'+' if p.get('or_above') else ''}"
                     if "department" in p
@@ -6335,7 +6344,7 @@ TOOLS: dict[str, Tool] = {
     ),
     "update_flow": Tool(
         "Set a flow's name, case label and its plural, icon and case code, all of them (start"
-        " from get_overview).",
+        " from get_overview), and the field that is its cases' business code.",
         FlowChanges,
         edit=update_flow,
         summary=lambda a: (

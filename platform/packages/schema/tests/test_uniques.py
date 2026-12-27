@@ -6,7 +6,7 @@ from typing import Any
 import pytest
 
 from zm_schema import WorkflowV1, validate
-from zm_schema.uniques import fingerprint, rules_for, rules_of
+from zm_schema.uniques import code_field, code_rule, code_text, fingerprint, rules_for, rules_of
 from zm_schema.versioning import upgrade
 
 DRAFT: dict[str, Any] = {
@@ -204,3 +204,44 @@ def test_an_address_is_the_same_with_or_without_its_parts() -> None:
         assert same(old, new, match=match)
     assert not same(old, new | {"text": "14 Main Rd, Pune, Maharashtra 411001"})
     assert same({"text": "12 Main Rd", "pin": "411001"}, {"text": "12 Main Rd 411001"})
+
+
+# --- issue 482: a business code from a unique field ----------------------------------------------
+
+
+def coded(*rules: dict[str, Any], field: str = "ca_code", second: bool = False) -> dict[str, Any]:
+    doc = draft(*rules, second=second)
+    doc["flows"][-1]["case_code"]["field"] = field
+    return doc
+
+
+def test_a_business_code_is_a_unique_field() -> None:
+    assert errors(coded(RULE)) == []
+    assert code_field(coded(RULE), "launch") == "ca_code"
+    assert code_field(draft(RULE), "launch") is None and code_rule(draft(RULE), "launch") is None
+    # the rule of a flow that covers this one keeps its codes apart too
+    across = coded(RULE | {"across": ["renewal"]}, second=True)
+    assert errors(across) == []
+    rule = code_rule(across, "renewal")
+    assert rule is not None and rule.id == "launch.ca"
+
+
+@pytest.mark.parametrize(
+    ("doc", "said"),
+    [
+        (coded(), "two cases could share a code"),
+        (coded(RULE | {"fields": ["ca_code", "city"]}), "two cases could share a code"),
+        (coded(RULE | {"on_clash": "warn"}), "two cases could share a code"),
+        (coded(RULE, field="nope"), "unknown field 'nope'"),
+        (coded(RULE, field="ready"), "'ready' is a yes_no field"),
+    ],
+)
+def test_what_a_business_code_needs(doc: dict[str, Any], said: str) -> None:
+    [error] = [e for e in errors(doc) if ".case_code.field" in e]
+    assert said in error
+
+
+def test_a_business_code_as_people_read_it() -> None:
+    assert [code_text(v) for v in (" CA-101 ", 101, 101.0, "", "  ", None, True, ["x"])] == [
+        "CA-101", "101", "101", None, None, None, None, None,
+    ]  # fmt: skip

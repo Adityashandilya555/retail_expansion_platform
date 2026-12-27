@@ -642,6 +642,12 @@ export interface CaseCode {
    * e.g. `MX-{seq:4}`; must contain `{seq:N}`.
    */
   pattern: string;
+  /**
+   * A field whose value is the case's business code, e.g. its CA code (issue 482): it shows
+   * beside the case code once it is filled, and an event or a link finds the case by either. A
+   * `unique` rule on that field alone, which refuses clashes, keeps two cases from sharing one.
+   */
+  field?: string | null;
 }
 export interface Start {
   /**
@@ -3338,7 +3344,7 @@ export interface EventDef {
    */
   label: string;
   /**
-   * Where the case code is in the payload.
+   * Where the case code is in the payload; its business code (`case_code.field`) finds it too.
    */
   case_code_from: string;
   /**

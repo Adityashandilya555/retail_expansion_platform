@@ -3274,6 +3274,20 @@ def test_overview_lists_each_flow_with_starters_and_case_code(held: SimpleNamesp
     )["flows"][0]["starters"] == ["bd L2", '{"initiator":true}']
 
 
+def test_update_flow_names_the_business_code_and_a_rename_keeps_it(held: SimpleNamespace) -> None:
+    """Issue 482."""
+    args = ARGS["update_flow"]
+    refused = call(held, "update_flow", sent("update_flow", args | {"business_code": "site_name"}))
+    assert not refused["ok"] and "two cases could share a code" in json.dumps(refused)
+    held.doc["flows"][0]["unique"] = [{"key": "site", "fields": ["site_name"]}]
+    for given in ({"business_code": "site_name"}, {}):  # left out: kept
+        assert call(held, "update_flow", sent("update_flow", args | given))["ok"]
+        assert held.doc["flows"][0]["case_code"]["field"] == "site_name"
+    assert tools.overview(held.doc)["flows"][0]["business_code"] == "site_name"
+    assert call(held, "update_flow", sent("update_flow", args | {"business_code": ""}))["ok"]
+    assert "field" not in held.doc["flows"][0]["case_code"]
+
+
 def test_overview_shows_a_flows_plural_and_icon_so_a_rename_keeps_them(
     held: SimpleNamespace,
 ) -> None:

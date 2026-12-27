@@ -2,9 +2,9 @@
 // of the departments they lead), with who holds each and for how long, and what they may do: take a
 // free one when the policy names them, reassign (or send back to its group) and release.
 // A fixed route of the shell for whoever leads (`leads`), like People (D19).
-import { Button, Code, Group, Stack } from "@mantine/core";
+import { Button, Group, Stack } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Reassign } from "@zm/blocks";
+import { CaseCode, Reassign } from "@zm/blocks";
 import type { components } from "@zm/api-client";
 import { DataTable, notifyError, notifyInfo, PageHeader } from "@zm/ui";
 import { useState } from "react";
@@ -68,7 +68,7 @@ export function Team() {
         onRetry={() => void team.refetch()}
         emptyText="No open steps to take over or reassign."
         columns={[
-          { key: "case_code", header: "Case", render: (t) => <Code>{t.case_code}</Code>, sortValue: (t) => t.case_code },
+          { key: "case_code", header: "Case", render: (t) => <CaseCode code={t.case_code} business={t.business_code} />, sortValue: (t) => t.case_code },
           { key: "name", header: "Step" },
           { key: "stage", header: "Stage", render: (t) => t.stage ?? "—" },
           { key: "holder", header: "Held by", render: (t) => t.assignee_name ?? "Unassigned", sortValue: (t) => t.assignee_name ?? "" },
