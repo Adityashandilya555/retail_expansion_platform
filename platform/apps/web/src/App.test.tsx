@@ -1238,7 +1238,7 @@ test("a pick in the appearance menu is saved to the server", async () => {
 test("the background behind every page is the client's until a person picks theirs, which is saved", async () => {
   const sent: unknown[] = [];
   signedInApi(
-    { ...sampleUi, client: { ...sampleUi.client, backdrop: "light_rays" } },
+    { ...sampleUi, client: { ...sampleUi.client, backdrop: { kind: "light_rays", speed: "lively" } } },
     {
       "PUT /app/me/preferences": async (r) => {
         sent.push(await r.json());
@@ -1251,12 +1251,12 @@ test("the background behind every page is the client's until a person picks thei
   const drawn = async () => (await screen.findByTestId("app-backdrop")).querySelector(".zk-back")?.getAttribute("data-kind");
   expect(await drawn()).toBe("light_rays");
   await pick("Background: Ripple");
-  await vi.waitFor(() => expect(sent).toEqual([{ backdrop: "ripple" }]));
+  await vi.waitFor(() => expect(sent).toEqual([{ backdrop: { kind: "ripple", speed: "lively" } }]));
   expect(await drawn()).toBe("ripple");
 });
 
 test("a person who picked no background has none, though the client does", async () => {
-  signedInApi({ ...sampleUi, client: { ...sampleUi.client, backdrop: "light_rays" } }, saved({ backdrop: "none" }));
+  signedInApi({ ...sampleUi, client: { ...sampleUi.client, backdrop: { kind: "light_rays" } } }, saved({ backdrop: "none" }));
   renderAt("/app");
   await screen.findByRole("region", { name: "task_inbox" });
   expect(screen.queryByTestId("app-backdrop")).toBeNull();

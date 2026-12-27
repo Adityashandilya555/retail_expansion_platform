@@ -14,12 +14,12 @@ import {
 } from "@mantine/core";
 import { Palette } from "lucide-react";
 import { lazy, Suspense } from "react";
-import { backdropLabel } from "./backdrop";
+import { nameLabel } from "./backdrop";
 import { ACCENTS, type Accent } from "./theme";
 import { useAppearance } from "./ZmProvider";
 
 // their pictures are drawn by the design library: loaded when they are first shown
-export const BackdropSwatches = lazy(() => import("./BackdropSwatches"));
+export const BackdropPicker = lazy(() => import("./BackdropPicker"));
 
 const SCHEMES: { label: string; value: MantineColorScheme }[] = [
   { label: "Light", value: "light" },
@@ -64,7 +64,7 @@ export function AppearanceMenu() {
           <Palette size={18} strokeWidth={1.5} aria-hidden />
         </ActionIcon>
       </Popover.Target>
-      <Popover.Dropdown>
+      <Popover.Dropdown mah="calc(100dvh - 80px)" style={{ overflowY: "auto" }}>
         <Stack gap="sm">
           <Text size="sm" fw={600}>
             Colour scheme
@@ -94,11 +94,11 @@ export function AppearanceMenu() {
           <Text size="sm" fw={600}>
             Background{" "}
             <Text span size="xs" c="dimmed" fw={400}>
-              {backdropLabel(backdrop ?? "none")}
+              {nameLabel(backdrop?.kind ?? "none")}
             </Text>
           </Text>
           <Suspense fallback={<Skeleton height={82} />}>
-            <BackdropSwatches
+            <BackdropPicker
               value={backdrop ?? "none"}
               onChange={(option) => {
                 setBackdrop(option);

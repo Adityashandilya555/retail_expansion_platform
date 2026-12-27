@@ -1,11 +1,7 @@
 // What the dithered background can show: 17 patterns after Magic UI's Dither (MIT), worked out again for a small canvas.
 // Each gives the shade of a dot, 0 (none) to 1 (as dense as it gets), for a place and a time; Backdrop.tsx draws the dots
-// in the ground's own colour. The first nine fill any area, the last eight are pictures that want an empty one.
-export const DITHER_PATTERNS = [
-  "dunes", "waves", "clouds", "ridgeline", "contour", "glow", "aurora", "horizon", "veil",
-  "sunset", "planet", "moonrise", "orbit", "meridian", "eclipse", "corona", "orb",
-] as const;
-export type DitherPattern = (typeof DITHER_PATTERNS)[number];
+// in the ground's own colour.
+import type { DitherPattern } from "../backdrop";
 
 /** The area in pixels and the distance between two dots. */
 export type DitherView = { w: number; h: number; cell: number };

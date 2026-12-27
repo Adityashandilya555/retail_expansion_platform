@@ -1061,10 +1061,8 @@ async def set_theme(body: ThemeIn, ctx: OwnedClient, owner: OwnerCtx) -> DraftOu
     """The client's theme preset, default accent (D19) and default background (D19c); only the keys
     sent change."""
     look = body.model_dump(exclude_unset=True)
-    unset = {"backdrop": "none"}
-    summary = "; ".join(
-        f"{k.title()}: {v or unset.get(k, 'preset default')}" for k, v in look.items()
-    )
+    said = {**look, **({"backdrop": body.backdrop or "none"} if "backdrop" in look else {})}
+    summary = "; ".join(f"{k.title()}: {v or 'preset default'}" for k, v in said.items())
     async with ctx.db.begin() as conn:
         # the patch is built from the locked draft (`apps` may be missing), never a stale copy
         before = await _draft(conn, lock=True)

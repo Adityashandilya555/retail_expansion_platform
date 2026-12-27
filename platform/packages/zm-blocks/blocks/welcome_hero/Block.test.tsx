@@ -150,7 +150,7 @@ test("without the search of people and documents, sites and tasks are still foun
 });
 
 test("while the app has a background behind every page, the hero has no panel and draws none of its own", async () => {
-  drawPage(home({ behind: "ripple" }), { routes, ui: { ...sampleUi, client: { ...sampleUi.client, backdrop: "light_rays" } } });
+  drawPage(home({ behind: "ripple" }), { routes, ui: { ...sampleUi, client: { ...sampleUi.client, backdrop: { kind: "light_rays" } } } });
   const hero = await screen.findByRole("region", { name: "Welcome" });
   await screen.findByRole("heading", { level: 2 });
   expect(hero.className).not.toContain("Paper");

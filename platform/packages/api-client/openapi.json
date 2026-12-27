@@ -1147,6 +1147,111 @@
         "title": "AwayOut",
         "type": "object"
       },
+      "Backdrop": {
+        "additionalProperties": false,
+        "description": "A moving background and how it is drawn, by the design library's names (D19b, D19c).",
+        "properties": {
+          "kind": {
+            "enum": [
+              "flickering_grid",
+              "dither",
+              "light_rays",
+              "ripple",
+              "animated_grid",
+              "interactive_grid"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "scene": {
+            "anyOf": [
+              {
+                "enum": [
+                  "dunes",
+                  "waves",
+                  "clouds",
+                  "ridgeline",
+                  "contour",
+                  "glow",
+                  "aurora",
+                  "horizon",
+                  "veil",
+                  "sunset",
+                  "planet",
+                  "moonrise",
+                  "orbit",
+                  "meridian",
+                  "eclipse",
+                  "corona",
+                  "orb"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`dither` only: what its dots show; null: dunes. Those from sunset on are pictures.",
+            "title": "Scene"
+          },
+          "size": {
+            "anyOf": [
+              {
+                "enum": [
+                  "small",
+                  "medium",
+                  "large"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null: large.",
+            "title": "Size"
+          },
+          "speed": {
+            "anyOf": [
+              {
+                "enum": [
+                  "still",
+                  "slow",
+                  "lively"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null: slow.",
+            "title": "Speed"
+          },
+          "strength": {
+            "anyOf": [
+              {
+                "enum": [
+                  "soft",
+                  "medium",
+                  "strong"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null: medium.",
+            "title": "Strength"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "title": "Backdrop",
+        "type": "object"
+      },
       "BatchOut": {
         "properties": {
           "completed": {
@@ -10554,7 +10659,10 @@
           "backdrop": {
             "anyOf": [
               {
-                "pattern": "^[a-z_]{2,20}$",
+                "$ref": "#/components/schemas/Backdrop"
+              },
+              {
+                "const": "none",
                 "type": "string"
               },
               {
@@ -10617,7 +10725,10 @@
           "backdrop": {
             "anyOf": [
               {
-                "pattern": "^[a-z_]{2,20}$",
+                "$ref": "#/components/schemas/Backdrop"
+              },
+              {
+                "const": "none",
                 "type": "string"
               },
               {
@@ -15145,22 +15256,13 @@
           "backdrop": {
             "anyOf": [
               {
-                "enum": [
-                  "flickering_grid",
-                  "dither",
-                  "light_rays",
-                  "ripple",
-                  "animated_grid",
-                  "interactive_grid"
-                ],
-                "type": "string"
+                "$ref": "#/components/schemas/Backdrop"
               },
               {
                 "type": "null"
               }
             ],
-            "description": "The moving background behind every page (D19c); null = none.",
-            "title": "Backdrop"
+            "description": "The moving background behind every page (D19c); null = none."
           },
           "theme": {
             "anyOf": [
@@ -15316,21 +15418,12 @@
           "backdrop": {
             "anyOf": [
               {
-                "enum": [
-                  "flickering_grid",
-                  "dither",
-                  "light_rays",
-                  "ripple",
-                  "animated_grid",
-                  "interactive_grid"
-                ],
-                "type": "string"
+                "$ref": "#/components/schemas/Backdrop"
               },
               {
                 "type": "null"
               }
-            ],
-            "title": "Backdrop"
+            ]
           },
           "brand": {
             "anyOf": [

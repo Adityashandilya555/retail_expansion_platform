@@ -132,7 +132,7 @@ export function AppFrame({
       <AppShell.Main className="zm-canvas" style={backdrop ? OVER_BACKDROP : undefined}>
         {backdrop && (
           <Suspense fallback={null}>
-            <AppBackdrop kind={backdrop} />
+            <AppBackdrop {...backdrop} />
           </Suspense>
         )}
         {children}

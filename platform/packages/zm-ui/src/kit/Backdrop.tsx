@@ -4,9 +4,9 @@
 // colour; wide ones (rays, rings, squares) in its wash, which words read on however many lie over each other.
 import { useMantineTheme } from "@mantine/core";
 import { useEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
-import { useAppBackdrop, type BackdropKind } from "../backdrop";
+import { useAppBackdrop, type BackdropKind, type DitherPattern } from "../backdrop";
 import { motionOff, useMotionLevel } from "../motion";
-import { type DitherPattern, ditherShade, DOT_MOST, dotAt, noise } from "./dither";
+import { ditherShade, DOT_MOST, dotAt, noise } from "./dither";
 import { useGround } from "./Ground";
 
 export type BackdropSettings = { kind: BackdropKind; /** `dither` only: what its dots show. */ pattern?: DitherPattern; strength?: "soft" | "medium" | "strong"; size?: "small" | "medium" | "large"; speed?: "still" | "slow" | "lively" };

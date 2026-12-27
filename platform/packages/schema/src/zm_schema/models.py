@@ -2388,10 +2388,45 @@ class PageTab(_Model):
     """The tab's name; absent: the region's own ("Tasks")."""
 
 
-Backdrop = Literal[
-    "flickering_grid", "dither", "light_rays", "ripple", "animated_grid", "interactive_grid"
-]
-"""A moving background, by its name in the design library (D19b)."""
+class Backdrop(_Model):
+    """A moving background and how it is drawn, by the design library's names (D19b, D19c)."""
+
+    kind: Literal[
+        "flickering_grid", "dither", "light_rays", "ripple", "animated_grid", "interactive_grid"
+    ]
+    scene: (
+        Literal[
+            "dunes",
+            "waves",
+            "clouds",
+            "ridgeline",
+            "contour",
+            "glow",
+            "aurora",
+            "horizon",
+            "veil",
+            "sunset",
+            "planet",
+            "moonrise",
+            "orbit",
+            "meridian",
+            "eclipse",
+            "corona",
+            "orb",
+        ]
+        | None
+    ) = None
+    """`dither` only: what its dots show; null: dunes. Those from sunset on are pictures."""
+    speed: Literal["still", "slow", "lively"] | None = None
+    """Null: slow."""
+    strength: Literal["soft", "medium", "strong"] | None = None
+    """Null: medium."""
+    size: Literal["small", "medium", "large"] | None = None
+    """Null: large."""
+
+    def __str__(self) -> str:
+        said = self.model_dump(exclude_none=True, exclude={"kind"})
+        return ", ".join([self.kind.replace("_", " "), *(f"{k} {v}" for k, v in said.items())])
 
 
 class Page(_Model):

@@ -2,8 +2,8 @@
 // Apps and blocks import Mantine directly for everything else; this package holds the theme, the
 // provider and the extras Mantine lacks.
 export { AppFrame, type NavItem } from "./AppFrame";
-export { AccentSwatches, AppearanceMenu, BackdropSwatches, accentLabel } from "./AppearanceMenu";
-export { BACKDROPS, backdropLabel, isBackdropChoice, useAppBackdrop, type BackdropChoice, type BackdropKind } from "./backdrop";
+export { AccentSwatches, AppearanceMenu, BackdropPicker, accentLabel } from "./AppearanceMenu";
+export { backdropOf, storedBackdrop, useAppBackdrop, type BackdropChoice, type BackdropPick } from "./backdrop";
 export { AuthCard, SignInForm, notifyError, notifyInfo } from "./SignIn";
 export { dayText, timeText } from "./dates";
 export { DataTable, sortRows, type Column, type Paging, type Selection, type Sort } from "./DataTable";

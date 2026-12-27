@@ -45,6 +45,7 @@ from zm_api.context import (
 )
 from zm_api.errors import Forbidden, NotFound, TooManyRequests, Unauthorized
 from zm_api.registry import Client
+from zm_schema.models import Backdrop
 
 _hasher = PasswordHasher()  # argon2id
 _SPARE = _hasher.hash(secrets.token_urlsafe(16))  # verified against when there's no user
@@ -156,7 +157,7 @@ class Preferences(BaseModel):
 
     color_scheme: Literal["light", "dark", "auto"] | None = None
     accent: str | None = Field(default=None, pattern=r"^[a-z]{2,20}$")
-    backdrop: str | None = Field(default=None, pattern=r"^[a-z_]{2,20}$")
+    backdrop: Backdrop | Literal["none"] | None = None
     """The moving background behind every page (D19c), or `none`; null = the client's."""
     email_notifications: Literal["on", "off"] | None = None
     """`off`: no notification mail (S3-33); the bell still lists them. null: no choice yet (on)."""

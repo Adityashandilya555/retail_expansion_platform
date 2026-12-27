@@ -9,13 +9,13 @@ import "@fontsource-variable/jetbrains-mono";
 import { MantineProvider, localStorageColorSchemeManager, type MantineColorScheme } from "@mantine/core";
 import { Notifications } from "@mantine/notifications";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import { BackdropProvider, isBackdropChoice, type BackdropChoice, type BackdropKind } from "./backdrop";
+import { backdropOf, BackdropProvider, storedBackdrop, type BackdropChoice, type BackdropPick } from "./backdrop";
 import { loadDisplayFont } from "./fonts";
 import { MotionProvider } from "./motion";
 import { type Accent, type MotionLevel, type Preset, createZmTheme, isAccent, presetMotion, presetScheme, resolveAccent, resolvePreset, zmCssVariablesResolver } from "./theme";
 
 /** The client's look as the API sends it (`/auth/workspace`, `GET /app/ui`): preset key, default accent and background. */
-export type ZmClientLook = { theme?: string | null; accent?: string | null; backdrop?: string | null };
+export type ZmClientLook = { theme?: string | null; accent?: string | null; backdrop?: { kind: string } | null };
 
 /** A look tried on for a preview (S3-42): it wins over the client's look, the person's own accent
  * and their scheme while set, and is never stored. */
@@ -63,7 +63,7 @@ type Appearance = {
   preset: Preset;
   setAccent: (accent: Accent) => void;
   /** What moves behind every page; null: nothing. */
-  backdrop: BackdropKind | null;
+  backdrop: BackdropPick | null;
   setBackdrop: (choice: BackdropChoice) => void;
   onAppearanceChange?: (change: AppearanceChange) => void;
 };
@@ -175,14 +175,16 @@ export function ZmProvider({
   );
   const setBackdrop = useCallback(
     (next: BackdropChoice) => {
-      setStored((was) => ({ ...was, backdrop: next }));
-      store(backdropStorageKey(userId), next);
+      const backdrop = JSON.stringify(next);
+      setStored((was) => ({ ...was, backdrop }));
+      store(backdropStorageKey(userId), backdrop);
     },
     [userId],
   );
-  // a name this build doesn't know counts as no pick
-  const choice = [stored.backdrop, client?.backdrop].find(isBackdropChoice) ?? "none";
-  const backdrop = choice === "none" ? null : choice;
+  const backdrop = useMemo(() => {
+    const choice = storedBackdrop(stored.backdrop) ?? backdropOf(client?.backdrop);
+    return choice === "none" ? null : choice;
+  }, [stored.backdrop, client?.backdrop]);
 
   const theme = useMemo(() => createZmTheme({ preset, accent, motion }), [preset, accent, motion]);
   const appearance = useMemo(

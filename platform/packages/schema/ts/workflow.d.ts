@@ -2931,10 +2931,52 @@ export interface Apps {
    * The moving background behind every page, until a person picks another (D19c); absent: the
    * look's own canvas. Left out of a dump when unset, so a release without it keeps its digest.
    */
-  backdrop?: ("flickering_grid" | "dither" | "light_rays" | "ripple" | "animated_grid" | "interactive_grid") | null;
+  backdrop?: Backdrop | null;
   nav?: NavItem[];
   pages?: Page[];
   brand?: Brand;
+}
+/**
+ * A moving background and how it is drawn, by the design library's names (D19b, D19c).
+ */
+export interface Backdrop {
+  kind: "flickering_grid" | "dither" | "light_rays" | "ripple" | "animated_grid" | "interactive_grid";
+  /**
+   * `dither` only: what its dots show; null: dunes. Those from sunset on are pictures.
+   */
+  scene?:
+    | (
+        | "dunes"
+        | "waves"
+        | "clouds"
+        | "ridgeline"
+        | "contour"
+        | "glow"
+        | "aurora"
+        | "horizon"
+        | "veil"
+        | "sunset"
+        | "planet"
+        | "moonrise"
+        | "orbit"
+        | "meridian"
+        | "eclipse"
+        | "corona"
+        | "orb"
+      )
+    | null;
+  /**
+   * Null: slow.
+   */
+  speed?: ("still" | "slow" | "lively") | null;
+  /**
+   * Null: medium.
+   */
+  strength?: ("soft" | "medium" | "strong") | null;
+  /**
+   * Null: large.
+   */
+  size?: ("small" | "medium" | "large") | null;
 }
 export interface NavItem {
   page: string;

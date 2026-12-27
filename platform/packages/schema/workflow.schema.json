@@ -465,15 +465,7 @@
         "backdrop": {
           "anyOf": [
             {
-              "enum": [
-                "flickering_grid",
-                "dither",
-                "light_rays",
-                "ripple",
-                "animated_grid",
-                "interactive_grid"
-              ],
-              "type": "string"
+              "$ref": "#/$defs/Backdrop"
             },
             {
               "type": "null"
@@ -625,6 +617,110 @@
         "ask"
       ],
       "title": "AskEmpty",
+      "type": "object"
+    },
+    "Backdrop": {
+      "additionalProperties": false,
+      "description": "A moving background and how it is drawn, by the design library's names (D19b, D19c).",
+      "properties": {
+        "kind": {
+          "enum": [
+            "flickering_grid",
+            "dither",
+            "light_rays",
+            "ripple",
+            "animated_grid",
+            "interactive_grid"
+          ],
+          "type": "string"
+        },
+        "scene": {
+          "anyOf": [
+            {
+              "enum": [
+                "dunes",
+                "waves",
+                "clouds",
+                "ridgeline",
+                "contour",
+                "glow",
+                "aurora",
+                "horizon",
+                "veil",
+                "sunset",
+                "planet",
+                "moonrise",
+                "orbit",
+                "meridian",
+                "eclipse",
+                "corona",
+                "orb"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "`dither` only: what its dots show; null: dunes. Those from sunset on are pictures."
+        },
+        "speed": {
+          "anyOf": [
+            {
+              "enum": [
+                "still",
+                "slow",
+                "lively"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Null: slow."
+        },
+        "strength": {
+          "anyOf": [
+            {
+              "enum": [
+                "soft",
+                "medium",
+                "strong"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Null: medium."
+        },
+        "size": {
+          "anyOf": [
+            {
+              "enum": [
+                "small",
+                "medium",
+                "large"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Null: large."
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "title": "Backdrop",
       "type": "object"
     },
     "BlockRef": {

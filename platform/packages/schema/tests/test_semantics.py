@@ -1,11 +1,12 @@
 import copy
 import json
-from typing import Any, get_args
+from pathlib import Path
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
 
-from zm_schema import WorkflowV1, catalogue, group_id, validate
+from zm_schema import WorkflowV1, group_id, validate
 from zm_schema.approvals import task_sla
 from zm_schema.models import Backdrop, Sla, Task
 from zm_schema.semantics import breaches, roles_used, sla_at
@@ -1266,8 +1267,12 @@ def test_a_plan_is_a_date_of_a_count(two_flows: dict[str, Any]) -> None:
 
 
 def test_the_apps_backdrops_are_the_design_librarys() -> None:
-    hero = max(catalogue.load()["blocks"]["welcome_hero"].values(), key=lambda m: m["version"])
-    assert list(get_args(Backdrop)) == hero["props"]["properties"]["behind"]["enum"]
+    library = Path(__file__).parents[2] / "zm-blocks/library/library.schema.json"
+    names = json.loads(library.read_text())["$defs"]["background"]["properties"]
+    ours = Backdrop.model_json_schema()["properties"]
+    assert ours.pop("kind")["enum"] == names.pop("kind")["enum"]
+    names = {"scene" if k == "pattern" else k: v["enum"] for k, v in names.items() if k != "block"}
+    assert {k: v["anyOf"][0]["enum"] for k, v in ours.items()} == names
 
 
 def test_a_count_names_a_reason_and_a_value_its_flow_has(two_flows: dict[str, Any]) -> None:

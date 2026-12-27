@@ -1,4 +1,4 @@
-import { BackdropProvider, type BackdropKind } from "./backdrop";
+import { BACKDROP_DEFAULTS, BackdropProvider, type BackdropPick } from "./backdrop";
 import { Backdrop } from "./kit/Backdrop";
 import { Ground } from "./kit/Ground";
 
@@ -6,7 +6,8 @@ const FADE = "linear-gradient(to bottom, black 20%, transparent 92%)";
 
 /** The app's moving background: the size of the window's main part, where it stays while the page scrolls over it, and
  * fading downwards, so the words lower down read on the look's own canvas. */
-export default function AppBackdrop({ kind }: { kind: BackdropKind }) {
+export default function AppBackdrop(pick: BackdropPick) {
+  const { scene, ...set } = { ...BACKDROP_DEFAULTS, ...pick };
   return (
     <Ground
       aria-hidden
@@ -24,7 +25,7 @@ export default function AppBackdrop({ kind }: { kind: BackdropKind }) {
       }}
     >
       <BackdropProvider value={null}>
-        <Backdrop key={kind} kind={kind} size="large" />
+        <Backdrop {...set} pattern={scene} />
       </BackdropProvider>
     </Ground>
   );

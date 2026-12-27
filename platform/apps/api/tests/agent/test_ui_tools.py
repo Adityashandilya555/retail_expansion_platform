@@ -249,14 +249,14 @@ def test_an_outside_assistant_puts_home_together_from_the_library(
     ops = [
         *({"tool": "remove_block", "args": {"page": "home", "region": r, "index": 0}}
           for r in ("hero", "main", "main", "aside")),
-        {"tool": "set_backdrop", "args": {"kind": "light_rays"}},
+        {"tool": "set_backdrop", "args": {"backdrop": {"kind": "light_rays"}}},
         *({"tool": "place_block", "args": {"page": "home", "region": r, "block": b, "props": p}}
           for r, blocks in home.items() for b, p in blocks),
     ]  # fmt: skip
     sha256 = ask("get_page", {"page": "home"})["draft_sha256"]
     ask("apply_batch", {"draft_sha256": sha256, "label": "A new Home", "ops": ops})
     drawn = page(held.doc, "home")
-    assert held.doc["apps"]["backdrop"] == "light_rays"
+    assert held.doc["apps"]["backdrop"] == {"kind": "light_rays"}
     for region, blocks in home.items():
         assert [(b["block"], b["props"]) for b in drawn["regions"][region]] == blocks
     assert [c["tool"] for c in held.log] == ["mcp:apply_batch"]  # one change, one undo

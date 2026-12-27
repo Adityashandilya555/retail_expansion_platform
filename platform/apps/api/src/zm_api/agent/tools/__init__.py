@@ -493,7 +493,7 @@ class KpiScopeIn(_Edit):
 
 
 class BackdropIn(_Edit):
-    kind: Backdrop | None
+    backdrop: Backdrop | None
     """Null: none, the look's own canvas."""
 
 
@@ -2833,7 +2833,8 @@ def set_kpi_scope(doc: Doc, a: KpiScopeIn) -> Patch:
 
 
 def set_backdrop(doc: Doc, a: BackdropIn) -> Patch:
-    return _set("/apps", doc["apps"], {"backdrop": a.kind})
+    chosen = a.backdrop and a.backdrop.model_dump(exclude_none=True)
+    return _set("/apps", doc["apps"], {"backdrop": chosen})
 
 
 def set_matrix_check(doc: Doc, a: MatrixCheckIn) -> Patch:
@@ -6283,12 +6284,12 @@ TOOLS: dict[str, Tool] = {
         strict=False,
     ),
     "set_backdrop": Tool(
-        "Set the one moving background behind every page of the client's app, by its name in the"
-        " design library. Each person may pick another, or none, in the appearance menu. While"
-        " there is one, blocks don't draw their own (`behind`).",
+        "Set the one moving background behind every page of the client's app, and its speed,"
+        " strength and size, by the design library's names. Each person may pick another, or none,"
+        " in the appearance menu. While there is one, blocks don't draw their own (`behind`).",
         BackdropIn,
         edit=set_backdrop,
-        summary=lambda a: f"Background: {(a.kind or 'none').replace('_', ' ')}",
+        summary=lambda a: f"Background: {a.backdrop or 'none'}",
         strict=False,
     ),
     "set_missing_values_check": Tool(
