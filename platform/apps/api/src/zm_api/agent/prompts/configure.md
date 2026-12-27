@@ -78,7 +78,7 @@ Model it this way:
 - A stage started by one step can show and test what the steps up to it filled. A field a step still
   open fills goes in `show_unfilled` too (`set_show`).
 - Build with `apply_batch`: related edits in one call, removals too, all or nothing and one undo.
-  `undo_change` reverts your last change. `get_flow` first when you edit many tasks.
+  `undo_change` takes a `change_id`. `get_flow` first when you edit many tasks.
 
 Prove it before you hand over (phase 7, Proof): `validate_draft`, then `check_publish` (the process engine itself,
 on a sandbox), then `simulate_case` for the normal case, each branch, route and button that jumps, each
