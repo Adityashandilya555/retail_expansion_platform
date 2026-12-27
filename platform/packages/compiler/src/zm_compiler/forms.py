@@ -7,9 +7,18 @@ from typing import Any
 
 from zm_compiler.release import FormSpec
 from zm_schema import picks
+from zm_schema.conditions import reads_today
 from zm_schema.countries import INDIA, address_rules
 from zm_schema.forms import percent_checks
-from zm_schema.models import FieldDef, Form, ListSource, Outcome, WorkflowV1
+from zm_schema.models import (
+    DEFAULT_TIMEZONE,
+    Calendar,
+    FieldDef,
+    Form,
+    ListSource,
+    Outcome,
+    WorkflowV1,
+)
 from zm_schema.semantics import many_files
 
 DIALECT = "https://json-schema.org/draft/2020-12/schema"
@@ -43,7 +52,9 @@ def _postal(country: str) -> dict[str, Any]:
     return s
 
 
-def field_schema(key: str, f: FieldDef, country: str = "IN") -> dict[str, Any] | None:
+def field_schema(
+    key: str, f: FieldDef, country: str = "IN", zone: str = DEFAULT_TIMEZONE
+) -> dict[str, Any] | None:
     """JSON Schema for one field value; `None` for display-only fields (`info`)."""
     opts = [o.id for o in f.options or []]
     t = f.type
@@ -192,6 +203,8 @@ def field_schema(key: str, f: FieldDef, country: str = "IN") -> dict[str, Any] |
     ):
         if rule is not None:
             s[f"x-zm-{name}"] = rule.model_dump(mode="json", by_alias=True, exclude_none=True)
+            if reads_today(rule):  # issue 497: whose today; unset, the spec is as before
+                s["x-zm-timezone"] = zone
     if f.pick_from is not None:  # as written: one entry, or a list (issue 508)
         found = [e.model_dump(mode="json", exclude_none=True) for e in picks.entries(f.pick_from)]
         s["x-zm-pick-from"] = found if isinstance(f.pick_from, list) else found[0]
@@ -214,10 +227,14 @@ def lookup_source(f: FieldDef) -> str:
     return f"list:{src.list}" if isinstance(src, ListSource) else f"flow:{src.flow}"  # type: ignore[union-attr]
 
 
-def _layout(form: Form | None) -> list[dict[str, Any]]:
+def _layout(form: Form | None, zone: str) -> list[dict[str, Any]]:
     if form is None:
         return []
-    return [s.model_dump(mode="json", by_alias=True, exclude_none=True) for s in form.sections]
+    out = [s.model_dump(mode="json", by_alias=True, exclude_none=True) for s in form.sections]
+    for made, s in zip(out, form.sections, strict=True):
+        if any(r is not None and reads_today(r) for r in (s.visible_if, s.required_if)):
+            made["timezone"] = zone  # issue 497, as a field's `x-zm-timezone`
+    return out
 
 
 def build_form(
@@ -233,6 +250,7 @@ def build_form(
     required: list[str] = []
     info: dict[str, Any] = {}  # S3-55: guidance the form shows, with no value
     country = wf.org.locale.country if wf.org.locale else "IN"
+    zone = (wf.org.calendar or Calendar()).timezone
     if form is not None:
         for section in form.sections:
             for row in section.rows:
@@ -240,7 +258,7 @@ def build_form(
                     f = wf.fields[cell.field]
                     if f.hidden or cell.field in props:
                         continue
-                    s = field_schema(cell.field, f, country)
+                    s = field_schema(cell.field, f, country, zone)
                     if s is None:
                         info[cell.field] = {"title": f.label} | (
                             {"description": f.help} if f.help else {}
@@ -249,6 +267,8 @@ def build_form(
                             info[cell.field]["visible_if"] = f.visible_if.model_dump(
                                 mode="json", by_alias=True, exclude_none=True
                             )
+                            if reads_today(f.visible_if):
+                                info[cell.field]["timezone"] = zone
                         continue
                     props[cell.field] = s
                     if f.required and f.type != "computed":
@@ -286,7 +306,7 @@ def build_form(
             }
     schema["required"] = required
     schema["additionalProperties"] = False
-    layout = _layout(form)
+    layout = _layout(form, zone)
     schema["x-zm-layout"] = layout
     if show:
         schema["x-zm-show"] = list(show)

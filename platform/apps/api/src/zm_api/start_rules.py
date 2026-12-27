@@ -19,7 +19,8 @@ from zm_api import cases, tasks
 from zm_api.context import ClientContext
 from zm_api.errors import Conflict, Forbidden, NotFound
 from zm_compiler import process_key, start_message
-from zm_schema.conditions import evaluate
+from zm_schema.conditions import evaluate, today_in
+from zm_schema.locale import timezone_of
 from zm_schema.models import Condition
 from zm_schema.semantics import broadcast_message
 
@@ -96,7 +97,12 @@ def holds(rule: Mapping[str, Any], workflow: Mapping[str, Any], values: Mapping[
         return True
     types = {k: f.get("type", "text") for k, f in (workflow.get("fields") or {}).items()}
     try:
-        return evaluate(TypeAdapter(Condition).validate_python(when), values, types)
+        return evaluate(
+            TypeAdapter(Condition).validate_python(when),
+            values,
+            types,
+            today=today_in(timezone_of(workflow)),
+        )
     except (ValueError, TypeError):  # a rule the release can't read offers nothing
         _log.warning("start rule %s: its `when` can't be evaluated", rule.get("key"))
         return False

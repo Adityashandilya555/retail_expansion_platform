@@ -10,7 +10,14 @@ from unittest.mock import patch
 import pytest
 
 from zm_schema import WorkflowV1, validate
-from zm_schema.forms import _bound, limits_from, misfits, pattern_problem, submission_errors
+from zm_schema.forms import (
+    _bound,
+    hidden_fields,
+    limits_from,
+    misfits,
+    pattern_problem,
+    submission_errors,
+)
 from zm_schema.semantics import limit_warnings, must_be_warnings
 
 WF = json.loads(
@@ -397,3 +404,40 @@ def test_misfits_are_the_values_a_field_no_longer_takes() -> None:
     }
     assert misfits(schema, {"n": "5", "o": "b"}) == {"n", "o"}
     assert misfits(schema, {"n": 5}) == set()
+
+
+def test_a_form_rule_reads_today_in_the_clients_timezone() -> None:
+    """Issue 497: validate.test.ts asserts the same moments. An answer read again later is read as
+    of when it was sent (`now`)."""
+    soon = {"field": "expiry", "op": "before", "value": "P30D"}
+    schema = {
+        "type": "object",
+        "properties": {
+            "expiry": {"type": "string", "x-zm-type": "date"},
+            "renewal": {
+                "type": "string",
+                "x-zm-type": "text",
+                "x-zm-visible-if": soon,
+                "x-zm-timezone": "Asia/Kolkata",
+            },
+            "note": {"type": "string", "x-zm-type": "text"},
+        },
+        "x-zm-layout": [
+            {
+                "key": "n",
+                "title": "N",
+                "rows": [[{"field": "note"}]],
+                "visible_if": {**soon, "value": "today"},
+                "timezone": "America/New_York",
+            }
+        ],
+    }
+
+    def hidden(expiry: str, now: str) -> set[str]:
+        return hidden_fields(schema, {"expiry": expiry}, datetime.fromisoformat(now))
+
+    assert hidden("2026-12-31", "2026-12-01T18:29:59Z") == {"note", "renewal"}
+    assert hidden("2026-12-31", "2026-12-01T18:30:00Z") == {"note"}
+    assert "note" in hidden("2026-12-01", "2026-12-02T04:59:59Z")
+    assert "note" not in hidden("2026-12-01", "2026-12-02T05:00:00Z")
+    assert hidden_fields(schema, {"expiry": "2000-01-01"}) == set()  # now: long past

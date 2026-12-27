@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { ajv, formErrors, type FormSchema } from "./validate";
+import { ajv, formErrors, hiddenFields, type FormSchema } from "./validate";
 
 // Shared with the API: packages/schema/tests/test_form_fixtures.py runs the same cases (#28).
 type Case = { name: string; values: Record<string, unknown>; paths: string[]; messages?: Record<string, string> };
@@ -96,4 +96,28 @@ test("issue 339: a form with x-zm-unit compiles in strict mode and validates the
   expect(formErrors(schema, { carpet_area: 1200 })).toEqual([]);
   expect(formErrors(schema, { carpet_area: "1,200 sq ft" }).map((e) => e.path)).toEqual(["/carpet_area"]);
   expect(formErrors(schema, { carpet_area: 100 }).map((e) => e.path)).toEqual(["/carpet_area"]);
+});
+
+// issue 497: the client's day, whatever the browser's own zone; test_form_rules.py asserts the same moments
+test("a form rule reads today in the client's timezone, at the moment it is asked", () => {
+  const soon = { field: "expiry", op: "before", value: "P30D" };
+  const schema: FormSchema = {
+    type: "object",
+    properties: {
+      expiry: { type: "string", "x-zm-type": "date" },
+      renewal: { type: "string", "x-zm-type": "text", "x-zm-visible-if": soon, "x-zm-required-if": soon, "x-zm-timezone": "Asia/Kolkata" },
+      note: { type: "string", "x-zm-type": "text" },
+    },
+    "x-zm-layout": [{ key: "n", title: "N", rows: [[{ field: "note" }]], visible_if: { ...soon, value: "today" }, timezone: "America/New_York" }],
+  };
+  const before = new Date("2026-12-01T18:29:59Z"); // 23:59:59 on 1 December in Kolkata
+  const after = new Date("2026-12-01T18:30:00Z");
+  const values = { expiry: "2026-12-31" }; // 30 days from 1 December
+  expect([...hiddenFields(schema, values, before)].sort()).toEqual(["note", "renewal"]);
+  expect([...hiddenFields(schema, values, after)]).toEqual(["note"]);
+  expect(formErrors(schema, values, before)).toEqual([]);
+  expect(formErrors(schema, values, after)).toEqual([{ path: "/renewal", message: "Required" }]);
+  const late = { expiry: "2026-12-01" };
+  expect(hiddenFields(schema, late, new Date("2026-12-02T04:59:59Z")).has("note")).toBe(true); // still 1 December in New York
+  expect(hiddenFields(schema, late, new Date("2026-12-02T05:00:00Z")).has("note")).toBe(false);
 });

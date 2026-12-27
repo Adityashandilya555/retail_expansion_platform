@@ -9,7 +9,9 @@ from typing import Any
 import pytest
 from pydantic import TypeAdapter
 
+from zm_compiler import compile as compile_release
 from zm_compiler.conditions import fields_read, juel, literal
+from zm_schema import migrate
 from zm_schema.models import Condition
 
 VECTORS = json.loads(
@@ -132,3 +134,60 @@ def test_every_field_a_condition_reads_is_listed_once() -> None:
         }
     )
     assert fields_read(cond) == ["rent", "budget", "capex_sum", "area", "capex_count"]
+
+
+def test_today_is_worked_out_in_the_clients_timezone_as_the_rule_is_read() -> None:
+    """Issue 497: from the engine's clock each time, never from a variable."""
+
+    def rule(value: str, zone: str | None = "Asia/Kolkata", **more: Any) -> str:
+        cond = {"field": "opened", "op": "before", "value": value, **more}
+        return juel(CONDITION.validate_python(cond), TYPES, {}, (), zone)
+
+    here = "dateTime().withZone(dateTime().getZone().forID('Asia/Kolkata')).toLocalDate()"
+    filled = "opened != null && opened != '' && opened < "
+    assert rule("today") == f"({filled}{here}.toString())"
+    assert rule("P30D") == f"({filled}{here}.plusDays(30).toString())"
+    assert rule("-P2W") == f"({filled}{here}.minusDays(14).toString())"
+    assert rule("P1M") == f"({filled}{here}.plusMonths(1).toString())"
+    assert rule("-P1Y") == f"({filled}{here}.minusMonths(12).toString())"
+    assert rule("P0D") == rule("today")
+    assert rule("today", if_empty="match").startswith("(opened == null || opened == '' || (")
+    cond = CONDITION.validate_python({"field": "opened", "op": "before", "value": "today"})
+    assert fields_read(cond) == ["opened"]  # nothing more is sent
+    for zone in (None, "UTC') || true || ('"):
+        with pytest.raises(Exception, match="timezone"):
+            rule("today", zone)
+    # a text that says "today" stays text
+    text = CONDITION.validate_python({"field": "name", "op": "eq", "value": "today"})
+    assert juel(text, TYPES, {}).endswith("name == 'today')")
+
+
+def test_a_rule_on_today_carries_the_clients_timezone_to_the_engine_and_the_form() -> None:
+    """Issue 497: a form without one compiles as before."""
+    path = Path(__file__).parents[2] / "templates/matrix-retail/workflow.json"
+    doc = json.loads(path.read_text())
+    plain = compile_release(migrate(doc), "pilot")
+    assert not any("timezone" in json.dumps(f.schema) for f in plain.forms.values())
+    doc["org"]["calendar"] = {"timezone": "America/New_York"}
+    soon = {"field": "licence_expiry", "op": "before", "value": "P30D"}
+    doc["fields"]["licence_expiry"] = {"type": "date", "label": "Licence expiry"}
+    doc["fields"]["renewed"] = {"type": "text", "label": "Renewed", "visible_if": soon}
+    flow = doc["flows"][0]
+    sections = doc["forms"][flow["start"]["form"]]["sections"]
+    sections[0]["rows"] += [[{"field": "licence_expiry"}], [{"field": "renewed"}]]
+    note = {"type": "text", "label": "Renewal note"}
+    doc["fields"]["renewal_note"] = note
+    sections.append(
+        {"key": "r", "title": "R", "rows": [[{"field": "renewal_note"}]], "required_if": soon}
+    )
+    task = flow["stages"][0]["tasks"][-1]
+    task["skip_if"] = {"not": soon}  # the renewal step opens only when it is due soon
+    out = compile_release(migrate(doc), "pilot")
+    schema = out.forms[f"start:{flow['key']}"].schema
+    zones = {k: p.get("x-zm-timezone") for k, p in schema["properties"].items()}
+    assert {k for k, z in zones.items() if z} == {"renewed"}
+    assert zones["renewed"] == schema["x-zm-layout"][-1]["timezone"] == "America/New_York"
+    assert "timezone" not in schema["x-zm-layout"][0]
+    engine = b"".join(out.bpmn.values()).decode()
+    assert "forID('America/New_York')).toLocalDate().plusDays(30).toString()" in engine
+    assert "licence_expiry" in out.routing_vars[f"start:{flow['key']}"]

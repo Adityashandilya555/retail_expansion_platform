@@ -544,7 +544,9 @@ class FieldCondition(_Model):
     value: Number | StrictStr | list[Number] | list[StrictStr] | FieldRef | None = None
     """A literal, a list (`between`: [low, high]; `in`, `not_in`, `contains_any`,
     `contains_all`: option ids) or `{field}`, a field of its kind: a number, a date, a text (`eq`,
-    `ne`) or a select with the same options (`eq`, `ne`); absent for the `is_*` ops."""
+    `ne`) or a select with the same options (`eq`, `ne`); absent for the `is_*` ops. A date's
+    literal is YYYY-MM-DD, or `today` or an offset from it (`P30D`, `-P1M`) in the client's
+    timezone (issue 497)."""
     if_empty: Emptiness | AskEmpty | None = None
     """What a comparison answers when a field it reads is empty (issue 492): `no_match` (null
     too, but then the draft warns when the field may be empty), `match`, or `{ask}`: a person

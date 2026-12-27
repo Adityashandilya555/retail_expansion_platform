@@ -177,7 +177,9 @@ export interface FieldCondition {
   /**
    * A literal, a list (`between`: [low, high]; `in`, `not_in`, `contains_any`,
    * `contains_all`: option ids) or `{field}`, a field of its kind: a number, a date, a text (`eq`,
-   * `ne`) or a select with the same options (`eq`, `ne`); absent for the `is_*` ops.
+   * `ne`) or a select with the same options (`eq`, `ne`); absent for the `is_*` ops. A date's
+   * literal is YYYY-MM-DD, or `today` or an offset from it (`P30D`, `-P1M`) in the client's
+   * timezone (issue 497).
    */
   value?: number | string | number[] | string[] | FieldRef | null;
   /**

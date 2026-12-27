@@ -1,6 +1,7 @@
 import { expect, test } from "vitest";
 import vectors from "../../schema/tests/condition_vectors.json";
-import { evaluate, type Condition } from "./conditions";
+import today from "../../schema/tests/today_vectors.json";
+import { dayFrom, evaluate, todayIn, type Condition } from "./conditions";
 
 // The same vectors run through zm_schema.conditions.evaluate (test_conditions.py) and the engine (test_deploy.py).
 type Vector = { name: string; condition: Condition; values: Record<string, unknown>; expected: boolean };
@@ -33,4 +34,14 @@ test.each(vectors.vectors as Vector[])("$name", ({ condition, values, expected }
 
 test("a legacy rule runs only in the engine", () => {
   expect(() => evaluate({ legacy: "a > 1" }, {}, {})).toThrow(/legacy/);
+});
+
+// issue 497: test_conditions.py holds the API to the same moments
+test.each(today.vectors as (Vector & { now: string; zone: string })[])("today: $name", ({ now, zone, condition, values, expected }) => {
+  expect(evaluate(condition, values, { expiry: "date" }, {}, todayIn(zone, new Date(now)))).toBe(expected);
+});
+
+test("a rule on today is never answered without the date, and a calendar date is no offset", () => {
+  expect(() => evaluate({ field: "expiry", op: "before", value: "today" }, { expiry: "2026-01-01" }, { expiry: "date" })).toThrow(/today/);
+  expect(dayFrom("2026-01-01", "2026-12-26")).toBeNull();
 });
