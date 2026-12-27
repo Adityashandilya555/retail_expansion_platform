@@ -3124,7 +3124,7 @@ async def _submit(
     bosses = await field_managers(ctx, flow, merged) if flow else {}  # issue 256: 422 first
     accepting = await _clashes_to_accept(ctx, view, outcome, clash_reason)
     async with ctx.db.connect() as conn:
-        asked = view.form["schema"].get("properties", {})
+        asked = as_decided(view, outcome)[0].form["schema"].get("properties", {})
         merged = await follow(conn, view.case, key, merged, view.release, asked)
 
     try:
@@ -3455,6 +3455,21 @@ async def step_documents(
     )
 
 
+def as_decided(view: TaskView, outcome: str | None) -> tuple[TaskView, set[str]]:
+    """The step as its sender's decision leaves it, and the fields that go: an approver who doesn't
+    approve fills in nothing of their form (issue 505), so nothing checks, reads, computes or clears
+    a field of it, and what the case holds stays."""
+    form = view.form
+    unasked = form_rules.unasked_fields(form["schema"], {f"{view.form_key}_outcome": outcome})
+    if not unasked:
+        return view, unasked
+    schema = {k: v for k, v in form["schema"].items() if k != "x-zm-asked-for"}
+    schema["properties"] = {k: v for k, v in schema["properties"].items() if k not in unasked}
+    schema["required"] = [k for k in schema.get("required", []) if k not in unasked]
+    schema["x-zm-layout"] = []
+    return replace(view, form={**form, "schema": schema, "layout": []}), unasked
+
+
 async def check(
     ctx: ClientContext,
     view: TaskView,
@@ -3470,6 +3485,8 @@ async def check(
     ones, outcome, comment, the document keys it uploads)`; 422 when it doesn't fit. `only`: a
     colleague's partial answer (issue 554), checked on those fields alone (`_validate`)."""
     key = view.form_key
+    view, unasked = as_decided(view, outcome)
+    values = {k: v for k, v in values.items() if k not in unasked}
     merged = without_computed(view.release.forms[key], values)
     unsure = view.hidden | each_filled(view.release.workflow, view.form_key)
     reads = read_elsewhere(view.form) - unsure
@@ -3487,9 +3504,7 @@ async def check(
     # the fills first (S3-56 review): a rule over a filled field, and a filled field a rule
     # shows, read the filled value; a field its rule hides is then cleared (issue 221)
     merged = await filled(ctx, view.release.workflow, view.form, merged, view.case.id)
-    # issue 505: an approver who doesn't approve fills in nothing, and what the case holds stays
-    unasked = form_rules.unasked_fields(view.form["schema"], merged)
-    hidden = form_rules.hidden_fields(view.form["schema"], merged) - unasked
+    hidden = form_rules.hidden_fields(view.form["schema"], merged)
     merged = _shown(view.form, merged)
     uploads = _document_keys(view.form, merged)
     documents = await step_documents(ctx, view, user_id, uploads)
@@ -3525,7 +3540,7 @@ async def check(
     )
     # null, not left out: an earlier form's value of it must not drive a route
     merged |= dict.fromkeys(hidden & view.form["schema"].get("properties", {}).keys())
-    return {k: v for k, v in merged.items() if k not in unasked}, outcome, comment, uploads
+    return merged, outcome, comment, uploads
 
 
 def _claimed(e: ApiError) -> bool:

@@ -90,8 +90,14 @@ def test_not_inside_a_for_each() -> None:
     assert error.path.endswith("approval.chain[0].form") and "for-each" in error.message
 
 
-def test_an_approver_must_see_what_their_form_requires() -> None:
-    doc = draft(stage("a", approved(link(form="loi"))))
+@pytest.mark.parametrize("who", [LEGAL, LEGAL | {"region_from": "zone"}])
+def test_an_approver_must_see_what_their_form_requires(who: dict[str, Any]) -> None:
+    doc = draft(stage("a", approved(link(who, form="loi"))))
+    doc["org"]["regions"] = [{"key": "west", "name": "West"}]
+    options = [{"id": "west", "label": "West"}]
+    zone = {"type": "select", "label": "Zone", "required": True, "options": options}
+    doc["fields"]["zone"] = zone
+    doc["forms"]["start"]["sections"][0]["rows"].append([{"field": "zone"}])
     doc["fields"]["loi_no"]["required"] = True
     doc["forms"]["loi"]["sections"][0]["visible_to"] = ["proj"]
     [error] = validate(doc)

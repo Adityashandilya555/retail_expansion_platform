@@ -3530,6 +3530,8 @@ def semantic_errors(
             elif isinstance(a, DeptLevel):
                 above = sorted(levels.get(a.department, set())) if a.or_above else [a.level]
                 check_fillers(step.form, [{a.department: n} for n in above if n >= a.level])
+            elif isinstance(a, RegionApprover):
+                check_fillers(step.form, [{a.department: a.level}])
             elif isinstance(a, FieldApprover):
                 who = FieldPerformer(from_field=a.from_field)
                 check_fillers(step.form, fillers(who, picker, starters))
@@ -3738,8 +3740,15 @@ def semantic_errors(
             for i, u in enumerate(flow.stages)
             if isinstance(u, SubflowUse) and u.use in doc.subflows
         }
-        filling: list[tuple[int, str, str, Place]] = []
+        filling: list[tuple[tuple[int, str, str, Place], bool]] = []
+        """Where one is filled, and whether the step's own approval comes after."""
         approvals: list[tuple[int, str, str, Place]] = []
+
+        def last_form(t: Task) -> set[str]:
+            """Issue 505: what the step's last approver fills in: nobody of its chain is left."""
+            form = t.approval.chain[-1].form if t.approval else None
+            return form_fields.get(form or "", set())
+
         for i, st in placed(flow):
             for item, path, place in stage_items(st.tasks, "tasks", Place(("tasks",))):
                 got: set[str] = set()
@@ -3753,22 +3762,26 @@ def semantic_errors(
                     got = fills_of(item)
                     if item.approval:
                         approvals.append((i, st.key, path, place))
+                    if last_form(item) & set(wanted):
+                        filling.append(((i, st.key, path, place), False))
                 if got & set(wanted):
-                    filling.append((i, st.key, path, place))
+                    filling.append(((i, st.key, path, place), True))
             for t, path, place in watch_steps(st, ""):  # at any moment of the stage
                 if fills_of(t) & set(wanted):
-                    filling.append((i, st.key, path, place))
+                    filling.append(((i, st.key, path, place), not last_form(t) & set(wanted)))
                     if t.approval:
                         approvals.append((i, st.key, path, place))
 
-        def follows(a: tuple[int, str, str, Place], f: tuple[int, str, str, Place]) -> bool:
+        def follows(
+            a: tuple[int, str, str, Place], f: tuple[int, str, str, Place], own: bool
+        ) -> bool:
             if a[0] != f[0]:
                 return flow.stages[f[0]].key in ancestors_ended(outer, flow.stages[a[0]].key, ())
             if a[1] != f[1]:
                 return f[1] in ancestors_ended(inner.get(a[0], {}), a[1], ())
-            return a[2] == f[2] or comes_after(a[2], a[3], f[2], f[3])
+            return own if a[2] == f[2] else comes_after(a[2], a[3], f[2], f[3])
 
-        return not approvals or any(not any(follows(a, f) for a in approvals) for f in filling)
+        return not approvals or any(not any(follows(a, *f) for a in approvals) for f in filling)
 
     def copied(src: str, dst: str, rule: UniqueRule) -> bool:
         """Some copy hands every field of the rule from a case of `src` to a new one of `dst`."""

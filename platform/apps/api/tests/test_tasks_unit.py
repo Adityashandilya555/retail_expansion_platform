@@ -7,6 +7,7 @@ import copy
 import json
 import uuid
 from contextlib import asynccontextmanager
+from dataclasses import make_dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -1547,16 +1548,25 @@ def test_an_approver_who_does_not_approve_fills_in_nothing(monkeypatch: pytest.M
     form = {"schema": schema, "layout": schema["x-zm-layout"]}
     view = _rules_view()
     view.form_key, view.form, view.task["taskDefinitionKey"] = key, form, key
-    view.release = SimpleNamespace(forms={key: form}, workflow={"flows": []})
+    # the date assigns a later step (Greptile on #662): needed with Approve, never with another
+    flow = {"key": "store_launch", "stages": [], "start": {"performers": []}}
+    view.release = SimpleNamespace(forms={key: form}, workflow={"flows": [flow]})
+    monkeypatch.setattr(tasks, "assignee_fields", lambda _: ["cost"])
+    monkeypatch.setattr(tasks, "people_for", none)
+    view = make_dataclass("View", vars(view))(**vars(view))
 
     def submit(outcome: str, comment: str | None, **values: Any) -> Any:
         run = tasks.check(None, view, uuid.uuid4(), values, outcome, comment, None)  # type: ignore[arg-type]
         return asyncio.run(run)[:3]
 
-    assert submit("send_back", "Wrong rent", cost=5) == ({}, "send_back", "Wrong rent")
-    assert submit("approve", None, board_date="2026-12-20") == (
-        {"board_date": "2026-12-20"}, "approve", None,
-    )  # fmt: skip
+    assert submit("send_back", "Wrong rent", board_date="x") == ({}, "send_back", "Wrong rent")
+    given = {"board_date": "2026-12-20", "cost": 5}
+    assert submit("approve", None, **given) == (given, "approve", None)
+    # nor is a saved answer cleared as one left blank: the form held no field of its own then
+    left, gone = tasks.as_decided(view, "reject")
+    assert gone == {"board_date", "cost"}
+    assert set(left.form["schema"]["properties"]) == {f"{key}_outcome", f"{key}_comment"}
+    assert tasks.as_decided(view, "approve") == (view, set())
     with pytest.raises(FormInvalid) as e:
         submit("approve", None, cost=5)
     assert [(f.path, f.message) for f in e.value.errors] == [("/board_date", "Required")]
