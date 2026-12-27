@@ -10,8 +10,9 @@
 2. Make sure its level groups (`<dept>__L<n>`) exist in the client's Operaton.
 3. Deploy every BPMN resource plus `zm-release.json` as one deployment named `<slug>-release`,
    with duplicate filtering and `deploy-changed-only=false`: an unchanged draft gives back the
-   existing deployment (no new version); any change, a form label included (it changes
-   `zm-release.json`), redeploys every resource, which the stage call activities bound with
+   existing deployment (no new version); any change, a form label or a setting the engine never
+   sees included (it changes `zm-release.json`, which holds the digest of the whole workflow,
+   issue 573), redeploys every resource, which the stage call activities bound with
    `calledElementBinding="deployment"` need (DeployCmd.java:207-263, CallableElementUtil:94-96).
 4. Record the release as the next active version, unless that deployment is already recorded,
    and on the draft as its `base_version`. A new release's workflow is stamped: `since` on the
@@ -126,20 +127,6 @@ class PublishResult:
     """What the checks found and didn't stop, rule table rows no case reaches: the publish goes
     ahead."""
     moved: Moved = field(default_factory=Moved)
-
-
-def not_live(row: releases.ReleaseRow, draft: dict[str, Any]) -> tuple[str, ...]:
-    """What the draft changes although Publish gave back release `row`: settings that aren't
-    compiled (issue 573), such as who may withdraw. The diff (issue 538) listed them, so the owner
-    must hear that the old ones still hold."""
-    lines = [line for g in drafts.diff(row.workflow, draft).groups for line in g.lines]
-    if not lines:
-        return ()
-    more = f"; and {len(lines) - 3} more" if len(lines) > 3 else ""
-    return (
-        f"Not live: v{row.version} stays as it was, since these changes alone make no new version:"
-        f" {'; '.join(lines[:3])}{more}. They go live with the next change to a step, form or page",
-    )
 
 
 def rule_warnings(wf: Any) -> tuple[str, ...]:
@@ -439,8 +426,6 @@ async def publish(
             warnings = checks.warnings(checked) + rule_warnings(wf) + clashing
             if skipped is not None:
                 checked = [*checked, *await checks.unchecked(conn, ctx, skipped)]
-            if not created:
-                warnings = not_live(row, draft) + warnings
             unplaced = await org_moves.unplaced(conn, row.workflow)
             await junk.lapse(conn)  # of whoever this release, or its moves, let delete no more
 

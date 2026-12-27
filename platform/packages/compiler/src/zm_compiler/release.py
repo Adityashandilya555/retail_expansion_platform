@@ -3,6 +3,22 @@ import json
 from dataclasses import dataclass, field
 from typing import Any
 
+from zm_schema import WorkflowV1
+
+NOT_COUNTED: Any = {
+    "schema_version": True,
+    "brief": True,
+    "org": {"moves"},
+    "fields": {"__all__": {"since", "required_from_version"}},
+}
+"""Changes here make no new release: what Publish itself writes (the schema version, the field
+stamps) or clears (the org moves), and the brief: Publish refuses a brief-only draft (#373)."""
+
+
+def document(wf: WorkflowV1) -> dict[str, Any]:
+    """`wf` as the digest counts it. A setting written out at its default is no change."""
+    return wf.model_dump(mode="json", by_alias=True, exclude_defaults=True, exclude=NOT_COUNTED)
+
 
 @dataclass(frozen=True)
 class Group:
@@ -38,21 +54,9 @@ class Release:
     """Flow key → main process key."""
     subflow_keys: dict[str, str] = field(default_factory=dict)
     """Sub-flow key → process key, for the sub-flows some flow uses (S3-54)."""
-    unique: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
-    """Flow key → its unique rules (#481), for the flows that have any. The engine never sees
-    them; they are here so that a change to them alone makes a new release."""
-    close: dict[str, Any] = field(default_factory=dict)
-    """Flow key → who may close a case (#526), for the flows that say: here as `unique` is."""
-    archive: dict[str, Any] = field(default_factory=dict)
-    """Flow key → its archive and restore settings (#555), for the flows that have any: the same."""
-    junk: dict[str, Any] = field(default_factory=dict)
-    """Flow key → who may move a case to Junk and delete it for good (#556): the same."""
-    if_all_barred: dict[str, Any] = field(default_factory=dict)
-    """Task id → who approves it when everyone who could is barred (issue 503): the same."""
-    not_done_by: dict[str, list[str]] = field(default_factory=dict)
-    """Task id → the steps whose doers may not do it (issue 504): the same."""
-    business_code: dict[str, str] = field(default_factory=dict)
-    """Flow key → the field that holds its cases' business code (issue 482): the same."""
+    document: dict[str, Any] = field(default_factory=dict)
+    """The workflow itself (`document`): the platform reads settings straight from it that nothing
+    above holds, so a change to one alone makes a new release (issue 573)."""
 
     def canonical(self) -> dict[str, Any]:
         return {
@@ -63,13 +67,7 @@ class Release:
             "routing_vars": self.routing_vars,
             "process_keys": self.process_keys,
             **({"subflow_keys": self.subflow_keys} if self.subflow_keys else {}),
-            **({"unique": self.unique} if self.unique else {}),
-            **({"close": self.close} if self.close else {}),
-            **({"archive": self.archive} if self.archive else {}),
-            **({"junk": self.junk} if self.junk else {}),
-            **({"if_all_barred": self.if_all_barred} if self.if_all_barred else {}),
-            **({"not_done_by": self.not_done_by} if self.not_done_by else {}),
-            **({"business_code": self.business_code} if self.business_code else {}),
+            "document": self.document,
         }
 
     def digest(self) -> str:
