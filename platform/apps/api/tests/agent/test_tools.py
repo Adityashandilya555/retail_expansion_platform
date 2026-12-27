@@ -5860,8 +5860,18 @@ def test_a_limit_goes_only_when_no_rule_reads_it(held: SimpleNamespace) -> None:
     assert call(held, "set_limit", sent("set_limit", limit))["ok"]
     above = {"sum": "capex", "op": "gt", "value": {"limit": "cfo_above"}}
     skip = {"task_id": "fc_send", "condition": above}
-    rule = call(held, "test_condition", {"condition": above, "values": {}})
-    assert rule["ok"], rule
+
+    def holds(amount: int, **values: Any) -> bool:
+        rows = {"capex": [{"label": "a", "amount": amount}]}
+        rule = call(held, "test_condition", {"condition": above, "values": rows | values})
+        assert rule["ok"], rule
+        return bool(rule["data"]["result"])
+
+    assert (holds(150), holds(50)) == (True, False)
+    assert holds(150, zm_limit__cfo_above=200) is False  # a case that started with another
+    other = above | {"value": {"limit": "nope"}}
+    unknown = call(held, "test_condition", {"condition": other, "values": {}})
+    assert unknown["ok"] is False and "No limit 'nope'" in str(unknown)
     done = call(held, "set_skip_if", sent("set_skip_if", skip))
     if done["ok"]:  # the template's step comes after the field
         gone = call(held, "set_limit", sent("set_limit", limit | {"value": None}))

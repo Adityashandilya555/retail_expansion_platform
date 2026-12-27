@@ -1993,7 +1993,7 @@ test("S3-58: with no regions the Holidays page has no region column; a holiday i
 });
 
 // issue 494: the client admin's Limits page
-const CFO = { key: "cfo_above", label: "CFO approves above", help: "The amount of a lease", type: "currency", value: 1000000, published: 1000000, min: 100000, max: 5000000 };
+const CFO = { key: "cfo_above", label: "CFO approves above", help: "The amount of a lease", type: "currency", value: 1000000, published: 1000000, changed: false, min: 100000, max: 5000000 };
 
 test("issue 494: a client admin changes a limit within its bounds, with a reason, and the change is listed", async () => {
   let changed = false;
@@ -2001,7 +2001,7 @@ test("issue 494: a client admin changes a limit within its bounds, with a reason
   const seen = adminApi({
     "GET /app/admin/limits": () =>
       json({
-        limits: [{ ...CFO, value: changed ? 2000000 : 1000000 }],
+        limits: [{ ...CFO, value: changed ? 2000000 : 1000000, changed }],
         changes: changed ? [{ id: 1, key: "cfo_above", label: CFO.label, old: 1000000, new: 2000000, reason: "New policy", by_name: "Priya", at: "2026-12-27T09:00:00Z" }] : [],
       }),
     "PUT /app/admin/limits/cfo_above": () => {
@@ -2034,6 +2034,18 @@ test("issue 494: a client admin changes a limit within its bounds, with a reason
   await user.click(within(table).getByRole("button", { name: "Change CFO approves above" }));
   await user.click(await screen.findByRole("button", { name: "Back to ₹10,00,000" }));
   await vi.waitFor(async () => expect(await sent()).toEqual({ value: null, seen: 2000000, reason: null }));
+});
+
+test("issue 494: an admin's own value that a publish caught up with can still be given up", async () => {
+  const seen = adminApi({
+    "GET /app/admin/limits": () => json({ limits: [{ ...CFO, changed: true }], changes: [] }),
+    "PUT /app/admin/limits/cfo_above": () => new Response(null, { status: 204 }),
+  });
+  renderAt("/app/admin/limits");
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Change CFO approves above" }));
+  await user.click(await screen.findByRole("button", { name: "Follow the published value" }));
+  await vi.waitFor(async () => expect(await seen.filter((r) => r.method === "PUT").at(-1)?.clone().json()).toEqual({ value: null, seen: 1000000, reason: null }));
 });
 
 test("S3-58: with regions the Holidays page shows a region column and picks a region", async () => {

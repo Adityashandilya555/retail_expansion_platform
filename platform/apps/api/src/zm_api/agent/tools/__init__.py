@@ -100,6 +100,8 @@ from zm_schema.conditions import (
     evaluate,
     fields_of,
     leaves,
+    limit_var,
+    limits_of,
     op_problem,
     pair_problem,
     reads_today,
@@ -5775,7 +5777,12 @@ async def test_condition(ctx: ClientContext, a: ConditionTry) -> Result:
         if types[at.split("/")[0]] == "line_items":  # the total itself is an easy mistake
             said += ' (a list of rows: [{"label": "a", "amount": 1}])'
         raise UnprocessableContent(f"The values don't fit the rule: {said}", errors=errors)
-    values = {"initiator_groups": [], **given}
+    limits = doc.get("limits") or {}  # issue 494: as published, unless `values` has a case's own
+    for key in limits_of(rule):
+        if key not in limits:
+            raise UnprocessableContent(f"No limit '{key}' in the draft")
+    published = {limit_var(k): x["value"] for k, x in limits.items()}
+    values = {"initiator_groups": [], **published, **given}
     levels = {d["key"]: [lv["n"] for lv in d["levels"]] for d in doc["org"]["departments"]}
     names = {d["key"]: d["name"] for d in doc["org"]["departments"]}
     today = today_in(zone)

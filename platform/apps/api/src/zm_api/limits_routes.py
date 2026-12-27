@@ -11,7 +11,6 @@ from zm_api import limits, releases
 from zm_api.context import ClientCtx, UserId, client_context
 from zm_api.errors import Conflict, FieldError, FormInvalid, NotFound
 from zm_api.people import client_admin
-from zm_schema.conditions import limit_var
 
 SHOWN = 100
 """The changes the page lists, newest first."""
@@ -26,6 +25,9 @@ class LimitOut(BaseModel):
     """In force now: what a case that starts takes."""
     published: float
     """The one the platform owner published."""
+    changed: bool
+    """An admin's own value is set, which a later publish leaves: also when it is the published one
+    now, or out of its bounds."""
     min: float | None
     max: float | None
 
@@ -64,19 +66,18 @@ routes = APIRouter(
 )
 
 
-async def _found(conn: Any) -> tuple[dict[str, Any], dict[str, float | int]]:
-    """The active release's limits, and what each is now."""
+async def _found(conn: Any) -> tuple[dict[str, Any], dict[str, float | int], set[str]]:
+    """The active release's limits, what each is now, and those with an admin's own value."""
     release = await releases.active_release(conn)
-    workflow = release.workflow if release else {}
-    now = await limits.current(conn, workflow)
-    found = workflow.get("limits") or {}
-    return found, {k: now[limit_var(k)] for k in found}
+    found = (release.workflow.get("limits") if release else None) or {}
+    own = {k: v for k, v in (await limits.changed(conn, found)).items() if v is not None}
+    return found, {k: limits.in_force(x, own.get(k)) for k, x in found.items()}, set(own)
 
 
 @routes.get("/limits")
 async def get_limits(ctx: ClientCtx) -> LimitsOut:
     async with ctx.db.connect() as conn:
-        found, now = await _found(conn)
+        found, now, own = await _found(conn)
         rows = await conn.execute(
             text(
                 "select c.id, c.key, c.old, c.new, c.reason, c.at, u.name as by_name"
@@ -98,6 +99,7 @@ async def get_limits(ctx: ClientCtx) -> LimitsOut:
                 type=x.get("type", "number"),
                 value=now[k],
                 published=x["value"],
+                changed=k in own,
                 min=x.get("min"),
                 max=x.get("max"),
             )
@@ -115,7 +117,7 @@ async def change_limit(key: str, body: LimitIn, ctx: ClientCtx, user_id: UserId)
         await conn.execute(
             text("select pg_advisory_xact_lock(hashtextextended('zm_limit:' || :k, 0))"), {"k": key}
         )
-        found, now = await _found(conn)
+        found, now, own = await _found(conn)
         if key not in found:
             raise NotFound("No such limit")
         if now[key] != body.seen:
@@ -126,7 +128,8 @@ async def change_limit(key: str, body: LimitIn, ctx: ClientCtx, user_id: UserId)
                 raise FormInvalid([FieldError(path="/value", message=f"At least {low}")])
             if high is not None and body.value > high:
                 raise FormInvalid([FieldError(path="/value", message=f"At most {high}")])
-        if (found[key]["value"] if body.value is None else body.value) == now[key]:
+        # back to the published one counts also when both are the same now: the next publish differs
+        if key not in own if body.value is None else body.value == now[key]:
             raise FormInvalid([FieldError(path="/value", message="It is this already")])
         await conn.execute(
             text(

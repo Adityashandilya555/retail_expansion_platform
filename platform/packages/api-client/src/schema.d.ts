@@ -8086,6 +8086,8 @@ export interface components {
         };
         /** LimitOut */
         LimitOut: {
+            /** Changed */
+            changed: boolean;
             /** Help */
             help: string | null;
             /** Key */

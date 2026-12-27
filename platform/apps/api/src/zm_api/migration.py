@@ -1093,12 +1093,12 @@ async def _keep_groups(
     counts, saved = dict(counts), {i: set[str]() for i in instances}
     # a blank field has no groups: none are kept either
     names = {v for k in person_inputs(new.workflow) if counts.get(v := person_var(k)) is not None}
-    # a case keeps the limits it started with too (issue 494)
-    names |= {limit_var(k) for k in new.workflow.get("limits") or {}} & counts.keys()
     flow = tasks._flow(old.workflow, flow_key) if names else None
-    if flow is None:
-        return counts, saved
-    for name in sorted(names & tasks.flow_routing_names(old.routing_vars, flow)):
+    names &= tasks.flow_routing_names(old.routing_vars, flow) if flow else set()
+    # a case keeps the limits it started with too (issue 494): it holds each its release had, also
+    # one no rule of that release read, and nothing changes them while it runs
+    names |= {limit_var(k) for k in new.workflow.get("limits") or {}} & counts.keys()
+    for name in sorted(names):
         held = {i: v for i in instances if (v := await operaton.variable(i, name)) is not None}
         for i in held:
             saved[i].add(name)

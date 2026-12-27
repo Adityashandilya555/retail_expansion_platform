@@ -101,6 +101,23 @@ def test_a_change_is_an_admins_within_the_bounds_and_of_what_they_saw(world: Wor
     assert "At most 1000" in change(world, 5000, seen=now).text
     assert "At least 10" in change(world, 1, seen=now).text
     assert "It is this already" in change(world, now, seen=now).text
+    assert "It is this already" in change(world, None, seen=now).text  # no own value to give up
     assert change(world, 50, seen=now + 1).status_code == 409
     missing = world.http.put(f"{URL}/nope", json={"value": 5, "seen": 1}, headers=world.auth("sup"))
     assert missing.status_code == 404
+
+
+def test_an_own_value_the_same_as_the_published_one_can_be_given_up(world: World) -> None:
+    """A publish may catch up with an admin's value: it is still theirs until they clear it."""
+
+    def changed() -> bool:
+        page = world.http.get(URL, headers=world.auth("sup")).json()
+        return bool(page["limits"][0]["changed"])
+
+    assert changed() is False
+    who = world.ids["sup"]
+    sql = "insert into app.limit_changes (key, old, new, changed_by) values (%s, 200, 100, %s)"
+    vault_sql("pilot", sql, "l3_above", who)
+    assert changed() is True
+    assert change(world, None, seen=100).status_code == 204
+    assert changed() is False

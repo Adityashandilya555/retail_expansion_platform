@@ -137,9 +137,10 @@ export function Limits() {
               />
               <Textarea label="Why" description="Shown in the list of changes" value={reason} error={errors["/reason"]} onChange={(e) => setReason(e.currentTarget.value)} maxLength={500} autosize minRows={2} />
               <Group justify="space-between">
-                {changing.value !== changing.published ? (
+                {changing.changed ? (
                   <Button variant="subtle" disabled={busy} onClick={() => void send(changing, null)}>
-                    Back to {said(changing.published, changing.type)}
+                    {/* the same number now, but the next publish moves it again */}
+                    {changing.value === changing.published ? "Follow the published value" : `Back to ${said(changing.published, changing.type)}`}
                   </Button>
                 ) : (
                   <span />

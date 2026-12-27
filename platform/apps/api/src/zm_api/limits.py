@@ -39,9 +39,8 @@ def in_force(limit: Mapping[str, Any], changed: Any) -> float | int:
     return value
 
 
-async def current(conn: AsyncConnection, workflow: Mapping[str, Any]) -> dict[str, float | int]:
-    """Each limit of the release in force now, by the variable a case holds it in."""
-    limits: Mapping[str, Any] = workflow.get("limits") or {}
+async def changed(conn: AsyncConnection, limits: Mapping[str, Any]) -> dict[str, Any]:
+    """The last change of each of `limits`: an admin's value, or None: the published one again."""
     if not limits:
         return {}
     rows = await conn.execute(
@@ -51,8 +50,14 @@ async def current(conn: AsyncConnection, workflow: Mapping[str, Any]) -> dict[st
         ),
         {"k": sorted(limits)},
     )
-    changed = {r.key: r.new for r in rows}
-    return {limit_var(k): in_force(x, changed.get(k)) for k, x in limits.items()}
+    return {r.key: r.new for r in rows}
+
+
+async def current(conn: AsyncConnection, workflow: Mapping[str, Any]) -> dict[str, float | int]:
+    """Each limit of the release in force now, by the variable a case holds it in."""
+    limits: Mapping[str, Any] = workflow.get("limits") or {}
+    own = await changed(conn, limits)
+    return {limit_var(k): in_force(x, own.get(k)) for k, x in limits.items()}
 
 
 async def at_start(ctx: ClientContext, workflow: Mapping[str, Any]) -> dict[str, float | int]:

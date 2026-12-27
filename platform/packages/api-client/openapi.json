@@ -8110,6 +8110,10 @@
       },
       "LimitOut": {
         "properties": {
+          "changed": {
+            "title": "Changed",
+            "type": "boolean"
+          },
           "help": {
             "anyOf": [
               {
@@ -8176,6 +8180,7 @@
           "type",
           "value",
           "published",
+          "changed",
           "min",
           "max"
         ],
