@@ -7396,6 +7396,11 @@ export interface components {
              * Format: date-time
              */
             at: string;
+            /**
+             * Business Code
+             * @description Its case's.
+             */
+            business_code?: string | null;
             /** Case Code */
             case_code: string;
             /** Case Title */

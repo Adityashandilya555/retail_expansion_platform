@@ -114,7 +114,7 @@ test("`find` looks through sites, tasks, people and documents, and opens what is
     const q = new URL(r.url).searchParams.get("q");
     const at = { case_code: first.code, case_title: first.title, at: "2026-12-01T00:00:00Z" };
     const older = { code: "RF-0007", flow: "refit", title: "Kiran Plaza", business_code: "CA-9", at: at.at };
-    return { cases: q === "ca-9" || q === "kiran" ? [older] : [{ ...older, code: first.code, title: first.title }], people: q === "asha" ? [{ id: "p", name: "Asha Rao", ...at }] : [], documents: q === "loi" ? [{ id: "d", name: "scan.pdf", label: "Signed LOI", ...at }] : [] };
+    return { cases: q === "ca-9" || q === "kiran" ? [older] : [{ ...older, code: first.code, title: first.title }], people: q === "asha" ? [{ id: "p", name: "Asha Rao", ...at }] : [], documents: q === "loi" || q === "ca-55" ? [{ id: "d", name: "scan.pdf", label: "Signed LOI", business_code: "CA-55", ...at }] : [] };
   };
   const later = sampleCases.map((c) => (c === first ? { ...c, fields: { ...c.fields, remark: "Agreed after LOI" } } : c));
   const calls = drawPage(home({ find: true }), { routes: { ...routes, "GET /app/cases": () => later, "GET /app/search": search } });
@@ -137,6 +137,9 @@ test("`find` looks through sites, tasks, people and documents, and opens what is
   await user.clear(field);
   await user.type(field, "asha");
   await waitFor(() => expect(found()).toEqual([`Asha RaoPerson · last on ${first.title}`]));
+  await user.clear(field);
+  await user.type(field, "ca-55"); // its case's own code, which only the API knows here
+  await waitFor(() => expect(found()).toEqual([`Signed LOIDocument · ${first.title}`]));
   await user.clear(field);
   await user.type(field, "zzz");
   expect(await screen.findByText("Nothing found")).toBeDefined();

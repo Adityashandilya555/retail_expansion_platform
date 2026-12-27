@@ -131,3 +131,4 @@ def test_documents_are_those_the_case_page_lists(find: Any) -> None:
     assert {d.name for d in find("mx-1 loi").documents} == {"loi-1.pdf", "loi-2.pdf"}  # kept
     assert [d.name for d in find("mx-2 loi").documents] == ["loi-4.pdf"]  # only the newest
     assert find("receipt").documents == []  # hidden from this level
+    assert {d.business_code for d in find("ca-77").documents} == {"CA-77"}  # by its case's code

@@ -242,7 +242,7 @@ def test_a_sum_reads_each_open_cases_latest_amount(seeded: dict[str, uuid.UUID])
     statuses = [{"key": "signed", "label": "Signed"}]
     flow = {"key": "site", "case_label": "Site", "stages": [], "statuses": statuses}
     wf = {"flows": [flow]}
-    wf["fields"] = {"token": {"type": "currency"}}  # type: ignore[assignment]
+    wf["fields"] = {"token": {"type": "currency", "label": "Token"}}  # type: ignore[assignment]
     kpi = {"key": "t", "label": "T", "type": "sum", "field": "token", "by": "status"}
     now = datetime.now(UTC)
     [out] = kpis.compute(wf, [kpi], facts.only(codes), now)

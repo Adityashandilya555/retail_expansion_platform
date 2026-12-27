@@ -69,7 +69,7 @@ export default function Find({ flow, flows }: { flow: AppUi["flows"][number]; fl
       options.push({ key: `task:${t.id}`, label: taskName(t), group: `Task · ${place(t.case_code)}`, art: <ClipboardCheck size={18} aria-hidden />, to: taskPath(t) });
     for (const p of more.data?.people.filter((p) => holds(p.name)) ?? [])
       options.push({ key: `person:${p.id}`, label: p.name, group: `Person · last on ${place(p.case_code, p.case_title)}`, art: <UserRound size={18} aria-hidden />, to: casePath(p.case_code) });
-    for (const d of more.data?.documents.filter((d) => holds(d.name, d.label, d.case_code, d.case_title)) ?? [])
+    for (const d of more.data?.documents.filter((d) => holds(d.name, d.label, d.case_code, d.business_code, d.case_title)) ?? [])
       options.push({ key: `file:${d.id}`, label: d.label, group: `Document · ${place(d.case_code, d.case_title)}`, art: <FileText size={18} aria-hidden />, to: `${casePath(d.case_code)}?tab=documents` });
   }
   const settled = parts.length > 0 && words.trim().toLowerCase() === asked && !more.isFetching && !cases.isPending;

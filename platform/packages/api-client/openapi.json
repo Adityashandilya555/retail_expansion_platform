@@ -6564,6 +6564,18 @@
             "title": "At",
             "type": "string"
           },
+          "business_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its case's.",
+            "title": "Business Code"
+          },
           "case_code": {
             "title": "Case Code",
             "type": "string"

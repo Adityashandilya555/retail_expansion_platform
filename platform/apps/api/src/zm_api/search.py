@@ -52,6 +52,8 @@ class FoundDocument(_Model):
     label: str
     """What it is: its field's label, e.g. "Signed LOI"."""
     case_code: str
+    business_code: str | None = None
+    """Its case's."""
     case_title: str | None = None
     at: datetime
 
@@ -63,7 +65,7 @@ class SearchOut(_Model):
 
 
 _CASES = """
-select id, code, flow, release_version, created_at from app.cases
+select id, code, flow_key as flow, release_version, created_at from app.cases
 where archived_at is null and deleting_at is null and (:every or code = any(:codes))
 """
 _PEOPLE = """
@@ -154,6 +156,7 @@ async def search(
                         name=f.name,
                         label=label or f.name,
                         case_code=case.code,
+                        business_code=case.business_code,
                         case_title=case.title,
                         at=f.at,
                     )
