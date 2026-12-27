@@ -560,6 +560,10 @@ class _Case:
             await one_value.put_back(self.engine, told)
 
     async def _continue(self, definitions: Sequence[str]) -> None:
+        """Each definition's jobs are read on their own, so one that the engine's job executor runs
+        meanwhile is missed when the next is in a definition read already (a stage's, read before
+        the main process that starts it): only a second look that finds nothing says all is done."""
+        quiet = 0
         for _ in range(50):
             found = [
                 j
@@ -574,7 +578,11 @@ class _Case:
                 )
             ]
             if not found and not await self._fill():
-                return
+                quiet += 1
+                if quiet == 2 or len(definitions) == 1:
+                    return
+                continue
+            quiet = 0
             for job in found:
                 with contextlib.suppress(ApiError):  # the job executor took it first
                     await self.engine.execute_job(job["id"])

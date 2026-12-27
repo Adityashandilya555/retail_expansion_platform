@@ -670,6 +670,29 @@ def test_advance_keeps_a_running_offset() -> None:
     assert case.offset == timedelta(days=2)
 
 
+def test_a_job_that_moves_on_between_two_reads_is_still_run() -> None:
+    """Issue 557: the job executor starts the stage after its jobs were read and before the main
+    process's were, so neither read shows a job."""
+    workflow = migrate(matrix_retail()).model_dump(mode="json", by_alias=True, exclude_unset=True)
+    fake, ran = FakeEngine(), []
+    waiting = {"def-main": ["start stage"], "def-stage": []}
+
+    async def jobs(query):  # noqa: ANN001, ANN202
+        asked = query["processDefinitionId"]
+        if asked == "def-main" and waiting["def-main"]:
+            waiting["def-main"], waiting["def-stage"] = [], ["first step"]
+        return [{"id": j} for j in waiting[asked]]
+
+    async def execute_job(job_id):  # noqa: ANN001, ANN202
+        ran.append(job_id)
+        waiting["def-stage"] = []
+
+    fake.jobs, fake.execute_job = jobs, execute_job  # type: ignore[method-assign]
+    case = sandbox._Case(fake, workflow, release(), "SIM-1")  # type: ignore[arg-type]
+    run(case._continue(["def-stage", "def-main"]))
+    assert ran == ["first step"]
+
+
 def test_a_script_is_limited_in_steps_and_time(monkeypatch: pytest.MonkeyPatch) -> None:
     ok = [sandbox.ScriptStep(auto=True)] * sandbox.MAX_STEPS
     sandbox.Script(start={}, initiator_groups=[], steps=ok)
