@@ -4,7 +4,7 @@ import { expectNoAxeViolations } from "@zm/ui/test";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { UiPage } from "../../src";
 import { problem, sampleCases, sampleMe, sampleTask, startableUi } from "../../src/test";
-import { drawPage } from "../../src/test/render";
+import { drawPage, location } from "../../src/test/render";
 import { greeting, waiting } from "./Block";
 
 const home = (props: Record<string, unknown>): UiPage => ({ key: "home", layout: "standard", regions: { hero: [{ block: "welcome_hero", props }] } });
@@ -105,4 +105,53 @@ test("v2: a moving background and the button to start a site, only for whoever m
   await screen.findByRole("heading", { name: "Good afternoon, Asha" });
   expect(document.querySelector(".zk-back")).toBeNull();
   expect(screen.queryByRole("button", { name: "New Site" })).toBeNull();
+});
+
+test("`find` looks through sites, tasks, people and documents, and opens what is picked", async () => {
+  const [first] = sampleCases;
+  if (!first) throw new Error("the fixtures have sites");
+  const search = (r: Request) => {
+    const q = new URL(r.url).searchParams.get("q");
+    const at = { case_code: first.code, case_title: first.title, at: "2026-12-01T00:00:00Z" };
+    return { people: q === "asha" ? [{ id: "p", name: "Asha Rao", ...at }] : [], documents: q === "loi" ? [{ id: "d", name: "scan.pdf", label: "Signed LOI", ...at }] : [] };
+  };
+  const calls = drawPage(home({ find: true }), { routes: { ...routes, "GET /app/search": search } });
+  const field = await screen.findByRole("combobox", { name: "Find sites, tasks, people and documents" });
+  const user = userEvent.setup();
+  const found = () => screen.queryAllByRole("option").map((o) => o.textContent);
+
+  await user.type(field, first.title);
+  await waitFor(() => expect(found()[0]).toContain(`${first.title}Site · ${first.code}`));
+  await user.clear(field);
+  await user.type(field, "checklist");
+  await waitFor(() => expect(found().some((o) => o?.includes("Fill DD checklistTask"))).toBe(true));
+  await user.clear(field);
+  await user.type(field, "asha");
+  await waitFor(() => expect(found()).toEqual([`Asha RaoPerson · last on ${first.title}`]));
+  await user.clear(field);
+  await user.type(field, "zzz");
+  expect(await screen.findByText("Nothing found")).toBeDefined();
+  await user.clear(field);
+  await user.type(field, "loi");
+  await waitFor(() => expect(found().at(-1)).toBe(`Signed LOIDocument · ${first.title}`));
+  // asked once the typing stops, not for every letter
+  expect(calls.filter((c) => new URL(c.url).pathname === "/app/search").map((c) => new URL(c.url).searchParams.get("q"))).toContain("loi");
+  expect(calls.some((c) => new URL(c.url).searchParams.get("q") === "lo")).toBe(false);
+  await user.click(screen.getByRole("option", { name: /Signed LOI/ }));
+  expect(location()).toBe(`/app/cases/${first.code}?tab=documents`);
+});
+
+test("without the search of people and documents, sites and tasks are still found", async () => {
+  const [first] = sampleCases;
+  drawPage(home({ find: true }), { routes: { ...routes, "GET /app/search": () => problem(500) } });
+  await userEvent.type(await screen.findByRole("combobox"), first?.code ?? "");
+  expect(await screen.findByText("People and documents couldn't be searched just now.")).toBeDefined();
+  expect(screen.getAllByRole("option").length).toBeGreaterThan(0);
+});
+
+test("on a page with its own moving background the hero has no panel", async () => {
+  drawPage({ ...home({}), backdrop: { kind: "light_rays", scene: null } }, { routes });
+  expect(await screen.findByTestId("page-backdrop")).toBeDefined();
+  const hero = await screen.findByRole("region", { name: "Welcome" });
+  expect(hero.className).not.toContain("Paper");
 });

@@ -1147,6 +1147,60 @@
         "title": "AwayOut",
         "type": "object"
       },
+      "Backdrop": {
+        "additionalProperties": false,
+        "description": "A moving background, by its name in the design library (D19b).",
+        "properties": {
+          "kind": {
+            "enum": [
+              "flickering_grid",
+              "dither",
+              "light_rays",
+              "ripple",
+              "animated_grid",
+              "interactive_grid"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "scene": {
+            "anyOf": [
+              {
+                "enum": [
+                  "dunes",
+                  "waves",
+                  "clouds",
+                  "ridgeline",
+                  "contour",
+                  "glow",
+                  "aurora",
+                  "horizon",
+                  "veil",
+                  "sunset",
+                  "planet",
+                  "moonrise",
+                  "orbit",
+                  "meridian",
+                  "eclipse",
+                  "corona",
+                  "orb"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the dots of `dither` show; null for the others.",
+            "title": "Scene"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "title": "Backdrop",
+        "type": "object"
+      },
       "BatchOut": {
         "properties": {
           "completed": {
@@ -6404,6 +6458,97 @@
         "title": "FormOut",
         "type": "object"
       },
+      "FoundDocument": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "case_code": {
+            "title": "Case Code",
+            "type": "string"
+          },
+          "case_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Case Title"
+          },
+          "id": {
+            "description": "The file's (`GET /app/files/{id}/download`).",
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "description": "What it is: its field's label, e.g. \"Signed LOI\".",
+            "title": "Label",
+            "type": "string"
+          },
+          "name": {
+            "description": "The file's name.",
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "label",
+          "case_code",
+          "at"
+        ],
+        "title": "FoundDocument",
+        "type": "object"
+      },
+      "FoundPerson": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "case_code": {
+            "description": "The case of theirs, of those the user may see, that they worked on last.",
+            "title": "Case Code",
+            "type": "string"
+          },
+          "case_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Case Title"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "case_code",
+          "at"
+        ],
+        "title": "FoundPerson",
+        "type": "object"
+      },
       "FromReleaseOut": {
         "properties": {
           "cases": {
@@ -7713,8 +7858,20 @@
                 "type": "null"
               }
             ],
-            "description": "With `?cases=true`: the codes of the cases it counts that the user may see, for a list of\nthem; null for a duration.",
+            "description": "With `?cases=true`: the codes of the cases it counts, or for a duration is measured over,\nthat the user may see, for a list of them.",
             "title": "Cases"
+          },
+          "counted": {
+            "default": 0,
+            "description": "How many cases it is worked out over. With none a duration has nothing to measure: its 0 is\nno figure.",
+            "title": "Counted",
+            "type": "integer"
+          },
+          "definition": {
+            "default": "",
+            "description": "What it measures and over which period, in a sentence, e.g. \"Sites that finished Launch in\nthe last 12 months.\".",
+            "title": "Definition",
+            "type": "string"
           },
           "departments": {
             "default": [],
@@ -7771,6 +7928,18 @@
             "description": "With `?cases=true`: how many more it counts (a wider `scope`'s, or deleted for good).",
             "title": "Others",
             "type": "integer"
+          },
+          "planned": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many cases its `plan` date puts in the period by now (openings against plan); null\nwithout one.",
+            "title": "Planned"
           },
           "previous": {
             "anyOf": [
@@ -9866,6 +10035,17 @@
       "Page": {
         "additionalProperties": false,
         "properties": {
+          "backdrop": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Backdrop"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What moves behind the whole page, under its blocks; absent: the look's own canvas. Left out\nof a dump when unset, as `tabs`."
+          },
           "department": {
             "anyOf": [
               {
@@ -12804,6 +12984,30 @@
         "title": "SavedFieldOut",
         "type": "object"
       },
+      "SearchOut": {
+        "properties": {
+          "documents": {
+            "items": {
+              "$ref": "#/components/schemas/FoundDocument"
+            },
+            "title": "Documents",
+            "type": "array"
+          },
+          "people": {
+            "items": {
+              "$ref": "#/components/schemas/FoundPerson"
+            },
+            "title": "People",
+            "type": "array"
+          }
+        },
+        "required": [
+          "people",
+          "documents"
+        ],
+        "title": "SearchOut",
+        "type": "object"
+      },
       "SecretIn": {
         "additionalProperties": false,
         "properties": {
@@ -14550,6 +14754,12 @@
             "title": "Created",
             "type": "string"
           },
+          "decision": {
+            "default": false,
+            "description": "It is a decision: an approval, or a step with two buttons or more to pick from.",
+            "title": "Decision",
+            "type": "boolean"
+          },
           "due": {
             "anyOf": [
               {
@@ -14722,6 +14932,12 @@
             "format": "date-time",
             "title": "Created",
             "type": "string"
+          },
+          "decision": {
+            "default": false,
+            "description": "It is a decision: an approval, or a step with two buttons or more to pick from.",
+            "title": "Decision",
+            "type": "boolean"
           },
           "due": {
             "anyOf": [
@@ -21991,6 +22207,63 @@
           }
         },
         "summary": "Put Away",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/search": {
+      "get": {
+        "description": "The people and the documents that hold every word of `q` in their name, what the document is,\nor the name or code of its case, the latest first. Under a preview token: none, its cases are\nmade up.",
+        "operationId": "search_app_search_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "q",
+            "required": true,
+            "schema": {
+              "maxLength": 80,
+              "minLength": 2,
+              "title": "Q",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 5,
+              "maximum": 20,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SearchOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Search",
         "tags": [
           "app"
         ]

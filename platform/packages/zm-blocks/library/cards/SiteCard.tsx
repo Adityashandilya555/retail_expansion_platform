@@ -12,6 +12,9 @@ import { mainAction, TaskButton, type Task } from "./tasks";
 
 const pathOf = (code: string) => `/app/cases/${encodeURIComponent(code)}`;
 
+/** The city a case is in, by whichever of its fields names one we have a photo of. */
+export const cityIn = (c: CaseRow) => Object.entries(c.fields).find(([key, v]) => !isHidden(c, key) && typeof v === "string" && cityOf(v))?.[1] as string | undefined;
+
 export function SiteCard({ row: c, flow, settings, photo, task }: { row: CaseRow; flow: NonNullable<FlowOf>; settings: SiteCardSettings; /** The client's own photo of the site. */ photo?: string; /** The person's next task here. */ task?: Task }) {
   const { photos, subtitle = [], details = [], stages = true } = settings;
   const at = currentStage(c);
@@ -20,7 +23,7 @@ export function SiteCard({ row: c, flow, settings, photo, task }: { row: CaseRow
   const has = (key: string) => isHidden(c, key) || !["", null, undefined].includes(c.fields[key] as string);
   const line = subtitle.filter(has).map(text).join(", ");
   const facts = details.filter((key) => has(key) && !subtitle.includes(key));
-  const city = Object.entries(c.fields).find(([key, v]) => !isHidden(c, key) && typeof v === "string" && cityOf(v))?.[1] as string | undefined;
+  const city = cityIn(c);
   const marks = (
     <span className="zl-site-marks">
       <PriorityMark level={c.priority} />

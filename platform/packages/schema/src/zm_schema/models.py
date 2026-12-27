@@ -2388,6 +2388,37 @@ class PageTab(_Model):
     """The tab's name; absent: the region's own ("Tasks")."""
 
 
+class Backdrop(_Model):
+    """A moving background, by its name in the design library (D19b)."""
+
+    kind: Literal[
+        "flickering_grid", "dither", "light_rays", "ripple", "animated_grid", "interactive_grid"
+    ]
+    scene: (
+        Literal[
+            "dunes",
+            "waves",
+            "clouds",
+            "ridgeline",
+            "contour",
+            "glow",
+            "aurora",
+            "horizon",
+            "veil",
+            "sunset",
+            "planet",
+            "moonrise",
+            "orbit",
+            "meridian",
+            "eclipse",
+            "corona",
+            "orb",
+        ]
+        | None
+    ) = None
+    """What the dots of `dither` show; null for the others."""
+
+
 class Page(_Model):
     key: Id
     layout: Annotated[str, StringConstraints(min_length=1)]
@@ -2401,6 +2432,9 @@ class Page(_Model):
     """A `case` page's tabs in order (issue 464); one left out comes after these, under its own
     name, and one whose region has no block isn't shown. Absent: the layout's own. Left out of a
     dump when unset, so a page without it keeps its release's digest."""
+    backdrop: Backdrop | None = Field(default=None, exclude_if=lambda v: v is None)
+    """What moves behind the whole page, under its blocks; absent: the look's own canvas. Left out
+    of a dump when unset, as `tabs`."""
 
 
 AssetKey = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9-]{0,63}\.(svg|png|webp)$")]
@@ -2509,6 +2543,10 @@ class Kpi(_Model):
     reason: str | None = None
     """`rejected`, `closed`: only the cases ended with this reason, the id of one of the
     `reject_reasons` of the flow."""
+    plan: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    """`count` only: the date field that says when a case is planned to reach `to`. The KPI then
+    also gives how many were planned by now in its period (openings against plan). As for `field`,
+    only people whose level sees it get the KPI."""
     range: Annotated[str, StringConstraints(pattern=r"^[1-9][0-9]?[mw]$")] | None = None
     """The period of its number: `1m` is this month, `3m` this month and the 2 before, `4w` this
     week and the 3 before; null: the one the page asks for (12 months). A series still covers the

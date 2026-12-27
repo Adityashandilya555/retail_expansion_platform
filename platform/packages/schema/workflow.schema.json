@@ -607,6 +607,59 @@
       "title": "AskEmpty",
       "type": "object"
     },
+    "Backdrop": {
+      "additionalProperties": false,
+      "description": "A moving background, by its name in the design library (D19b).",
+      "properties": {
+        "kind": {
+          "enum": [
+            "flickering_grid",
+            "dither",
+            "light_rays",
+            "ripple",
+            "animated_grid",
+            "interactive_grid"
+          ],
+          "type": "string"
+        },
+        "scene": {
+          "anyOf": [
+            {
+              "enum": [
+                "dunes",
+                "waves",
+                "clouds",
+                "ridgeline",
+                "contour",
+                "glow",
+                "aurora",
+                "horizon",
+                "veil",
+                "sunset",
+                "planet",
+                "moonrise",
+                "orbit",
+                "meridian",
+                "eclipse",
+                "corona",
+                "orb"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "What the dots of `dither` show; null for the others."
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "title": "Backdrop",
+      "type": "object"
+    },
     "BlockRef": {
       "additionalProperties": false,
       "properties": {
@@ -4142,6 +4195,18 @@
           "default": null,
           "description": "`rejected`, `closed`: only the cases ended with this reason, the id of one of the\n`reject_reasons` of the flow."
         },
+        "plan": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "`count` only: the date field that says when a case is planned to reach `to`. The KPI then\nalso gives how many were planned by now in its period (openings against plan). As for `field`,\nonly people whose level sees it get the KPI."
+        },
         "range": {
           "anyOf": [
             {
@@ -5084,6 +5149,18 @@
           ],
           "default": null,
           "description": "A `case` page's tabs in order (issue 464); one left out comes after these, under its own\nname, and one whose region has no block isn't shown. Absent: the layout's own. Left out of a\ndump when unset, so a page without it keeps its release's digest."
+        },
+        "backdrop": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Backdrop"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "What moves behind the whole page, under its blocks; absent: the look's own canvas. Left out\nof a dump when unset, as `tabs`."
         }
       },
       "required": [

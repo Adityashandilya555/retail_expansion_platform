@@ -256,6 +256,39 @@ def test_a_site_on_hold_now_is_still_counted_open_and_an_archived_one_is_not() -
     assert gone.series[-2].value == before.series[-2].value - 1  # type: ignore[operator]
 
 
+def test_a_figure_says_what_it_measures_and_over_which_cases() -> None:
+    out = compute("sites_launched")
+    said = "Sites that finished Launch validation in the last 12 months"
+    assert (out.definition, out.counted, out.planned) == (f"{said}.", 6, None)
+    days = compute("loi_to_launch")
+    assert days.definition == (
+        "Median days from BD - LOI starting to Launch validation ending, over the sites that"
+        " finished Launch validation in the last 12 months."
+    )
+    # the sites it was measured over, for a list of them; none to measure is not "0 days"
+    assert (days.cases, days.counted) == (frozenset("abcdef"), 6)
+    [none] = kpis.compute(matrix_retail(), [kpi("loi_to_launch")], Facts([], []), NOW)
+    assert (none.value, none.counted, none.cases) == (0, 0, frozenset())
+
+
+def test_a_count_against_plan_counts_the_dates_due_by_now_in_its_period() -> None:
+    planned = {
+        "a": "2026-12-01",
+        "f": "2026-12-05",
+        "h": "2026-12-07",  # today, still open: due
+        "i": "2026-12-20",  # later this month: not yet
+        "g": "2026-11-30",  # last month
+    }
+    values = {(c, "launch_date"): [(at(2026, 1, 1), d)] for c, d in planned.items()}
+    values["f", "launch_date"].append((at(2026, 12, 4), "2027-01-10"))  # moved out since
+    wf = matrix_retail()
+    k = {**kpi("sites_launched", wf), "plan": "launch_date", "range": "1m"}
+    assert "launch_date" in kpis.reads([k])
+    [out] = kpis.compute(wf, [k], replace(facts(), values=values), NOW)
+    assert (out.value, out.planned) == (1, 2)  # f launched; a and h were due
+    assert out.definition.endswith("fell in the same time.")
+
+
 def test_stage_duration_overall_and_per_stage_in_flow_order() -> None:
     out = compute("stage_days")
     assert out.unit == "days"

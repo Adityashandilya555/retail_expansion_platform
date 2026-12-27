@@ -1,9 +1,12 @@
 import { Alert, Code, Text } from "@mantine/core";
 import { ajv } from "@zm/forms";
-import { Component, useEffect, type CSSProperties, type ReactNode } from "react";
+import { Component, lazy, Suspense, useEffect, type CSSProperties, type ReactNode } from "react";
 import { blocks, layouts, type AppUi, type BlockRef, type BlockRegistry, type LayoutManifest, type UiPage } from "./registry";
 
 type Region = LayoutManifest["regions"][number];
+
+// the design library's moving backgrounds load only for a page that has one
+const PageBackdrop = lazy(() => import("./PageBackdrop"));
 
 /** What `/app/cases/:code` draws when the release has no `case` page for the case's flow. */
 export function defaultCasePage(flow: string): UiPage {
@@ -106,5 +109,14 @@ export function PageRenderer({ page, ui, registry = blocks }: { page: UiPage; ui
     }),
   );
   const placed = Object.fromEntries(Object.entries(page.regions).map(([key, refs]) => [key, (refs ?? []).map((at) => at.block)]));
-  return <layout.Layout regions={regions} placed={placed} tabs={page.tabs} />;
+  const drawn = <layout.Layout regions={regions} placed={placed} tabs={page.tabs} />;
+  if (!page.backdrop) return drawn;
+  return (
+    <div style={{ isolation: "isolate" }}>
+      <Suspense fallback={null}>
+        <PageBackdrop {...page.backdrop} />
+      </Suspense>
+      {drawn}
+    </div>
+  );
 }

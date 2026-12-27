@@ -374,6 +374,13 @@ def title(workflow: Mapping[str, Any], flow: Mapping[str, Any], values: Mapping[
     return ""
 
 
+def title_field(workflow: Mapping[str, Any], flow: Mapping[str, Any]) -> str | None:
+    """The field `title` reads first."""
+    defs = workflow.get("fields", {})
+    texts = (k for k in start_fields(workflow, flow) if defs.get(k, {}).get("type") == "text")
+    return next(texts, None)
+
+
 def hidden_start_fields(
     start_form: Mapping[str, Any] | None, levels: Mapping[str, int]
 ) -> set[str]:

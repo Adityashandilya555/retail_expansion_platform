@@ -6,14 +6,15 @@ import { lazy, Suspense, type CSSProperties } from "react";
 import { tasksQuery, useBlocksApi } from "../../src/api";
 import { useBrandImage } from "../../src/brand";
 import { Failed, flowOf, type KpiTile, type Tile } from "../../src/cases";
-import { MetricCard, metricCols, useMetrics } from "../../src/metrics";
+import { MetricCard, metricCols, OpensSources, useMetrics } from "../../src/metrics";
 import type { BlockProps } from "../../src/registry";
 
 /** `props` as manifest.json allows them (the renderer has already validated them). */
-type Props = { flow?: string; image?: string; summary?: "tasks" | "none"; tiles?: (Tile | KpiTile)[]; behind?: BackdropKind; pattern?: DitherPattern; ground?: "bold" | "light"; start?: boolean };
+type Props = { flow?: string; image?: string; summary?: "tasks" | "none"; tiles?: (Tile | KpiTile)[]; behind?: BackdropKind; pattern?: DitherPattern; ground?: "bold" | "light"; start?: boolean; find?: boolean };
 
 // the design library's moving backgrounds and buttons load only for a hero that asks for one
 const Moving = lazy(() => import("./Moving"));
+const Find = lazy(() => import("./Find"));
 const StartButton = lazy(() => import("../../src/StartButton").then((m) => ({ default: m.StartButton })));
 
 /** "Good morning" before noon, "Good afternoon" before 17:00, else "Good evening" (local time). */
@@ -40,9 +41,10 @@ const backdrop = (src: string | null): CSSProperties =>
 
 /** welcome_hero v1 (S3-40): greets the user by first name, says what waits for them, and shows
  * up to 4 metric cards (kpi_strip's tile kinds) over the client's brand image or the look's pattern. v2: `behind`, a
- * moving background in the pattern's place, and `start`, the flow's "New <case>" button. */
+ * moving background in the pattern's place, and `start`, the flow's "New <case>" button. v3: `find`, a search bar over
+ * everything the user may see. On a page with its own moving background (`Page.backdrop`) it has no panel of its own. */
 export function WelcomeHero({ props, ui, page }: BlockProps) {
-  const { flow: flowKey, image, summary = "tasks", tiles = [], behind, pattern, ground = "bold", start = false } = props as Props;
+  const { flow: flowKey, image, summary = "tasks", tiles = [], behind, pattern, ground = "bold", start = false, find = false } = props as Props;
   const flow = flowOf(ui, flowKey);
   const api = useBlocksApi();
   const me = useQuery({
@@ -74,12 +76,13 @@ export function WelcomeHero({ props, ui, page }: BlockProps) {
 
   // the button waits for the hero around it, then for its own code: a form opened before either loads would be lost
   const waits = <Skeleton height={36} width={120} radius="xl" />;
+  const open = !!page.backdrop && !behind && !src;
   const words = (settled: boolean) => (
     <Stack gap="lg">
       <Group justify="space-between" align="flex-start" gap="sm">
         <Stack gap={4}>
           <Text size="sm">{date}</Text>
-          <Title order={2}>{first ? `${greeting(now)}, ${first}` : greeting(now)}</Title>
+          <Title order={2} fz={open ? "clamp(1.75rem, 3.2vw, 2.6rem)" : undefined}>{first ? `${greeting(now)}, ${first}` : greeting(now)}</Title>
           {told}
           {start && flow?.start_form && (
             <Box mt="sm">
@@ -91,6 +94,7 @@ export function WelcomeHero({ props, ui, page }: BlockProps) {
           {fetching ? "Updating…" : "Updated just now"}
         </Badge>
       </Group>
+      {find && flow && <Suspense fallback={<Skeleton height={60} radius="xl" />}>{settled ? <Find flow={flow} /> : <Skeleton height={60} radius="xl" />}</Suspense>}
       {failed ? (
         <Failed message="Couldn't load the figures." onRetry={failed.retry} />
       ) : (
@@ -98,7 +102,13 @@ export function WelcomeHero({ props, ui, page }: BlockProps) {
           <SimpleGrid type="container" cols={metricCols(metrics.length)}>
             {metrics.map((m, i) => (
               <Box key={i} c="var(--mantine-color-text)">
-                <MetricCard metric={m} />
+                {flow ? (
+                  <OpensSources metric={m} flow={flow}>
+                    <MetricCard metric={m} icon={open} />
+                  </OpensSources>
+                ) : (
+                  <MetricCard metric={m} />
+                )}
               </Box>
             ))}
           </SimpleGrid>
@@ -111,6 +121,12 @@ export function WelcomeHero({ props, ui, page }: BlockProps) {
       {words(settled)}
     </Paper>
   );
+  if (open)
+    return (
+      <Box component="section" aria-label="Welcome" pt="sm" pb="xs">
+        {words(true)}
+      </Box>
+    );
   if (!behind || src) return still(true); // the client's own photo wins
   return (
     <Suspense fallback={still(false)}>

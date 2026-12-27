@@ -1247,6 +1247,27 @@ def test_a_sum_or_an_average_reads_a_number_its_flow_fills(two_flows: dict[str, 
     }
 
 
+def test_a_plan_is_a_date_of_a_count_and_a_scene_is_dithers(two_flows: dict[str, Any]) -> None:
+    flow = two_flows["flows"][0]
+    two_flows["fields"]["due"] = {"type": "date", "label": "Planned launch"}
+    two_flows["fields"]["note"] = {"type": "text", "label": "Note"}
+    rows = two_flows["forms"][flow["start"]["form"]]["sections"][0]["rows"]
+    rows += [[{"field": "due"}], [{"field": "note"}]]
+    base = {"label": "L", "type": "count", "to": flow["stages"][0]["key"], "flow": flow["key"]}
+    two_flows["kpis"] = [
+        {"key": "ok", **base, "plan": "due"},
+        {"key": "a", **base, "plan": "note"},
+        {"key": "b", "label": "L", "type": "open", "plan": "due"},
+    ]
+    page = two_flows["apps"]["pages"][0]
+    page["backdrop"] = {"kind": "light_rays", "scene": "dunes"}
+    assert {e.path: e.message for e in validate(two_flows)} == {
+        "kpis[1].plan": f"'note' is not a date filled in '{flow['key']}'",
+        "kpis[2].plan": "a open KPI takes no 'plan'",
+        "apps.pages[0].backdrop.scene": f"page '{page['key']}': only 'dither' takes a scene",
+    }
+
+
 def test_a_count_names_a_reason_and_a_value_its_flow_has(two_flows: dict[str, Any]) -> None:
     """Issue 458."""
     flow = two_flows["flows"][0]

@@ -81,6 +81,14 @@ def step_of(workflow: Mapping[str, Any], task_def_key: str) -> Step | None:
     return None
 
 
+def decides(workflow: Mapping[str, Any], task_def_key: str) -> bool:
+    """Whether the task is a decision: an approval step, or a step with two buttons or more."""
+    if step_of(workflow, task_def_key):
+        return True
+    task = next((t for t, _ in _tasks(workflow) if t["id"] == task_def_key), {})
+    return len(task.get("outcomes") or []) > 1
+
+
 def kept_apart(workflow: Mapping[str, Any], task_def_key: str) -> list[dict[str, Any]]:
     """The steps whose doers may not do the task (`not_done_by`, issue 504); none for an approval's
     step, which has its own separation of duties."""

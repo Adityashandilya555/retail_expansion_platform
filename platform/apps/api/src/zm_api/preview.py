@@ -630,6 +630,7 @@ def _item(row: cases.CaseRow, mock: preview_mock.MockTask) -> tasks.TaskItem:
         assignee_name=None if mock.assignee is None else mock.assignee.name,
         priority=case_priority.for_step(row.priority, 50, sets_own=bool(mock.step.get("priority"))),
         business_code=row.business_code,
+        decision="__appr_" in mock.step["id"] or len(mock.step.get("outcomes") or []) > 1,
     )
 
 

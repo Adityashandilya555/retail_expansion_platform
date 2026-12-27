@@ -88,10 +88,19 @@ class KpiValue(_Model):
     """A KPI split by department, status, a select field or the reason picked (`by`): the value per
     group as the cases stand now, the largest first. A case in two departments is in both."""
     cases: list[str] | None = None
-    """With `?cases=true`: the codes of the cases it counts that the user may see, for a list of
-    them; null for a duration."""
+    """With `?cases=true`: the codes of the cases it counts, or for a duration is measured over,
+    that the user may see, for a list of them."""
     others: int = 0
     """With `?cases=true`: how many more it counts (a wider `scope`'s, or deleted for good)."""
+    counted: int = 0
+    """How many cases it is worked out over. With none a duration has nothing to measure: its 0 is
+    no figure."""
+    planned: int | None = None
+    """How many cases its `plan` date puts in the period by now (openings against plan); null
+    without one."""
+    definition: str = ""
+    """What it measures and over which period, in a sentence, e.g. "Sites that finished Launch in
+    the last 12 months."."""
     scope: Literal["mine", "department", "client"] = "mine"
     """Whose cases it is counted over: those the user may see (their case list's), those that
     reached one of their departments (`departments`), or every case of the client. A tile wider

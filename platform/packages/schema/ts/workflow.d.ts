@@ -3026,6 +3026,11 @@ export interface Page {
    * dump when unset, so a page without it keeps its release's digest.
    */
   tabs?: [PageTab, ...PageTab[]] | null;
+  /**
+   * What moves behind the whole page, under its blocks; absent: the look's own canvas. Left out
+   * of a dump when unset, as `tabs`.
+   */
+  backdrop?: Backdrop | null;
 }
 export interface BlockRef {
   block: string;
@@ -3042,6 +3047,36 @@ export interface PageTab {
    * The tab's name; absent: the region's own ("Tasks").
    */
   label?: string | null;
+}
+/**
+ * A moving background, by its name in the design library (D19b).
+ */
+export interface Backdrop {
+  kind: "flickering_grid" | "dither" | "light_rays" | "ripple" | "animated_grid" | "interactive_grid";
+  /**
+   * What the dots of `dither` show; null for the others.
+   */
+  scene?:
+    | (
+        | "dunes"
+        | "waves"
+        | "clouds"
+        | "ridgeline"
+        | "contour"
+        | "glow"
+        | "aurora"
+        | "horizon"
+        | "veil"
+        | "sunset"
+        | "planet"
+        | "moonrise"
+        | "orbit"
+        | "meridian"
+        | "eclipse"
+        | "corona"
+        | "orb"
+      )
+    | null;
 }
 /**
  * The client's logo, square mark and photos (S3-39), each a key in its bucket.
@@ -3177,6 +3212,12 @@ export interface Kpi {
    * `reject_reasons` of the flow.
    */
   reason?: string | null;
+  /**
+   * `count` only: the date field that says when a case is planned to reach `to`. The KPI then
+   * also gives how many were planned by now in its period (openings against plan). As for `field`,
+   * only people whose level sees it get the KPI.
+   */
+  plan?: string | null;
   /**
    * The period of its number: `1m` is this month, `3m` this month and the 2 before, `4w` this
    * week and the 3 before; null: the one the page asks for (12 months). A series still covers the

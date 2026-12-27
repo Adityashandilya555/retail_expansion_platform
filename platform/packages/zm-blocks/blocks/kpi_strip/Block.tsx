@@ -3,7 +3,7 @@ import type { Accent, KpiTone } from "@zm/ui";
 import { lazy, Suspense, useId, useState } from "react";
 import { useSearchParams } from "react-router";
 import { Failed, flowOf, kpiTileKey, kpiTileOf, tileKey, type KpiTile, type KpiValue, type KpiView, type Tile } from "../../src/cases";
-import { isKpi, MetricCard, metricCols, useMetrics, type Metric } from "../../src/metrics";
+import { isKpi, MetricCard, metricCols, OpensSources, useMetrics, type Metric } from "../../src/metrics";
 import type { BlockProps } from "../../src/registry";
 
 /** `props` as manifest.json allows them (the renderer has already validated them). */
@@ -53,7 +53,7 @@ function ScopeSwitch({ kpis, view, onChange }: { kpis: KpiValue[] | undefined; v
  * case_table over that flow); a tile picks (or clears) `?kpi=`, which filters that table to the
  * cases the tile counts. A `kpi` tile shows one of the release's KPIs (S3-41) and lists the cases it counts the same
  * way (issue 458), unless it counts days or the page has no such table; one the user may not see (its `visible_to`)
- * shows no tile. `view: cards` (v2, S3-40): the same figures, filtering nothing. `title` (v3, issue 459) names the group. A tile's `card` (v4) draws it as one of the design library's. */
+ * shows no tile. `view: cards` (v2, S3-40): the same figures, filtering nothing: a card opens the cases behind its figure. `title` (v3, issue 459) names the group. A tile's `card` (v4) draws it as one of the design library's. */
 // ponytail: counted in the browser from GET /app/cases, the request case_table makes anyway. It
 // sends the newest 500, so past that a tile shows "N+" (at least N); a `kpi` tile is exact
 export function KpiStrip({ props, ui, page }: BlockProps) {
@@ -71,8 +71,9 @@ export function KpiStrip({ props, ui, page }: BlockProps) {
     if (shown) setView(shown.view);
   }
   const { metrics, kpis, failed } = useMetrics(ui, page, flow, tiles, view);
-  const noun = flowOf(ui, flow)?.case_label_plural.toLowerCase() ?? "";
-  if (failed) return <Failed message="Couldn't load the figures." onRetry={failed.retry} />;
+  const shownFlow = flowOf(ui, flow);
+  const noun = shownFlow?.case_label_plural.toLowerCase() ?? "";
+  if (!shownFlow || failed) return <Failed message="Couldn't load the figures." onRetry={() => failed?.retry()} />;
   const pick = (key: string) =>
     setParams(
       (p) => {
@@ -104,7 +105,12 @@ export function KpiStrip({ props, ui, page }: BlockProps) {
       )}
       <SimpleGrid type="container" cols={metrics.some((m) => (m.tile as Designed).card) ? designedCols(metrics.length) : metricCols(metrics.length)}>
         {metrics.map((m, i) => {
-          if (look === "cards" || (isKpi(m.tile) && !m.lists)) return <Card key={i} metric={m} noun={noun} />;
+          if (look === "cards" || (isKpi(m.tile) && !m.lists))
+            return (
+              <OpensSources key={i} metric={m} flow={shownFlow} view={view}>
+                <Card metric={m} noun={noun} opens />
+              </OpensSources>
+            );
           const key = isKpi(m.tile) ? kpiTileKey(m.tile.kpi, view) : tileKey(m.tile);
           return (
             <UnstyledButton key={i} h="100%" aria-pressed={key === picked} onClick={() => pick(key)}>

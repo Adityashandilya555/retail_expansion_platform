@@ -114,6 +114,7 @@ from zm_schema.locale import DEFAULT_FLOW_ICON, flow_icon, locale_of, plural_lab
 from zm_schema.models import (
     DEFAULT_LOCALE,
     Approver,
+    Backdrop,
     BriefPart,
     ByField,
     Calendar,
@@ -421,6 +422,9 @@ class NewKpi(_Edit):
     where: KpiWhere | None = None
     """Not for durations: only the cases holding this option of a select field, e.g.
     `{"field": "city", "value": "pune"}`; null: all of them."""
+    plan: str | None = None
+    """count only: the date field that says when a case is planned to reach `to`, e.g. the planned
+    launch date: the tile then says "3 of 5 planned". Null: no plan."""
     reason: str | None = None
     """rejected and closed: only those with this reason, an id of an approval's or a button's
     `reject_reasons`, e.g. "Rejected for Legal"; null: any reason."""
@@ -1861,6 +1865,10 @@ class PageIn(_Edit):
     """A `case` page's tabs in order; the first opens. One left out comes after these, under its
     own name. Null = the layout's order and names, and sending null removes what the page had:
     send its current ones (get_page) to keep them. Null on any other layout."""
+    backdrop: Backdrop | None
+    """A moving background behind the whole page, for a page people land on (Home). One moving
+    background per page: leave out its blocks' own `behind`. Null = none, and sending null removes
+    the page's (get_page has it)."""
 
 
 class NewBlock(_Edit):

@@ -936,6 +936,7 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
             "flow": "store_launch",
             "visible_to": None,
             "tabs": None,
+            "backdrop": None,
         },
         lambda d: page(d, "openings"),
         {
@@ -1422,6 +1423,7 @@ KPI = {
     "range": None,
     "status": None,
     "status_of": None,
+    "plan": None,
 }
 ARGS |= {  # S3-41: test_kpi_tools_add_update_and_remove runs them
     "add_kpi": sent("add_kpi", KPI),

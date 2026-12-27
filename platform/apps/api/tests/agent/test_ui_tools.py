@@ -27,6 +27,7 @@ NEW_PAGE = {
     "flow": None,
     "visible_to": None,
     "tabs": None,
+    "backdrop": None,
 }
 
 # (tool, arguments, the problem it is refused with as `path: message`; None = done)
@@ -140,6 +141,7 @@ def test_set_page_changes_a_page_and_keeps_its_blocks(held: SimpleNamespace) -> 
         "flow": "store_launch",
         "visible_to": None,
         "tabs": None,
+        "backdrop": None,
     }
     assert call(held, "set_page", sent("set_page", args))["ok"]
     bd = page(matrix_retail(), "bd")

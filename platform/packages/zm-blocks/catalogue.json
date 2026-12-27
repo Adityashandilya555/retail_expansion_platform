@@ -1773,6 +1773,61 @@
             }
           }
         }
+      },
+      "3": {
+        "name": "task_inbox",
+        "version": 3,
+        "description": "Open tasks for the current user (mine) or their department (team), grouped by case. Each row opens the task on its case page. Most urgent first; a priority column and a priority filter show once any task is not normal (a step has its own priority, else its case's), and tasks the holder put aside for later are under Later. `view: panel` draws them as a compact list with due and overdue pills instead of tables, best in `aside` or beside a chart, and says \"You're all caught up\" when nothing waits; `columns` is for the table. `view: cards` (v3) is for Home: a card per case with its name, its city's photo and what to do there, under four tabs: Next, Approvals (what waits for the user's decision), Blocked (on hold, or details are missing) and Later.",
+        "regions": [
+          "main",
+          "aside"
+        ],
+        "props": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "scope": {
+              "enum": [
+                "mine",
+                "team"
+              ],
+              "default": "mine"
+            },
+            "flow": {
+              "type": "string",
+              "x-zm-holds": "flow"
+            },
+            "group_by": {
+              "enum": [
+                "case",
+                "none"
+              ],
+              "default": "case"
+            },
+            "columns": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "case",
+                  "task",
+                  "stage",
+                  "created",
+                  "due",
+                  "assignee",
+                  "priority"
+                ]
+              }
+            },
+            "view": {
+              "enum": [
+                "table",
+                "panel",
+                "cards"
+              ],
+              "default": "table"
+            }
+          }
+        }
       }
     },
     "trend_chart": {
@@ -2083,6 +2138,150 @@
               ]
             },
             "start": {
+              "type": "boolean"
+            }
+          },
+          "dependentRequired": {
+            "pattern": [
+              "behind"
+            ],
+            "ground": [
+              "behind"
+            ]
+          }
+        }
+      },
+      "3": {
+        "name": "welcome_hero",
+        "version": 3,
+        "description": "A greeting across the top of a page, e.g. Home: \"Good afternoon, <first name>\" (the user's local time of day), today's date, and with `summary: tasks` (the default) how many tasks wait for the user (\"Nothing is waiting for your sign-off\", \"3 tasks are waiting for you\"); `none` leaves that out. `tiles` (0 to 4) adds metric cards, counted as kpi_strip counts them over `flow`'s cases (else the release's first): `open_cases`, `in_stage` (needs `stage`), `awaiting_me`, `overdue`, `done`, and `kpi` (one of the client's KPIs, named by `kpi`, with its change and a sparkline when the KPI has them); `label` replaces a tile's default label. Cards show compact figures (₹1.2Cr) and filter nothing. `image` names a brand image key; until the client has that image, the hero shows the look's pattern. `behind` puts one of six moving backgrounds in the look's colours in the pattern's place: `flickering_grid` or `light_rays` (a welcome), `animated_grid` (a page header), `ripple`, `interactive_grid` (lights up under the pointer), `dither` (a drawing in dots; `pattern` picks which: `dunes` to `veil` fill any width, `sunset` to `orb` are pictures for a hero with few words). It stands still for people who ask for less motion. `ground`: the look's strong colour (`bold`, the default) or a quiet panel (`light`). At most one moving background per page. `start: true` adds the flow's \"New <case>\" button for those who may start one. `find: true` (v3) adds one search bar over everything the user may see: cases, tasks, people and documents; picking one opens it. For Home: it takes the place of a case_search there. On a page with its own moving background (set_page `backdrop`) the hero sits straight on it: leave `behind` out.",
+        "regions": [
+          "hero"
+        ],
+        "props": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "flow": {
+              "type": "string",
+              "x-zm-holds": "flow"
+            },
+            "image": {
+              "type": "string",
+              "x-zm-holds": "image"
+            },
+            "summary": {
+              "enum": [
+                "tasks",
+                "none"
+              ]
+            },
+            "tiles": {
+              "type": "array",
+              "maxItems": 4,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "kind"
+                ],
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "open_cases",
+                      "in_stage",
+                      "awaiting_me",
+                      "overdue",
+                      "done",
+                      "kpi"
+                    ]
+                  },
+                  "stage": {
+                    "type": "string",
+                    "x-zm-holds": "stage"
+                  },
+                  "label": {
+                    "type": "string",
+                    "x-zm-holds": "text"
+                  },
+                  "kpi": {
+                    "type": "string",
+                    "x-zm-holds": "kpi"
+                  }
+                },
+                "allOf": [
+                  {
+                    "if": {
+                      "properties": {
+                        "kind": {
+                          "const": "in_stage"
+                        }
+                      }
+                    },
+                    "then": {
+                      "required": [
+                        "stage"
+                      ]
+                    }
+                  },
+                  {
+                    "if": {
+                      "properties": {
+                        "kind": {
+                          "const": "kpi"
+                        }
+                      }
+                    },
+                    "then": {
+                      "required": [
+                        "kpi"
+                      ]
+                    }
+                  }
+                ]
+              }
+            },
+            "behind": {
+              "enum": [
+                "flickering_grid",
+                "dither",
+                "light_rays",
+                "ripple",
+                "animated_grid",
+                "interactive_grid"
+              ]
+            },
+            "pattern": {
+              "enum": [
+                "dunes",
+                "waves",
+                "clouds",
+                "ridgeline",
+                "contour",
+                "glow",
+                "aurora",
+                "horizon",
+                "veil",
+                "sunset",
+                "planet",
+                "moonrise",
+                "orbit",
+                "meridian",
+                "eclipse",
+                "corona",
+                "orb"
+              ]
+            },
+            "ground": {
+              "enum": [
+                "bold",
+                "light"
+              ]
+            },
+            "start": {
+              "type": "boolean"
+            },
+            "find": {
               "type": "boolean"
             }
           },

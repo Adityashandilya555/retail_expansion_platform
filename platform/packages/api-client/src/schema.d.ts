@@ -2010,6 +2010,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/app/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Search
+         * @description The people and the documents that hold every word of `q` in their name, what the document is,
+         *     or the name or code of its case, the latest first. Under a preview token: none, its cases are
+         *     made up.
+         */
+        get: operations["search_app_search_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/app/tasks": {
         parameters: {
             query?: never;
@@ -5048,6 +5070,22 @@ export interface components {
              */
             starts_on: string;
         };
+        /**
+         * Backdrop
+         * @description A moving background, by its name in the design library (D19b).
+         */
+        Backdrop: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "flickering_grid" | "dither" | "light_rays" | "ripple" | "animated_grid" | "interactive_grid";
+            /**
+             * Scene
+             * @description What the dots of `dither` show; null for the others.
+             */
+            scene?: ("dunes" | "waves" | "clouds" | "ridgeline" | "contour" | "glow" | "aurora" | "horizon" | "veil" | "sunset" | "planet" | "moonrise" | "orbit" | "meridian" | "eclipse" | "corona" | "orb") | null;
+        };
         /** BatchOut */
         BatchOut: {
             /** Completed */
@@ -7315,6 +7353,56 @@ export interface components {
                 [key: string]: unknown;
             };
         };
+        /** FoundDocument */
+        FoundDocument: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /** Case Code */
+            case_code: string;
+            /** Case Title */
+            case_title?: string | null;
+            /**
+             * Id
+             * Format: uuid
+             * @description The file's (`GET /app/files/{id}/download`).
+             */
+            id: string;
+            /**
+             * Label
+             * @description What it is: its field's label, e.g. "Signed LOI".
+             */
+            label: string;
+            /**
+             * Name
+             * @description The file's name.
+             */
+            name: string;
+        };
+        /** FoundPerson */
+        FoundPerson: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /**
+             * Case Code
+             * @description The case of theirs, of those the user may see, that they worked on last.
+             */
+            case_code: string;
+            /** Case Title */
+            case_title?: string | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
+        };
         /** FromReleaseOut */
         FromReleaseOut: {
             /** Cases */
@@ -7862,10 +7950,24 @@ export interface components {
         KpiValue: {
             /**
              * Cases
-             * @description With `?cases=true`: the codes of the cases it counts that the user may see, for a list of
-             *     them; null for a duration.
+             * @description With `?cases=true`: the codes of the cases it counts, or for a duration is measured over,
+             *     that the user may see, for a list of them.
              */
             cases?: string[] | null;
+            /**
+             * Counted
+             * @description How many cases it is worked out over. With none a duration has nothing to measure: its 0 is
+             *     no figure.
+             * @default 0
+             */
+            counted: number;
+            /**
+             * Definition
+             * @description What it measures and over which period, in a sentence, e.g. "Sites that finished Launch in
+             *     the last 12 months.".
+             * @default
+             */
+            definition: string;
             /**
              * Departments
              * @description `department` view: the names of the user's departments it is counted over.
@@ -7899,6 +8001,12 @@ export interface components {
              * @default 0
              */
             others: number;
+            /**
+             * Planned
+             * @description How many cases its `plan` date puts in the period by now (openings against plan); null
+             *     without one.
+             */
+            planned?: number | null;
             /**
              * Previous
              * @description The same over the period before, of the same length: the months (or weeks) before the
@@ -8821,6 +8929,11 @@ export interface components {
         };
         /** Page */
         Page: {
+            /**
+             * @description What moves behind the whole page, under its blocks; absent: the look's own canvas. Left out
+             *     of a dump when unset, as `tabs`.
+             */
+            backdrop?: components["schemas"]["Backdrop"] | null;
             /** Department */
             department?: string | null;
             /**
@@ -10058,6 +10171,13 @@ export interface components {
             /** By Name */
             by_name: string;
         };
+        /** SearchOut */
+        SearchOut: {
+            /** Documents */
+            documents: components["schemas"]["FoundDocument"][];
+            /** People */
+            people: components["schemas"]["FoundPerson"][];
+        };
         /** SecretIn */
         SecretIn: {
             /**
@@ -10833,6 +10953,12 @@ export interface components {
              */
             created: string;
             /**
+             * Decision
+             * @description It is a decision: an approval, or a step with two buttons or more to pick from.
+             * @default false
+             */
+            decision: boolean;
+            /**
              * Due
              * @description When the task is due (its SLA); null without one.
              */
@@ -10916,6 +11042,12 @@ export interface components {
              * Format: date-time
              */
             created: string;
+            /**
+             * Decision
+             * @description It is a decision: an approval, or a step with two buttons or more to pick from.
+             * @default false
+             */
+            decision: boolean;
             /**
              * Due
              * @description When the task is due (its SLA); null without one.
@@ -15182,6 +15314,38 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    search_app_search_get: {
+        parameters: {
+            query: {
+                q: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SearchOut"];
+                };
             };
             /** @description Problem details (RFC 9457) */
             default: {

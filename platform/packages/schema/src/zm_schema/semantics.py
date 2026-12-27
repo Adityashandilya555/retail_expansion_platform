@@ -3859,6 +3859,9 @@ def semantic_errors(
         if page.department is not None and page.department not in levels:
             err(join(pp, "department"), f"unknown department '{page.department}'")
         check_audience(page.visible_to, join(pp, "visible_to"))
+        if page.backdrop and page.backdrop.scene and page.backdrop.kind != "dither":
+            msg = f"page '{page.key}': only 'dither' takes a scene"
+            err(join(pp, "backdrop", "scene"), msg)
         if page.visible_to is not None and page.layout == "case":
             # the shell opens any case on a default page anyway: a rule here would hide nothing
             # (who sees a case is its scope, #56)
@@ -3982,6 +3985,12 @@ def semantic_errors(
                 if pick.value not in {o.id for o in f.options}:
                     msg = f"'{pick.value}' is not an option of '{pick.field}'"
                     err(join(kp, name, "value"), msg)
+        if k.plan is not None:
+            f = doc.fields.get(k.plan)
+            if k.type != "count":
+                err(join(kp, "plan"), f"a {k.type} KPI takes no 'plan'")
+            elif f is None or f.type != "date" or k.plan not in filled:
+                err(join(kp, "plan"), f"'{k.plan}' is not a date filled {where}")
         if k.by == "status" and not any(flow.statuses for flow in flows):
             err(join(kp, "by"), "no flow here has business statuses (`statuses`)")
         elif k.by == "reason" and k.type not in ENDINGS:

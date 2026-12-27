@@ -131,7 +131,7 @@ def test_an_archived_case_holds_its_unique_value_while_the_rule_counts_it() -> N
 # --- KPIs ----------------------------------------------------------------------------------------
 
 START = NOW - 20 * DAY
-FLOW = {"key": "f", "stages": [{"key": "a", "name": "A", "sla_days": 5}]}
+FLOW = {"key": "f", "case_label": "Case", "stages": [{"key": "a", "name": "A", "sla_days": 5}]}
 KPI_DOC = {"flows": [FLOW], "kpis": []}
 
 

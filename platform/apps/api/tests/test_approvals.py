@@ -198,3 +198,11 @@ def test_a_role_step_is_named_by_the_role_and_has_no_level() -> None:
         None,
         "pending",
     )
+
+
+def test_a_task_decides_when_it_approves_or_offers_buttons() -> None:
+    pick = {"id": "pick", "outcomes": [{"id": "yes"}, {"id": "no"}]}
+    ask = {"id": "ask", "outcomes": [{"id": "ok"}]}
+    wf = {"flows": [{"key": "f", "stages": [{"key": "s", "tasks": [pick, ask]}]}]}
+    assert approvals.decides(wf, "pick")
+    assert not approvals.decides(wf, "ask") and not approvals.decides(wf, "gone")

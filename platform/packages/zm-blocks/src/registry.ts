@@ -43,8 +43,10 @@ import trendChartManifest from "../blocks/trend_chart/manifest.json";
 import { WelcomeHero } from "../blocks/welcome_hero/Block";
 import welcomeHeroManifest from "../blocks/welcome_hero/manifest.json";
 import welcomeHeroManifestV2 from "../blocks/welcome_hero/manifest.v2.json";
+import welcomeHeroManifestV3 from "../blocks/welcome_hero/manifest.v3.json";
 import taskInboxManifest from "../blocks/task_inbox/manifest.json";
 import taskInboxManifestV2 from "../blocks/task_inbox/manifest.v2.json";
+import taskInboxManifestV3 from "../blocks/task_inbox/manifest.v3.json";
 import { CaseLayout } from "../layouts/case/Layout";
 import caseManifest from "../layouts/case/manifest.json";
 import { StandardLayout } from "../layouts/standard/Layout";
@@ -90,7 +92,7 @@ export type LayoutEntry = { manifest: LayoutManifest; Layout: ComponentType<Layo
 /** Every block the shell can draw (task_inbox #30; the case blocks #92; kpi_strip, case_activity #94; batch 2, S2-12). */
 export const blocks: BlockRegistry = {
   // v2 adds `view: panel` (S3-40)
-  task_inbox: { 1: { manifest: taskInboxManifest, Block: TaskInbox }, 2: { manifest: taskInboxManifestV2, Block: TaskInbox } },
+  task_inbox: { 1: { manifest: taskInboxManifest, Block: TaskInbox }, 2: { manifest: taskInboxManifestV2, Block: TaskInbox }, 3: { manifest: taskInboxManifestV3, Block: TaskInbox } },
   // v2 adds `tabs` (S3-36), v3 `view: cards` and `subtitle_fields` (S3-40), v4 `filters` (issue 256), v5
   // `status_of` (issue 465), v6 the `case_priority` column (issue 558); older versions stay for releases placed on
   // them (D14), drawn by the same block
@@ -121,7 +123,7 @@ export const blocks: BlockRegistry = {
   document_checklist: { 1: { manifest: documentChecklistManifest, Block: DocumentChecklist } },
   // presentation blocks (S3-40); trend_chart's chart library loads only on a page that places it
   // welcome_hero v2 adds `behind`, `pattern`, `ground` and `start`
-  welcome_hero: { 1: { manifest: welcomeHeroManifest, Block: WelcomeHero }, 2: { manifest: welcomeHeroManifestV2, Block: WelcomeHero } },
+  welcome_hero: { 1: { manifest: welcomeHeroManifest, Block: WelcomeHero }, 2: { manifest: welcomeHeroManifestV2, Block: WelcomeHero }, 3: { manifest: welcomeHeroManifestV3, Block: WelcomeHero } },
   trend_chart: { 1: { manifest: trendChartManifest, Block: TrendChart } },
   activity_feed: { 1: { manifest: activityFeedManifest, Block: ActivityFeed } },
   // the design library on client pages (D19b), loaded only on a page that places one

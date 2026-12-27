@@ -56,6 +56,7 @@ PREVIEW_ROUTES = frozenset(
         "/app/cases/{code}",
         "/app/kpis",
         "/app/activity",
+        "/app/search",
     }
 )
 """The only routes a preview token (#42) reaches, GET/HEAD only: each answers it from the draft

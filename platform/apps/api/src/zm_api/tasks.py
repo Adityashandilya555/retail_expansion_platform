@@ -1831,6 +1831,8 @@ class TaskItem:
     """Tells its item from the block's others, on a later round too (issue 474, `item_key`)."""
     business_code: str | None = None
     """Its case's, if the viewer may see it (issue 482); only the inbox fills it."""
+    decision: bool = False
+    """An approval step, or one with buttons to pick from (`approvals.decides`)."""
 
 
 def priority_label(priority: int) -> str:
@@ -1915,6 +1917,7 @@ async def _items(
                 sets_own=t["taskDefinitionKey"] in own.get(case.release_version, ()),
             ),
             follow_up=time_or_none(t.get("followUpDate") or t.get("followUp")),
+            decision=approvals.decides(workflow or {}, t["taskDefinitionKey"]),
         )
         out.append((item, case, stage))
         block = _for_each_block(workflow, t["taskDefinitionKey"]) if workflow else None
