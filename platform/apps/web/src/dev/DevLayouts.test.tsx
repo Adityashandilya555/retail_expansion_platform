@@ -28,7 +28,7 @@ test("/dev/layouts draws each layout with each block it takes, from fixtures", a
   await userEvent.setup().click(nav);
   expect(await screen.findByRole("heading", { level: 1, name: "Indiranagar" })).toBeDefined();
   expect(await screen.findByRole("group", { name: "Fill DD checklist" })).toBeDefined();
-  expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["Overview", "Tasks", "Activity", "Documents"]);
+  expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["Tasks", "Files", "Overview", "Activity"]);
 }, 20_000); // the whole preview page draws: slower than one component under a full parallel run
 
 test("S3-40: /dev/layouts draws Home: the greeting, the trend, and the sites as cards", async () => {

@@ -476,7 +476,7 @@ export interface paths {
         put?: never;
         /**
          * Add Holiday
-         * @description Add a holiday; a working-day deadline already set keeps its date.
+         * @description Add a holiday; the worker's next pass moves the open working-day deadlines it counts for.
          */
         post: operations["add_holiday_app_admin_holidays_post"];
         delete?: never;
@@ -999,6 +999,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/app/case-code": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Find Case
+         * @description The case a code names, by its case code or its business code (issue 482), as
+         *     `GET /cases/{code}` finds it: for a code with a `/`, which no path can hold. 404 likewise.
+         */
+        get: operations["find_case_app_case_code_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/app/cases": {
         parameters: {
             query?: never;
@@ -1038,6 +1059,7 @@ export interface paths {
         /**
          * Get Case
          * @description One case: its stages with times, values by section, open tasks, decisions and activity.
+         *     `code` is its case code, or its business code (issue 482): the answer has the case code.
          */
         get: operations["get_case_app_cases__code__get"];
         put?: never;
@@ -3494,7 +3516,8 @@ export interface paths {
         };
         /**
          * List Changes
-         * @description The change log, newest first.
+         * @description The change log, newest first. `standing_of`: only what that conversation changed and nobody
+         *     has undone, however long ago (issue 534).
          */
         get: operations["list_changes_owner_clients__client_id__draft_changes_get"];
         put?: never;
@@ -3699,8 +3722,10 @@ export interface paths {
         put?: never;
         /**
          * Undo Change
-         * @description Undo the newest change not yet undone; 409 when there is none or it can't be undone (the
-         *     draft was written outside the log since, or a published field would be deleted or retyped).
+         * @description Undo one change, `change_id`, and keep what came after it; without it, the newest not yet
+         *     undone. 409 when there is none or it can't be undone (a later change touched the same part or
+         *     builds on it, the draft was written outside the log since, or a published field would be deleted
+         *     or retyped).
          */
         post: operations["undo_change_owner_clients__client_id__draft_undo_post"];
         delete?: never;
@@ -4077,8 +4102,11 @@ export interface paths {
         put?: never;
         /**
          * Create Cast
-         * @description One rehearsal member per persona of the draft, with the test password (409 until set);
-         *     again, it creates nobody new. Answers every member. 422 when the draft can't be published.
+         * @description One rehearsal member per persona of the draft, with the test password (409 until set).
+         *     Again, it adds who is missing, takes back positions the draft no longer gives, and retires
+         *     those it made that the draft no longer needs: they are deactivated. The steps they held go back
+         *     to their group. Members added by hand stay.
+         *     Answers every member. 422 when the draft can't be published.
          */
         post: operations["create_cast_owner_clients__client_id__rehearsal_cast_post"];
         delete?: never;
@@ -5217,6 +5245,11 @@ export interface components {
              */
             waits_for?: string | null;
         };
+        /** CaseCodeOut */
+        CaseCodeOut: {
+            /** Code */
+            code: string;
+        };
         /** CaseDetail */
         CaseDetail: {
             /**
@@ -5224,6 +5257,12 @@ export interface components {
              *     until it is restored.
              */
             archived?: components["schemas"]["ArchivedState"] | null;
+            /**
+             * Business Code
+             * @description Its business code (issue 482), e.g. its CA code, to show beside `code`; null until that field
+             *     is filled, or when the user may not see it.
+             */
+            business_code?: string | null;
             /**
              * Can Archive
              * @description The user may archive the case as it is now: `POST /app/cases/{code}/archive`.
@@ -5494,6 +5533,12 @@ export interface components {
         };
         /** CaseRow */
         CaseRow: {
+            /**
+             * Business Code
+             * @description Its business code (issue 482), e.g. its CA code, to show beside `code`; null until that field
+             *     is filled, or when the user may not see it.
+             */
+            business_code?: string | null;
             /** Code */
             code: string;
             /**
@@ -7065,7 +7110,10 @@ export interface components {
             /**
              * Value
              * @description A literal, a list (`between`: [low, high]; `in`, `not_in`, `contains_any`,
-             *     `contains_all`: option ids) or `{field}`; absent for the `is_*` ops.
+             *     `contains_all`: option ids) or `{field}`, a field of its kind: a number, a date, a text (`eq`,
+             *     `ne`) or a select with the same options (`eq`, `ne`); absent for the `is_*` ops. A date's
+             *     literal is YYYY-MM-DD, or `today` or an offset from it (`P30D`, `-P1M`) in the client's
+             *     timezone (issue 497).
              */
             value?: number | string | (number)[] | string[] | components["schemas"]["FieldRef"] | null;
         };
@@ -7670,6 +7718,13 @@ export interface components {
              */
             reports_to?: string | null;
             /**
+             * Returned Steps
+             * @description Issue 504: in the answer to a deactivation that names who gets their open steps: how many
+             *     went back to their group instead, because separation of duties keeps that person from them.
+             * @default 0
+             */
+            returned_steps: number;
+            /**
              * Role Regions
              * @description Role key → the region they hold it for (issue 510); a role held for no region isn't in it.
              * @default {}
@@ -8214,6 +8269,11 @@ export interface components {
              * @description Whom it is asked of, e.g. "Legal · L1"; null: nobody can fill it in now.
              */
             asked: string | null;
+            /**
+             * Business Code
+             * @description The case's business code (issue 482), if you may see that field.
+             */
+            business_code?: string | null;
             /** Case Code */
             case_code: string;
             /** Fields */
@@ -8780,10 +8840,30 @@ export interface components {
                 [key: string]: components["schemas"]["BlockRef"][];
             };
             /**
+             * Tabs
+             * @description A `case` page's tabs in order (issue 464); one left out comes after these, under its own
+             *     name, and one whose region has no block isn't shown. Absent: the layout's own. Left out of a
+             *     dump when unset, so a page without it keeps its release's digest.
+             */
+            tabs?: components["schemas"]["PageTab"][] | null;
+            /**
              * Visible To
              * @description Who may open the page (#56), as a nav item's; absent = whoever its nav items show to.
              */
             visible_to?: string[] | null;
+        };
+        /** PageTab */
+        PageTab: {
+            /**
+             * Label
+             * @description The tab's name; absent: the region's own ("Tasks").
+             */
+            label?: string | null;
+            /**
+             * Region
+             * @description A region of the page's layout, `header` aside. Links name the tab by it (`?tab=`).
+             */
+            region: string;
         };
         /** PairOut */
         PairOut: {
@@ -10739,6 +10819,12 @@ export interface components {
              * @description Who holds it, by name (S3-34).
              */
             assignee_name?: string | null;
+            /**
+             * Business Code
+             * @description The case's business code (issue 482), e.g. its CA code, beside `case_code`; null until it is
+             *     filled, or when the user may not see that field.
+             */
+            business_code?: string | null;
             /** Case Code */
             case_code: string;
             /**
@@ -10811,6 +10897,12 @@ export interface components {
              * @description Who holds it, by name (S3-34).
              */
             assignee_name?: string | null;
+            /**
+             * Business Code
+             * @description The case's business code (issue 482), e.g. its CA code, beside `case_code`; null until it is
+             *     filled, or when the user may not see that field.
+             */
+            business_code?: string | null;
             /**
              * Can Take
              * @description Nobody holds it and the flow's policy lets me take it (issue 501).
@@ -11201,7 +11293,7 @@ export interface components {
             /**
              * Kind
              * @description `barred` (issue 503): an approval everyone who could take it did the work of, or has decided
-             *     part of.
+             *     part of, or a step all of them did one it is `not_done_by` (issue 504).
              * @enum {string}
              */
             kind: "group" | "candidate" | "assignee" | "barred" | "none";
@@ -11397,6 +11489,13 @@ export interface components {
              * @description Issue 256: their reporting manager, or null.
              */
             reports_to?: string | null;
+            /**
+             * Returned Steps
+             * @description Issue 504: in the answer to a deactivation that names who gets their open steps: how many
+             *     went back to their group instead, because separation of duties keeps that person from them.
+             * @default 0
+             */
+            returned_steps: number;
             /**
              * Role Regions
              * @description Role key → the region they hold it for (issue 510); a role held for no region isn't in it.
@@ -13336,6 +13435,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ArchivedOut"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    find_case_app_case_code_get: {
+        parameters: {
+            query: {
+                code: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaseCodeOut"];
                 };
             };
             /** @description Problem details (RFC 9457) */
@@ -17596,6 +17726,7 @@ export interface operations {
         parameters: {
             query?: {
                 limit?: number;
+                standing_of?: string | null;
             };
             header?: never;
             path: {
@@ -17925,7 +18056,9 @@ export interface operations {
     };
     undo_change_owner_clients__client_id__draft_undo_post: {
         parameters: {
-            query?: never;
+            query?: {
+                change_id?: number | null;
+            };
             header?: never;
             path: {
                 client_id: string;

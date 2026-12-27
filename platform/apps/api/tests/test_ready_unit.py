@@ -292,13 +292,12 @@ def test_the_draft_is_unpublished_only_when_publish_would_make_a_new_version() -
     assert broken.rule == "draft_unpublished" and "can't be published" in broken.message
 
 
-def test_a_change_that_alone_makes_no_new_version_only_warns_and_says_what() -> None:
-    """Issue 573: Publish gives back the same release, so the owner couldn't do anything."""
+def test_a_changed_setting_alone_is_unpublished_too() -> None:
+    """Issue 573: it makes a new version as any other change does."""
     draft = template()
     live = released(draft)
     draft["flows"][0]["correct_by"] = [{"department": "bd", "level": 1}]
-    [found] = ready._unpublished("qsr", live, draft, [])
-    assert found.rule == "draft_settings" and "correct" in found.message.lower()
+    assert rules(live, draft) == ["draft_unpublished"]
 
 
 # --- the full case --------------------------------------------------------------------------------
@@ -431,6 +430,32 @@ def test_an_earlier_approver_counts_and_a_fallback_or_allowing_it_settles_it() -
         assert alone(chain, one) == []
         for key in setting:
             del chain["flows"][0]["stages"][0]["tasks"][0]["approval"][key]
+
+
+def test_a_step_kept_apart_whose_only_person_may_do_the_other_is_warned_about() -> None:
+    """Issue 504."""
+    check, verdict = task(level("legal", 1, or_above=True)), task(level("legal", 2))
+    wf = doc(check, verdict | {"id": "verdict", "name": "Verdict", "not_done_by": [check["id"]]})
+    [said] = alone(wf, person(legal=1), person(legal=2))
+    assert 'Legal L2 has 1 person for step "Verdict", who may also do "Check"' in said
+    assert alone(wf, person(legal=2), person(legal=2)) == []
+    [verdict] = [wf["flows"][0]["stages"][0]["tasks"].pop()]
+    assert alone(wf, person(legal=2)) == []
+    wf["flows"][0]["broadcasts"] = [{"key": "v", "step": verdict}]  # sent on demand
+    [said] = alone(wf, person(legal=2))
+    assert 'step "Verdict", who may also do "Check"' in said
+
+
+def test_a_small_team_that_may_do_both_steps_of_each_item_is_warned_about() -> None:
+    """Issue 504: the check of one item keeps its doer from the verdict of every item."""
+    check, verdict = task(level("legal", 2)), task(level("legal", 2))
+    verdict |= {"id": "verdict", "name": "Verdict", "not_done_by": [check["id"]]}
+    wf = doc({"key": "each", "for_each": "sites", "steps": [check, verdict]})
+    team = [person(legal=2), person(legal=2)]
+    [said] = alone(wf, *team)
+    assert 'has 2 people for step "Verdict"' in said and "for any item" in said
+    wf["flows"][0]["stages"][0]["tasks"] = [check, verdict]
+    assert alone(wf, *team) == []  # once per case, two are enough
 
 
 def test_a_fallback_nobody_real_holds_is_a_gap() -> None:

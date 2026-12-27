@@ -148,8 +148,9 @@ function Figure({ value, unit, fieldUnit, headline = false }: { value: number | 
   );
 }
 
-/** How many metric cards sit side by side, by the width they have (not the screen's): all of them, two, or one. */
-export const metricCols = (n: number) => ({ base: 1, "300px": Math.min(n, 2), "640px": Math.max(n, 1) });
+/** How many metric cards sit side by side, by the width they have (not the screen's): all of them (more than 4: half,
+ * so two rows), two, or one. */
+export const metricCols = (n: number) => ({ base: 1, "300px": Math.min(n, 2), "640px": Math.max(n > 4 ? Math.ceil(n / 2) : n, 1) });
 
 /** A metric card (Mantine UI's StatsGrid): the label, the figure (counted up; compact, e.g. ₹1.2Cr, with the full
  * value in its title) beside its sparkline, and the change against the period before, coloured by whether it's good

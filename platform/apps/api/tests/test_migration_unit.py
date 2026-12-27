@@ -9,6 +9,7 @@ check (`zm_api.migration`) against a fake Operaton. `test_migration.py` runs it 
 import asyncio
 import copy
 from dataclasses import replace
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -880,7 +881,11 @@ def was_done(
     root: str = "main",
 ) -> bool:
     old = {
-        "fields": {"rent": {"type": "currency"}, "shops": {"type": "line_items"}},
+        "fields": {
+            "rent": {"type": "currency"},
+            "shops": {"type": "line_items"},
+            "expiry": {"type": "date"},
+        },
         "org": {"departments": []},
         "flows": [
             {"key": "f", "stages": [{"key": "legal", "tasks": [{"id": "sign_loi", **step}]}]}
@@ -903,6 +908,25 @@ def was_done(
         migration.ever_done(Run(), "T-1", "zm_c__f", "main", want, old)  # type: ignore[arg-type]
     )
     return found == want
+
+
+def test_a_route_on_todays_date_is_read_on_the_day_the_step_was_done() -> None:
+    """Greptile on #654: done on 26 October in India, before an expiry since passed."""
+    expired = {"field": "expiry", "op": "before", "value": "today"}
+    step = {"route": [{"when": expired, "to": "x"}]}
+    for expiry, on in (("2026-10-26", True), ("2026-10-25", False)):
+        assert was_done(step, [ran("sign_loi", 1, 2)], [(1, "expiry", expiry)]) is on
+
+
+def test_a_route_on_today_goes_by_the_old_releases_timezone() -> None:
+    late = datetime(2026, 10, 26, 20, tzinfo=UTC)  # already the 27th in India
+    step = {"id": "a", "route": [{"when": {"field": "expiry", "op": "before", "value": "today"},
+                                  "to": "x"}]}  # fmt: skip
+    old = {"fields": {"expiry": {"type": "date"}}, "org": {"departments": []}}
+    values = {"expiry": "2026-10-26"}
+    assert migration._onward(step, values, old, late) is False
+    old["org"]["calendar"] = {"timezone": "America/New_York"}  # type: ignore[index]
+    assert migration._onward(step, values, old, late) is True
 
 
 SAID, CHAIN = "sign_loi_outcome", "sign_loi__appr_1"

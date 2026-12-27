@@ -1,7 +1,7 @@
 // Ajv 2020 for compiled forms (#19). Paths match the API's (zm_schema.submission_errors) by the shared fixtures.
 import { Ajv2020, type ErrorObject } from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
-import { evaluate, type Condition } from "./conditions";
+import { dayFrom, evaluate, todayIn, type Condition } from "./conditions";
 
 export type FieldSchema = {
   type?: string;
@@ -14,11 +14,13 @@ export type FieldSchema = {
   "x-zm-options"?: { id: string; label: string; reasons?: { id: string; label: string }[] }[];
   /** A number or computed field's unit (issue 339), shown after its value. */
   "x-zm-unit"?: string;
+  /** The client's timezone, when a rule of the field compares a date with today (issue 497). */
+  "x-zm-timezone"?: string;
   [keyword: string]: unknown;
 };
 
 /** A `Section` of workflow.json as compiled into `x-zm-layout` (the API may drop sections, so `rows` can be empty). */
-export type FormSection = { key: string; title: string; rows: { field: string; span?: number }[][]; visible_if?: Condition; required_if?: Condition };
+export type FormSection = { key: string; title: string; rows: { field: string; span?: number }[][]; visible_if?: Condition; required_if?: Condition; /** Whose today a rule on it reads (issue 497), as a field's `x-zm-timezone`. */ timezone?: string };
 
 /** A compiled form: `FormSpec.schema` from the compiler. */
 export type FormSchema = {
@@ -33,7 +35,7 @@ export type FormSchema = {
   /** Fields no two cases may share (issue 481): checked as the person leaves them. */
   "x-zm-unique"?: string[];
   /** `info` fields (S3-55): guidance the form shows where the layout places them, with no value. */
-  "x-zm-info"?: Record<string, { title: string; description?: string; visible_if?: Condition }>;
+  "x-zm-info"?: Record<string, { title: string; description?: string; visible_if?: Condition; timezone?: string }>;
   [keyword: string]: unknown;
 };
 
@@ -47,7 +49,7 @@ export const ajv = new Ajv2020({
   verbose: true,
 }); // verbose: an error's schema, for `x-zm-message`
 addFormats(ajv);
-ajv.addVocabulary(["x-zm-type", "x-zm-options", "x-zm-layout", "x-zm-show", "x-zm-show-unfilled", "x-zm-unique", "x-zm-document", "x-zm-template-rows", "x-zm-seed-from", "x-zm-default-from", "x-zm-formula", "x-zm-validate", "x-zm-visible-if", "x-zm-required-if", "x-zm-pick-from", "x-zm-multiple", "x-zm-info", "x-zm-lookup", "x-zm-options-from", "x-zm-unit", "x-zm-message", "x-zm-numeric", "x-zm-holds", "x-zm-or"]);
+ajv.addVocabulary(["x-zm-type", "x-zm-options", "x-zm-layout", "x-zm-show", "x-zm-show-unfilled", "x-zm-unique", "x-zm-document", "x-zm-template-rows", "x-zm-seed-from", "x-zm-default-from", "x-zm-formula", "x-zm-validate", "x-zm-visible-if", "x-zm-required-if", "x-zm-pick-from", "x-zm-multiple", "x-zm-info", "x-zm-lookup", "x-zm-options-from", "x-zm-unit", "x-zm-timezone", "x-zm-message", "x-zm-numeric", "x-zm-holds", "x-zm-or"]);
 
 const escape = (key: string) => key.replaceAll("~", "~0").replaceAll("/", "~1");
 
@@ -76,11 +78,11 @@ function toFieldError(e: ErrorObject): FieldError | null {
 }
 
 /** Errors sorted by path (code points, like Python's `sorted`), one per path: the schema's, then the form rules' (issue 221), none
- * at a field its rule hides. `today`: the local date, for a date bound of `today` or an offset. `given`: the case's values, and this
+ * at a field its rule hides. `today`: now, whose local date a date bound of `today` or an offset reads; a rule reads the client's (issue 497). `given`: the case's values, and this
  * form's computed ones, that a limit may read (issue 480). */
 export function formErrors(schema: FormSchema, values: Record<string, unknown>, today: Date = new Date(), partial = false, given: Values = {}): FieldError[] {
   const validate = ajv.compile(schema); // cached per schema object
-  const hidden = hiddenFields(schema, values);
+  const hidden = hiddenFields(schema, values, today);
   const filled = fillTargets(schema);
   // a lookup's fill target is the server's to fill (S3-56 review): left empty here, it isn't "Required" yet
   const serverFills = (f: FieldError) => f.message === "Required" && filled.has(unescape(f.path.split("/")[1] ?? ""));
@@ -130,23 +132,27 @@ const unescape = (part: string) => part.replaceAll("~1", "/").replaceAll("~0", "
 
 type Values = Record<string, unknown>;
 const typesOf = (schema: FormSchema) => Object.fromEntries(Object.entries(schema.properties).map(([k, p]) => [k, p["x-zm-type"] ?? ""]));
-const holds = (rule: unknown, values: Values, types: Record<string, string>) => evaluate(rule as Condition, values, types);
+/** A rule over the form now; `clock`: the field, section or guidance it is of, which says the timezone its `today` is in. */
+const holds = (rule: unknown, values: Values, types: Record<string, string>, clock: { timezone?: string } | FieldSchema, now: Date) => {
+  const zone = clock["x-zm-timezone" as keyof typeof clock] ?? clock.timezone;
+  return evaluate(rule as Condition, values, types, {}, todayIn(typeof zone === "string" ? zone : undefined, now));
+};
 const cells = (s: FormSection) => s.rows.flat().map((c) => c.field);
 const empty = (v: unknown) =>
   v === null || v === undefined || v === "" || (Array.isArray(v) && v.length === 0) || (typeof v === "object" && !Array.isArray(v) && Object.keys(v as object).length === 0);
 
 /** The fields a `visible_if` (the field's, or its section's) hides, over `values` with the hidden ones taken out; and
  * the `info` fields it hides (S3-55), which hold no value: only the form's drawing reads those. */
-export function hiddenFields(schema: FormSchema, values: Values): Set<string> {
+export function hiddenFields(schema: FormSchema, values: Values, at: Date = new Date()): Set<string> {
   const props = schema.properties;
   const info = schema["x-zm-info"] ?? {};
   const types = typesOf(schema);
   let hidden = new Set<string>();
   for (let i = 0; i <= Object.keys(props).length; i++) {
     const seen = Object.fromEntries(Object.entries(values).filter(([k]) => !hidden.has(k)));
-    const now = new Set(Object.entries(props).flatMap(([k, p]) => ("x-zm-visible-if" in p && !holds(p["x-zm-visible-if"], seen, types) ? [k] : [])));
-    for (const [k, note] of Object.entries(info)) if (note.visible_if && !holds(note.visible_if, seen, types)) now.add(k);
-    for (const section of schema["x-zm-layout"] ?? []) if (section.visible_if && !holds(section.visible_if, seen, types)) cells(section).forEach((f) => now.add(f));
+    const now = new Set(Object.entries(props).flatMap(([k, p]) => ("x-zm-visible-if" in p && !holds(p["x-zm-visible-if"], seen, types, p, at) ? [k] : [])));
+    for (const [k, note] of Object.entries(info)) if (note.visible_if && !holds(note.visible_if, seen, types, note, at)) now.add(k);
+    for (const section of schema["x-zm-layout"] ?? []) if (section.visible_if && !holds(section.visible_if, seen, types, section, at)) cells(section).forEach((f) => now.add(f));
     const same = now.size === hidden.size && [...now].every((k) => hidden.has(k));
     hidden = now;
     if (same) break;
@@ -155,11 +161,11 @@ export function hiddenFields(schema: FormSchema, values: Values): Set<string> {
 }
 
 /** The fields a `required_if` (the field's, or its section's) makes required now. */
-export function requiredNow(schema: FormSchema, values: Values, hidden: Set<string> = hiddenFields(schema, values)): Set<string> {
+export function requiredNow(schema: FormSchema, values: Values, hidden: Set<string> = hiddenFields(schema, values), at: Date = new Date()): Set<string> {
   const types = typesOf(schema);
   const seen = Object.fromEntries(Object.entries(values).filter(([k]) => !hidden.has(k)));
-  const out = new Set(Object.entries(schema.properties).flatMap(([k, p]) => ("x-zm-required-if" in p && holds(p["x-zm-required-if"], seen, types) ? [k] : [])));
-  for (const section of schema["x-zm-layout"] ?? []) if (section.required_if && holds(section.required_if, seen, types)) cells(section).forEach((f) => out.add(f));
+  const out = new Set(Object.entries(schema.properties).flatMap(([k, p]) => ("x-zm-required-if" in p && holds(p["x-zm-required-if"], seen, types, p, at) ? [k] : [])));
+  for (const section of schema["x-zm-layout"] ?? []) if (section.required_if && holds(section.required_if, seen, types, section, at)) cells(section).forEach((f) => out.add(f));
   return out;
 }
 
@@ -171,14 +177,7 @@ function bound(b: unknown, values: Values, today: Date): string | null {
     const v = values[(b as { field: string }).field];
     return typeof v === "string" && v ? v : null;
   }
-  if (b === "today") return iso(today);
-  const m = /^([+-]?)P(\d+)([DWMY])$/.exec(String(b));
-  if (!m) return null;
-  const n = Number(m[2]) * (m[1] === "-" ? -1 : 1);
-  if (m[3] === "D" || m[3] === "W") return iso(new Date(today.getFullYear(), today.getMonth(), today.getDate() + n * (m[3] === "W" ? 7 : 1)));
-  const months = today.getMonth() + n * (m[3] === "Y" ? 12 : 1);
-  const last = new Date(today.getFullYear(), months + 1, 0).getDate(); // 31 Jan + 1 month: 28/29 Feb
-  return iso(new Date(today.getFullYear(), months, Math.min(today.getDate(), last)));
+  return dayFrom(b, iso(today));
 }
 
 /** The dates a date field's picker offers now (S3-55): its `min_date`/`max_date` over `values`; null for no bound. */
@@ -243,7 +242,7 @@ function backwards(v: unknown): boolean {
  * each row too), then a list of files: each once, and its counts. */
 export function ruleErrors(schema: FormSchema, values: Values, hidden: Set<string>, today: Date, given: Values = {}): Record<string, string> {
   const known = { ...given, ...values };
-  const needed = requiredNow(schema, values, hidden);
+  const needed = requiredNow(schema, values, hidden, today);
   const out: Record<string, string> = {};
   for (const [name, p] of Object.entries(schema.properties)) {
     const v = values[name];

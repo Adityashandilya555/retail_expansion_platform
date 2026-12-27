@@ -22,7 +22,15 @@ from typing import Any
 from pydantic import BaseModel
 
 from zm_schema import formula
-from zm_schema.conditions import NUMBER, TEXT, FieldLeaf, evaluate, fields_of, leaves
+from zm_schema.conditions import (
+    NUMBER,
+    TEXT,
+    FieldLeaf,
+    evaluate,
+    fields_of,
+    leaves,
+    today_in,
+)
 from zm_schema.errors import Error, join
 from zm_schema.forms import limits_from
 from zm_schema.models import (
@@ -30,6 +38,7 @@ from zm_schema.models import (
     AnyOf,
     AnyTrigger,
     AskEmpty,
+    Calendar,
     Condition,
     CountCondition,
     Decision,
@@ -1131,6 +1140,7 @@ class Placed:
         self.doc = doc
         self.flow = next(f for f in doc.flows if f.key == flow_key)
         self._types = {k: f.type for k, f in doc.fields.items()}
+        self._today = today_in((doc.org.calendar or Calendar()).timezone)
         self._rules = list({f.key: f for leaf in _tests(doc) for f in facts(leaf, True)}.values())
         # what an empty field can change: who does a step, a list's items, a rule or a total
         self._counts = {
@@ -1147,12 +1157,13 @@ class Placed:
     ) -> dict[str, list[str]]:
         """Each field the case doesn't hold that would leave a step still to come with nobody to do
         or approve it -> those steps' names. `done`: the flow's stages behind the case. A step with
-        a fallback, one its values skip and a field a later form asks for in time aren't named."""
+        a fallback, one its values skip and a field a later form asks for in time aren't named. A
+        rule on today is read as of today, the only day known: the case may get there later."""
         held = {k: v for k, v in values.items() if v not in (None, "", [])}
         known = set()
         for f in self._rules:
             with suppress(TypeError, ValueError):  # a value of the wrong type says nothing
-                known.add(replace(f, holds=evaluate(f.cond, held, self._types)))
+                known.add(replace(f, holds=evaluate(f.cond, held, self._types, today=self._today)))
             known |= {is_empty(k) for k in f.reads if k not in held}
         lacks = self._counts - held.keys()
         key = frozenset([("done", k) for k in done] + [("lacks", k) for k in lacks] + list(known))

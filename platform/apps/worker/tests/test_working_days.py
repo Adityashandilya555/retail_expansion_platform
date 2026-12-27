@@ -3,6 +3,7 @@ mock engine and a stand-in database."""
 
 import asyncio
 import copy
+import json
 from collections import Counter
 from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
@@ -234,6 +235,8 @@ def stamp(at: datetime) -> str:
 class Db:
     def __init__(self, holidays: list[tuple[date, str | None]] = ()) -> None:  # type: ignore[assignment]
         self.holidays, self.adjusted = list(holidays), {}
+        self.rows: dict[tuple[str, str], SimpleNamespace] = {}
+        """`app.sla_adjusted`; `adjusted` keeps what was first recorded."""
 
     def connect(self) -> "Db":
         return self
@@ -254,8 +257,23 @@ class Db:
             return SimpleNamespace()
         if "app.case_pauses" in sql:  # issue 555: no case was ever archived
             return SimpleNamespace(all=list)
+        if "from app.sla_adjusted" in sql:
+            found = [r for r in self.rows.values() if "ids" not in p or r.operaton_id in p["ids"]]
+            if "ids" in p:
+                found = [r for r in found if r.kind == "due"]
+            else:
+                found = [r for r in found if r.holidays != json.loads(p["h"])]
+            return SimpleNamespace(all=lambda: found)
+        if "update app.sla_adjusted" in sql:
+            for r in self.rows.values():
+                if r.operaton_id in p["ids"]:
+                    r.holidays = json.loads(p["h"])
+            return SimpleNamespace()
         assert "insert into app.sla_adjusted" in sql
         self.adjusted.setdefault((p["i"], p["k"]), p["d"])
+        self.rows[p["i"], p["k"]] = SimpleNamespace(
+            operaton_id=p["i"], kind=p["k"], due_at=p["d"], holidays=json.loads(p["h"])
+        )
         return SimpleNamespace()
 
 
@@ -271,7 +289,7 @@ class Engine:
             "j_other": {**base, "id": "j_other", "jobDefinitionId": "d_x", "dueDate": dormant},
         }
         for j in self.jobs.values():
-            j["createTime"] = stamp(created)
+            j |= {"createTime": stamp(created), "executionId": "e1"}
         self.definitions = {
             "d_esc": {"activityId": "check", "jobConfiguration": "DURATION: P3650DT0S"},
             "d_br": {"activityId": "check_breach", "jobConfiguration": "DURATION: P3650D"},
@@ -281,6 +299,7 @@ class Engine:
             "t1": {
                 **base,
                 "id": "t1",
+                "executionId": "e1",
                 "taskDefinitionKey": "check",
                 "created": stamp(created),
                 "due": dormant,
@@ -290,11 +309,11 @@ class Engine:
 
     async def all_jobs(self, query: dict[str, Any]) -> list[dict[str, Any]]:
         self.queries.append(query)
-        after = query["dueDates"].removeprefix("gt_")
+        after = query.get("dueDates", "").removeprefix("gt_")
         return [j for j in self.jobs.values() if j["dueDate"] > after]
 
     async def all_tasks(self, query: dict[str, Any]) -> list[dict[str, Any]]:
-        return [t for t in self.tasks.values() if t["due"] > query["dueAfter"]]
+        return [t for t in self.tasks.values() if t["due"] > query.get("dueAfter", "")]
 
     async def process_instances(self, ids: list[str]) -> list[dict[str, Any]]:
         return [{"id": i, "businessKey": "T-1"} for i in ids]

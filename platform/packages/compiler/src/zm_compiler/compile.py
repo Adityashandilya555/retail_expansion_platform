@@ -13,11 +13,11 @@ from zm_compiler.bpmn import CompileError, End, Proc, set_var
 from zm_compiler.conditions import fields_read, juel
 from zm_compiler.dmn import decision_key, dmn
 from zm_compiler.forms import build_form
-from zm_compiler.release import FormSpec, Group, Release
+from zm_compiler.release import FormSpec, Group, Release, document
 from zm_schema import WorkflowV1, flat_stage_models, formula, group_id, role_group, validate
 from zm_schema.approvals import approver_levels, manager_var, step_ids, step_name, up_var
 from zm_schema.blocks import ask_id, blocks_in, count_var, stage_steps, steps_in, sum_var
-from zm_schema.conditions import MAX_ENGINE_TEXT, TEXT, asks_for, turns_on
+from zm_schema.conditions import MAX_ENGINE_TEXT, TEXT, asks_for, reads_today, turns_on
 from zm_schema.formula import parse, references
 from zm_schema.groups import level_groups, region_group
 from zm_schema.models import (
@@ -97,6 +97,7 @@ from zm_schema.semantics import (
     duration_seconds,
     skips_unruled,
     sla_at,
+    sla_later,
     sla_offset,
     stage_fills,
     stage_items,
@@ -714,6 +715,17 @@ class _Compiler:
             p.flow(aid, gw)
         return bool(found)
 
+    def unless(
+        self, p: Proc, gw: str, to: str, c: str, rule: Condition | None, name: str = ""
+    ) -> None:
+        """The way out of the gateway `gw` when its other way's rule, `c` in JUEL, doesn't hold. A
+        rule on today is read once: read twice, either side of midnight, neither way might hold,
+        so this one is the default."""
+        if rule is not None and reads_today(rule):
+            p.flow(gw, to, name=name, default=True)
+        else:
+            p.flow(gw, to, f"${{!({c})}}", name)
+
     def computed_from(self, key: str) -> list[str]:
         """The computed fields that read field `key`, themselves or through another."""
         reads = {
@@ -746,7 +758,8 @@ class _Compiler:
             for item, _, _ in stage_items(st.tasks, "", Place(()))
             if isinstance(item, StartCaseStep)
         }
-        return juel(rule, types, self.levels, steps)
+        zone = (self.wf.org.calendar or Calendar()).timezone
+        return juel(rule, types, self.levels, steps, zone)
 
     def rule_fields(self, flow: Flow) -> list[str]:
         """Fields any rule or assignee of the flow reads, the `<field>_sum` and `<field>_count`
@@ -900,18 +913,16 @@ class _Compiler:
         for i, e in enumerate(escalate):
             eid, (kind, who) = f"{tid}_esc{i}", targets[i]
             # a working-day one's index is in its seconds: all the worker can tell it by
-            when = f"{DORMANT}T{i}S" if sla.count == "working" else sla_timer(sla, e, self.calendar)
+            when = f"{DORMANT}T{i}S" if sla.set_by_worker(e) else sla_timer(sla, e, self.calendar)
             if e.action == "reassign":
                 # the task is the target's alone: no assignee, and none of the links it has by
                 # then (its own groups, and what escalations before this one added) can claim it
                 timeouts.append((eid, when, UNASSIGN))
-                dated, mine = sla_offset(sla, e)
                 gone = [("group", g) for g in groups] + [
                     targets[j]
                     for j, other in enumerate(escalate)
-                    # one counted from the other start may come first: dropped to be sure
-                    if j != i
-                    and (sla_offset(sla, other)[0] != dated or sla_offset(sla, other)[1] <= mine)
+                    # one that may come first, from the other start say: dropped to be sure
+                    if j != i and not sla_later(sla, other, e)
                 ]
                 links = [x for k, x in enumerate(gone) if x != (kind, who) and x not in gone[:k]]
                 for k, (gk, g) in enumerate(links):
@@ -1941,7 +1952,7 @@ class _Compiler:
             p.node(tid + "_skip", "xor", "Skip?")
             due = f"({self.due[tid]}) && " if tid in self.due else ""  # else it is skipped
             self.ask(p, tid + "_skip", (tid, 0), t.name, t.skip_if, due)
-            p.flow(tid + "_skip", tid, f"${{!({c})}}")
+            self.unless(p, tid + "_skip", tid, c, t.skip_if)
             p.flow(tid + "_skip", nxt, f"${{{c}}}", "Skip")
         perf = t.performer
         if isinstance(perf, InitiatorPerformer):
@@ -2057,7 +2068,7 @@ class _Compiler:
         if t.skip_if is not None:
             c = self.cond(t.skip_if)
             p.node(f"{t.id}_skip", "xor", "Skip?")
-            p.flow(f"{t.id}_skip", t.id, f"${{!({c})}}")
+            self.unless(p, f"{t.id}_skip", t.id, c, t.skip_if)
             p.flow(f"{t.id}_skip", nxt, f"${{{c}}}", "Skip")
         sid = main.node(side_node(t.id), "watch", t.name)
         outer, main.scope = main.scope, sid
@@ -2317,7 +2328,7 @@ class _Compiler:
                 p.node(aid + "_when", "xor", "Needed?")
                 self.ask(p, aid + "_when", (t.id, i + 2), t.name, step.when)
                 p.flow(aid + "_when", aid, f"${{{c}}}")
-                p.flow(aid + "_when", approve_to, f"${{!({c})}}", "Not needed")
+                self.unless(p, aid + "_when", approve_to, c, step.when, "Not needed")
             name = step_name(self.doc, t.name, step.model_dump(mode="json", exclude_none=True))
             step_groups = self.level_step_groups(t, i)
             who = (
@@ -2474,8 +2485,8 @@ def day_end(due: DueField, cal: Calendar) -> str:
 def sla_timer(sla: Sla, x: Escalation | Breach, cal: Calendar) -> str:
     """When `x` happens, as the engine times it: a duration from the task's creation, an
     expression that reads the due date's field (issue 514; dormant while that is empty), or
-    dormant for `count: working`."""
-    if sla.count == "working":
+    dormant when working days decide it."""
+    if sla.set_by_worker(x):
         return DORMANT
     dated, seconds = sla_offset(sla, x)
     if dated:
@@ -2820,28 +2831,5 @@ def compile(wf: WorkflowV1, client_slug: str, *, rules: bool = True) -> Release:
         routing_vars=c.routing,
         process_keys=keys,
         subflow_keys=subflow_keys,
-        unique={f.key: [r.model_dump(mode="json") for r in f.unique] for f in wf.flows if f.unique},
-        close={
-            f.key: f.controls.close.model_dump(mode="json")
-            for f in wf.flows
-            if f.controls and f.controls.close
-        },
-        archive={
-            f.key: f.controls.model_dump(mode="json", include={"archive", "restore"}, by_alias=True)
-            for f in wf.flows
-            if f.controls and (f.controls.archive or f.controls.restore)
-        },
-        junk={
-            f.key: f.controls.model_dump(mode="json", include={"junk", "delete"})
-            for f in wf.flows
-            if f.controls and (f.controls.junk or f.controls.delete)
-        },
-        if_all_barred={
-            t.id: t.approval.model_dump(mode="json", include={"if_all_barred"})
-            for holder in [*wf.flows, *wf.subflows.values()]
-            for stage in holder.stages
-            if isinstance(stage, Stage)
-            for t in _tasks(stage)
-            if t.approval and t.approval.if_all_barred
-        },
+        document=document(wf),
     )

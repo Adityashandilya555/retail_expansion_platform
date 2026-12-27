@@ -385,6 +385,43 @@ test("/app/cases/MX-0001 draws the flow's case page on the tab from ?tab=", asyn
   expect(screen.getByRole("tab", { name: "Tasks" }).getAttribute("aria-selected")).toBe("true");
 });
 
+test("a link by the business code goes to the case's own link, and an unknown one to no page", async () => {
+  const calls = signedInApi(sampleUi, {
+    "GET /app/cases/CA-101": () => json({ code: "MX-0001", business_code: "CA-101" }),
+    "GET /app/cases/CA-9": () => json({ detail: "No such case" }, 404),
+    // it reads like a case code of the flow, but is another case's business code
+    "GET /app/cases/MX-9999": () => json({ code: "MX-0001", business_code: "MX-9999" }),
+  });
+  renderAt("/app/cases/CA-101?tab=tasks");
+  expect(await screen.findByRole("region", { name: "case_tasks" })).toBeDefined();
+  expect(screen.getByRole("tab", { name: "Tasks" }).getAttribute("aria-selected")).toBe("true");
+  cleanup();
+  renderAt("/app/cases/MX-9999");
+  calls.length = 0;
+  await waitFor(() => expect(calls).toContain("GET /app/cases/MX-0001"));
+  cleanup();
+  renderAt("/app/cases/CA-9");
+  expect(await screen.findByRole("heading", { name: "Page not found" })).toBeDefined();
+});
+
+test("a link by a business code with a slash asks for its case by the code alone", async () => {
+  const asked: (string | null)[] = [];
+  const calls = signedInApi(sampleUi, {
+    "GET /app/case-code": (r: Request) => {
+      const code = new URL(r.url).searchParams.get("code");
+      asked.push(code);
+      return code === "MH/2026/014" ? json({ code: "MX-0001" }) : json({ detail: "No such case" }, 404);
+    },
+  });
+  renderAt("/app/cases/MH%2F2026%2F014?tab=tasks");
+  expect(await screen.findByRole("region", { name: "case_tasks" })).toBeDefined();
+  expect(asked).toEqual(["MH/2026/014"]);
+  expect(calls.filter((c) => c.includes("MH"))).toEqual([]);
+  cleanup();
+  renderAt("/app/cases/CA%2F9");
+  expect(await screen.findByRole("heading", { name: "Page not found" })).toBeDefined();
+});
+
 test("without a case page for the flow, /app/cases/:code draws the built-in one", async () => {
   signedInApi({ ...sampleUi, pages: sampleUi.pages.filter((p) => p.layout !== "case") });
   renderAt("/app/cases/MX-0001");

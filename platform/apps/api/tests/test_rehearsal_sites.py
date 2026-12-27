@@ -119,8 +119,17 @@ def unheld(w: World) -> list[str]:
 
 
 def open_steps(codes: list[str]) -> dict[str, dict[str, Any]]:
-    """Each open step of the cases by task id, with whom it is offered to."""
+    """Each open step of the cases by task id, with whom it is offered to. A job of the engine opens
+    a stage's first step, so it can come after the import has answered: none may be left to run."""
+    of = "select process_instance_id from app.cases where code = any(%s)"
+    ids = ",".join(i for (i,) in vault_sql(VAULT, of, codes))
     with engine_client(VAULT) as op:
+
+        def waiting() -> list[Any]:
+            jobs = op.get("job", params={"processInstanceIds": ids, "messages": "true"})
+            return jobs.raise_for_status().json()
+
+        assert eventually(waiting, lambda jobs: jobs == []) == []
         found = op.get("task", params={"processInstanceBusinessKeyIn": ",".join(codes)}).json()
         return {
             t["id"]: t | {"offered": op.get(f"task/{t['id']}/identity-links").json()} for t in found

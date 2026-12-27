@@ -47,8 +47,24 @@ def deadline_words(sla: Mapping[str, Any], x: Mapping[str, Any], version: int = 
     e.g. "30 days after it was due". Before schema v7 a missing `from` meant the opening."""
     opened = (x.get("from") or ("due" if version >= 7 else "created")) == "created"
     start = "it opened" if opened else "it was due"
-    span = span_words(x.get("after") or x.get("before") or "", sla.get("count") == "working")
+    working = (x.get("count") or sla.get("count")) == "working"
+    span = span_words(x.get("after") or x.get("before") or "", working)
     return f"{span} {'after' if x.get('after') else 'before'} {start}" if span else f"when {start}"
+
+
+def day_words(value: Any) -> Any:
+    """`today`, or an offset from it (`P30D`) as "today + 30 days"; a calendar date as it is."""
+    m = re.fullmatch(r"([+-]?)P(\d+)([DWMY])", value) if isinstance(value, str) else None
+    if m is None:
+        return value
+    n = int(m[2])
+    unit = {"D": "day", "W": "week", "M": "month", "Y": "year"}[m[3]]
+    return (
+        f"today {'-' if m[1] == '-' else '+'} {n} {unit}{'' if n == 1 else 's'}" if n else "today"
+    )
+
+
+_DATE_OPS = {"before", "after", "on_or_before", "on_or_after"}
 
 
 def rule_words(
@@ -104,6 +120,9 @@ def rule_words(
     value = rule.get("value")
     if isinstance(value, dict) and "field" in value:
         value = label(value["field"])
+    elif op in _DATE_OPS or (fields.get(rule.get("field")) or {}).get("type") == "date":
+        # issue 497. A date's own ops say so where the caller has no fields (the draft's diff)
+        value = day_words(value)
     return f"{what} {_OPS.get(op, op)} {value}{then}"
 
 

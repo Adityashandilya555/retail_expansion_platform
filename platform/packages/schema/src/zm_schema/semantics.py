@@ -6,6 +6,7 @@
 
 import calendar
 import itertools
+import math
 import re
 from collections import Counter
 from collections.abc import (
@@ -21,7 +22,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from datetime import date, timedelta
 from functools import lru_cache
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 from jsonschema import Draft202012Validator
 
@@ -35,11 +36,12 @@ from zm_schema.conditions import (
     UNREADABLE,
     FieldLeaf,
     asks_for,
-    comparable,
     depth_and_leaves,
     fields_of,
     leaves,
     op_problem,
+    pair_problem,
+    reads_today,
     tested,
     value_problem,
 )
@@ -60,6 +62,7 @@ from zm_schema.models import (
     Breach,
     BriefPerson,
     ByField,
+    Calendar,
     Condition,
     DateRule,
     Decision,
@@ -125,6 +128,7 @@ from zm_schema.models import (
     ValueChecks,
     WaitStep,
     Watch,
+    Weekday,
     WorkflowV1,
     after_any,
     after_key,
@@ -137,7 +141,7 @@ from zm_schema.models import (
     enough_words,
 )
 from zm_schema.subflows import flat_stage_models
-from zm_schema.uniques import UNIQUE_TYPES
+from zm_schema.uniques import CODE_TYPES, UNIQUE_TYPES, keeps_codes
 
 EVENT_TYPES = {
     "text",
@@ -496,6 +500,68 @@ def sla_offset(sla: Sla, x: Reminder | Escalation | Breach) -> tuple[bool, int]:
     return False, duration_seconds(sla.due) + by
 
 
+def sla_later(
+    sla: Sla, a: Reminder | Escalation | Breach, b: Reminder | Escalation | Breach
+) -> bool:
+    """Whether `a` surely happens after `b`: not when they count from different starts, nor when it
+    depends on which days are off (issue 518)."""
+    (dated, at), (other, last) = sla_offset(sla, a), sla_offset(sla, b)
+    if dated != other:
+        return False
+    both = a.from_ == b.from_ == "due"  # whenever that is
+    spans = []
+    for x in (a, b):
+        parts = [
+            (duration_seconds(x.after or x.before or "") * (1 if x.after else -1), sla.counts(x))
+        ]
+        if x.from_ == "due" and not both and isinstance(sla.due, str):
+            parts.append((duration_seconds(sla.due), sla.count))
+        spans.append([(n, count) for n, count in parts if n])
+    if len({count for _, count in spans[0] + spans[1]}) < 2:
+        return at > last
+    # days off, and holidays, only make working days take longer
+    least = sum(-math.inf if n < 0 and count == "working" else n for n, count in spans[0])
+    most = sum(math.inf if n > 0 and count == "working" else n for n, count in spans[1])
+    return least > most
+
+
+def _moved(at: int, by: int, count: str, off: Collection[str]) -> int:
+    """`at`, in seconds from a Monday 00:00, moved `by` seconds: on `count` days, as `add` and
+    `subtract` of `zm_api.workdays` do."""
+    if count != "working":
+        return at + by
+    sign = 1 if by >= 0 else -1
+    (day, clock), (days, rest) = divmod(at, 86_400), divmod(abs(by), 86_400)
+
+    def is_off(day: int) -> bool:
+        return get_args(Weekday)[day % 7] in off
+
+    weeks = max(days - 1, 0) // (7 - len(off))  # each is alike
+    day += sign * weeks * 7
+    for _ in range(days - weeks * (7 - len(off))):
+        day += sign
+        while is_off(day):
+            day += sign
+    day, clock = divmod(day * 86_400 + clock + sign * rest, 86_400)
+    while is_off(day):
+        day += sign
+    return day * 86_400 + clock
+
+
+def before_opening(sla: Sla, x: Reminder | Escalation | Breach, off: Collection[str]) -> bool:
+    """Whether `x` can fall before the step opens, holidays aside, whichever weekday and hour that
+    is. `off`: the weekly days off."""
+    if x.before is None or not isinstance(sla.due, str):
+        return False
+    due, by = duration_seconds(sla.due), duration_seconds(x.before)
+    # the hours from which the due date, or `x`, is on another day: between them nothing changes
+    hours = {0, -due % 86_400, (by - due) % 86_400}
+    return by > 0 and any(
+        _moved(_moved(at, due, sla.count, off), -by, sla.counts(x), off) < at
+        for at in (day * 86_400 + hour for day in range(7) for hour in hours)
+    )
+
+
 def breaches(step: object) -> list[tuple[str, Breach]]:
     """What ends a task when it is late, and an approval step of it: (where, the breach)."""
     if not isinstance(step, Task):
@@ -781,6 +847,46 @@ def roles_used(wf: WorkflowV1) -> dict[str, list[str]]:
 
 
 UNREADABLE_WHY = "is an EL word or a name the engine sets"
+
+
+def reserved_names(
+    stages: Iterable[str],
+    tasks: Iterable[str],
+    openers: Iterable[str],
+    rules: Mapping[str, Iterable[str]],
+) -> dict[str, tuple[str, str] | None]:
+    """What a field so named would read instead of its value: EL words and the engine's own
+    objects (None), and the variables the compiler sets, each with what it is set for (`stage`,
+    `step` or `rule table`, and its key). A field that no rule reads may have such a name.
+    `openers`: the steps that start a case (#223); `rules`: each rule table's output keys."""
+    out: dict[str, tuple[str, str] | None] = {}
+    for k in stages:
+        out |= dict.fromkeys((f"m_{k}", f"{k}_result"), ("stage", k))  # #216
+    for k in tasks:
+        out |= dict.fromkeys((f"{k}_outcome", f"{k}_comment"), ("step", k))
+    for k in openers:
+        sets = (f"{k}_{x}" for x in ("outcome", "comment", "child", "result"))
+        out |= dict.fromkeys(sets, ("step", k))
+    for k, outputs in rules.items():
+        out |= dict.fromkeys((rule_tables.var(k, o) for o in outputs), ("rule table", k))
+    return out | dict.fromkeys(UNREADABLE)
+
+
+def engine_names(doc: WorkflowV1) -> dict[str, tuple[str, str] | None]:
+    """The `reserved_names` of a document."""
+    stages = [s for unit in [*doc.flows, *doc.subflows.values()] for s in unit.stages]
+    real = [s for s in stages if isinstance(s, Stage)]  # sub-flow uses have no tasks
+    return reserved_names(
+        [s.key for s in stages],
+        [t.id for s in real for t, _, _ in stage_tasks(s, "")],
+        [
+            i.id
+            for s in real
+            for i, _, _ in stage_items(s.tasks, "", Place(()))
+            if isinstance(i, StartCaseStep)
+        ],
+        {k: [o.key for o in table.outputs] for k, table in doc.rules.items()},
+    )
 
 
 def empty_errors(doc: WorkflowV1) -> list[Error]:
@@ -1189,7 +1295,7 @@ def semantic_errors(
         if not FIELD_KEY.fullmatch(key):
             err(p, f"field key '{key}' must match {FIELD_KEY.pattern}")
         elif key == "sum":  # a formula's own word: no formula could read a field named so
-            err(p, "'sum' is reserved: formulas use it")
+            err(p, "'sum' is reserved: formulas use it. Name it e.g. 'sum_value'")
         if (
             f.type in {"select", "multi_select", "checklist"}
             and not f.options
@@ -1389,6 +1495,7 @@ def semantic_errors(
     ) -> None:
         """#219: `approval` set: the SLA of steps of its chain; else the task's own. `steps_of`:
         each step it is for, in words, with its performer or approver."""
+        weekly_off = set((doc.org.calendar or Calendar()).weekly_off)
         steps = [
             *((join("remind", i), r) for i, r in enumerate(sla.reminders)),
             *((join("escalate", i), e) for i, e in enumerate(sla.escalate)),
@@ -1401,25 +1508,25 @@ def semantic_errors(
                     "counts from the due date, and there is none: set due, or use from: created",
                 )
             # a reminder may: published releases have them, and it goes out as the step opens
-            elif (
-                not isinstance(x, Reminder)
-                and isinstance(sla.due, str)
-                and sla_offset(sla, x)[1] < 0
-            ):
-                err(join(path, where), "falls before the step opens: due is sooner than that")
-        if sla.count == "working":  # issue 257: a week of working days isn't a fixed length
-            durations = [
-                *((("due", sla.due),) if isinstance(sla.due, str) else ()),
-                *(
-                    (join(where, k), d)
-                    for where, x in steps
-                    for k, d in (("after", x.after), ("before", x.before))
-                    if d is not None
-                ),
-            ]
-            for where, d in durations:
-                if "W" in d:
-                    err(join(path, where), "a working-day SLA counts days: use P5D, not P1W")
+            elif not isinstance(x, Reminder) and before_opening(sla, x, weekly_off):
+                err(
+                    join(path, where),
+                    "falls before the step opens, or can when that is on a day off:"
+                    " due is sooner than that",
+                )
+        # issue 257: a week of working days isn't a fixed length
+        durations = [
+            *((("due", sla.due, sla.count),) if isinstance(sla.due, str) else ()),
+            *(
+                (join(where, k), d, sla.counts(x))
+                for where, x in steps
+                for k, d in (("after", x.after), ("before", x.before))
+                if d is not None
+            ),
+        ]
+        for where, d, count in durations:
+            if count == "working" and "W" in d:
+                err(join(path, where), "a working-day SLA counts days: use P5D, not P1W")
         if isinstance(sla.due, DueField):
             f = doc.fields.get(sla.due.field)
             if f is None or f.type != "date":
@@ -1493,8 +1600,7 @@ def semantic_errors(
             return
         bp = join(path, "on_breach", "do")
         for ei, e in enumerate(sla.escalate if rules else []):  # issue 516
-            (dated, at), (last_dated, last) = sla_offset(sla, e), sla_offset(sla, b)
-            if dated == last_dated and at > last:
+            if sla_later(sla, e, b):
                 err(join(path, "escalate", ei), "never happens: on_breach ends the step by then")
         if (b.outcome is not None) != (b.do == "outcome"):
             say = "say which outcome" if b.do == "outcome" else "only do: outcome takes one"
@@ -1534,9 +1640,7 @@ def semantic_errors(
         if isinstance(i, StartCaseStep)
     }
     outcomes_of |= {k: set(CASE_RESULTS) for k in waits}  # a set each: none is shared
-    # what a field so named would read instead of its value: EL words, the engine's own objects,
-    # and the variables the compiler sets (`m_<stage>`, `<task>_outcome`, `<task>_comment`)
-    unreadable = UNREADABLE | {f"m_{s.key}" for s in units_stages}
+    unreadable = engine_names(doc).keys()
     # issue 218: the fields filled inside the for-each being walked. Every item writes them to
     # the one case at once, so nothing inside may read them back (rules, show, assignees, SLAs)
     each_filled: set[str] = set()
@@ -1553,11 +1657,7 @@ def semantic_errors(
         )
 
     EACH_WHY = "is filled inside the for-each, and every item overwrites it"
-    unreadable |= {f"{t}_{x}" for t in outcomes_of for x in ("outcome", "comment")}
-    unreadable |= {f"{s.key}_result" for s in units_stages}  # #216
     all_stage_keys = {s.key for s in units_stages}
-    unreadable |= {f"{t}_{x}" for t in waits for x in ("child", "result")}
-    unreadable |= {rule_tables.var(k, o.key) for k, tb in doc.rules.items() for o in tb.outputs}
     if (cal := doc.org.calendar) is not None:  # issue 257
         if len(set(cal.weekly_off)) != len(cal.weekly_off):
             err("org.calendar.weekly_off", "each weekly off day once")
@@ -1601,6 +1701,14 @@ def semantic_errors(
             err(join(path, "is"), bad)
         elif rules and f"rule:{c.rule}" not in decided:
             err(join(path, "rule"), f"no step looks up rule table '{c.rule}' before this point")
+
+    def no_today(cond: Condition, path: str, why: str) -> None:
+        """Issue 497: only a rule read as the case comes to it, or as someone looks, may compare a
+        date with today."""
+        if reads_today(cond):
+            err(path, f"it can't compare a date with today: {why}")
+
+    WHO = "who may see or act on a case would change overnight"
 
     def check_rule(
         cond: Condition,
@@ -1713,8 +1821,8 @@ def semantic_errors(
             elif rules and c.value.field in unreadable:
                 msg = f"'{c.value.field}' {UNREADABLE_WHY}: rename the field"
                 err(join(path, "value.field"), msg)
-            elif other.type not in comparable(ftype):
-                err(join(path, "value.field"), f"'{c.value.field}' is a {other.type} field")
+            elif problem := pair_problem(ftype, f, c.value.field, other):
+                err(join(path, "value.field"), problem)
             elif rules and c.value.field not in before:
                 err(join(path, "value.field"), too_early(c.value.field))
         if rules and name not in before:
@@ -1846,6 +1954,7 @@ def semantic_errors(
             err(join(path, "when"), "a watch reads only fields: no outcome, initiator or stage")
             return set()
         check_rule(w.when, join(path, "when"), set(doc.fields), set())
+        no_today(w.when, join(path, "when"), "a watch runs when a value changes, not on a day")
         # the engine wakes a watch for one variable; a list's total and its count are two (#214)
         tests = {tested(x) for x in leaves(w.when) if isinstance(x, FieldLeaf)}
         read = watched_fields(w)
@@ -2082,6 +2191,57 @@ def semantic_errors(
             to = ", ".join(dict.fromkeys(f"'{o.to}'" for o in task.outcomes))
             err(at, f"every button of '{step}' leads elsewhere ({to}): name a step they lead to")
 
+    def check_not_done_by(flow: Flow | Subflow, fp: str) -> None:
+        """Issue 504: a step is kept apart from steps that are surely over when it opens, or their
+        doer could still do them after it. One that opens on demand (a watch's, a broadcast) has no
+        fixed place, so its order isn't checked."""
+        from zm_schema.at_once import surely_over
+
+        mine: list[tuple[str, Task, str, Place]] = []
+        known: dict[str, tuple[str, Task, str, Place]] = {}
+        for si, s in enumerate(flow.stages):
+            sp = join(fp, "stages", si)
+            if isinstance(s, Stage):
+                mine += [(s.key, t, tp, place) for t, tp, place in stage_tasks(s, sp)]
+            elif (sub := doc.subflows.get(s.use)) is not None:
+                for ii, inner in enumerate(sub.stages):
+                    ip = join("subflows", s.use, "stages", ii)
+                    known |= {t.id: (s.key, t, tp, at) for t, tp, at in stage_tasks(inner, ip)}
+        for bi, b in enumerate(flow.broadcasts if isinstance(flow, Flow) else []):
+            mine.append(("", b.step, join(fp, "broadcasts", bi, "step"), Place(())))
+        known |= {x[1].id: x for x in mine}
+        if not any(x[1].not_done_by for x in mine):
+            return
+        over = surely_over(doc, flow, fp)
+
+        def earlier(one: tuple[str, Task, str, Place], other: tuple[str, Task, str, Place]) -> bool:
+            (at, _, tp, place), (there, o, op, oplace) = one, other
+            if "" in (at, there) or any(p.endswith("then.add_step") for p in (tp, op)):
+                return True
+            if is_cleanup(tp) != is_cleanup(op):  # a cleanup opens once every other step is gone
+                return is_cleanup(tp)
+            if (there, op) in over.get((at, tp), ()):
+                return True
+            # what follows a step that doesn't hold its stage may find it open still (issue 507)
+            return there == at and o.holds_stage and comes_after(tp, place, op, oplace)
+
+        for one in mine:
+            _, t, tp, _ = one
+            for i, key in enumerate(t.not_done_by):
+                at = join(tp, "not_done_by", i)
+                if key == t.id:
+                    err(at, "a step can't be kept apart from itself")
+                elif (other := known.get(key)) is None:
+                    err(at, f"'{key}' is not a step of this flow that a person does")
+                elif not earlier(one, other):
+                    err(at, f"'{key}' may still be open when '{t.id}' opens, and one person could"
+                            f" do both then: name steps that are over by then")  # fmt: skip
+                elif isinstance(t.performer, InitiatorPerformer | FieldPerformer) and (
+                    t.performer == other[1].performer
+                ):
+                    err(at, f"'{key}' and '{t.id}' always go to the same person, so nobody could"
+                            f" do '{t.id}'")  # fmt: skip
+
     def check_step_after(
         stage: Stage, t: Task, tp: str, own: Mapping[int, Stage], flow: Flow | Subflow
     ) -> None:
@@ -2248,6 +2408,7 @@ def semantic_errors(
                     err(join(ep, "when"), "a policy reads only fields: no outcome or stage")
                 else:
                     check_rule(entry.when, join(ep, "when"), set(doc.fields), set())
+                    no_today(entry.when, join(ep, "when"), WHO)
 
         check_by(policy.by, join(at, "by"))
         stages = flat_stage_models(doc, flow)
@@ -2757,6 +2918,7 @@ def semantic_errors(
                 del pending[k]
             for deps in pending.values():
                 deps.difference_update(ready)
+        check_not_done_by(flow, fp)
         if not pending and (loop := trigger_loop(flow.stages)):
             err(join(fp, "stages"), f"these wait for each other in a loop: {', '.join(loop)}")
 
@@ -3121,6 +3283,9 @@ def semantic_errors(
                         decided.union(*(d for _, d in met)),
                         runs_after,
                     )
+                    if stage.after and stage.if_not_met == "wait":
+                        why = "a stage that waits until its rule holds isn't started by a day"
+                        no_today(stage.run_if, join(sp, "run_if"), why)
                 done_f, done_d = walk(stage.tasks, join(sp, "tasks"), before, decided)
                 # issue 247: cleanup runs once the stage finished: it sees what the stage did. A
                 # step that undoes one (issue 525) may run earlier: it sees what was there once that
@@ -3607,6 +3772,19 @@ def semantic_errors(
                 err(join(pp, "table.rule"), msg)
 
     for i, flow in enumerate(doc.flows):
+        if (named := flow.case_code.field) is not None:  # issue 482
+            at, of = join("flows", i, "case_code.field"), doc.fields.get(named)
+            binding = [
+                *flow.unique,
+                *(r for f in doc.flows for r in f.unique if flow.key in r.across),
+            ]
+            if of is None:
+                err(at, f"unknown field '{named}'")
+            elif of.type not in CODE_TYPES:
+                err(at, f"'{named}' is a {of.type} field: a business code is a text or a number")
+            elif not any(keeps_codes(r.fields, r.on_clash, named) for r in binding):
+                err(at, f"two cases could share a code: give '{flow.key}' a unique rule on"
+                        f" '{named}' alone that refuses clashes")  # fmt: skip
         for ri, rule in enumerate(flow.unique):
             rp = join("flows", i, "unique", ri)
             if any(r.key == rule.key for r in flow.unique[:ri]):
@@ -3700,6 +3878,25 @@ def semantic_errors(
             if getattr(page, need, None) is None:
                 err(join(pp, need), f"{on}: layout '{page.layout}' needs {need}")
         regions = {r["key"]: r for r in layout["regions"]}
+        if page.tabs and page.layout != "case":
+            err(join(pp, "tabs"), f"{on}: only a page of layout 'case' has tabs")
+        elif page.tabs:
+            listed: set[str] = set()
+            # a tab left out is drawn after the listed ones, under its region's name
+            names = regions.keys() - {"header"} - {t.region for t in page.tabs}
+            for ti, tab in enumerate(page.tabs):
+                tp = join(pp, "tabs", ti)
+                if tab.region == "header" or tab.region not in regions:
+                    err(join(tp, "region"), f"{on}: layout 'case' has no tab '{tab.region}'")
+                    continue
+                if tab.region in listed:
+                    err(join(tp, "region"), f"{on}: tab '{tab.region}' is listed twice")
+                    continue
+                listed.add(tab.region)
+                name = tab.label or tab.region
+                if name.casefold() in names:
+                    err(join(tp, "label"), f"{on}: two tabs are named '{name}'")
+                names.add(name.casefold())
         for key, placed in page.regions.items():
             rp = join(pp, "regions", key)
             region = regions.get(key)
@@ -3858,6 +4055,7 @@ def semantic_errors(
                     break
             else:  # a case's latest values: any field may have been filled
                 check_condition(r.sees.when, join(sp, "when"), set(doc.fields), set(), frozenset())
+                no_today(r.sees.when, join(sp, "when"), WHO)
 
     # ── data lists and lookups (S3-56) ──
     lists_by_key: dict[str, Any] = {}
@@ -3913,6 +4111,9 @@ def semantic_errors(
                 if f.source.where is not None:
                     for name in sorted(_condition_fields(f.source.where) - set(types)):
                         err(join(p, "source.where"), f"flow '{src_flow.key}' has no field '{name}'")
+                    no_today(
+                        f.source.where, join(p, "source.where"), "a lookup's filter reads fields"
+                    )
                 users = [
                     fl.key for fl in doc.flows if key in flow_fields(fl) and fl.key == src_flow.key
                 ]

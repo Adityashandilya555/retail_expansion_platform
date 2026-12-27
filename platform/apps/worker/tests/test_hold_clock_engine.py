@@ -8,7 +8,8 @@ import json
 import os
 import uuid
 from collections.abc import Awaitable, Callable
-from datetime import UTC, datetime, timedelta
+from dataclasses import replace
+from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -22,6 +23,7 @@ from zm_api.errors import Conflict
 from zm_api.operaton import OperatonClient
 from zm_compiler import compile
 from zm_schema import WorkflowV1
+from zm_worker import reminders
 from zm_worker import working_days as wd
 
 from .test_working_days import WORKFLOW, doc
@@ -288,3 +290,177 @@ def test_closing_a_held_case_ends_its_pause() -> None:
         assert pause.end is not None and abs(pause.end - pause.start - HELD) < timedelta(minutes=2)
 
     asyncio.run(_with_case(workflow(None), check))
+
+
+def _next_holiday(cal: wd.WorkCalendar) -> tuple[date, wd.WorkCalendar]:
+    """The next working day, and the calendar once it is a holiday."""
+    day = datetime.now(cal.tz).date() + DAY
+    while not cal.working(day):
+        day += DAY
+    return day, replace(cal, holidays=frozenset({day}))
+
+
+def test_a_holiday_added_later_moves_the_open_working_day_deadlines() -> None:
+    """Issue 522, against the vault and the engine: the next working day becomes a holiday."""
+    raw = workflow(None)
+    (worked,) = raw["flows"][0]["stages"][0]["tasks"][0]["lanes"][1]
+    worked["sla"]["on_breach"] = {"after": "P3D", "from": "created", "do": "close_case"}
+
+    async def check(w: World) -> None:
+        cal = wd.WorkCalendar.of(doc(raw).org.calendar)
+        day, off = _next_holiday(cal)
+        (opened,) = [
+            _at(t["created"])
+            for t in await w.op.all_tasks({"processInstanceBusinessKey": w.case.code})
+            if t["taskDefinitionKey"] == "worked"
+        ]
+
+        def counted(cal: wd.WorkCalendar) -> dict[str, datetime]:
+            due = wd.add(opened, "P2D", cal)
+            return {
+                "worked": due,
+                "worked/DURATION": wd.add(due, "P1D", cal),
+                "worked_breach/DURATION": wd.add(opened, "P3D", cal),
+            }
+
+        def same(found: dict[str, datetime], cal: wd.WorkCalendar) -> bool:
+            return all(abs(found[k] - v) < timedelta(seconds=2) for k, v in counted(cal).items())
+
+        async def shown() -> datetime | None:
+            (due,) = [t.due for t in await w.inbox() if t.name == "worked"]
+            return due
+
+        before = await w.dues()
+        assert same(before, cal) and await shown() == before["worked"]
+        w.vault.execute("insert into app.holidays (date, name) values (%s, 'Bandh')", [day])
+        try:
+            assert await wd.follow_holidays(w.ctx) == {"holiday_moved": 3}
+            after = await w.dues()
+            assert same(after, off) and after["worked"] > before["worked"]
+            assert await shown() == after["worked"]  # what people see
+            still = before.keys() - counted(cal).keys()  # those that count every day
+            assert {k: after[k] for k in still} == {k: before[k] for k in still}
+            assert await wd.follow_holidays(w.ctx) == {}
+            assert await w.dues() == after
+        finally:
+            w.vault.execute("delete from app.holidays where date = %s", [day])
+        assert await wd.follow_holidays(w.ctx) == {"holiday_moved": 3}
+        assert await w.dues() == before
+
+    asyncio.run(_with_case(raw, check))
+
+
+def test_a_holiday_moves_an_approval_by_two_people_and_its_one_breach() -> None:
+    raw = workflow(None)
+    (worked,) = raw["flows"][0]["stages"][0]["tasks"][0]["lanes"][1]
+    worked["approval"] = {
+        "chain": [{"approver": L1, "mode": "all", "of": 2}],
+        "sla": {"due": "P2D", "count": "working", "on_breach": {"after": "P1D", "do": "reject"}},
+    }
+
+    async def check(w: World) -> None:
+        mine = {"processInstanceBusinessKey": w.case.code}
+        (task,) = await w.op.all_tasks({**mine, "taskDefinitionKey": "worked"})
+        await w.op.complete(task["id"], {})
+        await wd.adjust(w.ctx)
+
+        async def step() -> tuple[list[datetime], datetime]:
+            found = await w.op.all_tasks({**mine, "taskDefinitionKeyLike": "worked__appr%"})
+            (breach,) = [
+                v
+                for k, v in (await w.dues()).items()
+                if k.startswith("worked__appr") and "_breach/" in k
+            ]
+            return [_at(t["due"]) for t in found], breach
+
+        cal = wd.WorkCalendar.of(doc(raw).org.calendar)
+        day, off = _next_holiday(cal)
+        dues, breach = await step()
+        assert len(dues) == 2
+        w.vault.execute("insert into app.holidays (date, name) values (%s, 'Bandh')", [day])
+        try:
+            assert await wd.follow_holidays(w.ctx) == {"holiday_moved": 3}
+            moved, late = await step()
+            assert min(moved) > max(dues) and late > breach
+            assert abs(late - wd.add(moved[0], "P1D", off)) < timedelta(seconds=2)
+        finally:
+            w.vault.execute("delete from app.holidays where date = %s", [day])
+
+    asyncio.run(_with_case(raw, check))
+
+
+def test_a_deadline_whose_parts_count_other_days() -> None:
+    """Issue 518: 30 calendar days with working-day parts, and a working-day due date with calendar
+    ones; then a holiday, which moves only what working days decide."""
+    raw = workflow(None)
+    lanes = raw["flows"][0]["stages"][0]["tasks"][0]["lanes"]
+    up = {"to": "next_level", "from": "due"}
+    end = {"after": "P40D", "from": "created", "do": "close_case"}
+    lanes[0][0]["sla"] = {
+        "due": "P30D",
+        "remind": [{"before": "P30D", "count": "working"}, {"before": "P2D", "count": "working"}],
+        "escalate": [{**up, "after": "P2D", "count": "working"}],
+        "on_breach": end,
+    }
+    lanes[1][0]["sla"] = {
+        "due": "P2D",
+        "count": "working",
+        "escalate": [{**up, "after": "P5D", "count": "calendar"}],
+        "on_breach": {**end, "count": "calendar"},
+    }
+
+    async def check(w: World) -> None:
+        cal = wd.WorkCalendar.of(doc(raw).org.calendar)
+        mine = {"processInstanceBusinessKey": w.case.code}
+        opened = {t["taskDefinitionKey"]: _at(t["created"]) for t in await w.op.all_tasks(mine)}
+        plain, worked = opened["plain"], opened["worked"]
+
+        def counted(cal: wd.WorkCalendar) -> dict[str, datetime]:
+            due = wd.add(worked, "P2D", cal)
+            return {
+                "plain": plain + 30 * DAY,
+                "plain/DURATION": wd.add(plain + 30 * DAY, "P2D", cal),
+                "plain_breach/DURATION": plain + 40 * DAY,
+                "worked": due,
+                "worked/DURATION": due + 5 * DAY,
+                "worked_breach/DURATION": worked + 40 * DAY,
+            }
+
+        async def same(cal: wd.WorkCalendar) -> None:
+            found = await w.dues()
+            for name, at in counted(cal).items():
+                assert abs(found[name] - at) < timedelta(seconds=2), (name, found[name], at)
+
+        await same(cal)
+        # the reminder thirty working days before is due already, the one two before isn't
+        assert (await reminders.send(w.ctx, None))["remind_failed"] == 0
+        told = "select dedupe from app.events where case_id = %s and kind = 'due_soon'"
+        keys = [k.split(":", 2)[2] for (k,) in w.vault.execute(told, [w.case.id])]
+        assert keys == ["2592000:working"]
+        # the first working day after the 30 days, and the next one from today, become holidays
+        after = (plain + 30 * DAY).astimezone(cal.tz).date() + DAY
+        while not cal.working(after):
+            after += DAY
+        day, _ = _next_holiday(cal)
+        add = "insert into app.holidays (date, name) values (%s, 'Bandh')"
+        for d in (day, after):
+            w.vault.execute(add, [d])
+        try:
+            assert await wd.follow_holidays(w.ctx) == {"holiday_moved": 3}
+            await same(replace(cal, holidays=frozenset({day, after})))
+            assert await wd.follow_holidays(w.ctx) == {}
+        finally:
+            w.vault.execute("delete from app.holidays where date = any(%s)", [[day, after]])
+        assert await wd.follow_holidays(w.ctx) == {"holiday_moved": 3}
+        # a hold of ten days, as if it had begun ten days ago
+        await w.ten_days_on_hold()
+        await case_controls.resume_case(w.ctx, w.case, None, None)
+        await wd.adjust(w.ctx)
+        found = await w.dues()
+        assert abs(found["plain"] - counted(cal)["plain"]) < timedelta(minutes=2)
+        for name in ("plain", "worked"):
+            days = "P2D" if name == "plain" else "P5D"
+            want = wd.add(found[name], days, cal) if name == "plain" else found[name] + 5 * DAY
+            assert abs(found[f"{name}/DURATION"] - want) < timedelta(minutes=2), name
+
+    asyncio.run(_with_case(raw, check))

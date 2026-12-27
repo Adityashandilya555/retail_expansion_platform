@@ -830,6 +830,7 @@ def recomputed(
     values: Mapping[str, Any],
     current: Mapping[str, Any],
     blank: Collection[str] = (),
+    sent_at: Mapping[str, datetime] = {},  # noqa: B006
 ) -> dict[str, Any]:
     """The computed fields that follow `values`, what step `key` submits, over the case's latest
     ones (`current`), issue 475: those on its own form that read what an earlier step filled,
@@ -837,7 +838,9 @@ def recomputed(
     `values`, itself or through another. One that a form's rule hides by now is cleared. `blank`:
     the fields the sender's form showed without an answer: its own computed fields read them as
     empty, as it showed them, whatever another step recorded. Inside a for-each `current` may be
-    another item's (issue 218), so nothing is read from it or written there."""
+    another item's (issue 218), so nothing is read from it or written there. `sent_at`: when each
+    form was last sent (none: now), for a rule on today that says whether it shows a field (issue
+    497): days going by hide nothing that was filled."""
     props = as_one_form(forms.values())["schema"]["properties"]
     reads = {k: _reads(p) for k, p in props.items() if p.get("x-zm-formula")}
     if not reads:
@@ -857,10 +860,10 @@ def recomputed(
         one that can't be worked out (it reads one without a formula) is left out."""
         shown: set[str] = set()
         placed: set[str] = set()
-        for f in forms.values():
+        for name, f in forms.items():
             if on := reads.keys() & f["schema"].get("properties", {}).keys():
                 placed |= on
-                shown |= on - form_rules.hidden_fields(f["schema"], now)
+                shown |= on - form_rules.hidden_fields(f["schema"], now, sent_at.get(name))
         gone = {k for k in placed - shown if k not in known and taken[k] & set(changed)}
         cleared = {k: None for k in sorted(gone) if current.get(k) is not None}
         live = {
@@ -894,6 +897,7 @@ async def follow(
     values: Mapping[str, Any],
     release: Any = None,
     asked: Iterable[str] = (),
+    at: datetime | None = None,
 ) -> dict[str, Any]:
     """`values` with the case's computed fields that follow them (`recomputed`). `release`: the
     case's own (`workflow`, `forms`), read here when the caller doesn't hold it. `asked`: the
@@ -903,7 +907,8 @@ async def follow(
     Two steps of one case submitted in the same instant don't miss each other's value: a submission
     holds the case's lock (`reassign.moving`) from here until it is saved, so what the engine gets
     is what is saved. `_followed` works it out again at commit, for one the reconciler settles
-    later, and for an event's or a connector's value, which doesn't wait for that lock."""
+    later, and for an event's or a connector's value, which doesn't wait for that lock. `at`: when
+    `values` were sent, if not now."""
     if release is None:
         release = (
             await conn.execute(
@@ -931,7 +936,29 @@ async def follow(
             {"c": case.id, "k": key, "f": sorted(had)},
         )
         values = {**values, **{r.field: None for r in rows}}
-    return {**values, **recomputed(release.workflow, release.forms, key, values, current, blank)}
+    sent = await _sent_at(conn, case, release.forms)
+    if at is not None:
+        sent[key] = at
+    else:
+        sent.pop(key, None)
+    more = recomputed(release.workflow, release.forms, key, values, current, blank, sent)
+    return {**values, **more}
+
+
+async def _sent_at(
+    conn: AsyncConnection, case: "Case", forms: Mapping[str, Mapping[str, Any]]
+) -> dict[str, datetime]:
+    """When the case last sent each of its forms; only read when one has a rule on today."""
+    if not any(form_rules.reads_today(f["schema"]) for f in forms.values()):
+        return {}
+    rows = await conn.execute(
+        text(
+            "select form_key, max(created_at) as at from app.submissions"
+            " where case_id = :c and status in ('completed', 'committed') group by form_key"
+        ),
+        {"c": case.id},
+    )
+    return {f"start:{case.flow}": case.created_at} | {r.form_key: r.at for r in rows}
 
 
 def starts_from(form: Mapping[str, Any]) -> set[str]:
@@ -1802,6 +1829,8 @@ class TaskItem:
     """A missing-details request's: the release that asked for them."""
     item_key: str | None = None
     """Tells its item from the block's others, on a later round too (issue 474, `item_key`)."""
+    business_code: str | None = None
+    """Its case's, if the viewer may see it (issue 482); only the inbox fills it."""
 
 
 def priority_label(priority: int) -> str:
@@ -2597,6 +2626,8 @@ class Submission:
     idempotency_key: str
     assignment: dict[str, Any] | None = None
     """Whose the step was when it was sent (`assigned`, issue 506); None for one from before."""
+    created_at: datetime | None = None
+    """When it was sent: its form's rules on today's date are read as they were then (497)."""
 
     def engine_values(
         self, names: Iterable[str], *, encode: bool = True, counts: Collection[str] = ()
@@ -2611,7 +2642,7 @@ class Submission:
 
 _SUB_COLUMNS = (
     "id, case_id, operaton_task_id, form_key, release_version, values, outcome, comment, status,"
-    " attempts, submitted_by, idempotency_key, assignment"
+    " attempts, submitted_by, idempotency_key, assignment, created_at"
 )
 
 
@@ -2743,9 +2774,10 @@ async def _followed(conn: AsyncConnection, sub: Submission) -> dict[str, Any]:
     shown = visible_form(form, {m.department: m.level for m in member})["schema"]
     asked = shown.get("properties", {})
     # as `check` left them: those worked out from the sender's answers alone, or that a rule hides
-    settled = with_computed(form, {}, asked).keys() | form_rules.hidden_fields(shown, sub.values)
+    hidden = form_rules.hidden_fields(shown, sub.values, sub.created_at)
+    settled = with_computed(form, {}, asked).keys() | hidden
     sent = {k: v for k, v in sub.values.items() if k not in computed or k in settled}
-    return await follow(conn, case, sub.form_key, sent, release, asked)
+    return await follow(conn, case, sub.form_key, sent, release, asked, sub.created_at)
 
 
 async def commit(ctx: ClientContext, submission_id: UUID) -> Submission:
@@ -2830,7 +2862,7 @@ async def decisions_of(
     rows = await conn.execute(
         text(
             "select s.case_id, s.id, s.task_def_key, s.outcome, s.submitted_by, u.name,"
-            " s.created_at, s.status"
+            " s.created_at, s.status, s.item"
             " from app.submissions s left join app.users u on u.id = s.submitted_by"
             # a submission the engine took but not committed yet still starts a round, so a
             # resubmission awaiting the reconciler never shows the old round's decisions
@@ -2847,12 +2879,23 @@ async def decisions_of(
 SELF_APPROVAL = "You submitted this or approved an earlier step; someone else must approve"
 
 
+def bar_reason(workflow: Mapping[str, Any], key: str) -> str:
+    """Why whoever `_barred` names may not do the step."""
+    apart = approvals.kept_apart(workflow, key)
+    for flow in workflow.get("flows", []):
+        apart += [t for _, t, _ in approvals.standing_on(workflow, flow["key"], key)]
+    names = " or ".join(dict.fromkeys(f"“{t['name']}”" for t in apart))
+    return f"Whoever did {names} can't do this step; someone else must" if names else SELF_APPROVAL
+
+
 async def barred_approvers(ctx: ClientContext, view: "TaskView") -> set[UUID]:
     """Separation of duties (#217): who may not complete this approval step. The bar covers
     everyone who submitted the task it approves in this case (any round), and also anyone who
     decided another step of the same chain this round (so one person can't approve twice); and
     the initiator when a relative step fell back to the department's top level, as they may be
-    in it. Empty for any other step, or when the approval allows it (every one before schema v3)."""
+    in it. Empty when the approval allows it (every one before schema v3). For any other step:
+    whoever submitted one of the steps it is `not_done_by` in this case, any round (issue 504),
+    and, when it was reopened on its own, whoever did a step kept apart from it that stands."""
     return await _barred(ctx, view.release.workflow, view.task["taskDefinitionKey"], view.case)
 
 
@@ -2864,7 +2907,55 @@ async def _barred(
     seen: list[dict[str, Any]] | None = None,
 ) -> set[UUID]:
     """`seen`: the case's `decisions`, when the caller read them."""
+    if standing := approvals.standing_on(workflow, case.flow, key):
+        if seen is None:
+            seen = await decisions(ctx, case.id)
+        barred = await _standing(ctx, standing, key, case, seen)
+    else:
+        barred = set()
+    return barred | await _kept(ctx, workflow, key, case, seen)
+
+
+async def _standing(
+    ctx: ClientContext,
+    standing: list[tuple[str, dict[str, Any], bool]],
+    key: str,
+    case: "Case",
+    seen: list[dict[str, Any]],
+) -> set[UUID]:
+    """Whoever did one of the `standing` steps last (for a list, each item's last, and everyone
+    whose item isn't known), while its stage is not to run again: a repair that starts it again
+    takes its mark away first. However often step `key` was reopened and done since, that work
+    stands. Asks the engine only when there is someone."""
+    if not any(d["task_def_key"] == key for d in seen):
+        return set()  # its first time
+    done = []
+    for stage, t, looped in standing:
+        last: dict[Any, UUID] = {}
+        for i, d in enumerate(seen):
+            if d["task_def_key"] == t["id"]:
+                # an item the engine couldn't be asked for: it may be any, so it replaces none
+                item = (d.get("item") or i) if looped else None
+                last[item] = d["submitted_by"]
+        done += [(stage, who) for who in last.values()]
+    if not done:
+        return set()
+    marks = await ctx.operaton.values(case.process_instance_id)
+    return {who for stage, who in done if marks.get(f"m_{stage}")}
+
+
+async def _kept(
+    ctx: ClientContext,
+    workflow: Mapping[str, Any],
+    key: str,
+    case: "Case",
+    seen: list[dict[str, Any]] | None,
+) -> set[UUID]:
     step = approvals.step_of(workflow, key)
+    if apart := {t["id"] for t in approvals.kept_apart(workflow, key)}:
+        if seen is None:
+            seen = await decisions(ctx, case.id)
+        return {d["submitted_by"] for d in seen if d["task_def_key"] in apart}
     if step is None or policy.allows_self(step.approval, workflow.get("schema_version")):
         return set()
     if seen is None:
@@ -2938,7 +3029,7 @@ async def refuse_self_approval(ctx: ClientContext, view: "TaskView", user_id: UU
     """403 when `user_id` is barred from the step, unless it was opened as theirs to decide with a
     reason (issue 503)."""
     if not view.own_work and user_id in await barred_approvers(ctx, view):
-        raise Forbidden(SELF_APPROVAL)
+        raise Forbidden(bar_reason(view.release.workflow, view.task["taskDefinitionKey"]))
 
 
 async def submit(

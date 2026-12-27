@@ -34,7 +34,14 @@ const home: UiPage = {
       { block: "welcome_hero", props: { image: "hero", tiles: [{ kind: "open_cases" }, { kind: "in_stage", stage: "legal" }, { kind: "awaiting_me" }] } },
     ],
     main: [
-      { block: "kpi_strip", props: { view: "cards", tiles: [{ kind: "open_cases" }, { kind: "overdue" }, { kind: "done" }] } },
+      {
+        block: "kpi_strip",
+        props: {
+          view: "cards",
+          title: "Launch pipeline",
+          tiles: [{ kind: "open_cases" }, { kind: "overdue" }, { kind: "done" }, { kind: "in_stage", stage: "legal" }, { kind: "awaiting_me" }, { kind: "done", stage: "legal" }],
+        },
+      },
       { block: "trend_chart", props: { measure: { started: true } } },
       { block: "case_table", props: { view: "cards", subtitle_fields: ["city"] } },
     ],
@@ -62,6 +69,7 @@ const site: UiPage = {
     activity: [{ block: "case_activity", props: {} }],
     documents: [{ block: "document_checklist", props: {} }],
   },
+  tabs: [{ region: "tasks" }, { region: "documents", label: "Files" }], // the others follow (issue 464)
 };
 const FEED = [
   { case_code: "MX-0001", flow: "store_launch", kind: "stage_done", at: "2026-10-20T09:00:00Z", stage: "BD qualification", task_name: null, outcome: null, by_name: null },

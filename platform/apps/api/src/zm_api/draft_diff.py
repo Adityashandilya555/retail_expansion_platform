@@ -288,6 +288,7 @@ LABELS: dict[str, str] = {
     "on_conflict": "when someone else changed it meanwhile",
     "on_error": "when refused",
     "on_reject": "a reject",
+    "not_done_by": "not by whoever did",
     "on_return": "opens with, when it comes back",
     "on_timeout": "when nothing comes",
     "only": "only",
@@ -371,6 +372,7 @@ LABELS: dict[str, str] = {
     "subflows": "shared stages",
     "taken_visible_to": "who sees that a step was taken",
     "table": "rule table",
+    "tabs": "tabs",
     "tasks": "steps",
     "template_rows": "starting rows",
     "theme": "theme",
@@ -421,6 +423,7 @@ OWN_LABELS: dict[tuple[type[BaseModel], str], str] = {
     (m.Breach, "outcome"): "presses the button",
     (m.Breach, "reason"): "reason shown",
     (m.Kpi, "scope"): "whose cases it counts",
+    (m.CaseCode, "field"): "business code",
     (m.Kpi, "by"): "split by",
     (m.Kpi, "where"): "only cases where",
     (m.Kpi, "reason"): "only those rejected for",
@@ -458,6 +461,7 @@ OWN_GROUPS: dict[tuple[type[BaseModel], str], GroupKey] = {
     (m.StartRule, "admins"): "people",
     (m.Task, "performer"): "people",
     (m.Task, "delegable"): "people",
+    (m.Task, "not_done_by"): "people",
     (m.Task, "on_return"): "forms",
     (m.Task, "draft_visible_to"): "people",
     (m.Task, "approval"): "people",
@@ -491,6 +495,7 @@ UNSET_WORDS: dict[tuple[type[BaseModel], str], str] = {
     (m.Flow, "taken_visible_to"): "whoever held it and its group",
     (m.Section, "visible_to"): "everyone",
     (m.Page, "visible_to"): "everyone",
+    (m.Page, "tabs"): "the layout's own",
     (m.Kpi, "visible_to"): "everyone",
     (m.Kpi, "flow"): "every flow",
     (m.Stage, "if_not_met"): "not said",
@@ -518,6 +523,7 @@ REFS: dict[str, tuple[str, ...]] = {
     "while_pending": ("step",),
     "send_back_to": ("step",),
     "undoes": ("step",),
+    "not_done_by": ("step",),
     "to": ("step", "stage", "field"),
     "from": ("stage", "field"),
     "flow": ("flow",),
@@ -879,6 +885,8 @@ class Words:
             return self.text("field", value.field)
         if isinstance(value, m.BlockRef):
             return _plain(value.block)
+        if isinstance(value, m.PageTab):
+            return _title(value.region) + (f" as “{value.label}”" if value.label else "")
         if isinstance(value, m.FieldRef | m.ByField):
             return self.text("field", value.field)
         if isinstance(value, m.KpiWhere):

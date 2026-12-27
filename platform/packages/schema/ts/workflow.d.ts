@@ -176,7 +176,10 @@ export interface FieldCondition {
     | "is_uploaded";
   /**
    * A literal, a list (`between`: [low, high]; `in`, `not_in`, `contains_any`,
-   * `contains_all`: option ids) or `{field}`; absent for the `is_*` ops.
+   * `contains_all`: option ids) or `{field}`, a field of its kind: a number, a date, a text (`eq`,
+   * `ne`) or a select with the same options (`eq`, `ne`); absent for the `is_*` ops. A date's
+   * literal is YYYY-MM-DD, or `today` or an offset from it (`P30D`, `-P1M`) in the client's
+   * timezone (issue 497).
    */
   value?: number | string | number[] | string[] | FieldRef | null;
   /**
@@ -642,6 +645,12 @@ export interface CaseCode {
    * e.g. `MX-{seq:4}`; must contain `{seq:N}`.
    */
   pattern: string;
+  /**
+   * A field whose value is the case's business code, e.g. its CA code (issue 482): it shows
+   * beside the case code once it is filled, and an event or a link finds the case by either. A
+   * `unique` rule on that field alone, which refuses clashes, keeps two cases from sharing one.
+   */
+  field?: string | null;
 }
 export interface Start {
   /**
@@ -1019,6 +1028,12 @@ export interface Task {
    */
   delegable?: boolean;
   /**
+   * Earlier steps of the flow whose doers may not do this one (issue 504), e.g. the checklist a
+   * verdict is on: whoever submitted one of them in this case can't take the step or be given it.
+   * An approval keeps its task's doer out by itself (`Approval.allow_self`).
+   */
+  not_done_by?: string[];
+  /**
    * Who sees the answers saved but not submitted yet (issue 478): `holder` only whoever holds the
    * step, `holder_and_supervisors` also those who may reassign it, `step_group` also the people the
    * step is offered to.
@@ -1245,7 +1260,8 @@ export interface Sla {
   on_breach?: Breach | null;
   /**
    * Issue 257: `working` counts days on the client's working days (`org.calendar`, holidays
-   * skipped) and is set by the worker; `calendar` counts every hour, as the engine does.
+   * skipped) and is set by the worker; `calendar` counts every hour, as the engine does. A reminder,
+   * an escalation or `on_breach` may have its own.
    */
   count?: "calendar" | "working";
 }
@@ -1268,6 +1284,11 @@ export interface Reminder {
    * `due`: the task's due date, and it moves with it. `created`: when the task opened.
    */
   from?: "due" | "created";
+  /**
+   * Issue 518: what the days of `after` or `before` count, as the SLA's `count`; unset: as that
+   * says. The due date it may count from keeps the SLA's own.
+   */
+  count?: ("calendar" | "working") | null;
 }
 export interface Escalation {
   /**
@@ -1282,6 +1303,11 @@ export interface Escalation {
    * `due`: the task's due date, and it moves with it. `created`: when the task opened.
    */
   from?: "due" | "created";
+  /**
+   * Issue 518: what the days of `after` or `before` count, as the SLA's `count`; unset: as that
+   * says. The due date it may count from keeps the SLA's own.
+   */
+  count?: ("calendar" | "working") | null;
   /**
    * `next_level`: the level above the performer's (each chain link's, for an approval).
    * `holders_manager` (issue 256): the reporting manager of whoever holds the task then, added by
@@ -1326,6 +1352,11 @@ export interface Breach {
    * `due`: the task's due date, and it moves with it. `created`: when the task opened.
    */
   from?: "due" | "created";
+  /**
+   * Issue 518: what the days of `after` or `before` count, as the SLA's `count`; unset: as that
+   * says. The due date it may count from keeps the SLA's own.
+   */
+  count?: ("calendar" | "working") | null;
   /**
    * `approve`, `reject`: an approval's own outcomes. `send_back`: an approval's, or a task's to
    * an earlier step (`to`). `outcome`: a task's button (`outcome`) is taken, with its routes.
@@ -1769,6 +1800,12 @@ export interface CleanupTask {
    * False: nobody may ask a colleague to help with this step (#232).
    */
   delegable?: boolean;
+  /**
+   * Earlier steps of the flow whose doers may not do this one (issue 504), e.g. the checklist a
+   * verdict is on: whoever submitted one of them in this case can't take the step or be given it.
+   * An approval keeps its task's doer out by itself (`Approval.allow_self`).
+   */
+  not_done_by?: string[];
   /**
    * Who sees the answers saved but not submitted yet (issue 478): `holder` only whoever holds the
    * step, `holder_and_supervisors` also those who may reassign it, `step_group` also the people the
@@ -2248,6 +2285,12 @@ export interface Task1 {
    * False: nobody may ask a colleague to help with this step (#232).
    */
   delegable?: boolean;
+  /**
+   * Earlier steps of the flow whose doers may not do this one (issue 504), e.g. the checklist a
+   * verdict is on: whoever submitted one of them in this case can't take the step or be given it.
+   * An approval keeps its task's doer out by itself (`Approval.allow_self`).
+   */
+  not_done_by?: string[];
   /**
    * Who sees the answers saved but not submitted yet (issue 478): `holder` only whoever holds the
    * step, `holder_and_supervisors` also those who may reassign it, `step_group` also the people the
@@ -2977,12 +3020,28 @@ export interface Page {
   regions?: {
     [k: string]: BlockRef[];
   };
+  /**
+   * A `case` page's tabs in order (issue 464); one left out comes after these, under its own
+   * name, and one whose region has no block isn't shown. Absent: the layout's own. Left out of a
+   * dump when unset, so a page without it keeps its release's digest.
+   */
+  tabs?: [PageTab, ...PageTab[]] | null;
 }
 export interface BlockRef {
   block: string;
   props?: {
     [k: string]: unknown;
   };
+}
+export interface PageTab {
+  /**
+   * A region of the page's layout, `header` aside. Links name the tab by it (`?tab=`).
+   */
+  region: string;
+  /**
+   * The tab's name; absent: the region's own ("Tasks").
+   */
+  label?: string | null;
 }
 /**
  * The client's logo, square mark and photos (S3-39), each a key in its bucket.
@@ -3338,7 +3397,7 @@ export interface EventDef {
    */
   label: string;
   /**
-   * Where the case code is in the payload.
+   * Where the case code is in the payload; its business code (`case_code.field`) finds it too.
    */
   case_code_from: string;
   /**
