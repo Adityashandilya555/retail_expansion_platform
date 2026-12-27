@@ -176,7 +176,8 @@ export interface FieldCondition {
     | "is_uploaded";
   /**
    * A literal, a list (`between`: [low, high]; `in`, `not_in`, `contains_any`,
-   * `contains_all`: option ids) or `{field}`; absent for the `is_*` ops.
+   * `contains_all`: option ids) or `{field}`, a field of its kind: a number, a date, a text (`eq`,
+   * `ne`) or a select with the same options (`eq`, `ne`); absent for the `is_*` ops.
    */
   value?: number | string | number[] | string[] | FieldRef | null;
   /**
