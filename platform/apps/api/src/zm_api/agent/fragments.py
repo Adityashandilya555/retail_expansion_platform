@@ -41,6 +41,7 @@ from zm_schema.forms import limits_from
 from zm_schema.models import after_keys
 from zm_schema.rules import INITIATOR
 from zm_schema.semantics import reserved_names
+from zm_schema.uniques import keeps_codes
 
 Doc = dict[str, Any]
 _PUBLISH_MARKS = ("since", "required_from_version")
@@ -56,7 +57,7 @@ class Imported:
     """Old id → new id of every renamed id."""
     dropped: list[str] | None = None
     """What a stage copied alone left out: `show` keys the target doesn't fill before it, and what
-    its steps waited for in stages that didn't come (issue 548)."""
+    its steps waited for (issue 548) or were kept apart from (issue 504) in stages that didn't."""
 
 
 @dataclass
@@ -378,6 +379,21 @@ def _own_triggers(stage: Doc) -> list[str]:
     return lost
 
 
+def _own_apart(stage: Doc) -> list[str]:
+    """Issue 504: nor does it bring the steps of other stages its own are kept apart from. Each
+    that is left out, as the summary says it: a step of the draft may have the same id."""
+    steps = _tasks(stage)
+    ids, lost = {t["id"] for t in steps}, []
+    for t in steps:
+        named = t.get("not_done_by") or []
+        lost += [f"{t['id']} (not done by {k})" for k in named if k not in ids]
+        if kept := [k for k in named if k in ids]:
+            t["not_done_by"] = kept
+        else:
+            t.pop("not_done_by", None)
+    return lost
+
+
 def _rename_stage(stage: Doc, m: _Maps, *, after: bool) -> Doc:
     """`stage` (a copy) with every id of `m` rewritten; `after` too when it names the pick's own
     stages (a flow's, a sub-flow's), not the draft's."""
@@ -471,6 +487,8 @@ def _rename_task(t: Doc, m: _Maps) -> None:
             o["to"] = m.tasks.get(o["to"], o["to"])
     if t.get("undoes") is not None:  # issue 525
         t["undoes"] = m.tasks.get(t["undoes"], t["undoes"])
+    if t.get("not_done_by"):  # issue 504
+        t["not_done_by"] = [m.tasks.get(k, k) for k in t["not_done_by"]]
     late = (t.get("sla") or {}).get("on_breach") or {}
     if late.get("to") is not None:  # issue 516: the step a late one goes back to
         late["to"] = m.tasks.get(late["to"], late["to"])
@@ -665,6 +683,7 @@ def plan(
         if "tasks" in entries[0]:
             dropped = _drop_show(doc, src, doc["flows"][target], entries[0], list(into.after))
             dropped += [f"{t} (what it waited for)" for t in _own_triggers(entries[0])]
+            dropped += _own_apart(entries[0])
 
     # the sub-flows a pick uses come with it
     used: dict[str, Doc] = {}
@@ -846,6 +865,13 @@ def plan(
         for r in new_flow.get("unique", []):  # #481: its own cases only; the others didn't come
             r["fields"] = [maps.fields.get(f, f) for f in r["fields"]]
             r.pop("across", None)
+        if of := new_flow["case_code"].get("field"):  # issue 482: only with the rule it needs
+            named = maps.fields.get(of, of)
+            rules = new_flow.get("unique", [])
+            if any(keeps_codes(r["fields"], r.get("on_clash", "refuse"), named) for r in rules):
+                new_flow["case_code"]["field"] = named
+            else:
+                del new_flow["case_code"]["field"]
         patch.append({"op": "add", "path": "/flows/-", "value": new_flow})
     else:
         for e in new_entries:

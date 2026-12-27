@@ -7,7 +7,8 @@ mirrored into its Operaton by `users.seed_users`. A member holds every departmen
 of its persona (#528): a role outside departments makes a member with that role and no department.
 Managers are the next level up in the member's first department, and the first top-level "admin"
 persona is the test client admin. Each member's email comes from its persona, so running it again
-creates nobody. Every route is a 409 unless the client's stage is `rehearsal`.
+adds only who is missing, and retires the ones it made that the draft no longer needs (issue 529),
+never a member added by hand. Every route is a 409 unless the client's stage is `rehearsal`.
 
 Sample sites (#360): `POST .../rehearsal/sites` makes cases with `preview_mock.dataset` (values and
 stage positions) and starts each through the import path (`imports.start_imported`) as the test
@@ -16,9 +17,11 @@ lists the flow's lookups and list-backed selects read get sample rows under the 
 person fields a site has passed name members of the cast, so every open step has someone (#530).
 """
 
+import logging
 import random
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Annotated, Any
 from uuid import UUID
@@ -28,7 +31,20 @@ from pydantic import BaseModel, Field
 from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
 
-from zm_api import imports, lists, lookups, people, preview, preview_mock, release, tasks
+from zm_api import (
+    delegation,
+    hooks,
+    imports,
+    junk,
+    lists,
+    lookups,
+    people,
+    preview,
+    preview_mock,
+    reassign,
+    release,
+    tasks,
+)
 from zm_api.context import MAX_SEATS, ClientContext, Preview, Seat, owner_router
 from zm_api.drafts import owner_client
 from zm_api.errors import (
@@ -40,10 +56,12 @@ from zm_api.errors import (
     UnprocessableContent,
 )
 from zm_api.people import Name, UserOut
-from zm_api.users import seed_users
+from zm_api.users import groups_for, seed_users, sync_user
 from zm_schema.blocks import stage_steps, tasks_in
 from zm_schema.missing import Placed
 from zm_schema.uniques import Rule, fingerprint, rules_for
+
+_log = logging.getLogger("zm_api.rehearsal")
 
 NOT_REHEARSAL = "Only a client in rehearsal has a rehearsal cast"
 
@@ -127,9 +145,210 @@ def _level_name(departments: Mapping[str, Any], seat: Seat) -> str:
     )
 
 
+async def _retired(ctx: ClientContext, email: str) -> bool:
+    async with ctx.db.connect() as conn:
+        found = await conn.execute(
+            text(
+                "select 1 from app.users where email = :e and cast_as = 'retired'"
+                " and status = 'deactivated'"
+            ),
+            {"e": email},
+        )
+        return found.first() is not None
+
+
+MEMBERS = "u.rehearsal and (u.cast_as is distinct from 'retired' or u.status = 'active')"
+"""The rehearsal's people, without those the cast has retired."""
+
+
 async def members(ctx: ClientContext) -> list[UserOut]:
     async with ctx.db.connect() as conn:
-        return await people._users(conn, "u.rehearsal")
+        return await people._users(conn, MEMBERS)
+
+
+def leaving(rows: Iterable[Any], needed: Iterable[str]) -> list[UUID]:
+    """Which of `rows` (`id`, `email`, `made`: active and the cast's own, `admin`: an active client
+    admin) the cast `needed` (emails) retires; an admin only while another one stays."""
+    keep = {e.lower() for e in needed}
+    out = [r for r in rows if r.made and str(r.email).lower() not in keep]
+    gone = {r.id for r in out}
+    stays = any(r.admin and r.id not in gone for r in rows)
+    return [r.id for r in out if stays or not r.admin]
+
+
+@asynccontextmanager
+async def _casting(ctx: ClientContext) -> AsyncIterator[None]:
+    """One cast at a time, from reading the draft on: an older one would retire the people a newer
+    one has just made. 409 while another runs. A session's lock, on a connection of its own: no
+    transaction stays open while the engine is called."""
+    async with ctx.db.connect() as held:
+        got = await held.execute(text("select pg_try_advisory_lock(hashtext('zm_rehearsal_cast'))"))
+        taken = got.scalar_one()
+        await held.commit()  # the lock outlives the transaction that took it
+        if not taken:
+            raise Conflict("The cast is being made right now. Try again in a moment")
+        try:
+            yield
+        finally:
+            await held.execute(text("select pg_advisory_unlock(hashtext('zm_rehearsal_cast'))"))
+            await held.commit()
+
+
+async def retire(ctx: ClientContext, needed: Sequence[str]) -> None:
+    """Deactivates the people an earlier cast made whose email isn't one of `needed` (issue 529),
+    as People does: they leave the pickers and inboxes, and each step they hold goes back to its
+    group; one with nobody left to do it shows under Needs attention. Not a member added by hand,
+    nor one someone activated again since. The client keeps an active client admin. A step whose
+    case someone is changing is a 409 once all else is done: the next cast hands it over."""
+    async with ctx.db.begin() as conn:
+        found = await conn.execute(
+            text(  # locked in id order, with every active admin, as `people.update_user` does
+                "select id, email, coalesce(cast_as = 'member', false) and status = 'active'"
+                " as made, is_client_admin and status = 'active' as admin from app.users"
+                " where not is_system and (cast_as = 'member'"
+                " or (is_client_admin and status = 'active')) order by id for update"
+            )
+        )
+        out = leaving(found.all(), needed)
+        for user_id in out:
+            await conn.execute(
+                text(
+                    "update app.users set cast_as = 'retired', unsynced_since = now()"
+                    " where id = :id"
+                ),
+                {"id": user_id},
+            )
+            await people.deactivate(conn, user_id)
+        for user_id in out:  # after every row: it takes the last lock
+            await junk.lapse(conn, user_id)
+    async with ctx.db.connect() as conn:
+        gone = await conn.execute(  # an earlier run's too: it may have been stopped half-way
+            text(
+                "select id, unsynced_since is not null as unsynced from app.users"
+                " where cast_as = 'retired' and status = 'deactivated' order by id"
+            )
+        )
+        retired = gone.all()
+        if not retired:
+            return
+        system = await hooks._system_user(conn)
+    busy = None
+    for r in retired:
+        try:
+            await delegation.hand_over(ctx, r.id, None, system)
+        except reassign.Busy as e:
+            busy = e
+        if r.unsynced:
+            try:
+                await sync_user(ctx, r.id)
+            except Exception:  # engine down: the reconciler mirrors them later
+                _log.exception(
+                    "mirroring retired member %s failed", r.id, extra={"client": ctx.client.slug}
+                )
+    if busy is not None:
+        raise busy
+
+
+async def _give_back(ctx: ClientContext, user_id: UUID, taken: Any, left: Any) -> None:
+    """What `trim` took from someone (`taken`), unless they no longer hold just what it `left`:
+    then someone has changed them on People since, and that stands. Each is their seats, then their
+    roles with a region. Compared by what they hold: `unsynced_since` changes with every mirror."""
+    seats, roles = taken
+    async with ctx.db.begin() as conn:
+        await conn.execute(  # People's edits lock it too
+            text("select 1 from app.users where id = :id for update"), {"id": user_id}
+        )
+        now = [
+            {tuple(r) for r in await conn.execute(text(sql), {"id": user_id})}
+            for sql in (
+                "select department, level, region from app.memberships where user_id = :id",
+                "select role, region from app.role_holders where user_id = :id",
+            )
+        ]
+        if now != [set(x) for x in left]:
+            return
+        for d, n, r in seats:
+            await conn.execute(
+                text(
+                    "insert into app.memberships (user_id, department, level, region)"
+                    " values (:id, :d, :n, :r) on conflict do nothing"
+                ),
+                {"id": user_id, "d": d, "n": n, "r": r},
+            )
+        for role, region in roles:
+            await conn.execute(
+                text(
+                    "insert into app.role_holders (user_id, role, region)"
+                    " values (:id, :k, :r) on conflict do nothing"
+                ),
+                {"id": user_id, "k": role, "r": region},
+            )
+
+
+async def trim(ctx: ClientContext, cast: Iterable[Mapping[str, Any]]) -> None:
+    """Takes from the people the cast made (`cast`: its rows now) the departments, levels and roles
+    the draft no longer gives them: `seed_users` only adds. One the brief describes keeps their
+    email, which is their name, when their positions change. A step they hold only through one they
+    lose goes back to its group first, so a 409 (a case being changed) leaves the rest to the next
+    cast. Members added by hand, or activated again by someone, are left alone."""
+    wanted = {str(m["email"]).lower(): m for m in cast}
+    async with ctx.db.connect() as conn:
+        rows = await conn.execute(
+            text(
+                "select u.id, u.email,"
+                " coalesce((select jsonb_agg(jsonb_build_array(m.department, m.level, m.region))"
+                " from app.memberships m where m.user_id = u.id), '[]') as seats,"
+                " coalesce((select jsonb_agg(jsonb_build_array(r.role, r.region))"
+                " from app.role_holders r"
+                " where r.user_id = u.id), '[]') as roles"
+                " from app.users u where u.cast_as = 'member' and lower(u.email) = any(:e)"
+                " order by u.id"
+            ),
+            {"e": sorted(wanted)},
+        )
+        people_ = rows.all()
+    system = None
+    for p in people_:
+        want = wanted[str(p.email).lower()]
+        seats = {(m["department"], int(m["level"]), m["region"]) for m in want["memberships"]}
+        roles = set(want["roles"])
+        old_seats = {(d, int(n), r) for d, n, r in p.seats} - seats
+        old_roles = {k for k, _ in p.roles} - roles
+        if not old_seats and not old_roles:
+            continue
+        lost, kept = groups_for(old_seats, old_roles), groups_for(seats, roles)
+
+        def theirs(groups: set[str], lost: set[str] = lost, kept: set[str] = kept) -> bool:
+            return bool(groups & lost) and not groups & kept
+
+        if system is None:
+            async with ctx.db.connect() as conn:
+                system = await hooks._system_user(conn)
+        await delegation.hand_over(ctx, p.id, None, system, theirs)
+        async with ctx.db.begin() as conn:
+            for d, n, _r in sorted(old_seats, key=str):
+                await conn.execute(
+                    text(
+                        "delete from app.memberships"
+                        " where user_id = :id and department = :d and level = :n"
+                    ),
+                    {"id": p.id, "d": d, "n": n},
+                )
+            await conn.execute(
+                text("delete from app.role_holders where user_id = :id and role = any(:r)"),
+                {"id": p.id, "r": sorted(old_roles)},
+            )
+            await conn.execute(  # `seed_users` mirrors them, or the reconciler does
+                text("update app.users set unsynced_since = now() where id = :id"), {"id": p.id}
+            )
+        try:  # a step they took while the first ones were handed back; they can take none now
+            await delegation.hand_over(ctx, p.id, None, system, theirs)
+        except BaseException:  # the next cast finds them as they were, and does it all again
+            held = {(d, int(n), r) for d, n, r in p.seats}
+            gone = {(k, r) for k, r in p.roles if k in old_roles}
+            left = held - old_seats, {(k, r) for k, r in p.roles} - gone
+            await _give_back(ctx, p.id, (sorted(old_seats, key=str), sorted(gone, key=str)), left)
+            raise
 
 
 routes = owner_router()
@@ -137,11 +356,18 @@ routes = owner_router()
 
 @routes.post("/clients/{client_id}/rehearsal/cast")
 async def create_cast(client_id: UUID, ctx: RehearsalClient) -> list[UserOut]:
-    """One rehearsal member per persona of the draft, with the test password (409 until set);
-    again, it creates nobody new. Answers every member. 422 when the draft can't be published."""
+    """One rehearsal member per persona of the draft, with the test password (409 until set).
+    Again, it adds who is missing, takes back positions the draft no longer gives, and retires
+    those it made that the draft no longer needs: they are deactivated. The steps they held go back
+    to their group. Members added by hand stay.
+    Answers every member. 422 when the draft can't be published."""
     password = people.rehearsal_password(ctx.client)
-    workflow = (await preview.draft_release(ctx)).workflow
-    await seed_users(ctx, cast_of(ctx.client.slug, workflow), password=password, rehearsal=True)
+    async with _casting(ctx):
+        workflow = (await preview.draft_release(ctx)).workflow
+        cast = cast_of(ctx.client.slug, workflow)
+        await trim(ctx, cast)
+        await seed_users(ctx, cast, password=password, rehearsal=True, cast=True)
+        await retire(ctx, [m["email"] for m in cast])
     return await members(ctx)
 
 
@@ -266,9 +492,15 @@ async def add_member(client_id: UUID, body: MemberIn, ctx: RehearsalClient) -> U
     try:  # the insert decides: two adds of one name at once give one 201 and one 409
         [seeded] = await seed_users(ctx, [row], password=password, rehearsal=True, only_new=True)
     except Conflict:
+        why = f"{email} is taken: pick another name"
+        if await _retired(ctx, email):  # nobody the list shows has it
+            why = (
+                f"{email} belongs to a test person the cast retired: pick another name, or"
+                " activate them again on the People page"
+            )
         raise Conflict(
             "Email taken",
-            errors=[FieldError(path="/name", message=f"{email} is taken: pick another name")],
+            errors=[FieldError(path="/name", message=why)],
         ) from None
     async with ctx.db.connect() as conn:
         return (await people._users(conn, "u.id = :id", id=seeded.id))[0]

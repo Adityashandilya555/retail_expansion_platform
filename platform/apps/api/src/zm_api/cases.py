@@ -18,6 +18,7 @@ activity (S2-29, which carries no values); field values hide what the user's lev
 import asyncio
 import logging
 from collections.abc import Collection, Container, Iterable, Mapping
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
@@ -28,6 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from zm_api import (
     approvals,
+    business_codes,
     delegation,
     escalate,
     holders,
@@ -55,7 +57,7 @@ from zm_schema import approvals as policy
 from zm_schema import audience, flat_stages, group_id
 from zm_schema.blocks import asked_in, blocks_in, stage_steps, steps_in, tasks_in
 from zm_schema.models import Calendar, PriorityLevel, after_keys
-from zm_schema.uniques import rules_for
+from zm_schema.uniques import code_field, rules_for
 
 _log = logging.getLogger("zm_api.cases")
 CLOSED_READS = 8  # closed cases' activity histories read at once (no batch query exists)
@@ -587,6 +589,8 @@ class CaseRow:
     """Who holds its open steps, as the user may know it (issue 460); only a list fills it."""
     priority: PriorityLevel | None = None
     """How urgent it is now (issue 558); None: its flow has no `priority`."""
+    business_code: str | None = None
+    """Its business code (issue 482), if the viewer may see that field; None until it is filled."""
 
 
 async def _latest_values(
@@ -881,6 +885,9 @@ async def list_cases(
                     names,
                 ),
                 priority=levels.get(c.id),
+                business_code=None
+                if active is None
+                else business_codes.shown(active.workflow, c.flow, shown),
             )
         )
     return out, truncated
@@ -1995,13 +2002,22 @@ def _step_key(t: tasks.TaskItem) -> str:
     return (t.form_key or "").removeprefix("zm:")
 
 
-async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
+SHARED_CODE = 5
+"""Of the cases that share a business code, how many a link looks at."""
+
+
+async def get_case(
+    ctx: ClientContext, user_id: UUID, code: str, named_by: str | None = None
+) -> CaseDetail:
     """One case: values by start-form section, then by step, stages with times, the open tasks the
     user can see, its decisions and its activity. Another client's code doesn't exist here: 404,
     like an unknown one.
     The sections follow the start form of the newer of the active release and the case's own
     (S2-25): today's labels and fields, with the values the case recorded on its own release.
-    A case outside the user's scope (#56) is 404 too."""
+    A case outside the user's scope (#56) is 404 too. `code` may be its business code (issue 482):
+    the answer's `code` is always its case code; of several with it, the one the user may see.
+    `named_by`: the field that code was the value of;
+    someone it is hidden from gets a 404, so codes can't be guessed."""
     # repair imports this module; the other way round is a call-time import
     from zm_api import (
         archives,
@@ -2018,8 +2034,21 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
     async with ctx.db.connect() as conn:
         me = await tasks.person(conn, user_id)
         case = (await tasks._cases_by_code(conn, [code])).get(code)
-        if case is None:
-            raise NotFound("No such case")
+        other = [] if case is not None or named_by else await business_codes.find(conn, code)
+        newest = await releases.active_release(conn) if other else None
+    if case is None and newest is not None:
+        theirs = []
+        for c in other[:SHARED_CODE]:
+            with suppress(NotFound):  # not one of theirs, so it never hides one that is
+                field = code_field(newest.workflow, c.flow)
+                theirs.append(await get_case(ctx, user_id, c.code, field))
+        if len(theirs) == 1 and len(other) <= SHARED_CODE:
+            return theirs[0]
+        if theirs:
+            names = ", ".join(d.row.code for d in theirs)
+            raise NotFound(f"More than one case has that code: {names}")
+    if case is None:
+        raise NotFound("No such case")
     if not (await viewer(ctx, user_id, me.levels, mine, case)).admits(case.code):
         raise NotFound("No such case")
     if case.archived_at is not None:  # they make it theirs, and aren't to be done
@@ -2053,6 +2082,8 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
         may_see, unseen = row_fields(start, release.workflow, me.levels, paged, newly)
         defs = release.workflow.get("fields", {})  # the case's release recorded the values
         blind = unseen_fields(start, release.workflow, me.levels, newly)
+        if named_by in blind:
+            raise NotFound("No such case")
         every = may_see | (defs.keys() - blind)
         values = (await _latest_values(conn, [case.id], every)).get(case.id, {})
         names = await tasks.names_of(conn, tasks.person_ids(defs, values))
@@ -2271,6 +2302,9 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
         on_hold=_held(variables) and was_held,  # not the pause of its archive
         hidden=unseen,
         priority=level,
+        business_code=None
+        if active is None
+        else business_codes.shown(active.workflow, case.flow, shown),
     )
     if row.status == "open":
         row.stages = with_triggers(row.stages, variables, workflow, stored)

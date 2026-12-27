@@ -257,7 +257,9 @@ then offers the **rehearsal cast**:
   list (`GET /owner/clients/{id}/preview/personas`, `preview.py:489`): each department and level,
   each role holder, each region approver, managers set. They are created with `users.seed_users`
   and flagged `app.users.rehearsal`. The owner can add more fake members (name, department,
-  level, role, region, manager). Every member shares **one test password**, shown in the console
+  level, role, region, manager). Making the cast again adds who is missing and retires (deactivates)
+  the ones it made that the draft no longer needs, never a member the owner added
+  (`app.users.cast_as`, issue 529). Every member shares **one test password**, shown in the console
   (sealed; "new password" replaces it).
 - **Sign in as.** Each member has an "Open the app as" button that signs the owner in to the client
   app as that member. This only works for rehearsal users.

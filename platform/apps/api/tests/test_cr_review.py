@@ -82,6 +82,39 @@ def test_impact_lists_no_problems_for_additive_requests_and_says_what_they_do() 
     assert any("started on the next release" in n for n in required.notes)
 
 
+def test_an_option_goes_on_each_select_a_rule_compares_the_field_with() -> None:
+    """Issue 491: on one alone, the rule would refuse the draft, whichever was asked for."""
+    draft = matrix_retail()
+    model = draft["fields"]["store_model"]
+    draft["fields"] |= {k: copy.deepcopy(model) for k in ("model_agreed", "model_built")}
+    start = draft["forms"]["start"]["sections"][0]["rows"]
+    start += [[{"field": "model_agreed"}], [{"field": "model_built"}]]
+    task = draft["flows"][0]["stages"][0]["tasks"][1]
+    task["skip_if"] = {
+        "any": [
+            {"field": "store_model", "op": "ne", "value": {"field": "model_agreed"}},
+            {"field": "model_built", "op": "ne", "value": {"field": "model_agreed"}},
+        ]
+    }
+    every = {"store_model", "model_agreed", "model_built"}
+    for key in every:
+        payload = {**KIOSK_PLUS, "field": key}
+        found = cr_review.impact(draft, [matrix_retail()["fields"]], payload)
+        assert found.problems == [], found.problems
+        assert all(k in found.notes[1] for k in every)
+        after = cr_review.dry_run(draft, payload)
+        assert [after["fields"][k]["options"][-1]["id"] for k in every] == ["kiosk_plus"] * 3
+
+
+def test_a_connectors_inputs_are_no_comparison() -> None:
+    draft = matrix_retail()
+    steps = draft["flows"][0]["stages"][0]["tasks"]
+    sent = {"field": "store_model", "value": {"field": "city"}}
+    steps.append({"id": "tell", "name": "Tell", "integration": {"connector": "http_post",
+                  "connection": "erp", "inputs": sent, "outputs": {}}})  # fmt: skip
+    assert cr_review.compared(draft, "store_model") == []
+
+
 def test_the_notes_call_cases_what_the_client_does() -> None:
     """ "sites" only because the template's flow says Site: another client's own words, and neutral
     ones with several flows."""

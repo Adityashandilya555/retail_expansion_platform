@@ -751,6 +751,7 @@ def case_page(
     forms: dict[str, Any] | None = None,
     ui: dict[str, Any] | None = None,
     saved: dict[str, Any] | None = None,
+    named_by: str | None = None,
 ) -> cases.CaseDetail:
     """`cases.get_case` of a corrected, escalated and reassigned case, against a fake database."""
 
@@ -938,7 +939,7 @@ def case_page(
 
     monkeypatch.setattr(team, "find", no_team)
     ctx: Any = SimpleNamespace(db=Db(), operaton=Engine())
-    return asyncio.run(cases.get_case(ctx, ASHA, "MX-0001"))
+    return asyncio.run(cases.get_case(ctx, ASHA, "MX-0001", named_by))
 
 
 def test_the_case_detail_carries_can_correct_and_the_corrected_events(
@@ -961,6 +962,16 @@ def test_the_case_detail_carries_can_correct_and_the_corrected_events(
     assert (handed.action, handed.reason) == ("handover", "Too big")
     assert (raised.at, raised.task, raised.action, raised.by) == (at, "gone", "handover", None)
     assert raised.to_name == "legal · L2"
+
+
+def test_a_business_code_hidden_from_the_user_opens_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue 482: else a link would tell whose code it is."""
+    at = datetime(2026, 10, 18, 9, tzinfo=UTC)
+    assert case_page(monkeypatch, at, named_by="rent").row.code == "MX-0001"
+    with pytest.raises(NotFound):
+        case_page(monkeypatch, at, named_by="secret")
 
 
 def _blocks(*blocks: dict[str, Any]) -> dict[str, Any]:

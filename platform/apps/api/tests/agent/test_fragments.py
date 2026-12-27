@@ -588,6 +588,7 @@ def test_an_imported_flow_keeps_its_unique_rules_on_its_renamed_fields(
 ) -> None:
     """#481: the rule follows its field; flows it covered in the source didn't come along."""
     held.doc["flows"][0]["unique"] = [{"key": "site", "fields": ["site_name"], "across": ["x"]}]
+    held.doc["flows"][0]["case_code"]["field"] = "site_name"  # issue 482: it follows too
     done = call(
         held,
         "import_fragment",
@@ -597,6 +598,7 @@ def test_an_imported_flow_keeps_its_unique_rules_on_its_renamed_fields(
     [rule] = held.doc["flows"][1]["unique"]
     assert rule["key"] == "site" and "across" not in rule
     assert rule["fields"][0] in held.doc["fields"]
+    assert held.doc["flows"][1]["case_code"]["field"] == rule["fields"][0]
     form = held.doc["forms"][held.doc["flows"][1]["start"]["form"]]
     assert rule["fields"][0] in str(form)
 
@@ -902,3 +904,22 @@ def test_a_prefix_never_makes_one_field_of_two(held: SimpleNamespace) -> None:  
         fragments.plan(held.doc, src, what, where, None)
     found = fragments.plan(held.doc, src, what, where, "r", {"empty"}).remaps
     assert (found["empty"], found["spend"]) == ("r_empty", "r_spend")
+
+
+def test_a_stage_copied_alone_drops_what_its_steps_were_kept_apart_from(
+    held: SimpleNamespace,  # noqa: F811
+) -> None:
+    """Issue 504: refused, or worse, kept from an unrelated step of the draft with that id."""
+    src = qsr()
+    tasks = next(s for s in src["flows"][0]["stages"] if s["key"] == "store_design")["tasks"]
+    first, second = tasks[0]["id"], tasks[1]["id"]
+    tasks[0]["not_done_by"] = ["bd_submit_loi"]
+    tasks[1]["not_done_by"] = ["elsewhere", first]
+    where = SimpleNamespace(flow="store_launch", after=[])
+    key = SimpleNamespace(flow=src["flows"][0]["key"], key="store_design")
+    found = fragments.plan(held.doc, src, SimpleNamespace(flow=None, stage=key), where, None)
+    said = [f"{first} (not done by bd_submit_loi)", f"{second} (not done by elsewhere)"]
+    assert [x for x in found.dropped or [] if "not done by" in x] == said
+    after = drafts._apply(held.doc, found.patch)
+    copied = stage(after, "store_design")["tasks"]
+    assert "not_done_by" not in copied[0] and copied[1]["not_done_by"] == [first]
