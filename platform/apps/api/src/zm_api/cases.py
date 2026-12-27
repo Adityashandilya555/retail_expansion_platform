@@ -1149,15 +1149,20 @@ async def breach_events(
     workflow: Mapping[str, Any],
     flow_def: Mapping[str, Any],
     activities: list[Json],
+    moved: bool = False,
 ) -> "list[Event]":
     """The SLA breaches of a case (#219): each stage run's fired `<x>_breach` timer boundary,
-    read only for flows with an `on_breach`. What it did comes from the release's workflow."""
+    read only for flows with an `on_breach`. What it did comes from the release's workflow: for a
+    case that `moved` to another release, the one it fired on, which the engine keeps for what had
+    ended by then."""
+    from zm_api.case_controls import task_slas  # it imports this module
+
     slas: dict[str, Mapping[str, Any]] = {}
     for t in tasks._flow_tasks(flow_def):
         for key, i in ((t["id"], None), *((s, n) for n, s in enumerate(approvals.step_ids(t)))):
             if (sla := policy.task_sla(workflow, t, i)).get("on_breach"):
                 slas[key] = sla
-    if not slas:
+    if not slas and not moved:
         return []
     uses = uses_of(flow_def)
     found: list[Event] = []
@@ -1167,10 +1172,13 @@ async def breach_events(
             continue
         for b in await ctx.operaton.history_activities(str(run), "boundaryTimer"):
             owner = str(b.get("activityId", "")).removesuffix("_breach")
-            if not str(b.get("activityId", "")).endswith("_breach") or owner not in slas:
+            if not str(b.get("activityId", "")).endswith("_breach") or not b.get("endTime"):
                 continue
-            sla = slas[owner]
-            if b.get("endTime") and (late := sla.get("on_breach")):
+            on, sla = workflow, slas.get(owner, {})
+            if moved:
+                on = (await releases.release_for_task(ctx, b["processDefinitionId"])).workflow
+                sla = task_slas(on).get(owner, {})
+            if late := sla.get("on_breach"):
                 outcome, button = late["do"], late.get("outcome")
                 found.append(
                     Event(
@@ -1178,17 +1186,16 @@ async def breach_events(
                         time_of(b["endTime"]),
                         stage=stage.removeprefix("call_"),
                         task=owner,
-                        task_name=task_name(workflow, owner),
+                        task_name=task_name(on, owner),
                         outcome=outcome,
-                        label=approvals.outcome_label(workflow, owner, button),
+                        label=approvals.outcome_label(on, owner, button),
                         reason=late.get("reason"),
-                        deadline=deadline_words(sla, late, workflow.get("schema_version", 1)),
+                        deadline=deadline_words(sla, late, on.get("schema_version", 1)),
                     )
                 )
                 # issue 552: rejecting the case cuts the stage short in the breach's own transaction
                 # (`test_breach_timer_auto_rejects`). One that only ended the stage or sent it back
-                # does not, whatever the release the case is on by now says, even if something else
-                # cut the stage short later
+                # does not, even if something else cut the stage short later
                 at, over = found[-1].at, time_or_none(a.get("endTime"))
                 if (
                     a.get("canceled")
@@ -1196,7 +1203,7 @@ async def breach_events(
                     and over - at < SAME_MOMENT
                     and (
                         outcome == "reject_case"
-                        or approvals.rejects_case(workflow, owner, button or outcome)
+                        or approvals.rejects_case(on, owner, button or outcome)
                     )
                 ):
                     found.append(
@@ -2245,6 +2252,12 @@ async def get_case(
                 {"k": case.code},
             )
         ).all()
+        moved = (
+            await conn.execute(
+                text("select 1 from app.case_migrations where :c = any(case_ids) limit 1"),
+                {"c": case.id},
+            )
+        ).all()
     workflow, forms = release.workflow, release.forms
     hidden = tasks.hidden_fields(workflow, me.levels) | newly  # the active release's rules too
     flow_def = tasks._flow(workflow, case.flow)
@@ -2263,7 +2276,7 @@ async def get_case(
     if uses := uses_of(flow_def):
         variables = await with_sub_flow_marks(ctx, variables, activities, workflow, stored)
         activities = await with_inner_activities(ctx, activities, uses)
-    breaches = await breach_events(ctx, workflow, flow_def, activities)
+    breaches = await breach_events(ctx, workflow, flow_def, activities, bool(moved))
     key = f"start:{case.flow}"
     shown = tasks.named(defs, values, names)
     # the active release's start form when it is newer than the case's own (an older one, after

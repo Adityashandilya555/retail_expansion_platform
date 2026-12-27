@@ -99,19 +99,21 @@ def mail_pass(
     return asyncio.run(go())
 
 
-def due_mail(user_id: uuid.UUID) -> uuid.UUID:
+def due_mail(user_id: uuid.UUID, code: str = "OUTBOX-1") -> uuid.UUID:
     """A case with one event the person is told of by email and in the app; its id."""
     vault_sql(
         VAULT,
         "insert into app.releases (version, deployment_id, workflow, forms, ui, routing_vars,"
-        " process_keys, sha256) values (%s, %s, '{}', '{}', '{}', '{}', '{}', 'x')",
+        " process_keys, sha256) values (%s, %s, '{}', '{}', '{}', '{}', '{}', 'x')"
+        " on conflict (version) do nothing",
         VERSION,
         f"outbox-{uuid.uuid4()}",
     )
     case = vault_sql(
         VAULT,
         "insert into app.cases (flow_key, code, release_version, process_instance_id, created_by)"
-        " values ('f', 'OUTBOX-1', %s, %s, %s) returning id",
+        " values ('f', %s, %s, %s, %s) returning id",
+        code,
         VERSION,
         f"outbox-{uuid.uuid4()}",
         user_id,
@@ -125,14 +127,12 @@ def due_mail(user_id: uuid.UUID) -> uuid.UUID:
     vault_sql(
         VAULT,
         "insert into app.notifications (event_id, user_id, channel, case_id, title, link)"
-        " values (%s, %s, 'email', %s, 'OUTBOX-1 approved', '/app/cases/OUTBOX-1'),"
-        " (%s, %s, 'in_app', %s, 'OUTBOX-1 approved', '/app/cases/OUTBOX-1')",
+        " select %s, %s, channel, %s, %s, %s from unnest(array['email', 'in_app']) channel",
         event,
         user_id,
         case,
-        event,
-        user_id,
-        case,
+        f"{code} approved",
+        f"/app/cases/{code}",
     )
     return case
 
@@ -190,6 +190,30 @@ def test_a_rehearsal_mails_nothing_and_the_owner_reads_the_outbox(
         assert mailed["emailed"] == 1 and [m["to"] for m in sent] == [[EMAIL]]
     finally:
         asyncio.run(platform_sql("delete from platform.owners where id = :id", id=owner))
+
+
+def test_mail_that_failed_as_its_case_was_archived_never_goes(
+    pilot: tuple[uuid.UUID, str],
+) -> None:
+    """The archive settles only what isn't being sent just then (issue 555)."""
+    client_id, slug = pilot
+
+    async def tester() -> None:
+        async with Stack() as stack:
+            await people.invite(await stack.ctx(slug), people.UserIn(email=EMAIL, name="Tester"))
+
+    asyncio.run(tester())
+    asyncio.run(
+        platform_sql("update platform.clients set stage = 'live' where id = :id", id=client_id)
+    )
+    [[user_id]] = vault_sql(VAULT, "select id from app.users where email = %s", EMAIL)
+    case, _live = due_mail(user_id), due_mail(user_id, "OUTBOX-2")
+    sent: list[dict[str, Any]] = []
+    assert mail_pass(slug, sent, "down")[1] == {"email_failed": 2}
+    vault_sql(VAULT, "update app.cases set archived_at = now() where id = %s", case)
+    assert mail_pass(slug, sent)[1] == {"email_suppressed": 1, "emailed": 1}
+    assert mail_pass(slug, sent)[1] == {}
+    assert [m["subject"] for m in sent] == ["OUTBOX-2 approved"]
 
 
 def test_a_live_clients_unsent_mail_is_listed_with_its_reason(

@@ -227,6 +227,7 @@ class Db:
                         "event": p["event"],
                         "user": p["user"],
                         "channel": p["channel"],
+                        "case": p["case"],
                         "title": p["title"],
                         "link": p["link"],
                         "sent_at": None,
@@ -240,7 +241,8 @@ class Db:
                     n["sent_at"] = NOW
                     user = self.users[n["user"]]
                     off = user["prefs"] == "off"
-                    n["suppressed_at"] = NOW if p["rehearsal"] and not off else None
+                    away = next(c for c in self.cases if c["id"] == n["case"]).get("archived_at")
+                    n["suppressed_at"] = NOW if (p["rehearsal"] or away) and not off else None
                     rows.append({**n, "email": user["email"], "pref": user["prefs"]})
             return R(mappings=lambda: iter(rows))
         if "set sent_at = null" in sql:
@@ -543,6 +545,22 @@ def test_a_refused_mail_keeps_the_reason_and_goes_out_later() -> None:
     )
     out, _ = cycle(db, Engine(), NOW + timedelta(minutes=1))
     assert out["emailed"] == 1 and db.notifications[0]["sent_at"] == NOW
+
+
+def test_mail_that_fails_as_its_case_is_archived_never_goes() -> None:
+    """The archive settles what isn't sent yet (issue 555), but not what is being sent."""
+    db = Db()
+    live = {**db.cases[0], "id": uuid.uuid4(), "code": "T-002"}
+    db.cases.append(live)
+    seed(db, "approved", actor=BEN)
+    seed(db, "approved", actor=BEN, case_id=live["id"])
+    out, _ = cycle(db, Engine(), answer=(500, {"message": "down"}))
+    assert out["email_failed"] == 2 and [n["sent_at"] for n in db.notifications] == [None, None]
+    db.cases[0]["archived_at"] = NOW
+    out, sent = cycle(db, Engine(), NOW + timedelta(minutes=1))
+    assert out["email_suppressed"] == out["emailed"] == 1
+    assert ["T-002" in json.loads(r.content)["subject"] for r in sent] == [True]  # the live one's
+    assert cycle(db, Engine(), NOW + timedelta(minutes=2))[1] == []
 
 
 def test_a_live_client_mails_as_before() -> None:

@@ -1146,7 +1146,8 @@ async def fan_out(ctx: ClientContext, out: Counter[str]) -> None:
 async def mail_out(ctx: ClientContext, mail: httpx.AsyncClient | None, out: Counter[str]) -> None:
     """Mails the due `email` rows. A rehearsal's (issue 361) are settled without a send, and
     stamped suppressed unless the person switched email off: the console's outbox lists those,
-    whether email is set up or not (#472). A live client's wait for `mail`."""
+    whether email is set up or not (#472). A live client's wait for `mail`; those of a case archived
+    since, perhaps while one was being sent (issue 555), are settled the same way."""
     rehearsal = not invites.mails_people(ctx.client)
     if mail is None and not rehearsal:
         return
@@ -1157,13 +1158,14 @@ async def mail_out(ctx: ClientContext, mail: httpx.AsyncClient | None, out: Coun
                 await conn.execute(
                     text(
                         "update app.notifications n set sent_at = now(),"
-                        " suppressed_at = case when :rehearsal and"
+                        " suppressed_at = case when (:rehearsal or n.case_id in"
+                        " (select id from app.cases where archived_at is not null)) and"
                         " u.preferences->>'email_notifications' is distinct from 'off'"
                         " then now() end from app.users u"
                         " where u.id = n.user_id and n.id in (select id from app.notifications"
                         " where channel = 'email' and sent_at is null order by id limit :n"
                         " for update skip locked) returning n.id, n.title, n.link, u.email,"
-                        " u.preferences->>'email_notifications' as pref"
+                        " u.preferences->>'email_notifications' as pref, n.suppressed_at"
                     ),
                     {"n": BATCH, "rehearsal": rehearsal},
                 )
@@ -1177,6 +1179,9 @@ async def mail_out(ctx: ClientContext, mail: httpx.AsyncClient | None, out: Coun
     for row in rows:
         if row["pref"] == "off":
             out["email_skipped"] += 1  # settled above: nothing to send, nothing to retry
+            continue
+        if row["suppressed_at"] is not None:
+            out["email_suppressed"] += 1
             continue
         try:
             await invites.email(
