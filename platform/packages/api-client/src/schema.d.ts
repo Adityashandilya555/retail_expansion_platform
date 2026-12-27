@@ -2019,9 +2019,9 @@ export interface paths {
         };
         /**
          * Search
-         * @description The people and the documents that hold every word of `q` in their name, what the document is,
-         *     or the name or code of its case, the latest first. Under a preview token: none, its cases are
-         *     made up.
+         * @description The cases that hold every word of `q` in their name or a code, the people in their name, and
+         *     the documents in theirs, what they are, or the name or a code of their case: the latest first.
+         *     Under a preview token: none, its cases are made up.
          */
         get: operations["search_app_search_get"];
         put?: never;
@@ -7369,6 +7369,26 @@ export interface components {
                 [key: string]: unknown;
             };
         };
+        /** FoundCase */
+        FoundCase: {
+            /**
+             * At
+             * Format: date-time
+             * @description When it started.
+             */
+            at: string;
+            /** Business Code */
+            business_code?: string | null;
+            /** Code */
+            code: string;
+            /** Flow */
+            flow: string;
+            /**
+             * Title
+             * @description Its name, as far as the user may see it.
+             */
+            title?: string | null;
+        };
         /** FoundDocument */
         FoundDocument: {
             /**
@@ -10188,6 +10208,8 @@ export interface components {
         };
         /** SearchOut */
         SearchOut: {
+            /** Cases */
+            cases: components["schemas"]["FoundCase"][];
             /** Documents */
             documents: components["schemas"]["FoundDocument"][];
             /** People */
@@ -11008,6 +11030,12 @@ export interface components {
             /** Name */
             name: string;
             /**
+             * On Hold
+             * @description Its case is on hold: the step can't be submitted until it resumes.
+             * @default false
+             */
+            on_hold: boolean;
+            /**
              * Priority
              * @description 25 low, 50 normal, 75 high, 100 urgent: the step's own, else its case's (issue 558).
              * @default 50
@@ -11097,6 +11125,12 @@ export interface components {
             kind: "step" | "missing_details";
             /** Name */
             name: string;
+            /**
+             * On Hold
+             * @description Its case is on hold: the step can't be submitted until it resumes.
+             * @default false
+             */
+            on_hold: boolean;
             /**
              * Priority
              * @description 25 low, 50 normal, 75 high, 100 urgent: the step's own, else its case's (issue 558).

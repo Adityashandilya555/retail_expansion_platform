@@ -6509,6 +6509,54 @@
         "title": "FormOut",
         "type": "object"
       },
+      "FoundCase": {
+        "properties": {
+          "at": {
+            "description": "When it started.",
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "business_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Business Code"
+          },
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "flow": {
+            "title": "Flow",
+            "type": "string"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its name, as far as the user may see it.",
+            "title": "Title"
+          }
+        },
+        "required": [
+          "code",
+          "flow",
+          "at"
+        ],
+        "title": "FoundCase",
+        "type": "object"
+      },
       "FoundDocument": {
         "properties": {
           "at": {
@@ -13056,6 +13104,13 @@
       },
       "SearchOut": {
         "properties": {
+          "cases": {
+            "items": {
+              "$ref": "#/components/schemas/FoundCase"
+            },
+            "title": "Cases",
+            "type": "array"
+          },
           "documents": {
             "items": {
               "$ref": "#/components/schemas/FoundDocument"
@@ -13072,6 +13127,7 @@
           }
         },
         "required": [
+          "cases",
           "people",
           "documents"
         ],
@@ -14902,6 +14958,12 @@
             "title": "Name",
             "type": "string"
           },
+          "on_hold": {
+            "default": false,
+            "description": "Its case is on hold: the step can't be submitted until it resumes.",
+            "title": "On Hold",
+            "type": "boolean"
+          },
           "priority": {
             "default": 50,
             "description": "25 low, 50 normal, 75 high, 100 urgent: the step's own, else its case's (issue 558).",
@@ -15080,6 +15142,12 @@
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "on_hold": {
+            "default": false,
+            "description": "Its case is on hold: the step can't be submitted until it resumes.",
+            "title": "On Hold",
+            "type": "boolean"
           },
           "priority": {
             "default": 50,
@@ -22305,7 +22373,7 @@
     },
     "/app/search": {
       "get": {
-        "description": "The people and the documents that hold every word of `q` in their name, what the document is,\nor the name or code of its case, the latest first. Under a preview token: none, its cases are\nmade up.",
+        "description": "The cases that hold every word of `q` in their name or a code, the people in their name, and\nthe documents in theirs, what they are, or the name or a code of their case: the latest first.\nUnder a preview token: none, its cases are made up.",
         "operationId": "search_app_search_get",
         "parameters": [
           {

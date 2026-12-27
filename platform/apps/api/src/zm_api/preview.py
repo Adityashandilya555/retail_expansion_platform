@@ -631,6 +631,7 @@ def _item(row: cases.CaseRow, mock: preview_mock.MockTask) -> tasks.TaskItem:
         priority=case_priority.for_step(row.priority, 50, sets_own=bool(mock.step.get("priority"))),
         business_code=row.business_code,
         decision="__appr_" in mock.step["id"] or len(mock.step.get("outcomes") or []) > 1,
+        on_hold=row.on_hold,
     )
 
 

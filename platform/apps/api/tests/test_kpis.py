@@ -289,6 +289,31 @@ def test_a_count_against_plan_counts_the_dates_due_by_now_in_its_period() -> Non
     assert out.definition.endswith("fell in the same time.")
 
 
+def test_a_figure_says_what_it_is_narrowed_by_in_the_labels_people_know() -> None:
+    wf = matrix_retail()
+    [flow] = wf["flows"]
+    flow["statuses"] = [{"key": "signed", "label": "LOI signed"}]
+    step = flow["stages"][0]["tasks"][0]
+    step["outcomes"] = [
+        {"id": "no", "label": "No", "reject_reasons": [{"id": "r1", "label": "Rent"}]}
+    ]
+    legal = next(d["name"] for d in wf["org"]["departments"] if d["key"] == "legal")
+    said = [
+        kpis.definition(wf, {"key": "k", "label": "K", **k})
+        for k in (
+            {"type": "open", "status": "signed"},
+            {"type": "open", "status": "signed", "status_of": "legal"},
+            {"type": "rejected", "status": "signed", "reason": "r1"},
+        )
+    ]
+    assert said == [
+        "Sites open now, only where the status is LOI signed.",
+        f"Sites open now, only where {legal}'s status is LOI signed.",
+        "Sites rejected in the last 12 months, only where the status is LOI signed and the reason"
+        " is Rent.",
+    ]
+
+
 def test_stage_duration_overall_and_per_stage_in_flow_order() -> None:
     out = compute("stage_days")
     assert out.unit == "days"

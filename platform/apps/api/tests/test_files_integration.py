@@ -401,6 +401,8 @@ def test_a_slot_hidden_from_the_users_level_issues_no_url(world: World, case: di
         case["code"],
     )
     assert [p["name"] for p in world.get("legal1", "/app/search", q="bd1")["people"]] == ["Bd1"]
+    named = world.get("legal1", "/app/search", q=case["code"].lower())["cases"]
+    assert [(c["code"], c["title"]) for c in named] == [(case["code"], found["case_title"])]
 
 
 def confirmed_value(w: World, user: str, name: str, data: bytes, **slot: str) -> dict[str, Any]:

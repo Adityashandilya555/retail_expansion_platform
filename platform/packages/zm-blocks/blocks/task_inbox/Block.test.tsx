@@ -29,6 +29,7 @@ const task = (over: Partial<TaskItem> = {}): TaskItem => ({
   priority: 50,
   kind: "step",
   decision: false,
+  on_hold: false,
   ...over,
 });
 
@@ -360,6 +361,7 @@ test("`view: cards`: a card per site, under Next, Approvals, Blocked and Later",
     task({ id: "gap", name: "Lease end", case_code: first.code, kind: "missing_details" }),
     task({ id: "held", name: "Visit site", case_code: second.code }),
     task({ id: "aside", name: "Call landlord", case_code: third.code, follow_up: day(3) }),
+    task({ id: "old", name: "Hand over", case_code: "RF-0007", flow: "refit", on_hold: true }), // no list here has its case
   ];
   const cases = sampleCases.map((c) => ({ ...c, on_hold: c.code === second.code }));
   drawPage({ key: "home", layout: "standard", regions: { main: [{ block: "task_inbox", props: { view: "cards" } }] } }, { routes: { "GET /app/tasks": () => tasks, "GET /app/cases": () => cases, "GET /app/tasks/taken": () => [] } });
@@ -375,10 +377,10 @@ test("`view: cards`: a card per site, under Next, Approvals, Blocked and Later",
   const user = userEvent.setup();
   await user.click(await tab("Approvals 1"));
   expect(screen.getByRole("article").textContent).toContain("Approve budget");
-  await user.click(await tab("Blocked 2")); // details are missing on one, the other is on hold
-  expect(screen.getAllByRole("article").map((a) => a.getAttribute("aria-label"))).toEqual([`${first.title}, ${first.code}`, `${second.title}, ${second.code}`]);
+  await user.click(await tab("Blocked 3")); // details are missing on one, the others are on hold
+  expect(screen.getAllByRole("article").map((a) => a.getAttribute("aria-label"))).toEqual([`${first.title}, ${first.code}`, `${second.title}, ${second.code}`, "RF-0007"]);
   expect(links()[0]?.[0]).toBe("/app/missing-details/gap");
-  expect(screen.getByText("On hold")).toBeDefined();
+  expect(screen.getAllByText("On hold")).toHaveLength(2);
   await user.click(await tab("Later 1"));
   expect(screen.getByRole("article").textContent).toContain("Call landlord");
 });

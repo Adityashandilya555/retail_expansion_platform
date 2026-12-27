@@ -113,15 +113,24 @@ test("`find` looks through sites, tasks, people and documents, and opens what is
   const search = (r: Request) => {
     const q = new URL(r.url).searchParams.get("q");
     const at = { case_code: first.code, case_title: first.title, at: "2026-12-01T00:00:00Z" };
-    return { people: q === "asha" ? [{ id: "p", name: "Asha Rao", ...at }] : [], documents: q === "loi" ? [{ id: "d", name: "scan.pdf", label: "Signed LOI", ...at }] : [] };
+    const older = { code: "RF-0007", flow: "refit", title: "Kiran Plaza", business_code: "CA-9", at: at.at };
+    return { cases: q === "ca-9" || q === "kiran" ? [older] : [{ ...older, code: first.code, title: first.title }], people: q === "asha" ? [{ id: "p", name: "Asha Rao", ...at }] : [], documents: q === "loi" ? [{ id: "d", name: "scan.pdf", label: "Signed LOI", ...at }] : [] };
   };
-  const calls = drawPage(home({ find: true }), { routes: { ...routes, "GET /app/search": search } });
+  const later = sampleCases.map((c) => (c === first ? { ...c, fields: { ...c.fields, remark: "Agreed after LOI" } } : c));
+  const calls = drawPage(home({ find: true }), { routes: { ...routes, "GET /app/cases": () => later, "GET /app/search": search } });
   const field = await screen.findByRole("combobox", { name: "Find sites, tasks, people and documents" });
   const user = userEvent.setup();
   const found = () => screen.queryAllByRole("option").map((o) => o.textContent);
 
   await user.type(field, first.title);
   await waitFor(() => expect(found()[0]).toContain(`${first.title}Site · ${first.code}`));
+  expect(found().filter((o) => o?.includes(first.code))).toHaveLength(1); // the API found it too
+  await user.clear(field);
+  await user.type(field, "ca-9"); // an older case, or another flow's: only the API has it
+  await waitFor(() => expect(found()).toEqual(["Kiran PlazaRF-0007"]));
+  await user.clear(field);
+  await user.type(field, "after loi"); // what a later step filled
+  await waitFor(() => expect(found()[0]).toContain(first.title));
   await user.clear(field);
   await user.type(field, "checklist");
   await waitFor(() => expect(found().some((o) => o?.includes("Fill DD checklistTask"))).toBe(true));
@@ -145,7 +154,7 @@ test("without the search of people and documents, sites and tasks are still foun
   const [first] = sampleCases;
   drawPage(home({ find: true }), { routes: { ...routes, "GET /app/search": () => problem(500) } });
   await userEvent.type(await screen.findByRole("combobox"), first?.code ?? "");
-  expect(await screen.findByText("People and documents couldn't be searched just now.")).toBeDefined();
+  expect(await screen.findByText("People, documents and older sites couldn't be searched just now.")).toBeDefined();
   expect(screen.getAllByRole("option").length).toBeGreaterThan(0);
 });
 

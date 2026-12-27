@@ -542,6 +542,8 @@ def test_a_held_case_waits_on_through_a_date_that_passed(
     assert awake and all(at > datetime.now(UTC) for at in awake)
     assert passed in timers(code) and len(timers(code)) == 2
     assert world.detail(code)["on_hold"] is True and world.names(code) == ["Visit"]
+    [visit] = world.call("asha", "GET", f"/app/tasks?scope=mine&case={code}")
+    assert visit["on_hold"] is True
 
 
 def test_a_requested_document_can_be_uploaded_unless_the_case_is_archived(world: World) -> None:

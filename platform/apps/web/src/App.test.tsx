@@ -1305,6 +1305,23 @@ test("a pick that couldn't be saved survives the next /app/me, and a later retry
   expect(server.accent).toBe("plum");
 });
 
+test("a pick made on another device, or in another tab, reaches a page that is already open", async () => {
+  const server: Record<string, unknown> = { accent: "copper", backdrop: { kind: "ripple" } };
+  signedInApi(sampleUi, { "GET /app/me": () => json({ ...ME, preferences: server }) });
+  renderAt("/app");
+  await screen.findByRole("region", { name: "task_inbox" });
+  const drawn = () => screen.queryByTestId("app-backdrop")?.querySelector(".zk-back")?.getAttribute("data-kind");
+  await vi.waitFor(() => expect(drawn()).toBe("ripple"));
+  Object.assign(server, { accent: "plum", backdrop: { kind: "light_rays" } });
+  refocus();
+  await vi.waitFor(() => expect([primary(), drawn()]).toEqual(["plum", "light_rays"]));
+  // the browser tells this tab of another's pick itself
+  const key = accentStorageKey(ME.id);
+  localStorage.setItem(key, "teal");
+  window.dispatchEvent(new StorageEvent("storage", { key, newValue: "teal", storageArea: localStorage }));
+  await vi.waitFor(() => expect(primary()).toBe("teal"));
+});
+
 test("a choice this browser kept from before #93 is uploaded when the server has none", async () => {
   localStorage.setItem(accentStorageKey(ME.id), "plum");
   const sent: unknown[] = [];

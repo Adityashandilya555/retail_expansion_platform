@@ -26,7 +26,7 @@ const KEYS = Object.keys(TABS) as Tab[];
 const MOST = 6; // cards before "Show all"
 const LINES = 3; // tasks on a card
 
-type Work = { code: string; row?: CaseRow; tasks: TaskItem[] };
+type Work = { code: string; row?: CaseRow; held: boolean; tasks: TaskItem[] };
 
 /** The user's work, a card per case with what to do there, the most urgent first: what to do next, what waits for their
  * decision, what is blocked (on hold, or details are missing) and what they put aside. */
@@ -44,20 +44,21 @@ export default function WorkCards({ scope, flow, ui }: { scope: "mine" | "team";
 
   // without the cases the cards still say what to do: they only miss the names and photos
   const rows = new Map(cases.data?.rows.map((c) => [c.code, c]));
-  const held = (code: string) => !!rows.get(code)?.on_hold;
+  // each says it: the cases may not be here (another flow's, or an older one), and a held case may have no task of theirs
+  const held = new Set([...tasks.data.rows.filter((t) => t.on_hold).map((t) => t.case_code), ...[...rows.values()].filter((c) => c.on_hold).map((c) => c.code)]);
   const tabOf = (t: TaskItem): Tab => {
-    if (missing(t) || held(t.case_code)) return "blocked"; // nothing can be submitted on hold
+    if (missing(t) || held.has(t.case_code)) return "blocked"; // nothing can be submitted on hold
     if (t.follow_up && Date.parse(t.follow_up) > now) return "later";
     return t.decision ? "approvals" : "next";
   };
   const work = Object.fromEntries(KEYS.map((k) => [k, new Map<string, Work>()])) as Record<Tab, Map<string, Work>>;
   const cardOf = (tab: Tab, code: string) => {
-    const card = work[tab].get(code) ?? { code, row: rows.get(code), tasks: [] };
+    const card = work[tab].get(code) ?? { code, row: rows.get(code), held: held.has(code), tasks: [] };
     work[tab].set(code, card);
     return card;
   };
   for (const t of [...tasks.data.rows].sort(byUrgency)) cardOf(tabOf(t), t.case_code).tasks.push(t);
-  for (const c of rows.values()) if (c.on_hold) cardOf("blocked", c.code);
+  for (const code of held) cardOf("blocked", code);
 
   const tab = picked ?? KEYS.find((k) => work[k].size > 0) ?? "next";
   const cards = [...work[tab].values()];
@@ -103,7 +104,7 @@ export default function WorkCards({ scope, flow, ui }: { scope: "mine" | "team";
   );
 }
 
-function WorkCard({ work: { code, row, tasks }, now, stageName }: { work: Work; now: number; stageName: (t: TaskItem) => string | undefined }) {
+function WorkCard({ work: { code, row, held, tasks }, now, stageName }: { work: Work; now: number; stageName: (t: TaskItem) => string | undefined }) {
   const city = row && cityIn(row);
   const title = row?.title || code;
   const more = tasks.length - LINES;
@@ -111,7 +112,7 @@ function WorkCard({ work: { code, row, tasks }, now, stageName }: { work: Work; 
     <Lit className="zl-site zl-work" aria-label={title === code ? code : `${title}, ${code}`}>
       <div className="zl-site-art">
         <CityPhoto city={city} of={code} />
-        {row?.on_hold && (
+        {held && (
           <span className="zl-site-marks">
             <StatusPill tone="warning">On hold</StatusPill>
           </span>

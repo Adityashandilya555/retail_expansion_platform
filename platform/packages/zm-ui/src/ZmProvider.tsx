@@ -144,6 +144,14 @@ export function ZmProvider({
     [userId],
   );
 
+  // a pick made in another tab, or one the server sent (Mantine does the same for the scheme)
+  useEffect(() => {
+    const changed = (e: StorageEvent) => {
+      if (e.key === accentStorageKey(userId) || e.key === backdropStorageKey(userId)) setStored(storedPicks(userId));
+    };
+    window.addEventListener("storage", changed);
+    return () => window.removeEventListener("storage", changed);
+  }, [userId]);
   useEffect(() => rememberUser(userId), [userId]);
   // only the look's own display font reaches the browser (S3-38)
   useEffect(() => void loadDisplayFont(preset.overrides.displayFont), [preset]);

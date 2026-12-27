@@ -17,9 +17,10 @@ type Found = SearchOption & { to: string };
 const EACH = 3; // of a kind
 const WAIT_MS = 250; // after the last key, before the API is asked
 
-/** Finds the cases, tasks, people and documents whose words hold every word typed. Cases and tasks are looked through here, in
- * the lists the page has anyway; people and documents by the API (`GET /app/search`). All four only as far as the user may see. */
-export default function Find({ flow }: { flow: AppUi["flows"][number] }) {
+/** Finds the cases, tasks, people and documents whose words hold every word typed, as far as the user may see them. Here, in the
+ * lists the page has anyway: tasks, and all that the newest cases of `flow` say. By the API (`GET /app/search`): every case of
+ * every flow by its name or a code, people and documents. */
+export default function Find({ flow, flows }: { flow: AppUi["flows"][number]; flows: AppUi["flows"] }) {
   const api = useBlocksApi();
   const navigate = useNavigate();
   const [words, setWords] = useState("");
@@ -54,15 +55,18 @@ export default function Find({ flow }: { flow: AppUi["flows"][number] }) {
   const options: Found[] = [];
   if (parts.length > 0) {
     const found = rows.filter((c) =>
-      holds(c.code, c.business_code, c.title, ...stagesOf(c).map(stageName), ...businessStatuses(c, flow), ...flow.start_fields.map((f) => (f.type === "text" || f.type === "select" ? startFieldText(flow, f.key, c.fields[f.key]) : null))),
+      holds(c.code, c.business_code, c.title, ...stagesOf(c).map(stageName), ...businessStatuses(c, flow), ...Object.entries(c.fields).map(([key, value]) => (typeof value === "boolean" ? null : startFieldText(flow, key, value)))),
     );
     found.sort((a, b) => Number(holds(b.title)) - Number(holds(a.title))); // a name says it best; else the newest first, as they came
     for (const c of found.slice(0, EACH))
       options.push({ key: `case:${c.code}`, label: place(c.code, c.title), group: [flow.case_label, c.code, stageName(stagesOf(c)[0])].filter(Boolean).join(" · "), art: <CityPhoto city={cityIn(c)} of={c.code} />, to: casePath(c.code) });
+    // an answer to older words may still be there: only what holds these
+    const others = more.data?.cases.filter((c) => holds(c.code, c.business_code, c.title) && !found.some((f) => f.code === c.code)) ?? [];
+    for (const c of others.slice(0, Math.max(0, EACH - found.length)))
+      options.push({ key: `case:${c.code}`, label: c.title || c.code, group: [flows.find((f) => f.key === c.flow)?.case_label, c.code].filter(Boolean).join(" · "), art: <CityPhoto of={c.code} />, to: casePath(c.code) });
     const tasks = new Map([...(mine.data?.rows ?? []), ...(team.data?.rows ?? [])].map((t) => [t.id, t]));
     for (const t of [...tasks.values()].filter((t) => holds(taskName(t), t.case_code, t.business_code, titles.get(t.case_code))).sort(byUrgency).slice(0, EACH))
       options.push({ key: `task:${t.id}`, label: taskName(t), group: `Task · ${place(t.case_code)}`, art: <ClipboardCheck size={18} aria-hidden />, to: taskPath(t) });
-    // an answer to older words may still be there: only what holds these
     for (const p of more.data?.people.filter((p) => holds(p.name)) ?? [])
       options.push({ key: `person:${p.id}`, label: p.name, group: `Person · last on ${place(p.case_code, p.case_title)}`, art: <UserRound size={18} aria-hidden />, to: casePath(p.case_code) });
     for (const d of more.data?.documents.filter((d) => holds(d.name, d.label, d.case_code, d.case_title)) ?? [])
@@ -84,11 +88,11 @@ export default function Find({ flow }: { flow: AppUi["flows"][number] }) {
           const to = options.find((o) => o.key === key)?.to;
           if (to) void navigate(to);
         }}
-        found={settled && options.length === 0 ? "Nothing found" : undefined}
+        found={settled && options.length === 0 ? (cases.data?.truncated ? `Nothing found. Older ${many} are searched by name and code only.` : "Nothing found") : undefined}
       />
       {more.isError && parts.length > 0 && (
         <Text size="xs" mt={6}>
-          People and documents couldn't be searched just now.
+          {`People, documents and older ${many} couldn't be searched just now.`}
         </Text>
       )}
     </PhotoFiles>

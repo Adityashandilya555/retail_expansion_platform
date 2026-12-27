@@ -51,7 +51,7 @@ const TASKS = [
   task("gap", "Lease end date", gap, { kind: "missing_details", stage: null }),
 ];
 const at = { case_code: first?.code ?? "", case_title: first?.title, at: "2026-12-01T09:00:00Z" };
-const FOUND = { people: [{ id: "p-1", name: "Asha Rao", ...at }], documents: [{ id: "f-1", name: "scan.pdf", label: "Signed LOI", ...at }] };
+const FOUND = { cases: [], people: [{ id: "p-1", name: "Asha Rao", ...at }], documents: [{ id: "f-1", name: "scan.pdf", label: "Signed LOI", ...at }] };
 
 const kpi = { counted: 36, planned: null, definition: "", departments: [], groups: [], others: 0, previous: null, scope: "mine" as const, scopes: ["mine" as const], series: [], stages: [], unit: "count" as const };
 const KPIS = [

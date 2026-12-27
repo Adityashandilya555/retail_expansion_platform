@@ -44,6 +44,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from zm_api import approvals, pauses, tasks, workdays
 from zm_api.pauses import Pause, paused
 from zm_schema import audience
+from zm_schema.blocks import steps_in
 from zm_schema.locale import plural_label
 from zm_schema.models import Calendar
 
@@ -614,13 +615,41 @@ def definition(workflow: Mapping[str, Any], kpi: Mapping[str, Any], range_: str 
         said = f"{many} {kind} {when}"
     else:
         said = f"{many} that finished {end} {when}"
+    only = []
+    if status := kpi.get("status"):
+        statuses = {s["key"]: s["label"] for f in flows for s in f.get("statuses") or []}
+        named = {d["key"]: d["name"] for d in workflow.get("org", {}).get("departments", [])}
+        of = kpi.get("status_of")
+        whose = f"{named.get(of, of)}'s status" if of else "the status"
+        only.append(f"{whose} is {statuses.get(status, status)}")
+    if reason := kpi.get("reason"):
+        only.append(f"the reason is {_reasons(workflow, kpi.get('flow')).get(reason, reason)}")
     if where := kpi.get("where"):
         options = fields.get(where["field"], {}).get("options") or []
         value = next((o["label"] for o in options if o["id"] == where["value"]), where["value"])
-        said += f", only where {label.get(where['field'], where['field'])} is {value}"
+        only.append(f"{label.get(where['field'], where['field'])} is {value}")
+    if only:
+        said += f", only where {' and '.join(only)}"
     if plan := kpi.get("plan"):
         said += f", against those whose {label.get(plan, plan)} fell in the same time"
     return f"{said}."
+
+
+def _reasons(workflow: Mapping[str, Any], flow: str | None) -> dict[str, str]:
+    """Each reason a decision of the flow (any flow when None) may be given, by id: its label."""
+    steps = (
+        t
+        for f in tasks.flat_flows(workflow)
+        if flow in (None, f["key"])
+        for s in f["stages"]
+        for t in steps_in(s["tasks"])
+    )
+    return {
+        r["id"]: r["label"]
+        for t in steps
+        for given in (t.get("approval") or {}, *(t.get("outcomes") or []))
+        for r in given.get("reject_reasons") or []
+    }
 
 
 def stage_list(workflow: Mapping[str, Any], flow: str | None) -> list[dict[str, Any]]:

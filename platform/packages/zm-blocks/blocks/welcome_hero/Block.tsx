@@ -94,7 +94,7 @@ export function WelcomeHero({ props, ui, page }: BlockProps) {
           {fetching ? "Updating…" : "Updated just now"}
         </Badge>
       </Group>
-      {find && flow && <Suspense fallback={<Skeleton height={60} radius="xl" />}>{settled ? <Find flow={flow} /> : <Skeleton height={60} radius="xl" />}</Suspense>}
+      {find && flow && <Suspense fallback={<Skeleton height={60} radius="xl" />}>{settled ? <Find flow={flow} flows={ui.flows} /> : <Skeleton height={60} radius="xl" />}</Suspense>}
       {failed ? (
         <Failed message="Couldn't load the figures." onRetry={failed.retry} />
       ) : (

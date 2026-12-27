@@ -23,7 +23,15 @@ function stored(userId: string): AppearanceChange {
   };
 }
 
-/** Writes the user's saved choices to this browser, before the shell's ZmProvider reads them. */
+/** Keeps a choice as another tab's pick would: browsers tell every tab but the one that wrote it, so this one tells itself,
+ * and an open page changes too when the choice was made on another device. */
+function keep(key: string, value: string): void {
+  if (localStorage.getItem(key) === value) return;
+  localStorage.setItem(key, value);
+  window.dispatchEvent(new StorageEvent("storage", { key, newValue: value, storageArea: localStorage }));
+}
+
+/** Writes the user's saved choices to this browser, where the shell's ZmProvider reads them. */
 export function applyPreferences(me: Me | null): Me | null {
   if (!me) return me;
   try {
@@ -32,7 +40,7 @@ export function applyPreferences(me: Me | null): Me | null {
     const upload: AppearanceChange = {};
     for (const key of Object.keys(KEYS) as (keyof typeof KEYS)[]) {
       const saved = me.preferences[key];
-      if (saved && !pending.includes(key)) localStorage.setItem(KEYS[key](me.id), key === "backdrop" ? JSON.stringify(saved) : String(saved));
+      if (saved && !pending.includes(key)) keep(KEYS[key](me.id), key === "backdrop" ? JSON.stringify(saved) : String(saved));
       else if (here[key]) Object.assign(upload, { [key]: here[key] });
     }
     if (Object.keys(upload).length) void put(me.id, upload);
