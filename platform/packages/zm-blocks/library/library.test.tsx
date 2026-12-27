@@ -363,6 +363,7 @@ describe("charts", () => {
     expect(headline("ranked", { points: points(6, 2) }, {}).note).toBe("P0 leads with 75% of all.");
     expect(headline("ranked", { points: points(5, 5) }, {}).note).toBeUndefined(); // level: nobody leads
     expect(headline("ranked", { points: [...points(2, 1), { key: REST, label: "8 others", value: 8 }] }, {}).note).toBe("P0 leads with 18% of all.");
+    expect(headline("ranked", { points: [{ key: "_rest", label: "_rest", value: 2 }, ...points(1)] }, {}).note).toBe("_rest leads with 67% of all."); // a group's own name
     expect(headline("line", { points: [] }, {})).toEqual({ value: null });
   });
 

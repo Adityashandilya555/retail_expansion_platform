@@ -931,9 +931,22 @@ button.zl-row {
   padding-inline-start: 0.7rem;
   white-space: nowrap;
 }
+/* two lines of a long name; the chosen row, so a tap or the arrow keys, shows all of it */
 .zl-shelf-end > span {
+  display: -webkit-box;
   overflow: hidden;
-  text-overflow: ellipsis;
+  line-height: 1.25;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.zl-shelf[data-on] {
+  height: auto;
+  min-height: var(--h);
+}
+.zl-shelf[data-on] > .zl-shelf-end > span {
+  -webkit-line-clamp: none;
 }
 .zl-shelf-end b {
   font-weight: 600;

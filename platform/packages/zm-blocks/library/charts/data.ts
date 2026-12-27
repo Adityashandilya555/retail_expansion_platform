@@ -8,8 +8,8 @@ export type ChartData = {
   /** `line` only: thinner lines beside the main one, a figure per point. */
   beside?: { key: string; label: string; values: (number | null)[] }[];
 };
-/** The key of the bar that sums the small ones. It is no one's name, so it never leads. */
-export const REST = "_rest";
+/** The key of the bar that sums the small ones, which never leads. No group can have it: Postgres stores no NUL. */
+export const REST = "\0rest";
 /** A change in words, as on a KPI card. */
 export type ChartDelta = { text: string; up: boolean | null; good: boolean | null };
 
