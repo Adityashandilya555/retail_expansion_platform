@@ -23,7 +23,7 @@ from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
 
-from zm_api import escalate, reassign
+from zm_api import escalate, migration, reassign
 from zm_api.context import ClientContext
 from zm_api.errors import Conflict
 from zm_api.main import create_app
@@ -327,6 +327,49 @@ def test_a_notice_due_as_the_step_ends_is_not_lost(world: World) -> None:
     ]
     missed = f"Deadline missed: Glance ({again})"
     assert sorted(told(world, again)) == [("asha", "in_app", missed), ("bina", "in_app", missed)]
+
+
+def test_a_moved_case_still_says_what_its_missed_deadline_did(world: World) -> None:
+    """The engine keeps the release a deadline fired on, though the case is moved to one whose
+    step has no deadline."""
+    code = world.start("fast", "Again")
+    until = time.monotonic() + 90  # an idle engine looks for due jobs once a minute
+    while world.names(code) != ["Look Again"]:
+        assert time.monotonic() < until, "the engine did not end the step"
+        time.sleep(0.5)
+
+    def breaches() -> list[Any]:
+        return [e for e in world.detail(code)["events"] if e["kind"] == "sla_breach"]
+
+    was = breaches()
+    assert [(e["outcome"], e["label"], e["deadline"]) for e in was] == [
+        ("outcome", "No", "when it was due")
+    ]
+    now = "select release_version from app.cases where code = %s"
+    [[old]] = vault_sql("qsr", now, code)
+    doc = workflow()
+    del doc["flows"][1]["stages"][0]["tasks"][0]["sla"]
+
+    async def publish_as(draft: dict[str, Any], move: bool = False) -> None:
+        async with Stack() as stack:
+            ctx = await stack.ctx(world.slug)
+            body = json.dumps(draft)
+            vault_sql("qsr", "update app.drafts set workflow = %s::jsonb", body)
+            await publish(ctx, stack.registry.engine(), None)
+            if move:
+                await migration.start(ctx, old, [code], None)
+                for _ in range(120):
+                    if (await migration.moves(ctx))[0].status != "running":
+                        break
+                    await asyncio.sleep(0.5)
+
+    try:
+        asyncio.run(publish_as(doc, move=True))
+        [[new]] = vault_sql("qsr", now, code)
+        assert new > old
+        assert breaches() == was
+    finally:
+        asyncio.run(publish_as(workflow()))
 
 
 def fire(task_id: str) -> None:

@@ -1407,6 +1407,51 @@ def test_a_field_carries_its_unit_from_the_release() -> None:
     assert {f["key"]: f.get("unit") for f in sec.fields} == {"lease": "years", "staff": None}
 
 
+def test_a_moved_cases_breach_is_told_by_the_release_it_fired_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """What a deadline did stays in the activity as it was, whatever the release the case is on by
+    now says of the step: another action, or no deadline at all."""
+
+    def release(on_breach: dict[str, Any] | None) -> dict[str, Any]:
+        doc = matrix_retail()
+        flow = tasks._flow(doc, doc["flows"][0]["key"])
+        assert flow is not None
+        legal = next(t for t in tasks._flow_tasks(flow) if t["id"] == "legal_dd_checklist")
+        legal["sla"] = {"due": "P1D"} | ({"on_breach": on_breach} if on_breach else {})
+        return doc
+
+    skip = {"after": "P3D", "do": "end_stage", "reason": "Not needed"}
+    late = {"after": "P30D", "do": "reject_case", "reason": "No reply in 30 days"}
+    docs = {"v1": release(skip), "v2": release(late), "v3": release(None)}
+
+    async def release_for_task(_ctx: Any, definition: str) -> Any:
+        return SimpleNamespace(workflow=docs[definition])
+
+    monkeypatch.setattr(cases.releases, "release_for_task", release_for_task)
+    at = "2026-12-05T10:00:00.000+0000"
+
+    class Engine:
+        async def history_activities(self, run: str, kind: str) -> list[dict[str, Any]]:
+            fired = {"activityId": "legal_dd_checklist_breach", "endTime": at}
+            return [fired | {"processDefinitionId": "v1"}]
+
+    ctx: Any = SimpleNamespace(operaton=Engine())
+    # its stage was cut short in the same moment, which v2 alone would call a rejection
+    ran = {"activityId": "call_legal", "calledProcessInstanceId": "r", "canceled": True}
+
+    def told(on: str, moved: bool) -> list[tuple[Any, ...]]:
+        flow = tasks._flow(docs[on], docs[on]["flows"][0]["key"])
+        assert flow is not None
+        found = cases.breach_events(ctx, docs[on], flow, [ran | {"endTime": at}], moved)
+        return [(e.kind, e.outcome, e.reason, e.deadline) for e in asyncio.run(found)]
+
+    as_it_was = told("v1", moved=False)
+    assert [e[:3] for e in as_it_was] == [("sla_breach", "end_stage", "Not needed")]
+    assert str(as_it_was[0][3]).startswith("3 days after")
+    assert told("v2", moved=True) == told("v3", moved=True) == as_it_was
+
+
 def test_a_breach_shows_in_the_activity() -> None:
     """#219: a fired `<task>_breach` timer of a stage run becomes an `sla_breach` event whose
     outcome is the release's `do`; a task without one, or a timer that never fired, adds none."""

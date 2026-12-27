@@ -240,7 +240,8 @@ class Db:
                     n["sent_at"] = NOW
                     user = self.users[n["user"]]
                     off = user["prefs"] == "off"
-                    n["suppressed_at"] = NOW if p["rehearsal"] and not off else None
+                    away = any(c.get("archived_at") for c in self.cases)
+                    n["suppressed_at"] = NOW if (p["rehearsal"] or away) and not off else None
                     rows.append({**n, "email": user["email"], "pref": user["prefs"]})
             return R(mappings=lambda: iter(rows))
         if "set sent_at = null" in sql:
@@ -543,6 +544,18 @@ def test_a_refused_mail_keeps_the_reason_and_goes_out_later() -> None:
     )
     out, _ = cycle(db, Engine(), NOW + timedelta(minutes=1))
     assert out["emailed"] == 1 and db.notifications[0]["sent_at"] == NOW
+
+
+def test_mail_that_fails_as_its_case_is_archived_never_goes() -> None:
+    """The archive settles what isn't sent yet (issue 555), but not what is being sent."""
+    db = Db()
+    seed(db, "approved", actor=BEN)
+    out, _ = cycle(db, Engine(), answer=(500, {"message": "down"}))
+    assert out["email_failed"] == 1 and db.notifications[0]["sent_at"] is None
+    db.cases[0]["archived_at"] = NOW
+    for later in (1, 2):
+        out, sent = cycle(db, Engine(), NOW + timedelta(minutes=later))
+        assert sent == [] and out["email_suppressed"] == (later == 1)
 
 
 def test_a_live_client_mails_as_before() -> None:

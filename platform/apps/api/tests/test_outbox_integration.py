@@ -192,6 +192,28 @@ def test_a_rehearsal_mails_nothing_and_the_owner_reads_the_outbox(
         asyncio.run(platform_sql("delete from platform.owners where id = :id", id=owner))
 
 
+def test_mail_that_failed_as_its_case_was_archived_never_goes(
+    pilot: tuple[uuid.UUID, str],
+) -> None:
+    """The archive settles only what isn't being sent just then (issue 555)."""
+    client_id, slug = pilot
+
+    async def tester() -> None:
+        async with Stack() as stack:
+            await people.invite(await stack.ctx(slug), people.UserIn(email=EMAIL, name="Tester"))
+
+    asyncio.run(tester())
+    asyncio.run(
+        platform_sql("update platform.clients set stage = 'live' where id = :id", id=client_id)
+    )
+    case = due_mail(vault_sql(VAULT, "select id from app.users where email = %s", EMAIL)[0][0])
+    sent: list[dict[str, Any]] = []
+    assert mail_pass(slug, sent, "down")[1]["email_failed"] == 1
+    vault_sql(VAULT, "update app.cases set archived_at = now() where id = %s", case)
+    assert mail_pass(slug, sent)[1] == {"email_suppressed": 1}
+    assert mail_pass(slug, sent)[1] == {} and sent == []
+
+
 def test_a_live_clients_unsent_mail_is_listed_with_its_reason(
     pilot: tuple[uuid.UUID, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
