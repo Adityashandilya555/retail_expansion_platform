@@ -32,7 +32,7 @@ from zoneinfo import ZoneInfo
 from zm_schema.blocks import count_var, for_each_count, sum_var
 from zm_schema.formula import Sum
 from zm_schema.formula import evaluate as compute
-from zm_schema.groups import level_groups
+from zm_schema.groups import did_var, level_groups, place_groups
 from zm_schema.models import (
     AllOf,
     AnyOf,
@@ -48,6 +48,9 @@ from zm_schema.models import (
     LevelPerformer,
     NotOf,
     OutcomeRule,
+    PersonDid,
+    PersonField,
+    PersonRule,
     RuleOutputRule,
     StageRule,
     SumCondition,
@@ -236,7 +239,8 @@ def evaluate(
     today: date | None = None,
 ) -> bool:
     """Whether `cond` holds for a case's `values` (form values by field key, or as the engine
-    holds them, but a line_items field always as its rows; plus `initiator_groups`,
+    holds them, but a line_items field always as its rows; plus `initiator_groups`, a person's
+    groups under `person_name` (issue 493),
     `<task>_outcome`, `<stage>_result` and a rule table's `<rule>__<output>`). `types`: each
     field's type; `levels`: each department's level numbers, for the initiator checks; `today`:
     the client's date now (`today_in`), without which comparing a date with today raises
@@ -254,6 +258,11 @@ def evaluate(
     if isinstance(cond, InitiatorInRule):
         groups = level_groups(levels or {}, cond.initiator_in, 1, or_above=True)
         return bool(_items(values.get("initiator_groups")) & set(groups))
+    if isinstance(cond, PersonRule):
+        held = values.get(person_name(cond))
+        if held is None:
+            return cond.if_empty == "match"
+        return bool((_items(held) or set()) & set(place_groups(levels or {}, cond.is_)))
     if isinstance(cond, OutcomeRule):
         task = cond.outcome.task  # a task's outcome, or a waiting start-case step's result
         return cond.outcome.is_ in (values.get(f"{task}_outcome"), values.get(f"{task}_result"))
@@ -445,8 +454,20 @@ def tested(c: FieldLeaf) -> tuple[str, str]:
     return "field", c.field
 
 
+def person_name(rule: PersonRule) -> str:
+    """The variable holding the groups of the person a rule is about (issue 493), as a rule table's
+    person (`rules.person_var`): `,g1,g2,`, or null when there is nobody."""
+    if isinstance(rule.person, PersonField):
+        return f"{rule.person.field}_groups"
+    if isinstance(rule.person, PersonDid):
+        return did_var(rule.person.did)
+    return "initiator_groups"
+
+
 def fields_of(leaf: Condition) -> list[str]:
     """The fields a leaf reads: the one it tests, then the one it compares with."""
+    if isinstance(leaf, PersonRule) and isinstance(leaf.person, PersonField):
+        return [leaf.person.field]
     if not isinstance(leaf, FieldLeaf):
         return []
     return [tested(leaf)[1]] + ([leaf.value.field] if isinstance(leaf.value, FieldRef) else [])

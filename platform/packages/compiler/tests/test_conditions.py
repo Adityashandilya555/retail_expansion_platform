@@ -191,3 +191,27 @@ def test_a_rule_on_today_carries_the_clients_timezone_to_the_engine_and_the_form
     engine = b"".join(out.bpmn.values()).decode()
     assert "forID('America/New_York')).toLocalDate().plusDays(30).toString()" in engine
     assert "licence_expiry" in out.routing_vars[f"start:{flow['key']}"]
+
+
+@pytest.mark.parametrize(
+    ("cond", "expr"),
+    [
+        (
+            {"person": "initiator", "is": {"department": "legal", "level": 1}},
+            "(initiator_groups != null && (initiator_groups.contains(',legal__L1,')))",
+        ),
+        (
+            {"person": {"field": "owner"}, "is": {"role": "cfo"}},
+            "(owner_groups != null && (owner_groups.contains(',role__cfo,')))",
+        ),
+        (
+            {"person": {"did": "check"}, "is": {"level": 2, "region": "west"}, "if_empty": "match"},
+            "(zm_did__check == null || (zm_did__check.contains(',legal__L2__r_west,')))",
+        ),
+    ],
+)
+def test_a_rule_on_a_person_tests_their_groups(cond: dict[str, Any], expr: str) -> None:
+    """Issue 493: null-safe, as whoever a skipped step or an empty field names is nobody."""
+    rule = CONDITION.validate_python(cond)
+    assert juel(rule, TYPES, {"legal": [1, 2]}) == expr
+    assert fields_read(rule) == [expr.split(" ")[0][1:]]

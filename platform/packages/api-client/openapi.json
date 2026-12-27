@@ -218,6 +218,9 @@
                   "$ref": "#/components/schemas/InitiatorInRule"
                 },
                 {
+                  "$ref": "#/components/schemas/PersonRule"
+                },
+                {
                   "$ref": "#/components/schemas/OutcomeRule"
                 },
                 {
@@ -290,6 +293,9 @@
                 },
                 {
                   "$ref": "#/components/schemas/InitiatorInRule"
+                },
+                {
+                  "$ref": "#/components/schemas/PersonRule"
                 },
                 {
                   "$ref": "#/components/schemas/OutcomeRule"
@@ -9257,6 +9263,9 @@
                 "$ref": "#/components/schemas/InitiatorInRule"
               },
               {
+                "$ref": "#/components/schemas/PersonRule"
+              },
+              {
                 "$ref": "#/components/schemas/OutcomeRule"
               },
               {
@@ -10268,6 +10277,36 @@
         "title": "PeopleSettings",
         "type": "object"
       },
+      "PersonDid": {
+        "additionalProperties": false,
+        "properties": {
+          "did": {
+            "description": "A step done before: whoever submitted it, the last time it was done.",
+            "title": "Did",
+            "type": "string"
+          }
+        },
+        "required": [
+          "did"
+        ],
+        "title": "PersonDid",
+        "type": "object"
+      },
+      "PersonField": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "description": "A `user` field that holds one person.",
+            "title": "Field",
+            "type": "string"
+          }
+        },
+        "required": [
+          "field"
+        ],
+        "title": "PersonField",
+        "type": "object"
+      },
       "PersonOut": {
         "properties": {
           "email": {
@@ -10291,6 +10330,67 @@
           "email"
         ],
         "title": "PersonOut",
+        "type": "object"
+      },
+      "PersonPlace": {
+        "additionalProperties": false,
+        "description": "What a person is asked to be (issue 493): in the org, or a role's holder; not both.",
+        "properties": {
+          "department": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Department"
+          },
+          "level": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Level"
+          },
+          "or_above": {
+            "default": false,
+            "description": "Higher levels fit too.",
+            "title": "Or Above",
+            "type": "boolean"
+          },
+          "region": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Region"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A key of `org.roles`, held now or covered for.",
+            "title": "Role"
+          }
+        },
+        "title": "PersonPlace",
         "type": "object"
       },
       "PersonProposal": {
@@ -10367,6 +10467,52 @@
           "name"
         ],
         "title": "PersonRef",
+        "type": "object"
+      },
+      "PersonRule": {
+        "additionalProperties": false,
+        "description": "Where a person is in the org (issue 493): `{person, is}`. One of their departments fits all\nof `is`, so someone in Finance L1 and Legal L3 isn't \"Finance L3\". It reads what they were when\nthey started the case, did the step or were picked, not what they became since.",
+        "properties": {
+          "if_empty": {
+            "anyOf": [
+              {
+                "enum": [
+                  "no_match",
+                  "match"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What it answers when there is nobody: the field is empty, or the step was skipped or ended by\nits deadline. Null: `no_match`, and the draft warns when the field may be empty.",
+            "title": "If Empty"
+          },
+          "is": {
+            "$ref": "#/components/schemas/PersonPlace"
+          },
+          "person": {
+            "anyOf": [
+              {
+                "const": "initiator",
+                "type": "string"
+              },
+              {
+                "$ref": "#/components/schemas/PersonField"
+              },
+              {
+                "$ref": "#/components/schemas/PersonDid"
+              }
+            ],
+            "title": "Person"
+          }
+        },
+        "required": [
+          "person",
+          "is"
+        ],
+        "title": "PersonRule",
         "type": "object"
       },
       "Pick": {
@@ -12901,6 +13047,9 @@
               },
               {
                 "$ref": "#/components/schemas/InitiatorInRule"
+              },
+              {
+                "$ref": "#/components/schemas/PersonRule"
               },
               {
                 "$ref": "#/components/schemas/OutcomeRule"

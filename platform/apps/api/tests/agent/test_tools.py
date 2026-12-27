@@ -5962,6 +5962,14 @@ def test_test_condition_answers_each_leaf_and_refuses_what_cant_be_a_rule(
     ):
         said = tried(condition, **values)
         assert said["ok"] is False and why in said["summary"], said
+    # issue 493: a person by their place in the org, in a field or as who did a step
+    held.doc["fields"]["owner"] = {"type": "user", "label": "Owner"}
+    legal = {"department": "legal", "level": 1, "or_above": True}
+    for who, key in (({"field": "owner"}, "owner"), ({"did": "fc_send"}, "fc_send")):
+        rule = {"person": who, "is": legal}
+        assert tried(rule, **{key: {"department": "legal", "level": 1}})["data"]["result"] is True
+        assert tried(rule, **{key: {"department": "bd", "level": 1}})["data"]["result"] is False
+        assert tried(rule)["data"]["result"] is False
     # issue 497: today is the client's, and the answer says which day it was read as
     held.doc["fields"]["expiry"] = {"type": "date", "label": "Licence expiry"}
     held.doc["org"]["calendar"] = {"timezone": "Pacific/Kiritimati"}
@@ -6279,6 +6287,7 @@ def test_a_missing_path_comes_with_a_skeleton_that_run_clears_it(
             "broadcast": None,
             "stage": None,
             "control": None,
+            "by": None,
         }
     ]
     assert "flow:store_launch:normal" not in {

@@ -4680,7 +4680,7 @@ export interface components {
         /** AllOf */
         AllOf: {
             /** All */
-            all: (components["schemas"]["FieldCondition"] | components["schemas"]["SumCondition"] | components["schemas"]["CountCondition"] | components["schemas"]["AllOf"] | components["schemas"]["AnyOf"] | components["schemas"]["NotOf"] | components["schemas"]["InitiatorAtLeastRule"] | components["schemas"]["InitiatorInRule"] | components["schemas"]["OutcomeRule"] | components["schemas"]["StageRule"] | components["schemas"]["RuleOutputRule"] | components["schemas"]["LegacyRule"])[];
+            all: (components["schemas"]["FieldCondition"] | components["schemas"]["SumCondition"] | components["schemas"]["CountCondition"] | components["schemas"]["AllOf"] | components["schemas"]["AnyOf"] | components["schemas"]["NotOf"] | components["schemas"]["InitiatorAtLeastRule"] | components["schemas"]["InitiatorInRule"] | components["schemas"]["PersonRule"] | components["schemas"]["OutcomeRule"] | components["schemas"]["StageRule"] | components["schemas"]["RuleOutputRule"] | components["schemas"]["LegacyRule"])[];
         };
         /** AnswerIn */
         AnswerIn: {
@@ -4693,7 +4693,7 @@ export interface components {
         /** AnyOf */
         AnyOf: {
             /** Any */
-            any: (components["schemas"]["FieldCondition"] | components["schemas"]["SumCondition"] | components["schemas"]["CountCondition"] | components["schemas"]["AllOf"] | components["schemas"]["AnyOf"] | components["schemas"]["NotOf"] | components["schemas"]["InitiatorAtLeastRule"] | components["schemas"]["InitiatorInRule"] | components["schemas"]["OutcomeRule"] | components["schemas"]["StageRule"] | components["schemas"]["RuleOutputRule"] | components["schemas"]["LegacyRule"])[];
+            any: (components["schemas"]["FieldCondition"] | components["schemas"]["SumCondition"] | components["schemas"]["CountCondition"] | components["schemas"]["AllOf"] | components["schemas"]["AnyOf"] | components["schemas"]["NotOf"] | components["schemas"]["InitiatorAtLeastRule"] | components["schemas"]["InitiatorInRule"] | components["schemas"]["PersonRule"] | components["schemas"]["OutcomeRule"] | components["schemas"]["StageRule"] | components["schemas"]["RuleOutputRule"] | components["schemas"]["LegacyRule"])[];
         };
         /** AppUi */
         AppUi: {
@@ -8551,7 +8551,7 @@ export interface components {
         /** NotOf */
         NotOf: {
             /** Not */
-            not: components["schemas"]["FieldCondition"] | components["schemas"]["SumCondition"] | components["schemas"]["CountCondition"] | components["schemas"]["AllOf"] | components["schemas"]["AnyOf"] | components["schemas"]["NotOf"] | components["schemas"]["InitiatorAtLeastRule"] | components["schemas"]["InitiatorInRule"] | components["schemas"]["OutcomeRule"] | components["schemas"]["StageRule"] | components["schemas"]["RuleOutputRule"] | components["schemas"]["LegacyRule"];
+            not: components["schemas"]["FieldCondition"] | components["schemas"]["SumCondition"] | components["schemas"]["CountCondition"] | components["schemas"]["AllOf"] | components["schemas"]["AnyOf"] | components["schemas"]["NotOf"] | components["schemas"]["InitiatorAtLeastRule"] | components["schemas"]["InitiatorInRule"] | components["schemas"]["PersonRule"] | components["schemas"]["OutcomeRule"] | components["schemas"]["StageRule"] | components["schemas"]["RuleOutputRule"] | components["schemas"]["LegacyRule"];
         };
         /**
          * NotRunOut
@@ -9000,6 +9000,22 @@ export interface components {
             /** Without Manager */
             without_manager: number;
         };
+        /** PersonDid */
+        PersonDid: {
+            /**
+             * Did
+             * @description A step done before: whoever submitted it, the last time it was done.
+             */
+            did: string;
+        };
+        /** PersonField */
+        PersonField: {
+            /**
+             * Field
+             * @description A `user` field that holds one person.
+             */
+            field: string;
+        };
         /** PersonOut */
         PersonOut: {
             /**
@@ -9014,6 +9030,29 @@ export interface components {
             id: string;
             /** Name */
             name: string;
+        };
+        /**
+         * PersonPlace
+         * @description What a person is asked to be (issue 493): in the org, or a role's holder; not both.
+         */
+        PersonPlace: {
+            /** Department */
+            department?: string | null;
+            /** Level */
+            level?: number | null;
+            /**
+             * Or Above
+             * @description Higher levels fit too.
+             * @default false
+             */
+            or_above: boolean;
+            /** Region */
+            region?: string | null;
+            /**
+             * Role
+             * @description A key of `org.roles`, held now or covered for.
+             */
+            role?: string | null;
         };
         /**
          * PersonProposal
@@ -9052,6 +9091,23 @@ export interface components {
             id: string;
             /** Name */
             name: string;
+        };
+        /**
+         * PersonRule
+         * @description Where a person is in the org (issue 493): `{person, is}`. One of their departments fits all
+         *     of `is`, so someone in Finance L1 and Legal L3 isn't "Finance L3". It reads what they were when
+         *     they started the case, did the step or were picked, not what they became since.
+         */
+        PersonRule: {
+            /**
+             * If Empty
+             * @description What it answers when there is nobody: the field is empty, or the step was skipped or ended by
+             *     its deadline. Null: `no_match`, and the draft warns when the field may be empty.
+             */
+            if_empty?: ("no_match" | "match") | null;
+            is: components["schemas"]["PersonPlace"];
+            /** Person */
+            person: "initiator" | components["schemas"]["PersonField"] | components["schemas"]["PersonDid"];
         };
         /** Pick */
         Pick: {
@@ -10099,7 +10155,7 @@ export interface components {
              * When
              * @description Over the case's latest field values: fields only, no outcome, stage or initiator.
              */
-            when: components["schemas"]["FieldCondition"] | components["schemas"]["SumCondition"] | components["schemas"]["CountCondition"] | components["schemas"]["AllOf"] | components["schemas"]["AnyOf"] | components["schemas"]["NotOf"] | components["schemas"]["InitiatorAtLeastRule"] | components["schemas"]["InitiatorInRule"] | components["schemas"]["OutcomeRule"] | components["schemas"]["StageRule"] | components["schemas"]["RuleOutputRule"] | components["schemas"]["LegacyRule"];
+            when: components["schemas"]["FieldCondition"] | components["schemas"]["SumCondition"] | components["schemas"]["CountCondition"] | components["schemas"]["AllOf"] | components["schemas"]["AnyOf"] | components["schemas"]["NotOf"] | components["schemas"]["InitiatorAtLeastRule"] | components["schemas"]["InitiatorInRule"] | components["schemas"]["PersonRule"] | components["schemas"]["OutcomeRule"] | components["schemas"]["StageRule"] | components["schemas"]["RuleOutputRule"] | components["schemas"]["LegacyRule"];
         };
         /** SelectedOut */
         SelectedOut: {

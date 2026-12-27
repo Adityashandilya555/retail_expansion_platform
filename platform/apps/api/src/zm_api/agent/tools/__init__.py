@@ -102,6 +102,7 @@ from zm_schema.conditions import (
     leaves,
     op_problem,
     pair_problem,
+    person_name,
     reads_today,
     tested,
     today_in,
@@ -127,6 +128,8 @@ from zm_schema.models import (
     KpiWhere,
     NotifyRule,
     Org,
+    PersonField,
+    PersonRule,
     PriorityLevel,
     RuleTable,
     StatusDef,
@@ -1333,7 +1336,8 @@ class BranchIn(_Args):
     when: dict[str, Any]
     """The rule, as a task's skip_if: e.g. `{"field": "spend", "op": "gt", "value": 1000000}`,
     `{"outcome": {"task": "review", "is": "approve"}}`, `{"all": [...]}`; a line_items field by its
-    total or rows, `{"sum": "capex", "op": "gt", "value": 5000000}`, `{"count": "quotes", ...}`. It
+    total or rows, `{"sum": "capex", "op": "gt", "value": 5000000}`, `{"count": "quotes", ...}`;
+    who did a step, `{"person": {"did": "review"}, "is": {"department": "legal", "level": 3}}`. It
     reads only fields filled earlier."""
     steps: list[NewTask]
     """The branch's new tasks, in order: at least one."""
@@ -1496,7 +1500,9 @@ class ConditionTry(_Args):
     values: dict[str, Any]
     """Sample values by field key, as forms hold them (a line_items field: `[{"label", "amount"}]`);
     for the other leaves `initiator_groups` (`["bd__L2"]`), `<task>_outcome`, `<stage>_result` and
-    `<rule>__<output>`. One left out is not filled yet."""
+    `<rule>__<output>`. The person in a user field: their place, `{"department", "level"}`, maybe
+    with a `region` and a `role`; whoever did a step, the same under `<task>`. One left out is not
+    filled yet, or not done."""
 
 
 class DeptLevel(_Args):
@@ -5729,8 +5735,14 @@ async def test_condition(ctx: ClientContext, a: ConditionTry) -> Result:
                     raise UnprocessableContent(f"Not a rule on '{name}': {said}")
     types = {k: f["type"] for k, f in fields.items()}
     given = {k: v for k, v in a.values.items() if v is not None}
+    for leaf in leaves(rule):  # issue 493: a person's place, as the groups the rule reads
+        if isinstance(leaf, PersonRule) and not isinstance(leaf.person, str):
+            by_field = isinstance(leaf.person, PersonField)
+            key = leaf.person.field if isinstance(leaf.person, PersonField) else leaf.person.did
+            if isinstance(who := given.get(key) if by_field else given.pop(key, None), dict):
+                given[person_name(leaf)] = sandbox.place_groups(who)
     for k in given.keys() - fields.keys():  # a misspelled field would answer as one not filled
-        if k != "initiator_groups" and "__" not in k and not k.endswith(("_outcome", "_result")):
+        if "__" not in k and not k.endswith(("_groups", "_outcome", "_result")):
             raise UnprocessableContent(f"values: no field '{k}' in the draft")
     # a value no form could hold (text in a number) would answer "no", as if the rule said so;
     # a document or a user is only ever tested for being there

@@ -594,6 +594,42 @@ class InitiatorInRule(_Model):
     """A department key: the person who started the case is in it, at any level."""
 
 
+class PersonField(_Model):
+    field: str
+    """A `user` field that holds one person."""
+
+
+class PersonDid(_Model):
+    did: str
+    """A step done before: whoever submitted it, the last time it was done."""
+
+
+class PersonPlace(_Model):
+    """What a person is asked to be (issue 493): in the org, or a role's holder; not both."""
+
+    department: str | None = None
+    level: LevelNo | None = None
+    or_above: bool = False
+    """Higher levels fit too."""
+    region: str | None = None
+    role: Id | None = None
+    """A key of `org.roles`, held now or covered for."""
+
+
+class PersonRule(_Model):
+    """Where a person is in the org (issue 493): `{person, is}`. One of their departments fits all
+    of `is`, so someone in Finance L1 and Legal L3 isn't "Finance L3". It reads what they were when
+    they started the case, did the step or were picked, not what they became since."""
+
+    model_config = ConfigDict(extra="forbid", use_attribute_docstrings=True, populate_by_name=True)
+
+    person: Literal["initiator"] | PersonField | PersonDid
+    is_: PersonPlace = Field(alias="is")
+    if_empty: Emptiness | None = None
+    """What it answers when there is nobody: the field is empty, or the step was skipped or ended by
+    its deadline. Null: `no_match`, and the draft warns when the field may be empty."""
+
+
 class OutcomeRef(_Model):
     model_config = ConfigDict(extra="forbid", use_attribute_docstrings=True, populate_by_name=True)
 
@@ -644,6 +680,7 @@ _CONDITION_TAGS = {
     "not": "NotOf",
     "initiator_at_least": "InitiatorAtLeastRule",
     "initiator_in": "InitiatorInRule",
+    "person": "PersonRule",
     "outcome": "OutcomeRule",
     "stage": "StageRule",
     "rule": "RuleOutputRule",
@@ -671,6 +708,7 @@ Condition = Annotated[
     | Annotated[NotOf, Tag("NotOf")]
     | Annotated[InitiatorAtLeastRule, Tag("InitiatorAtLeastRule")]
     | Annotated[InitiatorInRule, Tag("InitiatorInRule")]
+    | Annotated[PersonRule, Tag("PersonRule")]
     | Annotated[OutcomeRule, Tag("OutcomeRule")]
     | Annotated[StageRule, Tag("StageRule")]
     | Annotated[RuleOutputRule, Tag("RuleOutputRule")]
@@ -681,7 +719,7 @@ Condition = Annotated[
         custom_error_message=(
             "a rule is {field, op, value?}, {sum, op, value}, {count, op, value}, "
             "{all: [...]}, {any: [...]}, {not: ...}, "
-            "{initiator_at_least: ...}, {initiator_in: ...}, {outcome: {task, is}}, "
+            "{initiator_at_least: ...}, {initiator_in: ...}, {person, is}, {outcome: {task, is}}, "
             "{stage, is} or {rule, output, is}"
         ),
     ),

@@ -25,8 +25,9 @@ from zm_schema.conditions import (
     fields_of,
     from_today,
     leaves,
+    person_name,
 )
-from zm_schema.groups import level_groups
+from zm_schema.groups import level_groups, place_groups
 from zm_schema.models import (
     AllOf,
     AnyOf,
@@ -39,6 +40,7 @@ from zm_schema.models import (
     LegacyRule,
     NotOf,
     OutcomeRule,
+    PersonRule,
     RuleOutputRule,
     StageRule,
     SumCondition,
@@ -117,6 +119,16 @@ def juel(
         return _initiator(level_groups(groups, dl.department, dl.level, or_above=True))
     if isinstance(cond, InitiatorInRule):
         return _initiator(level_groups(groups, cond.initiator_in, 1, or_above=True))
+    if isinstance(cond, PersonRule):  # issue 493: null when there is nobody
+        var = person_name(cond)
+        if var != "initiator_groups":
+            var = _name(var)
+        ids = place_groups(groups, cond.is_)
+        checks = [f"{var}.contains({literal(f',{g},')})" for g in ids] or ["false"]
+        some = "(" + " || ".join(checks) + ")"
+        if cond.if_empty == "match":
+            return f"({var} == null || {some})"
+        return f"({var} != null && {some})"
     if isinstance(cond, OutcomeRule):
         task = cond.outcome.task
         var = f"{task}_result" if task in steps else f"{task}_outcome"
@@ -205,6 +217,12 @@ def _leaf(c: FieldLeaf, ftype: str, zone: str | None) -> str:
 
 def fields_read(cond: Condition) -> list[str]:
     """The variables `cond` reads for its fields (a field key, or its `<field>_sum` or
-    `<field>_count`), in order: they must reach the engine (routing vars, D5)."""
-    found = [c for c in leaves(cond) if isinstance(c, FieldLeaf)]
-    return list(dict.fromkeys(x for c in found for x in (_variable(c), *fields_of(c)[1:])))
+    `<field>_count`) and its people (`person_name`), in order: they must reach the engine (routing
+    vars, D5)."""
+    found: list[str] = []
+    for c in leaves(cond):
+        if isinstance(c, FieldLeaf):
+            found += [_variable(c), *fields_of(c)[1:]]
+        elif isinstance(c, PersonRule):
+            found.append(person_name(c))
+    return list(dict.fromkeys(found))

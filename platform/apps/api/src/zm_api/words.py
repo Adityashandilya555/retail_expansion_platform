@@ -98,6 +98,16 @@ def rule_words(
         return f"the initiator is at least {dept} L{at['level']}"
     if "initiator_in" in rule:
         return f"the initiator is in {rule['initiator_in']}"
+    if "person" in rule:  # issue 493
+        who, at = rule["person"], rule["is"]
+        if isinstance(who, str):  # the draft's diff has said who already
+            said = "the initiator" if who == "initiator" else who
+        elif "did" in who:
+            said = f"whoever did {steps.get(who['did'], who['did'])}"
+        else:
+            said = f"the person in {label(who['field'])}"
+        then = {"match": " (yes when there is nobody)", "no_match": " (no when there is nobody)"}
+        return f"{said} is {_place_words(at, names)}{then.get(rule.get('if_empty') or '', '')}"
     if "rule" in rule:  # issue 228: an output of a rule table
         return f"rule table {rule['rule']} gave {rule['output']} {rule['is']}"
     if "legacy" in rule:
@@ -124,6 +134,18 @@ def rule_words(
         # issue 497. A date's own ops say so where the caller has no fields (the draft's diff)
         value = day_words(value)
     return f"{what} {_OPS.get(op, op)} {value}{then}"
+
+
+def _place_words(at: Mapping[str, Any], names: Mapping[str, str]) -> str:
+    """What a `{person, is}` rule asks a person to be (issue 493)."""
+    if at.get("role"):
+        return f"a holder of the {at['role']} role"
+    dept, level = at.get("department"), at.get("level")
+    said = " ".join(
+        x for x in (names.get(dept, dept) if dept else "", f"L{level}" if level else "") if x
+    )
+    said = f"in {said or 'any department'}" + (" or above" if at.get("or_above") else "")
+    return said + (f", region {at['region']}" if at.get("region") else "")
 
 
 def who_words(p: Mapping[str, Any], fields: Mapping[str, Any], names: Mapping[str, str]) -> str:

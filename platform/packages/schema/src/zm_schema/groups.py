@@ -2,6 +2,7 @@
 API's start and team checks (#26) and the rule evaluator (#214)."""
 
 from collections.abc import Iterable, Mapping
+from typing import Any
 
 
 def group_id(department: str, level: int) -> str:
@@ -29,3 +30,20 @@ def level_groups(
     """The groups of a level: its own, or every level from it up (`or_above`)."""
     ns = [n for n in levels.get(department, []) if n >= level] if or_above else [level]
     return [group_id(department, n) for n in ns]
+
+
+def did_var(step: str) -> str:
+    """The case variable holding the groups of whoever last submitted a step (issue 493)."""
+    return f"zm_did__{step}"
+
+
+def place_groups(levels: Mapping[str, Iterable[int]], who: Any) -> list[str]:
+    """The groups of which a person at a rule's `PersonPlace` holds one (issue 493)."""
+    if who.role is not None:
+        return [role_group(who.role)]
+    return [
+        group_id(d, n) if who.region is None else region_group(d, n, who.region)
+        for d in ([who.department] if who.department is not None else levels)
+        for n in levels.get(d, ())
+        if who.level is None or n == who.level or (who.or_above and n > who.level)
+    ]

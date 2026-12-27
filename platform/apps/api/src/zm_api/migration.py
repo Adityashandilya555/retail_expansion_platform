@@ -84,7 +84,7 @@ from zm_compiler.compile import (
 )
 from zm_schema import approvals as policy
 from zm_schema.blocks import blocks_in, count_var, steps_in, sum_var, tasks_in
-from zm_schema.groups import level_groups
+from zm_schema.groups import did_var, level_groups
 from zm_schema.locale import timezone_of
 from zm_schema.models import (
     StepRef,
@@ -96,7 +96,7 @@ from zm_schema.models import (
     enough_words,
 )
 from zm_schema.models import gated as gated_stage
-from zm_schema.rules import person_inputs, person_var
+from zm_schema.rules import doers_read, person_inputs, person_var
 from zm_schema.rules import var as rule_var
 
 log = logging.getLogger("zm_api.migration")
@@ -1091,7 +1091,8 @@ async def _keep_groups(
     doesn't read the person doesn't keep the variable up to date, so nothing is kept from one."""
     counts, saved = dict(counts), {i: set[str]() for i in instances}
     # a blank field has no groups: none are kept either
-    names = {v for k in person_inputs(new.workflow) if counts.get(v := person_var(k)) is not None}
+    read = [*map(person_var, person_inputs(new.workflow)), *map(did_var, doers_read(new.workflow))]
+    names = {v for v in read if counts.get(v) is not None}
     flow = tasks._flow(old.workflow, flow_key) if names else None
     if flow is None:
         return counts, saved

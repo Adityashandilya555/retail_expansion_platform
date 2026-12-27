@@ -46,11 +46,11 @@ from zm_schema import flat_stages, group_id
 from zm_schema.blocks import ASK, asked_field, stage_steps, steps_in, tasks_in
 from zm_schema.conditions import engine_value
 from zm_schema.connectors import input_fields
-from zm_schema.groups import region_group
+from zm_schema.groups import did_var, region_group, role_group
 from zm_schema.models import after_step, after_triggers, after_words
 from zm_schema.paths import Run
 from zm_schema.reach import trigger_id
-from zm_schema.rules import collected, person_inputs, person_var
+from zm_schema.rules import collected, doers_read, person_inputs, person_var
 from zm_schema.semantics import BROADCAST_PREFIX, broadcast_message
 
 _log = logging.getLogger(__name__)
@@ -287,6 +287,10 @@ class ScriptStep(BaseModel):
     """A broadcast's key, sent to the case in `stage` (issue 391)."""
     stage: str | None = None
     """The stage a `broadcast` goes to; null with another move."""
+    by: dict[str, Any] | None = None
+    """Who completes the `task`, for a rule that reads who did it: a place in the org,
+    `{"department": "finance", "level": 3}`, and maybe their `region` and `role`; null = the first
+    level or role it is offered to, or the initiator."""
     control: Literal["hold", "resume", "withdraw"] | None = None
     """Hold, resume or withdraw the case, as its people would (issue 405)."""
 
@@ -309,6 +313,8 @@ class ScriptStep(BaseModel):
                 "a step is exactly one of `task`, `auto`, `advance`, `event`, `broadcast` or"
                 " `control`" + (f" (got {' and '.join(moves)})" if moves else "")
             )
+        if self.task is None and self.by is not None:
+            raise ValueError("`by` belongs to a `task` step")
         if self.task is None and self.outcome is not None:
             raise ValueError("`outcome` belongs to a `task` step")
         if self.task is None and self.event is None and self.values:
@@ -627,7 +633,23 @@ class _Case:
             outcome=outcome,
         )
 
-    async def complete(self, task: Json, values: Mapping[str, Any], outcome: str | None) -> None:
+    async def _doer(self, task: Json, by: Mapping[str, Any] | None) -> str:
+        """The groups of whoever does the step (issue 493): `by`'s, else those of the first group it
+        is offered to, else the initiator's."""
+        if by is not None:
+            return place_groups(by)
+        links = await self.engine.identity_links(task["id"])
+        if offered := sorted({x["groupId"] for x in links if x.get("groupId")}):
+            return tasks.initiator_groups(offered[:1])
+        return str(await self.engine.variable(self.main_id, "initiator_groups") or ",,")
+
+    async def complete(
+        self,
+        task: Json,
+        values: Mapping[str, Any],
+        outcome: str | None,
+        by: Mapping[str, Any] | None = None,
+    ) -> None:
         key = task["taskDefinitionKey"]
         outcome = outcome or _first_outcome(self.workflow, key)
         sent = with_places(self.workflow, values)
@@ -635,6 +657,8 @@ class _Case:
             return await self.answer(task, sent, outcome)
         if outcome is not None:
             sent[f"{key}_outcome"] = outcome
+        if key in doers_read(self.workflow):
+            sent[did_var(key)] = await self._doer(task, by)
         names = self.release.routing_vars.get(key, [])
         engine_values = tasks.routing_values(
             [*names, f"{key}_outcome"],
@@ -794,16 +818,23 @@ class _Case:
 
 
 def place_groups(who: Any) -> str:
-    """The groups of a person at a place in the org, `{department, level, region}` (issue 498)."""
+    """The groups of a person at a place in the org, `{department, level, region}` (issue 498),
+    maybe with the `role` they hold (issue 493)."""
     match who:
-        case {"department": str(d), "level": int(n), **rest} if rest.keys() <= {"region"}:
-            region = rest.get("region")
+        case {"department": str(d), "level": int(n), **rest} if rest.keys() <= {"region", "role"}:
+            region, role = rest.get("region"), rest.get("role")
             return tasks.initiator_groups(
-                [group_id(d, n), *([region_group(d, n, region)] if region else [])]
+                [
+                    group_id(d, n),
+                    *([region_group(d, n, region)] if region else []),
+                    *([role_group(role)] if role else []),
+                ]
             )
+        case {"role": str(role)} if len(who) == 1:
+            return tasks.initiator_groups([role_group(role)])
     raise BadRequest(
-        'A person a rule table reads is a place in the org: {"department": "finance", "level": 3},'
-        ' with a "region" if they have one'
+        'A person a rule reads is a place in the org: {"department": "finance", "level": 3},'
+        ' with a "region" or a "role" if they have one'
     )
 
 
@@ -913,7 +944,7 @@ async def simulate(
                     if not matching or matching[0].get("suspended"):  # as tasks.py refuses it
                         refused.append(Refused(step=n, why=HELD_WHY))
                     else:
-                        await case.complete(matching[0], step.values, step.outcome)
+                        await case.complete(matching[0], step.values, step.outcome, step.by)
                         moves += 1
                 await case.settle(definitions)
                 if moves >= MAX_STEPS:
