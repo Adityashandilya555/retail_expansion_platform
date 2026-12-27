@@ -1206,6 +1206,7 @@ def test_every_place_that_can_name_a_case_is_handled() -> None:
         "app.field_decisions.detail",
         "app.import_mappings.mapping",
         "app.list_rows.values",
+        "app.sla_adjusted.holidays",  # the client's holidays (#522); its row goes too
         "app.users.preferences",
     }
     # and each table of a case's rows has the guard
