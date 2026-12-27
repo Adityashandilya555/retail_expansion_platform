@@ -23,6 +23,7 @@ from zm_api import (
     errors,
     handovers,
     missing_details,
+    one_value,
     reassign,
     returned,
     scope,
@@ -442,7 +443,7 @@ class FakeEngine:
         self.calls.append("get_task")
         if self.task is None:
             raise NotFound()
-        return self.task
+        return {"processInstanceId": "pi-2", **self.task}
 
     async def history_task(self, task_id: str) -> list[dict]:
         self.calls.append("history_task")
@@ -503,6 +504,10 @@ def ledger(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]]:
     async def engine_values(ctx: Any, sub: tasks.Submission) -> dict[str, Any]:
         return sub.engine_values(["fin_supervisor_outcome"])
 
+    async def nothing_shared(ctx: Any, sub: Any, values: Any) -> tuple[tuple[str, str], dict]:
+        return ("MX-0054", "pi-1"), {}  # test_one_value.py has the fields two steps fill
+
+    monkeypatch.setattr(one_value, "of_submission", nothing_shared)
     monkeypatch.setattr(reassign, "moving", moving)
     monkeypatch.setattr(handovers, "cancel", cancel)
     monkeypatch.setattr(tasks, "commit", commit)
@@ -839,10 +844,17 @@ def _submit_world(monkeypatch: pytest.MonkeyPatch, *, stuck: bool) -> tuple[Any,
     uid = uuid.UUID(int=1)
     sub = submission(submitted_by=uid, case_id=uuid.UUID(int=2))
     view = SimpleNamespace(
-        task={"id": "t1", "taskDefinitionKey": "fin_supervisor", "assignee": str(uid)},
+        task={
+            "id": "t1",
+            "taskDefinitionKey": "fin_supervisor",
+            "processInstanceId": "pi-2",
+            "assignee": str(uid),
+        },
         offered=frozenset(),
         item=SimpleNamespace(item_key=None),
-        case=SimpleNamespace(id=sub.case_id, flow="launch", code="MX-0054"),
+        case=SimpleNamespace(
+            id=sub.case_id, flow="launch", code="MX-0054", process_instance_id="pi-1"
+        ),
         release=SimpleNamespace(workflow={"flows": []}, forms={}, version=1, routing_vars={}),
         form={"schema": {}},
         read_only_reason=None,

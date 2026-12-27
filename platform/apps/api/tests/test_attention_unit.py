@@ -12,7 +12,7 @@ from typing import Any
 import httpx
 import pytest
 
-from zm_api import attention, connections, hooks, reassign, tasks
+from zm_api import attention, connections, hooks, one_value, reassign, tasks
 from zm_api.errors import Conflict, FormInvalid, NotFound
 from zm_api.operaton import OperatonClient
 
@@ -109,6 +109,7 @@ class Engine:
             return httpx.Response(200 if found else 404, json=found or {"message": "none"})
         if path == "external-task/ext-1":
             task = {"id": "ext-1", "activityId": self.step, "businessKey": "MX-0002"}
+            task["processInstanceId"] = "pi-2"
             return httpx.Response(200, json=task)
         if path.startswith("external-task/"):
             self.posts.append((path.rpartition("/")[2], json.loads(request.content or "null")))
@@ -344,6 +345,16 @@ def by_hand(engine: Engine, monkeypatch: pytest.MonkeyPatch, held: bool = False)
         yield None  # nobody else is changing the case
 
     monkeypatch.setattr(reassign, "moving", moving)
+
+    async def current(ctx: Any, case_id: Any, version: int, names: Any) -> Any:
+        return names  # nothing newer was saved
+
+    monkeypatch.setattr(one_value, "current", current)
+
+    async def shared_of(ctx: Any, version: int, values: Any) -> tuple[dict[str, Any], bool]:
+        return {}, False  # test_one_value.py has the fields two steps fill
+
+    monkeypatch.setattr(one_value, "shared_of", shared_of)
     monkeypatch.setattr(connections, "save_run", save_run)
     monkeypatch.setattr(hooks, "_held", is_held)
     c.do = lambda **values: asyncio.run(attention.do_by_hand(c, "i1", ASHA, values))

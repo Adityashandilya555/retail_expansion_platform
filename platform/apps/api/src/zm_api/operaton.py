@@ -743,6 +743,16 @@ class OperatonClient:
         found = await self._call("correlate_all", "POST", "message", json=body)
         return len(found) if isinstance(found, list) else 0
 
+    async def waiting_for(self, message: str, business_key: str) -> list[str]:
+        """The process instances of the case where `correlate_all` would find someone waiting."""
+        query = {
+            "messageEventSubscriptionName": message,
+            "businessKey": business_key,
+            "active": True,
+        }
+        found = await self._call("waiting_for", "POST", "execution", json=query)
+        return sorted({str(e["processInstanceId"]) for e in found})
+
     async def correlate_everywhere(self, message: str) -> list[str]:
         """`POST /message` with `all` and no business key or instance (issue 248): every active
         execution waiting for it takes it, as a signal would reach every subscription

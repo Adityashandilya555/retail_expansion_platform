@@ -12,7 +12,7 @@ import httpx
 import pytest
 import respx
 
-from zm_api import connections, hooks, outbound, reassign
+from zm_api import connections, hooks, one_value, outbound, reassign
 from zm_schema.models import Locale
 from zm_worker import connectors, external_tasks, invites
 
@@ -54,7 +54,13 @@ POST = {
 }
 SECRET = "a-long-shared-secret"
 IP = "93.184.216.34"
-TASK = {"id": "t1", "activityId": "create_vendor", "businessKey": "MX-0007", "retries": None}
+TASK = {
+    "id": "t1",
+    "activityId": "create_vendor",
+    "processInstanceId": "pi-2",
+    "businessKey": "MX-0007",
+    "retries": None,
+}
 
 
 class World:
@@ -113,7 +119,13 @@ class World:
             storage=SimpleNamespace(put=put),
             client=SimpleNamespace(slug="acme", stage=stage),
         )
-        case: Any = SimpleNamespace(id=uuid.uuid4(), code="MX-0007", flow="f")
+        case: Any = SimpleNamespace(
+            id=uuid.uuid4(),
+            code="MX-0007",
+            flow="f",
+            release_version=1,
+            process_instance_id="pi-1",
+        )
         step = connectors.Step(
             self.ctx,
             case,
@@ -154,6 +166,16 @@ class World:
 
         monkeypatch.setattr(reassign, "moving", moving)
         monkeypatch.setattr(connectors, "load", load)
+
+        async def current(ctx: Any, case_id: Any, version: int, names: Any) -> Any:
+            return names  # nothing newer was saved
+
+        monkeypatch.setattr(one_value, "current", current)
+
+        async def shared_of(ctx: Any, version: int, values: Any) -> tuple[dict[str, Any], bool]:
+            return {}, False  # test_one_value.py has the fields two steps fill
+
+        monkeypatch.setattr(one_value, "shared_of", shared_of)
         monkeypatch.setattr(connections, "save_run", save_run)
         monkeypatch.setattr(connections, "load", found)
         monkeypatch.setattr(outbound, "address_of", address_of)
