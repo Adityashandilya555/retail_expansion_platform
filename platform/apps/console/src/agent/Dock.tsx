@@ -14,7 +14,7 @@ import { lazy, Suspense, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { PreviewPanel } from "../Preview";
 import { PublishDialog } from "../Publish";
-import { api, must } from "../session";
+import { api, must, type OwnerMe } from "../session";
 import { EMPTY, readEvents, step, type Chat, type Entry, type Usage } from "./stream";
 
 // React Flow: loaded when Configure opens, not with the console
@@ -44,6 +44,12 @@ class ReadFailed extends Error {
     super(message);
   }
 }
+/** Whose change it is and from where, for the question before it is undone. */
+function madeBy(c: components["schemas"]["ChangeOut"], me: string | undefined): string {
+  const who = me === undefined ? "" : c.author_owner_id === me ? "by you " : "by another owner ";
+  return who + (c.tool.startsWith("mcp:") ? "over an assistant" : c.conversation_id !== null ? "in another conversation" : "outside a conversation");
+}
+
 /** A 4xx but 408 and 429 won't pass by reading again (a session gone, a conversation not found). */
 const final = (e: unknown) => e instanceof ReadFailed && e.status >= 400 && e.status < 500 && e.status !== 408 && e.status !== 429;
 
@@ -148,9 +154,16 @@ export function Dock({
     queryFn: () => must(api.GET("/owner/clients/{client_id}/agent/conversations", path)),
   });
   const problems = useQuery({ queryKey: ["validate", clientId], queryFn: () => must(api.GET("/owner/clients/{client_id}/draft/validate", path)) });
+  const [current, setCurrent] = useState<string | null>(null); // null: a new conversation, started by its first message
   const changes = useQuery({
     queryKey: ["changes", clientId],
     queryFn: () => must(api.GET("/owner/clients/{client_id}/draft/changes", { params: { ...path.params, query: { limit: 500 } } })),
+  });
+  // this conversation's last change that stands, though the log above no longer reaches it (issue 534)
+  const older = useQuery({
+    queryKey: ["changes", clientId, "standing", current],
+    enabled: current !== null,
+    queryFn: () => must(api.GET("/owner/clients/{client_id}/draft/changes", { params: { ...path.params, query: { limit: 1, standing_of: current } } })),
   });
   const draft = useQuery({ queryKey: ["draft", clientId], queryFn: () => must(api.GET("/owner/clients/{client_id}/draft", path)) });
   // what the canvas marks changes against: by version, so a publish reads the new one
@@ -161,7 +174,7 @@ export function Dock({
   const box = useRef<HTMLTextAreaElement>(null);
   // the picker's choices (#40); the list is the one the new-client form already loaded
   const templates = useQuery({ queryKey: ["templates"], queryFn: () => must(api.GET("/owner/templates")) });
-  const [current, setCurrent] = useState<string | null>(null); // null: a new conversation, started by its first message
+  const [asked, setAsked] = useState<number | null>(null); // a change of another session, before it is undone
   const showing = useRef<string | null>(null); // the same, for a read landing after the owner moved on
   const [mode, setMode] = useState<Mode>(applying ? "edit" : "configure"); // a request changes a live client
   const request = useQuery({
@@ -285,14 +298,22 @@ export function Dock({
     }
   }
 
-  async function undo() {
+  const undone = new Set((changes.data ?? []).flatMap((c) => (c.undoes === null ? [] : [c.undoes])));
+  // this conversation's last change; without one, the draft's, once the owner has seen whose it is (issue 534)
+  const standing = (changes.data ?? []).filter((c) => c.undoes === null && !undone.has(c.id));
+  const own = current === null ? undefined : (standing.find((c) => c.conversation_id === current) ?? older.data?.[0]);
+  const last = own ?? standing[0];
+  const me = queries.getQueryData<OwnerMe>(["owner"])?.id;
+  const asking = standing.find((c) => c.id === asked); // null once someone else undid it meanwhile
+  async function undo(change_id: number) {
+    setAsked(null);
     setBusy(true);
     try {
-      const { error } = await api.POST("/owner/clients/{client_id}/draft/undo", path);
+      const { error } = await api.POST("/owner/clients/{client_id}/draft/undo", { params: { ...path.params, query: { change_id } } });
       if (error) return add({ kind: "error", message: error.detail ?? "Couldn't undo." }); // 409: nothing to undo, or a published field
       // the undo route answers the draft: its change is the log's newest undo (another edit may have landed since)
       const rows = await must(api.GET("/owner/clients/{client_id}/draft/changes", { params: { ...path.params, query: { limit: 10 } } }));
-      const row = rows.find((r) => r.undoes !== null);
+      const row = rows.find((r) => r.undoes === change_id);
       if (row) add({ kind: "undo", change_id: row.id, summary: row.summary });
       await refresh();
     } catch (e) {
@@ -319,7 +340,6 @@ export function Dock({
   const diff = changes.data?.find((c) => c.id === shown);
   // edits an outside assistant made over /mcp (#179, #181): logged as `mcp:<tool>`, undone like any other
   const viaAssistant = (changes.data ?? []).filter((c) => c.tool.startsWith("mcp:")).slice(0, 20).reverse(); // the API sends newest first; shown oldest first, like the chat
-  const undone = new Set((changes.data ?? []).flatMap((c) => (c.undoes === null ? [] : [c.undoes])));
   const turning = running !== null;
   // an empty draft (#40): nothing published, nothing changed; a configure session opens with the template picker
   const untouched = next === 1 && mode === "configure" && current === null && changes.data?.length === 0;
@@ -330,7 +350,7 @@ export function Dock({
   const file = `${clientName.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-workflow.json`;
   const bar = (
     <Group gap="xs">
-      <Button variant="default" loading={busy} disabled={turning} onClick={() => void undo()}>
+      <Button variant="default" loading={busy} disabled={turning || !last || (current !== null && !own && older.isPending)} onClick={() => last && (own ? void undo(last.id) : setAsked(last.id))}>
         Undo last change
       </Button>
       {/* kept mounted: Compare opens a window of its own, and a click there closes this */}
@@ -521,6 +541,21 @@ export function Dock({
           </Stack>
         ) : (
           <Text size="sm">This change isn't among the latest 500.</Text>
+        )}
+      </Modal>
+      <Modal opened={asking !== undefined} onClose={() => setAsked(null)} title="Undo a change made elsewhere?" closeButtonProps={{ "aria-label": "Close" }}>
+        {asking && (
+          <Stack gap="md">
+            <Text size="sm">
+              {`This conversation has nothing to undo. The draft's last change is "${asking.summary}", made ${madeBy(asking, me)} at ${timeText(asking.at)}.`}
+            </Text>
+            <Group justify="flex-end" gap="xs">
+              <Button variant="default" onClick={() => setAsked(null)}>
+                Keep it
+              </Button>
+              <Button onClick={() => void undo(asking.id)}>Undo this change</Button>
+            </Group>
+          </Stack>
         )}
       </Modal>
       <PublishDialog clientId={clientId} clientName={clientName} next={next} opened={confirming} onClose={() => setConfirming(false)} />

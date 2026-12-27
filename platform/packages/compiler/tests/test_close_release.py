@@ -60,3 +60,14 @@ def test_a_change_to_who_a_step_is_kept_from_alone_is_a_new_release() -> None:
     ruled = compile(doc(raw), "t")
     assert ruled.digest() != plain.digest() and ruled.bpmn == plain.bpmn
     assert "not_done_by" not in plain.canonical()
+
+
+def test_a_change_to_the_business_code_alone_is_a_new_release() -> None:
+    """Issue 482, for the same reason."""
+    raw = copy.deepcopy(TWO_STAGE)
+    raw["flows"][0]["unique"] = [{"key": "site", "fields": ["site_name"]}]
+    plain = compile(doc(raw), "t")
+    raw["flows"][0]["case_code"]["field"] = "site_name"
+    named = compile(doc(raw), "t")
+    assert named.digest() != plain.digest() and named.bpmn == plain.bpmn
+    assert "business_code" not in plain.canonical()

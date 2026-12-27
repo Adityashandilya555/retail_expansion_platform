@@ -35,11 +35,11 @@ from zm_schema.conditions import (
     UNREADABLE,
     FieldLeaf,
     asks_for,
-    comparable,
     depth_and_leaves,
     fields_of,
     leaves,
     op_problem,
+    pair_problem,
     tested,
     value_problem,
 )
@@ -137,7 +137,7 @@ from zm_schema.models import (
     enough_words,
 )
 from zm_schema.subflows import flat_stage_models
-from zm_schema.uniques import UNIQUE_TYPES
+from zm_schema.uniques import CODE_TYPES, UNIQUE_TYPES, keeps_codes
 
 EVENT_TYPES = {
     "text",
@@ -1713,8 +1713,8 @@ def semantic_errors(
             elif rules and c.value.field in unreadable:
                 msg = f"'{c.value.field}' {UNREADABLE_WHY}: rename the field"
                 err(join(path, "value.field"), msg)
-            elif other.type not in comparable(ftype):
-                err(join(path, "value.field"), f"'{c.value.field}' is a {other.type} field")
+            elif problem := pair_problem(ftype, f, c.value.field, other):
+                err(join(path, "value.field"), problem)
             elif rules and c.value.field not in before:
                 err(join(path, "value.field"), too_early(c.value.field))
         if rules and name not in before:
@@ -3659,6 +3659,19 @@ def semantic_errors(
                 err(join(pp, "table.rule"), msg)
 
     for i, flow in enumerate(doc.flows):
+        if (named := flow.case_code.field) is not None:  # issue 482
+            at, of = join("flows", i, "case_code.field"), doc.fields.get(named)
+            binding = [
+                *flow.unique,
+                *(r for f in doc.flows for r in f.unique if flow.key in r.across),
+            ]
+            if of is None:
+                err(at, f"unknown field '{named}'")
+            elif of.type not in CODE_TYPES:
+                err(at, f"'{named}' is a {of.type} field: a business code is a text or a number")
+            elif not any(keeps_codes(r.fields, r.on_clash, named) for r in binding):
+                err(at, f"two cases could share a code: give '{flow.key}' a unique rule on"
+                        f" '{named}' alone that refuses clashes")  # fmt: skip
         for ri, rule in enumerate(flow.unique):
             rp = join("flows", i, "unique", ri)
             if any(r.key == rule.key for r in flow.unique[:ri]):

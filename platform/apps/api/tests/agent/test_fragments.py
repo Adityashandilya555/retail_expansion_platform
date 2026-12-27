@@ -588,6 +588,7 @@ def test_an_imported_flow_keeps_its_unique_rules_on_its_renamed_fields(
 ) -> None:
     """#481: the rule follows its field; flows it covered in the source didn't come along."""
     held.doc["flows"][0]["unique"] = [{"key": "site", "fields": ["site_name"], "across": ["x"]}]
+    held.doc["flows"][0]["case_code"]["field"] = "site_name"  # issue 482: it follows too
     done = call(
         held,
         "import_fragment",
@@ -597,6 +598,7 @@ def test_an_imported_flow_keeps_its_unique_rules_on_its_renamed_fields(
     [rule] = held.doc["flows"][1]["unique"]
     assert rule["key"] == "site" and "across" not in rule
     assert rule["fields"][0] in held.doc["fields"]
+    assert held.doc["flows"][1]["case_code"]["field"] == rule["fields"][0]
     form = held.doc["forms"][held.doc["flows"][1]["start"]["form"]]
     assert rule["fields"][0] in str(form)
 

@@ -2853,4 +2853,5 @@ def compile(wf: WorkflowV1, client_slug: str, *, rules: bool = True) -> Release:
             ]
             if t.not_done_by
         },
+        business_code={f.key: f.case_code.field for f in wf.flows if f.case_code.field},
     )

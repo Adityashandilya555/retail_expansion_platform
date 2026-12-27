@@ -4,7 +4,7 @@ import copy
 
 import pytest
 
-from zm_api.rebase import Moved, rebased
+from zm_api.rebase import Moved, changed, rebased, without
 
 BASE = {
     "fields": {"city": {"type": "text", "label": "City"}},
@@ -73,3 +73,45 @@ def test_a_key_both_added_is_refused_unless_it_is_the_same() -> None:
         rebased(state, BASE, onto(lambda d: d["fields"].update(state={"type": "number"})))
     assert rebased(state, BASE, BASE)["fields"]["state"] == {"type": "text"}
     assert "state" not in BASE["fields"]
+
+
+def named(*ids: str) -> list[dict]:
+    return [{"id": i, "n": i} for i in ids]
+
+
+@pytest.mark.parametrize(
+    ("base", "earlier", "now", "after"),
+    [
+        ("abc", "ac", "abcd", "acd"),  # it added b
+        ("ac", "abc", "xacd", "xabcd"),  # it removed b
+        ("ab", "a", "ab", "a"),
+        ("cab", "abc", "cabd", "abdc"),  # it moved c: d stays after b
+        ("abc", "abc", "cba", "cba"),
+        ("ac", "abc", "ca", "cab"),  # someone moved the rest since
+        ("ab", "abc", "b", "bc"),  # the one before it is gone
+    ],
+)
+def test_without_goes_by_each_members_id(base: str, earlier: str, now: str, after: str) -> None:
+    got = without(named(*base), named(*earlier), named(*now))
+    assert "".join(x["id"] for x in got) == after
+
+
+def test_without_refuses_a_part_changed_since() -> None:
+    base = {"tasks": [{"id": "a", "name": "New"}, {"id": "b", "name": "B"}]}
+    earlier = {"tasks": [{"id": "a", "name": "Old"}, {"id": "b", "name": "B"}]}
+    now = {"tasks": [{"id": "b", "name": "Bee"}, {"id": "a", "name": "New", "x": 1}]}
+    got = without(base, earlier, now)
+    assert got == {"tasks": [now["tasks"][0], {"id": "a", "name": "Old", "x": 1}]}
+    for theirs in ({"id": "a", "name": "Theirs"}, {"id": "c"}):  # renamed too, or removed
+        with pytest.raises(Moved, match="/tasks/a"):
+            without(base, earlier, {"tasks": [theirs]})
+    with pytest.raises(Moved, match="/rows"):  # members without a name: only as a whole
+        without({"rows": [[1], [2]]}, {"rows": [[1]]}, {"rows": [[1], [2], [3]]})
+
+
+def test_changed_names_the_parts_wherever_they_stand() -> None:
+    before = {"tasks": named(*"ab"), "name": "x"}
+    after = {"tasks": [{"id": "c"}, {"id": "a", "n": "z"}, *named("b")], "name": "x"}
+    assert changed(before, after) == {("tasks", "a", "n"), ("tasks", "c")}
+    moved = changed(named(*"abc"), named(*"bac"))
+    assert moved == {("the order",), ("a", "its place"), ("b", "its place")}

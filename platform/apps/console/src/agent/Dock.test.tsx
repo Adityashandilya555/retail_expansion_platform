@@ -57,7 +57,13 @@ function dockApi(routes: Record<string, Handler>, log: () => ChangeOut[] = () =>
     [`GET ${CLIENT}/draft`]: () => json({ workflow: { org: ORG }, template_key: "matrix-retail", base_version: 2, updated_at: AT, updated_by: OWNER }),
     [`GET ${CLIENT}/draft/diff`]: () =>
       json({ groups: [{ key: "forms", title: "Forms", lines: ["Field added: Fire NOC"] }], stages: NONE, tasks: NONE, fields: { ...NONE, added: ["fire_noc"] }, rules: NONE, brief: NONE, blocks: [], theme: null, accent: null }),
-    [`GET ${CLIENT}/draft/changes`]: (r) => json(log().slice(0, Number(new URL(r.url).searchParams.get("limit") ?? 100))),
+    [`GET ${CLIENT}/draft/changes`]: (r) => {
+      const asked = new URL(r.url).searchParams;
+      const of = asked.get("standing_of");
+      const undone = log().map((c) => c.undoes);
+      const rows = of === null ? log() : log().filter((c) => c.conversation_id === of && c.undoes === null && !undone.includes(c.id));
+      return json(rows.slice(0, Number(asked.get("limit") ?? 100)));
+    },
     ...routes,
   };
   vi.stubGlobal(
@@ -187,10 +193,12 @@ test("a chip opens its change's diff; Undo reverts the last change with an undon
   const turn = sse();
   let changes = [change(1, NOC)];
   let refuse = false;
+  const asked: (string | null)[] = [];
   dockApi(
     {
       [`POST ${AGENT}/${CID}/messages`]: () => turn.response(),
-      [`POST ${CLIENT}/draft/undo`]: () => {
+      [`POST ${CLIENT}/draft/undo`]: (r) => {
+        asked.push(new URL(r.url).searchParams.get("change_id"));
         if (refuse) return problem(409, "Can't undo 'Added: Fire NOC upload': field 'fire_noc' is in v2");
         const inverse = [{ op: "remove", path: "/fields/fire_noc" }];
         const meanwhile = change(3, "Theme: ember", { tool: "set_theme", conversation_id: null }); // another owner's edit, just after
@@ -220,8 +228,82 @@ test("a chip opens its change's diff; Undo reverts the last change with an undon
 
   refuse = true;
   await user.click(screen.getByRole("button", { name: "Undo last change" }));
+  // nothing of this conversation is left: the draft's last change is asked about first
+  await user.click(await screen.findByRole("button", { name: "Undo this change" }));
   expect(await log().findByText("Can't undo 'Added: Fire NOC upload': field 'fire_noc' is in v2")).toBeDefined();
   expect(log().getAllByRole("button", { name: `Undo: ${NOC}` })).toHaveLength(1);
+  // issue 534: by its id, never "the newest"
+  expect(asked).toEqual(["1", "3"]);
+});
+
+test("issue 534: Undo takes this conversation's change, and asks before it takes another's", async () => {
+  const THEIRS = "Added: Lease deed upload";
+  const turn = sse();
+  const theirs = change(2, THEIRS, { author_owner_id: "o2", conversation_id: "c2" });
+  let changes = [theirs, change(1, NOC)];
+  const asked: (string | null)[] = [];
+  dockApi(
+    {
+      [`POST ${AGENT}/${CID}/messages`]: () => turn.response(),
+      [`POST ${CLIENT}/draft/undo`]: (r) => {
+        const id = new URL(r.url).searchParams.get("change_id");
+        asked.push(id);
+        changes = [change(9, `Undo: ${NOC}`, { tool: "undo", undoes: Number(id) }), ...changes];
+        return json({ workflow: {}, template_key: "matrix-retail", base_version: null, updated_at: AT, updated_by: OWNER });
+      },
+    },
+    () => changes,
+  );
+  const user = renderDock();
+  await say(user, "Add a Fire NOC upload");
+  turn.send("change", { change_id: 1, summary: NOC });
+  turn.send("done", { usage: USAGE });
+  turn.end();
+  const undo = screen.getByRole("button", { name: "Undo last change" });
+  await waitFor(() => expect(undo).toHaveProperty("disabled", false));
+  await user.click(undo);
+  await waitFor(() => expect(asked).toEqual(["1"])); // not the newest: that is another owner's
+  await log().findByRole("button", { name: `Undo: ${NOC}` });
+
+  await user.click(undo);
+  const dialog = await screen.findByRole("dialog", { name: "Undo a change made elsewhere?" });
+  expect(dialog.textContent).toContain(`"${THEIRS}"`);
+  expect(dialog.textContent).toContain("in another conversation");
+  await expectNoAxeViolations();
+  await user.click(within(dialog).getByRole("button", { name: "Keep it" }));
+  expect(asked).toEqual(["1"]);
+});
+
+test("issue 534: a conversation's own change is found however many came after it", async () => {
+  const mine = change(1, NOC);
+  const others = Array.from({ length: 500 }, (_, i) => change(501 - i, `Edit ${501 - i}`, { conversation_id: "c2" }));
+  const turn = sse();
+  const asked: (string | null)[] = [];
+  dockApi(
+    {
+      [`POST ${AGENT}/${CID}/messages`]: () => turn.response(),
+      [`POST ${CLIENT}/draft/undo`]: (r) => {
+        asked.push(new URL(r.url).searchParams.get("change_id"));
+        return problem(409, "Not now");
+      },
+    },
+    () => [...others, mine],
+  );
+  const user = renderDock();
+  await say(user, "Hello");
+  turn.send("done", { usage: USAGE });
+  turn.end();
+  const undo = screen.getByRole("button", { name: "Undo last change" });
+  await waitFor(() => expect(undo).toHaveProperty("disabled", false));
+  await user.click(undo);
+  await waitFor(() => expect(asked).toEqual(["1"]));
+});
+
+test("issue 534: with no change shown there is nothing to undo, whatever another session does", async () => {
+  dockApi({}, () => []);
+  renderDock();
+  await log().findAllByRole("listitem").catch(() => []);
+  expect(screen.getByRole("button", { name: "Undo last change" })).toHaveProperty("disabled", true);
 });
 
 test("issue 339: a field's unit reads as words in its change: unit: sq ft", async () => {
@@ -794,6 +876,7 @@ test("edits made over MCP show as via assistant, open their diff, and undo like 
   await user.keyboard("{Escape}");
 
   await user.click(screen.getByRole("button", { name: "Undo last change" }));
+  await user.click(await screen.findByRole("button", { name: "Undo this change" }));
   await waitFor(() => expect(within(via).getByText("Undone")).toBeDefined());
   expect(within(via).getByText("Undone").closest("[role=listitem]")?.textContent).toContain(L2);
   await expectNoAxeViolations();

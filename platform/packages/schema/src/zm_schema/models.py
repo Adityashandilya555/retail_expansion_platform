@@ -543,7 +543,8 @@ class FieldCondition(_Model):
     op: Op
     value: Number | StrictStr | list[Number] | list[StrictStr] | FieldRef | None = None
     """A literal, a list (`between`: [low, high]; `in`, `not_in`, `contains_any`,
-    `contains_all`: option ids) or `{field}`; absent for the `is_*` ops."""
+    `contains_all`: option ids) or `{field}`, a field of its kind: a number, a date, a text (`eq`,
+    `ne`) or a select with the same options (`eq`, `ne`); absent for the `is_*` ops."""
     if_empty: Emptiness | AskEmpty | None = None
     """What a comparison answers when a field it reads is empty (issue 492): `no_match` (null
     too, but then the draft warns when the field may be empty), `match`, or `{ask}`: a person
@@ -1866,6 +1867,10 @@ StageEntry = Annotated[
 class CaseCode(_Model):
     pattern: Annotated[str, StringConstraints(pattern=r"\{seq:[1-9]\}")]
     """e.g. `MX-{seq:4}`; must contain `{seq:N}`."""
+    field: str | None = None
+    """A field whose value is the case's business code, e.g. its CA code (issue 482): it shows
+    beside the case code once it is filled, and an event or a link finds the case by either. A
+    `unique` rule on that field alone, which refuses clashes, keeps two cases from sharing one."""
 
 
 class Start(_Model):
@@ -2536,7 +2541,7 @@ class EventDef(_Model):
     label: Text
     """What people see, e.g. "Vendor signed"."""
     case_code_from: EventPath
-    """Where the case code is in the payload."""
+    """Where the case code is in the payload; its business code (`case_code.field`) finds it too."""
     sets: list[EventSet] = []
     """Values it fills, saved as a submission by the system user."""
 
