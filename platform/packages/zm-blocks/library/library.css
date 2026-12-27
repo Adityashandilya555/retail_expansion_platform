@@ -796,16 +796,18 @@ button.zl-row {
   font-size: 1.35rem;
 }
 .zl-axis {
-  display: flex;
+  position: relative;
+  display: block;
   height: 1.75rem;
-  align-items: center;
+  line-height: 1.75rem;
   color: var(--k-dim);
   font-size: 0.78rem;
   text-align: center;
   white-space: nowrap;
 }
 .zl-axis > span {
-  flex: none;
+  position: absolute;
+  transform: translateX(-50%);
 }
 .zl-front {
   fill: none;
@@ -923,10 +925,15 @@ button.zl-row {
 }
 .zl-shelf-end {
   display: flex;
+  min-width: 0;
   align-items: center;
   gap: 0.6rem;
   padding-inline-start: 0.7rem;
   white-space: nowrap;
+}
+.zl-shelf-end > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .zl-shelf-end b {
   font-weight: 600;
