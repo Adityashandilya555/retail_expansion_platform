@@ -108,8 +108,9 @@ def system() -> list[Doc]:
         "units": list(get_args(Unit)),  # a number or computed field's `unit` (issue 339)
         "layouts": ui["layouts"],
         # where a block goes is each layout's `allowed_blocks`; a manifest's regions name no layout
+        # the newest of each: a page names no version, and the shell draws the newest
         "blocks": {
-            name: {v: {k: m[k] for k in m if k != "regions"} for v, m in versions.items()}
+            name: {k: v for k, v in tools._newest(versions).items() if k != "regions"}
             for name, versions in ui["blocks"].items()
         },
         "templates": {t.key: t.name for t in _starters()},

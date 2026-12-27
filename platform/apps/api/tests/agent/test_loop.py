@@ -480,10 +480,13 @@ def test_the_reference_says_where_a_block_goes_only_by_layout() -> None:
     # a manifest's `regions` name no layout; validation checks each layout's `allowed_blocks`
     ref = json.loads(loop.system()[0]["text"].split("Reference: ", 1)[1])
     assert ref["layouts"]["case"]["regions"][0]["allowed_blocks"] == ["case_header"]
-    header = ref["blocks"]["case_header"]["1"]
+    header = ref["blocks"]["case_header"]
     assert header["props"]["properties"].keys() == {"title_field", "fields"}
-    manifests = [m for versions in ref["blocks"].values() for m in versions.values()]
-    assert manifests and not [m["name"] for m in manifests if "regions" in m]
+    assert not [m["name"] for m in ref["blocks"].values() if "regions" in m]
+    # each block's newest version alone, the one a page gets
+    assert {n: m["version"] for n, m in ref["blocks"].items()} == {
+        n: max(map(int, versions)) for n, versions in loop.catalogue.load()["blocks"].items()
+    }
 
 
 def test_a_tool_that_raises_answers_is_error_and_leaves_the_draft(

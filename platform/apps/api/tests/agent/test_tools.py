@@ -2080,7 +2080,7 @@ def test_validate_draft_and_next_steps_show_a_matrix_as_a_phase_4_warning(
     if checked["ok"]:
         assert any("rule table" in w["message"] for w in checked["warnings"])
     steps = call(held, "next_steps", {})
-    assert gap in steps["phases"][3]["gaps"]
+    assert gap in steps["gaps"]
     assert steps["phase"] == before["phase"]
 
 
@@ -6760,7 +6760,8 @@ def test_next_steps_on_a_blank_draft_with_open_brief_items_is_phase_1_asking_the
     assert "work on phase 1, Brief" in steps["summary"]
     assert "ask the owner 2 open questions in one message" in steps["summary"]
     assert [p["name"] for p in steps["phases"]][:2] == ["Brief", "Lifecycle"]
-    assert [g["rule"] for g in steps["phases"][0]["gaps"]] == ["brief_open", "brief_open"]
+    assert steps["phases"][0]["gaps"] == 2  # how many: `gaps` lists them, once
+    assert [g["rule"] for g in steps["gaps"] if g["phase"] == 1] == ["brief_open", "brief_open"]
 
 
 def test_a_templates_own_brief_stops_going_live_until_the_owner_answers(
@@ -6785,7 +6786,7 @@ def test_next_steps_for_a_flow_without_its_pages_is_phase_6_naming_add_object_vi
     apps["nav"] = [n for n in apps["nav"] if n["page"] != "sites"]
     steps = call(held, "next_steps", {})
     assert steps["phase"] == 6 and steps["ask"] == []
-    [gap] = [g for g in steps["phases"][5]["gaps"] if g["severity"] == "error"]
+    [gap] = [g for g in steps["gaps"] if g["phase"] == 6 and g["severity"] == "error"]
     assert gap["rule"] == "flow_list_page" and "add_object_views" in gap["tool"]
     assert "work on phase 6, Views" in steps["summary"]
 
@@ -6893,7 +6894,8 @@ def test_a_sandbox_that_cant_check_is_a_proof_gap_as_publish_takes_it(
     own_brief(held)
     held.ctx.client.stage = stage
     steps = call(held, "next_steps", {})
-    [gap] = [g for g in steps["phases"][6]["gaps"] if g["rule"] == "sandbox_engine"]
+    [gap] = [g for g in steps["gaps"] if g["rule"] == "sandbox_engine"]
+    assert gap["phase"] == 7
     assert (gap["severity"], gap["message"]) == (severity, sandbox.DOWN)
     assert steps["phase"] == phase
     assert (steps["gaps"][0]["rule"] == "sandbox_engine") == (severity == "error")  # errors first
@@ -6921,14 +6923,29 @@ def test_unproved_paths_are_phase_7_beside_their_scripts(
     own_brief(held)
     held.ctx.client.stage = stage
     steps = call(held, "next_steps", {})
-    proof = steps["phases"][6]
-    assert proof["name"] == "Proof"
-    unproved_ids = {g["message"].split()[1] for g in proof["gaps"] if g["rule"] == "paths_proved"}
+    proof = [g for g in steps["gaps"] if g["phase"] == 7]
+    assert (steps["phases"][6]["name"], steps["phases"][6]["gaps"]) == ("Proof", len(proof))
+    unproved_ids = {g["message"].split()[1] for g in proof if g["rule"] == "paths_proved"}
     assert "flow:store_launch:normal" in unproved_ids
-    assert {(g["severity"], g["stops"]) for g in proof["gaps"]} == {(severity, stops)}
+    assert {(g["severity"], g["stops"]) for g in proof} == {(severity, stops)}
     assert steps["phase"] == phase
     assert {s["id"] for s in steps["scripts"]} == unproved_ids
     assert ("stopping Release" in steps["summary"]) == (stage == "rehearsal")
+
+
+def test_next_steps_gives_the_first_scripts_and_the_next_ones_once_those_are_proved(
+    held: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A live client's 111 skeletons ran to 70,000 characters on every call."""
+    monkeypatch.setattr(tools, "SCRIPTS", 3)
+    steps = call(held, "next_steps", {})
+    first = [s["id"] for s in steps["scripts"]]
+    assert len(first) == 3 < sum(g["rule"] == "paths_proved" for g in steps["gaps"])
+    fake_sandbox(monkeypatch, COMPLETED)
+    script = {"start": {}, "initiator_groups": [], "steps": []}
+    assert call(held, "simulate_case", {"flow": "store_launch", "script": script})["ok"]
+    after = [s["id"] for s in call(held, "next_steps", {})["scripts"]]
+    assert len(after) == 3 and first[0] not in after and after[-1] not in first
 
 
 def test_add_object_views_fills_an_empty_case_page_and_heads_a_headless_one(

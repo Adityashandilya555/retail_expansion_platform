@@ -275,6 +275,17 @@ def test_the_instructions_keep_the_method_and_say_never_publish() -> None:
         assert rule in said[:4096], rule
 
 
+async def test_the_page_recipes_come_with_the_blocks_not_past_the_cut() -> None:
+    """They began 38,000 characters into the instructions, so no assistant in Claude Code read
+    how to put a page together (a client's Home was made without them)."""
+    found = await tools.list_blocks(None, tools.NoArgs())
+    assert "- Home: " in found["recipes"] and "`add_department_page`" in found["recipes"]
+    assert "## " not in found["recipes"]  # that section alone
+    said = mcp_endpoint.instructions()
+    assert found["recipes"] not in said and "`list_blocks` gives the page recipes" in said
+    assert "## Words, icons and locale" in said and "## Limits" in said
+
+
 async def _post(app: Any, headers: dict[str, str], method: str = "POST") -> Any:
     async with app.router.lifespan_context(app):
         async with httpx2.AsyncClient(

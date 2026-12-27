@@ -67,7 +67,8 @@ _METHOD = "Read before you edit."
 def instructions() -> str:
     """The server's instructions; the whole prompt if its method's first line was reworded, so a
     prompt edit can never stop the API from starting."""
-    prompt = _PROMPT.read_text()
+    # the page recipes come with the blocks: once, and whole for a client that cuts this text
+    prompt = _PROMPT.read_text().replace(tools.recipes(), "`list_blocks` gives the page recipes.")
     return (
         "Z-Matrix: configure a client's draft workflow.json for a platform owner. Call"
         " list_clients first; a tool about a client takes its `client_id`, and one change"
