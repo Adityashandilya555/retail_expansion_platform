@@ -130,7 +130,12 @@ def open_steps(codes: list[str]) -> dict[str, dict[str, Any]]:
 def send_to_closure(w: World, codes: list[str], who: dict[str, str]) -> list[dict[str, Any]]:
     """Submit the open "Send for financial closure" steps; the "Enter actuals" ones that open,
     each for the case's project executive."""
-    for t in open_steps(codes).values():
+    # a job of the engine opens a stage's first step, so it can come after the import has answered
+    opened = eventually(
+        lambda: open_steps(codes),
+        lambda got: any(t["taskDefinitionKey"] == "fc_send" for t in got.values()),
+    )
+    for t in opened.values():
         if t["taskDefinitionKey"] == "fc_send":
             path = f"/app/tasks/{t['id']}"
             w.http.post(f"{path}/claim", headers=who)
