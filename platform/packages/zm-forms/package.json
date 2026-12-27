@@ -3,6 +3,7 @@
   "private": true,
   "description": "Form renderer on Mantine: sections, 12-column grid, Ajv 2020 (S1-15, #28)",
   "type": "module",
+  "sideEffects": ["**/*.css"],
   "exports": {
     ".": "./src/index.ts",
     "./samples": "./src/samples.ts"

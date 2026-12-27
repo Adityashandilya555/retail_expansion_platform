@@ -17,10 +17,10 @@ type Props = Look & { flow?: string; title?: string } & (
   );
 type Flow = AppUi["flows"][number];
 
-/** The names a case counts under: each stage it is open in, its status, or a field's value; none when it is empty or hidden. */
+/** The names a case counts under: each stage it is open in (a finished one: what became of it), its status, or a field's value; none when it is empty or hidden. */
 function namesOf(c: CaseRow, by: string, flow: Flow): string[] {
-  if (by === "stage") return c.status !== "open" ? [] : stagesOf(c).flatMap((s) => (s ? [shortName(flow, s)] : []));
-  if (by === "status") return [STATUS[c.status][1]];
+  if (by === "stage" && c.status === "open") return stagesOf(c).flatMap((s) => (s ? [shortName(flow, s)] : []));
+  if (by === "stage" || by === "status") return [STATUS[c.status][1]];
   const v = c.fields[by];
   return isHidden(c, by) || v === null || v === undefined || v === "" ? [] : [startFieldText(flow, by, v)];
 }

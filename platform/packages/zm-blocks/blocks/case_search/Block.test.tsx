@@ -47,6 +47,12 @@ test("`stages` keeps to the sites open in one of them", async () => {
   await waitFor(() => expect(titles()).toEqual(["Indiranagar", "Bandra West"]));
 });
 
+test("none of the newest 500 is in the stage: says so, not that there are none", async () => {
+  const cut = () => new Response(JSON.stringify([SITES[3]]), { headers: { "Content-Type": "application/json", "X-Truncated": "true" } });
+  drawPage(page({ layout: "filter_rail", filters: ["city"], stages: ["design"] }), { routes: { "GET /app/cases": cut } });
+  expect(await screen.findByRole("heading", { name: "No sites here among the newest 1" })).toBeDefined();
+});
+
 test("one line: words find a site and Enter opens it", async () => {
   drawPage(page({ layout: "one_line", filters: ["stage"] }), { routes });
   const bar = await screen.findByRole("combobox", { name: "Search the sites" });

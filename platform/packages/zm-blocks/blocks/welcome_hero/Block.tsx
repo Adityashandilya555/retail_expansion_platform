@@ -8,7 +8,6 @@ import { useBrandImage } from "../../src/brand";
 import { Failed, flowOf, type KpiTile, type Tile } from "../../src/cases";
 import { MetricCard, metricCols, useMetrics } from "../../src/metrics";
 import type { BlockProps } from "../../src/registry";
-import { StartCase } from "../../src/StartCase";
 
 /** `props` as manifest.json allows them (the renderer has already validated them). */
 type Props = { flow?: string; image?: string; summary?: "tasks" | "none"; tiles?: (Tile | KpiTile)[]; behind?: BackdropKind; pattern?: DitherPattern; ground?: "bold" | "light"; start?: boolean };
@@ -73,7 +72,9 @@ export function WelcomeHero({ props, ui, page }: BlockProps) {
     else told = <Text>{waiting(tasks.data.rows.length)}</Text>;
   }
 
-  const words = (
+  // the button waits for the hero around it, then for its own code: a form opened before either loads would be lost
+  const waits = <Skeleton height={36} width={120} radius="xl" />;
+  const words = (settled: boolean) => (
     <Stack gap="lg">
       <Group justify="space-between" align="flex-start" gap="sm">
         <Stack gap={4}>
@@ -82,9 +83,7 @@ export function WelcomeHero({ props, ui, page }: BlockProps) {
           {told}
           {start && flow?.start_form && (
             <Box mt="sm">
-              <Suspense fallback={<StartCase flow={flow} />}>
-                <StartButton flow={flow} />
-              </Suspense>
+              <Suspense fallback={waits}>{settled ? <StartButton flow={flow} /> : waits}</Suspense>
             </Box>
           )}
         </Stack>
@@ -107,16 +106,16 @@ export function WelcomeHero({ props, ui, page }: BlockProps) {
       )}
     </Stack>
   );
-  const still = (
+  const still = (settled: boolean) => (
     <Paper withBorder radius="md" p={{ base: "md", sm: "lg" }} style={backdrop(src)} component="section" aria-label="Welcome">
-      {words}
+      {words(settled)}
     </Paper>
   );
-  if (!behind || src) return still; // the client's own photo wins
+  if (!behind || src) return still(true); // the client's own photo wins
   return (
-    <Suspense fallback={still}>
+    <Suspense fallback={still(false)}>
       <Moving kind={behind} pattern={pattern} on={ground}>
-        {words}
+        {words(true)}
       </Moving>
     </Suspense>
   );

@@ -13,10 +13,10 @@ if (!first || !flow) throw new Error("no sample case");
 const site = (city: unknown, over: Partial<CaseRow> = {}): CaseRow => ({ ...first, fields: { site_name: "x", city }, ...over });
 const both = first.stages.map((s, i) => ({ ...s, state: i === 0 ? ("done" as const) : ("open" as const) }));
 
-test("cases by name: the most first, a hidden or empty value under none, two open stages under both", () => {
+test("cases by name: the most first, a hidden or empty value under none, two open stages under both, a finished one under what became of it", () => {
   const rows = [site("Pune"), site("Mumbai"), site("Mumbai"), site(null), site("Delhi", { hidden: ["city"] })];
   expect(countBy(rows, "city", flow, false).map((p) => [p.label, p.value])).toEqual([["Mumbai", 2], ["Pune", 1]]);
-  expect(countBy([site("Pune", { stages: both }), site("Pune", { stages: both, status: "completed" })], "stage", flow, false).map((p) => [p.label, p.value])).toEqual([["Legal", 1], ["Design", 1]]);
+  expect(countBy([site("Pune", { stages: both }), site("Pune", { stages: both, status: "completed" })], "stage", flow, false).map((p) => [p.label, p.value])).toEqual([["Legal", 1], ["Design", 1], ["Completed", 1]]);
 });
 
 test("past eight the rest are one bar; a map keeps them all, one point per city whatever it is called", () => {

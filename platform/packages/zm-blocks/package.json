@@ -3,6 +3,7 @@
   "private": true,
   "description": "Layouts (`standard`, `case`) and blocks, each with manifest.json, and the page renderer (S1-13, #27)",
   "type": "module",
+  "sideEffects": ["**/*.css"],
   "exports": {
     ".": "./src/index.ts",
     "./archive": "./blocks/case_header/actions.ts",

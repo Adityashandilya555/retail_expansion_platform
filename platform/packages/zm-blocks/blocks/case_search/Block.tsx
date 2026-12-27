@@ -49,7 +49,7 @@ export function CaseSearch({ props, ui }: BlockProps) {
     return (
       <Ground on={ground} className="zl-one">
         <Backdrop kind={behind} pattern={pattern} />
-        <h2 className="zl-title">{`No ${plural} ${stages ? "here" : "yet"}`}</h2>
+        <h2 className="zl-title">{`No ${plural} ${cases.data.truncated ? `here among the newest ${cases.data.rows.length}` : stages ? "here" : "yet"}`}</h2>
         <StartButton flow={flow} />
       </Ground>
     );

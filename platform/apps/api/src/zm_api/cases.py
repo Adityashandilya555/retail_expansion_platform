@@ -388,8 +388,11 @@ def hidden_start_fields(
 PAGE_FIELDS = {
     "case_table": ("columns", "subtitle_fields", "filters"),
     "case_header": ("title_field", "fields"),
+    "case_search": ("filters", "range", "subtitle_fields", "detail_fields"),
+    "case_chart": ("by",),
 }
-"""The blocks that draw a case's row, and their props that name fields (issue 462)."""
+"""The blocks that draw a case's row, and their props that name fields (issue 462):
+the ones whose manifest says `x-zm-holds: field`."""
 
 
 def page_fields(ui: Mapping[str, Any], workflow: Mapping[str, Any], flow_key: str) -> list[str]:
