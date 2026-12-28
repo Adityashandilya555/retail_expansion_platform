@@ -102,6 +102,8 @@ from zm_schema.conditions import (
     evaluate,
     fields_of,
     leaves,
+    limit_var,
+    limits_of,
     op_problem,
     pair_problem,
     person_name,
@@ -361,6 +363,20 @@ class LocaleIn(_Edit):
     country: str
     """ISO 3166-1 alpha-2 code of where the client works, e.g. "IN", "AE", "GB": the address
     field's regions and postal code."""
+
+
+class LimitSetting(_Edit):
+    key: str
+    """Short id, e.g. `cfo_above`; it never changes."""
+    label: str
+    """What the client's admins read, e.g. "CFO approves above"."""
+    help: str | None = None
+    type: Literal["number", "currency", "percent"] = "number"
+    value: float | None
+    """What it starts at; null removes the limit (no rule may read it any more)."""
+    min: float | None = None
+    max: float | None = None
+    """The bounds an admin's change stays between; ask the owner for them."""
 
 
 class NewDateRule(_Edit):
@@ -2751,6 +2767,22 @@ def set_locale(doc: Doc, a: LocaleIn) -> Patch:
     """`org.locale`: money, numbers, dates and addresses as the client writes them."""
     value = {"currency": a.currency, "number_format": a.number_format, "country": a.country}
     return [{"op": "add", "path": "/org/locale", "value": value}]
+
+
+def set_limit(doc: Doc, a: LimitSetting) -> Patch:
+    """Issue 494: a limit the client's admins may change; rules read it as `{limit: <key>}`."""
+    if a.value is None:
+        if a.key not in (doc.get("limits") or {}):
+            raise NotFound(f"No limit '{a.key}' in the draft")
+        return [{"op": "remove", "path": _ptr("limits", a.key)}]
+    value = {k: _whole(v) for k, v in a.model_dump(exclude={"key"}, exclude_none=True).items()}
+    if "limits" not in doc:
+        return [{"op": "add", "path": "/limits", "value": {a.key: value}}]
+    return [{"op": "add", "path": _ptr("limits", a.key), "value": value}]
+
+
+def _whole(x: Any) -> Any:
+    return int(x) if isinstance(x, float) and x.is_integer() else x
 
 
 def explain_regions(doc: Doc, a: Regions) -> str:
@@ -5820,7 +5852,12 @@ async def test_condition(ctx: ClientContext, a: ConditionTry) -> Result:
         if types[at.split("/")[0]] == "line_items":  # the total itself is an easy mistake
             said += ' (a list of rows: [{"label": "a", "amount": 1}])'
         raise UnprocessableContent(f"The values don't fit the rule: {said}", errors=errors)
-    values = {"initiator_groups": [], **given}
+    limits = doc.get("limits") or {}  # issue 494: as published, unless `values` has a case's own
+    for key in limits_of(rule):
+        if key not in limits:
+            raise UnprocessableContent(f"No limit '{key}' in the draft")
+    published = {limit_var(k): x["value"] for k, x in limits.items()}
+    values = {"initiator_groups": [], **published, **given}
     levels = {d["key"]: [lv["n"] for lv in d["levels"]] for d in doc["org"]["departments"]}
     names = {d["key"]: d["name"] for d in doc["org"]["departments"]}
     today = today_in(zone)
@@ -6250,6 +6287,21 @@ TOOLS: dict[str, Tool] = {
         LocaleIn,
         edit=set_locale,
         summary=lambda a: f"Set the locale: {a.currency}, {a.number_format}, {a.country}",
+        strict=False,
+    ),
+    "set_limit": Tool(
+        "Make a number the client's admins change by themselves, with no publish: the amount above"
+        " which the CFO approves, the highest rent an L1 may agree. Then compare with"
+        ' `{"limit": <key>}` in place of the number, in a skip rule, a route, a decision, an'
+        " approval step's `when` or a stage's run_if. Only when the owner says the client should"
+        " change it, with the bounds they give. A case keeps the limit it started with.",
+        LimitSetting,
+        edit=set_limit,
+        summary=lambda a: (
+            f"Removed limit: {a.key}"
+            if a.value is None
+            else f"Limit {a.label}: {_whole(a.value)}, which client admins may change"
+        ),
         strict=False,
     ),
     "add_date_rule": Tool(

@@ -2036,6 +2036,62 @@ test("S3-58: with no regions the Holidays page has no region column; a holiday i
   await vi.waitFor(() => expect(seen.some((r) => r.method === "DELETE")).toBe(true));
 });
 
+// issue 494: the client admin's Limits page
+const CFO = { key: "cfo_above", label: "CFO approves above", help: "The amount of a lease", type: "currency", value: 1000000, published: 1000000, changed: false, min: 100000, max: 5000000 };
+
+test("issue 494: a client admin changes a limit within its bounds, with a reason, and the change is listed", async () => {
+  let changed = false;
+  let refused = true;
+  const seen = adminApi({
+    "GET /app/admin/limits": () =>
+      json({
+        limits: [{ ...CFO, value: changed ? 2000000 : 1000000, changed }],
+        changes: changed ? [{ id: 1, key: "cfo_above", label: CFO.label, old: 1000000, new: 2000000, reason: "New policy", by_name: "Priya", at: "2026-12-27T09:00:00Z" }] : [],
+      }),
+    "PUT /app/admin/limits/cfo_above": () => {
+      if (refused) return json({ type: "about:blank", title: "Unprocessable", status: 422, detail: "Invalid", request_id: "r", errors: [{ path: "/value", message: "At most 5000000" }] }, 422);
+      changed = true;
+      return new Response(null, { status: 204 });
+    },
+  });
+  renderAt("/app/admin/limits");
+  const table = await screen.findByRole("table", { name: "Limits" });
+  expect(await within(table).findByText("₹1,00,000 to ₹50,00,000")).toBeDefined();
+  expect(screen.queryByRole("table", { name: "Changes" })).toBeNull();
+  const user = userEvent.setup();
+  await user.click(within(table).getByRole("button", { name: "Change CFO approves above" }));
+  const dialog = await screen.findByRole("dialog", { name: "Change CFO approves above" });
+  expect(within(dialog).queryByRole("button", { name: /^Back to/ })).toBeNull();
+  const box = within(dialog).getByLabelText(/^New limit/);
+  await user.clear(box);
+  await user.type(box, "2000000");
+  await user.type(within(dialog).getByLabelText("Why"), "New policy");
+  await user.click(within(dialog).getByRole("button", { name: "Change limit" }));
+  expect(await within(dialog).findByText("At most 5000000")).toBeDefined();
+  refused = false;
+  await user.click(within(dialog).getByRole("button", { name: "Change limit" }));
+  const changes = await screen.findByRole("table", { name: "Changes" });
+  expect(within(changes).getByText("New policy")).toBeDefined();
+  const sent = () => seen.filter((r) => r.method === "PUT").at(-1)?.clone().json();
+  expect(await sent()).toEqual({ value: 2000000, seen: 1000000, reason: "New policy" });
+  await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await user.click(within(table).getByRole("button", { name: "Change CFO approves above" }));
+  await user.click(await screen.findByRole("button", { name: "Back to ₹10,00,000" }));
+  await vi.waitFor(async () => expect(await sent()).toEqual({ value: null, seen: 2000000, reason: null }));
+});
+
+test("issue 494: an admin's own value that a publish caught up with can still be given up", async () => {
+  const seen = adminApi({
+    "GET /app/admin/limits": () => json({ limits: [{ ...CFO, changed: true }], changes: [] }),
+    "PUT /app/admin/limits/cfo_above": () => new Response(null, { status: 204 }),
+  });
+  renderAt("/app/admin/limits");
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Change CFO approves above" }));
+  await user.click(await screen.findByRole("button", { name: "Follow the published value" }));
+  await vi.waitFor(async () => expect(await seen.filter((r) => r.method === "PUT").at(-1)?.clone().json()).toEqual({ value: null, seen: 1000000, reason: null }));
+});
+
 test("S3-58: with regions the Holidays page shows a region column and picks a region", async () => {
   const seen = adminApi({
     "GET /app/admin/holidays": () => json({ holidays: [RAJYOTSAVA, DIWALI], regions: [{ key: "ka", name: "Karnataka" }], timezone: "Asia/Kolkata" }),

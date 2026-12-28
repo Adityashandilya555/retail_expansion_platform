@@ -1994,6 +1994,9 @@
             },
             {
               "$ref": "#/$defs/FieldRef"
+            },
+            {
+              "$ref": "#/$defs/LimitRef"
             }
           ]
         }
@@ -2629,11 +2632,14 @@
               "$ref": "#/$defs/FieldRef"
             },
             {
+              "$ref": "#/$defs/LimitRef"
+            },
+            {
               "type": "null"
             }
           ],
           "default": null,
-          "description": "A literal, a list (`between`: [low, high]; `in`, `not_in`, `contains_any`,\n`contains_all`: option ids) or `{field}`, a field of its kind: a number, a date, a text (`eq`,\n`ne`) or a select with the same options (`eq`, `ne`); absent for the `is_*` ops. A date's\nliteral is YYYY-MM-DD, or `today` or an offset from it (`P30D`, `-P1M`) in the client's\ntimezone (issue 497)."
+          "description": "A literal, a list (`between`: [low, high]; `in`, `not_in`, `contains_any`,\n`contains_all`: option ids) or `{field}`, a field of its kind: a number, a date, a text (`eq`,\n`ne`) or a select with the same options (`eq`, `ne`), or, on a number, `{limit}`, one the\nclient's admin may change (issue 494); absent for the `is_*` ops. A date's\nliteral is YYYY-MM-DD, or `today` or an offset from it (`P30D`, `-P1M`) in the client's\ntimezone (issue 497)."
         },
         "if_empty": {
           "anyOf": [
@@ -4562,6 +4568,100 @@
         "level"
       ],
       "title": "LevelPerformer",
+      "type": "object"
+    },
+    "Limit": {
+      "additionalProperties": false,
+      "description": "A number rules compare with that the client's admins change by themselves (issue 494), e.g.\nfrom which amount the CFO approves too. A case keeps the value it started with.",
+      "properties": {
+        "label": {
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "help": {
+          "anyOf": [
+            {
+              "maxLength": 2000,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "What it decides, for whoever changes it."
+        },
+        "type": {
+          "default": "number",
+          "enum": [
+            "number",
+            "currency",
+            "percent"
+          ],
+          "type": "string"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "description": "The published one: in force until an admin changes it, and what they can go back to. A\npublish that changes it doesn't undo an admin's."
+        },
+        "min": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "max": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "An admin's change stays between these."
+        }
+      },
+      "required": [
+        "label",
+        "value"
+      ],
+      "title": "Limit",
+      "type": "object"
+    },
+    "LimitRef": {
+      "additionalProperties": false,
+      "properties": {
+        "limit": {
+          "description": "Compare with a limit the client's admin may change (issue 494): a key of `limits`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "limit"
+      ],
+      "title": "LimitRef",
       "type": "object"
     },
     "ListColumn": {
@@ -7887,6 +7987,9 @@
             },
             {
               "$ref": "#/$defs/FieldRef"
+            },
+            {
+              "$ref": "#/$defs/LimitRef"
             }
           ]
         },
@@ -8845,6 +8948,16 @@
       "patternProperties": {
         "^[A-Za-z][A-Za-z0-9_]{0,63}$": {
           "$ref": "#/$defs/RuleTable"
+        }
+      },
+      "type": "object"
+    },
+    "limits": {
+      "default": {},
+      "description": "The numbers a client admin may change with no publish (issue 494); a rule reads one with\n`{limit: <key>}` in place of a number.",
+      "patternProperties": {
+        "^[A-Za-z][A-Za-z0-9_]{0,63}$": {
+          "$ref": "#/$defs/Limit"
         }
       },
       "type": "object"

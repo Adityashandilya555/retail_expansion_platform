@@ -38,6 +38,13 @@ export interface WorkflowV1 {
     [k: string]: RuleTable;
   };
   /**
+   * The numbers a client admin may change with no publish (issue 494); a rule reads one with
+   * `{limit: <key>}` in place of a number.
+   */
+  limits?: {
+    [k: string]: Limit;
+  };
+  /**
    * Events from outside (issue 244): webhooks a wait step can wait for.
    */
   events?: EventDef[];
@@ -178,11 +185,12 @@ export interface FieldCondition {
   /**
    * A literal, a list (`between`: [low, high]; `in`, `not_in`, `contains_any`,
    * `contains_all`: option ids) or `{field}`, a field of its kind: a number, a date, a text (`eq`,
-   * `ne`) or a select with the same options (`eq`, `ne`); absent for the `is_*` ops. A date's
+   * `ne`) or a select with the same options (`eq`, `ne`), or, on a number, `{limit}`, one the
+   * client's admin may change (issue 494); absent for the `is_*` ops. A date's
    * literal is YYYY-MM-DD, or `today` or an offset from it (`P30D`, `-P1M`) in the client's
    * timezone (issue 497).
    */
-  value?: number | string | number[] | string[] | FieldRef | null;
+  value?: number | string | number[] | string[] | FieldRef | LimitRef | null;
   /**
    * What a comparison answers when a field it reads is empty (issue 492): `no_match` (null
    * too, but then the draft warns when the field may be empty), `match`, or `{ask}`: a person
@@ -196,6 +204,12 @@ export interface FieldRef {
    * Compare with another field's value instead of a literal.
    */
   field: string;
+}
+export interface LimitRef {
+  /**
+   * Compare with a limit the client's admin may change (issue 494): a key of `limits`.
+   */
+  limit: string;
 }
 export interface AskEmpty {
   ask: LevelPerformer;
@@ -217,7 +231,7 @@ export interface LevelPerformer {
 export interface SumCondition {
   sum: string;
   op: "eq" | "ne" | "gt" | "gte" | "lt" | "lte" | "between";
-  value: number | number[] | FieldRef;
+  value: number | number[] | FieldRef | LimitRef;
   /**
    * As a field's; the total is empty until every row has an amount.
    */
@@ -229,7 +243,7 @@ export interface SumCondition {
 export interface CountCondition {
   count: string;
   op: "eq" | "ne" | "gt" | "gte" | "lt" | "lte" | "between";
-  value: number | number[] | FieldRef;
+  value: number | number[] | FieldRef | LimitRef;
 }
 export interface AllOf {
   /**
@@ -3516,6 +3530,31 @@ export interface PersonIs {
    */
   or_above?: boolean;
   region?: string | null;
+}
+/**
+ * A number rules compare with that the client's admins change by themselves (issue 494), e.g.
+ * from which amount the CFO approves too. A case keeps the value it started with.
+ *
+ * This interface was referenced by `undefined`'s JSON-Schema definition
+ * via the `patternProperty` "^[A-Za-z][A-Za-z0-9_]{0,63}$".
+ */
+export interface Limit {
+  label: string;
+  /**
+   * What it decides, for whoever changes it.
+   */
+  help?: string | null;
+  type?: "number" | "currency" | "percent";
+  /**
+   * The published one: in force until an admin changes it, and what they can go back to. A
+   * publish that changes it doesn't undo an admin's.
+   */
+  value: number;
+  min?: number | null;
+  /**
+   * An admin's change stays between these.
+   */
+  max?: number | null;
 }
 /**
  * Something another system tells the platform about a case (issue 244), by webhook

@@ -671,6 +671,24 @@ def test_a_move_keeps_that_nobody_did_a_step(held: dict[str, str], counts: str |
     assert kept(release(1, doc)) == (NOW, set())  # it never kept it: from the last submission
 
 
+def test_a_move_keeps_a_limit_no_rule_of_the_old_release_read() -> None:
+    """Issue 494: the case holds every limit its release had, in no routing name of a step."""
+
+    class Limits(FakeOperaton):
+        async def variable(self, instance: str, name: str) -> Any:
+            return 100 if (instance, name) == ("p1", "zm_limit__cfo_above") else None
+
+    doc = live(matrix_retail())
+    doc["limits"] = {k: {"label": k, "value": 200} for k in ("cfo_above", "visits")}
+    now = {"zm_limit__cfo_above": 200, "zm_limit__visits": 200}
+    old, new = release(1, doc), release(2, doc)
+    counts, saved = asyncio.run(
+        migration._keep_groups(Limits(), old, new, "store_launch", ["p1", "s1"], now)  # type: ignore[arg-type]
+    )
+    assert counts == {"zm_limit__cfo_above": 100, "zm_limit__visits": 200}
+    assert saved == {"p1": {"zm_limit__cfo_above"}, "s1": set()}
+
+
 def test_a_plain_step_named_like_an_ask_keeps_its_place() -> None:
     assert migration._position([{"id": "a"}, {"id": "legal__ask"}], "legal__ask") == 1
 

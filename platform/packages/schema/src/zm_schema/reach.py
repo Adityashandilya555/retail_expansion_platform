@@ -48,6 +48,7 @@ from zm_schema.models import (
     IntegrationStep,
     LegacyRule,
     LevelPerformer,
+    LimitRef,
     NotMetReject,
     OpensStage,
     OutcomeRule,
@@ -1742,7 +1743,8 @@ def _literals(tests: Iterable[FieldCondition], key: str | None) -> list[Any]:
     out: list[Any] = []
     for t in tests:
         if (key is None or t.field == key) and not isinstance(t.value, FieldRef):
-            out += t.value if isinstance(t.value, list) else [t.value]
+            said = t.value if isinstance(t.value, list) else [t.value]
+            out += [v._published if isinstance(v, LimitRef) else v for v in said]
     return list(dict.fromkeys(v for v in out if v is not None))
 
 

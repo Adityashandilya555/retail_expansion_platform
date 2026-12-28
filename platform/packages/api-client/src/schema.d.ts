@@ -671,6 +671,43 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/app/admin/limits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Limits */
+        get: operations["get_limits_app_admin_limits_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/admin/limits/{key}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Change Limit
+         * @description Change a limit for the cases that start from now on; those that run keep theirs.
+         */
+        put: operations["change_limit_app_admin_limits__key__put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/app/admin/lists": {
         parameters: {
             query?: never;
@@ -6408,7 +6445,7 @@ export interface components {
              */
             op: "eq" | "ne" | "gt" | "gte" | "lt" | "lte" | "between";
             /** Value */
-            value: number | (number)[] | components["schemas"]["FieldRef"];
+            value: number | (number)[] | components["schemas"]["FieldRef"] | components["schemas"]["LimitRef"];
         };
         /** Current */
         Current: {
@@ -7165,11 +7202,12 @@ export interface components {
              * Value
              * @description A literal, a list (`between`: [low, high]; `in`, `not_in`, `contains_any`,
              *     `contains_all`: option ids) or `{field}`, a field of its kind: a number, a date, a text (`eq`,
-             *     `ne`) or a select with the same options (`eq`, `ne`); absent for the `is_*` ops. A date's
+             *     `ne`) or a select with the same options (`eq`, `ne`), or, on a number, `{limit}`, one the
+             *     client's admin may change (issue 494); absent for the `is_*` ops. A date's
              *     literal is YYYY-MM-DD, or `today` or an offset from it (`P30D`, `-P1M`) in the client's
              *     timezone (issue 497).
              */
-            value?: number | string | (number)[] | string[] | components["schemas"]["FieldRef"] | null;
+            value?: number | string | (number)[] | string[] | components["schemas"]["FieldRef"] | components["schemas"]["LimitRef"] | null;
         };
         /** FieldDecisionIn */
         FieldDecisionIn: {
@@ -8163,6 +8201,76 @@ export interface components {
             department: string;
             /** Level */
             level: number;
+        };
+        /** LimitChangeOut */
+        LimitChangeOut: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /** By Name */
+            by_name: string | null;
+            /** Id */
+            id: number;
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+            /** New */
+            new: number | null;
+            /** Old */
+            old: number;
+            /** Reason */
+            reason: string | null;
+        };
+        /** LimitIn */
+        LimitIn: {
+            /** Reason */
+            reason?: string | null;
+            /** Seen */
+            seen: number;
+            /** Value */
+            value: number | null;
+        };
+        /** LimitOut */
+        LimitOut: {
+            /** Changed */
+            changed: boolean;
+            /** Help */
+            help: string | null;
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+            /** Max */
+            max: number | null;
+            /** Min */
+            min: number | null;
+            /** Published */
+            published: number;
+            /**
+             * Type
+             * @enum {string}
+             */
+            type: "number" | "currency" | "percent";
+            /** Value */
+            value: number;
+        };
+        /** LimitRef */
+        LimitRef: {
+            /**
+             * Limit
+             * @description Compare with a limit the client's admin may change (issue 494): a key of `limits`.
+             */
+            limit: string;
+        };
+        /** LimitsOut */
+        LimitsOut: {
+            /** Changes */
+            changes: components["schemas"]["LimitChangeOut"][];
+            /** Limits */
+            limits: components["schemas"]["LimitOut"][];
         };
         /** LinkedCase */
         LinkedCase: {
@@ -10845,7 +10953,7 @@ export interface components {
             /** Sum */
             sum: string;
             /** Value */
-            value: number | (number)[] | components["schemas"]["FieldRef"];
+            value: number | (number)[] | components["schemas"]["FieldRef"] | components["schemas"]["LimitRef"];
         };
         /** TakeOutIn */
         TakeOutIn: {
@@ -13042,6 +13150,68 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ValueColumn"][];
                 };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_limits_app_admin_limits_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LimitsOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    change_limit_app_admin_limits__key__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LimitIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Problem details (RFC 9457) */
             default: {

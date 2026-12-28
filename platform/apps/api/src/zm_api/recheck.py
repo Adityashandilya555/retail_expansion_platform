@@ -42,7 +42,7 @@ from zm_api.operaton import OperatonClient
 from zm_api.releases import ReleaseRow
 from zm_schema.approvals import step_ids
 from zm_schema.blocks import is_block, is_step, sequences, steps_in, watch_steps
-from zm_schema.conditions import evaluate, today_in
+from zm_schema.conditions import evaluate, limit_var, today_in
 from zm_schema.groups import did_var
 from zm_schema.models import DEFAULT_TIMEZONE, Condition
 from zm_schema.rules import INITIATOR, ROW, person_var
@@ -224,6 +224,8 @@ def _needs(cond: Any) -> set[str]:
             out.add(f"{cond['rule']}__{cond['output']}")
         elif "is" in cond and isinstance(who := cond.get("person"), dict):  # issue 493
             out.add(did_var(who["did"]) if "did" in who else person_var(str(who.get("field"))))
+        if isinstance(cond.get("limit"), str):  # issue 494
+            out.add(limit_var(cond["limit"]))
         for v in cond.values():
             out |= _needs(v)
     return out

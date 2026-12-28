@@ -74,6 +74,8 @@ PURGE = (
     # delete would keep them as the client's own (import_id set null)
     f"delete from app.away where user_id in ({TEST_USERS}) or cover in ({TEST_USERS})",
     "delete from app.list_rows where import_id is not null",
+    # issue 494: a rehearsal admin's limits go too, back to the published ones
+    f"delete from app.limit_changes where changed_by in ({TEST_USERS})",
     *(f"delete from app.{table}" for table in CASE_TABLES),
     "delete from app.users where rehearsal",
 )

@@ -51,6 +51,7 @@ def test_the_purge_runs_in_an_order_the_foreign_keys_allow() -> None:
     order = [s.split(" where ")[0].removeprefix("delete from app.") for s in release.PURGE]
     # app.away doesn't cascade from users, imported list rows lose their import with it
     assert order.index("away") < order.index("users") == len(order) - 1
+    assert order.index("limit_changes") < order.index("users")  # issue 494: nor does this one
     assert order.index("list_rows") < order.index("imports")
     assert order.index("cases") < order.index("imports")
     # what it keeps: the releases, the draft and its checks, and the client's own data
