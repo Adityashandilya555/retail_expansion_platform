@@ -693,7 +693,7 @@ class _Sets:
         for it in _walk(items):
             out.add(f"outcome:{it.id}")
             if isinstance(it, Task):
-                out |= set(self.form(it.form))
+                out |= {f for k in it.forms for f in self.form(k)}
             elif isinstance(it, IntegrationStep):
                 out |= set(it.integration.outputs.values())
             elif isinstance(it, RuleStep):

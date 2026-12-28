@@ -739,6 +739,10 @@ def _read(wf: m.WorkflowV1) -> Doc:
     for t in doc.things.values():
         if isinstance(t.value, m.Task) and t.value.form:
             forms.setdefault(t.value.form, t.name)
+        if isinstance(t.value, m.Task) and t.value.approval:  # issue 505
+            for step in t.value.approval.chain:
+                if step.form:
+                    forms.setdefault(step.form, step.name or f"approval of {t.name}")
         elif isinstance(t.value, m.Flow):
             forms.setdefault(t.value.start.form, f"start of {t.name}")
     menu = {n.page: n.label for n in wf.apps.nav}
@@ -886,7 +890,10 @@ class Words:
             if value.sla is not None:  # issue 519
                 own = self.say("sla", value.sla) if value.sla != m.Sla() else "none"
                 sla = f", its own deadline: {own}"
-            return self.say("approver", value.approver) + many.get(value.mode, "") + when + sla
+            own = f", called '{value.name}'" if value.name else ""  # issue 505
+            own += f", fills in {self.text('form', value.form)}" if value.form else ""
+            who = self.say("approver", value.approver)
+            return who + many.get(value.mode, "") + when + sla + own
         if isinstance(value, m.Branch):
             return f"{value.label}, if {self.say('when', value.when)}"
         if isinstance(value, m.Cell):

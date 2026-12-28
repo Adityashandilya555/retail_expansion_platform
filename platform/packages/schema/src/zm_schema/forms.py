@@ -140,11 +140,24 @@ def _holds(
     return evaluate(_CONDITION.validate_python(rule), values, types, None, today_in(zone, now))
 
 
+def unasked_fields(schema: Mapping[str, Any], values: Mapping[str, Any]) -> set[str]:
+    """The fields an approver's form doesn't ask for with the decision `values` hold (issue 505):
+    all of them unless it is one of the compiled `x-zm-asked-for`; none while there is none yet."""
+    wanted, props = schema.get("x-zm-asked-for"), schema.get("properties", {})
+    if not wanted:
+        return set()
+    key = next(k for k, p in props.items() if p.get("x-zm-type") == "outcome")
+    if values.get(key) in (None, *wanted):
+        return set()
+    return props.keys() - {key, key.removesuffix("_outcome") + "_comment"}
+
+
 def hidden_fields(
     schema: Mapping[str, Any], values: Mapping[str, Any], now: datetime | None = None
 ) -> set[str]:
     """The fields a `visible_if` (the field's, or its section's) hides, over `values` with the
-    hidden ones taken out: a rule reading a hidden field reads it as empty. `now`: when `values`
+    hidden ones taken out: a rule reading a hidden field reads it as empty; and those the
+    decision leaves unasked (`unasked_fields`). `now`: when `values`
     were sent, for answers read again later; a rule may compare a date with today (issue 497)."""
     props = schema.get("properties", {})
     types = {k: p.get("x-zm-type", "") for k, p in props.items()}
@@ -163,7 +176,7 @@ def hidden_fields(
         if gone == hidden:
             break
         hidden = gone
-    return hidden & set(props)
+    return (hidden & set(props)) | unasked_fields(schema, values)
 
 
 def reads_today(schema: Mapping[str, Any]) -> bool:

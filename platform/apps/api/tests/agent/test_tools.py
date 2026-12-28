@@ -7356,6 +7356,44 @@ def test_a_new_chain_keeps_an_approvers_own_deadline_or_says_so(
     assert (f"dropped the own deadline of approval {own} (" in done["summary"]) is dropped, done
 
 
+def test_an_approver_gets_a_name_and_a_form(held: SimpleNamespace) -> None:
+    """Issue 505: kept when the chain is set again without them, taken away by "", said when a
+    changed chain drops them; and a form an approver uses can't be removed."""
+    link = {"mode": "one", "of": 1, "k": 1, "approver": None, "when": None}
+    legal, bd = ({**link, "department": d, "level": 1} for d in ("legal", "bd"))
+    field = {"key": "board_date", "type": "date", "label": "Board date"}
+    assert call(held, "add_field", {**ARGS["add_field"], **field})["ok"]
+    section = {"key": "s", "title": "Board", "hidden_below_level": None, "visible_to": None}
+    rows = [{**section, "rows": [[{"field": "board_date", "span": 12}]]}]
+    made = call(held, "arrange_form", sent("arrange_form", {"form": "board", "sections": rows}))
+    assert made["ok"], made
+
+    def chain(*steps: Doc) -> Doc:
+        args = {**ARGS["set_approval_chain"], "task_id": "fc_send", "chain": list(steps)}
+        done = call(held, "set_approval_chain", args)
+        assert done["ok"], done
+        return done
+
+    def has() -> list[tuple[Any, Any]]:
+        steps = task(held.doc, "fc_send")["approval"]["chain"]
+        return [(s.get("name"), s.get("form")) for s in steps]
+
+    done = chain({**legal, "name": "Board sign-off", "form": "board"}, bd)
+    assert "as 'Board sign-off' with form board" in done["summary"]
+    assert has() == [("Board sign-off", "board"), (None, None)]
+    chain(bd, legal)
+    assert has() == [(None, None), ("Board sign-off", "board")]
+    refused = call(held, "remove_form", sent("remove_form", {"form": "board"}))
+    assert refused["ok"] is False and "approval 2 of fc_send" in str(refused)
+    chain({**legal, "name": ""})
+    assert has() == [(None, "board")]
+    chain(legal, bd, legal)  # either could be the old one: the first keeps it, never both
+    assert has() == [(None, "board"), (None, None), (None, None)]
+    chain(legal, bd)
+    assert "dropped the own name and form of approval 1 (" in chain(bd, legal, legal)["summary"]
+    assert has() == [(None, None)] * 3
+
+
 def test_set_sla_gives_one_approval_step_its_own(held: SimpleNamespace) -> None:
     """Issue 519: it starts as a copy of the chain's, survives a new chain, and null drops it."""
     link = {"mode": "one", "of": 1, "k": 1, "approver": None, "when": None}

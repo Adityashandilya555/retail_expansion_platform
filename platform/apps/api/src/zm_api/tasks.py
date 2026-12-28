@@ -603,7 +603,8 @@ def _filled_in(workflow: Mapping[str, Any], steps: Iterable[Any]) -> set[str]:
     return {
         cell["field"]
         for t in tasks_in(steps)
-        for section in forms.get(t.get("form"), {}).get("sections", [])
+        for form in policy.forms_of(t)
+        for section in forms.get(form, {}).get("sections", [])
         for row in section["rows"]
         for cell in row
     }
@@ -3129,7 +3130,7 @@ async def _submit(
     bosses = await field_managers(ctx, flow, merged) if flow else {}  # issue 256: 422 first
     accepting = await _clashes_to_accept(ctx, view, outcome, clash_reason)
     async with ctx.db.connect() as conn:
-        asked = view.form["schema"].get("properties", {})
+        asked = as_decided(view, outcome)[0].form["schema"].get("properties", {})
         merged = await follow(conn, view.case, key, merged, view.release, asked)
 
     try:
@@ -3460,6 +3461,21 @@ async def step_documents(
     )
 
 
+def as_decided(view: TaskView, outcome: str | None) -> tuple[TaskView, set[str]]:
+    """The step as its sender's decision leaves it, and the fields that go: an approver who doesn't
+    approve fills in nothing of their form (issue 505), so nothing checks, reads, computes or clears
+    a field of it, and what the case holds stays."""
+    form = view.form
+    unasked = form_rules.unasked_fields(form["schema"], {f"{view.form_key}_outcome": outcome})
+    if not unasked:
+        return view, unasked
+    schema = {k: v for k, v in form["schema"].items() if k != "x-zm-asked-for"}
+    schema["properties"] = {k: v for k, v in schema["properties"].items() if k not in unasked}
+    schema["required"] = [k for k in schema.get("required", []) if k not in unasked]
+    schema["x-zm-layout"] = []
+    return replace(view, form={**form, "schema": schema, "layout": []}), unasked
+
+
 async def check(
     ctx: ClientContext,
     view: TaskView,
@@ -3475,6 +3491,8 @@ async def check(
     ones, outcome, comment, the document keys it uploads)`; 422 when it doesn't fit. `only`: a
     colleague's partial answer (issue 554), checked on those fields alone (`_validate`)."""
     key = view.form_key
+    view, unasked = as_decided(view, outcome)
+    values = {k: v for k, v in values.items() if k not in unasked}
     merged = without_computed(view.release.forms[key], values)
     unsure = view.hidden | each_filled(view.release.workflow, view.form_key)
     reads = read_elsewhere(view.form) - unsure

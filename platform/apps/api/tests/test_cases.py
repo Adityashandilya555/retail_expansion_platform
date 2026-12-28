@@ -1338,7 +1338,7 @@ def test_the_case_page_lists_what_each_step_filled_and_what_may_be_corrected() -
         "stages": [{"key": "a", "tasks": [{"id": k, "name": n} for k, n in names.items()]}],
         "broadcasts": [{"key": "b", "stages": ["a"], "step": {"id": "audit", "name": "Audit"}}],
     }
-    steps = cases.step_forms(flow, forms, {}, set(), {"terms"})
+    steps = cases.step_forms({}, flow, forms, {}, set(), {"terms"})
     assert [key for key, _, _ in steps] == ["terms", "draft", "pay", "blank"]
     values = {"site": "Indiranagar", "rent": 5, "photo": None, "erp": "V-1"}
     properties = cases.release_properties(forms)
@@ -1352,6 +1352,25 @@ def test_the_case_page_lists_what_each_step_filled_and_what_may_be_corrected() -
     ]
     # allowed, and a document is replaced through its slot instead
     assert [f["key"] for s in found for f in s.fields if f["can_correct"]] == ["rent"]
+
+
+def test_what_an_approver_filled_in_has_its_own_place_on_the_case() -> None:
+    """Issue 505: after the step it approves, under the approval's name; not one with no form."""
+    chain = [
+        {"approver": {"department": "bd", "level": 2}, "name": "Board sign-off", "form": "board"},
+        {"approver": {"department": "bd", "level": 1}},
+    ]
+    task = {"id": "rent", "name": "Agree rent", "form": "terms", "approval": {"chain": chain}}
+    flow = {"key": "f", "stages": [{"key": "a", "tasks": [task]}]}
+    workflow = {"org": {"departments": [{"key": "bd", "name": "BD"}]}, "flows": [flow]}
+    form: dict[str, Any] = {"schema": {"properties": {}}, "layout": []}
+    forms = {k: form for k in ("rent", "rent__appr_bd_L2", "rent__appr_bd_L1")}
+    found = cases.step_forms(workflow, flow, forms, {}, set(), set())
+    assert [(k, n) for k, n, _ in found] == [
+        ("rent", "Agree rent"), ("rent__appr_bd_L2", "Board sign-off"),
+    ]  # fmt: skip
+    assert cases.task_name(workflow, "rent__appr_bd_L2") == "Board sign-off"
+    assert cases.task_name(workflow, "rent__appr_bd_L1") == "Agree rent: BD L1 approval"
 
 
 def test_a_field_on_no_form_is_told_from_one_a_form_holds() -> None:

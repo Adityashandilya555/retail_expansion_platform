@@ -36,6 +36,8 @@ export type FormSchema = {
   "x-zm-unique"?: string[];
   /** `info` fields (S3-55): guidance the form shows where the layout places them, with no value. */
   "x-zm-info"?: Record<string, { title: string; description?: string; visible_if?: Condition; timezone?: string }>;
+  /** The decisions an approver's own fields go with (issue 505): with another one they are neither asked for nor sent. */
+  "x-zm-asked-for"?: string[];
   [keyword: string]: unknown;
 };
 
@@ -49,7 +51,7 @@ export const ajv = new Ajv2020({
   verbose: true,
 }); // verbose: an error's schema, for `x-zm-message`
 addFormats(ajv);
-ajv.addVocabulary(["x-zm-type", "x-zm-options", "x-zm-layout", "x-zm-show", "x-zm-show-unfilled", "x-zm-unique", "x-zm-document", "x-zm-template-rows", "x-zm-seed-from", "x-zm-default-from", "x-zm-formula", "x-zm-validate", "x-zm-visible-if", "x-zm-required-if", "x-zm-pick-from", "x-zm-multiple", "x-zm-info", "x-zm-lookup", "x-zm-options-from", "x-zm-unit", "x-zm-timezone", "x-zm-message", "x-zm-numeric", "x-zm-holds", "x-zm-or"]);
+ajv.addVocabulary(["x-zm-type", "x-zm-options", "x-zm-layout", "x-zm-show", "x-zm-show-unfilled", "x-zm-unique", "x-zm-document", "x-zm-template-rows", "x-zm-seed-from", "x-zm-default-from", "x-zm-formula", "x-zm-validate", "x-zm-visible-if", "x-zm-required-if", "x-zm-pick-from", "x-zm-multiple", "x-zm-info", "x-zm-lookup", "x-zm-options-from", "x-zm-unit", "x-zm-timezone", "x-zm-message", "x-zm-numeric", "x-zm-holds", "x-zm-or", "x-zm-asked-for"]);
 
 const escape = (key: string) => key.replaceAll("~", "~0").replaceAll("/", "~1");
 
@@ -141,7 +143,16 @@ const cells = (s: FormSection) => s.rows.flat().map((c) => c.field);
 const empty = (v: unknown) =>
   v === null || v === undefined || v === "" || (Array.isArray(v) && v.length === 0) || (typeof v === "object" && !Array.isArray(v) && Object.keys(v as object).length === 0);
 
-/** The fields a `visible_if` (the field's, or its section's) hides, over `values` with the hidden ones taken out; and
+/** The fields an approver's form doesn't ask for with the decision `values` hold (issue 505), as `zm_schema.forms` says it. */
+function unaskedFields(schema: FormSchema, values: Values): string[] {
+  const wanted = schema["x-zm-asked-for"];
+  const key = Object.keys(schema.properties).find((k) => schema.properties[k]?.["x-zm-type"] === "outcome");
+  const chosen = key && values[key];
+  if (!wanted || !key || typeof chosen !== "string" || wanted.includes(chosen)) return [];
+  return Object.keys(schema.properties).filter((k) => k !== key && k !== key.replace(/_outcome$/, "_comment"));
+}
+
+/** The fields the decision leaves unasked, those a `visible_if` (the field's, or its section's) hides, over `values` with the hidden ones taken out; and
  * the `info` fields it hides (S3-55), which hold no value: only the form's drawing reads those. */
 export function hiddenFields(schema: FormSchema, values: Values, at: Date = new Date()): Set<string> {
   const props = schema.properties;
@@ -157,7 +168,7 @@ export function hiddenFields(schema: FormSchema, values: Values, at: Date = new 
     hidden = now;
     if (same) break;
   }
-  return new Set([...hidden].filter((k) => k in props || k in info));
+  return new Set([...[...hidden].filter((k) => k in props || k in info), ...unaskedFields(schema, values)]);
 }
 
 /** The fields a `required_if` (the field's, or its section's) makes required now. */

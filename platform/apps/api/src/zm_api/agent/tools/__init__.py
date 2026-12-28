@@ -1544,6 +1544,14 @@ class ChainStep(_Args):
     """all and at_least: how many people decide, 2-20; 1 for one."""
     k: int
     """at_least: how many approvals are enough, at most `of`; else the same as `of`."""
+    name: str | None = None
+    """What the step is called in the approver's inbox, e.g. "Publish the licence"; null keeps what
+    this step has ("<task>: Legal L2 approval" when it has none), "" takes its own name away."""
+    form: str | None = None
+    """The key of a form the approver fills in with Approve, not with a reject or a send-back
+    (issue 505), e.g. the date the board approved it: make it first with `arrange_form`, with
+    fields the approved task doesn't ask for. Mode one only. Null keeps what this step has, ""
+    takes the form away."""
 
     @model_validator(mode="after")
     def _one_approver(self) -> "ChainStep":
@@ -2341,7 +2349,7 @@ def _blocks_drawing(doc: Doc, field: str) -> list[str]:
             "_steps"
             for st in flat_stages(doc, f)
             for t in tasks_in(stage_steps(st))
-            if field in _form_fields(doc, t.get("form"))
+            if any(field in _form_fields(doc, k) for k in policy.forms_of(t))
         ][:1]
         for f in doc.get("flows", [])
     }
@@ -2637,6 +2645,9 @@ def _task_forms(doc: Doc) -> dict[str, str]:
     for _, t in _tasks(doc):
         if t.get("form"):
             users.setdefault(t["form"], []).append(f"task {t['id']}")
+        for i, step in enumerate((t.get("approval") or {}).get("chain", [])):  # issue 505
+            if step.get("form"):
+                users.setdefault(step["form"], []).append(f"approval {i + 1} of {t['id']}")
     return {k: "; ".join(v) for k, v in users.items()}
 
 
@@ -3979,10 +3990,10 @@ def _stage_unused(before: Doc, after: Doc, a: StageRef) -> None:
     if blockers is None:
         return
     mine = tasks_in(stage_steps(JsonPointer(_stage(before, a.flow, a.stage)).resolve(before)))
-    held = set().union(*(_form_fields(before, t.get("form")) for t in mine))
+    held = set().union(*(_form_fields(before, k) for t in mine for k in policy.forms_of(t)))
     held -= _form_fields(after, after["flows"][_flow(after, a.flow)]["start"]["form"])
     for _, t in _tasks(after):
-        held -= _form_fields(after, t.get("form"))
+        held = held.difference(*(_form_fields(after, k) for k in policy.forms_of(t)))
     blockers += [
         f"task '{t['id']}' shows field '{f}', which only stage '{a.stage}' collects"
         for _, t in _tasks(after)
@@ -4295,7 +4306,8 @@ def _same_steps(old: list[Doc], new: list[Doc]) -> dict[int, int]:
 
 
 def chain_deadlines(doc: Doc, a: ApprovalChain) -> str:
-    """The own deadlines a new chain drops though their approver is still in it (issue 519)."""
+    """The own deadlines, names and forms a new chain drops though their approver is still in it
+    (issues 519 and 505)."""
     try:
         old = (_task(doc, a.task_id)[1].get("approval") or {}).get("chain") or []
     except ApiError:  # the edit says what is wrong
@@ -4308,8 +4320,23 @@ def chain_deadlines(doc: Doc, a: ApprovalChain) -> str:
         for i, link in enumerate(old)
         if link.get("sla") is not None and i not in kept and policy.step_ids("", [link])[0] in stay
     ]
-    if not lost:
-        return ""
+    named = [  # issue 505
+        f"approval {i + 1} ({link.get('name') or approver_words(link, {}, {})})"
+        for i, link in enumerate(old)
+        if (link.get("name") or link.get("form"))
+        and i not in kept
+        and policy.step_ids("", [link])[0] in stay
+    ]
+    said = [_dropped_deadlines(lost)] if lost else []
+    if named:
+        said.append(
+            f"dropped the own name and form of {' and '.join(named)} in the old chain: give"
+            " `name` and `form` again if a step should have them"
+        )
+    return "; ".join(said)
+
+
+def _dropped_deadlines(lost: list[str]) -> str:
     return (
         f"dropped the own deadline of {' and '.join(lost)} in the old chain: set it again with"
         " set_sla if a step should have it"
@@ -4324,9 +4351,14 @@ def set_approval_chain(doc: Doc, a: ApprovalChain) -> Patch:
         value = a.model_dump(exclude=rest)
         value["chain"] = [_chain_step(c) for c in a.chain]
         chain = old.get("chain") or []
-        for new, was in _same_steps(chain, value["chain"]).items():
+        named: set[int] = set()  # issue 505: one step keeps a name and a form, not two
+        for new, was in sorted(_same_steps(chain, value["chain"]).items()):
             if chain[was].get("sla") is not None:
                 value["chain"][new]["sla"] = chain[was]["sla"]
+            for key in ("name", "form") if was not in named else ():  # as told, else what it had
+                if getattr(a.chain[new], key) is None and chain[was].get(key):
+                    value["chain"][new][key] = chain[was][key]
+            named.add(was)
         # written always: a draft still at schema v2 migrates at publish, and a missing key would
         # become `allow_self: true` there (#217); only the owner turns separation of duties off
         value["allow_self"] = bool(old.get("allow_self", False))
@@ -4362,7 +4394,7 @@ def _chain_step(c: ChainStep) -> Doc:
         step |= {"mode": "all", "of": c.of}
     elif c.mode == "at_least":
         step |= {"mode": "at_least", "of": c.of, "k": c.k}
-    return step
+    return step | {k: v for k in ("name", "form") if (v := getattr(c, k))}  # issue 505
 
 
 def _chain_words(c: ChainStep) -> str:
@@ -4373,6 +4405,8 @@ def _chain_words(c: ChainStep) -> str:
         who += f" (all {c.of})"
     elif c.mode == "at_least":
         who += f" ({c.k} of {c.of})"
+    who += f" as '{c.name}'" if c.name else ""
+    who += f" with form {c.form}" if c.form else ""
     return who + (f" when {sandbox.rule_words(_rule(c.when), {}, {}, {})}" if c.when else "")
 
 
@@ -5821,7 +5855,7 @@ async def _left_by_flow(
         return ""
     used = set(_task_forms(after))
     forms = {gone["start"]["form"]} | {
-        t["form"] for _, t in _tasks({"flows": [gone]}) if t.get("form")
+        k for _, t in _tasks({"flows": [gone]}) for k in policy.forms_of(t)
     }
     unused = sorted((forms - used) & set(after.get("forms", {})))
     placed = {  # fields a remaining form places or a remaining task shows
@@ -6975,7 +7009,8 @@ TOOLS: dict[str, Tool] = {
         " stage, or sends it back to a task. A step's `when` asks it only for some cases (the CFO"
         " above an amount), and `approver` names someone by the case (a level above the initiator,"
         " their manager). A step's mode asks several people of the level: all of `of` must"
-        " approve, or at_least `k` of `of`; each is a different person. The chain replaces the"
+        " approve, or at_least `k` of `of`; each is a different person. A step may have its own"
+        " `name` and a small `form` the approver fills in as they approve. The chain replaces the"
         " old one whole: read it with get_task first.",
         ApprovalChain,
         edit=set_approval_chain,
