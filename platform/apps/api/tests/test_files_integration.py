@@ -291,20 +291,30 @@ def test_a_comment_takes_only_its_own_uploads(world: World, case: dict) -> None:
         return world.http.post(f"{path}/comments", json=body, headers=world.auth(user))
 
     before = world.get("legal1", f"{path}/files")
+    made: list[str] = []
     for user, slot in (
         ("bd1", {"flow": "store_launch", "field": "site_plan"}),
         ("legal1", {"task_id": case["task"], "field": "dd_report"}),
     ):
         file_id, confirmed = upload(world, user, "other.pdf", pdf(1024), **slot)
         assert confirmed.status_code == 200, confirmed.text
+        made.append(file_id)
         refused = comment(user, file_id)
         assert refused.status_code == 422, refused.text
         assert [e["path"] for e in refused.json()["errors"]] == ["file_ids.0"]
     file_id, _ = upload(world, "legal1", "note.pdf", pdf(1024), case=case["code"], field="x")
+    made.append(file_id)
     posted = comment("legal1", file_id)
     assert posted.status_code == 201, posted.text
     assert [f["name"] for f in posted.json()["files"]] == ["note.pdf"]
     assert world.get("legal1", f"{path}/files") == before
+    # the case is the module's: a later test counts its files without a version
+    vault_sql("pilot", "delete from app.comments where case_id = %s", case["id"])
+    gone = vault_sql(
+        "pilot", "delete from app.files where id = any(%s::uuid[]) returning key", made
+    )
+    storage("DELETE", "object/files", json={"prefixes": [k for (k,) in gone]})
+    assert len(gone) == 3
 
 
 def test_a_start_retried_with_its_key_after_its_upload_was_claimed_is_the_same_case(
