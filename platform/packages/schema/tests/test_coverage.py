@@ -458,14 +458,14 @@ def test_an_open_brief_item_is_phase_1_and_a_missing_page_phase_6() -> None:
     assert current_phase(found) == 1
     listed = phases(found)
     assert [p["phase"] for p in listed] == list(range(1, 10))
-    assert [g["rule"] for g in listed[0]["gaps"]] == ["brief_open"]
+    assert listed[0]["gaps"] == 1  # the open item
     assert "approvals" in listed[3]["parts"] and listed[3]["name"] == "Rules"
     doc["brief"]["items"][0]["state"] = "answered"
     assert current_phase(coverage(doc)) is None
     doc["apps"]["pages"] = [p for p in doc["apps"]["pages"] if p.get("layout") != "case"]
     found = coverage(doc)
     assert current_phase(found) == 6
-    assert all(g["phase"] == 6 for g in phases(found)[5]["gaps"])
+    assert phases(found)[5]["gaps"] == sum(g.phase == 6 for g in found) > 0
 
 
 # --- issue 350 comment (Shrey): a case page with no blocks --------------------------------------
