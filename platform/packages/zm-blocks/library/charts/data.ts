@@ -8,6 +8,8 @@ export type ChartData = {
   /** `line` only: thinner lines beside the main one, a figure per point. */
   beside?: { key: string; label: string; values: (number | null)[] }[];
 };
+/** The key of the bar that sums the small ones, which never leads. No group can have it: Postgres stores no NUL. */
+export const REST = "\0rest";
 /** A change in words, as on a KPI card. */
 export type ChartDelta = { text: string; up: boolean | null; good: boolean | null };
 
@@ -61,5 +63,7 @@ export function headline(design: ChartSettings["design"], { points }: ChartData,
     const how = top.plan == null ? "" : ahead === 0 ? `, exactly on ${plan}` : `, ${say(Math.abs(ahead))} ${ahead > 0 ? "over" : "under"} ${plan}`;
     return { ...base, note: `${nameOf(top)} was the highest at ${say(top.value)}${how}.` };
   }
-  return { ...base, note: seen.length > 1 ? `${nameOf(top)} leads with ${percent(num(top.value), total)}% of all.` : undefined };
+  const [lead, next] = seen.filter((p) => p.key !== REST).sort((a, b) => num(b.value) - num(a.value));
+  // level at the top: nobody leads
+  return { ...base, note: lead && seen.length > 1 && num(lead.value) > num(next?.value) ? `${nameOf(lead)} leads with ${percent(num(lead.value), total)}% of all.` : undefined };
 }

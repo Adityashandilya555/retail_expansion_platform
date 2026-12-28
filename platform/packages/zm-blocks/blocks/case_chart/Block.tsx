@@ -1,6 +1,7 @@
 // case_chart draws with the design library: loaded through lazy.tsx only.
 import { Stack, Text } from "@mantine/core";
 import { Chart } from "../../library/charts/Chart";
+import { REST } from "../../library/charts/data";
 import { cityOf } from "../../library/photos/photos";
 import type { ChartSettings } from "../../library/settings";
 import { Failed, fieldOf, flowOf, isHidden, Loading, shortName, stagesOf, startFieldText, STATUS, useCases, useKpis, type CaseRow } from "../../src/cases";
@@ -36,7 +37,7 @@ export function countBy(rows: CaseRow[], by: string, flow: Flow, map: boolean) {
   const points = [...n].map(([label, value]) => ({ key: label, label, value })).sort((a, b) => b.value - a.value);
   if (map || points.length <= MOST) return points;
   const rest = points.slice(MOST - 1);
-  return [...points.slice(0, MOST - 1), { key: "_rest", label: `${rest.length} others`, value: rest.reduce((sum, p) => sum + p.value, 0) }];
+  return [...points.slice(0, MOST - 1), { key: REST, label: `${rest.length} others`, value: rest.reduce((sum, p) => sum + p.value, 0) }];
 }
 
 /** case_chart v1: a flow's cases in one of the design library's charts. */
