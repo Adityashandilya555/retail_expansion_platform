@@ -10,6 +10,7 @@ import json
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import httpx
 import pytest
@@ -338,6 +339,21 @@ def test_a_browser_cookie_counts_only_for_its_account(signs: SignIn) -> None:
     assert signs.send(cookie=forged).status_code == 429
 
 
+def test_a_browser_is_remembered_for_the_few_accounts_it_switches_between(signs: SignIn) -> None:
+    assert signs.user is not None
+    cookie, people = "", [f"p{n}@zm.demo" for n in range(6)]
+    for email in people:
+        signs.user["email"] = email
+        cookie = device_of(signs.send(cookie=cookie, email=email))
+    known = []
+    for n, email in enumerate(people):
+        signs.user["email"] = email
+        for _ in range(10):
+            signs.send(ip=f"10.0.3.{n}", email=email, password="no")
+        known.append(signs.send(cookie=cookie, ip="10.0.4.1", email=email).status_code)
+    assert known == [429] + [200] * 5  # the oldest is forgotten
+
+
 def test_a_browser_cookie_is_not_a_session(signs: SignIn) -> None:
     from fastapi.testclient import TestClient
 
@@ -383,6 +399,49 @@ def test_hashing_leaves_the_loop_and_the_transaction_free(
 
     assert asyncio.run(both()) == (200, 200)
     assert held == [0]
+
+
+def test_two_hash_at_once_forty_wait_and_the_next_is_503() -> None:
+    """Whatever ends a job, its place is free again."""
+    import threading
+
+    from zm_api import auth
+    from zm_api.errors import ServiceUnavailable
+
+    lock, go, running, most = threading.Lock(), threading.Event(), 0, 0
+    entered = threading.Semaphore(0)
+
+    def work(fails: bool) -> str:
+        nonlocal running, most
+        with lock:
+            running += 1
+            most = max(most, running)
+        entered.release()
+        try:
+            assert go.wait(10)
+            if fails:
+                raise ValueError("no")
+            return "done"
+        finally:
+            with lock:
+                running -= 1
+
+    async def load() -> list[Any]:
+        jobs = [asyncio.create_task(auth._off_loop(work, n % 2 == 0)) for n in range(42)]
+        for _ in range(2):  # every one is in, and two are at work
+            assert await asyncio.to_thread(entered.acquire, True, 10)
+        assert (auth._hashing, running) == (42, 2)
+        with pytest.raises(ServiceUnavailable):
+            await auth._off_loop(work, False)
+        jobs[41].cancel()  # someone who gave up waiting
+        go.set()
+        ended = await asyncio.gather(*jobs, return_exceptions=True)
+        assert auth._hashing == 0 and await auth._off_loop(work, False) == "done"
+        return ended
+
+    ended = [type(x) for x in asyncio.run(load())]
+    assert (ended.count(ValueError), ended.count(str)) == (21, 20)
+    assert ended[41] is asyncio.CancelledError and most == 2
 
 
 def test_a_full_hashing_queue_is_503(signs: SignIn, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -432,6 +491,14 @@ def test_rate_limit_never_passes_its_cap(monkeypatch: pytest.MonkeyPatch) -> Non
     assert not limit.allow("a")  # used just now, so b goes first
     assert limit.allow("d") and list(limit._hits) == ["c", "a", "d"]
     assert not limit.allow("a")
+
+
+def test_new_keys_never_lift_the_limit_of_a_refused_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(RateLimit, "MAX_KEYS", 3)
+    limit = RateLimit(2, 60.0, clock=lambda: 0.0)
+    assert limit.allow("a") and limit.allow("a") and not limit.allow("a")
+    assert all(limit.allow(f"new {n}") for n in range(20))
+    assert not limit.allow("a") and len(limit._hits) == 3
 
 
 def test_rate_limit_says_how_long_to_wait() -> None:
