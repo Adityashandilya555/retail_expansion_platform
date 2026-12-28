@@ -10,6 +10,7 @@
     "./canvas": "./src/canvas/index.ts",
     "./kpis": "./kpis/index.ts",
     "./library": "./library/index.ts",
+    "./signup": "./library/signup/SignUpPage.tsx",
     "./test": "./src/test/index.tsx"
   },
   "dependencies": {

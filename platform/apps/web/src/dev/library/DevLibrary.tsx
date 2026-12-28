@@ -1,6 +1,6 @@
 // /dev/library (dev server only, never in production builds): the design library in example pages of the real app frame,
-// then piece by piece. `?page=home|sites|cities|site|backgrounds|colours|signin|pieces`, `&preset=`, `&accent=`, `&scheme=` as elsewhere.
-import { PasswordInput, SimpleGrid, Stack, Text, TextInput, UnstyledButton, useMantineColorScheme } from "@mantine/core";
+// then piece by piece. `?page=home|sites|cities|site|backgrounds|colours|signup|pieces`, `&preset=`, `&accent=`, `&scheme=` as elsewhere.
+import { SimpleGrid, Stack, Text, UnstyledButton, useMantineColorScheme } from "@mantine/core";
 import { KpiCard, kpiTemplate, type KpiData } from "@zm/blocks/kpis";
 import {
   Bar,
@@ -28,20 +28,22 @@ import {
 } from "@zm/blocks/library";
 import { AppFrame, notifyInfo, PageHeader, StageTracker, ZmProvider, type KpiTone, type ZmClientLook } from "@zm/ui";
 import { Backdrop, BACKDROPS, DITHER_PATTERNS, FilterChips, Ground, KitButton, KitIconButton, KitTabs, type BackdropKind, type BackdropSettings, type KitGround } from "@zm/ui/kit";
+import { SignUpPage } from "@zm/blocks/signup";
 import { sampleUi } from "@zm/blocks/test";
-import { Building2, FileText, House, LayoutGrid, MapPinned, Palette, Plus, Settings2, Sparkles, Store } from "lucide-react";
+import { Building2, FileText, House, LayoutGrid, MapPinned, Palette, Plus, Sparkles, Store, UserPlus } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { MemoryRouter, useNavigate } from "react-router";
 import { byCity, fitOut, flow, NOW, opened, reached, reasons, sites, spend, tasksOf } from "./samples";
 import { Colours } from "./Colours";
 import { Choice, sentence, words } from "./parts";
+import { BRANDS, TECHNOLOGIES } from "./brands";
 import "./library.css";
 
 /** What a button here would do. */
 const say = (text: string) => notifyInfo("Preview", text);
 
-const PAGES = { home: House, sites: Store, cities: MapPinned, site: Building2, backgrounds: Sparkles, colours: Palette, pieces: LayoutGrid, signin: Settings2 };
-const NAMES: Record<keyof typeof PAGES, string> = { home: "Home", sites: "Sites", cities: "Cities", site: "Indiranagar", backgrounds: "Backgrounds", colours: "Chart colours", pieces: "All pieces", signin: "Sign in" };
+const PAGES = { home: House, sites: Store, cities: MapPinned, site: Building2, backgrounds: Sparkles, colours: Palette, pieces: LayoutGrid, signup: UserPlus };
+const NAMES: Record<keyof typeof PAGES, string> = { home: "Home", sites: "Sites", cities: "Cities", site: "Indiranagar", backgrounds: "Backgrounds", colours: "Chart colours", pieces: "All pieces", signup: "Sign up" };
 type PageKey = keyof typeof PAGES;
 const FIELDS = ["city", "format", "rent"];
 const source = casesSource(sites, flow, FIELDS);
@@ -244,39 +246,6 @@ function Site({ tasks }: PageProps) {
   );
 }
 
-function SignInCard() {
-  const [state, setState] = useState<"idle" | "busy" | "done">("idle");
-  return (
-    <Ground className="dl-sign-card">
-      <div>
-        <h1 className="zl-title">Matrix Retail</h1>
-        <p className="zl-quiet">Sign in to your workspace.</p>
-      </div>
-      <TextInput label="Email" defaultValue="asha@matrix-retail.demo" />
-      <PasswordInput label="Password" defaultValue="password" />
-      <KitButton
-        kind="main"
-        fullWidth
-        state={state}
-        doneLabel="Signed in"
-        onClick={() => {
-          setState("busy");
-          setTimeout(() => setState("done"), 900);
-          setTimeout(() => setState("idle"), 2800);
-        }}
-      >
-        Sign in
-      </KitButton>
-    </Ground>
-  );
-}
-const SignIn = () => (
-  <Ground on="bold" className="dl-sign">
-    <Backdrop kind="flickering_grid" strength="strong" />
-    <SignInCard />
-  </Ground>
-);
-
 const BACK_USE: Record<BackdropKind, string> = {
   flickering_grid: "Small squares that twinkle",
   dither: `Printed dots, in ${DITHER_PATTERNS.length} patterns`,
@@ -285,12 +254,10 @@ const BACK_USE: Record<BackdropKind, string> = {
   animated_grid: "Squares light up on a grid",
   interactive_grid: "A light wanders, then follows the pointer",
 };
-type Place = "band" | "sign_in";
 /** Each background large, where it would be used, with the settings the agent may write. */
 function Backgrounds() {
   const wanted = asked.get("background");
   const [set, setSet] = useState<Required<BackdropSettings>>({ kind: BACKDROPS.find((k) => k === wanted) ?? "light_rays", pattern: DITHER_PATTERNS.find((p) => p === asked.get("pattern")) ?? "dunes", strength: "medium", size: "medium", speed: "slow" });
-  const [place, setPlace] = useState<Place>("band");
   const [on, setOn] = useState<KitGround>("bold");
   const pick = (kind: BackdropKind) => setSet({ ...set, kind });
   const choice = <K extends "strength" | "size" | "speed">(key: K, options: readonly Required<BackdropSettings>[K][]) => (
@@ -302,9 +269,6 @@ function Backgrounds() {
     <Stack gap="md">
       <PageHeader title="Backgrounds" description="One per page, behind a band or a whole page. Each keeps the words on it readable, in every look." />
       <div className="dl-choices">
-        <Choice label="Where">
-          <KitTabs size="sm" label="Where" value={place} onChange={(v) => setPlace(v === "sign_in" ? "sign_in" : "band")} tabs={[{ key: "band", label: "Page band" }, { key: "sign_in", label: "Sign in" }]} />
-        </Choice>
         <Choice label="On">
           <KitTabs size="sm" label="On" value={on} onChange={(v) => setOn(v === "light" ? "light" : "bold")} tabs={words(["bold", "light"])} />
         </Choice>
@@ -312,16 +276,12 @@ function Backgrounds() {
         {choice("size", ["small", "medium", "large"])}
         {choice("speed", ["still", "slow", "lively"])}
       </div>
-      <Ground on={on} className="dl-stage" data-place={place}>
+      <Ground on={on} className="dl-stage">
         <Backdrop {...set} />
-        {place === "sign_in" ? (
-          <SignInCard />
-        ) : (
-          <div>
-            <h2 className="zl-title">214 sites, 58 open for business</h2>
-            <p>Mumbai and Pune lead. Nine stores opened in December, one more than planned.</p>
-          </div>
-        )}
+        <div>
+          <h2 className="zl-title">214 sites, 58 open for business</h2>
+          <p>Mumbai and Pune lead. Nine stores opened in December, one more than planned.</p>
+        </div>
       </Ground>
       <code className="dl-code">{JSON.stringify({ block: "background", ...set, pattern: set.kind === "dither" ? set.pattern : undefined })}</code>
       {set.kind === "dither" && (
@@ -501,6 +461,17 @@ function Scheme() {
   return null;
 }
 
+/** The sign-up page with nothing behind it: no account is made. */
+function SignUp() {
+  const [state, setState] = useState<"idle" | "busy" | "done">("idle");
+  const signUp = () => {
+    setState("busy");
+    setTimeout(() => setState("done"), 1100);
+    setTimeout(() => setState("idle"), 3600);
+  };
+  return <SignUpPage brands={BRANDS} technologies={TECHNOLOGIES} state={state} onSignUp={signUp} onSignIn={() => say("The sign-in page would open.")} />;
+}
+
 /** Outside `Frame`: one made in it would be a new component each time it draws, and lose the choices made on the page. */
 const AskedColours = () => <Colours first={asked.get("set")} />;
 
@@ -517,12 +488,12 @@ function Frame() {
     [taken],
   );
   const finder = useFinder(source);
-  const Page = { home: Home, sites: Sites, cities: Cities, site: Site, backgrounds: Backgrounds, colours: AskedColours, pieces: Pieces, signin: SignIn }[page];
+  const Page = { home: Home, sites: Sites, cities: Cities, site: Site, backgrounds: Backgrounds, colours: AskedColours, pieces: Pieces, signup: SignUp }[page];
   const go = (key: PageKey) => {
     setPage(key);
     window.scrollTo(0, 0);
   };
-  if (page === "signin") return <Page tasks={tasks} go={go} />;
+  if (page === "signup") return <SignUp />;
   return (
     <AppFrame
       clientName="Matrix Retail"

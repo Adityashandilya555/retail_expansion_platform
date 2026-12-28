@@ -13930,6 +13930,54 @@
         "title": "SignedUrl",
         "type": "object"
       },
+      "SignupLogo": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "logo": {
+            "title": "Logo",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "logo"
+        ],
+        "title": "SignupLogo",
+        "type": "object"
+      },
+      "SignupPageOut": {
+        "description": "Each list in the order its logos were added.",
+        "properties": {
+          "brands": {
+            "items": {
+              "$ref": "#/components/schemas/SignupLogo"
+            },
+            "title": "Brands",
+            "type": "array"
+          },
+          "technologies": {
+            "items": {
+              "$ref": "#/components/schemas/SignupLogo"
+            },
+            "title": "Technologies",
+            "type": "array"
+          }
+        },
+        "required": [
+          "brands",
+          "technologies"
+        ],
+        "title": "SignupPageOut",
+        "type": "object"
+      },
       "SiteOut": {
         "properties": {
           "blocked": {
@@ -29757,6 +29805,150 @@
         ]
       }
     },
+    "/owner/signup-page/{kind}": {
+      "put": {
+        "description": "Add a brand or a technology, or give the one with this name a new logo: an SVG up to 512 KB,\nor a PNG, JPEG or WebP up to 4 MB. 409 once the list is full.",
+        "operationId": "save_signup_logo_owner_signup_page__kind__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "enum": [
+                "brands",
+                "technologies"
+              ],
+              "title": "Kind",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "maxLength": 60,
+              "minLength": 1,
+              "title": "Name",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "image/jpeg": {
+              "schema": {
+                "format": "binary",
+                "type": "string"
+              }
+            },
+            "image/png": {
+              "schema": {
+                "format": "binary",
+                "type": "string"
+              }
+            },
+            "image/svg+xml": {
+              "schema": {
+                "format": "binary",
+                "type": "string"
+              }
+            },
+            "image/webp": {
+              "schema": {
+                "format": "binary",
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignupPageOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Save Signup Logo",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/signup-page/{kind}/{logo_id}": {
+      "delete": {
+        "description": "Take a brand or a technology off the page.",
+        "operationId": "remove_signup_logo_owner_signup_page__kind___logo_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "enum": [
+                "brands",
+                "technologies"
+              ],
+              "title": "Kind",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "logo_id",
+            "required": true,
+            "schema": {
+              "minimum": 1,
+              "title": "Logo Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignupPageOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Remove Signup Logo",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
     "/owner/templates": {
       "get": {
         "description": "Starter templates for a new client (`zm-api templates sync` fills them), as offered\n(issue 439): Blank first and marked default, then the examples, then client-saved templates;\ntest-only ones (qsr) are left out but can still be created from by key.",
@@ -29948,6 +30140,78 @@
         "summary": "Set Token Right",
         "tags": [
           "owner"
+        ]
+      }
+    },
+    "/signup-page": {
+      "get": {
+        "description": "The brands and technologies the sign-up page shows.",
+        "operationId": "get_signup_page_signup_page_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignupPageOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Signup Page",
+        "tags": [
+          "signup-page"
+        ]
+      }
+    },
+    "/signup-page/logos/{file}": {
+      "get": {
+        "operationId": "signup_logo_signup_page_logos__file__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "file",
+            "required": true,
+            "schema": {
+              "title": "File",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "image/png": {},
+              "image/svg+xml": {},
+              "image/webp": {}
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Signup Logo",
+        "tags": [
+          "signup-page"
         ]
       }
     }

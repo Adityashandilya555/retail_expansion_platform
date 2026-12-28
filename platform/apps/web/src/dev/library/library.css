@@ -43,20 +43,6 @@
     grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
   }
 }
-.dl-sign {
-  display: grid;
-  place-items: center;
-  min-height: 100vh;
-  padding: 1rem;
-  border: 0;
-  border-radius: 0;
-}
-.dl-sign-card {
-  display: grid;
-  gap: 1rem;
-  width: min(24rem, 100%);
-  padding: 1.75rem;
-}
 .dl-choices {
   display: flex;
   flex-wrap: wrap;
@@ -76,10 +62,6 @@
   align-items: end;
   min-height: 27rem;
   padding: 1.75rem;
-}
-.dl-stage[data-place="sign_in"] {
-  place-items: center;
-  min-height: 36rem;
 }
 .dl-code {
   overflow-wrap: anywhere;

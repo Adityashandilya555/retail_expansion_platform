@@ -18,6 +18,7 @@ Operaton's Tasklist/Cockpit/webapps are never shown to anyone outside our ops te
 6. **Invite the client admin** by email (the one person per client who manages people).
 7. **Review change requests** from clients (fields, document types, changed flows — see below), drawn on the canvas over the version they were made on. A changed flow goes in the draft with one click; the others are applied via the agent. Then approve and publish a new version.
 8. **Monitor** — per client: number of user accounts (active/invited/deactivated), sites in progress, last publish/version, health of its Operaton and database. Counts and status only — owners don't browse a client's business data.
+9. **Keep our sign-up page's logos** on the **Sign-up page**: the brands we work with and the technologies we use, each a name and a logo. A change is on the page at once, with no publish. A company is added only once it has agreed to be shown. The page itself isn't open to anyone yet: there is still no public sign-up (1).
 
 ## Client app (per client, isolated)
 - **Login:** landing page → workspace code → email + password. The code picks the client vault (its Operaton, database, bucket); a user exists only inside that client.

@@ -923,3 +923,22 @@ export function kpiToneVariables(theme: MantineTheme, tone: KpiTone, accent: Acc
   const [light, dark] = [kpiToneColors(theme, "light", tone, accent), kpiToneColors(theme, "dark", tone, accent)];
   return Object.fromEntries(Object.keys(light).map((k) => [`--k-${k}`, `light-dark(${light[k as keyof KpiToneColors]}, ${dark[k as keyof KpiToneColors]})`]));
 }
+
+/** Retail Expansion's own colours, from its logo: the platform's own pages (its sign-up page) wear them in every look. */
+export const BRAND = {
+  tile: "#1C0740",
+  deep: "#12042E",
+  warm: ["#FFBD3E", "#FF5388", "#E622B8"],
+  cool: ["#36E4F2", "#278BF4", "#7C35E8"],
+  warmFold: ["#E81AA9", "#FFAA3B"],
+  coolFold: ["#5820D3", "#35D8F3"],
+  /** A page of its own, in light and in dark. */
+  page: {
+    ground: ["#ffffff", "#0d0818"],
+    box: ["#f7f6fb", "#1a1229"],
+    line: ["#dfdbe9", "#35294c"],
+    text: ["#000000", "#f3f0fa"],
+    quiet: ["#686f77", "#a79dbb"],
+    hint: ["#6d747d", "#8a7fa5"],
+  },
+} as const;

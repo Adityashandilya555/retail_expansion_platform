@@ -44,6 +44,7 @@ WORKSPACE_TTL = 5 * 60  # the sign-in page's links
 SESSION_TTL = 60 * 60  # the signed-in shell's
 PREFIX = "brand/"
 NAME = re.compile(r"^[a-z][a-z0-9-]{0,63}\.(svg|png|webp)$")
+PHOTO_TYPES = ("image/jpeg", "image/png", "image/webp")
 TYPES = {"svg": "image/svg+xml", "png": "image/png", "webp": "image/webp"}
 HEADERS = {
     "X-Content-Type-Options": "nosniff",
@@ -166,8 +167,8 @@ def logo_file(data: bytes, content_type: str) -> tuple[bytes, str]:
     raise BrandRefused("A logo is an SVG or PNG file")
 
 
-def photo_files(data: bytes) -> dict[int, bytes]:
-    """A photo as WebP at each of WIDTHS (never wider than it was); BrandRefused when it isn't a
+def photo_files(data: bytes, widths: tuple[int, ...] = WIDTHS) -> dict[int, bytes]:
+    """A photo as WebP at each of `widths` (never wider than it was); BrandRefused when it isn't a
     JPEG, PNG or WebP within IMAGE_BYTES."""
     if len(data) > IMAGE_BYTES:
         raise BrandRefused("An image must be 4 MB or smaller")
@@ -184,7 +185,7 @@ def photo_files(data: bytes) -> dict[int, bytes]:
     except (UnidentifiedImageError, OSError, SyntaxError):
         raise BrandRefused("An image is a JPEG, PNG or WebP file") from None
     made: dict[int, bytes] = {}
-    for width in WIDTHS:
+    for width in widths:
         sized = image
         if image.width > width:
             sized = image.resize((width, max(1, round(image.height * width / image.width))))
@@ -292,7 +293,7 @@ routes = owner_router()
 BRAND = drafts.DRAFT + "/brand"
 
 
-async def _body(request: Request, limit: int, too_big: str) -> bytes:
+async def read_body(request: Request, limit: int, too_big: str) -> bytes:
     """The raw request body, refused as soon as it passes `limit`."""
     data = bytearray()
     async for chunk in request.stream():
@@ -327,18 +328,18 @@ async def get_brand(ctx: drafts.OwnedClient) -> BrandOut:
     return brand_out(ctx.client.slug, apps, SESSION_TTL)
 
 
-def _binary(*types: str) -> dict[str, Any]:
+def binary(*types: str) -> dict[str, Any]:
     content = {t: {"schema": {"type": "string", "format": "binary"}} for t in types}
     return {"requestBody": {"required": True, "content": content}}
 
 
-@routes.put(BRAND + "/{slot}", openapi_extra=_binary("image/svg+xml", "image/png"))
+@routes.put(BRAND + "/{slot}", openapi_extra=binary("image/svg+xml", "image/png"))
 async def upload_logo(
     slot: Literal["logo", "mark"], request: Request, ctx: drafts.OwnedClient, owner: OwnerCtx
 ) -> drafts.DraftOut:
     """Upload the logo, or the square mark (the collapsed sidebar and the favicon): an SVG
     without scripts or outside references, or a PNG; at most 512 KB. Saved to the draft."""
-    data = await _body(request, LOGO_BYTES, "A logo must be 512 KB or smaller")
+    data = await read_body(request, LOGO_BYTES, "A logo must be 512 KB or smaller")
     stored, ext = logo_file(data, request.headers.get("content-type", ""))
     name = f"{content_key(slot, stored)}.{ext}"
     await files.storage_of(ctx).put(PREFIX + name, stored)
@@ -347,7 +348,7 @@ async def upload_logo(
     return await drafts.draft_out(ctx)
 
 
-@routes.post(BRAND + "/images", openapi_extra=_binary("image/jpeg", "image/png", "image/webp"))
+@routes.post(BRAND + "/images", openapi_extra=binary(*PHOTO_TYPES))
 async def upload_image(
     alt: Annotated[str, Query(max_length=200)],
     request: Request,
@@ -361,7 +362,7 @@ async def upload_image(
     brand, _ = await _draft_brand(ctx)
     if len(brand.images) >= BRAND_IMAGES:
         raise BrandRefused(f"A brand holds at most {BRAND_IMAGES} images; remove one first")
-    data = await _body(request, IMAGE_BYTES, "An image must be 4 MB or smaller")
+    data = await read_body(request, IMAGE_BYTES, "An image must be 4 MB or smaller")
     made = await asyncio.to_thread(photo_files, data)
     key = content_key("img", data)
     if any(i.key == key for i in brand.images):
