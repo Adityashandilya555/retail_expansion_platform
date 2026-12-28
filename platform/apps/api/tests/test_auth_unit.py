@@ -347,6 +347,31 @@ def test_a_browser_cookie_is_not_a_session(signs: SignIn) -> None:
         assert got.status_code == 401
 
 
+@pytest.mark.parametrize("cookie", ["", "zm_refresh=nobody.raw"])
+def test_refresh_and_sign_out_are_limited_before_the_lookup(
+    signs: SignIn, monkeypatch: pytest.MonkeyPatch, cookie: str
+) -> None:
+    """Issue 677: a browser with no session isn't counted; one past the limit is signed out."""
+    from fastapi.testclient import TestClient
+
+    asked: list[str] = []
+
+    async def resolve(slug: str) -> None:
+        asked.append(slug)
+
+    monkeypatch.setattr(signs.app.state.resolver, "resolve", resolve)
+    signs.app.state.session_limit = RateLimit(2, 60.0, clock=lambda: 0.0)
+
+    def send(path: str) -> httpx.Response:
+        return TestClient(signs.app).post(path, headers={"cookie": cookie} if cookie else {})
+
+    codes = [send("/auth/refresh").status_code for _ in range(3)]
+    out = send("/auth/logout")
+    assert codes == [401, 401, 429 if cookie else 401]
+    assert out.status_code == 204 and "zm_refresh=" in out.headers["set-cookie"]
+    assert asked == (["nobody"] * 2 if cookie else [])
+
+
 def test_unknown_and_known_accounts_are_limited_alike(signs: SignIn) -> None:
     known = [signs.send(ip="10.0.1.1", password="no") for _ in range(11)]
     email = [signs.send(ip="10.0.1.2", email="nobody@zm.demo") for _ in range(11)]

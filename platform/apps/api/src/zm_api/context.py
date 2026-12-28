@@ -36,7 +36,7 @@ from zm_api import secrets, settings
 from zm_api.errors import Forbidden, ServiceUnavailable, Unauthorized, UnprocessableContent
 from zm_api.logs import client as client_var
 from zm_api.operaton import OperatonClient
-from zm_api.registry import Client, get_client
+from zm_api.registry import Client, get_client, is_slug
 from zm_api.storage import Storage
 from zm_api.templates import TemplateRow
 
@@ -228,7 +228,8 @@ def open_context(row: Client, **pool: Any) -> ClientContext:
 
 
 class Resolver:
-    """Slug (or workspace code) → ClientContext. Registry rows are cached for `ttl` seconds; each
+    """Slug (or workspace code) → ClientContext. Registry rows, and names no client has, are cached
+    for `ttl` seconds, `max_rows` of them at most (issue 677: the least recently used goes); each
     client's engine and Operaton client are built lazily, rebuilt when the row's resources change,
     and closed when evicted. Registry queries run outside the lock with a timeout, so a slow
     control-plane database answers 503 instead of holding up every other client."""
@@ -239,12 +240,13 @@ class Resolver:
         *,
         ttl: float = 60.0,
         max_clients: int = 32,
+        max_rows: int = 1024,
         lookup_timeout: float = 5.0,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._lookup, self._ttl, self._max, self._clock = lookup, ttl, max_clients, clock
-        self._lookup_timeout = lookup_timeout
-        self._rows: dict[str, tuple[float, Client | None]] = {}
+        self._lookup_timeout, self._max_rows = lookup_timeout, max_rows
+        self._rows: OrderedDict[str, tuple[float, Client | None]] = OrderedDict()
         self._live: OrderedDict[str, ClientContext] = OrderedDict()
         # shortcut: one lock for all clients' resources; per-slug locks if it shows up in latency
         self._lock = asyncio.Lock()
@@ -256,13 +258,22 @@ class Resolver:
         except TimeoutError:
             raise ServiceUnavailable("The workspace registry isn't answering") from None
 
+    def _remember(self, slug: str, row: Client | None) -> None:
+        self._rows[slug] = (self._clock(), row)
+        self._rows.move_to_end(slug)
+        while len(self._rows) > self._max_rows:
+            self._rows.popitem(last=False)
+
     async def resolve(self, slug: str) -> ClientContext | None:
+        if not is_slug(slug):
+            return None
         cached = self._rows.get(slug)
         if cached is not None and self._clock() - cached[0] < self._ttl:
             row = cached[1]
+            self._rows.move_to_end(slug)
         else:
             row = await self._query(self._lookup(slug))
-            self._rows[slug] = (self._clock(), row)
+            self._remember(slug, row)
         return None if row is None else await self.context(row)
 
     def forget(self, slug: str) -> None:
@@ -273,7 +284,7 @@ class Resolver:
         """The client row for a workspace code (sign-in); always asks the registry."""
         row = await self._query(self._lookup.by_code(workspace_code))  # type: ignore[union-attr]
         if row is not None:
-            self._rows[row.slug] = (self._clock(), row)
+            self._remember(row.slug, row)
         return row
 
     async def context(self, row: Client) -> ClientContext:

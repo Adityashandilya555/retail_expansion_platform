@@ -141,6 +141,9 @@ SIGN_IN_ADDRESS = (60, 60.0)
 SIGN_IN_ACCOUNT = (10, 900.0)
 """Sign-ins per account, successful ones too; and per browser that signed in to it before."""
 DEVICE_DAYS = 180
+SESSIONS = (300, 60.0)
+"""Refreshes and sign-outs per address, before the client is looked up (issue 677). High: an office
+shares one address, and a refused refresh signs its tab out."""
 
 
 # --- API shapes (they become the generated TS client's types) ---------------------------------
@@ -583,6 +586,8 @@ async def login(body: LoginIn, request: Request, response: Response) -> TokenOut
 @router.post("/refresh")
 async def refresh(request: Request, response: Response) -> TokenOut:
     slug, raw = _client_cookie(request)
+    if slug and raw:
+        _count(request.app.state.session_limit, visitor.address(request))
     ctx = await request.app.state.resolver.resolve(slug) if slug and raw else None
     rotated = None
     if ctx is not None:
@@ -648,7 +653,11 @@ async def accept_invite(body: InviteAcceptIn, request: Request, response: Respon
 @router.post("/logout", status_code=204)
 async def logout(request: Request, response: Response) -> None:
     slug, raw = _client_cookie(request)
-    ctx = await request.app.state.resolver.resolve(slug) if slug and raw else None
+    named = bool(slug and raw)
+    # past the limit nothing is looked up, and this browser is signed out all the same
+    if named and not request.app.state.session_limit.allow(visitor.address(request)):
+        named = False
+    ctx = await request.app.state.resolver.resolve(slug) if named else None
     if ctx is not None:
         async with ctx.db.begin() as conn:
             await _revoke(conn, CLIENT, raw)
