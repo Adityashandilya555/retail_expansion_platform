@@ -116,7 +116,9 @@ def test_a_part_packed_another_way_is_refused() -> None:
     assert refused("x.xlsx", rezipped(SMALL, zipfile.ZIP_BZIP2)) == sheets.NOT_XLSX
 
 
-@pytest.mark.parametrize(("name", "data"), [("x.xlsx", SMALL), ("x.csv", b"a,b\n1,2\n,\n,\n3,4\n")])
+@pytest.mark.parametrize(
+    ("name", "data"), [("x.xlsx", SMALL), ("x.csv", b"a,b\n1,2\n,\n,\n3,4\n")], ids=["xlsx", "csv"]
+)
 def test_blank_rows_count_as_rows_read(
     monkeypatch: pytest.MonkeyPatch, name: str, data: bytes
 ) -> None:
@@ -126,7 +128,9 @@ def test_blank_rows_count_as_rows_read(
     assert "blank ones included" in refused(name, data)
 
 
-@pytest.mark.parametrize(("name", "data"), [("x.xlsx", SMALL), ("x.csv", b"a,b\n1,2\n")])
+@pytest.mark.parametrize(
+    ("name", "data"), [("x.xlsx", SMALL), ("x.csv", b"a,b\n1,2\n")], ids=["xlsx", "csv"]
+)
 def test_too_many_columns_too_much_text_and_too_long_a_read_are_refused(
     monkeypatch: pytest.MonkeyPatch, name: str, data: bytes
 ) -> None:
