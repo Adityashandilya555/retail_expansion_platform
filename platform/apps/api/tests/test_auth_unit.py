@@ -483,22 +483,26 @@ def test_rate_limit_drops_idle_keys_past_its_cap(monkeypatch: pytest.MonkeyPatch
     assert limit.allow("d") and list(limit._hits) == ["d"]  # a, b and c had no hit in the window
 
 
-def test_rate_limit_never_passes_its_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_full_rate_limit_keeps_every_count_and_new_keys_share(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Many made-up keys neither reset a count, used up or not, nor grow it without end."""
     monkeypatch.setattr(RateLimit, "MAX_KEYS", 3)
-    limit = RateLimit(1, 60.0, clock=lambda: 0.0)
-    for key in "abc":
-        assert limit.allow(key)
-    assert not limit.allow("a")  # used just now, so b goes first
-    assert limit.allow("d") and list(limit._hits) == ["c", "a", "d"]
-    assert not limit.allow("a")
-
-
-def test_new_keys_never_lift_the_limit_of_a_refused_one(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(RateLimit, "MAX_KEYS", 3)
-    limit = RateLimit(2, 60.0, clock=lambda: 0.0)
-    assert limit.allow("a") and limit.allow("a") and not limit.allow("a")
-    assert all(limit.allow(f"new {n}") for n in range(20))
-    assert not limit.allow("a") and len(limit._hits) == 3
+    monkeypatch.setattr(RateLimit, "SHARED", 4)
+    now = [0.0]
+    limit = RateLimit(2, 60.0, clock=lambda: now[0])
+    assert limit.allow("used up") and limit.allow("used up") and limit.allow("half")
+    assert limit.allow("other")
+    let_in = sum(limit.allow(f"new {n}") for n in range(100))
+    assert 2 <= let_in <= 8  # two for each shared count
+    assert len(limit._hits) == 3 and len(limit._shared) <= 4
+    now[0] = 10.0
+    assert not limit.allow("used up") and limit.wait("used up") == 50
+    assert limit.allow("half") and not limit.allow("half")
+    full = next(k for n in range(100) if not limit.allow(k := f"new {n}"))
+    assert limit.wait(full) == 50
+    now[0] = 60.0
+    assert limit.allow("used up") and limit.allow(full)
 
 
 def test_rate_limit_says_how_long_to_wait() -> None:
