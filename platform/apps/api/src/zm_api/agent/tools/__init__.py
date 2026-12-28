@@ -7557,6 +7557,7 @@ def _engine_names(doc: Doc) -> dict[str, tuple[str, str] | None]:
         [t["id"] for t in steps if not is_step(t)],
         [t["id"] for t in steps if "start_case" in t],
         {k: [o["key"] for o in r.get("outputs", []) if "key" in o] for k, r in rules},
+        doc.get("limits") or {},
     )
 
 
@@ -7578,7 +7579,8 @@ def _reserved(doc: Doc) -> set[str]:
 
 def _newly_reserved(before: Doc, after: Doc) -> list[str]:
     """The fields that have a taken name only after an edit (issue 485)."""
-    if all(before.get(k) == after.get(k) for k in ("fields", "flows", "subflows", "rules")):
+    parts = ("fields", "flows", "subflows", "rules", "limits")
+    if all(before.get(k) == after.get(k) for k in parts):
         return []
     try:
         return sorted(_reserved(after) - _reserved(before))
@@ -7625,6 +7627,8 @@ def _no_reserved(before: Doc, after: Doc) -> None:
         )
 
     def given(other: str) -> list[str]:
+        if what == "limit":
+            return [limit_var(other)]
         return [f"m_{other}" if n == f"m_{key}" else other + n[len(key) :] for n in made]
 
     used = {w[1] for w in names.values() if w and w[0] == what} | set(after.get("rules") or {})

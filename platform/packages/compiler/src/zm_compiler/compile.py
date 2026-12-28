@@ -2016,7 +2016,8 @@ class _Compiler:
                     ],
                 )
             else:  # a send-back goes past the step's skip rule, as an approval's
-                p.flow(f"{tid}_breach", late.to or self.rejected(late.do))
+                gone = self.nobody(tid, rule_fields)
+                p.flow(f"{tid}_breach", late.to or self.rejected(late.do), listeners=gone)
 
         outcome_var = f"{tid}_outcome" if t.outcomes else None
         form = self.wf.forms.get(t.form) if t.form else None

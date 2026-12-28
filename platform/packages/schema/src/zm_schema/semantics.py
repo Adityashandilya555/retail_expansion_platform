@@ -39,6 +39,7 @@ from zm_schema.conditions import (
     depth_and_leaves,
     fields_of,
     leaves,
+    limit_var,
     limits_of,
     op_problem,
     pair_problem,
@@ -860,10 +861,11 @@ def reserved_names(
     tasks: Iterable[str],
     openers: Iterable[str],
     rules: Mapping[str, Iterable[str]],
+    limits: Iterable[str] = (),
 ) -> dict[str, tuple[str, str] | None]:
     """What a field so named would read instead of its value: EL words and the engine's own
     objects (None), and the variables the compiler sets, each with what it is set for (`stage`,
-    `step` or `rule table`, and its key). A field that no rule reads may have such a name.
+    `step`, `rule table` or `limit`, and its key). A field that no rule reads may have such a name.
     `openers`: the steps that start a case (#223); `rules`: each rule table's output keys."""
     out: dict[str, tuple[str, str] | None] = {}
     for k in stages:
@@ -875,6 +877,7 @@ def reserved_names(
         out |= dict.fromkeys(sets, ("step", k))
     for k, outputs in rules.items():
         out |= dict.fromkeys((rule_tables.var(k, o) for o in outputs), ("rule table", k))
+    out |= {limit_var(k): ("limit", k) for k in limits}  # issue 494
     return out | dict.fromkeys(UNREADABLE)
 
 
@@ -892,6 +895,7 @@ def engine_names(doc: WorkflowV1) -> dict[str, tuple[str, str] | None]:
             if isinstance(i, StartCaseStep)
         ],
         {k: [o.key for o in table.outputs] for k, table in doc.rules.items()},
+        doc.limits,
     )
 
 
@@ -1326,8 +1330,14 @@ def semantic_errors(
                 err(join(path, vi), f"department '{department}' has no level {level}")
 
     # ── fields and forms ──
+    # who did a step (issue 493) and a case's limits (494): an answer of a field so named would
+    # replace the one the case holds, also when no rule reads the field
+    set_by = [(n, w) for n, w in engine_names(doc).items() if w]
+    kept = {n: w for n, w in set_by if n in (did_var(w[1]), limit_var(w[1]))}
     for key, f in doc.fields.items():
         p = join("fields", key)
+        if (whose := kept.get(key)) is not None:
+            err(p, f"'{key}' is the name the engine keeps {whose[0]} '{whose[1]}' under: rename it")
         if not FIELD_KEY.fullmatch(key):
             err(p, f"field key '{key}' must match {FIELD_KEY.pattern}")
         elif key == "sum":  # a formula's own word: no formula could read a field named so

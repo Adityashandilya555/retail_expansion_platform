@@ -230,6 +230,24 @@ def test_whoever_did_a_step_is_kept_for_the_case() -> None:
     assert own.count(f"execution.setVariable('{var}', null)") == 2
 
 
+@pytest.mark.parametrize("do", ["end_stage", "reject_case", "close_case", "send_back"])
+def test_a_deadline_leaves_nobody_whatever_it_does(do: str) -> None:
+    """Codex on #671: the step may have been done before, and be open again."""
+    doc = _two_beside()
+    stage = doc["flows"][0]["stages"][0]
+    late: dict[str, Any] = {"after": "P1D", "do": do}
+    if do == "send_back":
+        first = {"id": "first", "name": "First", "performer": {"department": "ops", "level": 1}}
+        stage["tasks"].insert(0, first)
+        late["to"] = "first"
+    review = stage["tasks"][-1]
+    review["sla"]["on_breach"] = late
+    doc["flows"][0]["stages"][2]["if_not_met"] = "start"
+    xml = compile_release(migrate(doc), "t").bpmn["zm_t__f__a.bpmn"].decode()
+    [flow] = [x for x in xml.split("<bpmn:sequenceFlow ") if 'sourceRef="review_breach"' in x]
+    assert "execution.setVariable('zm_by__review', null)" in flow.split("</bpmn:sequenceFlow>")[0]
+
+
 def _two_beside() -> dict[str, Any]:
     level = {"department": "ops", "level": 1}
     late = {"due": "P1D", "on_breach": {"after": "P1D", "do": "outcome", "outcome": "ok"}}

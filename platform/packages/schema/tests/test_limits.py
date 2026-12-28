@@ -8,6 +8,7 @@ import pytest
 from zm_schema import WorkflowV1, validate
 from zm_schema.conditions import evaluate, limits_of
 from zm_schema.models import FieldCondition
+from zm_schema.reach import _Reach
 
 from .test_milestones import DRAFT
 from .test_step_triggers import stage, step
@@ -85,8 +86,55 @@ def test_a_rule_reads_the_cases_own_limit_else_the_published_one() -> None:
 
 
 def test_a_send_back_that_only_a_limit_ends_is_still_checked() -> None:
-    """Issue 487: the published value stands for the limit in what is worked out of a draft."""
+    """Issue 487: a rent above any limit an admin may set comes back every time."""
     doc = draft()
     tasks = doc["flows"][0]["stages"][0]["tasks"]
     tasks[1] = step("next", route=[{"when": ABOVE, "to": "next", "label": "Again"}])
     assert any("is sent back every time" in e for e in errors(doc)), errors(doc)
+
+
+def waits_for_a_skipped_step(rent: dict[str, Any], **limit: Any) -> dict[str, Any]:
+    """ "Next" is skipped above the limit, and the last step waits for it."""
+    doc = draft(**limit)
+    doc["fields"]["rent"]["validate"] = rent
+    tasks = doc["flows"][0]["stages"][0]["tasks"]
+    tasks.append(step("last", after=[{"stage": "a", "step": "next"}]))
+    return doc
+
+
+def test_a_step_is_skipped_wherever_an_admin_may_put_the_limit() -> None:
+    """Greptile on #671: the rent stays under the published limit, not under every one allowed."""
+
+    def said(**limit: Any) -> list[str]:
+        return errors(waits_for_a_skipped_step({"max": 100}, value=200, **limit))
+
+    fixed = said(min=150)
+    assert not any("if_not_met" in e for e in fixed), fixed
+    assert any("if_not_met" in e for e in said(min=50)), said(min=50)
+    assert any("if_not_met" in e for e in said())
+
+
+def test_rules_on_one_limit_leave_each_other_out_whatever_it_is() -> None:
+    """Above it and at most it: never both, so a limit isn't taken for just anything."""
+    wf = WorkflowV1.model_validate(draft(value=200, min=50, max=300))
+    reach = _Reach(wf)
+    at_most = FieldCondition.model_validate({**ABOVE, "op": "lte"})
+    above = FieldCondition.model_validate(ABOVE)
+    low = FieldCondition.model_validate({"field": "rent", "op": "lt", "value": 60})
+    [unit] = reach.by_stage.values()
+    node = ("in", "next")
+
+    def may(*rules: FieldCondition) -> bool:
+        return reach._try(unit, unit.graph, [(r, True) for r in rules], node)
+
+    assert may(above) and may(at_most) and may(above, low)
+    assert not may(above, at_most)
+
+
+@pytest.mark.parametrize("name", ["zm_limit__cfo_above", "zm_by__fill"])
+def test_a_field_cant_have_the_name_a_case_keeps_a_limit_or_a_doer_under(name: str) -> None:
+    """Greptile on #671: its answer would replace the case's, though no rule reads the field."""
+    doc = draft()
+    doc["fields"][name] = {"type": "number", "label": "Clash"}
+    [error] = errors(doc)
+    assert error.startswith(f"fields.{name}: '{name}' is the name the engine keeps")

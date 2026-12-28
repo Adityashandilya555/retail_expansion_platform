@@ -7562,3 +7562,11 @@ def test_a_table_that_collects_is_set_read_tested_and_names_a_steps_documents(
         "uncovered": [],
         "proved": ["rule:rent:1", "rule:rent:2"],
     }
+
+
+def test_a_limit_takes_the_name_a_case_keeps_it_under() -> None:
+    """Greptile on #671."""
+    before: Doc = {"fields": {"zm_limit__cfo": {"type": "number", "label": "X"}}, "flows": []}
+    after = {**before, "limits": {"cfo": {"label": "CFO above", "value": 1}}}
+    with pytest.raises(drafts.Conflict, match="key of a limit.*e.g. 'cfo_limit'"):
+        tools._no_reserved(before, after)
