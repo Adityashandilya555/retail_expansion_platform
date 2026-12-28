@@ -954,6 +954,30 @@ def as_context(ctx: Any) -> ClientContext:
     return ClientContext(**{"bucket": None, **vars(ctx)})
 
 
+def test_a_suspended_owner_starts_no_stream(
+    held: SimpleNamespace,  # noqa: F811
+    chats: dict[uuid.UUID, Doc],
+    rows: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue 679: the check comes before the turn."""
+    from zm_api import context
+
+    async def suspended(*_: object) -> bool:
+        return False
+
+    monkeypatch.setattr(context, "owner_active", suspended)
+    app = create_app(resolver=Resolver(FakeRegistry(rows)))
+    app.dependency_overrides[drafts.owner_client] = lambda: as_context(held.ctx)
+    app.state.anthropic = fake = Fake(*fire_noc())
+    path = f"/agent/conversations/{new(chats)}/messages"
+    url = f"/owner/clients/{rows['pilot-local'].id}{path}"
+    owner = bearer(token("owner", client=None, sub=str(OWNER)))
+    refused = TestClient(app).post(url, headers=owner, json={"text": FIRE_NOC})
+    assert refused.status_code == 401
+    assert fake.requests == []
+
+
 def test_the_console_gets_the_turn_as_server_sent_events(
     held: SimpleNamespace,  # noqa: F811
     chats: dict[uuid.UUID, Doc],
