@@ -9,8 +9,9 @@ from typing import Any
 import pytest
 
 from zm_compiler import compile
+from zm_schema import validate
 
-from .conftest import GOLDEN, PLATFORM, doc, template, unmarked
+from .conftest import GOLDEN, PLATFORM, TWO_STAGE, doc, template, unmarked
 
 FORM_FIXTURES = PLATFORM / "packages" / "schema" / "tests" / "fixtures"
 
@@ -276,3 +277,66 @@ def test_a_reassign_takes_the_step_from_whoever_may_have_got_it_before() -> None
         }
         text = compile(doc(fixture), "ec").bpmn["zm_ec__every__bd.bpmn"].decode()
         assert ("deleteCandidateUser(initiator)" in text) is dropped, days
+
+
+def approver_form() -> dict[str, Any]:
+    """Issue 505: BD's task approved by BD L2, who gives a date with it, then by Legal L2 above
+    a cost the first approver may give."""
+    wf = copy.deepcopy(TWO_STAGE)
+    wf["schema_version"] = 9
+    wf["fields"] |= {
+        "rent": {"type": "number", "label": "Rent"},
+        "board_date": {"type": "date", "label": "Board approval date", "required": True},
+        "cost": {"type": "number", "label": "Agreed cost", "validate": {"min": 0}},
+    }
+    for key, names in (("bd", ["rent"]), ("board", ["board_date", "cost"])):
+        rows = [[{"field": k}] for k in names]
+        wf["forms"][key] = {"sections": [{"key": "s", "title": "Approval", "rows": rows}]}
+    wf["flows"][0]["stages"][0]["tasks"][0] |= {
+        "form": "bd",
+        "approval": {"chain": [
+            {"approver": {"department": "bd", "level": 2},
+             "name": "Board sign-off", "form": "board"},
+            {"approver": {"department": "legal", "level": 2},
+             "when": {"field": "cost", "op": "gt", "value": 100}},
+        ]},
+    }  # fmt: skip
+    return wf
+
+
+BOARD = "bd_task__appr_bd_L2"
+
+
+def test_approver_form_fixture() -> None:
+    """Issue 505's form as the compiler emits it, for the cases @zm/forms and the API share."""
+    blob = json.dumps(compile(doc(approver_form()), "t").forms[BOARD].schema, indent=2,
+                      sort_keys=True) + "\n"  # fmt: skip
+    check(FORM_FIXTURES / "approver_form.schema.json", blob.encode())
+
+
+def test_an_approver_gives_the_case_what_they_fill_in() -> None:
+    """Issue 505: under the step's own name; the engine gets what a rule reads, and whoever
+    approves next sees it. A chain without either compiles as it did."""
+    r = compile(doc(approver_form()), "t")
+    xml = r.bpmn["zm_t__store_launch__bd.bpmn"].decode()
+    assert f'id="{BOARD}" name="Board sign-off"' in xml
+    assert r.routing_vars[BOARD] == ["cost", f"{BOARD}_outcome", f"{BOARD}_comment"]
+    assert r.forms[BOARD].schema["x-zm-show"] == ["rent"]
+    after = r.forms["bd_task__appr_legal_L2"].schema
+    assert after["x-zm-show"] == ["rent", "board_date", "cost"]
+    assert "x-zm-asked-for" not in after and "board_date" not in after["properties"]
+
+
+def test_a_waiting_stage_gets_what_an_approver_filled_in() -> None:
+    """Issue 505: a stage that waits for the approved step reads the approver's answer in its
+    rules, so the step hands it to the case before the mark that opens the stage."""
+    wf = approver_form()
+    bd, legal = wf["flows"][0]["stages"]
+    bd["tasks"].append({"id": "after", "name": "After", "performer": {"initiator": True}})
+    legal["after"] = [{"stage": "bd", "step": "bd_task"}]
+    legal["run_if"] = {"field": "cost", "op": "gt", "value": 5}
+    assert validate(wf) == []
+    xml = compile(doc(wf), "t").bpmn["zm_t__store_launch__bd.bpmn"].decode()
+    mark = xml[xml.index('id="bd_task__ms"') :]
+    mark = mark[: mark.index("</bpmn:intermediateThrowEvent>")]
+    assert "'cost'" in mark and f"{BOARD}_outcome" not in mark

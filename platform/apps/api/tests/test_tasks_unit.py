@@ -7,6 +7,7 @@ import copy
 import json
 import uuid
 from contextlib import asynccontextmanager
+from dataclasses import make_dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -1532,6 +1533,43 @@ def _rules_view() -> Any:
         item=SimpleNamespace(item_key=None),
         hidden=set(),
     )
+
+
+def test_an_approver_who_does_not_approve_fills_in_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Issue 505: what they typed isn't saved, and what the case holds isn't cleared; with Approve
+    the form is asked for as any other."""
+
+    async def none(*_: Any) -> dict[str, Any]:
+        return {}
+
+    monkeypatch.setattr(tasks, "_documents", none)
+    key = "bd_task__appr_bd_L2"
+    schema = json.loads((FIXTURES / "approver_form.schema.json").read_text())
+    form = {"schema": schema, "layout": schema["x-zm-layout"]}
+    view = _rules_view()
+    view.form_key, view.form, view.task["taskDefinitionKey"] = key, form, key
+    # the date assigns a later step (Greptile on #662): needed with Approve, never with another
+    flow = {"key": "store_launch", "stages": [], "start": {"performers": []}}
+    view.release = SimpleNamespace(forms={key: form}, workflow={"flows": [flow]})
+    monkeypatch.setattr(tasks, "assignee_fields", lambda _: ["cost"])
+    monkeypatch.setattr(tasks, "people_for", none)
+    view = make_dataclass("View", vars(view))(**vars(view))
+
+    def submit(outcome: str, comment: str | None, **values: Any) -> Any:
+        run = tasks.check(None, view, uuid.uuid4(), values, outcome, comment, None)  # type: ignore[arg-type]
+        return asyncio.run(run)[:3]
+
+    assert submit("send_back", "Wrong rent", board_date="x") == ({}, "send_back", "Wrong rent")
+    given = {"board_date": "2026-12-20", "cost": 5}
+    assert submit("approve", None, **given) == (given, "approve", None)
+    # nor is a saved answer cleared as one left blank: the form held no field of its own then
+    left, gone = tasks.as_decided(view, "reject")
+    assert gone == {"board_date", "cost"}
+    assert set(left.form["schema"]["properties"]) == {f"{key}_outcome", f"{key}_comment"}
+    assert tasks.as_decided(view, "approve") == (view, set())
+    with pytest.raises(FormInvalid) as e:
+        submit("approve", None, cost=5)
+    assert [(f.path, f.message) for f in e.value.errors] == [("/board_date", "Required")]
 
 
 def test_a_submit_clears_a_hidden_field_and_refuses_a_rule_at_its_field(

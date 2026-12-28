@@ -240,6 +240,7 @@ def approver_name(
     rules: Mapping[str, str] | None = None,
     roles: Mapping[str, str] | None = None,
 ) -> str:
+    """Who approves, in words; not the step's own name (`cases.task_name`)."""
     a = policy.approver(link)
     if "manager_of" in a:  # issue 256
         whose = (

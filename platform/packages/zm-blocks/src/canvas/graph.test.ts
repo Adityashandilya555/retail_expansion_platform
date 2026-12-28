@@ -119,6 +119,10 @@ it("describes a step in words", () => {
   expect(said("ok")["Approved by"]).toBe("Head or above\nOne level above whoever started it");
   expect(said("ok")["Can also go"]).toBe("Send back: goes to “Fill”");
   expect(said("rest")).toEqual({ "Done by": "The system", Waits: "For 3 days" });
+  // issue 505: an approver's own name for the step, and what they fill in
+  const ok = wf.flows.flatMap((f) => f.stages.flatMap((s) => steps(s.tasks))).find((t) => t.id === "ok");
+  Object.assign(ok?.approval?.chain[0] ?? {}, { name: "Sign off", form: "deal" });
+  expect(said("ok")["Approved by"]).toBe("Head or above, as “Sign off”, who fills in Rent, Deed\nOne level above whoever started it");
 });
 
 it("names the button a route follows", () => {

@@ -1237,6 +1237,10 @@ def _task(
                 words += " (its count is missing)"
             if link.get("when"):
                 words += f" (only if {rule_words(link['when'], fields, names, steps)})"
+            if link.get("name"):  # issue 505
+                words += f", as '{link['name']}'"
+            if link.get("form"):
+                words += f", filling in form {link['form']}"
             approvers.append(words)
         self_ok = "" if policy.allows_self(approval, version) else "; not by whoever submitted it"
         if to := approval.get("if_all_barred"):  # issue 503

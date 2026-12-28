@@ -57,6 +57,7 @@ from zm_api.errors import (
 )
 from zm_api.people import Name, UserOut
 from zm_api.users import groups_for, seed_users, sync_user
+from zm_schema.approvals import forms_of
 from zm_schema.blocks import stage_steps, tasks_in
 from zm_schema.missing import Placed
 from zm_schema.uniques import Rule, fingerprint, rules_for
@@ -538,7 +539,7 @@ def site_fields(workflow: Mapping[str, Any], flow: Mapping[str, Any], done: set[
     """What a site has filled in by now: its start form and the forms of the stages it finished.
     `flow` flattened (`tasks.flat_flow`), `done` its stage keys."""
     steps = [t for s in flow["stages"] if s["key"] in done for t in tasks_in(stage_steps(s))]
-    keys = [flow["start"]["form"], *(t["form"] for t in steps if "form" in t)]
+    keys = [flow["start"]["form"], *(k for t in steps for k in forms_of(t))]
     return form_fields(workflow, keys)
 
 

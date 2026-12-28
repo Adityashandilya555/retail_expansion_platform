@@ -3,6 +3,7 @@
 from collections.abc import Iterator, Mapping
 from typing import Any
 
+from zm_schema.approvals import approver
 from zm_schema.blocks import stage_steps, tasks_in
 from zm_schema.subflows import flat_stages
 
@@ -11,7 +12,8 @@ Doc = Mapping[str, Any]
 
 def _forms(doc: Doc, flow: Doc) -> Iterator[tuple[str, set[str]]]:
     """Each form a case of the flow is filled in on, with the departments that fill it: those that
-    may start the case; a step's performer's, else its stage's."""
+    may start the case; a step's performer's, else its stage's; an approval's, when a level
+    approves."""
     start = flow["start"]
     yield start["form"], {d for p in start["performers"] if (d := p.get("department"))}
     steps = [(b["step"], None) for b in flow.get("broadcasts") or []]
@@ -21,6 +23,10 @@ def _forms(doc: Doc, flow: Doc) -> Iterator[tuple[str, set[str]]]:
         if t.get("form"):
             whose = (t.get("performer") or {}).get("department") or department
             yield t["form"], {whose} if whose else set()
+        for link in (t.get("approval") or {}).get("chain", []):  # issue 505: its approvers fill it
+            if link.get("form"):
+                whose = approver(link).get("department")
+                yield link["form"], {whose} if whose else set()
 
 
 def reached(doc: Doc, flow: Doc, only: Doc) -> set[str]:

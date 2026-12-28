@@ -783,12 +783,15 @@ def _holders(doc: Doc) -> Iterator[Gap]:
         name = _str(step.get("id"))
         before = filled.get(at, asked)
         after = before | set(_placed(doc, step.get("form")))
+        # issue 505: an approver may be named on the form of one before them
+        chain = _list(_dict(step.get("approval")).get("chain"))
+        filled_by = [set(_placed(doc, _dict(link).get("form"))) for link in chain]
         if why := empty(step.get("performer"), before, needed):
             message = f"step '{name}' may reach nobody: {why}"
             yield Gap("step_holder", "error", join(at, "performer"), message, "update_field")
         approval = _dict(step.get("approval"))
         for i, link in enumerate(_list(approval.get("chain"))):
-            if why := empty(_dict(link).get("approver"), after, needed):
+            if why := empty(_dict(link).get("approver"), after.union(*filled_by[:i]), needed):
                 message = f"approval {i + 1} of step '{name}' may reach nobody: {why}"
                 path = join(at, "approval.chain", i, "approver")
                 yield Gap("approver_holder", "error", path, message, "update_field")
@@ -835,7 +838,9 @@ def reaches_nobody(
             after = before | set(_placed(left, step.get("form")))
             chain = _list(_dict(step.get("approval")).get("chain"))
             who = [(step.get("performer"), before)]
-            who += [(_dict(link).get("approver"), after) for link in chain]
+            for link in chain:
+                who.append((_dict(link).get("approver"), after))
+                after = after | set(_placed(left, _dict(link).get("form")))  # issue 505
             out += [
                 (str(step.get("name")), key)
                 for named, by_then in who

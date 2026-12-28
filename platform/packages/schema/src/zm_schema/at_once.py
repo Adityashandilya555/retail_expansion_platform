@@ -47,8 +47,8 @@ class _Pairs:
         """The fields a step saves an answer of that someone else's may differ from."""
         keys: set[str] = set()
         if isinstance(step, Task):
-            form = self.doc.forms.get(step.form or "")
-            keys = {c.field for s in (form.sections if form else []) for r in s.rows for c in r}
+            forms = [self.doc.forms[k] for k in step.forms if k in self.doc.forms]
+            keys = {c.field for f in forms for s in f.sections for r in s.rows for c in r}
         elif isinstance(step, IntegrationStep):
             keys = set(step.integration.outputs.values())
         elif isinstance(step, WaitStep):

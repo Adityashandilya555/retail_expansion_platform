@@ -12,7 +12,7 @@ export type Step = {
   show?: string[];
   outcomes?: Outcome[];
   route?: { to: string; label: string; outcome?: string | null }[];
-  approval?: { chain: { approver: Approver }[]; send_back_to?: string | string[] | null; on_reject?: string | Jump };
+  approval?: { chain: { approver: Approver; name?: string | null; form?: string | null }[]; send_back_to?: string | string[] | null; on_reject?: string | Jump };
   sla?: { due?: string | { field: string }; on_breach?: { to?: string } };
   skip_if?: unknown;
   /** Steps whose doers may not do this one (issue 504). */
@@ -193,7 +193,7 @@ export function describeStep(wf: Workflow, flow: Flow, s: Step): Row[] {
     ["If that can't happen", !!waits && !!s.if_not_met && notMet(s.if_not_met)],
     ["Done by", system(s) ? "The system" : s.performer && who(wf, s.performer)],
     ["Not done by whoever did", (s.not_done_by ?? []).map((id) => flow.stages.flatMap((x) => steps(x.tasks)).find((x) => x.id === id)?.name ?? id).join("\n")],
-    ["Approved by", approvers.map((a) => approver(wf, a.approver)).join("\n")],
+    ["Approved by", approvers.map((a) => approver(wf, a.approver) + (a.name ? `, as “${a.name}”` : "") + (a.form ? `, who fills in ${labels(wf, fieldsOf(wf, a.form))}` : "")).join("\n")],
     ["Opens", s.start_case && `A new ${wf.flows.find((f) => f.key === s.start_case?.flow)?.case_label ?? s.start_case.flow}`],
     ["Waits", s.wait && (s.wait.until ? `Until “${fieldName(wf, s.wait.until)}”` : s.wait.after ? `For ${period(s.wait.after)}` : "Until it's told to go on")],
     ["Runs", s.rule && `The rules in “${wf.rules[s.rule]?.name ?? s.rule}”`],

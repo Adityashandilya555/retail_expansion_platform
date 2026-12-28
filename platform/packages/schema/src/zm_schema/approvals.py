@@ -123,6 +123,20 @@ def step_ids(task_id: str, chain: Iterable[Mapping[str, Any]]) -> list[str]:
     return ids
 
 
+def step_forms(task: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """Each form filled in on a raw task, with the step it is filled in on: the task's own, then
+    those of its approval steps (issue 505)."""
+    chain = (task.get("approval") or {}).get("chain") or []
+    steps = [(task["id"], task), *zip(step_ids(task["id"], chain), chain, strict=True)]
+    return [(at, step["form"]) for at, step in steps if step.get("form")]
+
+
+def forms_of(task: Mapping[str, Any]) -> list[str]:
+    """The forms filled in on a raw task and its approval steps (`Task.forms`)."""
+    chain = (task.get("approval") or {}).get("chain") or []
+    return [x["form"] for x in (task, *chain) if x.get("form")]
+
+
 def _label(workflow: Mapping[str, Any], field: str) -> str:
     """A field's label, or its key when the label holds an expression, which the BPMN would run."""
     label = workflow["fields"][field]["label"]
@@ -130,10 +144,12 @@ def _label(workflow: Mapping[str, Any], field: str) -> str:
 
 
 def step_name(workflow: Mapping[str, Any], task_name: str, link: Mapping[str, Any]) -> str:
-    """The approval step's name, e.g. "Licences: Legal L2 approval (2 of 3)": the task name the
-    compiler writes into the BPMN and the preview shows in an inbox."""
+    """The approval step's name, its own (issue 505) or e.g. "Licences: Legal L2 approval (2 of 3)":
+    the task name the compiler writes into the BPMN and the preview shows in an inbox."""
     a = approver(link)
-    if "relative" in a:
+    if link.get("name"):
+        name = str(link["name"])
+    elif "relative" in a:
         up = "one level" if a["up"] == 1 else f"{a['up']} levels"
         name = f"{task_name}: approval {up} above the initiator"
     elif "from_field" in a:

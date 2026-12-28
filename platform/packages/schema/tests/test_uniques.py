@@ -186,6 +186,19 @@ def test_the_approval_must_come_after_every_step_that_fills_the_field() -> None:
     assert not refused([lanes, step("last", approved=True)])
 
 
+def test_what_the_last_approver_fills_in_needs_an_approval_after_it() -> None:
+    """Greptile on #662: nobody of their chain is left to accept the clash."""
+
+    def approvers(*forms: str | None) -> dict[str, Any]:
+        chain = [{"approver": HEAD} | ({"form": f} if f else {}) for f in forms]
+        return step("a") | {"approval": {"chain": chain}}
+
+    assert refused([approvers("codes")])
+    assert refused([approvers(None, "codes")])
+    assert not refused([approvers("codes", None)])
+    assert not refused([approvers("codes"), step("ok", approved=True)])
+
+
 def test_an_event_that_fills_the_field_needs_an_approval_after_it() -> None:
     events = [
         {"key": "signed", "label": "Signed", "case_code_from": "code",
