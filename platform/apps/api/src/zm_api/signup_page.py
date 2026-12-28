@@ -115,6 +115,10 @@ async def save_signup_logo(
     file, stored = await kept
     values = {"kind": kind, "name": name, "file": file, "data": stored}
     async with request.app.state.platform.engine().begin() as conn:
+        # one upload to a list at a time from here, so two can't both take its last place
+        await conn.execute(
+            text("select pg_advisory_xact_lock(hashtext(:k))"), {"k": f"signup_logos:{kind}"}
+        )
         others = await conn.execute(
             text(
                 "select count(*) from platform.signup_logos"

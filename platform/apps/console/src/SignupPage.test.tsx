@@ -12,6 +12,13 @@ const logo = (id: number, name: string): Logo => ({ id, name, logo: `/signup-pag
 
 function open(path: string, page: { brands: Logo[]; technologies: Logo[] }) {
   const puts: { url: URL; type: string | null; body: string }[] = [];
+  const held: Record<string, Promise<void>> = {};
+  /** Keeps back the answers to `method`, worked out when asked, until the function it returns is called. */
+  const hold = (method: string) => {
+    let answer = () => {};
+    held[method] = new Promise((done) => (answer = done));
+    return () => answer();
+  };
   vi.stubGlobal(
     "fetch",
     vi.fn(async (r: Request) => {
@@ -28,7 +35,9 @@ function open(path: string, page: { brands: Logo[]; technologies: Logo[] }) {
         if (name === "Unsafe") return json({ detail: "The SVG contains a script" }, 422);
         page = { ...page, [kind]: [...page[kind].filter((l) => l.name !== name), logo(99, name)] };
       }
-      return json(page);
+      const now = json(page);
+      await held[r.method];
+      return now;
     }),
   );
   const { container } = render(
@@ -36,7 +45,7 @@ function open(path: string, page: { brands: Logo[]; technologies: Logo[] }) {
       <ConsoleApp />
     </MemoryRouter>,
   );
-  return { container, puts };
+  return { container, puts, hold };
 }
 
 afterEach(() => {
@@ -63,6 +72,21 @@ test("a brand is added with its logo, replaced by its name and removed; the tech
   await waitFor(() => expect(brands.queryByText("Tea House")).toBeNull());
   expect(within(screen.getByRole("region", { name: "Technologies we use" })).getAllByRole("button", { name: /^Remove/ })).toHaveLength(2);
   await expectNoAxeViolations(container);
+});
+
+test("a slow answer about one list doesn't undo what was done to the other meanwhile", async () => {
+  const { container, hold } = open("/signup-page", { brands: [], technologies: [logo(2, "Docker"), logo(3, "React")] });
+  const user = userEvent.setup();
+  const answer = hold("PUT");
+  const field = (await screen.findByLabelText("Brand")) as HTMLInputElement;
+  await user.type(field, "Bakehouse");
+  await user.upload(container.querySelector("input[type=file]") as HTMLInputElement, new File(["<svg/>"], "b.svg", { type: "image/svg+xml" }));
+  await user.click(screen.getByRole("button", { name: "Remove Docker" }));
+  await waitFor(() => expect(screen.queryByText("Docker")).toBeNull());
+  answer();
+  await waitFor(() => expect(field.value).toBe("")); // saved
+  expect(screen.getByRole("button", { name: "Remove Bakehouse" })).toBeDefined();
+  expect(screen.queryByText("Docker")).toBeNull();
 });
 
 test("a refused logo says why and keeps the name", async () => {

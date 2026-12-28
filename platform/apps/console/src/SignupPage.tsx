@@ -28,7 +28,9 @@ function List({ kind, title, about, one, most, round, logos }: (typeof LISTS)[nu
   async function run(call: () => Promise<Page>, failed: string) {
     setBusy(true);
     try {
-      queries.setQueryData(["signup-page"], await call());
+      await call();
+      // read afresh rather than taken from the answer, which can be older than a change to the other list
+      await queries.invalidateQueries({ queryKey: ["signup-page"] });
       return true;
     } catch (e) {
       notifyError(e instanceof Error && !(e instanceof TypeError) && e.message !== "Request failed" ? e.message : failed);

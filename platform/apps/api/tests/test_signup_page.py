@@ -1,12 +1,15 @@
 """Our sign-up page's logos (`zm_api.signup_page`): what an upload is kept as, who may change the
 lists, and (`integration`, pg-platform only) the round trip the page reads."""
 
+import asyncio
 import io
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from zm_api import brand, signup_page
 from zm_api.main import create_app
@@ -102,6 +105,30 @@ def test_a_full_list_takes_a_new_logo_but_no_new_name(
     assert full.status_code == 409 and "remove one first" in full.json()["detail"]
     data = api.get(listed[0]["logo"]).content
     assert put(api, "technologies", listed[0]["name"], data).json()["technologies"] == listed
+
+
+@pytest.mark.integration
+def test_uploads_at_the_same_moment_dont_pass_the_limit(
+    api: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    listed = api.get("/signup-page").json()["technologies"]
+    monkeypatch.setitem(signup_page.MOST, "technologies", len(listed) + 1)
+    read = signup_page._page
+
+    async def slowly(conn: AsyncConnection) -> signup_page.SignupPageOut:
+        await asyncio.sleep(0.3)  # added but not committed yet: the others count meanwhile
+        return await read(conn)
+
+    monkeypatch.setattr(signup_page, "_page", slowly)
+    with ThreadPoolExecutor(8) as at_once:
+        answers = list(
+            at_once.map(lambda i: put(api, "technologies", f"Racer {i} {RUN}"), range(8))
+        )
+    now = api.get("/signup-page").json()["technologies"]
+    for one in now[len(listed) :]:
+        api.delete(f"/owner/signup-page/technologies/{one['id']}")
+    assert sorted(a.status_code for a in answers) == [200] + [409] * 7
+    assert len(now) == len(listed) + 1
 
 
 @pytest.mark.parametrize("name", ["", "   ", "x" * 61])
