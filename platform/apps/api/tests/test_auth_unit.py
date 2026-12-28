@@ -530,6 +530,19 @@ def test_a_full_rate_limit_keeps_every_count_and_new_keys_share(
     assert limit.allow("used up") and limit.allow(full)
 
 
+def test_a_shared_count_goes_on_once_there_is_room(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(RateLimit, "MAX_KEYS", 1)
+    now = [0.0]
+    limit = RateLimit(2, 60.0, clock=lambda: now[0])
+    assert limit.allow("first")
+    now[0] = 50.0
+    assert limit.allow("late") and limit.allow("late")
+    now[0] = 61.0  # the first one's window is over, so there is room
+    assert not limit.allow("late") and limit.wait("late") == 49
+    now[0] = 110.0
+    assert limit.allow("late") and not limit._shared and list(limit._hits) == ["late"]
+
+
 def test_rate_limit_says_how_long_to_wait() -> None:
     now = [0.0]
     limit = RateLimit(2, 60.0, clock=lambda: now[0])
