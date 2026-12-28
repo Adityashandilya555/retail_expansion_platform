@@ -105,22 +105,25 @@ class RateLimit:
     ) -> None:
         self._limit, self._window, self._clock = limit, window, clock
         self._hits: OrderedDict[str, deque[float]] = OrderedDict()  # least recently used first
+        self._shared: dict[int, deque[float]] = {}
 
     MAX_KEYS = 10_000
-    """The most keys kept. For a new one past it, those with no hit in the window go, then the least
-    recently used that isn't refused now: many new keys never lift the limit of one that is, nor
-    keep anybody new out."""
+    """The most keys with a count of their own. Only one with no hit in the window makes room, so
+    many new keys never reset another's count; while there is none, new keys share `SHARED`."""
+    SHARED = 50_000
+    """Counts that new keys share, picked by a hash that differs in each process, while the map is
+    full: nobody new is kept out unless those run out too."""
 
     def allow(self, key: str) -> bool:
         now = self._clock()
         if key not in self._hits:
             while self._hits and self._idle(next(iter(self._hits.values())), now):
                 self._hits.popitem(last=False)
-            while len(self._hits) >= self.MAX_KEYS:
-                free = (k for k, h in self._hits.items() if len(h) < self._limit)
-                del self._hits[next(free, None) or next(iter(self._hits))]
-        hits = self._hits.setdefault(key, deque())
-        self._hits.move_to_end(key)
+        if key in self._hits or len(self._hits) < self.MAX_KEYS:
+            hits = self._hits.setdefault(key, deque())
+            self._hits.move_to_end(key)
+        else:
+            hits = self._shared.setdefault(hash(key) % self.SHARED, deque())
         while hits and now - hits[0] >= self._window:
             hits.popleft()
         if len(hits) >= self._limit:
@@ -133,7 +136,7 @@ class RateLimit:
 
     def wait(self, key: str) -> int:
         """Whole seconds until `key`, now refused, is allowed again."""
-        hits = self._hits.get(key)
+        hits = self._hits.get(key) or self._shared.get(hash(key) % self.SHARED)
         left = self._window - (self._clock() - hits[0]) if hits else 0
         return max(1, math.ceil(left))
 
