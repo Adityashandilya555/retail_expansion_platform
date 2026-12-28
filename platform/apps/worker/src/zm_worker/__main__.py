@@ -408,7 +408,12 @@ def main(argv: list[str] | None = None) -> None:
 
         ops_accounts.cli(args[1:])
         return
-    if args[:1] in (["rotate-service-account"], ["check-exposure"], ["reseal"]):  # #58
+    if args[:1] and args[0] in (  # #58
+        "rotate-service-account",
+        "engine-tls",
+        "check-exposure",
+        "reseal",
+    ):
         from zm_worker import security
 
         security.cli(args[0], args[1:])
@@ -422,7 +427,7 @@ def main(argv: list[str] | None = None) -> None:
             " | history-report [--days N] [--json]"
             " | reconcile | away | schedules | compat-live | deprovision SLUG --yes"
             " | rotate-service-account SLUG | rotate-service-account --all"
-            " | check-exposure [--quiet] | reseal"
+            " | engine-tls SLUG | engine-tls --all | check-exposure [--quiet] | reseal"
             " | ops-account PERSON (--client SLUG | --all) [--remove]]"
         )
     stop = threading.Event()

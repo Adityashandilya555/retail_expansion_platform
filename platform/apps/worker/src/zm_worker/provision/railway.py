@@ -8,6 +8,7 @@ A project token authenticates with `Project-Access-Token`, account/workspace tok
 
 import logging
 import re
+from collections.abc import Mapping
 from typing import Any
 
 import httpx
@@ -15,6 +16,7 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 from zm_api.context import SERVICE_ACCOUNT
+from zm_api.db_tls import first_ca
 from zm_worker.dsn import libpq
 from zm_worker.provision.runner import (
     POLL_SECONDS,
@@ -106,6 +108,18 @@ def _elsewhere(http: httpx.Client, auth: dict[str, str], project: str, name: str
     return any(e["node"]["name"] == name for e in edges)
 
 
+def database_variables(secrets: Mapping[str, Any]) -> dict[str, str]:
+    """The engine's database address. Railway reaches the Supabase pooler over the public internet,
+    so the server's certificate and name are checked (issue 678). pgjdbc reads the authority's
+    certificate from the variable (SingleCertValidatingFactory, `env:`), with no new image."""
+    return {
+        "DB_URL": f"jdbc:postgresql://{secrets['pooler_host']}:5432/postgres"
+        "?currentSchema=operaton&sslmode=verify-full"
+        "&sslfactory=org.postgresql.ssl.SingleCertValidatingFactory&sslfactoryarg=env:DB_CA_CERT",
+        "DB_CA_CERT": first_ca(),
+    }
+
+
 def operaton_service(ctx: Context) -> None:
     """Find or create `operaton-<slug>`, set its env, and deploy when something changed.
 
@@ -157,9 +171,7 @@ def operaton_service(ctx: Context) -> None:
     s = ctx.secrets
     wanted = {
         "DB_DRIVER": "org.postgresql.Driver",
-        # TLS: Railway reaches the Supabase pooler over the public internet
-        "DB_URL": f"jdbc:postgresql://{s['pooler_host']}:5432/postgres"
-        "?currentSchema=operaton&sslmode=require",
+        **database_variables(s),
         "DB_USERNAME": f"zm_engine.{s['supabase_ref']}",
         "DB_PASSWORD": s["zm_engine_password"],
         "ZM_ADMIN_USER_ID": SERVICE_ACCOUNT,
@@ -225,6 +237,44 @@ def set_variables(ctx: Context, variables: dict[str, str]) -> None:
         raise RuntimeError(f"{_service_name(ctx)} isn't in this Railway environment")
     upsert = {"projectId": project, "environmentId": env, "serviceId": service}
     gql(ctx.http, auth, UPSERT, input={**upsert, "variables": variables, "skipDeploys": True})
+
+
+def engine_tls(ctx: Context) -> bool:
+    """Give a running engine the address of `database_variables` and restart it on it (`zm-worker
+    engine-tls`); False when it has it already. The new deployment must come up: Railway keeps the
+    old one until it is healthy, so an engine that can't connect leaves the client's running.
+    `deploy_pending` is sealed first, as in `operaton_service`: a run cut off half-way goes on."""
+    project, env, auth = _railway(ctx.settings)
+    service = _find(ctx.http, auth, env, _service_name(ctx))
+    if service is None:
+        raise RuntimeError(f"{_service_name(ctx)} isn't in this Railway environment")
+    current = gql(ctx.http, auth, VARIABLES, p=project, e=env, s=service)["variables"]
+    wanted = database_variables(ctx.secrets)
+    if not ctx.secrets.get("deploy_pending") and all(
+        current.get(k) == v for k, v in wanted.items()
+    ):
+        return False
+    ctx.seal(deploy_pending=True)
+    set_variables(ctx, wanted)
+    deployed = gql(ctx.http, auth, DEPLOY, s=service, e=env)["serviceInstanceDeployV2"]
+    deadline = ctx.clock() + STARTUP_TIMEOUT
+    while True:
+        latest = gql(ctx.http, auth, INSTANCE, s=service, e=env)["serviceInstance"][
+            "latestDeployment"
+        ]
+        status = latest["status"] if latest and latest["id"] == deployed else None
+        if status == "SUCCESS":
+            break
+        if status in DEAD or ctx.clock() >= deadline:
+            raise RuntimeError(
+                f"the new deployment of {_service_name(ctx)} is {status or 'not there yet'}: look"
+                f" at it on Railway before anything else restarts it. Last log lines:"
+                f"\n{_log_tail(ctx)}"
+            )
+        ctx.sleep(POLL_SECONDS)
+    ctx.seal(deploy_pending=False)
+    operaton_health(ctx)
+    return True
 
 
 def _log_tail(ctx: Context) -> str:

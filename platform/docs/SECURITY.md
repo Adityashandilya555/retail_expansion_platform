@@ -17,6 +17,7 @@ Where every secret lives, who reads it, and how to rotate it, plus the recurring
 | `ANTHROPIC_API_KEY` | api | the agent loop | console.anthropic.com → API keys: create, set, revoke |
 | `RESEND_API_KEY` | worker | invite emails, `email` connector steps (#245) | resend.com → API Keys: create, set, revoke |
 | `DB_PASSWORD`, `ZM_ADMIN_USER_PASSWORD` | each `operaton-<slug>` | the client's engine | copies of the sealed `zm_engine_password` and `service_account_password`, set by the worker (rotation below) |
+| `DB_CA_CERT` | each `operaton-<slug>` | the client's engine: the authority its database's certificate must come from | not a secret; set by the worker ([Database connections](#database-connections-tls)) |
 
 ### Sealed registry (`platform.clients.secrets`, Fernet JSON per client)
 | Key | What | Read by |
@@ -63,6 +64,18 @@ Seals from different writers (a provisioning step, a rotation) merge into the cl
 **Expect up to about two minutes of failed engine calls** for that client: the API re-reads the registry every 60 s, and each sign-in with the old password meanwhile starts Operaton's login delay (3 s, doubling up to 60 s), during which even the new password is refused. The command waits delays and brief engine outages (5xx) out. Run it at a quiet time. It exits 1 if any client failed; run it again.
 
 Locally the stack's `.env` keeps the old password, so a later `provision-local` of that client fails its sign-in probe until the engine's database is recreated.
+
+## Database connections (TLS)
+Every connection to a hosted database is encrypted, and the server's certificate and name are checked (issue 678). Hosted is every host but this machine and a compose service.
+- **API, worker, Alembic:** `zm_api/db_tls.py` applies it while connecting, whatever the address says. The sealed addresses and `PLATFORM_DATABASE_URL` stay as they are, and nothing turns it off.
+- **Engines:** `DB_URL` has `sslmode=verify-full`, and the certificate is in `DB_CA_CERT`. New clients get both from provisioning. For an engine that runs already: `python -m zm_worker engine-tls <slug>` from inside the worker service (`--all`: one after another, stopping at the first failure). It restarts the engine.
+- **The authority** is Supabase's own: `zm_api/certs/supabase-prod-ca.pem` holds the certificate of 2021, then the one of 2025, both public, from Supabase's CLI repository. SHA-256 fingerprints: `80:70:25:AD:50:D4:ED:21:9D:2C:9C:7D:29:9C:00:4F:82:4E:B0:0C:F7:F6:5A:FE:F6:07:D0:7B:72:E6:CA:FA` (until 2031-04-26) and `5F:9B:77:95:1A:7A:A1:30:3F:9B:58:EE:A9:BF:A8:9E:35:8C:FD:C1:5F:97:86:FF:10:D4:93:0A:72:2C:9A:E2` (until 2035-09-01). The API and the worker trust both; **an engine trusts the first one only**.
+- **To replace it:** change the file (the one the poolers use now goes first), deploy, then run `engine-tls --all`.
+- **HUMAN, before the first deploy with it:** compare the file with the certificate in the Supabase dashboard (project → Database Settings → SSL Configuration), then connect to each pooler host with it, on test and then on production:
+  ```bash
+  psql "postgresql://<user>.<ref>@<pooler host>:5432/postgres?sslmode=verify-full&sslrootcert=apps/api/src/zm_api/certs/supabase-prod-ca.pem"
+  ```
+  Do the same with a file holding the first certificate alone, which is what an engine has. The API's pre-deploy connects first, so a wrong file stops its deploy; **the worker has no such step and would lose its databases.**
 
 ## Data API exposure check
 Provisioning turns each client project's Data API off and probes it once (`data_api_off`). `zm-worker check-exposure` repeats those probes for every **ready cloud client**: the PostgREST config must still expose no schema, and the anon key must read nothing (the root, a table in `app`, one in `operaton`). It reads only the plain `supabase_ref` column and the Management API, so it needs no sealing key. It reads the anon key without `reveal=true` (only if that answer masks it does it ask again with it), so no secret key's value passes through it. On a failure it logs the client, marks that client's `data_api_off` step `failed` with the click path (the owner console shows it), and exits 1. A check that can't run (Management API down) also exits 1, but marks nothing.
