@@ -4543,6 +4543,47 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/owner/signup-page/{kind}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Save Signup Logo
+         * @description Add a brand or a technology, or give the one with this name a new logo: an SVG up to 512 KB,
+         *     or a PNG, JPEG or WebP up to 4 MB. 409 once the list is full.
+         */
+        put: operations["save_signup_logo_owner_signup_page__kind__put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/signup-page/{kind}/{logo_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Remove Signup Logo
+         * @description Take a brand or a technology off the page.
+         */
+        delete: operations["remove_signup_logo_owner_signup_page__kind___logo_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/owner/templates": {
         parameters: {
             query?: never;
@@ -4613,6 +4654,43 @@ export interface paths {
          *     Only here, signed in to the console: a token can't reach this route. 404 for another owner's.
          */
         patch: operations["set_token_right_owner_tokens__token_id__patch"];
+        trace?: never;
+    };
+    "/signup-page": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Signup Page
+         * @description The brands and technologies the sign-up page shows.
+         */
+        get: operations["get_signup_page_signup_page_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/signup-page/logos/{file}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Signup Logo */
+        get: operations["signup_logo_signup_page_logos__file__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
 }
@@ -10388,6 +10466,25 @@ export interface components {
             expires_at: string;
             /** Url */
             url: string;
+        };
+        /** SignupLogo */
+        SignupLogo: {
+            /** Id */
+            id: number;
+            /** Logo */
+            logo: string;
+            /** Name */
+            name: string;
+        };
+        /**
+         * SignupPageOut
+         * @description Each list in the order its logos were added.
+         */
+        SignupPageOut: {
+            /** Brands */
+            brands: components["schemas"]["SignupLogo"][];
+            /** Technologies */
+            technologies: components["schemas"]["SignupLogo"][];
         };
         /** SiteOut */
         SiteOut: {
@@ -19705,6 +19802,78 @@ export interface operations {
             };
         };
     };
+    save_signup_logo_owner_signup_page__kind__put: {
+        parameters: {
+            query: {
+                name: string;
+            };
+            header?: never;
+            path: {
+                kind: "brands" | "technologies";
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "image/jpeg": string;
+                "image/png": string;
+                "image/svg+xml": string;
+                "image/webp": string;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignupPageOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    remove_signup_logo_owner_signup_page__kind___logo_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                kind: "brands" | "technologies";
+                logo_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignupPageOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     list_templates_owner_templates_get: {
         parameters: {
             query?: never;
@@ -19846,6 +20015,68 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_signup_page_signup_page_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignupPageOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    signup_logo_signup_page_logos__file__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                file: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/png": unknown;
+                    "image/svg+xml": unknown;
+                    "image/webp": unknown;
+                };
             };
             /** @description Problem details (RFC 9457) */
             default: {

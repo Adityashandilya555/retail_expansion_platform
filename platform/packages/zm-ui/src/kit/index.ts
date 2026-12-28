@@ -11,4 +11,4 @@ export { KitTabs, type KitTab } from "./KitTabs";
 export { Lit } from "./Lit";
 export { SearchBar, type SearchOption, type SearchToken } from "./SearchBar";
 // for blocks that work out colours of their own (charts): the look's tones and the sums behind them
-export { contrastRatio, inkOn, kpiToneColors, lookPair, mixHex, readable, type KpiToneColors } from "../theme";
+export { BRAND, contrastRatio, inkOn, kpiToneColors, lookPair, mixHex, readable, type KpiToneColors } from "../theme";

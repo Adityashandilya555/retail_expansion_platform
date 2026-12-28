@@ -1,7 +1,7 @@
 import { Center, Loader, Menu } from "@mantine/core";
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AppFrame, AuthCard, notifyError, SignInForm, ZmProvider } from "@zm/ui";
-import { Bot, Building2, FilePen } from "lucide-react";
+import { Bot, Building2, FilePen, UserPlus } from "lucide-react";
 import { useState } from "react";
 import { BrowserRouter, Navigate, Outlet, Route, Routes, useLocation, useNavigate, useSearchParams } from "react-router";
 import { AssistantsPage } from "./Assistants";
@@ -9,6 +9,7 @@ import { AuthorizeAssistant } from "./AuthorizeAssistant";
 import { ReviewPage, ReviewQueue } from "./ChangeRequests";
 import { ClientPage, ClientsList, NewClient } from "./Clients";
 import { api, currentOwner, must, signIn, signOut } from "./session";
+import { SignupLists, SignupPreview } from "./SignupPage";
 
 /** Where sign-in returns to: a path in the console only, never another site. */
 const inside = (next: string | null) => (next?.startsWith("/") && !next.startsWith("//") && !next.startsWith("/\\") ? next : "/");
@@ -41,6 +42,7 @@ const NAV = [
   { key: "clients", label: "Clients", to: "/", icon: Building2 },
   { key: "change-requests", label: "Change requests", to: "/change-requests", icon: FilePen },
   { key: "assistants", label: "AI assistants", to: "/assistants", icon: Bot },
+  { key: "signup-page", label: "Sign-up page", to: "/signup-page", icon: UserPlus },
 ];
 
 function SignedIn({ framed = true }: { framed?: boolean }) {
@@ -97,6 +99,7 @@ export function ConsoleApp() {
           <Route path="/login" element={<Login />} />
           <Route element={<SignedIn framed={false} />}>
             <Route path="/assistants/authorize" element={<AuthorizeAssistant />} />
+            <Route path="/signup-page/preview" element={<SignupPreview />} />
           </Route>
           <Route element={<SignedIn />}>
             <Route path="/" element={<ClientsList />} />
@@ -105,6 +108,7 @@ export function ConsoleApp() {
             <Route path="/change-requests" element={<ReviewQueue />} />
             <Route path="/change-requests/:id" element={<ReviewPage />} />
             <Route path="/assistants" element={<AssistantsPage />} />
+            <Route path="/signup-page" element={<SignupLists />} />
           </Route>
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>

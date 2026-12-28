@@ -1,6 +1,7 @@
 // @zm/blocks/library: the design library's pieces. Client pages get them through the blocks in blocks/ (welcome_hero,
 // kpi_strip, case_search, case_chart), which load them lazily; the rest wait for a block. What each piece is for, where
-// it goes and what may be set: library.json (settings checked by library.schema.json).
+// it goes and what may be set: library.json (settings checked by library.schema.json). The platform's own sign-up page is
+// @zm/blocks/signup, apart: no client page has it.
 export { Board } from "./Board";
 export { SiteCard, SiteCards } from "./cards/SiteCard";
 export { mainAction, TASK_ACTIONS, TaskButton, TaskCard, TaskCards, TaskList, TaskMenu, TaskRow, type Task, type TaskAction } from "./cards/tasks";
