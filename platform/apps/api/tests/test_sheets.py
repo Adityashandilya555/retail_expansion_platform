@@ -1,8 +1,11 @@
 """S3-59: the sheet reader — .xlsx and .csv, cell types, Indian numbers, day-first dates, and
 header matching."""
 
+import csv
 import io
 import json
+import re
+import zipfile
 from datetime import date, datetime
 from pathlib import Path
 
@@ -78,6 +81,85 @@ def test_limits(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sheets, "MAX_BYTES", 3)
     with pytest.raises(sheets.SheetError, match="over"):
         sheets.read("x.csv", b"a\n1\n")
+
+
+SMALL = xlsx([["Site", "Rent"], ["A", 1], [None], [None], ["B", 2]])
+
+
+def refused(name: str, data: bytes) -> str:
+    with pytest.raises(sheets.SheetError) as why:
+        sheets.read(name, data)
+    return str(why.value)
+
+
+def rezipped(data: bytes, how: int = zipfile.ZIP_DEFLATED, **parts: bytes) -> bytes:
+    """The workbook packed another way, with the parts whose name ends in a key replaced."""
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(data)) as old, zipfile.ZipFile(out, "w", how) as new:
+        for name in old.namelist():
+            key = name.rsplit("/", 1)[-1].removesuffix(".xml")
+            new.writestr(name, parts.get(key, old.read(name)))
+    return out.getvalue()
+
+
+def test_an_unpacked_size_over_the_limit_is_refused_before_opening(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue 675."""
+    monkeypatch.setattr("openpyxl.load_workbook", lambda *_, **__: pytest.fail("opened it"))
+    monkeypatch.setattr(sheets, "MAX_UNPACKED", 1000)
+    assert "once opened" in refused("x.xlsx", SMALL)
+
+
+def test_a_part_packed_another_way_is_refused() -> None:
+    assert len(sheets.read("x.xlsx", rezipped(SMALL)).rows) == 2
+    assert refused("x.xlsx", rezipped(SMALL, zipfile.ZIP_BZIP2)) == sheets.NOT_XLSX
+
+
+@pytest.mark.parametrize(("name", "data"), [("x.xlsx", SMALL), ("x.csv", b"a,b\n1,2\n,\n,\n3,4\n")])
+def test_blank_rows_count_as_rows_read(
+    monkeypatch: pytest.MonkeyPatch, name: str, data: bytes
+) -> None:
+    monkeypatch.setattr(sheets, "MAX_LINES", 5)
+    assert len(sheets.read(name, data).rows) == 2
+    monkeypatch.setattr(sheets, "MAX_LINES", 4)
+    assert "blank ones included" in refused(name, data)
+
+
+@pytest.mark.parametrize(("name", "data"), [("x.xlsx", SMALL), ("x.csv", b"a,b\n1,2\n")])
+def test_too_many_columns_too_much_text_and_too_long_a_read_are_refused(
+    monkeypatch: pytest.MonkeyPatch, name: str, data: bytes
+) -> None:
+    for limit, value, said in (
+        ("MAX_COLUMNS", 1, "more than 1 columns"),
+        ("MAX_TEXT", 1, "too much text"),
+        ("MAX_SECONDS", -1.0, "took too long"),
+    ):
+        with monkeypatch.context() as m:
+            m.setattr(sheets, limit, value)
+            assert said in refused(name, data)
+    assert sheets.read(name, data).rows
+
+
+def test_a_csv_that_cant_be_read_says_why(monkeypatch: pytest.MonkeyPatch) -> None:
+    long = b"a\n" + b"x" * (csv.field_size_limit() + 1)
+    assert "save it again" in refused("x.csv", long)
+    monkeypatch.setattr(sheets, "MAX_LINE", 10)
+    assert "line of the file is too long" in refused("x.csv", b"a\n" + b"x" * 11)
+
+
+@pytest.mark.parametrize("part", ["workbook", "sheet1", "[Content_Types]"])
+def test_a_broken_workbook_is_a_sheet_error(part: str) -> None:
+    broken = rezipped(SMALL, **{part: b"<worksheet><sheetData><row><c"})
+    assert refused("x.xlsx", broken) == sheets.NOT_XLSX
+
+
+def test_a_wrong_stated_area_still_imports() -> None:
+    with zipfile.ZipFile(io.BytesIO(SMALL)) as book:
+        found = book.read("xl/worksheets/sheet1.xml")
+    wide = re.sub(rb'<dimension ref="[^"]*"', b'<dimension ref="A1:XFD1048576"', found)
+    assert wide != found
+    assert sheets.read("x.xlsx", rezipped(SMALL, sheet1=wide)) == sheets.read("x.xlsx", SMALL)
 
 
 @pytest.mark.parametrize(
