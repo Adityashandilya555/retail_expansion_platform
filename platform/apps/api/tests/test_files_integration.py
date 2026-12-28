@@ -282,6 +282,31 @@ def test_a_start_upload_is_keyed_by_user_and_claimed_by_its_case(world: World, c
     assert [(f["field"], f["version"], f["name"]) for f in listed] == [("site_plan", 1, "plan.pdf")]
 
 
+def test_a_comment_takes_only_its_own_uploads(world: World, case: dict) -> None:
+    """Issue 676: an upload made for a form never joins a case through a comment."""
+    path = f"/app/cases/{case['code']}"
+
+    def comment(user: str, file_id: str) -> httpx.Response:
+        body = {"body": "See this", "file_ids": [file_id]}
+        return world.http.post(f"{path}/comments", json=body, headers=world.auth(user))
+
+    before = world.get("legal1", f"{path}/files")
+    for user, slot in (
+        ("bd1", {"flow": "store_launch", "field": "site_plan"}),
+        ("legal1", {"task_id": case["task"], "field": "dd_report"}),
+    ):
+        file_id, confirmed = upload(world, user, "other.pdf", pdf(1024), **slot)
+        assert confirmed.status_code == 200, confirmed.text
+        refused = comment(user, file_id)
+        assert refused.status_code == 422, refused.text
+        assert [e["path"] for e in refused.json()["errors"]] == ["file_ids.0"]
+    file_id, _ = upload(world, "legal1", "note.pdf", pdf(1024), case=case["code"], field="x")
+    posted = comment("legal1", file_id)
+    assert posted.status_code == 201, posted.text
+    assert [f["name"] for f in posted.json()["files"]] == ["note.pdf"]
+    assert world.get("legal1", f"{path}/files") == before
+
+
 def test_a_start_retried_with_its_key_after_its_upload_was_claimed_is_the_same_case(
     world: World,
 ) -> None:

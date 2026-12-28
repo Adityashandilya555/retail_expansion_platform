@@ -3672,7 +3672,7 @@
           },
           "file_ids": {
             "default": [],
-            "description": "Confirmed uploads of yours (at most 20), attached to the comment.",
+            "description": "Confirmed uploads of yours for a comment on this case (`POST /app/files/upload` with\n`case`; at most 20), attached to the comment.",
             "items": {
               "format": "uuid",
               "type": "string"
