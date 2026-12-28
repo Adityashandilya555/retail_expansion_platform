@@ -119,11 +119,15 @@ class RateLimit:
         if key not in self._hits:
             while self._hits and self._idle(next(iter(self._hits.values())), now):
                 self._hits.popitem(last=False)
-        if key in self._hits or len(self._hits) < self.MAX_KEYS:
+        slot = hash(key) % self.SHARED
+        if slot in self._shared and self._idle(self._shared[slot], now):
+            del self._shared[slot]
+        # a shared count goes on until its window ends, also once there is room again
+        if key in self._hits or (len(self._hits) < self.MAX_KEYS and slot not in self._shared):
             hits = self._hits.setdefault(key, deque())
             self._hits.move_to_end(key)
         else:
-            hits = self._shared.setdefault(hash(key) % self.SHARED, deque())
+            hits = self._shared.setdefault(slot, deque())
         while hits and now - hits[0] >= self._window:
             hits.popleft()
         if len(hits) >= self._limit:
