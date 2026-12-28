@@ -360,7 +360,7 @@ def test_props_of_any_registered_version_pass(
     ui = copy.deepcopy(catalogue.load())
     v1 = ui["blocks"]["task_inbox"]["1"]
     props = {**v1["props"], "properties": {"audience": {"enum": ["me"]}}}
-    ui["blocks"]["task_inbox"]["2"] = {**v1, "version": 2, "props": props}
+    ui["blocks"]["task_inbox"] = {"1": v1, "2": {**v1, "version": 2, "props": props}}
     monkeypatch.setattr(catalogue, "load", lambda: ui)
     home = {
         "key": "home",

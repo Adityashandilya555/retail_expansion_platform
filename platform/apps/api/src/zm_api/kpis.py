@@ -44,6 +44,8 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from zm_api import approvals, pauses, tasks, workdays
 from zm_api.pauses import Pause, paused
 from zm_schema import audience
+from zm_schema.blocks import steps_in
+from zm_schema.locale import plural_label
 from zm_schema.models import Calendar
 
 Unit = Literal["count", "days", "number", "currency", "percent"]
@@ -191,7 +193,13 @@ class Value:
     stages: list[StageValue] = field(default_factory=list)
     groups: list[GroupValue] = field(default_factory=list)
     cases: frozenset[str] | None = None
-    """The codes it counts; None for a duration."""
+    """The codes it counts, or for a duration those it is measured over."""
+    counted: int = 0
+    """How many cases that is: with none, a duration's 0 is no figure at all."""
+    planned: int | None = None
+    """How many its `plan` puts in the period by now; None without a `plan`."""
+    definition: str = ""
+    """What it measures, in a sentence (`definition`)."""
     field_unit: str | None = None
     flow: str | None = None
     scope: str = "mine"
@@ -370,11 +378,11 @@ def _open_at(c: CaseSpan, t: datetime, away: Iterable[Pause] = ()) -> bool:
 
 
 def reads(kpis: Iterable[Mapping[str, Any]]) -> set[str]:
-    """The fields the KPIs read: what they add up, and the select fields they are split by or
-    narrowed to."""
+    """The fields the KPIs read: what they add up, the planned dates, and the select fields they
+    are split by or narrowed to."""
     kpis = list(kpis)
     picks = [k.get(name) for k in kpis for name in ("by", "where")]
-    return {k["field"] for k in kpis if k.get("field")} | {
+    return {k[name] for k in kpis for name in ("field", "plan") if k.get(name)} | {
         p["field"] for p in picks if isinstance(p, Mapping)
     }
 
@@ -522,26 +530,126 @@ def measure(
             return found
         to = kpi.get("to") or kpi.get("from")
         return found + sum(d.n for d in ix.deleted if d.stage == to and lo <= d.at < hi)
-    if kind == "duration":
-        if not (kpi.get("from") and kpi.get("to")):
-            return 0
-        spans = []
+    spans = [took for _, took in _spans(kpi, ix, lo, hi, stage, known)]
+    return _stat(spans, kpi.get("stat", "median"))
+
+
+def _spans(
+    kpi: Mapping[str, Any],
+    ix: _Index,
+    lo: datetime,
+    hi: datetime,
+    stage: str | None,
+    known: Collection[str],
+) -> list[tuple[str, float]]:
+    """What a duration sums up: (case, seconds) for each it measured in [lo, hi)."""
+    if kpi["type"] == "duration":
+        out = []
         for (case, s), t in ix.reached.items():
-            if s != kpi["to"] or not lo <= t < hi:
+            if not kpi.get("from") or s != kpi.get("to") or not lo <= t < hi:
                 continue
             since = ix.began.get((case, kpi["from"]))
             if since is not None and since <= t:
-                spans.append(ix.ran(case, since, t).total_seconds())
-        return _stat(spans, kpi.get("stat", "median"))
-    spans = [  # stage_duration
-        ix.ran(r.case, r.started_at, r.ended_at).total_seconds()
+                out.append((case, ix.ran(case, since, t).total_seconds()))
+        return out
+    return [  # stage_duration
+        (r.case, ix.ran(r.case, r.started_at, r.ended_at).total_seconds())
         for r in ix.runs
         if r.end_state in _ENDED
         and r.ended_at is not None
         and lo <= r.ended_at < hi
         and (r.stage == stage if stage is not None else r.stage in known)
     ]
-    return _stat(spans, kpi.get("stat", "median"))
+
+
+def _planned(kpi: Mapping[str, Any], ix: _Index, lo: date, now: datetime, today: date) -> int:
+    """How many cases the KPI's `plan` date, as it is now, puts from `lo` to `today`: of those its
+    `where` leaves, whatever became of them."""
+    where = kpi.get("where")
+    due = {c.case: ix.filled(c.case, kpi["plan"], now) for c in ix.cases}
+    return sum(
+        1
+        for case, day in due.items()
+        # an ISO date reads in order as text
+        if isinstance(day, str)
+        and lo.isoformat() <= day[:10] <= today.isoformat()
+        and (not where or ix.filled(case, where["field"], now) == where["value"])
+    )
+
+
+_PERIODS = {"1m": "this month", "1w": "this week"}
+
+
+def definition(workflow: Mapping[str, Any], kpi: Mapping[str, Any], range_: str = "12m") -> str:
+    """What the KPI measures, in a sentence written from what it is computed by, so it can't say
+    anything else: "Median days from LOI starting to Launch finishing, over the sites that finished
+    Launch in the last 12 months." """
+    flows = [f for f in workflow["flows"] if kpi.get("flow") in (None, f["key"])]
+    many = plural_label(flows[0]) if len(flows) == 1 else "Cases"
+    noun = many.lower()
+    stages = {s["key"]: s["name"] for s in stage_list(workflow, kpi.get("flow"))}
+    fields = workflow.get("fields", {})
+    label = {k: f["label"] for k, f in fields.items()}
+    n, unit = parse_range(kpi.get("range") or range_)
+    when = _PERIODS.get(f"{n}{unit}") or f"in the last {n} {'months' if unit == 'm' else 'weeks'}"
+    stat = "Average" if kpi.get("stat") == "mean" else "Median"
+    kind = kpi["type"]
+    to = kpi.get("to") or (kpi.get("from") if kind == "count" else None)
+    end = stages.get(to or "", to)
+    done = f"{noun} that finished {end} {when}"
+    if kind == "duration":
+        start = stages.get(kpi.get("from") or "", kpi.get("from"))
+        took = f"{end} took" if to == kpi.get("from") else f"from {start} starting to {end} ending"
+        said = f"{stat} days {took}, over the {done}"
+    elif kind == "stage_duration":
+        said = f"{stat} days a stage took, over the stages that ended {when}"
+    elif kind in AMOUNTS:
+        what = label.get(kpi["field"], kpi["field"])
+        said = f"{what}, {'added up' if kind == 'sum' else 'averaged'} over the "
+        said += done if to else f"open {noun}"
+    elif kind == "overdue":
+        said = f"Open {noun} that have been in a stage longer than its target"
+    elif kind == "open":
+        said = f"{many} open now"
+    elif kind in ENDINGS:
+        said = f"{many} {kind} {when}"
+    else:
+        said = f"{many} that finished {end} {when}"
+    only = []
+    if status := kpi.get("status"):
+        statuses = {s["key"]: s["label"] for f in flows for s in f.get("statuses") or []}
+        named = {d["key"]: d["name"] for d in workflow.get("org", {}).get("departments", [])}
+        of = kpi.get("status_of")
+        whose = f"{named.get(of, of)}'s status" if of else "the status"
+        only.append(f"{whose} is {statuses.get(status, status)}")
+    if reason := kpi.get("reason"):
+        only.append(f"the reason is {_reasons(workflow, kpi.get('flow')).get(reason, reason)}")
+    if where := kpi.get("where"):
+        options = fields.get(where["field"], {}).get("options") or []
+        value = next((o["label"] for o in options if o["id"] == where["value"]), where["value"])
+        only.append(f"{label.get(where['field'], where['field'])} is {value}")
+    if only:
+        said += f", only where {' and '.join(only)}"
+    if plan := kpi.get("plan"):
+        said += f", against those whose {label.get(plan, plan)} fell in the same time"
+    return f"{said}."
+
+
+def _reasons(workflow: Mapping[str, Any], flow: str | None) -> dict[str, str]:
+    """Each reason a decision of the flow (any flow when None) may be given, by id: its label."""
+    steps = (
+        t
+        for f in tasks.flat_flows(workflow)
+        if flow in (None, f["key"])
+        for s in f["stages"]
+        for t in steps_in(s["tasks"])
+    )
+    return {
+        r["id"]: r["label"]
+        for t in steps
+        for given in (t.get("approval") or {}, *(t.get("outcomes") or []))
+        for r in given.get("reject_reasons") or []
+    }
 
 
 def stage_list(workflow: Mapping[str, Any], flow: str | None) -> list[dict[str, Any]]:
@@ -593,6 +701,8 @@ def compute(
             ]
         fd = workflow.get("fields", {}).get(k.get("field") or "", {})
         cases = _cases(k, ix, start, now, sla) if k["type"] in CASES else None
+        counted = {c for c, _ in _spans(k, ix, start, now, None, known)} if cases is None else cases
+        today = now.astimezone(tz).date()
         by_stage = []
         if k["type"] == "stage_duration":
             by_stage = [
@@ -612,7 +722,12 @@ def compute(
                 series=series,
                 stages=by_stage,
                 groups=split(workflow, k, ix, cases, now) if k.get("by") and cases else [],
-                cases=None if cases is None else frozenset(cases),
+                cases=frozenset(counted),
+                counted=len(counted),
+                planned=_planned(k, ix, start.astimezone(tz).date(), now, today)
+                if k.get("plan")
+                else None,
+                definition=definition(workflow, k, range_),
             )
         )
     return out

@@ -25,7 +25,10 @@ def person(admin: bool = False, held: set[str] | None = None, **levels: int) -> 
 
 
 def doc(**controls: Any) -> dict[str, Any]:
-    return {"fields": {}, "flows": [{"key": "f", "stages": [], "controls": controls}]}
+    return {
+        "fields": {},
+        "flows": [{"key": "f", "case_label": "Site", "stages": [], "controls": controls}],
+    }
 
 
 @pytest.mark.parametrize("workflow", [doc(), {"flows": [{"key": "f"}]}, {"flows": []}])

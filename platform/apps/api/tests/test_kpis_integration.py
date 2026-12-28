@@ -240,8 +240,9 @@ def test_a_sum_reads_each_open_cases_latest_amount(seeded: dict[str, uuid.UUID])
     assert "secret" not in {field for _, field in facts.values}  # no KPI reads it
     codes = {c for c, _ in facts.values if c.startswith("KPI-")}
     statuses = [{"key": "signed", "label": "Signed"}]
-    wf = {"flows": [{"key": "site", "stages": [], "statuses": statuses}]}
-    wf["fields"] = {"token": {"type": "currency"}}  # type: ignore[assignment]
+    flow = {"key": "site", "case_label": "Site", "stages": [], "statuses": statuses}
+    wf = {"flows": [flow]}
+    wf["fields"] = {"token": {"type": "currency", "label": "Token"}}  # type: ignore[assignment]
     kpi = {"key": "t", "label": "T", "type": "sum", "field": "token", "by": "status"}
     now = datetime.now(UTC)
     [out] = kpis.compute(wf, [kpi], facts.only(codes), now)

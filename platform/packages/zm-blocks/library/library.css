@@ -42,7 +42,8 @@
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 16.5rem), 1fr));
 }
 /* a task says less than a site: three fit beside a side column */
-.zl-cards[data-of="tasks"] {
+.zl-cards[data-of="tasks"],
+.zl-cards[data-of="work"] {
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 14.25rem), 1fr));
 }
 .zl-cards > li {
@@ -570,6 +571,42 @@ button.zl-row {
 }
 .zl-site-art + .zl-site-in {
   gap: 0.5rem;
+}
+/* what to do on one case: a photo strip, the case, and a line per task */
+.zl-work .zl-site-art {
+  height: 5.5rem;
+}
+.zl-work-tasks {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.zl-work-tasks a {
+  display: grid;
+  gap: 0.15rem;
+  padding: 0.55rem 0;
+  border-top: 1px solid var(--zk-line);
+  color: inherit;
+  text-decoration: none;
+}
+.zl-work-tasks strong {
+  font-weight: 600;
+}
+.zl-work-tasks small {
+  color: var(--zk-quiet);
+  font-size: var(--mantine-font-size-sm);
+}
+.zl-work-tasks a:hover strong,
+.zl-work-all:hover {
+  text-decoration: underline;
+}
+.zl-work-all {
+  margin-top: auto;
+  padding-top: 0.25rem;
+  color: var(--zk-quiet);
+  font-size: var(--mantine-font-size-sm);
+  text-decoration: none;
 }
 .zl-pairs {
   display: grid;

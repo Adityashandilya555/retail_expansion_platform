@@ -11,8 +11,8 @@ export default function DesignedCard({ metric: m, noun, card, tone = "plain", ac
   const series = (m.series ?? []).filter((n) => n !== null).length > 1 ? m.series : undefined;
   const groups = m.groups?.map((g) => ({ key: g.key ?? "", label: g.label, value: g.value }));
   const has: Record<KpiNeed, boolean> = { of: !!of, series: !!series, groups: !!groups?.length };
-  // a drawing without its figures would show something that isn't so: then the plain card
-  if (!template || (value !== undefined && !template.needs.every((n) => has[n]))) return <MetricCard metric={m} icon on={on} />;
+  // a drawing without its figures would show something that isn't so: then the plain card (with no figure at all, nothing is drawn)
+  if (!template || (value != null && !template.needs.every((n) => has[n]))) return <MetricCard metric={m} icon on={on} />;
   const top = groups?.[0];
   return (
     <KpiCard
@@ -20,7 +20,7 @@ export default function DesignedCard({ metric: m, noun, card, tone = "plain", ac
       data={value === undefined ? undefined : { value, of, series, groups }}
       label={m.label}
       // the template's own words are about its sample ("Being worked on right now"): these are about the figure
-      caption={of ? `Of ${of}${m.plus ? "+" : ""} ${m.tile.kind === "done" ? "" : "open "}${noun}` : top ? `Most: ${top.label}` : ""}
+      caption={m.note ? m.note : of ? `Of ${of}${m.plus ? "+" : ""} ${m.tile.kind === "done" ? "" : "open "}${noun}` : top ? `Most: ${top.label}` : ""}
       period={[m.wide, m.plus && "At least"].filter(Boolean).join(", ")}
       unit={(value != null && wordOf(value, m.unit, m.fieldUnit)) || ""}
       format={written(value ?? 0, m.unit)}

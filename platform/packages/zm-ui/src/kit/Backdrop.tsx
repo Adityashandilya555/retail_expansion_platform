@@ -4,12 +4,11 @@
 // colour; wide ones (rays, rings, squares) in its wash, which words read on however many lie over each other.
 import { useMantineTheme } from "@mantine/core";
 import { useEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
+import { useAppBackdrop, type BackdropKind, type DitherPattern } from "../backdrop";
 import { motionOff, useMotionLevel } from "../motion";
-import { type DitherPattern, ditherShade, DOT_MOST, dotAt, noise } from "./dither";
+import { ditherShade, DOT_MOST, dotAt, noise } from "./dither";
 import { useGround } from "./Ground";
 
-export const BACKDROPS = ["flickering_grid", "dither", "light_rays", "ripple", "animated_grid", "interactive_grid"] as const;
-export type BackdropKind = (typeof BACKDROPS)[number];
 export type BackdropSettings = { kind: BackdropKind; /** `dither` only: what its dots show. */ pattern?: DitherPattern; strength?: "soft" | "medium" | "strong"; size?: "small" | "medium" | "large"; speed?: "still" | "slow" | "lively" };
 
 const STRENGTH = { soft: 0.6, medium: 1, strong: 1.5 };
@@ -184,8 +183,10 @@ function InteractiveGrid({ size, speed, still }: Draw) {
       const id = `${x}.${y}`;
       setLit((all) => (all.at(-1)?.id === id ? all : [...all.filter((s) => s.id !== id), { id, x, y }].slice(-TRAIL)));
     };
+    // on the window: behind a whole page, the pointer is always over something in front of it
     const move = (e: globalThis.PointerEvent) => {
       const box = ground.getBoundingClientRect();
+      if (e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom) return;
       [col, row, touched] = [Math.floor((e.clientX - box.left) / cell), Math.floor((e.clientY - box.top) / cell), performance.now()];
       light();
     };
@@ -202,10 +203,10 @@ function InteractiveGrid({ size, speed, still }: Draw) {
       light();
     };
     const timer = setInterval(wander, 210 / Math.max(speed, 0.1));
-    ground.addEventListener("pointermove", move);
+    window.addEventListener("pointermove", move);
     return () => {
       clearInterval(timer);
-      ground.removeEventListener("pointermove", move);
+      window.removeEventListener("pointermove", move);
     };
   }, [size, speed, still]);
   return (
@@ -220,7 +221,12 @@ function InteractiveGrid({ size, speed, still }: Draw) {
 
 const DRAW = { flickering_grid: FlickeringGrid, dither: Dither, light_rays: LightRays, ripple: Ripple, animated_grid: AnimatedGrid, interactive_grid: InteractiveGrid };
 
-export function Backdrop({ kind, pattern = "dunes", strength = "medium", size = "medium", speed = "slow" }: BackdropSettings) {
+/** A piece's own moving background; nothing while the app has one behind every page. */
+export function Backdrop(settings: BackdropSettings) {
+  return useAppBackdrop() ? null : <Drawn {...settings} />;
+}
+
+function Drawn({ kind, pattern = "dunes", strength = "medium", size = "medium", speed = "slow" }: BackdropSettings) {
   const level = useMotionLevel();
   const ref = useRef<HTMLDivElement>(null);
   const seen = useSeen(ref);

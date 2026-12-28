@@ -1,4 +1,4 @@
-import { Alert, Code, Text } from "@mantine/core";
+import { Alert, Button, Code, Group, Text } from "@mantine/core";
 import { ajv } from "@zm/forms";
 import { Component, useEffect, type CSSProperties, type ReactNode } from "react";
 import { blocks, layouts, type AppUi, type BlockRef, type BlockRegistry, type LayoutManifest, type UiPage } from "./registry";
@@ -32,11 +32,20 @@ export function casePageFor(pages: readonly UiPage[], flow: string): UiPage {
   return found && placed ? found : defaultCasePage(flow);
 }
 
-/** Visible stand-in for anything the shell can't draw; the rest of the page keeps working. */
-function Placeholder({ name, problem }: { name: string; problem: string }) {
+/** Visible stand-in for anything the shell can't draw; the rest of the page keeps working. `outdated`: Publish checks every
+ * page, so what this build doesn't know comes from a newer one (a tab left open over an update). */
+function Placeholder({ name, problem, outdated = false }: { name: string; problem: string; outdated?: boolean }) {
   return (
     <Alert variant="outline" color="gray" title="This part of the page can't be shown">
-      <Text size="sm">
+      {outdated && (
+        <Group gap="sm" mb="xs">
+          <Text size="sm">The app was probably updated after you opened it here.</Text>
+          <Button variant="light" size="compact-sm" onClick={() => window.location.reload()}>
+            Reload
+          </Button>
+        </Group>
+      )}
+      <Text size={outdated ? "xs" : "sm"} c={outdated ? "dimmed" : undefined}>
         <Code>{name}</Code>: {problem}
       </Text>
     </Alert>
@@ -76,7 +85,7 @@ function Slot({ at, region, index, page, ui, registry }: { at: BlockRef; region:
     if (problem) console.error(`[zm-blocks] page "${page.key}", region "${region.key}", ${at.block}: ${problem}`);
   }, [problem, page.key, region.key, at.block]);
 
-  if (!entry || problem) return <Placeholder name={at.block} problem={problem ?? ""} />;
+  if (!entry || problem) return <Placeholder name={at.block} problem={problem ?? ""} outdated={!entry} />;
   return <entry.Block props={at.props} ui={ui} page={page} />;
 }
 

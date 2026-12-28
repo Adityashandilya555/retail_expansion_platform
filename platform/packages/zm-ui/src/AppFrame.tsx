@@ -1,12 +1,18 @@
 import { ActionIcon, AppShell, Avatar, Box, Group, Indicator, Menu, NavLink, Text, Tooltip, UnstyledButton, useMantineTheme, VisuallyHidden } from "@mantine/core";
 import { useLocalStorage } from "@mantine/hooks";
 import { PanelLeftClose, PanelLeftOpen, type LucideIcon } from "lucide-react";
-import type { ReactNode } from "react";
+import { lazy, Suspense, type CSSProperties, type ReactNode } from "react";
 import { AppearanceMenu } from "./AppearanceMenu";
+import { useAppBackdrop } from "./backdrop";
 import { BrandMark, type BrandLook } from "./Monogram";
 import { useViewTransition } from "./motion";
 import { CountPill } from "./StatusPill";
 import { lookHasMenu } from "./theme";
+
+// the design library's moving backgrounds load only once one is on
+const AppBackdrop = lazy(() => import("./AppBackdrop"));
+/** Over one, quiet text is a step stronger: it sits on the background's own colour. */
+const OVER_BACKDROP = { isolation: "isolate", "--mantine-color-dimmed": "light-dark(var(--mantine-color-gray-7), var(--mantine-color-dark-1))" } as CSSProperties;
 
 export type NavItem = { key: string; label: string; icon?: LucideIcon; badge?: number };
 
@@ -49,6 +55,7 @@ export function AppFrame({
   const transition = useViewTransition();
   const theme = useMantineTheme();
   const { primaryColor } = theme;
+  const backdrop = useAppBackdrop();
 
   return (
     // ponytail: breakpoint 0 keeps the rail on phones too; add an overlay drawer if 72 px proves too wide at 375 px.
@@ -122,7 +129,14 @@ export function AppFrame({
       </AppShell.Navbar>
 
       {/* the look's page canvas: its colour and pattern (looks.css, S3-38) */}
-      <AppShell.Main className="zm-canvas">{children}</AppShell.Main>
+      <AppShell.Main className="zm-canvas" style={backdrop ? OVER_BACKDROP : undefined}>
+        {backdrop && (
+          <Suspense fallback={null}>
+            <AppBackdrop {...backdrop} />
+          </Suspense>
+        )}
+        {children}
+      </AppShell.Main>
     </AppShell>
   );
 }

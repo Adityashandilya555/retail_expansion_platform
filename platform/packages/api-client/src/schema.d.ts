@@ -2010,6 +2010,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/app/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Search
+         * @description The cases that hold every word of `q` in their name or a code, the people in their name, and
+         *     the documents in theirs, what they are, or the name or a code of their case: the latest first.
+         *     Under a preview token: none, its cases are made up.
+         */
+        get: operations["search_app_search_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/app/tasks": {
         parameters: {
             query?: never;
@@ -3706,7 +3728,8 @@ export interface paths {
         head?: never;
         /**
          * Set Theme
-         * @description The client's theme preset and default accent (D19); only the keys sent change.
+         * @description The client's theme preset, default accent (D19) and default background (D19c); only the keys
+         *     sent change.
          */
         patch: operations["set_theme_owner_clients__client_id__draft_theme_patch"];
         trace?: never;
@@ -5047,6 +5070,37 @@ export interface components {
              * Format: date
              */
             starts_on: string;
+        };
+        /**
+         * Backdrop
+         * @description A moving background and how it is drawn, by the design library's names (D19b, D19c).
+         */
+        Backdrop: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "flickering_grid" | "dither" | "light_rays" | "ripple" | "animated_grid" | "interactive_grid";
+            /**
+             * Scene
+             * @description `dither` only: what its dots show; null: dunes. Those from sunset on are pictures.
+             */
+            scene?: ("dunes" | "waves" | "clouds" | "ridgeline" | "contour" | "glow" | "aurora" | "horizon" | "veil" | "sunset" | "planet" | "moonrise" | "orbit" | "meridian" | "eclipse" | "corona" | "orb") | null;
+            /**
+             * Size
+             * @description Null: large.
+             */
+            size?: ("small" | "medium" | "large") | null;
+            /**
+             * Speed
+             * @description Null: slow.
+             */
+            speed?: ("still" | "slow" | "lively") | null;
+            /**
+             * Strength
+             * @description Null: medium.
+             */
+            strength?: ("soft" | "medium" | "strong") | null;
         };
         /** BatchOut */
         BatchOut: {
@@ -7315,6 +7369,81 @@ export interface components {
                 [key: string]: unknown;
             };
         };
+        /** FoundCase */
+        FoundCase: {
+            /**
+             * At
+             * Format: date-time
+             * @description When it started.
+             */
+            at: string;
+            /** Business Code */
+            business_code?: string | null;
+            /** Code */
+            code: string;
+            /** Flow */
+            flow: string;
+            /**
+             * Title
+             * @description Its name, as far as the user may see it.
+             */
+            title?: string | null;
+        };
+        /** FoundDocument */
+        FoundDocument: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /**
+             * Business Code
+             * @description Its case's.
+             */
+            business_code?: string | null;
+            /** Case Code */
+            case_code: string;
+            /** Case Title */
+            case_title?: string | null;
+            /**
+             * Id
+             * Format: uuid
+             * @description The file's (`GET /app/files/{id}/download`).
+             */
+            id: string;
+            /**
+             * Label
+             * @description What it is: its field's label, e.g. "Signed LOI".
+             */
+            label: string;
+            /**
+             * Name
+             * @description The file's name.
+             */
+            name: string;
+        };
+        /** FoundPerson */
+        FoundPerson: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /**
+             * Case Code
+             * @description The case of theirs, of those the user may see, that they worked on last.
+             */
+            case_code: string;
+            /** Case Title */
+            case_title?: string | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
+        };
         /** FromReleaseOut */
         FromReleaseOut: {
             /** Cases */
@@ -7862,10 +7991,24 @@ export interface components {
         KpiValue: {
             /**
              * Cases
-             * @description With `?cases=true`: the codes of the cases it counts that the user may see, for a list of
-             *     them; null for a duration.
+             * @description With `?cases=true`: the codes of the cases it counts, or for a duration is measured over,
+             *     that the user may see, for a list of them.
              */
             cases?: string[] | null;
+            /**
+             * Counted
+             * @description How many cases it is worked out over. With none a duration has nothing to measure: its 0 is
+             *     no figure.
+             * @default 0
+             */
+            counted: number;
+            /**
+             * Definition
+             * @description What it measures and over which period, in a sentence, e.g. "Sites that finished Launch in
+             *     the last 12 months.".
+             * @default
+             */
+            definition: string;
             /**
              * Departments
              * @description `department` view: the names of the user's departments it is counted over.
@@ -7899,6 +8042,12 @@ export interface components {
              * @default 0
              */
             others: number;
+            /**
+             * Planned
+             * @description How many cases its `plan` date puts in the period by now (openings against plan); null
+             *     without one.
+             */
+            planned?: number | null;
             /**
              * Previous
              * @description The same over the period before, of the same length: the months (or weeks) before the
@@ -9080,6 +9229,8 @@ export interface components {
         Preferences: {
             /** Accent */
             accent?: string | null;
+            /** Backdrop */
+            backdrop?: components["schemas"]["Backdrop"] | "none" | null;
             /** Color Scheme */
             color_scheme?: ("light" | "dark" | "auto") | null;
             /** Email Notifications */
@@ -9092,6 +9243,8 @@ export interface components {
         PreferencesIn: {
             /** Accent */
             accent?: string | null;
+            /** Backdrop */
+            backdrop?: components["schemas"]["Backdrop"] | "none" | null;
             /** Color Scheme */
             color_scheme?: ("light" | "dark" | "auto") | null;
             /** Email Notifications */
@@ -10058,6 +10211,15 @@ export interface components {
             /** By Name */
             by_name: string;
         };
+        /** SearchOut */
+        SearchOut: {
+            /** Cases */
+            cases: components["schemas"]["FoundCase"][];
+            /** Documents */
+            documents: components["schemas"]["FoundDocument"][];
+            /** People */
+            people: components["schemas"]["FoundPerson"][];
+        };
         /** SecretIn */
         SecretIn: {
             /**
@@ -10833,6 +10995,12 @@ export interface components {
              */
             created: string;
             /**
+             * Decision
+             * @description It is a decision: an approval, or a step with two buttons or more to pick from.
+             * @default false
+             */
+            decision: boolean;
+            /**
              * Due
              * @description When the task is due (its SLA); null without one.
              */
@@ -10866,6 +11034,12 @@ export interface components {
             kind: "step" | "missing_details";
             /** Name */
             name: string;
+            /**
+             * On Hold
+             * @description Its case is on hold: the step can't be submitted until it resumes.
+             * @default false
+             */
+            on_hold: boolean;
             /**
              * Priority
              * @description 25 low, 50 normal, 75 high, 100 urgent: the step's own, else its case's (issue 558).
@@ -10917,6 +11091,12 @@ export interface components {
              */
             created: string;
             /**
+             * Decision
+             * @description It is a decision: an approval, or a step with two buttons or more to pick from.
+             * @default false
+             */
+            decision: boolean;
+            /**
              * Due
              * @description When the task is due (its SLA); null without one.
              */
@@ -10950,6 +11130,12 @@ export interface components {
             kind: "step" | "missing_details";
             /** Name */
             name: string;
+            /**
+             * On Hold
+             * @description Its case is on hold: the step can't be submitted until it resumes.
+             * @default false
+             */
+            on_hold: boolean;
             /**
              * Priority
              * @description 25 low, 50 normal, 75 high, 100 urgent: the step's own, else its case's (issue 558).
@@ -11020,6 +11206,8 @@ export interface components {
              * @description The client's default accent; null = the preset's own.
              */
             accent?: string | null;
+            /** @description The moving background behind every page (D19c); null = none. */
+            backdrop?: components["schemas"]["Backdrop"] | null;
             /**
              * Theme
              * @description Theme preset key (D19), checked as the draft's `apps.theme`.
@@ -11082,6 +11270,7 @@ export interface components {
         UiClient: {
             /** Accent */
             accent: string | null;
+            backdrop?: components["schemas"]["Backdrop"] | null;
             brand?: components["schemas"]["BrandOut"] | null;
             /** Name */
             name: string;
@@ -15182,6 +15371,38 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    search_app_search_get: {
+        parameters: {
+            query: {
+                q: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SearchOut"];
+                };
             };
             /** @description Problem details (RFC 9457) */
             default: {

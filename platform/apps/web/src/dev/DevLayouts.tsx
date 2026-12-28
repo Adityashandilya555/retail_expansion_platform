@@ -130,9 +130,9 @@ function demoApi() {
 /** `?preset=warm&accent=teal` draws the page in another preset and accent (the design QA suite, #59,
  * walks them all). */
 const asked = new URLSearchParams(window.location.search);
-/** `?new=sites` opens the new look on one of its pages. */
+/** `?new=sites` opens the new look on one of its pages; `&kind=dither&scene=waves&speed=lively` sets its background. */
 const designed = asked.get("new");
-const look = { ...sampleUi.client, ...(asked.get("preset") && { theme: asked.get("preset") }), ...(asked.get("accent") && { accent: asked.get("accent") }) };
+const look = { ...sampleUi.client, ...(designed && { backdrop: { kind: "light_rays", ...Object.fromEntries(asked) } }), ...(asked.get("preset") && { theme: asked.get("preset") }), ...(asked.get("accent") && { accent: asked.get("accent") }) };
 
 /** `look`: a preset and accent other than the URL's (tests draw every preset). */
 export default function DevLayouts({ look: asLook = look }: { look?: ZmClientLook } = {}) {

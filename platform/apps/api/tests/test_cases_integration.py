@@ -418,6 +418,11 @@ def test_scope_own_department_and_all(world: World) -> None:
     assert {a, c} <= set(rows(world, "legal1")) and b not in rows(world, "legal1")
     assert {a, c} <= set(rows(world, "legal2")) and b not in rows(world, "legal2")
     assert {a, b, c} <= set(rows(world, "bd1"))
+    # the search on Home finds the same cases, whatever the level is set to see
+    for user in ("legal1", "legal2", "bd1"):
+        for code in (a, b, c):
+            found = [x["code"] for x in world.get(user, "/app/search", q=code)["cases"]]
+            assert (code in found) == (code in rows(world, user)), (user, code)
     for user in ("legal1", "legal2"):
         hidden = world.http.get(f"/app/cases/{b}", headers=world.auth(user))
         assert hidden.status_code == 404, hidden.text

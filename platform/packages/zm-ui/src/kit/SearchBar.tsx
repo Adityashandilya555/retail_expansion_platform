@@ -20,6 +20,7 @@ export function SearchBar({
   onClear,
   found,
   size = "full",
+  menu = "Filters",
 }: {
   /** What it searches, for assistive tech: "Search the sites". */
   label: string;
@@ -37,6 +38,8 @@ export function SearchBar({
   found?: string;
   /** `full` on a page, `slim` in the top bar, `rail` in a narrow column. */
   size?: "full" | "slim" | "rail";
+  /** What the menu lists, for assistive tech. */
+  menu?: string;
 }) {
   const own = useOwnColours();
   const [open, setOpen] = useState(false);
@@ -137,7 +140,7 @@ export function SearchBar({
         </span>
       )}
       <Beam run={run} />
-      <ul className="zk-menu" role="listbox" id={id} aria-label="Filters" hidden={!shown}>
+      <ul className="zk-menu" role="listbox" id={id} aria-label={menu} hidden={!shown}>
         {shown &&
           options.map((o, i) => (
             <li

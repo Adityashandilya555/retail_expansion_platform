@@ -392,6 +392,17 @@ def test_a_slot_hidden_from_the_users_level_issues_no_url(world: World, case: di
     )
     assert "dd_partner_report" not in {f["field"] for f in world.get("legal1", path)}
     assert world.get("legal2", f"/app/files/{file_id}/download")["url"]  # positive control
+    # nor does the search on Home name it to them; the people of a case they see, it does
+    assert world.get("legal1", "/app/search", q="partner report")["documents"] == []
+    [found] = world.get("legal2", "/app/search", q="report PARTNER")["documents"]
+    assert (found["id"], found["label"], found["case_code"]) == (
+        str(file_id),
+        "Partner report",
+        case["code"],
+    )
+    assert [p["name"] for p in world.get("legal1", "/app/search", q="bd1")["people"]] == ["Bd1"]
+    named = world.get("legal1", "/app/search", q=case["code"].lower())["cases"]
+    assert [(c["code"], c["title"]) for c in named] == [(case["code"], found["case_title"])]
 
 
 def confirmed_value(w: World, user: str, name: str, data: bytes, **slot: str) -> dict[str, Any]:

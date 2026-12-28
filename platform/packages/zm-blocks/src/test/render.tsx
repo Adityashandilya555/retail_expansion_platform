@@ -50,7 +50,7 @@ export function drawPage(
         </BrandImages>
       </BlocksApi>
     </QueryClientProvider>,
-    { scheme },
+    { scheme, client: ui.client },
   );
   return calls;
 }

@@ -1,11 +1,11 @@
 // What kpi_strip's tiles and welcome_hero's metric cards share (S3-40): a tile's default label, a
 // KPI's change against the period before and whose cases it counts, the figures of a set of tiles,
 // and the metric card that draws one.
-import { Box, Group, Paper, Skeleton, Text, ThemeIcon } from "@mantine/core";
+import { Box, Group, Paper, Skeleton, Text, ThemeIcon, UnstyledButton } from "@mantine/core";
 import { unitWord } from "@zm/forms";
 import { formatNum, Num, stageIcon, TONE_COLORS } from "@zm/ui";
 import { ArrowDownRight, ArrowUpRight } from "lucide-react";
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, useState, type ReactNode } from "react";
 import { flowOf, inTableScope, inTile, shortName, tableOf, tableStages, useCases, useKpis, type KpiTile, type KpiValue, type KpiView, type Tile } from "./cases";
 import type { AppUi, UiPage } from "./registry";
 
@@ -24,6 +24,19 @@ export function tileLabel(t: Tile, flow: Flow): string {
     done: at ? `Past ${at}` : "Completed",
   };
   return t.label ?? named[t.kind];
+}
+
+/** What a count tile counts, in a sentence (a KPI says its own: `KpiValue.definition`). */
+export function countsWhat(t: Tile, flow: Flow): string {
+  const at = t.stage && shortName(flow, t.stage);
+  const said = {
+    open_cases: at ? `open in ${at} now` : "open now",
+    in_stage: `in ${at} now`,
+    awaiting_me: at ? `with a task in ${at} waiting for you` : "with a task waiting for you",
+    overdue: `that have been in ${at || "a stage"} longer than its target`,
+    done: at ? `past ${at}` : "that are completed",
+  };
+  return `${flow.case_label_plural} ${said[t.kind]}.`;
 }
 
 /** A change against the period before: "+4" (days: one decimal), which way, and whether that is good news. */
@@ -64,8 +77,14 @@ export type Metric = {
   unit?: KpiValue["unit"];
   /** The unit of a field it adds up, e.g. `sq_ft`. */
   fieldUnit?: string | null;
-  /** The cases a count is part of: the open ones, or all of them for `done`. */
+  /** The cases a count is part of: the open ones, or all of them for `done`; for a KPI with a `plan`, how many were planned. */
   of?: number;
+  /** What there is to say under the figure: "Of 5 planned", or why there is none. */
+  note?: string;
+  /** What it means, in a sentence. */
+  definition?: string;
+  /** The cases a count tile counts (a KPI's come from the API, when they are asked for). */
+  codes?: string[];
   /** The figure per department, status or option (a KPI with `by`, issue 457). */
   groups?: KpiValue["groups"];
   /** Whose cases, when wider than the user's own. */
@@ -104,13 +123,19 @@ export function useMetrics(ui: AppUi, page: UiPage, flowKey: string | undefined,
       if (!isKpi(t)) {
         const own = t.kind === "in_stage" ? flow.stages.find((s) => s.key === t.stage)?.icon : null;
         const whole = t.kind === "done" ? scoped : t.kind === "open_cases" ? undefined : scoped?.filter((c) => c.status === "open");
-        return { tile: t, label: tileLabel(t, flow), value: scoped?.filter((c) => inTile(t, c)).length, of: whole?.length, plus: cases.data?.truncated, icon: own ?? tileIcon(t.kind, flow) };
+        const counted = scoped?.filter((c) => inTile(t, c));
+        return { tile: t, label: tileLabel(t, flow), definition: countsWhat(t, flow), codes: counted?.map((c) => c.code), value: counted?.length, of: whole?.length, plus: cases.data?.truncated, icon: own ?? tileIcon(t.kind, flow) };
       }
       const k = byKey.get(t.kpi);
+      // days over no case at all are no figure, not 0 days
+      const empty = !!k && (k.value === null || (k.unit === "days" && k.counted === 0));
       return {
         tile: t,
         label: t.label ?? k?.label ?? t.kpi,
-        value: k?.value,
+        value: empty ? null : k?.value,
+        of: k?.planned ?? undefined,
+        note: empty ? `No ${noun} to measure` : k?.planned != null ? `Of ${k.planned} planned` : undefined,
+        definition: k?.definition,
         unit: k?.unit,
         fieldUnit: k?.field_unit,
         groups: k?.groups,
@@ -123,6 +148,26 @@ export function useMetrics(ui: AppUi, page: UiPage, flowKey: string | undefined,
     });
   const failed = cases.isError ? cases : kpis.isError ? kpis : null;
   return { metrics, kpis: kpis.data, failed: failed && { retry: () => void failed.refetch() } };
+}
+
+// what a card opens loads on the first click
+const Sources = lazy(() => import("./Sources"));
+
+/** A card that filters nothing opens what is behind its figure: what it means, and the cases it was worked out from. */
+export function OpensSources({ metric, flow, view, children }: { metric: Metric; flow: Flow; view?: KpiView; children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <UnstyledButton h="100%" w="100%" aria-haspopup="dialog" title={metric.definition || undefined} onClick={() => setOpen(true)}>
+        {children}
+      </UnstyledButton>
+      {open && (
+        <Suspense fallback={null}>
+          <Sources metric={metric} flow={flow} view={view} onClose={() => setOpen(false)} />
+        </Suspense>
+      )}
+    </>
+  );
 }
 
 // @mantine/charts and recharts load only when a card has a series to draw (S3-40)
@@ -162,7 +207,7 @@ export const metricCols = (n: number) => ({ base: 1, "300px": Math.min(n, 2), "6
  * value in its title) beside its sparkline, and the change against the period before, coloured by whether it's good
  * news. `icon`: with its icon. `on`: picked (kpi_strip's tiles). All in spans: a tile is a button. */
 export function MetricCard({ metric, icon = false, on = false }: { metric: Metric; icon?: boolean; on?: boolean }) {
-  const { label, value, plus, unit, fieldUnit, groups, wide, delta, series } = metric;
+  const { label, value, plus, unit, fieldUnit, groups, wide, delta, series, note } = metric;
   const Arrow = delta?.up ? ArrowUpRight : ArrowDownRight;
   const late = metric.tile.kind === "overdue" && !!value;
   return (
@@ -210,6 +255,11 @@ export function MetricCard({ metric, icon = false, on = false }: { metric: Metri
           </Box>
         )}
       </Group>
+      {note && (
+        <Text span display="block" size="xs" c="dimmed" mt={4}>
+          {note}
+        </Text>
+      )}
       {delta && (
         <Text span display="block" size="xs" c="dimmed" mt={4}>
           <Text span inherit fw={600} c={delta.good === null ? undefined : `var(--mantine-color-${TINT[`${delta.good}`]}-light-color)`}>

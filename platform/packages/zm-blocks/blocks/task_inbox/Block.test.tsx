@@ -7,7 +7,8 @@ import { expectNoAxeViolations, renderWithZm } from "@zm/ui/test";
 import { MemoryRouter, useLocation } from "react-router";
 import { afterEach, expect, test, vi } from "vitest";
 import { BlocksApi, PageRenderer, type UiPage } from "../../src";
-import { sampleUi } from "../../src/test";
+import { sampleCases, sampleUi } from "../../src/test";
+import { drawPage } from "../../src/test/render";
 
 type TaskItem = components["schemas"]["TaskItem"];
 
@@ -27,6 +28,8 @@ const task = (over: Partial<TaskItem> = {}): TaskItem => ({
   form_key: "zm:dd_checklist",
   priority: 50,
   kind: "step",
+  decision: false,
+  on_hold: false,
   ...over,
 });
 
@@ -345,4 +348,39 @@ test("issue 482: a task's case shows its business code", async () => {
   cleanup();
   draw({ scope: "mine", view: "panel" }); // grouped by case: in the case's heading
   expect((await screen.findByText(/CA-101/, { selector: "span" })).parentElement?.textContent).toMatch(/^MX-\d+ CA-101$/);
+});
+
+test("`view: cards`: a card per site, under Next, Approvals, Blocked and Later", async () => {
+  const [first, second, third] = sampleCases;
+  if (!first || !second || !third) throw new Error("the fixtures have three sites");
+  const day = (n: number) => new Date(Date.now() + n * 86_400_000).toISOString();
+  const tasks = [
+    task({ id: "late", name: "Upload LOI", case_code: first.code, due: day(-2) }),
+    ...["b", "c", "d"].map((id) => task({ id, name: `Step ${id}`, case_code: first.code })),
+    task({ id: "ok", name: "Approve budget", case_code: first.code, decision: true }),
+    task({ id: "gap", name: "Lease end", case_code: first.code, kind: "missing_details" }),
+    task({ id: "held", name: "Visit site", case_code: second.code }),
+    task({ id: "aside", name: "Call landlord", case_code: third.code, follow_up: day(3) }),
+    task({ id: "old", name: "Hand over", case_code: "RF-0007", flow: "refit", on_hold: true }), // no list here has its case
+  ];
+  const cases = sampleCases.map((c) => ({ ...c, on_hold: c.code === second.code }));
+  drawPage({ key: "home", layout: "standard", regions: { main: [{ block: "task_inbox", props: { view: "cards" } }] } }, { routes: { "GET /app/tasks": () => tasks, "GET /app/cases": () => cases, "GET /app/tasks/taken": () => [] } });
+  const tab = (name: string) => screen.findByRole("tab", { name });
+  const links = () => screen.getAllByRole("article").map((a) => within(a).getAllByRole("link").map((l) => l.getAttribute("href")));
+  expect((await tab("Next 1")).getAttribute("aria-selected")).toBe("true");
+  const card = await screen.findByRole("article", { name: `${first.title}, ${first.code}` });
+  expect(card.textContent).toContain("Overdue");
+  expect(card.textContent).toContain("1 more here"); // three lines, then the case
+  expect(links()[0]?.[0]).toBe(`/app/cases/${first.code}?tab=tasks&task=late`);
+  await expectNoAxeViolations();
+
+  const user = userEvent.setup();
+  await user.click(await tab("Approvals 1"));
+  expect(screen.getByRole("article").textContent).toContain("Approve budget");
+  await user.click(await tab("Blocked 3")); // details are missing on one, the others are on hold
+  expect(screen.getAllByRole("article").map((a) => a.getAttribute("aria-label"))).toEqual([`${first.title}, ${first.code}`, `${second.title}, ${second.code}`, "RF-0007"]);
+  expect(links()[0]?.[0]).toBe("/app/missing-details/gap");
+  expect(screen.getAllByText("On hold")).toHaveLength(2);
+  await user.click(await tab("Later 1"));
+  expect(screen.getByRole("article").textContent).toContain("Call landlord");
 });

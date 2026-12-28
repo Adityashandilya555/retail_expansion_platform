@@ -116,6 +116,7 @@ from zm_schema.locale import DEFAULT_FLOW_ICON, flow_icon, locale_of, plural_lab
 from zm_schema.models import (
     DEFAULT_LOCALE,
     Approver,
+    Backdrop,
     BriefPart,
     ByField,
     Calendar,
@@ -423,6 +424,9 @@ class NewKpi(_Edit):
     where: KpiWhere | None = None
     """Not for durations: only the cases holding this option of a select field, e.g.
     `{"field": "city", "value": "pune"}`; null: all of them."""
+    plan: str | None = None
+    """count only: the date field that says when a case is planned to reach `to`, e.g. the planned
+    launch date: the tile then says "3 of 5 planned". Null: no plan."""
     reason: str | None = None
     """rejected and closed: only those with this reason, an id of an approval's or a button's
     `reject_reasons`, e.g. "Rejected for Legal"; null: any reason."""
@@ -486,6 +490,11 @@ class KpiScopeIn(_Edit):
     scope: Literal["viewer", "client", "switchable"] | None
     """viewer: each person's KPIs count the cases they may see; client: every case, for
     everyone; switchable: each person picks Mine, Department or All. Null: back to viewer."""
+
+
+class BackdropIn(_Edit):
+    backdrop: Backdrop | None
+    """Null: none, the look's own canvas."""
 
 
 class MatrixCheckIn(_Edit):
@@ -2821,6 +2830,11 @@ def set_kpi_scope(doc: Doc, a: KpiScopeIn) -> Patch:
     if a.scope is None:
         return [{"op": "remove", "path": "/kpi_scope"}] if "kpi_scope" in doc else []
     return [{"op": "add", "path": "/kpi_scope", "value": a.scope}]
+
+
+def set_backdrop(doc: Doc, a: BackdropIn) -> Patch:
+    chosen = a.backdrop and a.backdrop.model_dump(exclude_none=True)
+    return _set("/apps", doc["apps"], {"backdrop": chosen})
 
 
 def set_matrix_check(doc: Doc, a: MatrixCheckIn) -> Patch:
@@ -6267,6 +6281,15 @@ TOOLS: dict[str, Tool] = {
         KpiScopeIn,
         edit=set_kpi_scope,
         summary=lambda a: f"KPI scope: {a.scope or 'viewer'}",
+        strict=False,
+    ),
+    "set_backdrop": Tool(
+        "Set the one moving background behind every page of the client's app, and its speed,"
+        " strength and size, by the design library's names. Each person may pick another, or none,"
+        " in the appearance menu. While there is one, blocks don't draw their own (`behind`).",
+        BackdropIn,
+        edit=set_backdrop,
+        summary=lambda a: f"Background: {a.backdrop or 'none'}",
         strict=False,
     ),
     "set_missing_values_check": Tool(

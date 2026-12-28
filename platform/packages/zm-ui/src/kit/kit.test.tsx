@@ -208,6 +208,7 @@ describe("backgrounds that move", () => {
     expect(squares(container).length).toBeGreaterThan(3);
     expect(inside(squares(container))).toBe(true);
     const ground = container.querySelector(".zk-ground") as Element;
+    vi.spyOn(ground, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 600, 300)); // jsdom lays nothing out
     fireEvent(ground, new MouseEvent("pointermove", { bubbles: true, clientX: 3 * CELL + 5, clientY: 2 * CELL + 5 }));
     expect(squares(container).at(-1)?.style).toMatchObject({ left: `${3 * CELL}px`, top: `${2 * CELL}px` });
     rerender(<MantineProvider><Ground on="bold"><Backdrop kind="interactive_grid" speed="still" /></Ground></MantineProvider>);

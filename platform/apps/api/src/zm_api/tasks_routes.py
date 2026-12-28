@@ -79,6 +79,10 @@ class TaskItem(_Model):
     business_code: str | None = None
     """The case's business code (issue 482), e.g. its CA code, beside `case_code`; null until it is
     filled, or when the user may not see that field."""
+    decision: bool = False
+    """It is a decision: an approval, or a step with two buttons or more to pick from."""
+    on_hold: bool = False
+    """Its case is on hold: the step can't be submitted until it resumes."""
 
 
 class FormOut(_Model):

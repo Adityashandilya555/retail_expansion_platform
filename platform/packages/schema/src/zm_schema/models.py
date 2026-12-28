@@ -2388,6 +2388,47 @@ class PageTab(_Model):
     """The tab's name; absent: the region's own ("Tasks")."""
 
 
+class Backdrop(_Model):
+    """A moving background and how it is drawn, by the design library's names (D19b, D19c)."""
+
+    kind: Literal[
+        "flickering_grid", "dither", "light_rays", "ripple", "animated_grid", "interactive_grid"
+    ]
+    scene: (
+        Literal[
+            "dunes",
+            "waves",
+            "clouds",
+            "ridgeline",
+            "contour",
+            "glow",
+            "aurora",
+            "horizon",
+            "veil",
+            "sunset",
+            "planet",
+            "moonrise",
+            "orbit",
+            "meridian",
+            "eclipse",
+            "corona",
+            "orb",
+        ]
+        | None
+    ) = None
+    """`dither` only: what its dots show; null: dunes. Those from sunset on are pictures."""
+    speed: Literal["still", "slow", "lively"] | None = None
+    """Null: slow."""
+    strength: Literal["soft", "medium", "strong"] | None = None
+    """Null: medium."""
+    size: Literal["small", "medium", "large"] | None = None
+    """Null: large."""
+
+    def __str__(self) -> str:
+        said = self.model_dump(exclude_none=True, exclude={"kind"})
+        return ", ".join([self.kind.replace("_", " "), *(f"{k} {v}" for k, v in said.items())])
+
+
 class Page(_Model):
     key: Id
     layout: Annotated[str, StringConstraints(min_length=1)]
@@ -2443,6 +2484,9 @@ class Apps(_Model):
     theme: Annotated[str, StringConstraints(min_length=1)] = "quartz"
     """Theme preset key (D19)."""
     accent: str | None = None
+    backdrop: Backdrop | None = Field(default=None, exclude_if=lambda v: v is None)
+    """The moving background behind every page, until a person picks another (D19c); absent: the
+    look's own canvas. Left out of a dump when unset, so a release without it keeps its digest."""
     nav: list[NavItem] = []
     pages: list[Page] = []
     brand: Brand = Brand()
@@ -2509,6 +2553,10 @@ class Kpi(_Model):
     reason: str | None = None
     """`rejected`, `closed`: only the cases ended with this reason, the id of one of the
     `reject_reasons` of the flow."""
+    plan: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    """`count` only: the date field that says when a case is planned to reach `to`. The KPI then
+    also gives how many were planned by now in its period (openings against plan). As for `field`,
+    only people whose level sees it get the KPI."""
     range: Annotated[str, StringConstraints(pattern=r"^[1-9][0-9]?[mw]$")] | None = None
     """The period of its number: `1m` is this month, `3m` this month and the 2 before, `4w` this
     week and the 3 before; null: the one the page asks for (12 months). A series still covers the

@@ -3982,6 +3982,12 @@ def semantic_errors(
                 if pick.value not in {o.id for o in f.options}:
                     msg = f"'{pick.value}' is not an option of '{pick.field}'"
                     err(join(kp, name, "value"), msg)
+        if k.plan is not None:
+            f = doc.fields.get(k.plan)
+            if k.type != "count":
+                err(join(kp, "plan"), f"a {k.type} KPI takes no 'plan'")
+            elif f is None or f.type != "date" or k.plan not in filled:
+                err(join(kp, "plan"), f"'{k.plan}' is not a date filled {where}")
         if k.by == "status" and not any(flow.statuses for flow in flows):
             err(join(kp, "by"), "no flow here has business statuses (`statuses`)")
         elif k.by == "reason" and k.type not in ENDINGS:

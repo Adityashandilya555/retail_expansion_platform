@@ -292,17 +292,19 @@ it off the blocks it lists with `update_block` first.
 
 - Every page that isn't a case page gets a hero or metric block. A page that is one table and
   nothing else is not finished.
-- Home: `welcome_hero` in `hero`, with 3 or 4 metric `tiles` (the client's KPIs, read with
-  `get_overview`, plus `awaiting_me`); `trend_chart` in `main`, whose `measure.kpi` is a `count`
-  KPI with `per: month` (else `measure.stage_done` or `started`), and `stage_pipeline`;
-  `task_inbox` (`scope: mine`, `view: panel`) and `activity_feed` in `aside`. More figures than
-  the hero holds go in `main` as a `kpi_strip` with `view: cards`: 2 to 8 tiles, with a `title`
-  that names the group ("Approvals"). Figures of two kinds are two strips, each with its title.
-- Use the design library, by the names in the manifests, unless the owner wants plain pages: the Home
-  hero with `behind` and `start: true`; the main list as a `case_search` (`filter_rail` with three or more
-  filters or a `range`, `photo_search` when people start from the city, else `one_line`); a `card` on
-  the figures that matter most; `case_chart` for a trend, a ranking or a map of cities. At most one moving
-  background, one `case_search` and two strong tones (`solid`, `deep`, `bright`) per page.
+- `set_backdrop` puts one moving background behind every page (`light_rays` suits most), the same on
+  each, and a person may pick another for themselves: leave the blocks' own `behind` out.
+- Home says what waits for the person, then how the whole is doing. `hero`: `welcome_hero` with `start: true`, `find: true` and 3 or 4 metric `tiles`
+  (the client's KPIs, read with `get_overview`, plus `awaiting_me`). `main`: `task_inbox` (`scope:
+  mine`, `view: cards`), then the figures as a `kpi_strip` with `view: cards`: 2 to 8 tiles, with a
+  `title` that names the group ("Portfolio"); figures of two kinds are two strips. `aside`:
+  `case_chart` (`ranked`, `by: stage`) and `activity_feed`. For figures against a plan, give the
+  `count` KPI the planned date as `plan` and its tile the card `launches_against_plan`.
+- Use the design library, by the names in the manifests, unless the owner wants plain pages: the main
+  list as a `case_search` (`filter_rail` with three or more filters or a `range`, `photo_search` when
+  people start from the city, else `one_line`); a `card` on the figures that matter most; `case_chart`
+  for a trend (a `count` KPI with `per: month`), a ranking or a map of cities. At most one
+  `case_search` and two strong tones (`solid`, `deep`, `bright`) per page.
 - Give every stage a `short` name (at most 12 characters) with `update_stage`; its `icon` you
   pick when you add it. The case cards' stage strip shows both.
 

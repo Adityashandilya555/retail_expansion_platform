@@ -184,7 +184,7 @@ test("kpi tiles show the API's numbers and their change, in one request, and no 
   expect(calls.map((c) => `${new URL(c.url).pathname}?${new URL(c.url).searchParams}`)).toEqual([
     "/app/kpis?keys=sites_launched%2Cloi_to_launch%2Cstage_days",
   ]);
-  expect(screen.queryAllByRole("button")).toEqual([]); // a kpi tile filters nothing
+  expect(screen.getAllByRole("button").map((b) => b.getAttribute("aria-pressed"))).toEqual([null, null]); // without a table a kpi tile filters nothing: it opens its cases
   // the user's own figures: no caption, and no choice unless the client's kpi_scope is switchable
   expect(screen.queryByText(/sites$/)).toBeNull();
   expect(screen.queryByRole("radiogroup")).toBeNull();
@@ -263,7 +263,7 @@ const REJECTED_TILES = [{ kind: "kpi", kpi: "for_legal" }, KPI_TILES[1]];
 test("issue 458: a click on a kpi tile lists the cases it counts, and another click clears it", async () => {
   drawPage(legalPage(REJECTED_TILES), { path: "/app/legal?stage=design", routes: rejectedRoutes() });
   await shows("2", /^Rejected for Legal/);
-  expect(screen.queryByRole("button", { name: /^LOI to launch/ })).toBeNull(); // days: no cases to list
+  expect(tile(/^LOI to launch/).getAttribute("aria-haspopup")).toBe("dialog"); // days: not a filter, it opens what it is measured over
   const user = userEvent.setup();
   await user.click(tile(/^Rejected for Legal/));
   expect(location()).toBe("/app/legal?kpi=kpi.for_legal");
@@ -332,7 +332,7 @@ test("issue 458: with two strips on a page, switching one leaves the other's pic
 test("issue 458: without a table to list them, or in a link to a figure the user may not see, nothing is filtered", async () => {
   drawPage(stripOnly(REJECTED_TILES), { routes: rejectedRoutes() });
   await waitFor(() => expect(card(/^Rejected for Legal$/).textContent).toContain("2"));
-  expect(screen.queryAllByRole("button")).toEqual([]);
+  expect(screen.getAllByRole("button").every((b) => b.getAttribute("aria-haspopup") === "dialog")).toBe(true);
   cleanup();
   drawPage(legalPage(LEGAL), { path: "/app/legal?kpi=kpi.secret", routes: rejectedRoutes() });
   await shows("1", /^In Legal/);
@@ -346,7 +346,7 @@ test("an average of nothing is an em dash, with no change and no unit; a sum of 
   const token = { ...rent, key: "token", label: "Token", type: "sum", value: 0, previous: 0, series: [] };
   const values = [rent, area, token];
   drawPage(stripOnly(values.map((v) => ({ kind: "kpi", kpi: v.key }))), { routes: { "GET /app/kpis": () => values } });
-  await waitFor(() => expect(card(/^Rent$/).textContent).toBe("Rent—"));
+  await waitFor(() => expect(card(/^Rent$/).textContent).toBe("Rent—No sites to measure"));
   expect(card(/^Area$/).textContent).toBe("Area1,250 sq ft");
   expect(card(/^Token$/).textContent).toContain("₹0");
   await expectNoAxeViolations();
@@ -371,12 +371,45 @@ test.each(["light", "dark"] as const)("axe passes in %s with a tile picked", asy
   await expectNoAxeViolations();
 });
 
-test("S3-40: `view: cards` draws the same figures as cards with icons, which filter nothing", async () => {
+test("S3-40: `view: cards` draws the same figures as cards with icons, which open their cases and filter nothing", async () => {
   drawPage({ key: "home", layout: "standard", regions: { hero: [{ block: "kpi_strip", props: { tiles: LEGAL, view: "cards" } }] } }, { routes });
   await waitFor(() => expect(screen.getByText("In Legal").closest(".mantine-Paper-root")?.textContent).toBe("In Legal1"));
   expect(document.querySelectorAll(".mantine-ThemeIcon-root svg")).toHaveLength(2);
-  expect(screen.queryByRole("button")).toBeNull();
+  await userEvent.click(tile(/^In Legal/));
+  const dialog = await screen.findByRole("dialog", { name: "In Legal" });
+  expect(within(dialog).getByText("Sites in Legal now.")).toBeDefined();
+  expect(within(dialog).getAllByRole("link").map((a) => a.getAttribute("href"))).toEqual(["/app/cases/MX-0001"]);
+  expect(location()).toBe("/app");
   await expectNoAxeViolations();
+});
+
+test("a figure opens what it means and the cases it was worked out from; days over none are no figure", async () => {
+  const kpi = { type: "duration", unit: "days", previous: null, series: [], stages: [], groups: [], ...MINE };
+  const days = { ...kpi, key: "days", label: "Days to launch", value: 30, counted: 3, definition: "Median days to launch." };
+  const none = { ...kpi, key: "none", label: "Days in design", value: 0, counted: 0, definition: "Median days in design." };
+  const plan = { ...kpi, key: "plan", label: "Opened", type: "count", unit: "count", value: 2, counted: 2, planned: 5, definition: "Sites that opened." };
+  const found = [days, none, plan];
+  const asked: string[] = [];
+  const kpis = (r: Request) => {
+    const q = new URL(r.url).searchParams;
+    if (!q.has("cases")) return found;
+    asked.push(q.get("keys") ?? "");
+    return found.filter((k) => k.key === q.get("keys")).map((k) => ({ ...k, cases: k.counted ? ["MX-0002", "MX-0900"] : [], others: k.counted ? 1 : 0 }));
+  };
+  drawPage(stripOnly(found.map((v) => ({ kind: "kpi", kpi: v.key }))), { routes: { ...routes, "GET /app/kpis": kpis } });
+  await waitFor(() => expect(card(/^Days in design$/).textContent).toBe("Days in design—No sites to measure"));
+  expect(card(/^Opened$/).textContent).toContain("Of 5 planned");
+  const user = userEvent.setup();
+  await user.click(tile(/^Days to launch/));
+  const dialog = await screen.findByRole("dialog", { name: "Days to launch" });
+  expect(await within(dialog).findByText("Median days to launch.")).toBeDefined();
+  // one of them is not among the cases listed here (the newest 500): its code still opens it
+  await waitFor(() => expect(within(dialog).getAllByRole("link").map((a) => a.getAttribute("href"))).toEqual(["/app/cases/MX-0002", "/app/cases/MX-0900"]));
+  expect(within(dialog).getByText("And 1 more that you can't open.")).toBeDefined();
+  await user.keyboard("{Escape}");
+  await user.click(tile(/^Days in design/));
+  expect(await screen.findByText("No sites to show yet: the figure fills in as they get there.")).toBeDefined();
+  expect(asked).toEqual(["days", "none"]);
 });
 
 /** The grid's columns by container width, narrowest first, from the style Mantine writes for it. */

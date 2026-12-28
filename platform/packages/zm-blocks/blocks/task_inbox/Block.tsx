@@ -1,37 +1,37 @@
 import { ActionIcon, Button, Group, Menu, Modal, Paper, SegmentedControl, Select, Stack, Text, TextInput, Title, UnstyledButton, VisuallyHidden } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import type { components } from "@zm/api-client";
 import { CaughtUp, type Column, DataTable, dayText, notifyError, StatusPill } from "@zm/ui";
-import { useId, useState } from "react";
+import { lazy, Suspense, useId, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { tasksQuery, useBlocksApi } from "../../src/api";
-import { CaseCode, Failed, LEVELS, Loading, PRIORITY, type PriorityLevel } from "../../src/cases";
+import { CaseCode, Failed, LEVELS, Loading, PRIORITY } from "../../src/cases";
 import type { BlockProps } from "../../src/registry";
 import { TakenSteps } from "../../src/Taken";
+import { byUrgency, levelOf, missing, priorityOf, taskName, taskPath, type TaskItem } from "./order";
 
-type TaskItem = components["schemas"]["TaskItem"];
+// drawn with the design library: loads only for a page that asks for the cards
+const WorkCards = lazy(() => import("./Cards"));
+
 type ColumnKey = "case" | "task" | "stage" | "created" | "due" | "assignee" | "priority";
 /** `props` as manifest.json allows them (the renderer has already validated them). */
-type Props = { scope?: "mine" | "team"; flow?: string; group_by?: "case" | "none"; columns?: ColumnKey[]; view?: "table" | "panel" };
-
-/** Most urgent first, then the earlier due date (none last), then the oldest (the API sorts the same way). */
-const priorityOf = (t: TaskItem) => t.priority ?? 50;
-/** The level of a task's priority (`zm_api.tasks.priority_label`). */
-function levelOf(t: TaskItem): PriorityLevel {
-  const priority = priorityOf(t);
-  if (priority >= 100) return "urgent";
-  if (priority >= 75) return "high";
-  return priority <= 25 ? "low" : "normal";
-}
-const byUrgency = (a: TaskItem, b: TaskItem) =>
-  priorityOf(b) - priorityOf(a) ||
-  (a.due ? Date.parse(a.due) : Infinity) - (b.due ? Date.parse(b.due) : Infinity) ||
-  Date.parse(a.created) - Date.parse(b.created) ||
-  a.id.localeCompare(b.id);
+type Props = { scope?: "mine" | "team"; flow?: string; group_by?: "case" | "none"; columns?: ColumnKey[]; view?: "table" | "panel" | "cards" };
 
 /** task_inbox v1 (S1-14, #30): open tasks by case; a row opens the task on its case page (D19). v2 adds
- * `view: panel` (S3-40). */
-export function TaskInbox({ props, ui }: BlockProps) {
+ * `view: panel` (S3-40), v3 `view: cards`. */
+export function TaskInbox(block: BlockProps) {
+  const { scope = "mine", flow, view } = block.props as Props;
+  if (view !== "cards") return <TaskList {...block} />;
+  return (
+    <Stack gap="sm">
+      <Suspense fallback={<Loading />}>
+        <WorkCards scope={scope} flow={flow} ui={block.ui} />
+      </Suspense>
+      {scope === "mine" && <TakenSteps flow={flow} />}
+    </Stack>
+  );
+}
+
+function TaskList({ props, ui }: BlockProps) {
   const { scope = "mine", flow, group_by = "case", columns, view = "table" } = props as Props;
   const api = useBlocksApi();
   const navigate = useNavigate();
@@ -62,9 +62,6 @@ export function TaskInbox({ props, ui }: BlockProps) {
   // `mine` lists a task with an assignee only when it is the user's own: those can be put aside
   const mine = (tasks.data?.scope ?? scope) === "mine";
 
-  const taskName = (t: TaskItem) => (t.item ? `${t.name} · ${t.item}` : t.name);
-  // issue 424: details a newer release requires of a moved case, asked apart from its steps
-  const missing = (t: TaskItem) => t.kind === "missing_details";
   const asked = (t: TaskItem) =>
     missing(t) ? (
       <Group component="span" gap={4} wrap="nowrap">
@@ -81,7 +78,6 @@ export function TaskInbox({ props, ui }: BlockProps) {
     ui.flows.find((f) => f.key === t.flow)?.stages.find((s) => s.key === t.stage)?.name ?? t.stage;
   const all: Record<ColumnKey, Column<TaskItem>> = {
     case: { key: "case", header: "Case", render: (t) => <CaseCode code={t.case_code} business={t.business_code} />, sortValue: (t) => t.case_code },
-    // issue 218: a for-each step's tasks differ only by their item
     task: {
       key: "task",
       header: "Task",
@@ -168,8 +164,6 @@ export function TaskInbox({ props, ui }: BlockProps) {
 
   /** What an empty list says, unless nothing at all waits for them. */
   const nothing = only ? "Nothing of this priority" : when === "later" ? "Nothing put aside for later" : null;
-  const taskPath = (t: TaskItem) =>
-    missing(t) ? `/app/missing-details/${encodeURIComponent(t.id)}` : `/app/cases/${encodeURIComponent(t.case_code)}?tab=tasks&task=${encodeURIComponent(t.id)}`;
   const table = (
     <DataTable
       caption={<VisuallyHidden>{title}</VisuallyHidden>}

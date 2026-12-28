@@ -1235,6 +1235,33 @@ test("a pick in the appearance menu is saved to the server", async () => {
   expect(primary()).toBe("copper");
 });
 
+test("the background behind every page is the client's until a person picks theirs, which is saved", async () => {
+  const sent: unknown[] = [];
+  signedInApi(
+    { ...sampleUi, client: { ...sampleUi.client, backdrop: { kind: "light_rays", speed: "lively" } } },
+    {
+      "PUT /app/me/preferences": async (r) => {
+        sent.push(await r.json());
+        return json({});
+      },
+    },
+  );
+  renderAt("/app");
+  await screen.findByRole("region", { name: "task_inbox" });
+  const drawn = async () => (await screen.findByTestId("app-backdrop")).querySelector(".zk-back")?.getAttribute("data-kind");
+  expect(await drawn()).toBe("light_rays");
+  await pick("Background: Ripple");
+  await vi.waitFor(() => expect(sent).toEqual([{ backdrop: { kind: "ripple", speed: "lively" } }]));
+  expect(await drawn()).toBe("ripple");
+});
+
+test("a person who picked no background has none, though the client does", async () => {
+  signedInApi({ ...sampleUi, client: { ...sampleUi.client, backdrop: { kind: "light_rays" } } }, saved({ backdrop: "none" }));
+  renderAt("/app");
+  await screen.findByRole("region", { name: "task_inbox" });
+  expect(screen.queryByTestId("app-backdrop")).toBeNull();
+});
+
 test("a pick the server refuses still applies here, and says it wasn't saved", async () => {
   signedInApi(sampleUi, { "PUT /app/me/preferences": () => problem(500, "Boom") });
   renderAt("/app");
@@ -1276,6 +1303,23 @@ test("a pick that couldn't be saved survives the next /app/me, and a later retry
   await vi.waitFor(() => expect(localStorage.getItem(UNSYNCED)).toBeNull());
   expect(sent).toEqual([{ accent: "plum" }, { accent: "plum" }, { accent: "plum" }]);
   expect(server.accent).toBe("plum");
+});
+
+test("a pick made on another device, or in another tab, reaches a page that is already open", async () => {
+  const server: Record<string, unknown> = { accent: "copper", backdrop: { kind: "ripple" } };
+  signedInApi(sampleUi, { "GET /app/me": () => json({ ...ME, preferences: server }) });
+  renderAt("/app");
+  await screen.findByRole("region", { name: "task_inbox" });
+  const drawn = () => screen.queryByTestId("app-backdrop")?.querySelector(".zk-back")?.getAttribute("data-kind");
+  await vi.waitFor(() => expect(drawn()).toBe("ripple"));
+  Object.assign(server, { accent: "plum", backdrop: { kind: "light_rays" } });
+  refocus();
+  await vi.waitFor(() => expect([primary(), drawn()]).toEqual(["plum", "light_rays"]));
+  // the browser tells this tab of another's pick itself
+  const key = accentStorageKey(ME.id);
+  localStorage.setItem(key, "teal");
+  window.dispatchEvent(new StorageEvent("storage", { key, newValue: "teal", storageArea: localStorage }));
+  await vi.waitFor(() => expect(primary()).toBe("teal"));
 });
 
 test("a choice this browser kept from before #93 is uploaded when the server has none", async () => {

@@ -3,8 +3,8 @@ import userEvent from "@testing-library/user-event";
 import { expectNoAxeViolations } from "@zm/ui/test";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { UiPage } from "../../src";
-import { problem, sampleCases, sampleMe, sampleTask, startableUi } from "../../src/test";
-import { drawPage } from "../../src/test/render";
+import { problem, sampleCases, sampleMe, sampleTask, sampleUi, startableUi } from "../../src/test";
+import { drawPage, location } from "../../src/test/render";
 import { greeting, waiting } from "./Block";
 
 const home = (props: Record<string, unknown>): UiPage => ({ key: "home", layout: "standard", regions: { hero: [{ block: "welcome_hero", props }] } });
@@ -105,4 +105,66 @@ test("v2: a moving background and the button to start a site, only for whoever m
   await screen.findByRole("heading", { name: "Good afternoon, Asha" });
   expect(document.querySelector(".zk-back")).toBeNull();
   expect(screen.queryByRole("button", { name: "New Site" })).toBeNull();
+});
+
+test("`find` looks through sites, tasks, people and documents, and opens what is picked", async () => {
+  const [first] = sampleCases;
+  if (!first) throw new Error("the fixtures have sites");
+  const search = (r: Request) => {
+    const q = new URL(r.url).searchParams.get("q");
+    const at = { case_code: first.code, case_title: first.title, at: "2026-12-01T00:00:00Z" };
+    const older = { code: "RF-0007", flow: "refit", title: "Kiran Plaza", business_code: "CA-9", at: at.at };
+    return { cases: q === "ca-9" || q === "kiran" ? [older] : [{ ...older, code: first.code, title: first.title }], people: q === "asha" ? [{ id: "p", name: "Asha Rao", ...at }] : [], documents: q === "loi" || q === "ca-55" ? [{ id: "d", name: "scan.pdf", label: "Signed LOI", business_code: "CA-55", ...at }] : [] };
+  };
+  const later = sampleCases.map((c) => (c === first ? { ...c, fields: { ...c.fields, remark: "Agreed after LOI" } } : c));
+  const calls = drawPage(home({ find: true }), { routes: { ...routes, "GET /app/cases": () => later, "GET /app/search": search } });
+  const field = await screen.findByRole("combobox", { name: "Find sites, tasks, people and documents" });
+  const user = userEvent.setup();
+  const found = () => screen.queryAllByRole("option").map((o) => o.textContent);
+
+  await user.type(field, first.title);
+  await waitFor(() => expect(found()[0]).toContain(`${first.title}Site · ${first.code}`));
+  expect(found().filter((o) => o?.includes(first.code))).toHaveLength(1); // the API found it too
+  await user.clear(field);
+  await user.type(field, "ca-9"); // an older case, or another flow's: only the API has it
+  await waitFor(() => expect(found()).toEqual(["Kiran PlazaRF-0007"]));
+  await user.clear(field);
+  await user.type(field, "after loi"); // what a later step filled
+  await waitFor(() => expect(found()[0]).toContain(first.title));
+  await user.clear(field);
+  await user.type(field, "checklist");
+  await waitFor(() => expect(found().some((o) => o?.includes("Fill DD checklistTask"))).toBe(true));
+  await user.clear(field);
+  await user.type(field, "asha");
+  await waitFor(() => expect(found()).toEqual([`Asha RaoPerson · last on ${first.title}`]));
+  await user.clear(field);
+  await user.type(field, "ca-55"); // its case's own code, which only the API knows here
+  await waitFor(() => expect(found()).toEqual([`Signed LOIDocument · ${first.title}`]));
+  await user.clear(field);
+  await user.type(field, "zzz");
+  expect(await screen.findByText("Nothing found")).toBeDefined();
+  await user.clear(field);
+  await user.type(field, "loi");
+  await waitFor(() => expect(found().at(-1)).toBe(`Signed LOIDocument · ${first.title}`));
+  // asked once the typing stops, not for every letter
+  expect(calls.filter((c) => new URL(c.url).pathname === "/app/search").map((c) => new URL(c.url).searchParams.get("q"))).toContain("loi");
+  expect(calls.some((c) => new URL(c.url).searchParams.get("q") === "lo")).toBe(false);
+  await user.click(screen.getByRole("option", { name: /Signed LOI/ }));
+  expect(location()).toBe(`/app/cases/${first.code}?tab=documents`);
+});
+
+test("without the search of people and documents, sites and tasks are still found", async () => {
+  const [first] = sampleCases;
+  drawPage(home({ find: true }), { routes: { ...routes, "GET /app/search": () => problem(500) } });
+  await userEvent.type(await screen.findByRole("combobox"), first?.code ?? "");
+  expect(await screen.findByText("People, documents and older sites couldn't be searched just now.")).toBeDefined();
+  expect(screen.getAllByRole("option").length).toBeGreaterThan(0);
+});
+
+test("while the app has a background behind every page, the hero has no panel and draws none of its own", async () => {
+  drawPage(home({ behind: "ripple" }), { routes, ui: { ...sampleUi, client: { ...sampleUi.client, backdrop: { kind: "light_rays" } } } });
+  const hero = await screen.findByRole("region", { name: "Welcome" });
+  await screen.findByRole("heading", { level: 2 });
+  expect(hero.className).not.toContain("Paper");
+  expect(document.querySelector(".zk-back")).toBeNull();
 });

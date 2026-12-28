@@ -18,7 +18,7 @@ Blueprint (with diagrams): https://claude.ai/artifact/5wzWQ8tFq6bTyjENpmLJe3. Te
 |---|---|---|
 | Engine | Operaton (`operaton/operaton` image pinned to the release this fork is based on, or an image built from this fork's `distro/run` when an engine change is needed), REST only, webapps off | Railway (private network) |
 | Platform API + worker | Python 3.12, FastAPI, Pydantic v2, SQLAlchemy 2 async, Alembic, httpx | Railway |
-| Z-Matrix shell | React 19, TypeScript, Vite, React Router, TanStack Query, **Mantine 9** (one uniform theme in `@zm/ui`: per-client preset + default accent, per-user light/dark/auto + accent), Lucide, no Tailwind | Vercel |
+| Z-Matrix shell | React 19, TypeScript, Vite, React Router, TanStack Query, **Mantine 9** (one uniform theme in `@zm/ui`: per-client preset + default accent and background, per-user light/dark/auto + accent + background), Lucide, no Tailwind | Vercel |
 | Admin agent | Anthropic Python SDK, `claude-opus-5-5`, strict tool schemas, edits the draft only | inside the API |
 | Data + files | Supabase **platform project** (`platform` schema: registry, requests, admins, templates) + **one project per client** (`app`, `operaton` schemas, private bucket; keys not URLs) | Supabase |
 

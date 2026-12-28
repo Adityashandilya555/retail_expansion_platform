@@ -1,5 +1,6 @@
 import copy
 import json
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -7,7 +8,7 @@ from pydantic import ValidationError
 
 from zm_schema import WorkflowV1, group_id, validate
 from zm_schema.approvals import task_sla
-from zm_schema.models import Sla, Task
+from zm_schema.models import Backdrop, Sla, Task
 from zm_schema.semantics import breaches, roles_used, sla_at
 
 
@@ -1245,6 +1246,33 @@ def test_a_sum_or_an_average_reads_a_number_its_flow_fills(two_flows: dict[str, 
         "kpis[9].field": "a open KPI takes no 'field'",
         "kpis[10].by": "a stage_duration KPI takes no 'by'",
     }
+
+
+def test_a_plan_is_a_date_of_a_count(two_flows: dict[str, Any]) -> None:
+    flow = two_flows["flows"][0]
+    two_flows["fields"]["due"] = {"type": "date", "label": "Planned launch"}
+    two_flows["fields"]["note"] = {"type": "text", "label": "Note"}
+    rows = two_flows["forms"][flow["start"]["form"]]["sections"][0]["rows"]
+    rows += [[{"field": "due"}], [{"field": "note"}]]
+    base = {"label": "L", "type": "count", "to": flow["stages"][0]["key"], "flow": flow["key"]}
+    two_flows["kpis"] = [
+        {"key": "ok", **base, "plan": "due"},
+        {"key": "a", **base, "plan": "note"},
+        {"key": "b", "label": "L", "type": "open", "plan": "due"},
+    ]
+    assert {e.path: e.message for e in validate(two_flows)} == {
+        "kpis[1].plan": f"'note' is not a date filled in '{flow['key']}'",
+        "kpis[2].plan": "a open KPI takes no 'plan'",
+    }
+
+
+def test_the_apps_backdrops_are_the_design_librarys() -> None:
+    library = Path(__file__).parents[2] / "zm-blocks/library/library.schema.json"
+    names = json.loads(library.read_text())["$defs"]["background"]["properties"]
+    ours = Backdrop.model_json_schema()["properties"]
+    assert ours.pop("kind")["enum"] == names.pop("kind")["enum"]
+    names = {"scene" if k == "pattern" else k: v["enum"] for k, v in names.items() if k != "block"}
+    assert {k: v["anyOf"][0]["enum"] for k, v in ours.items()} == names
 
 
 def test_a_count_names_a_reason_and_a_value_its_flow_has(two_flows: dict[str, Any]) -> None:

@@ -11,8 +11,9 @@ const ui: AppUi = { ...startableUi, flows: [{ ...flow, start_form: sampleStartFo
 const page = (key: string, regions: UiPage["regions"]): UiPage => ({ key, layout: "standard", regions });
 export const PAGES = {
   home: page("home", {
-    hero: [{ block: "welcome_hero", props: { behind: "light_rays", start: true, tiles: [{ kind: "open_cases" }, { kind: "awaiting_me" }, { kind: "overdue" }] } }],
+    hero: [{ block: "welcome_hero", props: { find: true, start: true, tiles: [{ kind: "open_cases" }, { kind: "awaiting_me" }, { kind: "overdue" }] } }],
     main: [
+      { block: "task_inbox", props: { view: "cards" } },
       {
         block: "kpi_strip",
         props: {
@@ -28,10 +29,7 @@ export const PAGES = {
       },
       { block: "case_chart", props: { design: "skyline", measure: { started: true } } },
     ],
-    aside: [
-      { block: "task_inbox", props: { scope: "mine", view: "panel" } },
-      { block: "case_chart", props: { design: "ranked", by: "stage" } },
-    ],
+    aside: [{ block: "case_chart", props: { design: "ranked", by: "stage" } }],
   }),
   sites: page("sites", { main: [{ block: "case_search", props: { layout: "filter_rail", filters: ["city", "stage", "format"], range: "rent", subtitle_fields: ["city", "format"], detail_fields: ["rent"] } }] }),
   cities: page("cities", {
@@ -42,15 +40,28 @@ export const PAGES = {
   empty: page("empty", { hero: [{ block: "case_search", props: { layout: "one_line", filters: ["city"] } }] }),
 };
 
-const kpi = { departments: [], groups: [], others: 0, previous: null, scope: "mine" as const, scopes: ["mine" as const], series: [], stages: [], unit: "count" as const };
+// work of each kind: to do next, to decide, on hold, details missing
+const [first, second, held, gap] = sites.filter((c) => c.status === "open");
+const cases = sites.map((c) => ({ ...c, on_hold: c.code === held?.code }));
+const task = (id: string, name: string, on: typeof first, over: object = {}) => ({ ...sampleTask.task, id, name, case_code: on?.code ?? "", flow: flow.key, stage: "legal", ...over });
+const TASKS = [
+  task("next", "Upload the signed LOI", first, { priority: 100 }),
+  task("decide", "Approve the budget", second, { decision: true }),
+  task("held", "Visit the site", held),
+  task("gap", "Lease end date", gap, { kind: "missing_details", stage: null }),
+];
+const at = { case_code: first?.code ?? "", case_title: first?.title, at: "2026-12-01T09:00:00Z" };
+const FOUND = { cases: [], people: [{ id: "p-1", name: "Asha Rao", ...at }], documents: [{ id: "f-1", name: "scan.pdf", label: "Signed LOI", ...at }] };
+
+const kpi = { counted: 36, planned: null, definition: "", departments: [], groups: [], others: 0, previous: null, scope: "mine" as const, scopes: ["mine" as const], series: [], stages: [], unit: "count" as const };
 const KPIS = [
-  { ...kpi, key: "opened", label: "Sites opened", type: "count" as const, value: 36, previous: 30, series: [11, 17, 20, 18, 19, 27, 26, 30, 29, 33, 35, 36].map((value, i) => ({ period: `2026-${String(i + 1).padStart(2, "0")}-01`, value })) },
-  { ...kpi, key: "by_department", label: "Waiting for approval", type: "open" as const, value: 7, groups: [{ key: "legal", label: "Legal", value: 4 }, { key: "design", label: "Design", value: 2 }, { key: "finance", label: "Finance", value: 1 }] },
+  { ...kpi, key: "opened", label: "Sites opened", type: "count" as const, value: 36, previous: 30, definition: "Sites that finished Launch in the last 12 months.", series: [11, 17, 20, 18, 19, 27, 26, 30, 29, 33, 35, 36].map((value, i) => ({ period: `2026-${String(i + 1).padStart(2, "0")}-01`, value })) },
+  { ...kpi, key: "by_department", label: "Waiting for approval", type: "open" as const, value: 7, counted: 7, definition: "Sites open now, by who decides.", groups: [{ key: "legal", label: "Legal", value: 4 }, { key: "design", label: "Design", value: 2 }, { key: "finance", label: "Finance", value: 1 }] },
 ];
 
 export function Designed({ show }: { show: keyof typeof PAGES }) {
   const [{ api }] = useState(() =>
-    fixtureApi({ "GET /app/cases": () => (show === "empty" ? [] : sites), "GET /app/me": () => sampleMe, "GET /app/tasks": () => [sampleTask.task], "GET /app/kpis": () => KPIS }),
+    fixtureApi({ "GET /app/cases": () => (show === "empty" ? [] : cases), "GET /app/me": () => sampleMe, "GET /app/tasks": () => TASKS, "GET /app/tasks/taken": () => [], "GET /app/kpis": () => KPIS, "GET /app/search": () => FOUND }),
   );
   const [queries] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: false } } }));
   return (
