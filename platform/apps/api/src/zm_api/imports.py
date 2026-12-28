@@ -47,7 +47,14 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from zm_api import endings, limits, lists, people, releases, sheets, step_gates, tasks, uniques
 from zm_api.auth import Membership
 from zm_api.context import ClientContext, ClientCtx, UserId, client_context
-from zm_api.errors import ApiError, Conflict, FormInvalid, NotFound, UnprocessableContent
+from zm_api.errors import (
+    ApiError,
+    Conflict,
+    FormInvalid,
+    NotFound,
+    ServiceUnavailable,
+    UnprocessableContent,
+)
 from zm_api.releases import ReleaseRow
 from zm_compiler.compile import GATE_TURN, UNDOABLE, cleanup_marks, milestone_flag, step_ref
 from zm_schema import picks
@@ -1603,6 +1610,23 @@ async def list_imports(ctx: ClientCtx) -> list[PastImport]:
 
 _reader = ThreadPoolExecutor(max_workers=1, thread_name_prefix="zm-sheet")
 """Sheets are read off the event loop, one at a time (issue 675)."""
+MAX_READING = 4
+"""Uploads read or waiting at once: each holds its whole file."""
+_reading = 0
+
+
+async def _read_next(name: str, content: str) -> tuple[list[str], list[dict[str, Any]]]:
+    """`_read` in its turn, or 503 at once when enough wait."""
+    global _reading
+    if _reading >= MAX_READING:
+        raise ServiceUnavailable(
+            "Other sheets are being read: try again in a minute", headers={"Retry-After": "60"}
+        )
+    _reading += 1
+    try:
+        return await asyncio.get_running_loop().run_in_executor(_reader, _read, name, content)
+    finally:
+        _reading -= 1
 
 
 def _read(name: str, content: str) -> tuple[list[str], list[dict[str, Any]]]:
@@ -1621,9 +1645,7 @@ def _read(name: str, content: str) -> tuple[list[str], list[dict[str, Any]]]:
 async def upload(body: SheetIn, ctx: ClientCtx, uid: UserId) -> ImportOut:
     """Read the sheet and keep its rows for the dry run; nothing is imported yet. The mapping
     is the one saved for this kind and target, or one suggested from the headers."""
-    headers, rows = await asyncio.get_running_loop().run_in_executor(
-        _reader, _read, body.file_name, body.content
-    )
+    headers, rows = await _read_next(body.file_name, body.content)
     target = None if body.kind == "people" else body.target
     async with ctx.db.begin() as conn:
         release = await _release(conn)
