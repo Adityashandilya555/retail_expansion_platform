@@ -555,7 +555,8 @@ def test_a_leavers_roles_leave_their_cover(world: World) -> None:
     """Issue 674: in each of the five places that read whom someone covers for, even while the
     window is still there; and deactivating ends it."""
     gia, dana = world.ids["gia"], world.ids["dana"]
-    who, case = uuid.UUID(dana), _filed_by_gia(world)[0]
+    who = uuid.UUID(dana)
+    ((case,),) = vault_sql("pilot", "select code from app.cases order by created_at limit 1")
 
     async def held() -> list[bool]:
         async with Stack() as stack:
@@ -575,7 +576,7 @@ def test_a_leavers_roles_leave_their_cover(world: World) -> None:
             tasks.role_group("cfo") in groups[dana],
             "cfo" in reach,
             "cfo" in everyone[who][2],
-            "cfo" in directory[who].roles,
+            "cfo" in directory.people[who].roles,
         ]
 
     async def cases_of(ctx: Any, code: str) -> Any:
