@@ -139,14 +139,16 @@ async def person(conn: AsyncConnection, user_id: UUID) -> Person:
     ).all()
     if not rows or rows[0].status != "active":
         raise Unauthorized()
-    # the roles of everyone they cover today are theirs too (an out-of-office window, #232): read
-    # here, so a role step reaches the cover with no role_holders row
+    # the roles of everyone active they cover today are theirs too (an out-of-office window, #232;
+    # someone who left passes none on, issue 674): read here, so a role step reaches the cover with
+    # no role_holders row
     held = (
         await conn.execute(
             text(
                 "select role from app.role_holders where user_id = :id or user_id in"
-                " (select user_id from app.away where cover = :id"
-                " and current_date between starts_on and ends_on)"
+                " (select a.user_id from app.away a join app.users p on p.id = a.user_id"
+                " and p.status = 'active' where a.cover = :id"
+                " and current_date between a.starts_on and a.ends_on)"
             ),
             {"id": user_id},
         )
@@ -1272,6 +1274,7 @@ async def held_groups(
             "select h.user_id::text as id, h.role from app.role_holders h"
             " where h.user_id::text = any(:ids) union select a.cover::text, h.role"
             " from app.away a join app.role_holders h on h.user_id = a.user_id"
+            " join app.users p on p.id = a.user_id and p.status = 'active'"
             " where a.cover::text = any(:ids) and current_date between a.starts_on and a.ends_on"
         ),
         {"ids": list(people)},

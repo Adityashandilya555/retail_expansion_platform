@@ -22,7 +22,7 @@ from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
 
-from zm_api import barred, reassign, tasks, unreachable, users
+from zm_api import barred, comments, reassign, scope, tasks, unreachable, users
 from zm_api.main import create_app
 from zm_api.publish import publish
 from zm_api.releases import cache_clear
@@ -30,6 +30,7 @@ from zm_api.releases import cache_clear
 from .conftest import bearer, eventually, token
 from .test_people import workflow as people_workflow
 from .test_publish import INI, engine_client, platform_sql, register, vault_sql
+from .test_release_unit import MIGRATIONS
 from .test_tasks import Stack, env_vars
 
 pytestmark = pytest.mark.integration
@@ -548,6 +549,88 @@ def test_whoever_covers_for_a_role_holder_counts_as_one_of_them(world: World) ->
     finally:
         vault_sql("pilot", "delete from app.away")
         vault_sql("pilot", "delete from app.role_holders where role = 'cfo'")
+
+
+def test_a_leavers_roles_leave_their_cover(world: World) -> None:
+    """Issue 674: in each of the five places that read whom someone covers for, even while the
+    window is still there; and deactivating ends it."""
+    gia, dana = world.ids["gia"], world.ids["dana"]
+    who, case = uuid.UUID(dana), _filed_by_gia(world)[0]
+
+    async def held() -> list[bool]:
+        async with Stack() as stack:
+            ctx = await stack.ctx(world.slug)
+            async with ctx.db.connect() as conn:
+                person = await tasks.person(conn, who)
+                doc = {"flows": [], "rules": {}}
+                with pytest.MonkeyPatch.context() as mp:
+                    mp.setattr(tasks, "asks_role", lambda _: True)
+                    groups = await tasks.held_groups(conn, doc, [dana])
+                reach = await scope.holdings(conn, who)
+            everyone = await reassign.people(ctx)
+            found = await cases_of(ctx, case)
+            directory = await comments._directory(ctx, found)
+        return [
+            "cfo" in person.roles,
+            tasks.role_group("cfo") in groups[dana],
+            "cfo" in reach,
+            "cfo" in everyone[who][2],
+            "cfo" in directory[who].roles,
+        ]
+
+    async def cases_of(ctx: Any, code: str) -> Any:
+        async with ctx.db.connect() as conn:
+            return (await tasks._cases_by_code(conn, [code]))[code]
+
+    away = (
+        "insert into app.away (user_id, starts_on, ends_on, cover, by_user) values"
+        " (%s, current_date - 1, current_date + 1, %s, %s)"
+    )
+    vault_sql("pilot", "insert into app.role_holders values (%s, 'cfo')", gia)
+    vault_sql("pilot", away, gia, dana, gia)
+    try:
+        assert asyncio.run(held()) == [True] * 5
+        vault_sql("pilot", "update app.users set status = 'deactivated' where id = %s", gia)
+        assert asyncio.run(held()) == [False] * 5
+    finally:
+        vault_sql("pilot", "update app.users set status = 'active' where id = %s", gia)
+        vault_sql("pilot", "delete from app.away")
+        vault_sql("pilot", "delete from app.role_holders where role = 'cfo'")
+
+
+def test_the_away_migration_brings_stored_windows_in_line(world: World) -> None:
+    """Issue 674, 0075: the rule's length and people, for windows stored before it."""
+    gia, dana = world.ids["gia"], world.ids["dana"]
+    ((left,),) = vault_sql(
+        "pilot",
+        "insert into app.users (email, name, status) values (%s, 'Lee', 'deactivated')"
+        " returning id",
+        f"lee@{DOMAIN}",
+    )
+    away = (
+        "insert into app.away (user_id, starts_on, ends_on, cover, by_user) values"
+        " (%s, current_date + %s, current_date + %s, %s, %s)"
+    )
+    for person, start, end, cover in (
+        (gia, -10, 5, dana),  # short: as it is
+        (gia, -400, 20000, dana),  # begun: 90 days from today
+        (gia, 10, 20000, dana),  # to come: 90 days from its start
+        (gia, -400, -200, dana),  # over
+        (str(left), 0, 5, dana),
+        (gia, 0, 6, str(left)),
+    ):
+        vault_sql("pilot", away, person, start, end, cover, person)
+    try:
+        for sql in (MIGRATIONS / "0075_away_bounds.sql").read_text().split(";\n"):
+            if sql.strip():
+                vault_sql("pilot", sql)
+        found = vault_sql(
+            "pilot",
+            "select starts_on - current_date, ends_on - current_date from app.away order by id",
+        )
+        assert [tuple(r) for r in found] == [(-10, 5), (-400, 89), (10, 99), (-400, -200)]
+    finally:
+        vault_sql("pilot", "delete from app.away")
 
 
 def test_allowed_with_a_reason_only_while_nobody_else_can(world: World) -> None:

@@ -680,6 +680,11 @@ async def deactivate(conn: AsyncConnection, user_id: UUID) -> None:
         ),
         {"id": user_id},
     )
+    # nobody covers for them any more, nor they for anyone (issue 674); the worker's sweep then
+    # takes back what a cover still holds
+    await conn.execute(
+        text("delete from app.away where user_id = :id or cover = :id"), {"id": user_id}
+    )
 
 
 @routes.patch("/users/{user_id}")
@@ -808,6 +813,7 @@ people_routes = client_router()
 class AwayIn(BaseModel):
     starts_on: date
     ends_on: date
+    """The last day away: a window lasts at most 90 days, both days included (issue 674)."""
     cover: UUID
     """Who covers: they get the person's tasks and roles while the window lasts."""
 
