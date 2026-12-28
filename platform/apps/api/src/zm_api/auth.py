@@ -107,16 +107,18 @@ class RateLimit:
         self._hits: OrderedDict[str, deque[float]] = OrderedDict()  # least recently used first
 
     MAX_KEYS = 10_000
-    """The most keys kept: for a new one past it, those with no hit in the window go, then the
-    least recently used."""
+    """The most keys kept. For a new one past it, those with no hit in the window go, then the least
+    recently used that isn't refused now: many new keys never lift the limit of one that is, nor
+    keep anybody new out."""
 
     def allow(self, key: str) -> bool:
         now = self._clock()
         if key not in self._hits:
-            while self._hits and (
-                len(self._hits) >= self.MAX_KEYS or self._idle(next(iter(self._hits.values())), now)
-            ):
+            while self._hits and self._idle(next(iter(self._hits.values())), now):
                 self._hits.popitem(last=False)
+            while len(self._hits) >= self.MAX_KEYS:
+                free = (k for k, h in self._hits.items() if len(h) < self._limit)
+                del self._hits[next(free, None) or next(iter(self._hits))]
         hits = self._hits.setdefault(key, deque())
         self._hits.move_to_end(key)
         while hits and now - hits[0] >= self._window:
@@ -141,6 +143,8 @@ SIGN_IN_ADDRESS = (60, 60.0)
 SIGN_IN_ACCOUNT = (10, 900.0)
 """Sign-ins per account, successful ones too; and per browser that signed in to it before."""
 DEVICE_DAYS = 180
+DEVICE_ACCOUNTS = 5
+"""How many accounts a browser is remembered for: people switch between workspaces."""
 SESSIONS = (300, 60.0)
 """Refreshes and sign-outs per address, before the client is looked up (issue 677). High: an office
 shares one address, and a refused refresh signs its tab out."""
@@ -326,7 +330,7 @@ class _Tokens:
     cookie: str
     path: str
     device: str
-    """The cookie naming the account this browser signed in to: it only chooses which limit counts
+    """The cookie naming the accounts this browser signed in to: it only chooses which limit counts
     its next sign-ins (issue 673), and never signs anyone in."""
 
 
@@ -432,31 +436,27 @@ def _account(*parts: str) -> str:
     return _sha("\0".join(p.strip().lower() for p in parts))
 
 
-def _device(request: Request, t: _Tokens, account: str) -> str | None:
-    """This browser's id, if it signed in to `account` before."""
+def _devices(request: Request, t: _Tokens) -> dict[str, str]:
+    """The accounts this browser signed in to, the latest last, and its id for each."""
     try:
         claims = jwt.decode(
             request.cookies.get(t.device) or "",
             settings.jwt_secret(),
             algorithms=["HS256"],
-            options={"require": ["exp", "jti"]},
+            options={"require": ["exp"]},
         )
     except jwt.PyJWTError:
-        return None
-    if claims.get("kind") != "device" or claims.get("acct") != account:
-        return None
-    return str(claims["jti"])
+        return {}
+    return dict(claims["ids"]) if claims.get("kind") == "device" else {}
 
 
 def _know(request: Request, response: Response, t: _Tokens, account: str) -> None:
-    """Remember that this browser signed in to `account`; it keeps the id it has."""
-    age = DEVICE_DAYS * 86400
-    claims = {
-        "kind": "device",
-        "acct": account,
-        "jti": _device(request, t, account) or secrets.token_urlsafe(16),
-        "exp": int(time.time()) + age,
-    }
+    """Remember that this browser signed in to `account`, beside the few it knows; it keeps the id
+    it has there."""
+    age, known = DEVICE_DAYS * 86400, _devices(request, t)
+    mine = known.pop(account, None) or secrets.token_urlsafe(16)
+    ids = dict([*known.items(), (account, mine)][-DEVICE_ACCOUNTS:])
+    claims = {"kind": "device", "ids": ids, "exp": int(time.time()) + age}
     response.set_cookie(
         t.device,
         jwt.encode(claims, settings.jwt_secret(), "HS256"),
@@ -477,7 +477,7 @@ def _admit(request: Request, t: _Tokens, account: str) -> None:
     """Counts a sign-in, or 429. Before any lookup, so the answer is the same for an account that
     doesn't exist."""
     _count(request.app.state.sign_in_address_limit, visitor.address(request))
-    device = _device(request, t, account)
+    device = _devices(request, t).get(account)
     _count(request.app.state.sign_in_limit, f"device {device}" if device else f"account {account}")
 
 
