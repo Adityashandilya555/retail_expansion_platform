@@ -80,9 +80,17 @@ from zm_schema.blocks import (
 )
 from zm_schema.conditions import MAX_ENGINE_TEXT, engine_value, rows_value, rows_vars
 from zm_schema.forms import limits_from
-from zm_schema.groups import REGION_SEP, region_group
+from zm_schema.groups import REGION_SEP, did_var, region_group
 from zm_schema.models import PriorityLevel
-from zm_schema.rules import INITIATOR, collected, found_var, person_inputs, person_var
+from zm_schema.rules import (
+    INITIATOR,
+    asks_role,
+    collected,
+    doers_read,
+    found_var,
+    person_inputs,
+    person_var,
+)
 from zm_schema.rules import var as rule_var
 from zm_schema.uniques import Rule, rules_for
 
@@ -1220,42 +1228,72 @@ def for_each_names(workflow: Mapping[str, Any]) -> set[str]:
 
 
 async def with_groups(
-    conn: AsyncConnection, workflow: Mapping[str, Any], values: Mapping[str, Any]
+    conn: AsyncConnection,
+    workflow: Mapping[str, Any],
+    values: Mapping[str, Any],
+    did: tuple[str, UUID] | None = None,
 ) -> Mapping[str, Any]:
-    """`values` with `<field>_groups` for each user field in it that a rule table reads (issue
-    498): the department groups of the person it names, now."""
-    read = sorted(person_inputs(workflow) & values.keys())
-    if not read:
+    """`values` with `<field>_groups` for each user field in it that a rule table or a rule reads
+    (issue 498): the groups of the person it names, now. `did`: a step and who submits it, whose
+    groups go too when a rule reads them (issue 493)."""
+    people = {person_var(k): values[k] for k in sorted(person_inputs(workflow) & values.keys())}
+    if did is not None and did[0] in doers_read(workflow):
+        people[did_var(did[0])] = did[1]
+    if not people:
         return values
+    held = await held_groups(conn, workflow, [str(p) for p in people.values() if p])
+    return {
+        **values,
+        **{k: initiator_groups(held.get(str(p), ())) if p else None for k, p in people.items()},
+    }
+
+
+async def held_groups(
+    conn: AsyncConnection, workflow: Mapping[str, Any], people: Collection[str]
+) -> dict[str, set[str]]:
+    """The groups each person holds now, as `Person.groups` has them; the roles, theirs and those
+    of whoever they cover today, only for a release with a rule on where a person is (issue 493)."""
     rows = await conn.execute(
         text(
             "select user_id::text as id, department, level, region from app.memberships"
             " where user_id::text = any(:ids)"
         ),
-        {"ids": [str(values[k]) for k in read if values[k]]},
+        {"ids": list(people)},
     )
     held: dict[str, set[str]] = {}
     for r in rows:
         held.setdefault(r.id, set()).add(group_id(r.department, r.level))
         if r.region:
             held[r.id].add(region_group(r.department, r.level, r.region))
-    return {
-        **values,
-        **{
-            person_var(k): initiator_groups(held.get(str(values[k]), ())) if values[k] else None
-            for k in read
-        },
-    }
+    if not asks_role(workflow):
+        return held
+    roles = await conn.execute(
+        text(
+            "select h.user_id::text as id, h.role from app.role_holders h"
+            " where h.user_id::text = any(:ids) union select a.cover::text, h.role"
+            " from app.away a join app.role_holders h on h.user_id = a.user_id"
+            " where a.cover::text = any(:ids) and current_date between a.starts_on and a.ends_on"
+        ),
+        {"ids": list(people)},
+    )
+    for r in roles:
+        held.setdefault(r.id, set()).add(role_group(r.role))
+    return held
 
 
 async def groups_too(
-    ctx: ClientContext, workflow: Mapping[str, Any], values: Mapping[str, Any]
+    ctx: ClientContext,
+    workflow: Mapping[str, Any],
+    values: Mapping[str, Any],
+    did: tuple[str, UUID] | None = None,
 ) -> Mapping[str, Any]:
     """`with_groups` on a connection of its own, when there is anything to read."""
-    if not person_inputs(workflow) & values.keys():
+    if not person_inputs(workflow) & values.keys() and (
+        did is None or did[0] not in doers_read(workflow)
+    ):
         return values
     async with ctx.db.connect() as conn:
-        return await with_groups(conn, workflow, values)
+        return await with_groups(conn, workflow, values, did)
 
 
 async def case_counts(
@@ -1266,7 +1304,9 @@ async def case_counts(
     it as it fills the field; a case that got the field before the for-each or the rule (a move to
     a newer release, a reopen) gets it from here instead."""
     names, people = sorted(count_names(workflow)), sorted(person_inputs(workflow))
+    steps = sorted(doers_read(workflow))  # issue 493: who did them last, as they are now
     none = {n: rows_value(n, None) for n in names} | {person_var(k): None for k in people}
+    none |= {did_var(s): None for s in steps}
     out: dict[UUID, dict[str, float | str | None]] = {c: dict(none) for c in case_ids}
     if not none or not case_ids:
         return out
@@ -1280,6 +1320,19 @@ async def case_counts(
     for r in list(rows):
         value = await with_groups(conn, workflow, {r.field: r.value})
         out[r.case_id] |= routing_values([*names, *map(person_var, people)], value, counts=names)
+    if steps:
+        done = await conn.execute(
+            text(
+                "select distinct on (case_id, task_def_key) case_id, task_def_key, submitted_by"
+                " from app.submissions where case_id = any(:c) and task_def_key = any(:t)"
+                " and status = 'committed' order by case_id, task_def_key, created_at desc, id desc"
+            ),
+            {"c": case_ids, "t": steps},
+        )
+        for r in list(done):
+            out[r.case_id] |= await with_groups(  # type: ignore[arg-type]
+                conn, workflow, {}, (r.task_def_key, r.submitted_by)
+            )
     return out
 
 
@@ -3184,7 +3237,7 @@ async def _submit(
     except FileTaken:
         raise Conflict(FILE_GONE) from None
     sub = Submission(**row)
-    sent = dict(await groups_too(ctx, view.release.workflow, sub.values))  # issue 498
+    sent = dict(await groups_too(ctx, view.release.workflow, sub.values, (view.form_key, user_id)))
     tdk = view.task["taskDefinitionKey"]
     deciders = await _deciders(ctx, view.release.workflow, tdk, view.case)
     if deciders.get(user_id, 0) > 1:  # issue 218: two instances at once by one person
@@ -3588,7 +3641,12 @@ async def _engine_values(ctx: ClientContext, sub: Submission) -> dict[str, Any]:
             )
         ).one_or_none()
         names, workflow = (row.names, row.workflow) if row else (None, {})
-        sub = replace(sub, values=dict(await with_groups(conn, workflow, sub.values)))
+        sub = replace(
+            sub,
+            values=dict(
+                await with_groups(conn, workflow, sub.values, (sub.form_key, sub.submitted_by))
+            ),
+        )
     return sub.engine_values(
         list(names or []), encode=encodes_lists(workflow), counts=count_names(workflow)
     )

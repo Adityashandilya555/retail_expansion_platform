@@ -52,6 +52,8 @@ from zm_schema.models import (
     OpensStage,
     OutcomeRule,
     Parallel,
+    PersonDid,
+    PersonRule,
     RejectTo,
     RuleOutputRule,
     RuleStep,
@@ -1198,7 +1200,9 @@ class _Reach:
     ) -> bool:
         """`before`: rules on today that held, on this day or an earlier one."""
         found = [leaf for c, _ in [*holds, *before] for leaf in leaves(c)]
-        if any(isinstance(x, SumCondition | CountCondition | LegacyRule) for x in found):
+        if any(
+            isinstance(x, SumCondition | CountCondition | PersonRule | LegacyRule) for x in found
+        ):
             return True
         samples: dict[str, list[Any]] = {}
         tests = [x for x in found if isinstance(x, FieldCondition)]
@@ -1447,7 +1451,7 @@ class _Trip:
         followed."""
         out: list[str] = []
         for x in (x for c, _ in holds for x in leaves(c)):
-            if isinstance(x, SumCondition | CountCondition | LegacyRule):
+            if isinstance(x, SumCondition | CountCondition | PersonRule | LegacyRule):
                 raise ValueError("not one it can follow")
             if isinstance(x, InitiatorAtLeastRule | InitiatorInRule):
                 out.append("initiator_groups")
@@ -1594,7 +1598,7 @@ class _Trip:
             if to == CLOSE or g in (graph.never or ()):
                 continue
             holds = graph.guards[g][0] if g in graph.guards else []
-            if any(isinstance(x, SumCondition | CountCondition | LegacyRule)
+            if any(isinstance(x, SumCondition | CountCondition | PersonRule | LegacyRule)
                    for c, _ in holds for x in leaves(c)):  # fmt: skip
                 continue
             read = {n for c, _ in holds for x in leaves(c) for n in _names(x)}
@@ -1706,6 +1710,8 @@ def _names(leaf: Condition) -> list[str]:
         return [f"outcome:{leaf.outcome.task}"]
     if isinstance(leaf, RuleOutputRule):
         return [f"rule:{leaf.rule}"]
+    if isinstance(leaf, PersonRule) and isinstance(leaf.person, PersonDid):  # issue 493
+        return [f"outcome:{leaf.person.did}"]
     return fields_of(leaf)
 
 

@@ -31,6 +31,9 @@
                 "$ref": "#/$defs/InitiatorInRule"
               },
               {
+                "$ref": "#/$defs/PersonRule"
+              },
+              {
                 "$ref": "#/$defs/OutcomeRule"
               },
               {
@@ -83,6 +86,9 @@
               },
               {
                 "$ref": "#/$defs/InitiatorInRule"
+              },
+              {
+                "$ref": "#/$defs/PersonRule"
               },
               {
                 "$ref": "#/$defs/OutcomeRule"
@@ -365,6 +371,9 @@
                   "$ref": "#/$defs/InitiatorInRule"
                 },
                 {
+                  "$ref": "#/$defs/PersonRule"
+                },
+                {
                   "$ref": "#/$defs/OutcomeRule"
                 },
                 {
@@ -581,6 +590,9 @@
                 },
                 {
                   "$ref": "#/$defs/InitiatorInRule"
+                },
+                {
+                  "$ref": "#/$defs/PersonRule"
                 },
                 {
                   "$ref": "#/$defs/OutcomeRule"
@@ -801,6 +813,9 @@
             },
             {
               "$ref": "#/$defs/InitiatorInRule"
+            },
+            {
+              "$ref": "#/$defs/PersonRule"
             },
             {
               "$ref": "#/$defs/OutcomeRule"
@@ -1595,6 +1610,9 @@
                 },
                 {
                   "$ref": "#/$defs/InitiatorInRule"
+                },
+                {
+                  "$ref": "#/$defs/PersonRule"
                 },
                 {
                   "$ref": "#/$defs/OutcomeRule"
@@ -2824,6 +2842,9 @@
                   "$ref": "#/$defs/InitiatorInRule"
                 },
                 {
+                  "$ref": "#/$defs/PersonRule"
+                },
+                {
                   "$ref": "#/$defs/OutcomeRule"
                 },
                 {
@@ -2871,6 +2892,9 @@
                 },
                 {
                   "$ref": "#/$defs/InitiatorInRule"
+                },
+                {
+                  "$ref": "#/$defs/PersonRule"
                 },
                 {
                   "$ref": "#/$defs/OutcomeRule"
@@ -3754,6 +3778,9 @@
                   "$ref": "#/$defs/InitiatorInRule"
                 },
                 {
+                  "$ref": "#/$defs/PersonRule"
+                },
+                {
                   "$ref": "#/$defs/OutcomeRule"
                 },
                 {
@@ -3907,6 +3934,9 @@
                 },
                 {
                   "$ref": "#/$defs/InitiatorInRule"
+                },
+                {
+                  "$ref": "#/$defs/PersonRule"
                 },
                 {
                   "$ref": "#/$defs/OutcomeRule"
@@ -4828,6 +4858,9 @@
               "$ref": "#/$defs/InitiatorInRule"
             },
             {
+              "$ref": "#/$defs/PersonRule"
+            },
+            {
               "$ref": "#/$defs/OutcomeRule"
             },
             {
@@ -5357,6 +5390,34 @@
       "title": "PeopleFromFieldPerformer",
       "type": "object"
     },
+    "PersonDid": {
+      "additionalProperties": false,
+      "properties": {
+        "did": {
+          "description": "A step done before: whoever submitted it, the last time it was done.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "did"
+      ],
+      "title": "PersonDid",
+      "type": "object"
+    },
+    "PersonField": {
+      "additionalProperties": false,
+      "properties": {
+        "field": {
+          "description": "A `user` field that holds one person.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "field"
+      ],
+      "title": "PersonField",
+      "type": "object"
+    },
     "PersonIs": {
       "additionalProperties": false,
       "description": "What a rule table asks of a person (issue 498). It holds when one of their departments\nfits all of it, so someone in Finance L1 and Legal L3 isn't \"Finance L3\".",
@@ -5402,6 +5463,111 @@
         }
       },
       "title": "PersonIs",
+      "type": "object"
+    },
+    "PersonPlace": {
+      "additionalProperties": false,
+      "description": "What a person is asked to be (issue 493): in the org, or a role's holder; not both.",
+      "properties": {
+        "department": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "level": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "or_above": {
+          "default": false,
+          "description": "Higher levels fit too.",
+          "type": "boolean"
+        },
+        "region": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "role": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A key of `org.roles`, held now or covered for."
+        }
+      },
+      "title": "PersonPlace",
+      "type": "object"
+    },
+    "PersonRule": {
+      "additionalProperties": false,
+      "description": "Where a person is in the org (issue 493): `{person, is}`. One of their departments fits all\nof `is`, so someone in Finance L1 and Legal L3 isn't \"Finance L3\". It reads what they were when\nthey started the case, did the step or were picked, not what they became since.",
+      "properties": {
+        "person": {
+          "anyOf": [
+            {
+              "const": "initiator",
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/PersonField"
+            },
+            {
+              "$ref": "#/$defs/PersonDid"
+            }
+          ]
+        },
+        "is": {
+          "$ref": "#/$defs/PersonPlace"
+        },
+        "if_empty": {
+          "anyOf": [
+            {
+              "enum": [
+                "no_match",
+                "match"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "What it answers when there is nobody: the field is empty, or the step was skipped or ended by\nits deadline. Null: `no_match`, and the draft warns when the field may be empty."
+        }
+      },
+      "required": [
+        "person",
+        "is"
+      ],
+      "title": "PersonRule",
       "type": "object"
     },
     "PickFrom": {
@@ -5590,6 +5756,9 @@
                   "$ref": "#/$defs/InitiatorInRule"
                 },
                 {
+                  "$ref": "#/$defs/PersonRule"
+                },
+                {
                   "$ref": "#/$defs/OutcomeRule"
                 },
                 {
@@ -5655,6 +5824,9 @@
                   "$ref": "#/$defs/InitiatorInRule"
                 },
                 {
+                  "$ref": "#/$defs/PersonRule"
+                },
+                {
                   "$ref": "#/$defs/OutcomeRule"
                 },
                 {
@@ -5710,6 +5882,9 @@
             },
             {
               "$ref": "#/$defs/InitiatorInRule"
+            },
+            {
+              "$ref": "#/$defs/PersonRule"
             },
             {
               "$ref": "#/$defs/OutcomeRule"
@@ -6007,6 +6182,9 @@
                   "$ref": "#/$defs/InitiatorInRule"
                 },
                 {
+                  "$ref": "#/$defs/PersonRule"
+                },
+                {
                   "$ref": "#/$defs/OutcomeRule"
                 },
                 {
@@ -6158,6 +6336,9 @@
             },
             {
               "$ref": "#/$defs/InitiatorInRule"
+            },
+            {
+              "$ref": "#/$defs/PersonRule"
             },
             {
               "$ref": "#/$defs/OutcomeRule"
@@ -6654,6 +6835,9 @@
                   "$ref": "#/$defs/InitiatorInRule"
                 },
                 {
+                  "$ref": "#/$defs/PersonRule"
+                },
+                {
                   "$ref": "#/$defs/OutcomeRule"
                 },
                 {
@@ -6701,6 +6885,9 @@
                 },
                 {
                   "$ref": "#/$defs/InitiatorInRule"
+                },
+                {
+                  "$ref": "#/$defs/PersonRule"
                 },
                 {
                   "$ref": "#/$defs/OutcomeRule"
@@ -6777,6 +6964,9 @@
             },
             {
               "$ref": "#/$defs/InitiatorInRule"
+            },
+            {
+              "$ref": "#/$defs/PersonRule"
             },
             {
               "$ref": "#/$defs/OutcomeRule"
@@ -7086,6 +7276,9 @@
                 },
                 {
                   "$ref": "#/$defs/InitiatorInRule"
+                },
+                {
+                  "$ref": "#/$defs/PersonRule"
                 },
                 {
                   "$ref": "#/$defs/OutcomeRule"
@@ -7417,6 +7610,9 @@
                 },
                 {
                   "$ref": "#/$defs/InitiatorInRule"
+                },
+                {
+                  "$ref": "#/$defs/PersonRule"
                 },
                 {
                   "$ref": "#/$defs/OutcomeRule"
@@ -7834,6 +8030,9 @@
                 },
                 {
                   "$ref": "#/$defs/InitiatorInRule"
+                },
+                {
+                  "$ref": "#/$defs/PersonRule"
                 },
                 {
                   "$ref": "#/$defs/OutcomeRule"
@@ -8375,6 +8574,9 @@
             },
             {
               "$ref": "#/$defs/InitiatorInRule"
+            },
+            {
+              "$ref": "#/$defs/PersonRule"
             },
             {
               "$ref": "#/$defs/OutcomeRule"

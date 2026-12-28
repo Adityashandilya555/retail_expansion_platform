@@ -19,7 +19,7 @@ from zm_schema.approvals import approver_levels, manager_var, step_ids, step_nam
 from zm_schema.blocks import ask_id, blocks_in, count_var, stage_steps, steps_in, sum_var
 from zm_schema.conditions import MAX_ENGINE_TEXT, TEXT, asks_for, reads_today, turns_on
 from zm_schema.formula import parse, references
-from zm_schema.groups import level_groups, region_group
+from zm_schema.groups import did_var, level_groups, region_group
 from zm_schema.models import (
     PRIORITY_VALUES,
     AnyTrigger,
@@ -771,6 +771,8 @@ class _Compiler:
         people = {k for k, f in self.wf.fields.items() if f.type == "user"}
         known = {*self.wf.fields, *map(sum_var, lists), *map(count_var, lists)}
         known |= set(map(person_var, people))
+        steps = [t for s in flat_stage_models(self.wf, flow) for t in _tasks(s)]
+        known |= {did_var(t.id) for t in steps}  # issue 493: who did a step
 
         def add(key: str) -> None:
             if key in known and key not in found:
@@ -1954,7 +1956,7 @@ class _Compiler:
             due = f"({self.due[tid]}) && " if tid in self.due else ""  # else it is skipped
             self.ask(p, tid + "_skip", (tid, 0), t.name, t.skip_if, due)
             self.unless(p, tid + "_skip", tid, c, t.skip_if)
-            p.flow(tid + "_skip", nxt, f"${{{c}}}", "Skip")
+            p.flow(tid + "_skip", nxt, f"${{{c}}}", "Skip", listeners=self.nobody(tid, rule_fields))
         perf = t.performer
         if isinstance(perf, InitiatorPerformer):
             who = {"assignee": "${initiator}"}
@@ -2009,6 +2011,7 @@ class _Compiler:
                     listeners=[
                         ("take", set_var(f"{tid}_outcome", chosen.id)),
                         ("take", set_var(f"{tid}_comment", BREACH_COMMENTS["outcome"])),
+                        *self.nobody(tid, rule_fields),
                     ],
                 )
             else:  # a send-back goes past the step's skip rule, as an approval's
@@ -2029,6 +2032,7 @@ class _Compiler:
             self.forms[tid].schema["x-zm-documents-from"] = {"field": key, "of": of}
         routing = [f for f in self.filled(self.form_fields(t.form)) if f in rule_fields]
         routing += self.counts(t.form, rule_fields)
+        routing += [v for v in (did_var(tid),) if v in rule_fields]  # issue 493
         if t.outcomes:
             routing += [f"{tid}_outcome", f"{tid}_comment"]
         self.routing[tid] = routing
@@ -2044,6 +2048,15 @@ class _Compiler:
             self.branches(p, t, after, target)
         if approval_ids:
             self.approvals(p, t, approval_ids, done, rule_fields)
+
+    @staticmethod
+    def nobody(step: str, rule_fields: Collection[str]) -> list[tuple[str, str]]:
+        """Issue 493: a step skipped or ended by its deadline has nobody who did it, whoever did it
+        the time before."""
+        var = did_var(step)
+        if var not in rule_fields:
+            return []
+        return [("take", f"${{execution.setVariable('{var}', null)}}")]
 
     def side_step(self, p: Proc, t: Task, nxt: str, rule_fields: list[str]) -> None:
         """Issue 507: a step its stage doesn't wait for. The stage's process ends with everything in

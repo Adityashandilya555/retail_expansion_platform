@@ -96,6 +96,8 @@ def _rule_fields(rule: Any) -> list[str]:
     if not isinstance(rule, dict):
         return []
     out = [rule[k] for k in ("field", "sum", "count") if isinstance(rule.get(k), str)]
+    if isinstance(who := rule.get("person"), dict) and "field" in who:  # issue 493
+        out.append(who["field"])
     for c in [*(rule.get("all") or []), *(rule.get("any") or []), rule.get("not")]:
         out += _rule_fields(c)
     if isinstance(rule.get("value"), dict):
@@ -119,6 +121,10 @@ def _sub(rule: Any, fields: dict[str, str], tasks: dict[str, str] | None = None)
     if tasks and isinstance(out.get("outcome"), dict):
         task = out["outcome"].get("task")
         out["outcome"] = {**out["outcome"], "task": tasks.get(task, task)}
+    if isinstance(who := out.get("person"), dict):  # issue 493
+        out["person"] = {
+            k: (fields if k == "field" else tasks or {}).get(v, v) for k, v in who.items()
+        }
     for key in ("all", "any"):
         if isinstance(out.get(key), list):
             out[key] = [_sub(c, fields, tasks) for c in out[key]]
@@ -245,6 +251,9 @@ class _Needs:
             c = stack.pop()
             if isinstance(c, dict):
                 self.level(c.get("initiator_at_least") or {})
+                if "person" in c and isinstance(at := c.get("is"), dict):  # issue 493
+                    self.level(at)
+                    self.role(at.get("role"))
                 if isinstance(empty := c.get("if_empty"), dict):  # issue 492
                     self.level(empty["ask"])
                 stack += [*(c.get("all") or []), *(c.get("any") or []), c.get("not")]
@@ -497,7 +506,7 @@ def _rename_task(t: Doc, m: _Maps) -> None:
     for step in (approval or {}).get("chain", []):
         _rename_performer(policy.approver(step), m)
         if step.get("when") is not None:
-            step["when"] = _sub(step["when"], m.fields)
+            step["when"] = _sub(step["when"], m.fields, m.tasks)
         if step.get("form") is not None:  # issue 505
             step["form"] = m.forms.get(step["form"], step["form"])
     if approval and approval.get("send_back_to") is not None:

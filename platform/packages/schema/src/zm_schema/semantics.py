@@ -49,7 +49,7 @@ from zm_schema.connectors import CONNECTORS, NO_TEXT, placeholders
 from zm_schema.correct import reached
 from zm_schema.errors import Error, join
 from zm_schema.forms import limits_from, pattern_problem
-from zm_schema.groups import group_id
+from zm_schema.groups import did_var, group_id, place_groups
 from zm_schema.models import (
     PRIORITY_VALUES,
     AllOf,
@@ -97,6 +97,9 @@ from zm_schema.models import (
     Page,
     Parallel,
     PeopleFromFieldPerformer,
+    PersonDid,
+    PersonField,
+    PersonRule,
     PickFrom,
     PickRole,
     PriorityRule,
@@ -864,7 +867,7 @@ def reserved_names(
     for k in stages:
         out |= dict.fromkeys((f"m_{k}", f"{k}_result"), ("stage", k))  # #216
     for k in tasks:
-        out |= dict.fromkeys((f"{k}_outcome", f"{k}_comment"), ("step", k))
+        out |= dict.fromkeys((f"{k}_outcome", f"{k}_comment", did_var(k)), ("step", k))
     for k in openers:
         sets = (f"{k}_{x}" for x in ("outcome", "comment", "child", "result"))
         out |= dict.fromkeys(sets, ("step", k))
@@ -1800,6 +1803,8 @@ def semantic_errors(
         elif isinstance(c, InitiatorInRule):
             if c.initiator_in not in levels:
                 err(join(path, "initiator_in"), f"unknown department '{c.initiator_in}'")
+        elif isinstance(c, PersonRule):
+            check_person(c, path, before, decided)
         elif isinstance(c, OutcomeRule):
             task, outcome = c.outcome.task, c.outcome.is_
             if task not in outcomes_of:
@@ -1817,6 +1822,65 @@ def semantic_errors(
                 err(path, "a schema v1 rule the migration couldn't type: rewrite it as a condition")
         else:
             check_field_condition(c, path, before)
+
+    each_steps = {
+        t.id
+        for st in real_stages
+        for b, _, _ in stage_items(st.tasks, "", Place(()))
+        if isinstance(b, ForEachBlock)
+        for t, _, _ in stage_items(b.steps, "", Place(()))
+        if isinstance(t, Task)
+    }
+
+    done_by_people = {t.id for st in real_stages for t, _, _ in stage_tasks(st, "")}
+
+    def check_person(c: PersonRule, path: str, before: set[str], decided: set[str]) -> None:
+        """Issue 493: a person known by then, asked for a place the org has."""
+        at, who = join(path, "person"), c.is_
+        if isinstance(c.person, PersonField):
+            name = c.person.field
+            f = doc.fields.get(name)
+            if f is None:
+                err(join(at, "field"), f"unknown field '{name}'")
+            elif f.type != "user" or f.multiple:
+                why = "holds several people" if f.type == "user" else "is not a user field"
+                err(join(at, "field"), f"'{name}' {why}: a rule asks this of one person")
+            elif rules and name in each_filled:
+                err(join(at, "field"), f"'{name}' {EACH_WHY}: a rule inside it can't read it")
+            elif rules and name not in before:
+                err(join(at, "field"), too_early(name))
+            if f is not None and (taken := rule_tables.person_var(name)) in doc.fields:
+                err(join(at, "field"), f"'{taken}' is a field key too: rename one")
+        elif isinstance(c.person, PersonDid):
+            step = c.person.did
+            if step not in done_by_people:
+                err(join(at, "did"), f"'{step}' is not a step a person does")
+            elif step in each_steps:
+                err(join(at, "did"), f"'{step}' is done once per item: no one person did it")
+            elif rules and step not in decided:
+                err(join(at, "did"), f"step '{step}' is not done before this point")
+        elif c.if_empty is not None:
+            err(join(path, "if_empty"), "a case always has an initiator: leave if_empty out")
+        placed = [k for k in ("department", "level", "region") if getattr(who, k) is not None]
+        if who.or_above and who.level is None:
+            err(join(path, "is.or_above"), "or_above goes with a level")
+        if who.role is not None:
+            if placed:
+                err(
+                    join(path, "is"),
+                    "ask for a role, or for a place in the org: use `all` for both",
+                )
+            if who.role not in role_keys:
+                err(join(path, "is.role"), f"role '{who.role}' is not in org.roles")
+        elif not placed:
+            err(join(path, "is"), "say what the person must be: a department, a level or a role")
+        elif who.department is not None and who.department not in levels:
+            err(join(path, "is.department"), f"unknown department '{who.department}'")
+        elif who.region is not None and who.region not in {r.key for r in doc.org.regions}:
+            err(join(path, "is.region"), f"unknown region '{who.region}'")
+        elif not place_groups(levels, who):
+            has = f"department '{who.department}' has no" if who.department else "no department has"
+            err(join(path, "is.level"), f"{has} level {who.level}")
 
     def check_field_condition(c: FieldLeaf, path: str, before: set[str]) -> None:
         at, name = tested(c)  # `field`, or a line_items field's `sum` or `count`
