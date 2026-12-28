@@ -53,11 +53,11 @@ with r as (
   from app.case_controls
   where action in ('hold', 'resume', 'withdraw', 'close', 'change_flow')
 )
-select c.id, c.code, p.started_at, p.ended_at from (
-  select case_id, started_at, ended_at from app.case_pauses
-  union all select id, archived_at, null from app.cases
+select c.id, c.code, p.started_at, p.ended_at, p.archived from (
+  select case_id, started_at, ended_at, true as archived from app.case_pauses
+  union all select id, archived_at, null, true from app.cases
     where archived_at is not null and archive_state is not null
-  union all select case_id, at, until from r
+  union all select case_id, at, until, false from r
     where action = 'hold' and coalesce(clock, 'pause') = 'pause'
 ) p join app.cases c on c.id = p.case_id
 where cast(:ids as uuid[]) is null or c.id = any(cast(:ids as uuid[]))
@@ -77,12 +77,13 @@ async def of_cases(conn: AsyncConnection, ids: Collection[UUID]) -> dict[UUID, l
     return {k: _joined(v) for k, v in out.items()}
 
 
-async def by_code(conn: AsyncConnection) -> dict[str, list[Pause]]:
+async def by_code(conn: AsyncConnection, archived: bool = False) -> dict[str, list[Pause]]:
     """Every case that was ever paused, by its code: its pauses, one with no end for a case that
-    stands still now."""
+    stands still now. `archived`: only its time in the archive, not on hold."""
     out: dict[str, list[Pause]] = {}
     for r in await _read(conn, None):
-        out.setdefault(r.code, []).append(Pause(r.started_at, r.ended_at))
+        if r.archived or not archived:
+            out.setdefault(r.code, []).append(Pause(r.started_at, r.ended_at))
     return {k: _joined(v) for k, v in out.items()}
 
 

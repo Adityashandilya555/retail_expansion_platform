@@ -316,11 +316,18 @@ def with_trade_licence(label: str) -> str:
 def test_a_moved_site_is_asked_for_what_its_start_form_now_requires(moving: Site) -> None:
     """AC1-AC3 on the stack: the move opens one request, asked of the initiator only; a submit
     of the site's open step waits for it (a rule ahead reads it); filling it in writes the value
-    and sets it on the running case, and the request leaves the inbox."""
+    and sets it on the running case, and the request leaves the inbox. An open request of before,
+    for the step's button alone, makes room for it."""
     s = moving
     assert s.publish()["version"] == 1
     code = s.start()["code"]
     s.shortlist(code)
+    vault_sql(
+        "pilot",
+        "insert into app.missing_details (case_id, flow, step, fields, release_version)"
+        " select id, flow_key, 'start', array['start_outcome'], 1 from app.cases where code = %s",
+        code,
+    )
     vault_sql("pilot", "update app.drafts set workflow = %s::jsonb", with_trade_licence(V2_LABEL))
     put = owner(
         s, "PUT", "/draft/decisions/trade_licence_no/required", json={"choice": "running_cases"}

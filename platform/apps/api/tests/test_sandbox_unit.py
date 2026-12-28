@@ -1064,6 +1064,23 @@ def a_case(engine: Any) -> Any:
     return sandbox._Case(engine, EVENTFUL, rel, "SIM-1", "pi-1", "f")  # type: ignore[arg-type]
 
 
+def test_a_job_started_between_two_reads_is_still_run() -> None:
+    """The job executor ran the main process's job after the stage's jobs were read and before its
+    own were: both reads find nothing, and the stage has only just started."""
+    reads = iter([[], [], [{"id": "stage-start"}], [], [], [], [], []])
+    ran: list[str] = []
+
+    async def jobs(_: Any) -> list[dict[str, str]]:
+        return next(reads)
+
+    async def execute_job(job: str) -> None:
+        ran.append(job)
+
+    case = a_case(SimpleNamespace(jobs=jobs, execute_job=execute_job))
+    run(case._continue(["stage", "main"]))
+    assert ran == ["stage-start"]
+
+
 def test_an_event_sends_only_what_a_rule_reads_and_is_refused_when_nothing_waits() -> None:
     engine = Correlating(1)
     values = {"signed_on": "2026-12-01", "note": "ok"}

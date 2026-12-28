@@ -239,6 +239,23 @@ def test_days_per_stage_and_overdue_leave_out_the_time_on_hold() -> None:
     assert (by_stage["bd_loi"], by_stage["launch"]) == (4, 1)  # held for the last day of launch
 
 
+def test_a_site_on_hold_now_is_still_counted_open_and_an_archived_one_is_not() -> None:
+    """h is on hold with no resume yet (no end), g was archived for a day."""
+    away = {"g": [Pause(at(2026, 11, 1), at(2026, 11, 2))]}
+    found = replace(facts(), pauses={"h": [Pause(at(2026, 11, 20), None)], **away}, away=away)
+    keys = ("open_sites", "overdue_sites")
+    now, late = kpis.compute(matrix_retail(), [kpi(k) for k in keys], found, NOW)
+    before = compute("open_sites")
+    assert (now.value, now.cases) == (before.value, before.cases)
+    # nor does the hold take it out of the months behind it, as it did once it had an end
+    held = replace(found, pauses={"h": [Pause(at(2026, 11, 20), at(2026, 12, 5))]}, away={})
+    [again] = kpis.compute(matrix_retail(), [kpi("open_sites")], held, NOW)
+    assert [p.value for p in again.series] == [p.value for p in before.series]
+    archived = replace(facts(), away={"h": [Pause(at(2026, 11, 20), at(2026, 12, 5))]})
+    [gone] = kpis.compute(matrix_retail(), [kpi("open_sites")], archived, NOW)
+    assert gone.series[-2].value == before.series[-2].value - 1  # type: ignore[operator]
+
+
 def test_stage_duration_overall_and_per_stage_in_flow_order() -> None:
     out = compute("stage_days")
     assert out.unit == "days"

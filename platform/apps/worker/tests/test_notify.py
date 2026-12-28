@@ -203,7 +203,7 @@ class Db:
             return R(
                 all=lambda: [(p["a"], self.users[p["a"]]["email"])] if p["a"] in self.users else []
             )
-        if "select case_id, started_at, ended_at from app.case_pauses" in sql:
+        if "from app.case_pauses" in sql:
             return R(all=lambda: [])
         if "from app.holidays" in sql:
             return R(all=lambda: [])
