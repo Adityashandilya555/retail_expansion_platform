@@ -7,15 +7,20 @@
   family; presenting a rotated or revoked token again revokes the whole family.
 - Every failed sign-in (unknown workspace, unknown email, wrong password, not active) is the same
   401, after the same password-hashing work.
+- Sign-ins are limited by address and by account, before anything is looked up (issue 673). No
+  limit outlives its window, and a browser that signed in to the account before has its own
+  (`_Tokens.device`), so other people's attempts never use it up.
 """
 
 import asyncio
 import hashlib
 import logging
+import math
 import secrets
 import time
-from collections import deque
-from collections.abc import Callable
+from collections import OrderedDict, deque
+from collections.abc import Callable, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
@@ -29,7 +34,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import releases, settings
+from zm_api import releases, settings, visitor
 from zm_api.brand import WORKSPACE_TTL, BrandOut, brand_out
 from zm_api.context import (
     PAUSED,
@@ -43,7 +48,13 @@ from zm_api.context import (
     owner_router,
     persona_claim,
 )
-from zm_api.errors import Forbidden, NotFound, TooManyRequests, Unauthorized
+from zm_api.errors import (
+    Forbidden,
+    NotFound,
+    ServiceUnavailable,
+    TooManyRequests,
+    Unauthorized,
+)
 from zm_api.registry import Client
 from zm_schema.models import Backdrop
 
@@ -66,6 +77,25 @@ def _verify(password_hash: str | None, password: str) -> bool:
         return False
 
 
+HASHERS = 2
+WAITING = 40
+_pool = ThreadPoolExecutor(max_workers=HASHERS, thread_name_prefix="zm-hash")
+_hashing = 0
+
+
+async def _off_loop[T](fn: Callable[..., T], *args: Any) -> T:
+    """`fn` (password hashing) on its own few threads, so other requests go on meanwhile; 503 once
+    too many wait. Never call it inside a database transaction."""
+    global _hashing
+    if _hashing >= HASHERS + WAITING:
+        raise ServiceUnavailable("Too many sign-ins at once", headers={"Retry-After": "5"})
+    _hashing += 1
+    try:
+        return await asyncio.get_running_loop().run_in_executor(_pool, fn, *args)
+    finally:
+        _hashing -= 1
+
+
 class RateLimit:
     """At most `limit` hits per `window` seconds per key (client IP).
     shortcut: in memory, per process; move to the database or Redis with more than one replica."""
@@ -74,24 +104,43 @@ class RateLimit:
         self, limit: int, window: float, clock: Callable[[], float] = time.monotonic
     ) -> None:
         self._limit, self._window, self._clock = limit, window, clock
-        self._hits: dict[str, deque[float]] = {}
+        self._hits: OrderedDict[str, deque[float]] = OrderedDict()  # least recently used first
 
     MAX_KEYS = 10_000
-    """Past this many keys, those with no hit in the window are dropped (spoofed or random keys
-    can't grow the map without bound)."""
+    """The most keys kept: for a new one past it, those with no hit in the window go, then the
+    least recently used."""
 
     def allow(self, key: str) -> bool:
         now = self._clock()
-        if len(self._hits) >= self.MAX_KEYS:
-            window = self._window
-            self._hits = {k: h for k, h in self._hits.items() if h and now - h[-1] < window}
+        if key not in self._hits:
+            while self._hits and (
+                len(self._hits) >= self.MAX_KEYS or self._idle(next(iter(self._hits.values())), now)
+            ):
+                self._hits.popitem(last=False)
         hits = self._hits.setdefault(key, deque())
+        self._hits.move_to_end(key)
         while hits and now - hits[0] >= self._window:
             hits.popleft()
         if len(hits) >= self._limit:
             return False
         hits.append(now)
         return True
+
+    def _idle(self, hits: deque[float], now: float) -> bool:
+        return not hits or now - hits[-1] >= self._window
+
+    def wait(self, key: str) -> int:
+        """Whole seconds until `key`, now refused, is allowed again."""
+        hits = self._hits.get(key)
+        left = self._window - (self._clock() - hits[0]) if hits else 0
+        return max(1, math.ceil(left))
+
+
+SIGN_IN_ADDRESS = (60, 60.0)
+"""Sign-ins and accepted invites per address: an office signs in from one."""
+SIGN_IN_ACCOUNT = (10, 900.0)
+"""Sign-ins per account, successful ones too; and per browser that signed in to it before."""
+DEVICE_DAYS = 180
 
 
 # --- API shapes (they become the generated TS client's types) ---------------------------------
@@ -273,15 +322,19 @@ class _Tokens:
     people: str  # table of the people, with `status`
     cookie: str
     path: str
+    device: str
+    """The cookie naming the account this browser signed in to: it only chooses which limit counts
+    its next sign-ins (issue 673), and never signs anyone in."""
 
 
-CLIENT = _Tokens("app.refresh_tokens", "user_id", "app.users", "zm_refresh", "/auth")
+CLIENT = _Tokens("app.refresh_tokens", "user_id", "app.users", "zm_refresh", "/auth", "zm_device")
 OWNER = _Tokens(
     "platform.owner_refresh_tokens",
     "owner_id",
     "platform.owners",
     "zm_owner_refresh",
     "/owner/auth",
+    "zm_owner_device",
 )
 
 
@@ -371,6 +424,60 @@ def _clear_cookie(response: Response, t: _Tokens) -> None:
     response.delete_cookie(t.cookie, path=t.path, secure=True, httponly=True, samesite="strict")
 
 
+def _account(*parts: str) -> str:
+    """One key per account, whether or not it exists (workspace codes and emails ignore case)."""
+    return _sha("\0".join(p.strip().lower() for p in parts))
+
+
+def _device(request: Request, t: _Tokens, account: str) -> str | None:
+    """This browser's id, if it signed in to `account` before."""
+    try:
+        claims = jwt.decode(
+            request.cookies.get(t.device) or "",
+            settings.jwt_secret(),
+            algorithms=["HS256"],
+            options={"require": ["exp", "jti"]},
+        )
+    except jwt.PyJWTError:
+        return None
+    if claims.get("kind") != "device" or claims.get("acct") != account:
+        return None
+    return str(claims["jti"])
+
+
+def _know(request: Request, response: Response, t: _Tokens, account: str) -> None:
+    """Remember that this browser signed in to `account`; it keeps the id it has."""
+    age = DEVICE_DAYS * 86400
+    claims = {
+        "kind": "device",
+        "acct": account,
+        "jti": _device(request, t, account) or secrets.token_urlsafe(16),
+        "exp": int(time.time()) + age,
+    }
+    response.set_cookie(
+        t.device,
+        jwt.encode(claims, settings.jwt_secret(), "HS256"),
+        max_age=age,
+        path=t.path,
+        secure=True,
+        httponly=True,
+        samesite="strict",
+    )
+
+
+def _count(limit: RateLimit, key: str) -> None:
+    if not limit.allow(key):
+        raise TooManyRequests(retry_after=limit.wait(key))
+
+
+def _admit(request: Request, t: _Tokens, account: str) -> None:
+    """Counts a sign-in, or 429. Before any lookup, so the answer is the same for an account that
+    doesn't exist."""
+    _count(request.app.state.sign_in_address_limit, visitor.address(request))
+    device = _device(request, t, account)
+    _count(request.app.state.sign_in_limit, f"device {device}" if device else f"account {account}")
+
+
 async def _look(resolver: Resolver, row: Client) -> tuple[str, str | None, dict[str, Any]]:
     """The client's theme preset and default accent for the sign-in screen (D19), from its active
     release (#23). Before the first publish, or if the vault doesn't answer within 2 s, the
@@ -410,7 +517,7 @@ def _client_cookie(request: Request) -> tuple[str, str]:
 @router.post("/workspace")
 async def workspace(body: WorkspaceIn, request: Request) -> WorkspaceOut:
     """The client behind a workspace code, so the sign-in screen can show its name and look."""
-    if not request.app.state.workspace_limit.allow(request.client.host if request.client else "-"):
+    if not request.app.state.workspace_limit.allow(visitor.address(request)):
         raise TooManyRequests(retry_after=60)
     row = await request.app.state.resolver.find_code(body.workspace_code)
     if row is not None and row.status == "revoked":
@@ -425,41 +532,51 @@ async def workspace(body: WorkspaceIn, request: Request) -> WorkspaceOut:
     return WorkspaceOut(client_name=row.name, theme=theme, accent=accent, brand=brand)
 
 
+_USER = "select id, password_hash, status, is_system, rehearsal from app.users where "
+_OWNER = "select id, password_hash, status from platform.owners where "
+
+
+async def _one(conn: AsyncConnection, sql: str, **params: Any) -> Mapping[str, Any] | None:
+    return (await conn.execute(text(sql), params)).mappings().one_or_none()
+
+
+def _welcome(user: Mapping[str, Any], row: Client) -> bool:
+    """Whether this person may sign in at all, with the right password."""
+    return (
+        user["status"] == "active"
+        and not user["is_system"]  # the automatic user (issue 246) never signs in
+        # nor a test user on a live client: Release removes them, all share one password
+        and not (user["rehearsal"] and row.stage == "live")
+    )
+
+
 @router.post("/login")
 async def login(body: LoginIn, request: Request, response: Response) -> TokenOut:
+    account = _account("client", body.workspace_code, body.email)
+    _admit(request, CLIENT, account)
     resolver: Resolver = request.app.state.resolver
     row = await resolver.find_code(body.workspace_code)
     if row is not None and row.status == "revoked":
-        _verify(None, body.password)  # the same time as any refusal
+        await _off_loop(_verify, None, body.password)  # the same time as any refusal
         raise Forbidden(PAUSED)
     if row is None or row.status != "ready":
-        _verify(None, body.password)
+        await _off_loop(_verify, None, body.password)
         raise Unauthorized(WRONG_CLIENT)
     ctx = await resolver.context(row)
+    async with ctx.db.connect() as conn:
+        user = await _one(conn, _USER + "email = :e", e=body.email)
+    right = await _off_loop(_verify, user and user["password_hash"], body.password)
+    if user is None or not right or not _welcome(user, row):
+        raise Unauthorized(WRONG_CLIENT)
     async with ctx.db.begin() as conn:
-        user = (
-            (
-                await conn.execute(
-                    text(
-                        "select id, password_hash, status, is_system, rehearsal from app.users"
-                        " where email = :e"
-                    ),
-                    {"e": body.email},
-                )
-            )
-            .mappings()
-            .one_or_none()
-        )
-        if (
-            not _verify(user and user["password_hash"], body.password)
-            or user["status"] != "active"
-            or user["is_system"]  # the automatic user (issue 246) never signs in
-            # nor a test user on a live client: Release removes them, all share one password
-            or (user["rehearsal"] and row.stage == "live")
-        ):
+        # deactivated or given another password meanwhile: no session. `for share`: a change at
+        # this moment waits, and then ends the session made here
+        now = await _one(conn, _USER + "id = :id for share", id=user["id"])
+        if now is None or now["password_hash"] != user["password_hash"] or not _welcome(now, row):
             raise Unauthorized(WRONG_CLIENT)
         raw = await _issue(conn, CLIENT, user["id"])
     _set_cookie(response, CLIENT, f"{row.slug}.{raw}")
+    _know(request, response, CLIENT, account)
     return access_token(user["id"], "client", row.slug)
 
 
@@ -485,18 +602,27 @@ async def accept_invite(body: InviteAcceptIn, request: Request, response: Respon
     invite is accepted (403), not even one made before it."""
     from zm_api.users import sync_user
 
+    _count(request.app.state.sign_in_address_limit, visitor.address(request))
     slug, _, raw = body.token.partition(".")
     ctx = await request.app.state.resolver.resolve(slug) if slug and raw else None
     if ctx is not None and ctx.client.stage != "live":
         raise Forbidden(NOT_OPEN)  # a rehearsal (issue 358): its people are test users
-    user_id = None
+    live = (
+        " i.token_hash = :h and u.id = i.user_id and u.status = 'invited' and i.expires_at > now()"
+    )
+    user_id = found = None
     if ctx is not None:
+        async with ctx.db.connect() as conn:
+            found = await _one(
+                conn, f"select u.email from app.invites i, app.users u where{live}", h=_sha(raw)
+            )
+    if ctx is not None and found is not None:
+        hashed = await _off_loop(hash_password, body.password)
         async with ctx.db.begin() as conn:
             user_id = (
                 await conn.execute(
                     text(
-                        "delete from app.invites i using app.users u where i.token_hash = :h"
-                        " and u.id = i.user_id and u.status = 'invited' and i.expires_at > now()"
+                        f"delete from app.invites i using app.users u where{live}"
                         " returning i.user_id"
                     ),
                     {"h": _sha(raw)},
@@ -507,13 +633,15 @@ async def accept_invite(body: InviteAcceptIn, request: Request, response: Respon
                     text(
                         "update app.users set password_hash = :p, status = 'active' where id = :id"
                     ),
-                    {"p": hash_password(body.password), "id": user_id},
+                    {"p": hashed, "id": user_id},
                 )
                 await sync_user(ctx, user_id, conn)
                 refresh_raw = await _issue(conn, CLIENT, user_id)
-    if user_id is None:
+    if ctx is None or found is None or user_id is None:
         raise NotFound("This invite link is invalid or has expired")
     _set_cookie(response, CLIENT, f"{slug}.{refresh_raw}")
+    account = _account("client", ctx.client.workspace_code, found["email"])
+    _know(request, response, CLIENT, account)
     return access_token(user_id, "client", slug)
 
 
@@ -614,24 +742,25 @@ owner_auth = APIRouter(prefix="/owner/auth", tags=["owner"])
 
 @owner_auth.post("/login")
 async def owner_login(body: OwnerLoginIn, request: Request, response: Response) -> TokenOut:
-    async with request.app.state.platform.engine().begin() as conn:
-        owner = (
-            (
-                await conn.execute(
-                    text("select id, password_hash, status from platform.owners where email = :e"),
-                    {"e": body.email},
-                )
-            )
-            .mappings()
-            .one_or_none()
-        )
+    account = _account("owner", body.email)
+    _admit(request, OWNER, account)
+    engine = request.app.state.platform.engine()
+    async with engine.connect() as conn:
+        owner = await _one(conn, _OWNER + "email = :e", e=body.email)
+    right = await _off_loop(_verify, owner and owner["password_hash"], body.password)
+    if owner is None or not right or owner["status"] != "active":
+        raise Unauthorized(WRONG_OWNER)
+    async with engine.begin() as conn:  # as in `login`: still the same person and password
+        now = await _one(conn, _OWNER + "id = :id for share", id=owner["id"])
         if (
-            not _verify(owner and owner["password_hash"], body.password)
-            or owner["status"] != "active"
+            now is None
+            or now["status"] != "active"
+            or now["password_hash"] != owner["password_hash"]
         ):
             raise Unauthorized(WRONG_OWNER)
         raw = await _issue(conn, OWNER, owner["id"])
     _set_cookie(response, OWNER, raw)
+    _know(request, response, OWNER, account)
     return access_token(owner["id"], "owner")
 
 

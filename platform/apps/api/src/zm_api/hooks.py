@@ -51,6 +51,7 @@ from zm_api import (
     secrets,
     tasks,
     uniques,
+    visitor,
 )
 from zm_api.context import ClientContext, owner_router
 from zm_api.drafts import OwnedClient
@@ -453,7 +454,7 @@ async def receive(client: str, event: str, request: Request, response: Response)
     if ctx is None:
         raise NotFound("No such client")
     limit: RateLimit = request.app.state.hook_limit
-    if not limit.allow(f"{ctx.client.slug} {request.client.host if request.client else '-'}"):
+    if not limit.allow(f"{ctx.client.slug} {visitor.address(request)}"):
         raise TooManyRequests(retry_after=60)
     body = await _read(request)
     async with ctx.db.connect() as conn:
