@@ -183,11 +183,7 @@ export function Columns({ data: { points }, settings }: Props) {
       </svg>
       {!inside && (
         <span className="zl-axis" aria-hidden>
-          {points.map((p, i) => (
-            <span key={p.key} style={{ width: band }}>
-              {i % every === (n - 1) % every && p.label}
-            </span>
-          ))}
+          {points.map((p, i) => i % every === (n - 1) % every && <span key={p.key} style={{ left: stand(p, (i + 0.5) * band) }}>{p.label}</span>)}
         </span>
       )}
       {now && now.value !== null && (reading || band >= (steps ? NOTE : ROOMY)) && <Note title={nameOf(now)} facts={facts} width={w} left={noteLeft(band * (pick + 0.5), width, w)} bottom={bottom + (inside ? 0 : 26)} />}

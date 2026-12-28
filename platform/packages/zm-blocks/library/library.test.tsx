@@ -11,6 +11,7 @@ import { MemoryRouter } from "react-router";
 import { describe, expect, test, vi } from "vitest";
 import type { CaseRow } from "../src/cases";
 import { sampleCases, sampleUi } from "../src/test";
+import { REST } from "./charts/data";
 import {
   BLENDS,
   Board,
@@ -360,6 +361,9 @@ describe("charts", () => {
     expect(headline("steps", { points: points(40, 20, 15) }, {})).toMatchObject({ value: 38, unit: "%", note: "The fewest go on from P0 to P1: 50%." });
     expect(headline("terrace", { points: [{ key: "a", label: "Rent", value: 5, plan: 4 }, { key: "b", label: "Fees", value: 1, plan: 2 }] }, { plan_label: "Budget" }).note).toBe("Rent went over budget.");
     expect(headline("ranked", { points: points(6, 2) }, {}).note).toBe("P0 leads with 75% of all.");
+    expect(headline("ranked", { points: points(5, 5) }, {}).note).toBeUndefined(); // level: nobody leads
+    expect(headline("ranked", { points: [...points(2, 1), { key: REST, label: "8 others", value: 8 }] }, {}).note).toBe("P0 leads with 18% of all.");
+    expect(headline("ranked", { points: [{ key: "_rest", label: "_rest", value: 2 }, ...points(1)] }, {}).note).toBe("_rest leads with 67% of all."); // a group's own name
     expect(headline("line", { points: [] }, {})).toEqual({ value: null });
   });
 
