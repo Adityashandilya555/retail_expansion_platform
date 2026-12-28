@@ -1021,6 +1021,27 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         {"currency": "AED", "number_format": "en-AE", "country": "AE"},
     ),
     (
+        "set_limit",  # issue 494
+        {
+            "key": "cfo_above",
+            "label": "CFO approves above",
+            "help": None,
+            "type": "currency",
+            "value": 1000000.0,
+            "min": 100000,
+            "max": None,
+        },
+        lambda d: d["limits"],
+        {
+            "cfo_above": {
+                "label": "CFO approves above",
+                "type": "currency",
+                "value": 1000000,
+                "min": 100000,
+            }
+        },
+    ),  # fmt: skip
+    (
         "remove_nav_item",
         {"page": "nso"},
         lambda d: "nso" in [n["page"] for n in d["apps"]["nav"]],
@@ -1635,7 +1656,12 @@ def malformed(rng: random.Random, args: Doc, may_go: set[str]) -> Doc:
     block's `props` are all optional: they get no drop, and its manifest refuses the rest."""
     args = copy.deepcopy(args)
     for _ in range(rng.randint(1, 3)):
-        inside = list(nodes(args))
+        # a limit's own numbers take a fraction (issue 494)
+        inside = [
+            (c, k)
+            for c, k in nodes(args)
+            if not (k in ("value", "min", "max") and isinstance(c[k], int | float))
+        ]
         objects = [args, *(c[k] for c, k in inside if isinstance(c[k], dict))]
         target, fault = rng.choice(objects), rng.choice(["drop", "add", "swap"])
         props = any(
@@ -5839,6 +5865,37 @@ def test_set_calendar_sets_the_working_week(held: SimpleNamespace) -> None:
     assert call(held, "set_calendar", sent("set_calendar", bad))["ok"] is False
 
 
+def test_a_limit_goes_only_when_no_rule_reads_it(held: SimpleNamespace) -> None:
+    """Issue 494: set again it replaces the old one; null takes it away."""
+    _with_capex(held)
+    limit = {"key": "cfo_above", "label": "CFO approves above", "help": None, "type": "currency",
+             "value": 100, "min": None, "max": 500}  # fmt: skip
+    assert call(held, "set_limit", sent("set_limit", limit))["ok"]
+    above = {"sum": "capex", "op": "gt", "value": {"limit": "cfo_above"}}
+    skip = {"task_id": "fc_send", "condition": above}
+
+    def holds(amount: int, **values: Any) -> bool:
+        rows = {"capex": [{"label": "a", "amount": amount}]}
+        rule = call(held, "test_condition", {"condition": above, "values": rows | values})
+        assert rule["ok"], rule
+        return bool(rule["data"]["result"])
+
+    assert (holds(150), holds(50)) == (True, False)
+    assert holds(150, zm_limit__cfo_above=200) is False  # a case that started with another
+    other = above | {"value": {"limit": "nope"}}
+    unknown = call(held, "test_condition", {"condition": other, "values": {}})
+    assert unknown["ok"] is False and "No limit 'nope'" in str(unknown)
+    done = call(held, "set_skip_if", sent("set_skip_if", skip))
+    if done["ok"]:  # the template's step comes after the field
+        gone = call(held, "set_limit", sent("set_limit", limit | {"value": None}))
+        assert gone["ok"] is False and "unknown limit 'cfo_above'" in str(gone)
+        assert call(held, "set_skip_if", sent("set_skip_if", skip | {"condition": None}))["ok"]
+    assert call(held, "set_limit", sent("set_limit", limit | {"value": None}))["ok"]
+    assert held.doc.get("limits") == {}
+    gone = call(held, "set_limit", sent("set_limit", limit | {"value": None}))
+    assert gone["ok"] is False and "No limit 'cfo_above'" in str(gone)
+
+
 def test_set_locale_takes_iso_codes_only(held: SimpleNamespace) -> None:
     """Currency, number format and country are the client's, set on demand; a name instead of
     a code is refused and the draft keeps what it had."""
@@ -5975,6 +6032,14 @@ def test_test_condition_answers_each_leaf_and_refuses_what_cant_be_a_rule(
     ):
         said = tried(condition, **values)
         assert said["ok"] is False and why in said["summary"], said
+    # issue 493: a person by their place in the org, in a field or as who did a step
+    held.doc["fields"]["owner"] = {"type": "user", "label": "Owner"}
+    legal = {"department": "legal", "level": 1, "or_above": True}
+    for who, key in (({"field": "owner"}, "owner"), ({"did": "fc_send"}, "fc_send")):
+        rule = {"person": who, "is": legal}
+        assert tried(rule, **{key: {"department": "legal", "level": 1}})["data"]["result"] is True
+        assert tried(rule, **{key: {"department": "bd", "level": 1}})["data"]["result"] is False
+        assert tried(rule)["data"]["result"] is False
     # issue 497: today is the client's, and the answer says which day it was read as
     held.doc["fields"]["expiry"] = {"type": "date", "label": "Licence expiry"}
     held.doc["org"]["calendar"] = {"timezone": "Pacific/Kiritimati"}
@@ -6292,6 +6357,7 @@ def test_a_missing_path_comes_with_a_skeleton_that_run_clears_it(
             "broadcast": None,
             "stage": None,
             "control": None,
+            "by": None,
         }
     ]
     assert "flow:store_launch:normal" not in {
@@ -7496,3 +7562,11 @@ def test_a_table_that_collects_is_set_read_tested_and_names_a_steps_documents(
         "uncovered": [],
         "proved": ["rule:rent:1", "rule:rent:2"],
     }
+
+
+def test_a_limit_takes_the_name_a_case_keeps_it_under() -> None:
+    """Greptile on #671."""
+    before: Doc = {"fields": {"zm_limit__cfo": {"type": "number", "label": "X"}}, "flows": []}
+    after = {**before, "limits": {"cfo": {"label": "CFO above", "value": 1}}}
+    with pytest.raises(drafts.Conflict, match="key of a limit.*e.g. 'cfo_limit'"):
+        tools._no_reserved(before, after)

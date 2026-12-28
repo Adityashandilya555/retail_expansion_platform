@@ -191,3 +191,92 @@ def test_a_rule_on_today_carries_the_clients_timezone_to_the_engine_and_the_form
     engine = b"".join(out.bpmn.values()).decode()
     assert "forID('America/New_York')).toLocalDate().plusDays(30).toString()" in engine
     assert "licence_expiry" in out.routing_vars[f"start:{flow['key']}"]
+
+
+@pytest.mark.parametrize(
+    ("cond", "expr"),
+    [
+        (
+            {"person": "initiator", "is": {"department": "legal", "level": 1}},
+            "(initiator_groups != null && (initiator_groups.contains(',legal__L1,')))",
+        ),
+        (
+            {"person": {"field": "owner"}, "is": {"role": "cfo"}},
+            "(owner_groups != null && (owner_groups.contains(',role__cfo,')))",
+        ),
+        (
+            {"person": {"did": "check"}, "is": {"level": 2, "region": "west"}, "if_empty": "match"},
+            "(zm_by__check == null || (zm_by__check.contains(',legal__L2__r_west,')))",
+        ),
+    ],
+)
+def test_a_rule_on_a_person_tests_their_groups(cond: dict[str, Any], expr: str) -> None:
+    """Issue 493: null-safe, as whoever a skipped step or an empty field names is nobody."""
+    rule = CONDITION.validate_python(cond)
+    assert juel(rule, TYPES, {"legal": [1, 2]}) == expr
+    assert fields_read(rule) == [expr.split(" ")[0][1:]]
+
+
+def test_whoever_did_a_step_is_kept_for_the_case() -> None:
+    """Greptile on #663: a stage beside the step's gives no stale copy back; a skip, or a deadline
+    that ends the step, leaves nobody; and the name is none of a stage's own marks."""
+    release = compile_release(migrate(_two_beside()), "t")
+    var = "zm_by__review"
+    assert var in release.routing_vars["review"]
+    beside = release.bpmn["zm_t__f__b.bpmn"].decode()
+    assert f"removeVariable('{var}')" in beside
+    own = release.bpmn["zm_t__f__a.bpmn"].decode()
+    assert f"removeVariable('{var}')" not in own
+    assert own.count(f"execution.setVariable('{var}', null)") == 2
+
+
+@pytest.mark.parametrize("do", ["end_stage", "reject_case", "close_case", "send_back"])
+def test_a_deadline_leaves_nobody_whatever_it_does(do: str) -> None:
+    """Codex on #671: the step may have been done before, and be open again."""
+    doc = _two_beside()
+    stage = doc["flows"][0]["stages"][0]
+    late: dict[str, Any] = {"after": "P1D", "do": do}
+    if do == "send_back":
+        first = {"id": "first", "name": "First", "performer": {"department": "ops", "level": 1}}
+        stage["tasks"].insert(0, first)
+        late["to"] = "first"
+    review = stage["tasks"][-1]
+    review["sla"]["on_breach"] = late
+    doc["flows"][0]["stages"][2]["if_not_met"] = "start"
+    xml = compile_release(migrate(doc), "t").bpmn["zm_t__f__a.bpmn"].decode()
+    [flow] = [x for x in xml.split("<bpmn:sequenceFlow ") if 'sourceRef="review_breach"' in x]
+    assert "execution.setVariable('zm_by__review', null)" in flow.split("</bpmn:sequenceFlow>")[0]
+
+
+def _two_beside() -> dict[str, Any]:
+    level = {"department": "ops", "level": 1}
+    late = {"due": "P1D", "on_breach": {"after": "P1D", "do": "outcome", "outcome": "ok"}}
+    skip = {"field": "name", "op": "eq", "value": "x"}
+    review = {
+        "id": "review", "name": "Review", "performer": level, "sla": late, "skip_if": skip,
+        "outcomes": [{"id": "ok", "label": "OK"}],
+    }  # fmt: skip
+    did = {"person": {"did": "review"}, "is": {"level": 1}}
+    then = {"id": "then", "name": "Then", "performer": level, "skip_if": did}
+
+    def stage(key: str, task: dict[str, Any], *after: str) -> dict[str, Any]:
+        return {"key": key, "name": key, "department": "ops", "tasks": [task], "after": list(after)}
+
+    rows = [[{"field": "name"}]]
+    return {
+        "schema_version": 9,
+        "org": {"departments": [
+            {"key": "ops", "name": "Ops", "levels": [{"n": 1, "name": "Exec"}]}
+        ]},
+        "fields": {"name": {"type": "text", "label": "Name", "required": True}},
+        "forms": {"start": {"sections": [{"key": "s", "title": "S", "rows": rows}]}},
+        "flows": [{
+            "key": "f", "name": "F", "case_label": "Case", "case_code": {"pattern": "F-{seq:3}"},
+            "start": {"performers": [level], "form": "start"},
+            "stages": [
+                stage("a", review),
+                stage("b", {"id": "other", "name": "Other", "performer": level}),
+                stage("c", then, "a", "b"),
+            ],
+        }],
+    }  # fmt: skip

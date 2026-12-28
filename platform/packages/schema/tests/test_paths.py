@@ -168,14 +168,14 @@ def test_each_path_has_a_skeleton_script_the_tool_takes() -> None:
         for step in p.script["steps"]:
             assert set(step) == {
                 "task", "values", "outcome", "auto", "advance", "event", "broadcast", "stage",
-                "control",
+                "control", "by",
             }  # fmt: skip
         assert p.hint
     by_id = {p.id: p for p in paths(draft())}
     assert by_id["wait:pause"].script["steps"][1]["advance"] == "P2D"
     assert by_id["connector:mail:refused"].script["steps"] == [
         {"task": "mail", "values": {}, "outcome": "refused", "auto": False, "advance": None,
-         "event": None, "broadcast": None, "stage": None, "control": None}
+         "event": None, "broadcast": None, "stage": None, "control": None, "by": None}
     ]  # fmt: skip
 
 
@@ -224,7 +224,7 @@ def test_an_event_wait_with_a_timeout_has_an_event_path_and_a_timer_path() -> No
     by_id = {p.id: p for p in paths(doc)}
     assert by_id["event:wait"].script["steps"][1] | {"values": None} == {
         "task": None, "values": None, "outcome": None, "auto": False, "advance": None,
-        "event": "signed", "broadcast": None, "stage": None, "control": None,
+        "event": "signed", "broadcast": None, "stage": None, "control": None, "by": None,
     }  # fmt: skip
     assert by_id["event:wait"].script["steps"][1]["values"] == {"amount": None}
     assert by_id["wait:wait"].script["steps"][1]["advance"] == "P3D"

@@ -102,8 +102,11 @@ from zm_schema.conditions import (
     evaluate,
     fields_of,
     leaves,
+    limit_var,
+    limits_of,
     op_problem,
     pair_problem,
+    person_name,
     reads_today,
     tested,
     today_in,
@@ -130,6 +133,8 @@ from zm_schema.models import (
     KpiWhere,
     NotifyRule,
     Org,
+    PersonField,
+    PersonRule,
     PriorityLevel,
     RuleTable,
     StatusDef,
@@ -358,6 +363,20 @@ class LocaleIn(_Edit):
     country: str
     """ISO 3166-1 alpha-2 code of where the client works, e.g. "IN", "AE", "GB": the address
     field's regions and postal code."""
+
+
+class LimitSetting(_Edit):
+    key: str
+    """Short id, e.g. `cfo_above`; it never changes."""
+    label: str
+    """What the client's admins read, e.g. "CFO approves above"."""
+    help: str | None = None
+    type: Literal["number", "currency", "percent"] = "number"
+    value: float | None
+    """What it starts at; null removes the limit (no rule may read it any more)."""
+    min: float | None = None
+    max: float | None = None
+    """The bounds an admin's change stays between; ask the owner for them."""
 
 
 class NewDateRule(_Edit):
@@ -1344,7 +1363,8 @@ class BranchIn(_Args):
     when: dict[str, Any]
     """The rule, as a task's skip_if: e.g. `{"field": "spend", "op": "gt", "value": 1000000}`,
     `{"outcome": {"task": "review", "is": "approve"}}`, `{"all": [...]}`; a line_items field by its
-    total or rows, `{"sum": "capex", "op": "gt", "value": 5000000}`, `{"count": "quotes", ...}`. It
+    total or rows, `{"sum": "capex", "op": "gt", "value": 5000000}`, `{"count": "quotes", ...}`;
+    who did a step, `{"person": {"did": "review"}, "is": {"department": "legal", "level": 3}}`. It
     reads only fields filled earlier."""
     steps: list[NewTask]
     """The branch's new tasks, in order: at least one."""
@@ -1507,7 +1527,9 @@ class ConditionTry(_Args):
     values: dict[str, Any]
     """Sample values by field key, as forms hold them (a line_items field: `[{"label", "amount"}]`);
     for the other leaves `initiator_groups` (`["bd__L2"]`), `<task>_outcome`, `<stage>_result` and
-    `<rule>__<output>`. One left out is not filled yet."""
+    `<rule>__<output>`. The person in a user field: their place, `{"department", "level"}`, maybe
+    with a `region` and a `role`; whoever did a step, the same under `<task>`. One left out is not
+    filled yet, or not done."""
 
 
 class DeptLevel(_Args):
@@ -2745,6 +2767,22 @@ def set_locale(doc: Doc, a: LocaleIn) -> Patch:
     """`org.locale`: money, numbers, dates and addresses as the client writes them."""
     value = {"currency": a.currency, "number_format": a.number_format, "country": a.country}
     return [{"op": "add", "path": "/org/locale", "value": value}]
+
+
+def set_limit(doc: Doc, a: LimitSetting) -> Patch:
+    """Issue 494: a limit the client's admins may change; rules read it as `{limit: <key>}`."""
+    if a.value is None:
+        if a.key not in (doc.get("limits") or {}):
+            raise NotFound(f"No limit '{a.key}' in the draft")
+        return [{"op": "remove", "path": _ptr("limits", a.key)}]
+    value = {k: _whole(v) for k, v in a.model_dump(exclude={"key"}, exclude_none=True).items()}
+    if "limits" not in doc:
+        return [{"op": "add", "path": "/limits", "value": {a.key: value}}]
+    return [{"op": "add", "path": _ptr("limits", a.key), "value": value}]
+
+
+def _whole(x: Any) -> Any:
+    return int(x) if isinstance(x, float) and x.is_integer() else x
 
 
 def explain_regions(doc: Doc, a: Regions) -> str:
@@ -5792,8 +5830,14 @@ async def test_condition(ctx: ClientContext, a: ConditionTry) -> Result:
                     raise UnprocessableContent(f"Not a rule on '{name}': {said}")
     types = {k: f["type"] for k, f in fields.items()}
     given = {k: v for k, v in a.values.items() if v is not None}
+    for leaf in leaves(rule):  # issue 493: a person's place, as the groups the rule reads
+        if isinstance(leaf, PersonRule) and not isinstance(leaf.person, str):
+            by_field = isinstance(leaf.person, PersonField)
+            key = leaf.person.field if isinstance(leaf.person, PersonField) else leaf.person.did
+            if isinstance(who := given.get(key) if by_field else given.pop(key, None), dict):
+                given[person_name(leaf)] = sandbox.place_groups(who)
     for k in given.keys() - fields.keys():  # a misspelled field would answer as one not filled
-        if k != "initiator_groups" and "__" not in k and not k.endswith(("_outcome", "_result")):
+        if "__" not in k and not k.endswith(("_groups", "_outcome", "_result")):
             raise UnprocessableContent(f"values: no field '{k}' in the draft")
     # a value no form could hold (text in a number) would answer "no", as if the rule said so;
     # a document or a user is only ever tested for being there
@@ -5808,7 +5852,12 @@ async def test_condition(ctx: ClientContext, a: ConditionTry) -> Result:
         if types[at.split("/")[0]] == "line_items":  # the total itself is an easy mistake
             said += ' (a list of rows: [{"label": "a", "amount": 1}])'
         raise UnprocessableContent(f"The values don't fit the rule: {said}", errors=errors)
-    values = {"initiator_groups": [], **given}
+    limits = doc.get("limits") or {}  # issue 494: as published, unless `values` has a case's own
+    for key in limits_of(rule):
+        if key not in limits:
+            raise UnprocessableContent(f"No limit '{key}' in the draft")
+    published = {limit_var(k): x["value"] for k, x in limits.items()}
+    values = {"initiator_groups": [], **published, **given}
     levels = {d["key"]: [lv["n"] for lv in d["levels"]] for d in doc["org"]["departments"]}
     names = {d["key"]: d["name"] for d in doc["org"]["departments"]}
     today = today_in(zone)
@@ -6238,6 +6287,21 @@ TOOLS: dict[str, Tool] = {
         LocaleIn,
         edit=set_locale,
         summary=lambda a: f"Set the locale: {a.currency}, {a.number_format}, {a.country}",
+        strict=False,
+    ),
+    "set_limit": Tool(
+        "Make a number the client's admins change by themselves, with no publish: the amount above"
+        " which the CFO approves, the highest rent an L1 may agree. Then compare with"
+        ' `{"limit": <key>}` in place of the number, in a skip rule, a route, a decision, an'
+        " approval step's `when` or a stage's run_if. Only when the owner says the client should"
+        " change it, with the bounds they give. A case keeps the limit it started with.",
+        LimitSetting,
+        edit=set_limit,
+        summary=lambda a: (
+            f"Removed limit: {a.key}"
+            if a.value is None
+            else f"Limit {a.label}: {_whole(a.value)}, which client admins may change"
+        ),
         strict=False,
     ),
     "add_date_rule": Tool(
@@ -7493,6 +7557,7 @@ def _engine_names(doc: Doc) -> dict[str, tuple[str, str] | None]:
         [t["id"] for t in steps if not is_step(t)],
         [t["id"] for t in steps if "start_case" in t],
         {k: [o["key"] for o in r.get("outputs", []) if "key" in o] for k, r in rules},
+        doc.get("limits") or {},
     )
 
 
@@ -7514,7 +7579,8 @@ def _reserved(doc: Doc) -> set[str]:
 
 def _newly_reserved(before: Doc, after: Doc) -> list[str]:
     """The fields that have a taken name only after an edit (issue 485)."""
-    if all(before.get(k) == after.get(k) for k in ("fields", "flows", "subflows", "rules")):
+    parts = ("fields", "flows", "subflows", "rules", "limits")
+    if all(before.get(k) == after.get(k) for k in parts):
         return []
     try:
         return sorted(_reserved(after) - _reserved(before))
@@ -7561,6 +7627,8 @@ def _no_reserved(before: Doc, after: Doc) -> None:
         )
 
     def given(other: str) -> list[str]:
+        if what == "limit":
+            return [limit_var(other)]
         return [f"m_{other}" if n == f"m_{key}" else other + n[len(key) :] for n in made]
 
     used = {w[1] for w in names.values() if w and w[0] == what} | set(after.get("rules") or {})

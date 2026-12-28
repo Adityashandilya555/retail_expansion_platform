@@ -139,7 +139,7 @@ def _step(
     return {
         "task": task, "values": dict(values or {}), "outcome": outcome, "auto": auto,
         "advance": advance, "event": event, "broadcast": broadcast, "stage": stage,
-        "control": control,
+        "control": control, "by": None,
     }  # fmt: skip
 
 

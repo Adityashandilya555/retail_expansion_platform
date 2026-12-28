@@ -32,7 +32,7 @@ from zoneinfo import ZoneInfo
 from zm_schema.blocks import count_var, for_each_count, sum_var
 from zm_schema.formula import Sum
 from zm_schema.formula import evaluate as compute
-from zm_schema.groups import level_groups
+from zm_schema.groups import did_var, level_groups, place_groups
 from zm_schema.models import (
     AllOf,
     AnyOf,
@@ -46,8 +46,12 @@ from zm_schema.models import (
     InitiatorInRule,
     LegacyRule,
     LevelPerformer,
+    LimitRef,
     NotOf,
     OutcomeRule,
+    PersonDid,
+    PersonField,
+    PersonRule,
     RuleOutputRule,
     StageRule,
     SumCondition,
@@ -215,6 +219,17 @@ def today_in(zone: str, now: datetime | None = None) -> date:
     return (now or datetime.now(UTC)).astimezone(ZoneInfo(zone)).date()
 
 
+def limit_var(key: str) -> str:
+    """The case variable holding the limit a case started with (issue 494)."""
+    return f"zm_limit__{key}"
+
+
+def limits_of(cond: Condition) -> list[str]:
+    """The limits `cond` compares with (issue 494)."""
+    found = (getattr(leaf, "value", None) for leaf in leaves(cond))
+    return [x.limit for x in found if isinstance(x, LimitRef)]
+
+
 def reads_today(cond: Condition) -> bool:
     """Whether some part of `cond` compares a date with today."""
     return any(from_today(getattr(leaf, "value", None)) is not None and _on_date(leaf)
@@ -236,7 +251,8 @@ def evaluate(
     today: date | None = None,
 ) -> bool:
     """Whether `cond` holds for a case's `values` (form values by field key, or as the engine
-    holds them, but a line_items field always as its rows; plus `initiator_groups`,
+    holds them, but a line_items field always as its rows; plus `initiator_groups`, a person's
+    groups under `person_name` (issue 493),
     `<task>_outcome`, `<stage>_result` and a rule table's `<rule>__<output>`). `types`: each
     field's type; `levels`: each department's level numbers, for the initiator checks; `today`:
     the client's date now (`today_in`), without which comparing a date with today raises
@@ -254,6 +270,11 @@ def evaluate(
     if isinstance(cond, InitiatorInRule):
         groups = level_groups(levels or {}, cond.initiator_in, 1, or_above=True)
         return bool(_items(values.get("initiator_groups")) & set(groups))
+    if isinstance(cond, PersonRule):
+        held = values.get(person_name(cond))
+        if held is None:
+            return cond.if_empty == "match"
+        return bool((_items(held) or set()) & set(place_groups(levels or {}, cond.is_)))
     if isinstance(cond, OutcomeRule):
         task = cond.outcome.task  # a task's outcome, or a waiting start-case step's result
         return cond.outcome.is_ in (values.get(f"{task}_outcome"), values.get(f"{task}_result"))
@@ -288,6 +309,8 @@ def _leaf(
     if isinstance(x, FieldRef):
         x = values.get(x.field)
         x = None if x == "" else x
+    elif isinstance(x, LimitRef):  # issue 494: the case's, else the published one
+        x = own if (own := values.get(limit_var(x.limit))) is not None else x._published
     if not _set(v) or (x is None and op not in ("is_true", "is_false")):
         return getattr(c, "if_empty", None) == "match"
     if op in ("is_true", "is_false"):
@@ -445,8 +468,20 @@ def tested(c: FieldLeaf) -> tuple[str, str]:
     return "field", c.field
 
 
+def person_name(rule: PersonRule) -> str:
+    """The variable holding the groups of the person a rule is about (issue 493), as a rule table's
+    person (`rules.person_var`): `,g1,g2,`, or null when there is nobody."""
+    if isinstance(rule.person, PersonField):
+        return f"{rule.person.field}_groups"
+    if isinstance(rule.person, PersonDid):
+        return did_var(rule.person.did)
+    return "initiator_groups"
+
+
 def fields_of(leaf: Condition) -> list[str]:
     """The fields a leaf reads: the one it tests, then the one it compares with."""
+    if isinstance(leaf, PersonRule) and isinstance(leaf.person, PersonField):
+        return [leaf.person.field]
     if not isinstance(leaf, FieldLeaf):
         return []
     return [tested(leaf)[1]] + ([leaf.value.field] if isinstance(leaf.value, FieldRef) else [])
@@ -512,6 +547,9 @@ def value_problem(c: FieldLeaf, ftype: str, options: list[str] | None) -> str | 
     if isinstance(x, FieldRef):
         refs = ftype in NUMBER | {"date"} or (ftype in TEXT | {"select"} and op in ("eq", "ne"))
         return None if refs and op != "between" else f"'{op}' takes a literal, not {{field}}"
+    if isinstance(x, LimitRef):  # that there is such a limit is the caller's to check
+        fits = ftype in NUMBER and op != "between"
+        return None if fits else f"'{op}' on a {ftype} field takes no {{limit}}: it is one number"
     if any(isinstance(w, str) and CONTROL.search(w) for w in (x if isinstance(x, list) else [x])):
         return "a rule value can't hold control characters (line breaks, tabs)"
     if any(isinstance(w, int) and abs(w) > MAX_LONG for w in (x if isinstance(x, list) else [x])):

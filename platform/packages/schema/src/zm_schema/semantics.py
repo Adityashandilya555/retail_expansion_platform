@@ -39,6 +39,8 @@ from zm_schema.conditions import (
     depth_and_leaves,
     fields_of,
     leaves,
+    limit_var,
+    limits_of,
     op_problem,
     pair_problem,
     reads_today,
@@ -49,7 +51,7 @@ from zm_schema.connectors import CONNECTORS, NO_TEXT, placeholders
 from zm_schema.correct import reached
 from zm_schema.errors import Error, join
 from zm_schema.forms import limits_from, pattern_problem
-from zm_schema.groups import group_id
+from zm_schema.groups import did_var, group_id, place_groups
 from zm_schema.models import (
     PRIORITY_VALUES,
     AllOf,
@@ -86,6 +88,7 @@ from zm_schema.models import (
     KpiWhere,
     LegacyRule,
     LevelPerformer,
+    LimitRef,
     ListSource,
     ManagerApprover,
     NotMetReject,
@@ -97,6 +100,9 @@ from zm_schema.models import (
     Page,
     Parallel,
     PeopleFromFieldPerformer,
+    PersonDid,
+    PersonField,
+    PersonRule,
     PickFrom,
     PickRole,
     PriorityRule,
@@ -855,21 +861,23 @@ def reserved_names(
     tasks: Iterable[str],
     openers: Iterable[str],
     rules: Mapping[str, Iterable[str]],
+    limits: Iterable[str] = (),
 ) -> dict[str, tuple[str, str] | None]:
     """What a field so named would read instead of its value: EL words and the engine's own
     objects (None), and the variables the compiler sets, each with what it is set for (`stage`,
-    `step` or `rule table`, and its key). A field that no rule reads may have such a name.
+    `step`, `rule table` or `limit`, and its key). A field that no rule reads may have such a name.
     `openers`: the steps that start a case (#223); `rules`: each rule table's output keys."""
     out: dict[str, tuple[str, str] | None] = {}
     for k in stages:
         out |= dict.fromkeys((f"m_{k}", f"{k}_result"), ("stage", k))  # #216
     for k in tasks:
-        out |= dict.fromkeys((f"{k}_outcome", f"{k}_comment"), ("step", k))
+        out |= dict.fromkeys((f"{k}_outcome", f"{k}_comment", did_var(k)), ("step", k))
     for k in openers:
         sets = (f"{k}_{x}" for x in ("outcome", "comment", "child", "result"))
         out |= dict.fromkeys(sets, ("step", k))
     for k, outputs in rules.items():
         out |= dict.fromkeys((rule_tables.var(k, o) for o in outputs), ("rule table", k))
+    out |= {limit_var(k): ("limit", k) for k in limits}  # issue 494
     return out | dict.fromkeys(UNREADABLE)
 
 
@@ -887,6 +895,7 @@ def engine_names(doc: WorkflowV1) -> dict[str, tuple[str, str] | None]:
             if isinstance(i, StartCaseStep)
         ],
         {k: [o.key for o in table.outputs] for k, table in doc.rules.items()},
+        doc.limits,
     )
 
 
@@ -1321,8 +1330,14 @@ def semantic_errors(
                 err(join(path, vi), f"department '{department}' has no level {level}")
 
     # ── fields and forms ──
+    # who did a step (issue 493) and a case's limits (494): an answer of a field so named would
+    # replace the one the case holds, also when no rule reads the field
+    set_by = [(n, w) for n, w in engine_names(doc).items() if w]
+    kept = {n: w for n, w in set_by if n in (did_var(w[1]), limit_var(w[1]))}
     for key, f in doc.fields.items():
         p = join("fields", key)
+        if (whose := kept.get(key)) is not None:
+            err(p, f"'{key}' is the name the engine keeps {whose[0]} '{whose[1]}' under: rename it")
         if not FIELD_KEY.fullmatch(key):
             err(p, f"field key '{key}' must match {FIELD_KEY.pattern}")
         elif key == "sum":  # a formula's own word: no formula could read a field named so
@@ -1696,6 +1711,15 @@ def semantic_errors(
             for problem in region_field_problems(cal.region_field):
                 err("org.calendar.region_field", problem)
 
+    # ── limits a client admin may change (issue 494) ──
+    for lk, limit in doc.limits.items():
+        lp = join("limits", lk)
+        low, high = limit.min, limit.max
+        if low is not None and high is not None and low > high:
+            err(join(lp, "min"), f"min ({low}) is more than max ({high})")
+        elif (low is not None and limit.value < low) or (high is not None and limit.value > high):
+            err(join(lp, "value"), "the published value is outside its own min and max")
+
     # ── rule tables (#228) ──
     org_groups = rule_tables.org_groups(doc.org)
     for rk, table in doc.rules.items():
@@ -1739,6 +1763,13 @@ def semantic_errors(
         if reads_today(cond):
             err(path, f"it can't compare a date with today: {why}")
 
+    def no_limit(cond: Condition, path: str, ok: bool = False) -> None:
+        """Issue 494: a case keeps the limit it started with: only a rule on its way reads one."""
+        if limits_of(cond) and not ok:
+            err(path, "a limit is read only on a case's way: a step's skip rule, routes and "
+                      "priority, a decision, an approval step's `when`, a for-each's `until` or a "
+                      "stage's `run_if`")  # fmt: skip
+
     WHO = "who may see or act on a case would change overnight"
 
     def check_rule(
@@ -1749,13 +1780,16 @@ def semantic_errors(
         stages: frozenset[str] = frozenset(),
         *,
         stops: bool = False,
+        limits: bool = False,
     ) -> None:
         """A rule (#214): every field it reads exists, takes its op and value, and is filled
         before the rule runs (`before`); every outcome it reads is of a task decided by then.
         Without `rules` (a live release's deploy gate) only what the compiler needs is checked:
         a migrated v1 rule ran before, and a field filled later reads null, as it always did.
         `stages`: the stages whose result it may read (a stage's `run_if`: those before it).
-        `stops`: whether the case can wait there for a person to fill a field (issue 492)."""
+        `stops`: whether the case can wait there for a person to fill a field (issue 492).
+        `limits`: whether the engine reads it for a case, which holds the client's limits (494)."""
+        no_limit(cond, path, limits)
         depth, count = depth_and_leaves(cond)
         if rules and depth > MAX_DEPTH:
             err(path, f"nests {depth} levels deep: {MAX_DEPTH} at most")
@@ -1800,6 +1834,8 @@ def semantic_errors(
         elif isinstance(c, InitiatorInRule):
             if c.initiator_in not in levels:
                 err(join(path, "initiator_in"), f"unknown department '{c.initiator_in}'")
+        elif isinstance(c, PersonRule):
+            check_person(c, path, before, decided)
         elif isinstance(c, OutcomeRule):
             task, outcome = c.outcome.task, c.outcome.is_
             if task not in outcomes_of:
@@ -1817,6 +1853,65 @@ def semantic_errors(
                 err(path, "a schema v1 rule the migration couldn't type: rewrite it as a condition")
         else:
             check_field_condition(c, path, before)
+
+    each_steps = {
+        t.id
+        for st in real_stages
+        for b, _, _ in stage_items(st.tasks, "", Place(()))
+        if isinstance(b, ForEachBlock)
+        for t, _, _ in stage_items(b.steps, "", Place(()))
+        if isinstance(t, Task)
+    }
+
+    done_by_people = {t.id for st in real_stages for t, _, _ in stage_tasks(st, "")}
+
+    def check_person(c: PersonRule, path: str, before: set[str], decided: set[str]) -> None:
+        """Issue 493: a person known by then, asked for a place the org has."""
+        at, who = join(path, "person"), c.is_
+        if isinstance(c.person, PersonField):
+            name = c.person.field
+            f = doc.fields.get(name)
+            if f is None:
+                err(join(at, "field"), f"unknown field '{name}'")
+            elif f.type != "user" or f.multiple:
+                why = "holds several people" if f.type == "user" else "is not a user field"
+                err(join(at, "field"), f"'{name}' {why}: a rule asks this of one person")
+            elif rules and name in each_filled:
+                err(join(at, "field"), f"'{name}' {EACH_WHY}: a rule inside it can't read it")
+            elif rules and name not in before:
+                err(join(at, "field"), too_early(name))
+            if f is not None and (taken := rule_tables.person_var(name)) in doc.fields:
+                err(join(at, "field"), f"'{taken}' is a field key too: rename one")
+        elif isinstance(c.person, PersonDid):
+            step = c.person.did
+            if step not in done_by_people:
+                err(join(at, "did"), f"'{step}' is not a step a person does")
+            elif step in each_steps:
+                err(join(at, "did"), f"'{step}' is done once per item: no one person did it")
+            elif rules and step not in decided:
+                err(join(at, "did"), f"step '{step}' is not done before this point")
+        elif c.if_empty is not None:
+            err(join(path, "if_empty"), "a case always has an initiator: leave if_empty out")
+        placed = [k for k in ("department", "level", "region") if getattr(who, k) is not None]
+        if who.or_above and who.level is None:
+            err(join(path, "is.or_above"), "or_above goes with a level")
+        if who.role is not None:
+            if placed:
+                err(
+                    join(path, "is"),
+                    "ask for a role, or for a place in the org: use `all` for both",
+                )
+            if who.role not in role_keys:
+                err(join(path, "is.role"), f"role '{who.role}' is not in org.roles")
+        elif not placed:
+            err(join(path, "is"), "say what the person must be: a department, a level or a role")
+        elif who.department is not None and who.department not in levels:
+            err(join(path, "is.department"), f"unknown department '{who.department}'")
+        elif who.region is not None and who.region not in {r.key for r in doc.org.regions}:
+            err(join(path, "is.region"), f"unknown region '{who.region}'")
+        elif not place_groups(levels, who):
+            has = f"department '{who.department}' has no" if who.department else "no department has"
+            err(join(path, "is.level"), f"{has} level {who.level}")
 
     def check_field_condition(c: FieldLeaf, path: str, before: set[str]) -> None:
         at, name = tested(c)  # `field`, or a line_items field's `sum` or `count`
@@ -1845,6 +1940,9 @@ def semantic_errors(
         listed = None if f.options_from is not None else options
         if problem := value_problem(c, ftype, listed):
             err(join(path, "value"), problem)
+        elif isinstance(c.value, LimitRef):
+            if c.value.limit not in doc.limits:
+                err(join(path, "value.limit"), f"unknown limit '{c.value.limit}': add it first")
         elif isinstance(c.value, FieldRef):
             other = doc.fields.get(c.value.field)
             if other is None:
@@ -3102,17 +3200,19 @@ def semantic_errors(
                         t.approval.sla, join(tp, "approval.sla"), t, t.approval, before, shared
                     )
             if t.skip_if is not None:
-                check_rule(t.skip_if, join(tp, "skip_if"), before, decided, stops=True)
+                check_rule(t.skip_if, join(tp, "skip_if"), before, decided, stops=True, limits=True)
             for ri, r in enumerate(t.route):
                 at = join(tp, "route", ri, "when")
-                check_rule(r.when, at, before | mine, decided, stops=True)
+                check_rule(r.when, at, before | mine, decided, stops=True, limits=True)
             for ci, step in enumerate(t.approval.chain if t.approval else []):
                 # an approval step runs after its task: it reads what the task filled, and the
                 # approvers before it (issue 505)
                 at = join(tp, "approval.chain", ci)
                 if step.when is not None:
                     known_ = decided | {t.id}
-                    check_rule(step.when, join(at, "when"), before | mine, known_, stops=True)
+                    check_rule(
+                        step.when, join(at, "when"), before | mine, known_, stops=True, limits=True
+                    )
                 a = step.approver
                 if rules and isinstance(a, RuleApprover) and f"rule:{a.rule}" not in decided:
                     err(
@@ -3149,7 +3249,7 @@ def semantic_errors(
                 check_taken(step.form, before | mine)
                 mine = mine | asked
             if isinstance(t.priority, PriorityRule):  # read when the task is created
-                check_rule(t.priority.when, join(tp, "priority.when"), before, decided)
+                check_rule(t.priority.when, join(tp, "priority.when"), before, decided, limits=True)
             return mine
 
         def check_until(b: ForEachBlock, path: str, after_item: tuple[set[str], set[str]]) -> None:
@@ -3157,7 +3257,7 @@ def semantic_errors(
             items' open tasks), reading what the block fills or decides: else it never changes
             between items."""
             assert b.until is not None
-            check_rule(b.until, path, *after_item)
+            check_rule(b.until, path, *after_item, limits=True)
             if b.order != "sequential":
                 err(path, "only a sequential for-each stops early: set order to sequential")
             inside = [t for t, _, _ in stage_items(b.steps, path, Place(()))]
@@ -3215,7 +3315,9 @@ def semantic_errors(
                     ends = []
                     for bi, b in enumerate(item.branches):
                         bp = join(ip, "branches", bi)
-                        check_rule(b.when, join(bp, "when"), before, decided, stops=True)
+                        check_rule(
+                            b.when, join(bp, "when"), before, decided, stops=True, limits=True
+                        )
                         if asks_for(b.when):  # the decision's name is the asking step's
                             check_text(item.name, join(ip, "name"))
                         ends.append(walk(b.steps, join(bp, "steps"), before, decided))
@@ -3321,6 +3423,7 @@ def semantic_errors(
                         before.union(*(f for f, _ in met)),
                         decided.union(*(d for _, d in met)),
                         runs_after,
+                        limits=True,
                     )
                     if stage.after and stage.if_not_met == "wait":
                         why = "a stage that waits until its rule holds isn't started by a day"
@@ -4128,6 +4231,7 @@ def semantic_errors(
                     err(join(sp, "when"), msg)
                     break
             else:  # a case's latest values: any field may have been filled
+                no_limit(r.sees.when, join(sp, "when"))
                 check_condition(r.sees.when, join(sp, "when"), set(doc.fields), set(), frozenset())
                 no_today(r.sees.when, join(sp, "when"), WHO)
 

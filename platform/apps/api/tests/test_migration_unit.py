@@ -592,7 +592,9 @@ class GroupsOperaton(FakeOperaton):
         self.held = held
 
     async def variable(self, instance: str, name: str) -> Any:
-        return self.held.get(instance) if name == "owner_groups" else None
+        return (
+            self.held.get(instance) if name in ("owner_groups", "zm_by__bd_review_draft") else None
+        )
 
 
 THEN, NOW = ",finance__L3,", ",bd__L1,"
@@ -635,6 +637,56 @@ def test_a_move_keeps_the_groups_a_person_had_when_they_were_picked(
     assert kept(old) == (counts, saved)
     # the old release doesn't send them: what an instance still holds may be someone else's
     assert kept(release(1, doc)) == (now, set())
+
+
+@pytest.mark.parametrize(
+    ("held", "counts"),
+    [
+        ({"p1": THEN}, THEN),
+        ({"s1": THEN}, THEN),
+        ({}, None),  # its deadline ended it since: not whoever submitted it before
+    ],
+)
+def test_a_move_keeps_that_nobody_did_a_step(held: dict[str, str], counts: str | None) -> None:
+    """Issue 493 (Greptile on #663): nothing is written over what the old release kept."""
+    doc, var = live(matrix_retail()), "zm_by__bd_review_draft"
+    rule = {"person": {"did": "bd_review_draft"}, "is": {"level": 1}}
+    doc["flows"][0]["stages"][1]["run_if"] = rule
+
+    def kept(old: ReleaseRow) -> tuple[Any, set[str]]:
+        values, names = asyncio.run(
+            migration._keep_groups(
+                GroupsOperaton(held),  # type: ignore[arg-type]
+                old,
+                release(2, doc),
+                "store_launch",
+                ["p1", "s1"],
+                {var: NOW},
+            )
+        )
+        return values[var], {i for i, n in names.items() if n == {var}}
+
+    old = replace(release(1, doc), routing_vars={"start:store_launch": [var]})
+    assert kept(old) == (counts, {"p1", "s1"})
+    assert kept(release(1, doc)) == (NOW, set())  # it never kept it: from the last submission
+
+
+def test_a_move_keeps_a_limit_no_rule_of_the_old_release_read() -> None:
+    """Issue 494: the case holds every limit its release had, in no routing name of a step."""
+
+    class Limits(FakeOperaton):
+        async def variable(self, instance: str, name: str) -> Any:
+            return 100 if (instance, name) == ("p1", "zm_limit__cfo_above") else None
+
+    doc = live(matrix_retail())
+    doc["limits"] = {k: {"label": k, "value": 200} for k in ("cfo_above", "visits")}
+    now = {"zm_limit__cfo_above": 200, "zm_limit__visits": 200}
+    old, new = release(1, doc), release(2, doc)
+    counts, saved = asyncio.run(
+        migration._keep_groups(Limits(), old, new, "store_launch", ["p1", "s1"], now)  # type: ignore[arg-type]
+    )
+    assert counts == {"zm_limit__cfo_above": 100, "zm_limit__visits": 200}
+    assert saved == {"p1": {"zm_limit__cfo_above"}, "s1": set()}
 
 
 def test_a_plain_step_named_like_an_ask_keeps_its_place() -> None:

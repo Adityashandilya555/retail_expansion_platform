@@ -105,10 +105,45 @@ def person_var(key: str) -> str:
     return f"{key}_groups"
 
 
+def _people(doc: Any) -> list[dict[str, Any]]:
+    """Whom each `{person, is}` rule of a workflow (plain JSON) is about, but the initiator."""
+    out: list[dict[str, Any]] = []
+    stack: list[Any] = [doc.get("flows"), doc.get("subflows")]
+    while stack:
+        x = stack.pop()
+        if isinstance(x, dict):
+            if "is" in x and isinstance(x.get("person"), dict):
+                out.append(x["person"])
+            stack += x.values()
+        elif isinstance(x, list):
+            stack += x
+    return out
+
+
+def asks_role(doc: Any) -> bool:
+    """Whether some rule asks if a person holds a role."""
+    stack: list[Any] = [doc.get("flows"), doc.get("subflows")]
+    while stack:
+        x = stack.pop()
+        if isinstance(x, dict):
+            if "person" in x and isinstance(x.get("is"), dict) and x["is"].get("role"):
+                return True
+            stack += x.values()
+        elif isinstance(x, list):
+            stack += x
+    return False
+
+
+def doers_read(doc: Any) -> set[str]:
+    """The steps whose doer some rule of a workflow (plain JSON) reads (issue 493)."""
+    return {str(p["did"]) for p in _people(doc) if "did" in p}
+
+
 def person_inputs(doc: Any) -> set[str]:
-    """The user fields a workflow's (plain JSON) rule tables read."""
+    """The user fields a workflow's (plain JSON) rule tables and rules read a person's place of."""
     fields = doc.get("fields") or {}
     read = {k for t in (doc.get("rules") or {}).values() for k in t.get("inputs") or []}
+    read |= {str(p["field"]) for p in _people(doc) if "field" in p}
     return {k for k in read if (fields.get(k) or {}).get("type") == "user"}
 
 

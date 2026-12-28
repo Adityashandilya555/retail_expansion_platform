@@ -27,6 +27,8 @@ from zm_schema.conditions import (
     fields_of,
     from_today,
     leaves,
+    limit_var,
+    limits_of,
     reads_today,
 )
 from zm_schema.errors import Error, join
@@ -48,10 +50,14 @@ from zm_schema.models import (
     IntegrationStep,
     LegacyRule,
     LevelPerformer,
+    Limit,
+    LimitRef,
     NotMetReject,
     OpensStage,
     OutcomeRule,
     Parallel,
+    PersonDid,
+    PersonRule,
     RejectTo,
     RuleOutputRule,
     RuleStep,
@@ -733,6 +739,7 @@ class _Reach:
         self.sets = _Sets(wf)
         self.levels = {d.key: [lv.n for lv in d.levels] for d in wf.org.departments}
         self.types = {k: f.type for k, f in wf.fields.items()}
+        self.limits = {limit_var(k): x for k, x in wf.limits.items()}
         self.required = self._required()
         self.opened = {  # by a schedule or another case: whoever that is may be its initiator
             i.start_case.flow
@@ -1198,13 +1205,17 @@ class _Reach:
     ) -> bool:
         """`before`: rules on today that held, on this day or an earlier one."""
         found = [leaf for c, _ in [*holds, *before] for leaf in leaves(c)]
-        if any(isinstance(x, SumCondition | CountCondition | LegacyRule) for x in found):
+        if any(
+            isinstance(x, SumCondition | CountCondition | PersonRule | LegacyRule) for x in found
+        ):
             return True
         samples: dict[str, list[Any]] = {}
         tests = [x for x in found if isinstance(x, FieldCondition)]
         for key in dict.fromkeys(k for x in tests for k in fields_of(x)):
             empty = [] if self._filled(u, graph, key, node) else [None]
-            samples[key] = [*_samples(key, self.wf.fields, tests), *empty]
+            samples[key] = [*_samples(key, self.wf.fields, tests, self.limits), *empty]
+        for name in dict.fromkeys(limit_var(k) for x in tests for k in limits_of(x)):
+            samples[name] = _limit_samples(name, self.wf.fields, tests, self.limits)
         for x in found:
             if isinstance(x, OutcomeRule):
                 task = x.outcome.task
@@ -1417,11 +1428,13 @@ class _Trip:
         """The values to try for a field, None: left empty; or for the initiator's groups."""
         if name == "initiator_groups":
             return self.r._groups(replace(self.u, users=[self.flow]), self.groups)
+        if name in self.r.limits:  # what an admin may have set it to when the case started
+            return _limit_samples(name, self.r.wf.fields, self.tests, self.r.limits)
         if name in self.odd:
             return []
         f = self.r.wf.fields[name]
         checks = f.validate_
-        out = _samples(name, self.r.wf.fields, self.tests)
+        out = _samples(name, self.r.wf.fields, self.tests, self.r.limits)
         if f.options_from is not None or (checks and (checks.min_date or checks.max_date)):
             out = []  # rows and days that move
         elif f.type == "rating":
@@ -1443,15 +1456,15 @@ class _Trip:
         return out if name in self.r.required else [None, *out]
 
     def _reads(self, holds: Iterable[Holds]) -> list[str]:
-        """The fields (and the initiator's groups) the rules read; ValueError when one can't be
-        followed."""
+        """The fields (and the initiator's groups and the limits) the rules read; ValueError when
+        one can't be followed."""
         out: list[str] = []
         for x in (x for c, _ in holds for x in leaves(c)):
-            if isinstance(x, SumCondition | CountCondition | LegacyRule):
+            if isinstance(x, SumCondition | CountCondition | PersonRule | LegacyRule):
                 raise ValueError("not one it can follow")
             if isinstance(x, InitiatorAtLeastRule | InitiatorInRule):
                 out.append("initiator_groups")
-            out += fields_of(x)
+            out += [*fields_of(x), *map(limit_var, limits_of(x))]
         return out
 
     def _known(
@@ -1506,7 +1519,8 @@ class _Trip:
                 return False
         for v, g in self.walks:
             r._prune(v, g)
-        has = frozenset({"initiator_groups", *r.sets.form(self.flow.start.form)})
+        # a case holds its limits from the start, and nothing changes them
+        has = frozenset({"initiator_groups", *r.limits, *r.sets.form(self.flow.start.form)})
         murky: frozenset[str] = frozenset()
         if self.u.scope.startswith("subflows."):  # what the calling flow does before is not placed
             murky |= r._changes(self.flow.stages)
@@ -1594,7 +1608,7 @@ class _Trip:
             if to == CLOSE or g in (graph.never or ()):
                 continue
             holds = graph.guards[g][0] if g in graph.guards else []
-            if any(isinstance(x, SumCondition | CountCondition | LegacyRule)
+            if any(isinstance(x, SumCondition | CountCondition | PersonRule | LegacyRule)
                    for c, _ in holds for x in leaves(c)):  # fmt: skip
                 continue
             read = {n for c, _ in holds for x in leaves(c) for n in _names(x)}
@@ -1706,6 +1720,8 @@ def _names(leaf: Condition) -> list[str]:
         return [f"outcome:{leaf.outcome.task}"]
     if isinstance(leaf, RuleOutputRule):
         return [f"rule:{leaf.rule}"]
+    if isinstance(leaf, PersonRule) and isinstance(leaf.person, PersonDid):  # issue 493
+        return [f"outcome:{leaf.person.did}"]
     return fields_of(leaf)
 
 
@@ -1732,11 +1748,12 @@ def _days(cond: Condition, case: Mapping[str, Any], *, ahead: bool = False) -> s
 
 
 def _literals(tests: Iterable[FieldCondition], key: str | None) -> list[Any]:
-    """The values rules compare field `key` with (None: any field)."""
+    """The values rules compare field `key` with (None: any field), but a limit: it has many."""
     out: list[Any] = []
     for t in tests:
         if (key is None or t.field == key) and not isinstance(t.value, FieldRef):
-            out += t.value if isinstance(t.value, list) else [t.value]
+            said = t.value if isinstance(t.value, list) else [t.value]
+            out += [v for v in said if not isinstance(v, LimitRef)]
     return list(dict.fromkeys(v for v in out if v is not None))
 
 
@@ -1746,32 +1763,76 @@ def _all_ticked(f: FieldDef) -> bool:
     return f.type == "checklist" and set(must or ()) == {"yes"}
 
 
+def _between(points: Collection[float], room: int, low: Any, high: Any) -> list[Any]:
+    """`points`, with `room` numbers before, after and between them, from `low` to `high`."""
+    points = sorted(points) or [0]
+    out = [*points, *(points[0] - n for n in range(1, room + 1))]
+    out += [points[-1] + n for n in range(1, room + 1)]
+    for a, b in itertools.pairwise(points):
+        out += [a + n * (b - a) / (room + 1) for n in range(1, room + 1)]
+    return [v for v in out if (low is None or v >= low) and (high is None or v <= high)]
+
+
+def _mates(tests: Iterable[FieldCondition]) -> set[str]:
+    """The fields and limits (by variable) compared with each other, not only with literals."""
+    pairs = [t for t in tests if isinstance(t.value, FieldRef | LimitRef)]
+    return {k for t in pairs for k in (*fields_of(t), *map(limit_var, limits_of(t)))}
+
+
+def _shared(
+    keys: Iterable[str],
+    fields: Mapping[str, FieldDef],
+    limits: Mapping[str, Limit],
+    named: Iterable[Any],
+) -> set[float]:
+    """The numbers at which a rule on `keys` may change its answer: those `named`, and the bounds
+    of each field and limit."""
+    out = {v for v in named if isinstance(v, int | float) and not isinstance(v, bool)}
+    for k in keys:
+        c = limits[k] if k in limits else fields[k].validate_
+        own = [c.min, c.max] if c else []
+        out |= {v for v in own if isinstance(v, int | float)}
+        if k in limits:
+            out.add(limits[k].value)
+    return out
+
+
+def _limit_samples(
+    name: str,
+    fields: Mapping[str, FieldDef],
+    tests: Sequence[FieldCondition],
+    limits: Mapping[str, Limit],
+) -> list[Any]:
+    """Issue 494: values of a limit, by its variable, that together stand for every one an admin
+    may set, beside those `_samples` gives the fields."""
+    mates, x = _mates(tests), limits[name]
+    points = _shared(mates, fields, limits, _literals(tests, None))
+    return _between(points, max(2, len(mates)), x.min, x.max)
+
+
 def _samples(
-    key: str, fields: Mapping[str, FieldDef], tests: Sequence[FieldCondition]
+    key: str,
+    fields: Mapping[str, FieldDef],
+    tests: Sequence[FieldCondition],
+    limits: Mapping[str, Limit],
 ) -> list[Any]:
     """Values of field `key` that together stand for every answer `tests` can give; ValueError
     when there is no such small set."""
     f = fields[key]
-    # fields compared with each other share their points (each one's literals and limits), with
-    # room between any two for every one of them: so they can be equal, or in any order
-    mates = {k for t in tests if isinstance(t.value, FieldRef) for k in fields_of(t)}
+    # fields compared with each other, or with a limit an admin may change, share their points
+    # (each one's literals and bounds), with room between any two for every one of them: so they
+    # can be equal, or in any order
+    mates = _mates(tests)
     paired = key in mates
     room = max(2, len(mates)) if paired else 2
     named = _literals(tests, None if paired else key)
     if f.type in NUMBER:
-        points = [v for v in named if isinstance(v, int | float) and not isinstance(v, bool)]
-        checks = [c for k in (mates if paired else [key]) if (c := fields[k].validate_)]
-        limits = {v for c in checks for v in (c.min, c.max) if isinstance(v, int | float)}
-        points = sorted({*points, *limits}) or [0]
-        out = [*points, *(points[0] - n for n in range(1, room + 1))]
-        out += [points[-1] + n for n in range(1, room + 1)]
-        for a, b in itertools.pairwise(points):
-            out += [a + n * (b - a) / (room + 1) for n in range(1, room + 1)]
+        points = _shared(mates if paired else [key], fields, limits, named)
         own = f.validate_
         # one another field gives (issue 480) rules nothing out here: the rules may not read it
         low = own.min if own and isinstance(own.min, int | float) else None
         high = own.max if own and isinstance(own.max, int | float) else None
-        return [v for v in out if (low is None or v >= low) and (high is None or v <= high)]
+        return _between(points, room, low, high)
     if f.type == "date":
         aways = [from_today(v) for v in named]
         if any(a is not None for a in aways):

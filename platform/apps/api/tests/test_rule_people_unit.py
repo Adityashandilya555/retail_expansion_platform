@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from zm_api import attention, cases, migration, sandbox, tasks
+from zm_api import attention, cases, migration, recheck, sandbox, tasks, words
 from zm_api.errors import BadRequest
 from zm_compiler import compile
 from zm_schema import migrate
@@ -112,9 +112,93 @@ def test_a_script_names_a_person_by_their_place() -> None:
         sent = sandbox.with_places(doc, {"owner": cleared})
         assert sent == {"owner": None, "owner_groups": None}
         assert tasks.routing_values(["owner", "owner_groups"], sent) == sent
-    for wrong in ("a-user-id", {"department": "finance"}, {**place, "role": "cfo"}):
+    for wrong in ("a-user-id", {"department": "finance"}, {**place, "title": "cfo"}):
         with pytest.raises(BadRequest, match="a place in the org"):
             sandbox.with_places(doc, {"owner": wrong})
+
+
+STEP = "confirm"
+
+
+def person_rules() -> dict[str, Any]:
+    """Issue 493: a rule on the person in `owner`, and one on whoever did the first step."""
+    doc = json.loads(VALID.read_text())
+    doc["fields"]["owner"] = {"type": "user", "label": "Owner"}
+    held = {"person": {"field": "owner"}, "is": {"role": "cfo"}}
+    did = {"person": {"did": STEP}, "is": {"department": "finance"}}
+    doc["flows"][0]["watch"] = []
+    doc["flows"][0]["stages"][0]["run_if"] = {"any": [held, {"not": did}]}
+    return doc
+
+
+class Records:
+    """Answers the membership, role and last-submission queries for one person."""
+
+    def __init__(self, person: str, case: uuid.UUID) -> None:
+        self.person, self.case = person, case
+
+    async def execute(self, sql: Any, params: dict[str, Any]) -> list[SimpleNamespace]:
+        said = str(sql)
+        if "app.submissions" in said:
+            assert params["t"] == [STEP]
+            row = SimpleNamespace(case_id=self.case, task_def_key=STEP, submitted_by=self.person)
+            return [row]
+        if "app.case_values" in said or self.person not in params["ids"]:
+            return []
+        if "role_holders" in said:
+            return [SimpleNamespace(id=self.person, role="cfo")]
+        return [SimpleNamespace(id=self.person, department="finance", level=3, region=None)]
+
+
+def test_a_rule_reads_the_groups_of_whoever_did_a_step() -> None:
+    """Issue 493: sent with the step's own submission, roles too; and worked out from the last one
+    for a case that did the step before a release read it."""
+    doc, person, case = person_rules(), uuid.uuid4(), uuid.uuid4()
+    conn: Any = Records(str(person), case)
+    groups = ",finance__L3,role__cfo,"
+
+    def sent(key: str, values: dict[str, Any]) -> dict[str, Any]:
+        return dict(asyncio.run(tasks.with_groups(conn, doc, values, (key, person))))
+
+    assert sent(STEP, {}) == {f"zm_by__{STEP}": groups}
+    assert sent("another", {"amount": 1}) == {"amount": 1}
+    assert sent("another", {"owner": str(person)})["owner_groups"] == groups
+    [found] = asyncio.run(tasks.case_counts(conn, [case], doc)).values()
+    assert found[f"zm_by__{STEP}"] == groups and found["owner_groups"] is None
+
+
+def test_a_script_says_who_did_a_step() -> None:
+    assert sandbox.place_groups({"role": "cfo"}) == ",role__cfo,"
+    place = {"department": "finance", "level": 3, "role": "cfo"}
+    assert sandbox.place_groups(place) == ",finance__L3,role__cfo,"
+    with pytest.raises(ValueError, match="`by` belongs to a `task` step"):
+        sandbox.ScriptStep(advance="P1D", by=place)
+
+
+def test_a_rule_on_a_person_in_words() -> None:
+    fields = {"owner": {"label": "Owner"}}
+    legal, step = {"legal": "Legal"}, {"check": "Licence check"}
+    said = lambda who, is_, **more: words.rule_words(  # noqa: E731
+        {"person": who, "is": is_, **more}, fields, legal, step
+    )
+    at = {"department": "legal", "level": 2, "or_above": True}
+    assert said("initiator", at) == "the initiator is in Legal L2 or above"
+    assert said({"did": "check"}, {"role": "cfo"}) == (
+        "whoever did Licence check is a holder of the cfo role"
+    )
+    assert said({"field": "owner"}, {"region": "west"}, if_empty="match") == (
+        "the person in Owner is in any department, region west (yes when there is nobody)"
+    )
+
+
+def test_a_changed_rule_on_a_person_is_checked_on_running_cases() -> None:
+    """The recheck of a move reads the same groups, and says nothing when a case has none kept."""
+    rule = {"person": {"did": "check"}, "is": {"department": "finance"}}
+    facts = lambda **v: recheck.Facts(v, {}, {"finance": [1, 3]})  # noqa: E731
+    assert facts(zm_by__check=",finance__L3,").holds(rule) is True
+    assert facts(zm_by__check=",bd__L1,").holds(rule) is False
+    assert facts().holds(rule) is None
+    assert recheck.names({"person": "initiator", "is": {"level": 3}}) == {"initiator_groups"}
 
 
 def test_the_flow_in_words_says_who_answers_when_no_row_matches() -> None:

@@ -42,7 +42,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import endings, lists, people, releases, sheets, step_gates, tasks, uniques
+from zm_api import endings, limits, lists, people, releases, sheets, step_gates, tasks, uniques
 from zm_api.auth import Membership
 from zm_api.context import ClientContext, ClientCtx, UserId, client_context
 from zm_api.errors import ApiError, Conflict, FormInvalid, NotFound, UnprocessableContent
@@ -1229,6 +1229,7 @@ async def start_imported(
         **done_marks(release.workflow, flow_key, p.done),
         "initiator": str(importer.id),
         "initiator_groups": tasks.initiator_groups(importer.groups),
+        **await limits.at_start(ctx, release.workflow),
     }
     if p.plan.outcome == "open":
         engine_values["case_status"] = "open"

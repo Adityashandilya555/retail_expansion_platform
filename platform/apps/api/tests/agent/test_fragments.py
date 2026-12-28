@@ -923,3 +923,67 @@ def test_a_stage_copied_alone_drops_what_its_steps_were_kept_apart_from(
     after = drafts._apply(held.doc, found.patch)
     copied = stage(after, "store_design")["tasks"]
     assert "not_done_by" not in copied[0] and copied[1]["not_done_by"] == [first]
+
+
+def limited(value: int) -> Doc:
+    above = {"field": "amt", "op": "gt", "value": {"limit": "cfo"}}
+    task = {"id": "a", "performer": {"department": "d", "level": 1}, "skip_if": {"not": above}}
+    entry = {"key": "s", "department": "d", "tasks": [task], "run_if": above}
+    return {
+        "org": {"departments": [{"key": "d", "name": "D", "levels": [{"n": 1, "name": "L"}]}]},
+        "flows": [{"key": "f", "stages": [entry]}],
+        "fields": {"amt": {"type": "number"}},
+        "forms": {},
+        "limits": {"cfo": {"label": "CFO above", "value": value}, "other": {"value": 1}},
+    }
+
+
+def test_a_copy_brings_the_limits_its_rules_read() -> None:
+    """Greptile on #671: else it is refused, or reads another limit of the same key."""
+    src = limited(100)
+    pick = SimpleNamespace(flow=None, stage=SimpleNamespace(flow="f", key="s"))
+    into = SimpleNamespace(flow="g", after=[])
+
+    def plan(limits: Doc | None, prefix: str | None = None, **fields: Doc) -> fragments.Imported:
+        doc = {**src, "flows": [{"key": "g", "stages": []}], "fields": fields}
+        doc = {k: v for k, v in doc.items() if k != "limits"}
+        return fragments.plan(
+            doc if limits is None else doc | {"limits": limits}, src, pick, into, prefix
+        )
+
+    def brought(found: fragments.Imported) -> list[Doc]:
+        return [p for p in found.patch if p["path"].startswith("/limits")]
+
+    cfo = src["limits"]["cfo"]
+    out = plan(None)
+    assert brought(out) == [{"op": "add", "path": "/limits", "value": {"cfo": cfo}}]
+    assert "limit cfo" in out.added
+    assert brought(plan({"cfo": cfo})) == []  # the same one: reused
+    mine = {"cfo": {"label": "CFO above", "value": 5}}
+    with pytest.raises(drafts.Conflict, match="These ids exist already: cfo. Pass a prefix"):
+        plan(mine)
+    out = plan(mine, "p")
+    assert brought(out) == [{"op": "add", "path": "/limits/p_cfo", "value": cfo}]
+    assert out.remaps == {"cfo": "p_cfo"}
+    new = out.patch[-1]["value"]
+    assert new["run_if"]["value"] == {"limit": "p_cfo"}
+    assert new["tasks"][0]["skip_if"]["not"]["value"] == {"limit": "p_cfo"}
+    # a field of the draft that has the name a case keeps the limit under
+    with pytest.raises(drafts.Conflict, match="with these ids: cfo"):
+        plan(None, zm_limit__cfo={"type": "number"})
+
+
+def test_a_copied_flow_renames_the_limits_of_its_own_rules() -> None:
+    src = limited(100)
+    above = {"field": "amt", "op": "gt", "value": {"limit": "cfo"}}
+    src["flows"][0] |= {
+        "start": {"form": "x", "performers": []}, "case_code": {},
+        "priority": {"rules": [{"when": above, "level": "high"}]},
+    }  # fmt: skip
+    doc = {**src, "limits": {"cfo": {"value": 5}}}
+    pick = SimpleNamespace(flow="f", stage=None)
+    out = fragments.plan(doc, src, pick, SimpleNamespace(flow="g", after=[]), "p")
+    new = out.patch[-1]["value"]
+    assert new["priority"]["rules"][0]["when"]["value"] == {"limit": "p_cfo"}
+    assert new["stages"][0]["run_if"]["value"] == {"limit": "p_cfo"}
+    assert above["value"] == {"limit": "cfo"}  # the source is left as it was

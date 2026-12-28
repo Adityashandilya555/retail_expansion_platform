@@ -7,6 +7,7 @@ export { Bulk } from "./Bulk";
 export { ChangeRequests } from "./ChangeRequests";
 export { Holidays } from "./Holidays";
 export { Import } from "./Import";
+export { Limits } from "./Limits";
 export { Lists } from "./Lists";
 export { People } from "./People";
 export { Workflow } from "./Workflow";

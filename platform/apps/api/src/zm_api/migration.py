@@ -84,7 +84,8 @@ from zm_compiler.compile import (
 )
 from zm_schema import approvals as policy
 from zm_schema.blocks import blocks_in, count_var, steps_in, sum_var, tasks_in
-from zm_schema.groups import level_groups
+from zm_schema.conditions import limit_var
+from zm_schema.groups import did_var, level_groups
 from zm_schema.locale import timezone_of
 from zm_schema.models import (
     StepRef,
@@ -96,7 +97,7 @@ from zm_schema.models import (
     enough_words,
 )
 from zm_schema.models import gated as gated_stage
-from zm_schema.rules import person_inputs, person_var
+from zm_schema.rules import doers_read, person_inputs, person_var
 from zm_schema.rules import var as rule_var
 
 log = logging.getLogger("zm_api.migration")
@@ -1092,14 +1093,22 @@ async def _keep_groups(
     counts, saved = dict(counts), {i: set[str]() for i in instances}
     # a blank field has no groups: none are kept either
     names = {v for k in person_inputs(new.workflow) if counts.get(v := person_var(k)) is not None}
+    # who did a step (issue 493): once a release keeps it, null means nobody did (it was skipped, or
+    # its deadline ended it), which the case's earlier submissions don't tell
+    did = set(map(did_var, doers_read(new.workflow))) & counts.keys()
+    names |= did
     flow = tasks._flow(old.workflow, flow_key) if names else None
-    if flow is None:
-        return counts, saved
-    for name in sorted(names & tasks.flow_routing_names(old.routing_vars, flow)):
+    names &= tasks.flow_routing_names(old.routing_vars, flow) if flow else set()
+    # a case keeps the limits it started with too (issue 494): it holds each its release had, also
+    # one no rule of that release read, and nothing changes them while it runs
+    names |= {limit_var(k) for k in new.workflow.get("limits") or {}} & counts.keys()
+    for name in sorted(names):
         held = {i: v for i in instances if (v := await operaton.variable(i, name)) is not None}
-        for i in held:
+        for i in instances if name in did else held:
             saved[i].add(name)
-        if held:  # a running stage's own value, when it differs, is newer than the main one's
+        if name in did and not held:
+            counts[name] = None
+        elif held:  # a running stage's own value, when it differs, is newer than the main one's
             main = held.get(instances[0])
             counts[name] = next((v for v in held.values() if v != main), main)
     return counts, saved

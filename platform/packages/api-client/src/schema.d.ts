@@ -671,6 +671,43 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/app/admin/limits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Limits */
+        get: operations["get_limits_app_admin_limits_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/admin/limits/{key}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Change Limit
+         * @description Change a limit for the cases that start from now on; those that run keep theirs.
+         */
+        put: operations["change_limit_app_admin_limits__key__put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/app/admin/lists": {
         parameters: {
             query?: never;
@@ -4703,7 +4740,7 @@ export interface components {
         /** AllOf */
         AllOf: {
             /** All */
-            all: (components["schemas"]["FieldCondition"] | components["schemas"]["SumCondition"] | components["schemas"]["CountCondition"] | components["schemas"]["AllOf"] | components["schemas"]["AnyOf"] | components["schemas"]["NotOf"] | components["schemas"]["InitiatorAtLeastRule"] | components["schemas"]["InitiatorInRule"] | components["schemas"]["OutcomeRule"] | components["schemas"]["StageRule"] | components["schemas"]["RuleOutputRule"] | components["schemas"]["LegacyRule"])[];
+            all: (components["schemas"]["FieldCondition"] | components["schemas"]["SumCondition"] | components["schemas"]["CountCondition"] | components["schemas"]["AllOf"] | components["schemas"]["AnyOf"] | components["schemas"]["NotOf"] | components["schemas"]["InitiatorAtLeastRule"] | components["schemas"]["InitiatorInRule"] | components["schemas"]["PersonRule"] | components["schemas"]["OutcomeRule"] | components["schemas"]["StageRule"] | components["schemas"]["RuleOutputRule"] | components["schemas"]["LegacyRule"])[];
         };
         /** AnswerIn */
         AnswerIn: {
@@ -4716,7 +4753,7 @@ export interface components {
         /** AnyOf */
         AnyOf: {
             /** Any */
-            any: (components["schemas"]["FieldCondition"] | components["schemas"]["SumCondition"] | components["schemas"]["CountCondition"] | components["schemas"]["AllOf"] | components["schemas"]["AnyOf"] | components["schemas"]["NotOf"] | components["schemas"]["InitiatorAtLeastRule"] | components["schemas"]["InitiatorInRule"] | components["schemas"]["OutcomeRule"] | components["schemas"]["StageRule"] | components["schemas"]["RuleOutputRule"] | components["schemas"]["LegacyRule"])[];
+            any: (components["schemas"]["FieldCondition"] | components["schemas"]["SumCondition"] | components["schemas"]["CountCondition"] | components["schemas"]["AllOf"] | components["schemas"]["AnyOf"] | components["schemas"]["NotOf"] | components["schemas"]["InitiatorAtLeastRule"] | components["schemas"]["InitiatorInRule"] | components["schemas"]["PersonRule"] | components["schemas"]["OutcomeRule"] | components["schemas"]["StageRule"] | components["schemas"]["RuleOutputRule"] | components["schemas"]["LegacyRule"])[];
         };
         /** AppUi */
         AppUi: {
@@ -6408,7 +6445,7 @@ export interface components {
              */
             op: "eq" | "ne" | "gt" | "gte" | "lt" | "lte" | "between";
             /** Value */
-            value: number | (number)[] | components["schemas"]["FieldRef"];
+            value: number | (number)[] | components["schemas"]["FieldRef"] | components["schemas"]["LimitRef"];
         };
         /** Current */
         Current: {
@@ -7165,11 +7202,12 @@ export interface components {
              * Value
              * @description A literal, a list (`between`: [low, high]; `in`, `not_in`, `contains_any`,
              *     `contains_all`: option ids) or `{field}`, a field of its kind: a number, a date, a text (`eq`,
-             *     `ne`) or a select with the same options (`eq`, `ne`); absent for the `is_*` ops. A date's
+             *     `ne`) or a select with the same options (`eq`, `ne`), or, on a number, `{limit}`, one the
+             *     client's admin may change (issue 494); absent for the `is_*` ops. A date's
              *     literal is YYYY-MM-DD, or `today` or an offset from it (`P30D`, `-P1M`) in the client's
              *     timezone (issue 497).
              */
-            value?: number | string | (number)[] | string[] | components["schemas"]["FieldRef"] | null;
+            value?: number | string | (number)[] | string[] | components["schemas"]["FieldRef"] | components["schemas"]["LimitRef"] | null;
         };
         /** FieldDecisionIn */
         FieldDecisionIn: {
@@ -8164,6 +8202,76 @@ export interface components {
             /** Level */
             level: number;
         };
+        /** LimitChangeOut */
+        LimitChangeOut: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /** By Name */
+            by_name: string | null;
+            /** Id */
+            id: number;
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+            /** New */
+            new: number | null;
+            /** Old */
+            old: number;
+            /** Reason */
+            reason: string | null;
+        };
+        /** LimitIn */
+        LimitIn: {
+            /** Reason */
+            reason?: string | null;
+            /** Seen */
+            seen: number;
+            /** Value */
+            value: number | null;
+        };
+        /** LimitOut */
+        LimitOut: {
+            /** Changed */
+            changed: boolean;
+            /** Help */
+            help: string | null;
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+            /** Max */
+            max: number | null;
+            /** Min */
+            min: number | null;
+            /** Published */
+            published: number;
+            /**
+             * Type
+             * @enum {string}
+             */
+            type: "number" | "currency" | "percent";
+            /** Value */
+            value: number;
+        };
+        /** LimitRef */
+        LimitRef: {
+            /**
+             * Limit
+             * @description Compare with a limit the client's admin may change (issue 494): a key of `limits`.
+             */
+            limit: string;
+        };
+        /** LimitsOut */
+        LimitsOut: {
+            /** Changes */
+            changes: components["schemas"]["LimitChangeOut"][];
+            /** Limits */
+            limits: components["schemas"]["LimitOut"][];
+        };
         /** LinkedCase */
         LinkedCase: {
             /**
@@ -8700,7 +8808,7 @@ export interface components {
         /** NotOf */
         NotOf: {
             /** Not */
-            not: components["schemas"]["FieldCondition"] | components["schemas"]["SumCondition"] | components["schemas"]["CountCondition"] | components["schemas"]["AllOf"] | components["schemas"]["AnyOf"] | components["schemas"]["NotOf"] | components["schemas"]["InitiatorAtLeastRule"] | components["schemas"]["InitiatorInRule"] | components["schemas"]["OutcomeRule"] | components["schemas"]["StageRule"] | components["schemas"]["RuleOutputRule"] | components["schemas"]["LegacyRule"];
+            not: components["schemas"]["FieldCondition"] | components["schemas"]["SumCondition"] | components["schemas"]["CountCondition"] | components["schemas"]["AllOf"] | components["schemas"]["AnyOf"] | components["schemas"]["NotOf"] | components["schemas"]["InitiatorAtLeastRule"] | components["schemas"]["InitiatorInRule"] | components["schemas"]["PersonRule"] | components["schemas"]["OutcomeRule"] | components["schemas"]["StageRule"] | components["schemas"]["RuleOutputRule"] | components["schemas"]["LegacyRule"];
         };
         /**
          * NotRunOut
@@ -9149,6 +9257,22 @@ export interface components {
             /** Without Manager */
             without_manager: number;
         };
+        /** PersonDid */
+        PersonDid: {
+            /**
+             * Did
+             * @description A step done before: whoever submitted it, the last time it was done.
+             */
+            did: string;
+        };
+        /** PersonField */
+        PersonField: {
+            /**
+             * Field
+             * @description A `user` field that holds one person.
+             */
+            field: string;
+        };
         /** PersonOut */
         PersonOut: {
             /**
@@ -9163,6 +9287,29 @@ export interface components {
             id: string;
             /** Name */
             name: string;
+        };
+        /**
+         * PersonPlace
+         * @description What a person is asked to be (issue 493): in the org, or a role's holder; not both.
+         */
+        PersonPlace: {
+            /** Department */
+            department?: string | null;
+            /** Level */
+            level?: number | null;
+            /**
+             * Or Above
+             * @description Higher levels fit too.
+             * @default false
+             */
+            or_above: boolean;
+            /** Region */
+            region?: string | null;
+            /**
+             * Role
+             * @description A key of `org.roles`, held now or covered for.
+             */
+            role?: string | null;
         };
         /**
          * PersonProposal
@@ -9201,6 +9348,23 @@ export interface components {
             id: string;
             /** Name */
             name: string;
+        };
+        /**
+         * PersonRule
+         * @description Where a person is in the org (issue 493): `{person, is}`. One of their departments fits all
+         *     of `is`, so someone in Finance L1 and Legal L3 isn't "Finance L3". It reads what they were when
+         *     they started the case, did the step or were picked, not what they became since.
+         */
+        PersonRule: {
+            /**
+             * If Empty
+             * @description What it answers when there is nobody: the field is empty, or the step was skipped or ended by
+             *     its deadline. Null: `no_match`, and the draft warns when the field may be empty.
+             */
+            if_empty?: ("no_match" | "match") | null;
+            is: components["schemas"]["PersonPlace"];
+            /** Person */
+            person: "initiator" | components["schemas"]["PersonField"] | components["schemas"]["PersonDid"];
         };
         /** Pick */
         Pick: {
@@ -10261,7 +10425,7 @@ export interface components {
              * When
              * @description Over the case's latest field values: fields only, no outcome, stage or initiator.
              */
-            when: components["schemas"]["FieldCondition"] | components["schemas"]["SumCondition"] | components["schemas"]["CountCondition"] | components["schemas"]["AllOf"] | components["schemas"]["AnyOf"] | components["schemas"]["NotOf"] | components["schemas"]["InitiatorAtLeastRule"] | components["schemas"]["InitiatorInRule"] | components["schemas"]["OutcomeRule"] | components["schemas"]["StageRule"] | components["schemas"]["RuleOutputRule"] | components["schemas"]["LegacyRule"];
+            when: components["schemas"]["FieldCondition"] | components["schemas"]["SumCondition"] | components["schemas"]["CountCondition"] | components["schemas"]["AllOf"] | components["schemas"]["AnyOf"] | components["schemas"]["NotOf"] | components["schemas"]["InitiatorAtLeastRule"] | components["schemas"]["InitiatorInRule"] | components["schemas"]["PersonRule"] | components["schemas"]["OutcomeRule"] | components["schemas"]["StageRule"] | components["schemas"]["RuleOutputRule"] | components["schemas"]["LegacyRule"];
         };
         /** SelectedOut */
         SelectedOut: {
@@ -10789,7 +10953,7 @@ export interface components {
             /** Sum */
             sum: string;
             /** Value */
-            value: number | (number)[] | components["schemas"]["FieldRef"];
+            value: number | (number)[] | components["schemas"]["FieldRef"] | components["schemas"]["LimitRef"];
         };
         /** TakeOutIn */
         TakeOutIn: {
@@ -12986,6 +13150,68 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ValueColumn"][];
                 };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_limits_app_admin_limits_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LimitsOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    change_limit_app_admin_limits__key__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LimitIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Problem details (RFC 9457) */
             default: {

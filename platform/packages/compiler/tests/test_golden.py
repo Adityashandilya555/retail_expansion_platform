@@ -340,3 +340,20 @@ def test_a_waiting_stage_gets_what_an_approver_filled_in() -> None:
     mark = xml[xml.index('id="bd_task__ms"') :]
     mark = mark[: mark.index("</bpmn:intermediateThrowEvent>")]
     assert "'cost'" in mark and f"{BOARD}_outcome" not in mark
+
+
+def test_a_limit_starts_with_the_case_and_stands_in_for_the_number() -> None:
+    """Issue 494: the case's own value when it holds one, else the published; sent as it starts."""
+    wf = copy.deepcopy(TWO_STAGE)
+    wf["schema_version"] = 9
+    wf["fields"]["rent"] = {"type": "number", "label": "Rent"}
+    wf["forms"]["start"]["sections"][0]["rows"].append([{"field": "rent"}])
+    wf["limits"] = {k: {"label": k, "value": 1000000} for k in ("cfo_above", "unread")}
+    above = {"field": "rent", "op": "gt", "value": {"limit": "cfo_above"}}
+    wf["flows"][0]["stages"][1]["run_if"] = above
+    r = compile(doc(wf), "t")
+    var = "zm_limit__cfo_above"
+    rule = f"rent &gt; ({var} == null ? 1000000 : {var})"
+    assert any(rule in xml.decode() for xml in r.bpmn.values())
+    assert var in r.routing_vars["start:store_launch"]
+    assert "zm_limit__unread" not in r.routing_vars["start:store_launch"]
