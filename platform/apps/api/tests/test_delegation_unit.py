@@ -512,11 +512,12 @@ def test_delegate_submit_resolves_and_owner_submit_completes(
 
     monkeypatch.setattr(tasks, "check", check)
     opens(monkeypatch, view(assignee=BOB, me=BOB, name="Bob"))
-    done = run(delegation.submit_as_delegate(ctx, BOB, "t1", {"note": "ok"}))
+    done = run(delegation.submit_as_delegate(ctx, BOB, "t1", {"note": "ok"}, key="k1"))
     assert done == delegation.Resolved("t1")
     assert engine.calls[-1] == ("resolve", "t1") and ("complete", "t1") not in engine.calls
     assert db.ran("update app.task_delegations set values")[0] == {
         "v": {"note": "ok"},  # what is Bob's: a computed value is the API's, again on the submit
+        "key": "k1",
         "id": 7,
     }
     assert db.ran("set resolved_at = now()") == [{"id": 7}]

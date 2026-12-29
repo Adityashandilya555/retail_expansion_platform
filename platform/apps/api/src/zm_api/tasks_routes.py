@@ -183,6 +183,9 @@ class TaskDetail(_Model):
     field with no value yet is left out, and so is one whose answer here was typed before someone
     saved the case's: the form doesn't show theirs, so submitting asks. `*` stands for the fields
     hidden from the user, all at once: it changes when any of them is saved, and says no more."""
+    watched: "dict[str, WatchedOut | None]" = {}
+    """The case's newest value of each field on the page, null without one: a later read that has
+    another row says a value changed under an open page. A decision sends the ids back."""
     draft: "StepDraftOut | None" = None
     """The answers saved for this step so far (issue 478), when the user may know of them; the form
     is prefilled from them."""
@@ -216,6 +219,21 @@ class SubmitIn(_Model):
     values in `changed`, when this would replace a value saved since; sent again with each one's
     `seen`, it replaces it. A field hidden from the user is never in `changed`: when only such a one
     was saved since, a plain 409. Left out: not compared."""
+    watched: dict[str, int | None] | None = None
+    """On a decision (`task.decision`), the row (`id`) of each value in the task detail's `watched`
+    as the page shows it, null for one with no value: 409 `shown_changed` when one the decision goes
+    by is another now. Left out: not compared."""
+
+
+class WatchedOut(_Model):
+    """The case's newest value of a field on the page: which row it is, and who saved it when."""
+
+    id: int
+    at: datetime
+    by_name: str | None
+    value: Any = None
+    """Only of a field this form fills (what the page shows is in `show` and `given`): people by
+    name."""
 
 
 class DelegationOut(_Model):
@@ -313,7 +331,7 @@ class SubmitOut(_Model):
     status: Literal["pending", "completed", "committed", "failed", "resolved"]
     """`committed` normally; `pending`/`completed` while a repeated request's first is running.
     `completed` with a 202 (issue 446): the engine took the step; its details are still being
-    saved."""
+    saved. `pending` with a 202: it is saved and still on its way to the engine."""
     case_id: UUID | None
     release_version: int | None
     message: str | None = None
@@ -433,34 +451,40 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
         if made_up is None
         else tasks.hidden_fields(view.release.workflow, view.me.levels)
     )
-    # issue 218: inside a for-each the case's latest value of a field the block fills may be
-    # another item's; a release compiled before the compiler left those off still lists them
     unsure = hidden | tasks.each_filled(view.release.workflow, view.form_key)
-    shows = view.form["schema"].get("x-zm-show", [])
-    whose = tasks.groups_shown(view.release.workflow, shows)  # a person's groups go with the field
-    fields = [f for f in shows if whose.get(f, f) not in unsure]
+    fields, whose = tasks.shown_fields(view, hidden)
     defs = view.release.workflow.get("fields", {})
-    show = (
-        made_up
-        if made_up is not None
-        else await tasks.shown_values(ctx, view.case.id, fields, defs)
-        | await tasks.table_people(ctx, view, fields)
-    )
+    reads = tasks.read_elsewhere(view.form) - unsure
+    guarded = tasks.guarded_fields(view) if made_up is None and editable else []
+    rows: dict[str, Any] = {}
+    show = made_up or {}
+    watched: dict[str, WatchedOut | None] = {}
+    if made_up is None:
+        # read first, and all at once: what the page shows is from one moment, and whatever is saved
+        # from here on is newer
+        asked = sorted({*fields, *reads, *guarded})
+        rows, values = await tasks.newest_named(ctx, view.case.id, asked, defs)
+        show = {k: v for k, v in values.items() if k in fields}
+        show |= await tasks.table_people(ctx, view, fields)
+        fills = {*guarded} - view.hidden
+        watched = {
+            k: WatchedOut(
+                id=r.id, at=r.at, by_name=r.by_name, value=values[k] if k in fills else None
+            )
+            if (r := rows.get(k)) is not None
+            else None
+            for k in sorted(({*fields} - whose.keys()) | reads | fills)
+        }
     seeds = {
         k: p["x-zm-seed-from"]
         for k, p in view.form["schema"].get("properties", {}).items()
         if p.get("x-zm-seed-from") and p["x-zm-seed-from"] not in hidden
     }
     prefill: dict[str, Any] = {}
-    held: list[Any] = []
-    guarded = tasks.guarded_fields(view) if made_up is None and editable else []
-    if guarded:  # read first: whatever is saved from here on is newer
-        async with ctx.db.connect() as conn:
-            held = await tasks.newest(conn, view.case.id, guarded)
-    reads = tasks.read_elsewhere(view.form) - unsure
-    given: dict[str, Any] = {}
+    held = [rows[k] for k in guarded if k in rows]
+    given = {k: rows[k].value for k in sorted(reads & rows.keys())}
     locked: dict[str, Any] = {}
-    needs = {*seeds.values(), *tasks.starts_from(view.form), *reads}
+    needs = {*seeds.values(), *tasks.starts_from(view.form)}
     if needs and made_up is None:
         async with ctx.db.connect() as conn:
             found = await tasks.latest_values(conn, view.case.id, sorted(needs))
@@ -469,7 +493,6 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
         prefill = {k: found[src] for k, src in seeds.items() if isinstance(found.get(src), list)}
         opens, locked = tasks.starting(view.form, found, unsure)
         prefill |= opens
-        given = {k: found[k] for k in sorted(reads & found.keys())}
     asked = draft = None
     came = returned.Returned()
     if made_up is None:
@@ -564,6 +587,7 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
         approval=approval,
         clashes=clashes,
         seen=seen,
+        watched=watched,
         delegation=_delegation_out(asked, view, prefill) if asked is not None else None,
         draft=_draft_out(draft) if draft is not None else None,
         earlier=EarlierOut(**came.earlier.__dict__) if came.earlier else None,
@@ -643,7 +667,8 @@ async def submit_task(
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ) -> SubmitOut:
     """Submit a task. Send a fresh `Idempotency-Key` per submission; repeating a key returns the
-    first result instead of submitting again. 202 "Taken; its details are being saved" when the
+    first result instead of submitting again, so keep the key until an answer comes. 202
+    "Taken; its details are being saved" when the
     engine took the step but its values aren't written yet (issue 446); 409 "The previous step's
     details are still being saved" while another step of the case is in that state."""
     if not idempotency_key or len(idempotency_key) > 200:
@@ -657,6 +682,7 @@ async def submit_task(
         comment=body.comment,
         reason=body.reason,
         seen=body.seen,
+        key=idempotency_key,
     )
     if resolved is not None:  # a colleague's answer: it goes back to the owner, nothing is booked
         return SubmitOut(submission_id=None, status="resolved", case_id=None, release_version=None)
@@ -672,8 +698,10 @@ async def submit_task(
         idempotency_key=idempotency_key,
         draft_version=body.draft_version,
         seen=body.seen,
+        watched=body.watched,
     )
-    taken = sub.status == "completed"
+    # `pending`: a repeat whose first is still on its way to the engine, or got no clear answer
+    taken = sub.status in ("pending", "completed")
     if taken:
         response.status_code = 202
     return SubmitOut(
@@ -681,7 +709,7 @@ async def submit_task(
         status=sub.status,
         case_id=sub.case_id,
         release_version=sub.release_version,
-        message=tasks.TAKEN if taken else None,
+        message={"pending": tasks.SENDING, "completed": tasks.TAKEN}.get(sub.status),
     )
 
 

@@ -385,17 +385,19 @@ async def submit_as_delegate(
     comment: str | None = None,
     reason: str | None = None,
     seen: Mapping[str, int] | None = None,
+    key: str | None = None,
 ) -> Resolved | None:
     """The submit of a delegate: None when the task isn't delegated to `user_id` (the normal
     submit applies). A cover's is validated as any submit, and then is one. A colleague's may be
     part of the form (issue 554): what they filled is checked beside the answers saved so far,
     what is still empty isn't, and a field they weren't asked for is left as it was. It is stored
     with the delegation and in the draft, and the task goes back to its owner (`resolve`); nothing
-    reaches `case_values` or the engine's variables."""
+    reaches `case_values` or the engine's variables. `key`: the request's Idempotency-Key, which
+    tells an answer sent again because the first reply was lost."""
     async with ctx.db.connect() as conn:  # the DB first: a replay must not need the engine's task
         waiting = await pending(conn, task_id)
-    if waiting is None or waiting.delegate != user_id:
-        return None
+        if waiting is None or waiting.delegate != user_id:
+            return Resolved(task_id) if await _answered(conn, task_id, user_id, key) else None
     view = await tasks.open_task(ctx, user_id, task_id)
     if view.task.get("assignee") != str(user_id):
         return None
@@ -429,13 +431,16 @@ async def submit_as_delegate(
     if comment is not None:
         merged[said] = comment
     answer = {k: merged[k] for k in filled if k in merged}  # not one a rule hides now
-    save = text("update app.task_delegations set values = :v where id = :id").bindparams(
-        bindparam("v", type_=JSONB)
-    )
+    save = text(
+        "update app.task_delegations set values = :v, answer_key = :key where id = :id"
+    ).bindparams(bindparam("v", type_=JSONB))
     # `resolve` gives the step to its owner whoever has it by then, so not once it was handed on
     async with reassign.moving(ctx, waiting.case_id) as held:
         db = handovers.on(ctx, held).db
         if not await _open(db, task_id, waiting.id):
+            async with db.connect() as conn:  # sent twice at once: the other had the lock first
+                if await _answered(conn, task_id, user_id, key):
+                    return Resolved(task_id)
             raise handovers.HandedOn(handovers.CHANGED)
         await handovers.refuse_if_moved(ctx, view.task)  # a deadline doesn't wait for the lock
         try:
@@ -447,7 +452,7 @@ async def submit_as_delegate(
                 theirs = {
                     k: v for k, v in theirs.items() if k in answer
                 }  # not one nobody asked for
-                await conn.execute(save, {"v": theirs, "id": waiting.id})
+                await conn.execute(save, {"v": theirs, "key": key, "id": waiting.id})
         except tasks.FileTaken:
             raise Conflict(tasks.FILE_GONE) from None
         await ctx.operaton.resolve(task_id)
@@ -464,6 +469,20 @@ async def submit_as_delegate(
                 payload={"user": str(waiting.owner)},
             )
     return Resolved(task_id)
+
+
+async def _answered(conn: AsyncConnection, task_id: str, user_id: UUID, key: str | None) -> bool:
+    """Whether the user's answer sent with `key` went back to the step's owner."""
+    if key is None:
+        return False
+    found = await conn.execute(
+        text(
+            "select exists (select 1 from app.task_delegations where operaton_task_id = :t"
+            " and delegate = :me and answer_key = :key and resolved_at is not null)"
+        ),
+        {"t": task_id, "me": user_id, "key": key},
+    )
+    return bool(found.scalar_one())
 
 
 async def _open(db: Any, task_id: str, delegation_id: int) -> bool:

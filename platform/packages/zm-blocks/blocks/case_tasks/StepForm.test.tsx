@@ -102,25 +102,69 @@ test("the holder's form opens with the answers and files someone else saved", as
   expect(screen.getByRole("button", { name: /^Download dd\.pdf \(.*, Bina\)$/ })).toBeDefined();
 });
 
-test("a later save is refused with Reload, which opens the form with the other's answers", async () => {
+test("a later save is refused with Sync, which keeps what I typed and asks where both changed one field", async () => {
   let now = held();
   const calls = drawPage(page, {
     path,
     routes: {
       "GET /app/cases/MX-0001": () => sampleCase(),
       "GET /app/tasks/t-dd": () => now,
-      "PATCH /app/tasks/t-dd/draft": () => problem(409, null, "draft_changed"),
+      "PATCH /app/tasks/t-dd/draft": async (r) => (((await r.json()) as { version: number }).version === 2 ? draft({ version: 3 }) : problem(409, null, "draft_changed")),
     },
   });
   const user = userEvent.setup();
   await user.click((await titleClear()).getByRole("radio", { name: "Yes" }));
   await user.click(screen.getByRole("button", { name: "Save" }));
   expect(await screen.findByText("These answers changed elsewhere")).toBeDefined();
-  now = held({ prefill: { dd_title_doc: false }, draft: draft({ version: 2 }) });
-  await user.click(screen.getByRole("button", { name: "Reload" }));
-  await waitFor(async () => expect(((await titleClear()).getByRole("radio", { name: "No" }) as HTMLInputElement).checked).toBe(true));
+  now = held({ prefill: { dd_title_doc: false }, draft: draft({ version: 2, fields: { dd_title_doc: { by: "u-b", by_name: "Bina", at: AT } } }) });
+  await user.click(screen.getByRole("button", { name: "Sync" }));
+  const choice = within(await screen.findByRole("group", { name: "Choose Title document clear" }));
   expect(screen.queryByText("These answers changed elsewhere")).toBeNull();
-  expect(patches(calls)).toHaveLength(1);
+  expect(((await titleClear()).getByRole("radio", { name: "Yes" }) as HTMLInputElement).checked).toBe(true); // mine, until I choose
+  expect(patches(calls)).toHaveLength(1); // and not saved over theirs
+  await expectNoAxeViolations(document.body);
+  await user.click(choice.getByRole("button", { name: "Keep mine" }));
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(patches(calls)).toHaveLength(2));
+  expect(await patches(calls)[1]?.clone().json()).toMatchObject({ values: { dd_title_doc: true }, version: 2 });
+});
+
+const row = (id: number, value?: unknown) => ({ id, at: `2026-12-29T0${id}:00:00Z`, by_name: "Dev", value });
+
+test("a value the page shows changed: it says so, stays as it was until Sync, and the submit names the row shown", async () => {
+  const shows = (rent: number, id: number, more: object = {}) =>
+    held({ show: { monthly_rent: rent }, show_labels: { monthly_rent: "Monthly rent" }, show_types: { monthly_rent: "number" }, watched: { monthly_rent: row(id) }, ...more });
+  const schema = { ...sampleTask.form.schema, "x-zm-show": ["monthly_rent"] };
+  const form = { ...sampleTask.form, schema };
+  let now = shows(90000, 1, { form });
+  const bodies: { watched: unknown }[] = [];
+  drawPage(page, {
+    path,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase(),
+      "GET /app/tasks/t-dd": () => now,
+      "PATCH /app/tasks/t-dd/draft": () => draft(),
+      "POST /app/tasks/t-dd/submit": async (r) => {
+        bodies.push((await r.json()) as { watched: unknown });
+        return bodies.length === 1 ? problem(409, null, "shown_changed") : { submission_id: "s", status: "committed", case_id: "c", release_version: 1, message: null };
+      },
+    },
+  });
+  const user = userEvent.setup();
+  await titleClear();
+  for (const g of screen.getAllByRole("radiogroup")) await user.click(within(g).getAllByRole("radio")[0] as HTMLElement);
+  now = shows(250000, 2, { form });
+  await user.click(screen.getByRole("button", { name: "Submit" }));
+  expect(await screen.findByText("1 value changed since you opened this")).toBeDefined();
+  const rent = () => screen.getByText("Monthly rent", { selector: "dt" }).parentElement?.textContent;
+  expect(rent()).toContain("90,000");
+  await user.click(screen.getByRole("button", { name: "Sync" }));
+  await waitFor(() => expect(rent()).toMatch(/2,?50,000/));
+  expect(screen.getByRole("status", { name: "Synced" }).textContent).toMatch(/Monthly rent is now 2,?50,000 \(was 90,000; Dev, /);
+  expect(screen.queryByText("1 value changed since you opened this")).toBeNull();
+  expect(((await titleClear()).getByRole("radio", { name: "Yes" }) as HTMLInputElement).checked).toBe(true);
+  await user.click(screen.getByRole("button", { name: "Submit" }));
+  await waitFor(() => expect(bodies.map((b) => b.watched)).toEqual([{ monthly_rent: 1 }, { monthly_rent: 2 }]));
 });
 
 test("a form whose answers changed elsewhere isn't submitted over them", async () => {
@@ -140,7 +184,7 @@ test("a form whose answers changed elsewhere isn't submitted over them", async (
   for (const g of screen.getAllByRole("radiogroup")) await user.click(within(g).getAllByRole("radio")[0] as HTMLElement);
   await user.click(screen.getByRole("button", { name: "Submit" }));
   expect(calls.filter((r) => r.url.endsWith("/submit"))).toHaveLength(0);
-  expect(screen.getByRole("button", { name: "Reload" })).toBeDefined();
+  expect(screen.getByRole("button", { name: "Sync" })).toBeDefined();
 });
 
 test("a form that is older than the saved answers isn't submitted, though it saved nothing itself", async () => {
@@ -333,4 +377,48 @@ test.each([
   await user.click(dialog.getByRole("button", { name: "Escalate" }));
   expect(await screen.findByText(saves || action === "note" ? "Escalated" : "Save your answers, or reload, first.")).toBeDefined();
   expect([...new Set(order)].slice(0, expected.length)).toEqual(expected);
+});
+
+test("after a submit refused for newer answers, and Sync, what is typed is saved again", async () => {
+  let now: object = held();
+  const calls = drawPage(page, {
+    path,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase(),
+      "GET /app/tasks/t-dd": () => now,
+      "PATCH /app/tasks/t-dd/draft": async (r) => (((await r.json()) as { version: number }).version === 2 ? draft({ version: 3 }) : problem(409, null, "draft_changed")),
+    },
+  });
+  const user = userEvent.setup();
+  await user.click((await titleClear()).getByRole("radio", { name: "Yes" }));
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await screen.findByText("These answers changed elsewhere");
+  for (const g of screen.getAllByRole("radiogroup")) await user.click(within(g).getAllByRole("radio")[0] as HTMLElement);
+  await user.click(screen.getByRole("button", { name: "Submit" }));
+  expect(await screen.findByText(/Sync, then submit/)).toBeDefined();
+  now = held({ prefill: {}, draft: draft({ version: 2 }) });
+  await user.click(screen.getByRole("button", { name: "Sync" }));
+  await waitFor(() => expect(patches(calls)).toHaveLength(2), { timeout: 4000 }); // by itself, over the version synced to
+  expect(await patches(calls)[1]?.clone().json()).toMatchObject({ version: 2, values: { dd_title_doc: true } });
+});
+
+test("a Sync that can't reach the app changes nothing and says so", async () => {
+  let down = false;
+  drawPage(page, {
+    path,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase(),
+      "GET /app/tasks/t-dd": () => (down ? problem(502) : held()),
+      "PATCH /app/tasks/t-dd/draft": () => problem(409, null, "draft_changed"),
+    },
+  });
+  const user = userEvent.setup();
+  await user.click((await titleClear()).getByRole("radio", { name: "Yes" }));
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await screen.findByText("These answers changed elsewhere");
+  down = true;
+  await user.click(screen.getByRole("button", { name: "Sync" }));
+  expect(await screen.findByText("Couldn't get the new values. Try again.")).toBeDefined();
+  expect(screen.getByText("These answers changed elsewhere")).toBeDefined();
+  expect(((await titleClear()).getByRole("radio", { name: "Yes" }) as HTMLInputElement).checked).toBe(true);
 });
