@@ -5,7 +5,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { BlocksApi, PageRenderer, casePageFor, caseQuery, tasksQuery } from "@zm/blocks";
 import { AppFrame, ZmProvider, iconFor, setLocale } from "@zm/ui";
 import { setCaseNouns } from "./nouns";
-import { Archive as ArchiveIcon, Bell, Bot, CalendarOff, CircleAlert, FilePen, Gauge, Layers, ListTree, LogOut, UsersRound, Users, Workflow as FlowIcon } from "lucide-react";
+import { Archive as ArchiveIcon, Bell, Bot, CalendarOff, CircleAlert, FilePen, FileUp, Gauge, Layers, ListTree, LogOut, Settings2, UsersRound, Users, Workflow as FlowIcon } from "lucide-react";
 import { lazy, Suspense, useEffect, useState, type ComponentType } from "react";
 import { Link, Navigate, Route, Routes, useLocation, useNavigate, useParams } from "react-router";
 import { Team } from "./Team";
@@ -56,14 +56,15 @@ const TEAM_NAV = { key: TEAM, label: "Team", icon: UsersRound };
 // issue 555: whoever some flow lets archive or restore cases, as `GET /app/ui` says (client admins by default)
 const ARCHIVE = "admin/archive";
 const ARCHIVE_NAV = { key: ARCHIVE, label: "Archive", icon: ArchiveIcon };
-const ADMIN_NAV = [
-  { key: ATTENTION, label: "Needs attention", icon: CircleAlert },
+const ATTENTION_NAV = { key: ATTENTION, label: "Needs attention", icon: CircleAlert };
+// the pages an admin sets the workspace up with, in one group: opened now and then, unlike what waits for them
+const MANAGE_NAV = [
   { key: PEOPLE, label: "People", icon: Users },
   { key: LISTS, label: "Lists", icon: ListTree },
   { key: HOLIDAYS, label: "Holidays", icon: CalendarOff },
   { key: LIMITS, label: "Limits", icon: Gauge },
   { key: BULK, label: "Bulk actions", icon: Layers },
-  { key: IMPORT, label: "Import", icon: ListTree },
+  { key: IMPORT, label: "Import", icon: FileUp },
   { key: WORKFLOW, label: "Workflow", icon: FlowIcon },
   { key: CHANGES, label: "Change requests", icon: FilePen },
   { key: ASSISTANTS, label: "AI assistants", icon: Bot },
@@ -209,6 +210,13 @@ function Screen({ label }: { label: string }) {
   );
 }
 
+/** What the browser's tab and its history call the page: "Sites · Matrix Retail". */
+function useTitle(page: string | undefined, client: string | undefined) {
+  useEffect(() => {
+    if (client) document.title = page ? `${page} · ${client}` : client;
+  }, [page, client]);
+}
+
 /** The client's square mark as the tab's icon (S3-39), while the shell is open. */
 function useFavicon(href: string | null | undefined) {
   useEffect(() => {
@@ -245,6 +253,9 @@ export function Shell({ workspace }: { workspace: Workspace | null }) {
   const section = path.split("/")[0] || undefined;
   const brand = brandLook(ui.data?.client.brand) ?? brandLook(workspace?.brand);
   useFavicon(brand?.markUrl);
+  const fixed = [TEAM_NAV, ARCHIVE_NAV, ATTENTION_NAV, ...MANAGE_NAV].find((n) => n.key === path);
+  const shown = section === "cases" ? path.slice("cases/".length) : (fixed ?? ui.data?.nav.find((n) => n.page === (section ?? ui.data?.nav[0]?.page)))?.label;
+  useTitle(shown, ui.data?.client.name ?? me.data?.client.name);
 
   if (me.data === null) return <Navigate to="/" replace />;
   // a preview (#42) is nobody: it keeps no appearance of its own and saves none
@@ -284,12 +295,17 @@ export function Shell({ workspace }: { workspace: Workspace | null }) {
       icon: n.icon ? iconFor(n.icon) : undefined,
       badge: open(n.page),
     }));
+    const to = <T extends { key: string }>(n: T) => ({ ...n, href: `/app/${n.key}` });
+    const archive = release?.archive ? [ARCHIVE_NAV] : [];
+    // what waits for someone stays in sight; an admin's Archive goes with the pages they manage
+    const menu = [...nav, ...(lead ? [TEAM_NAV] : []), ...(admin ? [{ ...ATTENTION_NAV, badge: stuck.data?.length }] : archive)].map(to);
+    const manage = { key: "manage", label: "Manage", icon: Settings2, items: [...MANAGE_NAV, ...archive].map(to) };
     body = (
       <AppFrame
         clientName={release?.client.name ?? me.data.client.name}
         brand={brand ?? { seed: me.data.client.slug }}
-        nav={[...nav, ...(lead ? [TEAM_NAV] : []), ...(release?.archive ? [ARCHIVE_NAV] : []), ...(admin ? ADMIN_NAV.map((n) => (n.key === ATTENTION ? { ...n, badge: stuck.data?.length } : n)) : [])]}
-        activeKey={path === TEAM || path === ARCHIVE || ADMIN_NAV.some((n) => n.key === path) ? path : (section ?? home)}
+        nav={admin ? [...menu, manage] : menu}
+        activeKey={fixed?.key ?? section ?? home}
         onNavigate={(key) => navigate(`/app/${key}`)}
         user={{ name: me.data.name, email: me.data.email }}
         notifications={me.data.preview ? undefined : <NotificationsBell me={me.data} />}
