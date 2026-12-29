@@ -98,3 +98,56 @@ test("a submit waits for the save on its way and starts no other until it failed
   await vi.advanceTimersByTimeAsync(AUTOSAVE_MS + 200);
   expect(sent).toHaveLength(2);
 });
+
+test("a save whose reply is lost goes again as it was, then what was typed since: nobody else's change is seen in it", async () => {
+  // the API as step_drafts.save behaves: the very same save over the version before is known, any other older version is a conflict
+  let row: { version: number; last: string } = { version: 0, last: "" };
+  let lose = true;
+  const sent: unknown[] = [];
+  const s = new DraftSaver(
+    0,
+    async (changes, version) => {
+      sent.push({ changes, version });
+      if (version !== row.version && !(row.version === version + 1 && row.last === JSON.stringify(changes))) return { conflict: true };
+      if (version === row.version) row = { version: version + 1, last: JSON.stringify(changes) };
+      if (lose) {
+        lose = false;
+        throw new TypeError("Failed to fetch");
+      }
+      return { version: row.version };
+    },
+    () => {},
+  );
+  s.allow(true);
+  s.change({ rent: 90000 }, {});
+  await vi.advanceTimersByTimeAsync(AUTOSAVE_MS);
+  s.change({ rent: 90000, note: "6 months deposit" }, { rent: 90000 });
+  await vi.advanceTimersByTimeAsync(AUTOSAVE_MS + 5000);
+  expect(sent).toEqual([
+    { changes: { rent: 90000 }, version: 0 },
+    { changes: { rent: 90000 }, version: 0 },
+    { changes: { note: "6 months deposit" }, version: 1 },
+  ]);
+  expect(s.conflicted).toBe(false);
+  expect(s.version).toBe(2);
+});
+
+test("without a connection a save is tried again by itself, and a submit first settles it", async () => {
+  let down = true;
+  const s = new DraftSaver(
+    4,
+    async () => {
+      if (down) throw new TypeError("Failed to fetch");
+      return { version: 5 };
+    },
+    () => {},
+  );
+  s.allow(true);
+  s.change({ a: 1 }, {});
+  await vi.advanceTimersByTimeAsync(AUTOSAVE_MS + 10_000);
+  await s.pause(true);
+  await expect(s.settle()).rejects.toThrow();
+  down = false;
+  await s.settle();
+  expect(s.version).toBe(5);
+});

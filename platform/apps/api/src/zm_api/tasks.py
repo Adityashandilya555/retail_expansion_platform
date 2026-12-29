@@ -2654,16 +2654,74 @@ async def refuse_if_replacing(
     )
 
 
-async def shown_values(
+async def newest_named(
     ctx: ClientContext, case_id: UUID, fields: list[str], defs: Mapping[str, Any]
-) -> dict[str, Any]:
-    """The latest value of each of `fields` recorded for the case (a task's read-only `show`),
-    people by name (`named`; `defs` are the release's fields)."""
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The `newest` row of each of `fields`, and its value to show, people by name; all as of one
+    read."""
     if not fields:
-        return {}
+        return {}, {}
     async with ctx.db.connect() as conn:
-        values = await latest_values(conn, case_id, fields)
-        return named(defs, values, await names_of(conn, person_ids(defs, values)))
+        rows = {r.field: r for r in await newest(conn, case_id, fields)}
+        values = {k: r.value for k, r in rows.items()}
+        return rows, named(defs, values, await names_of(conn, person_ids(defs, values)))
+
+
+def shown_fields(view: "TaskView", hidden: Collection[str]) -> tuple[list[str], dict[str, str]]:
+    """The fields the task shows this user read-only, and which of them are a person's groups
+    (`groups_shown`)."""
+    # issue 218: inside a for-each the case's latest value of a field the block fills may be
+    # another item's; a release compiled before the compiler left those off still lists them
+    unsure = {*hidden, *each_filled(view.release.workflow, view.form_key)}
+    shows = view.form["schema"].get("x-zm-show", [])
+    whose = groups_shown(view.release.workflow, shows)  # a person's groups go with the field
+    return [f for f in shows if whose.get(f, f) not in unsure], whose
+
+
+def judged_fields(view: "TaskView") -> list[str]:
+    """What someone deciding the step goes by and doesn't fill: the case's values it shows, and
+    those its formulas and limits read."""
+    shows, whose = shown_fields(view, view.hidden)
+    unsure = view.hidden | each_filled(view.release.workflow, view.form_key)
+    reads = read_elsewhere(view.form) - unsure
+    return sorted(({*shows} - whose.keys() | reads) - view.form["schema"]["properties"].keys())
+
+
+OUTDATED = "changed since you opened this step. Sync, look at it again, then decide"
+OUTDATED_CODE = "shown_changed"
+"""Tells this 409 from the others: the page shows what changed, with Sync."""
+
+
+async def refuse_if_outdated(
+    conn: AsyncConnection, view: "TaskView", watched: Mapping[str, int | None]
+) -> None:
+    """In the transaction that records a decision (an approval step, or one with buttons to choose
+    from: `approvals.decides`), whose page was opened with the rows `watched` (field → row, null
+    without one): 409 `shown_changed` when a value they judge by is another now. It holds the case,
+    so a value saved at the same moment is either seen here or comes after the decision. The same
+    value saved again is no change."""
+    if not approvals.decides(view.release.workflow, view.task["taskDefinitionKey"]):
+        return
+    if not (fields := judged_fields(view)):
+        return
+    await hold_unarchived(conn, view.case.id)
+    rows = await newest(conn, view.case.id, fields)
+    newer = [r for r in rows if r.id != watched.get(r.field)]
+    if not newer:
+        return
+    old = await conn.execute(
+        text("select field, value from app.case_values where case_id = :c and id = any(:i)"),
+        {"c": view.case.id, "i": [i for r in newer if (i := watched.get(r.field)) is not None]},
+    )
+    before = {r.field: r.value for r in old}
+    changed = [
+        r.field
+        for r in newer
+        if r.value != (was := before.get(r.field)) and not (r.value in _BLANK and was in _BLANK)
+    ]
+    if changed:
+        labels = field_labels(view.release.workflow, changed)
+        raise Conflict(f"{', '.join(labels[f] for f in changed)} {OUTDATED}", code=OUTDATED_CODE)
 
 
 # --- submissions -----------------------------------------------------------------------------
@@ -2900,7 +2958,7 @@ def _same_request(prior: Submission, user_id: UUID, task_id: str) -> Submission:
     if prior.submitted_by != user_id or prior.operaton_task_id != task_id:
         raise Conflict("This Idempotency-Key was used for another submission")
     if prior.status == "failed":
-        raise Conflict("This submission failed; submit again with a new Idempotency-Key")
+        raise Conflict("This wasn't accepted, and the step is still open. Submit it again")
     return prior
 
 
@@ -3107,12 +3165,14 @@ async def submit(
     idempotency_key: str,
     draft_version: int | None = None,
     seen: Mapping[str, int] | None = None,
+    watched: Mapping[str, int | None] | None = None,
 ) -> Submission:
     """Validate, record `pending`, claim if unassigned, complete with the routing variables
     (`completed`), write the values (`committed`). The same key again returns the first result.
     `clash_reason`: why an approver accepts a value another case holds (#481), needed to approve
     a case that has one. `draft_version`: the saved answers the form showed (issue 478); 409
-    when newer ones exist. `seen`: the case's values it was opened with (`refuse_if_replacing`)."""
+    when newer ones exist. `seen`: the case's values it was opened with (`refuse_if_replacing`).
+    `watched`: those it showed (`refuse_if_outdated`)."""
     async with ctx.db.connect() as conn:
         prior = await _submission(conn, "idempotency_key = :v", idempotency_key)
     if prior is not None:
@@ -3144,6 +3204,7 @@ async def submit(
             idempotency_key=idempotency_key,
             draft_version=draft_version,
             seen=seen,
+            watched=watched,
         )
 
 
@@ -3161,6 +3222,7 @@ async def _submit(
     idempotency_key: str,
     draft_version: int | None,
     seen: Mapping[str, int] | None,
+    watched: Mapping[str, int | None] | None,
 ) -> Submission:
     """`submit` within `reassign.moving`; `ctx` is `handovers.on` its connection `held`: nothing
     here waits for another one, and no transaction is open while the engine is called."""
@@ -3192,6 +3254,8 @@ async def _submit(
         async with uniques.said(ctx, user_id, merged), ctx.db.begin() as conn:
             if seen is not None:
                 await refuse_if_replacing(conn, view, merged, seen)
+            if watched is not None:
+                await refuse_if_outdated(conn, view, watched)
             await _hold(conn, uploads)
             if draft_version is not None:
                 await step_drafts.refuse_if_changed(conn, task_id, draft_version)
@@ -3367,6 +3431,7 @@ async def _send(
 
 UNSAVED = "The previous step's details are still being saved"
 TAKEN = "Taken; its details are being saved"
+SENDING = "Saved, and still being sent. You don't need to send it again"
 STUCK_AFTER = 3
 """Failed reconciler passes after which a save shows on Needs attention (issue 446): about 6
 minutes."""

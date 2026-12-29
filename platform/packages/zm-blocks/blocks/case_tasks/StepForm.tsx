@@ -1,11 +1,16 @@
 import { Alert, Button, Group, Stack, Text } from "@mantine/core";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
-import { ZmForm, type FormSchema, type ZmFormProps } from "@zm/forms";
+import { ZmForm, type FormHandle, type FormSchema, type ZmFormProps } from "@zm/forms";
 import { notifyError, timeText } from "@zm/ui";
-import { useEffect, useState, type RefObject } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import { useBlocksApi } from "../../src/api";
+import { ANSWER_MS } from "../../src/untilAnswered";
 import { CONFLICT, DraftSaver, SAVING, type SaveResult } from "./draftSaver";
+import { asked as unwrapped, changedOn, merged, SyncBar, type Choice, type News } from "./Sync";
+
+/** How often an open form asks whether what it shows is still so. */
+export const LOOK_MS = 30_000;
 
 type TaskDetail = components["schemas"]["TaskDetail"];
 type Draft = NonNullable<TaskDetail["draft"]>;
@@ -13,19 +18,18 @@ type Draft = NonNullable<TaskDetail["draft"]>;
 /** Characters of a save the browser may finish after the page is gone: it allows 64 KiB in all, and one can take 3 bytes. */
 const KEEPALIVE_MAX = 20_000;
 
-export type StepFormProps = Pick<ZmFormProps, "caseLabel" | "caseData" | "files" | "loadPeople" | "loadPicks" | "checkUnique"> & {
+export type StepFormProps = Pick<ZmFormProps, "caseLabel" | "files" | "loadPeople" | "loadPicks" | "checkUnique"> & {
   detail: TaskDetail;
-  /** `seen`: what the case held as the form was opened. Resolves with the API's 422 errors; false when the step wasn't
-   * submitted for another reason. */
-  onSubmit: (seen: TaskDetail["seen"], ...args: Parameters<ZmFormProps["onSubmit"]>) => Promise<Exclude<Awaited<ReturnType<ZmFormProps["onSubmit"]>>, void> | false | undefined>;
+  /** `seen`: what the case held as the form was opened; `watched`: the rows of what the page shows. Resolves with the API's
+   * 422 errors; false when the step wasn't submitted for another reason. */
+  onSubmit: (over: { seen: TaskDetail["seen"]; watched: Record<string, number | null> }, ...args: Parameters<ZmFormProps["onSubmit"]>) => Promise<Exclude<Awaited<ReturnType<ZmFormProps["onSubmit"]>>, void> | false | undefined>;
   /** The open form's saver, for the actions that hand the step on. */
   saverRef: RefObject<DraftSaver | null>;
-  onReload: () => Promise<void>;
 };
 
 /** A step's form with its saved answers (issue 478): saved as its holder types, on Save, and before the step moves; they
  * stay with the step whoever holds it next. */
-export function StepForm({ detail: t, onSubmit, saverRef, onReload, files, ...form }: StepFormProps) {
+export function StepForm({ detail: t, onSubmit, saverRef, files, ...form }: StepFormProps) {
   const api = useBlocksApi();
   const queries = useQueryClient();
   const id = t.task.id;
@@ -38,15 +42,38 @@ export function StepForm({ detail: t, onSubmit, saverRef, onReload, files, ...fo
   const earlier = t.earlier; // issue 474
   const sent = earlier && `Earlier answers: ${earlier.by_name}, ${timeText(earlier.at)}`;
   const [state, setState] = useState("");
-  // issue 477: the task may be fetched again under the open form, whose values stay as it was opened
-  const [seen] = useState(t.seen);
+  // issue 477: the task may be fetched again under the open form, whose values stay as it was opened, or last synced
+  const [page, setPage] = useState(t);
+  const answers = useRef<FormHandle>(null);
+  const [news, setNews] = useState<News[]>([]);
+  const [choices, setChoices] = useState<Choice[]>([]);
+  const [syncing, setSyncing] = useState(false);
+  // apart from the task's own query, which draws the form: this one only tells what changed, so it never takes the form away
+  const now = useQuery({
+    queryKey: ["app", "task-now", id],
+    queryFn: async () => {
+      const { data, response } = await api.GET("/app/tasks/{task_id}", { params: { path: { task_id: id } } });
+      if (!data) throw new Error(`GET /app/tasks/${id} answered ${response.status}`);
+      return data;
+    },
+    enabled: t.editable,
+    initialData: t,
+    staleTime: LOOK_MS,
+    gcTime: 0,
+    refetchInterval: () => LOOK_MS * (0.85 + Math.random() * 0.3), // open pages don't all ask at once
+  });
+  const props = (t.form.schema as FormSchema).properties;
+  const newer = t.editable ? ([t, now.data].map((d) => changedOn(page, d, props)).find((c) => c.length > 0) ?? []) : [];
   const [saver] = useState(() => {
-    const send = async (values: Record<string, unknown>, version: number): Promise<SaveResult> => {
+    const send = async (values: Record<string, unknown>, version: number, over: TaskDetail["seen"]): Promise<SaveResult> => {
+      const abort = new AbortController();
+      const timer = setTimeout(() => abort.abort(), ANSWER_MS / 2);
       const { data, error, response } = await api.PATCH("/app/tasks/{task_id}/draft", {
         params: { path: { task_id: id } },
-        body: { values, version, seen },
-        keepalive: JSON.stringify({ values, seen }).length < KEEPALIVE_MAX, // the last save, as the page closes
-      });
+        body: { values, version, seen: over },
+        keepalive: JSON.stringify({ values, seen: over }).length < KEEPALIVE_MAX, // the last save, as the page closes
+        signal: abort.signal,
+      }).finally(() => clearTimeout(timer));
       if (!data) {
         if (error?.code === "draft_changed") return { conflict: true };
         // it may be someone else's step by now: draw it as it is
@@ -60,12 +87,12 @@ export function StepForm({ detail: t, onSubmit, saverRef, onReload, files, ...fo
         // issue 477: a fetch since may have brought a newer `seen`, which these answers weren't given over; `*` is one for
         // all the fields this user can't see
         const saved = ([k]: [string, number]) => k === "*" || k in values;
-        const shown = Object.fromEntries([...Object.entries(was.seen).filter((e) => !saved(e)), ...Object.entries(seen).filter(saved)]);
+        const shown = Object.fromEntries([...Object.entries(was.seen).filter((e) => !saved(e)), ...Object.entries(over).filter(saved)]);
         return { ...was, prefill, draft: data, seen: shown };
       });
       return { version: data.version };
     };
-    return new DraftSaver(draft?.version ?? 0, send, setState);
+    return new DraftSaver(draft?.version ?? 0, send, setState, t.seen);
   });
 
   useEffect(() => saver.allow(holds), [saver, holds]);
@@ -84,10 +111,13 @@ export function StepForm({ detail: t, onSubmit, saverRef, onReload, files, ...fo
     // a colleague's answer leaves out what is empty (issue 554): what they cleared is saved as cleared first
     if (asked && !(await saver.flush())) return;
     await saver.pause(true);
-    // submitting would put these older answers over the ones saved elsewhere
-    if (saver.conflicted) return [{ path: "", message: "These answers changed elsewhere. Reload them, then submit." }];
     const failed = () => void saver.pause(false); // still open: what they type next is saved again
-    const errors = await onSubmit(seen, values, extra).catch((e: unknown) => {
+    // submitting would put these older answers over the ones saved elsewhere
+    if (saver.conflicted || choices.length > 0) {
+      failed();
+      return saver.conflicted ? [{ path: "", message: "These answers changed elsewhere. Sync, then submit." }] : choices.map((c) => ({ path: `/${c.field}`, message: "Choose which value to keep" }));
+    }
+    const errors = await onSubmit({ seen: saver.over, watched: Object.fromEntries(Object.entries(page.watched ?? {}).map(([k, w]) => [k, w?.id ?? null])) }, values, extra).catch((e: unknown) => {
       failed();
       throw e;
     });
@@ -95,14 +125,36 @@ export function StepForm({ detail: t, onSubmit, saverRef, onReload, files, ...fo
     return errors || undefined;
   };
 
+  /** The page takes the values saved since it was opened. Of the form's own fields one the person changed too stays as they
+   * typed it until they choose; nothing else they typed is touched. */
+  const sync = async () => {
+    setSyncing(true);
+    const { data, isSuccess } = await now.refetch(); // `data` of a failed one is the read before
+    setSyncing(false);
+    const form = answers.current;
+    if (!isSuccess || !form) return notifyError("Couldn't get the new values. Try again.");
+    const typed = form.values();
+    const found = merged({ page, now: data, props, typed, base: saver.base(typed), version: saver.version });
+    saver.rebase(data.draft?.visible ? data.draft.version : saver.version, found.saved, typed, found.seen);
+    form.set(found.take);
+    setNews((was) => [...was.filter((w) => !found.news.some((n) => n.field === w.field)), ...found.news]);
+    setChoices((was) => [...was.filter((w) => !found.choices.some((c) => c.field === w.field)), ...found.choices]);
+    setPage(data);
+  };
+  const choose = (c: Choice, theirs: boolean) => {
+    // over the value they saw: keeping mine is a change to save, taking theirs isn't one when the step's answers have it
+    const typed = answers.current?.values() ?? {};
+    saver.rebase(saver.version, c.saved ? { [c.field]: unwrapped(props[c.field], c.theirs) } : {}, typed, c.seen === undefined ? {} : { [c.field]: c.seen });
+    if (theirs) answers.current?.set({ [c.field]: unwrapped(props[c.field], c.theirs) ?? "" });
+    setChoices((was) => was.filter((x) => x.field !== c.field));
+  };
+  // with each field's type and unit, so a value reads as its type does (a currency with ₹, issue 338; 1,200 sq ft, issue 339)
+  const caseData = Object.fromEntries(Object.keys({ ...page.show_labels, ...page.show }).map((key) => [key, { label: page.show_labels[key] ?? key, value: page.show[key], type: page.show_types[key], unit: page.show_units[key] }]));
+
   return (
     <Stack gap="sm">
-      {state === CONFLICT ? (
-        <Alert title="These answers changed elsewhere">
-          <Text size="sm">Reload to see them. What you typed since your last save isn't kept.</Text>
-          <Button onClick={() => void onReload()}>Reload</Button>
-        </Alert>
-      ) : (
+      <SyncBar changed={newer} conflict={state === CONFLICT} news={news} choices={choices} busy={syncing} onSync={() => void sync()} onChoose={choose} />
+      {state !== CONFLICT && (
         <Group gap="sm">
           {holds && (
             <Button size="compact-sm" variant="default" disabled={!state} loading={state === SAVING} onClick={() => void saver.flush()}>
@@ -120,7 +172,7 @@ export function StepForm({ detail: t, onSubmit, saverRef, onReload, files, ...fo
       {earlier?.form ? (
         <details>
           <summary>{sent}</summary>
-          <ZmForm {...form} files={files} schema={earlier.form.schema as FormSchema} layout={earlier.form.layout as ZmFormProps["layout"]} values={earlier.values} readOnly onSubmit={async () => {}} />
+          <ZmForm {...form} caseData={caseData} files={files} schema={earlier.form.schema as FormSchema} layout={earlier.form.layout as ZmFormProps["layout"]} values={earlier.values} readOnly onSubmit={async () => {}} />
         </details>
       ) : (
         earlier && <Text size="sm">{earlier.latest ? "Filled in with the case's latest values" : sent}</Text>
@@ -128,6 +180,8 @@ export function StepForm({ detail: t, onSubmit, saverRef, onReload, files, ...fo
       {draft && <DraftFiles draft={draft} schema={t.form.schema as FormSchema} files={files} />}
       <ZmForm
         {...form}
+        caseData={caseData}
+        handle={answers}
         files={files}
         schema={t.form.schema as FormSchema}
         layout={t.form.layout as ZmFormProps["layout"]}
@@ -135,7 +189,7 @@ export function StepForm({ detail: t, onSubmit, saverRef, onReload, files, ...fo
         // a line items list seeded from the case's earlier one, to fill (S2-12), the answers of a step that came back
         // (issue 474), and those saved so far
         values={t.editable || draft?.visible || earlier ? t.prefill : undefined}
-        given={t.given}
+        given={page.given}
         onChange={(values, before) => saver.change(values, before)}
         onSubmit={submit}
         approval={t.approval ? { reasons: t.approval.reasons } : undefined}

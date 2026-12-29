@@ -1,0 +1,245 @@
+"""An open step whose case changes under it, and one whose replies get lost, on the local stack:
+`pytest -m integration` after scripts/dev-up.sh.
+
+Design's survey is approved by Legal while Budget, working at the same time, fills the same area.
+"""
+
+import asyncio
+import time
+import uuid
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any
+
+import psycopg
+import pytest
+
+from zm_api import tasks
+from zm_api.operaton import OperatonClient, OperatonError
+
+from .conftest import eventually
+from .test_at_once_integration import PEOPLE, World, env, released, workflow
+from .test_publish import VAULTS, vault_sql
+
+pytestmark = pytest.mark.integration
+__all__ = ["env"]
+
+
+@pytest.fixture(scope="module")
+def world() -> Iterator[World]:
+    doc = workflow()
+    lanes = doc["flows"][0]["stages"][0]["tasks"][0]["lanes"]
+    lanes[0][0]["approval"] = {"chain": [{"approver": {"department": "legal", "level": 3}}]}
+    # and Legal decides once more, on a step of its own with buttons
+    buttons = [{"id": "approve", "label": "Approve"}, {"id": "redo", "label": "Redo"}]
+    check = {"id": "check", "name": "Check", "show": ["area"], "outcomes": buttons}
+    lanes[0].append(check | {"performer": {"department": "legal", "level": 3}})
+    with released(doc, PEOPLE | {"dia": ("design", 1)}) as w:
+        yield w
+
+
+def send(w: World, who: str, step: Any, key: str | None = None, **body: Any) -> Any:
+    return w.http.post(
+        f"/app/tasks/{step['task']['id']}/submit",
+        json={"values": {}, **body},
+        headers={**w.auth(who), "Idempotency-Key": key or str(uuid.uuid4())},
+    )
+
+
+def ids(step: Any) -> dict[str, int | None]:
+    """What the page sends back as `watched`."""
+    return {k: v and v["id"] for k, v in step["watched"].items()}
+
+
+def to_approve(w: World, area: int = 1200) -> tuple[str, Any]:
+    """A case whose survey waits for Legal, and the approver's page."""
+    code = w.start()
+    assert w.submit("asha", w.step("asha", code), {}, area=area).status_code == 200
+    page = w.step("sup", code)
+    assert page["show"]["area"] == area
+    return code, page
+
+
+def decided(code: str) -> int:
+    ((n,),) = vault_sql(
+        "pilot",
+        "select count(*) from app.submissions s join app.cases c on c.id = s.case_id"
+        " where c.code = %s and s.outcome = 'approve' and s.status <> 'failed'",
+        code,
+    )
+    return int(n)
+
+
+def test_an_approval_over_a_value_that_changed_is_asked_again(world: World) -> None:
+    code, page = to_approve(world)
+    finn = world.step("finn", code)
+    assert world.submit("finn", finn, finn["seen"], area=1500).status_code == 200
+    late = send(world, "sup", page, outcome="approve", watched=ids(page))
+    assert (late.status_code, late.json()["code"]) == (409, "shown_changed"), late.text
+    assert late.json()["detail"].startswith("Area changed since")
+    assert decided(code) == 0
+    now = world.step("sup", code)  # Sync: the same step, with the value and who saved it
+    assert (now["task"]["id"], now["show"]["area"]) == (page["task"]["id"], 1500)
+    assert now["watched"]["area"]["by_name"] == "Finn"
+    done = send(world, "sup", now, outcome="approve", watched=ids(now))
+    assert done.status_code == 200, done.text
+    assert decided(code) == 1
+
+
+def test_a_step_with_buttons_is_a_decision_too(world: World) -> None:
+    """Most approvals of the retail template are such steps, not approval chains."""
+    code, page = to_approve(world)
+    assert send(world, "sup", page, outcome="approve", watched=ids(page)).status_code == 200
+    page = world.step("sup", code)
+    assert (page["task"]["name"], page["show"]) == ("Check", {"area": 1200})
+    finn = world.step("finn", code)
+    assert world.submit("finn", finn, finn["seen"], area=1500).status_code == 200
+    late = send(world, "sup", page, outcome="approve", watched=ids(page))
+    assert (late.status_code, late.json()["code"]) == (409, "shown_changed"), late.text
+    now = world.step("sup", code)
+    assert send(world, "sup", now, outcome="approve", watched=ids(now)).status_code == 200
+
+
+def test_the_same_value_saved_again_stops_no_approval(world: World) -> None:
+    code, page = to_approve(world)
+    finn = world.step("finn", code)
+    assert world.submit("finn", finn, finn["seen"], area=1200).status_code == 200
+    assert ids(world.step("sup", code))["area"] != ids(page)["area"]
+    assert send(world, "sup", page, outcome="approve", watched=ids(page)).status_code == 200
+
+
+def test_a_page_from_before_this_still_approves(world: World) -> None:
+    code, page = to_approve(world)
+    finn = world.step("finn", code)
+    assert world.submit("finn", finn, finn["seen"], area=1500).status_code == 200
+    assert send(world, "sup", page, outcome="approve").status_code == 200
+
+
+def test_a_value_being_saved_at_the_moment_of_the_approval_is_waited_for(world: World) -> None:
+    """The other's save holds the case, not committed yet: the approval may not miss it."""
+    code, page = to_approve(world)
+    dsn = f"postgresql://postgres:postgres@localhost:{VAULTS['pilot']}/postgres"
+    with psycopg.connect(dsn) as other, ThreadPoolExecutor(1) as pool:
+        ((case, version),) = other.execute(
+            "select id, release_version from app.cases where code = %s for no key update", (code,)
+        ).fetchall()
+        other.execute(
+            "insert into app.case_values (case_id, field, value, release_version)"
+            " values (%s, 'area', '1500', %s)",
+            (case, version),
+        )
+        sent = pool.submit(send, world, "sup", page, outcome="approve", watched=ids(page))
+        time.sleep(1)
+        assert not sent.done()
+        other.commit()
+        assert (sent.result().status_code, sent.result().json()["code"]) == (409, "shown_changed")
+
+
+def test_a_submit_repeated_with_its_key_is_done_once(world: World) -> None:
+    code, page = to_approve(world)
+    key = str(uuid.uuid4())
+    body = {"outcome": "approve", "watched": ids(page)}
+    assert send(world, "sup", page, key, **body).status_code == 200
+    again = send(world, "sup", page, key, **body)
+    assert (again.status_code, again.json()["status"]) == (200, "committed")
+    assert send(world, "sup", page, **body).status_code == 404  # a new key: today's "Not found"
+    assert decided(code) == 1
+
+
+def test_a_repeat_sent_while_the_first_is_on_its_way(world: World) -> None:
+    code, page = to_approve(world)
+    key = str(uuid.uuid4())
+    body = {"outcome": "approve", "watched": ids(page)}
+    with ThreadPoolExecutor(3) as pool:
+        sent = [pool.submit(send, world, "sup", page, key, **body) for _ in range(3)]
+    assert {s.result().status_code for s in sent} <= {200, 202}, [s.result().text for s in sent]
+    assert decided(code) == 1
+
+
+def test_a_repeat_after_the_engine_gave_no_answer_says_it_is_saved(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    code, page = to_approve(world)
+    key = str(uuid.uuid4())
+
+    async def silent(*_: Any, **__: Any) -> None:
+        raise OperatonError("complete", None, None)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(OperatonClient, "complete", silent)
+        assert send(world, "sup", page, key, outcome="approve").status_code == 503
+        again = send(world, "sup", page, key, outcome="approve")
+    assert (again.status_code, again.json()["status"]) == (202, "pending"), again.text
+    assert again.json()["message"] == tasks.SENDING
+    assert decided(code) == 1
+
+
+def test_a_save_repeated_after_a_lost_reply(world: World) -> None:
+    code = world.start()
+    step = world.step("asha", code)
+    path = f"/app/tasks/{step['task']['id']}"
+    auth = world.auth("asha")
+    assert world.http.post(f"{path}/claim", headers=auth).status_code == 200
+    first = {"values": {"area": 900, "remark": None}, "version": 0, "seen": {}}
+    one, two = (world.http.patch(f"{path}/draft", json=first, headers=auth) for _ in range(2))
+    assert (one.status_code, two.status_code) == (200, 200), two.text
+    assert one.json() == two.json() and one.json()["version"] == 1
+    other = {**first, "values": {"area": 950}}
+    refused = world.http.patch(f"{path}/draft", json=other, headers=auth)
+    assert (refused.status_code, refused.json()["code"]) == (409, "draft_changed")
+    more = {"values": {"remark": "ok"}, "version": 1, "seen": {}}
+    assert world.http.patch(f"{path}/draft", json=more, headers=auth).json()["version"] == 2
+    assert world.http.patch(f"{path}/draft", json=first, headers=auth).status_code == 409
+
+
+def test_a_colleagues_answer_repeated_after_a_lost_reply(world: World) -> None:
+    code = world.start()
+    step = world.step("asha", code)
+    path = f"/app/tasks/{step['task']['id']}"
+    assert world.http.post(f"{path}/claim", headers=world.auth("asha")).status_code == 200
+    asked = world.http.post(
+        f"{path}/delegate", json={"to": world.ids["dia"]}, headers=world.auth("asha")
+    )
+    assert asked.status_code == 200, asked.text
+    key = str(uuid.uuid4())
+    first = send(world, "dia", step, key, values={"area": 640})
+    assert (first.status_code, first.json()["status"]) == (200, "resolved"), first.text
+    again = send(world, "dia", step, key, values={"area": 640})
+    assert (again.status_code, again.json()["status"]) == (200, "resolved"), again.text
+    assert send(world, "dia", step, values={"area": 640}).status_code != 200
+
+
+def test_a_save_that_lands_after_the_step_changed_hands(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Text typed while Asha held it stays with the step; Dia is told, and loses nothing."""
+    code = world.start()
+    step = world.step("asha", code)
+    path = f"/app/tasks/{step['task']['id']}"
+    assert world.http.post(f"{path}/claim", headers=world.auth("asha")).status_code == 200
+    real, slow = tasks.open_task, [True]
+
+    async def open_task(*args: Any) -> Any:
+        view = await real(*args)
+        if slow and slow.pop():
+            await asyncio.sleep(1.5)  # Asha's save has read that she holds it
+        return view
+
+    monkeypatch.setattr(tasks, "open_task", open_task)
+    late = {"values": {"remark": "Asha's"}, "version": 0, "seen": {}}
+    with ThreadPoolExecutor(1) as pool:
+        save = pool.submit(world.http.patch, f"{path}/draft", json=late, headers=world.auth("asha"))
+        eventually(lambda: not slow)
+        assert world.http.post(f"{path}/unclaim", headers=world.auth("asha")).status_code == 200
+        assert world.http.post(f"{path}/claim", headers=world.auth("dia")).status_code == 200
+        opened = world.get("dia", path)
+        assert opened["draft"] is None
+        assert save.result().status_code == 200
+    mine = {"values": {"area": 5}, "version": 0, "seen": {}}
+    told = world.http.patch(f"{path}/draft", json=mine, headers=world.auth("dia"))
+    assert (told.status_code, told.json()["code"]) == (409, "draft_changed")
+    now = world.get("dia", path)  # Sync
+    assert (now["draft"]["version"], now["prefill"]) == (1, {"remark": "Asha's"})
+    kept = world.http.patch(f"{path}/draft", json={**mine, "version": 1}, headers=world.auth("dia"))
+    assert (kept.status_code, kept.json()["version"]) == (200, 2)
+    assert world.get("dia", path)["prefill"] == {"remark": "Asha's", "area": 5}

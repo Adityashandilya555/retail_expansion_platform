@@ -2350,7 +2350,8 @@ export interface paths {
         /**
          * Submit Task
          * @description Submit a task. Send a fresh `Idempotency-Key` per submission; repeating a key returns the
-         *     first result instead of submitting again. 202 "Taken; its details are being saved" when the
+         *     first result instead of submitting again, so keep the key until an answer comes. 202
+         *     "Taken; its details are being saved" when the
          *     engine took the step but its values aren't written yet (issue 446); 409 "The previous step's
          *     details are still being saved" while another step of the case is in that state.
          */
@@ -11006,6 +11007,15 @@ export interface components {
             values: {
                 [key: string]: unknown;
             };
+            /**
+             * Watched
+             * @description On a decision (`task.decision`), the row (`id`) of each value in the task detail's `watched`
+             *     as the page shows it, null for one with no value: 409 `shown_changed` when one the decision goes
+             *     by is another now. Left out: not compared.
+             */
+            watched?: {
+                [key: string]: number | null;
+            } | null;
         };
         /** SubmitOut */
         SubmitOut: {
@@ -11022,7 +11032,7 @@ export interface components {
              * Status
              * @description `committed` normally; `pending`/`completed` while a repeated request's first is running.
              *     `completed` with a 202 (issue 446): the engine took the step; its details are still being
-             *     saved.
+             *     saved. `pending` with a 202: it is saved and still on its way to the engine.
              * @enum {string}
              */
             status: "pending" | "completed" | "committed" | "failed" | "resolved";
@@ -11232,6 +11242,15 @@ export interface components {
                 [key: string]: string;
             };
             task: components["schemas"]["TaskItem"];
+            /**
+             * Watched
+             * @description The case's newest value of each field on the page, null without one: a later read that has
+             *     another row says a value changed under an open page. A decision sends the ids back.
+             * @default {}
+             */
+            watched: {
+                [key: string]: components["schemas"]["WatchedOut"] | null;
+            };
         };
         /** TaskItem */
         TaskItem: {
@@ -12028,6 +12047,27 @@ export interface components {
         WaiveIn: {
             /** Reason */
             reason: string;
+        };
+        /**
+         * WatchedOut
+         * @description The case's newest value of a field on the page: which row it is, and who saved it when.
+         */
+        WatchedOut: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /** By Name */
+            by_name: string | null;
+            /** Id */
+            id: number;
+            /**
+             * Value
+             * @description Only of a field this form fills (what the page shows is in `show` and `given`): people by
+             *     name.
+             */
+            value?: unknown;
         };
         /** WebhookOut */
         WebhookOut: {

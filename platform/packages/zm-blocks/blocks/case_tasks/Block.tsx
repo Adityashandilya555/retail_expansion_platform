@@ -1,15 +1,16 @@
 import { Accordion, Button, Group, Modal, MultiSelect, Select, Stack, Text, Textarea, Title } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import type { components, Problem } from "@zm/api-client";
+import type { components, paths, Problem } from "@zm/api-client";
 import type { FieldSchema, FormSchema, ZmFormProps } from "@zm/forms";
 import { DataTable, Notice, notifyError, notifyInfo, StatusPill, timeText } from "@zm/ui";
-import { lazy, Suspense, useMemo, useRef, useState, type ComponentType, type RefObject } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ComponentType, type RefObject } from "react";
 import { useSearchParams } from "react-router";
 import { fileApi, peopleLoader, picksLoader, uniqueChecker, useBlocksApi } from "../../src/api";
 import { CommentThread } from "../../src/CommentThread";
 import { Failed, FieldValue, flowOf, HiddenValue, holderText, Loading, WithCase, type CaseDetail } from "../../src/cases";
 import type { BlockProps } from "../../src/registry";
 import { TakenSteps } from "../../src/Taken";
+import { untilAnswered, type Waiting } from "../../src/untilAnswered";
 import type { DraftSaver } from "./draftSaver";
 import { StepForm, type StepFormProps } from "./StepForm";
 
@@ -197,6 +198,17 @@ function TaskActions({ detail, beforeMove }: { detail: TaskDetail; beforeMove: (
   );
 }
 
+type SubmitBody = NonNullable<paths["/app/tasks/{task_id}/submit"]["post"]["requestBody"]>["content"]["application/json"];
+/** A submit as the person pressed it: its Idempotency-Key and answers stay together until the API says what became of it.
+ * `body` is null until the first try, which names the version of the saved answers. */
+type Sending = { key: string; wanted: SubmitBody; body: SubmitBody | null };
+
+const WAITING: Record<Waiting, string> = {
+  weak: "Weak connection. Still sending your answers, keep this page open.",
+  offline: "You're offline. Your answers go when you're back, keep this page open.",
+  busy: "The app is busy. Still sending your answers, keep this page open.",
+};
+
 type Asking = { changed: NonNullable<Problem["changed"]>; answer: (replace: boolean) => void };
 
 /** Someone saved another value of a field since this form was opened (issue 477): theirs and the user's, to choose. */
@@ -230,10 +242,17 @@ const saved = async (saver: RefObject<DraftSaver | null>) => (await saver.curren
 
 /** One task's form, inline: submitting closes it and refreshes the case and the inboxes. */
 function TaskForm({ id, caseLabel, saver }: { id: string; caseLabel: string; saver: RefObject<DraftSaver | null> }) {
+  const unanswered = useRef<Sending | null>(null);
+  const [waiting, setWaiting] = useState<Waiting | null>(null);
+  useEffect(() => {
+    if (!waiting) return;
+    const ask = (e: BeforeUnloadEvent) => e.preventDefault(); // closing the page now would lose them
+    window.addEventListener("beforeunload", ask);
+    return () => window.removeEventListener("beforeunload", ask);
+  }, [waiting]);
   const api = useBlocksApi();
   const queries = useQueryClient();
   const [, setParams] = useSearchParams();
-  const [reloads, setReloads] = useState(0);
   const loadPeople = useMemo(() => peopleLoader(api, { task_id: id }), [api, id]);
   const task = useQuery({
     queryKey: ["app", "task", id],
@@ -256,26 +275,45 @@ function TaskForm({ id, caseLabel, saver }: { id: string; caseLabel: string; sav
   if (task.isError) return <Failed message="Couldn't load this task." onRetry={() => void task.refetch()} />;
 
   const t = task.data;
-  // with each field's type and unit, so a value reads as its type does (a currency with ₹, issue 338; 1,200 sq ft, issue 339)
-  const caseData = Object.fromEntries(Object.keys({ ...t.show_labels, ...t.show }).map((key) => [key, { label: t.show_labels[key] ?? key, value: t.show[key], type: t.show_types[key], unit: t.show_units[key] }]));
-  const waiting = (t.clashes ?? []).some((c) => !c.accepted_at);
+  const clashing = (t.clashes ?? []).some((c) => !c.accepted_at);
   const props = (t.form.schema as FormSchema).properties;
-  const submit: StepFormProps["onSubmit"] = async (opened, values, extra) => {
+  const submit: StepFormProps["onSubmit"] = async ({ seen: opened, watched }, values, extra) => {
     const approving = Object.entries(values).some(([k, v]) => props[k]?.["x-zm-type"] === "outcome" && v === "approve");
     const reason = why.current?.value.trim() ?? "";
-    setUnsaid(waiting && approving && !reason);
-    if (waiting && approving && !reason) {
+    setUnsaid(clashing && approving && !reason);
+    if (clashing && approving && !reason) {
       why.current?.focus();
       return false;
     }
     let seen = opened;
-    const send = () => api.POST("/app/tasks/{task_id}/submit", {
-      params: { path: { task_id: id }, header: { "Idempotency-Key": crypto.randomUUID() } },
-      body: { values, seen, draft_version: saver.current?.version, ...(extra?.reason !== undefined && { reason: extra.reason }), ...(waiting && approving && { clash_reason: reason }) },
-    });
+    const deliver = (one: Sending) =>
+      untilAnswered(async (signal) => {
+        if (!one.body) {
+          await saver.current?.settle();
+          one.body = { ...one.wanted, draft_version: saver.current?.version };
+        }
+        return api.POST("/app/tasks/{task_id}/submit", { params: { path: { task_id: id }, header: { "Idempotency-Key": one.key } }, body: one.body, signal });
+      }, setWaiting).finally(() => setWaiting(null));
+    let earlier = false; // what went through is an earlier press, before the answers changed
+    const send = async () => {
+      const wanted: SubmitBody = { values, seen, watched, ...(extra?.reason !== undefined && { reason: extra.reason }), ...(clashing && approving && { clash_reason: reason }) };
+      const last = unanswered.current;
+      if (last && JSON.stringify(last.wanted) !== JSON.stringify(wanted)) {
+        const old = await deliver(last);
+        if (!old || old.data || old.response.status >= 500) {
+          earlier = !!old?.data;
+          return old;
+        }
+        unanswered.current = null; // refused, so it never landed: these answers may go
+      }
+      const one = (unanswered.current ??= { key: crypto.randomUUID(), wanted, body: null });
+      const answer = await deliver(one);
+      if (answer && answer.response.status < 500) unanswered.current = null;
+      return answer;
+    };
     let sent = await send();
     // issue 477: someone saved another value meanwhile; asked again when a newer one still comes in
-    while (sent.error?.changed) {
+    while (sent?.error?.changed) {
       const { changed } = sent.error;
       const replace = await new Promise<boolean>((answer) => setAsking({ changed, answer }));
       setAsking(null);
@@ -283,6 +321,7 @@ function TaskForm({ id, caseLabel, saver }: { id: string; caseLabel: string; sav
       seen = { ...seen, ...Object.fromEntries(changed.map((c) => [c.field, c.seen])) };
       sent = await send();
     }
+    if (!sent) return [{ path: "", message: "We couldn't send this for an hour. Your answers are still here: try again." }];
     const { data, error, response } = sent;
     if (!data) {
       if (response.status === 422 && error?.errors) {
@@ -294,18 +333,23 @@ function TaskForm({ id, caseLabel, saver }: { id: string; caseLabel: string; sav
         saver.current?.lost(); // the form says so, with Reload
         return false;
       }
+      if (error?.code === "shown_changed") {
+        void queries.refetchQueries({ queryKey: ["app", "task-now", id] }); // the form shows what changed, with Sync
+        return [{ path: "", message: error.detail ?? "Something changed. Sync, then decide" }]; // the bar may be out of sight above a long form
+      }
       notifyError(error?.detail ?? "Couldn't submit this task.");
       // issue 446: a 409 may say an earlier step's details are still being saved; the step then waits
       if (response.status === 409) await queries.invalidateQueries({ queryKey: ["app", "task", id] });
       return false;
     }
     // 202 (issue 446): the engine took the step, its details are still being saved
-    if (response.status === 202) notifyInfo("Taken", data.message ?? "Its details are being saved.");
+    if (earlier) notifyInfo("Submitted", "Your earlier answers had gone through. What you changed since wasn't sent.");
+    else if (response.status === 202) notifyInfo("Taken", data.message ?? "Its details are being saved.");
     else if (data.status === "resolved") notifyInfo("Sent", "Your answers went back to the person who asked.");
     else notifyInfo("Submitted", `${t.task.name} is done.`);
     setParams(
       (p) => {
-        p.delete("task");
+        if (p.get("task") === id) p.delete("task"); // not the step opened meanwhile
         return p;
       },
       { replace: true },
@@ -328,7 +372,7 @@ function TaskForm({ id, caseLabel, saver }: { id: string; caseLabel: string; sav
                 {c.message}.{c.accepted_reason && ` ${c.accepted_by ?? "An approver"} accepted it: ${c.accepted_reason}`}
               </Text>
             ))}
-            {waiting && t.editable && (
+            {clashing && t.editable && (
               <Textarea
                 ref={why}
                 label="Why may both have it?"
@@ -343,6 +387,11 @@ function TaskForm({ id, caseLabel, saver }: { id: string; caseLabel: string; sav
           </Stack>
         </Notice>
       )}
+      {waiting && (
+        <Text size="sm" role="status">
+          {WAITING[waiting]}
+        </Text>
+      )}
       {t.saving ? (
         // issue 446: the message (read_only_reason, in TaskActions) instead of a form missing the earlier step's values
         <Group>
@@ -352,17 +401,12 @@ function TaskForm({ id, caseLabel, saver }: { id: string; caseLabel: string; sav
         </Group>
       ) : (
         <StepForm
-          // the form reads its values once: start over when the step becomes theirs, when taking it opens the answers
-          // saved for it, and on Reload
-          key={`${id}:${t.editable}:${t.draft?.visible === false}:${reloads}`}
+          // the form reads its values once: start over when the step becomes theirs, and when taking it opens the answers
+          // saved for it
+          key={`${id}:${t.editable}:${t.draft?.visible === false}`}
           detail={t}
           saverRef={saver}
-          onReload={async () => {
-            await task.refetch();
-            setReloads((n) => n + 1);
-          }}
           caseLabel={caseLabel}
-          caseData={caseData}
           onSubmit={submit}
           files={files}
           loadPeople={loadPeople}

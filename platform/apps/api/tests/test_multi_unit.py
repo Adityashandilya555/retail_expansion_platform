@@ -481,9 +481,10 @@ def test_a_for_each_approval_never_shows_another_items_answer(
     wf, _, step = _quote_per_store()
     asked: list[list[str]] = []
 
-    async def shown(ctx: Any, case_id: Any, fields: list[str], defs: Any) -> dict[str, Any]:
+    async def newest(ctx: Any, case_id: Any, fields: list[str], defs: Any) -> tuple[dict, dict]:
         asked.append(fields)
-        return dict.fromkeys(fields, 1)
+        row = SimpleNamespace(id=1, value=1, at=when, by_name=None)
+        return dict.fromkeys(fields, row), dict.fromkeys(fields, 1)
 
     async def no_delegation(*_: Any) -> None:
         return None
@@ -511,7 +512,7 @@ def test_a_for_each_approval_never_shows_another_items_answer(
     async def first_round(*_: Any) -> returned.Returned:
         return returned.Returned()
 
-    monkeypatch.setattr(tasks, "shown_values", shown)
+    monkeypatch.setattr(tasks, "newest_named", newest)
     monkeypatch.setattr(tasks, "open_task", open_task)
     monkeypatch.setattr(delegation, "for_task", no_delegation)
     monkeypatch.setattr(step_drafts, "for_view", no_delegation)  # issue 478: nothing saved
@@ -521,6 +522,8 @@ def test_a_for_each_approval_never_shows_another_items_answer(
         detail = http.get("/app/tasks/t1", headers=bearer(token())).json()
     assert asked == [["site_name"]]
     assert detail["show"] == {"site_name": 1}
+    assert detail["watched"].keys() == {"site_name"}
+    assert tasks.judged_fields(view) == ["site_name"]  # nor does it stop the decision
 
 
 async def _nothing_unsaved(*_: Any) -> bool:

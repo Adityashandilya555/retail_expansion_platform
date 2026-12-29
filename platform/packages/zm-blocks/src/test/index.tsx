@@ -309,6 +309,7 @@ export const sampleTask: TaskDetail = {
   prefill: {},
   given: {},
   seen: {},
+  watched: {},
 };
 
 // --- an API that answers from fixtures --------------------------------------------------------
