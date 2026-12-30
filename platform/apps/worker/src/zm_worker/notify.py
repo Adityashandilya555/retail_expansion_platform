@@ -933,6 +933,7 @@ def _stuck(code: str, payload: Mapping[str, Any]) -> str:
     what = {
         "waiting": f"{step or stage} waits for someone to start it",
         "unsaved": f"{step}: its details weren't saved",
+        "refused": f"{step} couldn't be sent",
     }.get(payload.get("kind", ""), f"{step} didn't finish" if step else f"{stage} couldn't start")
     more = payload.get("cases", 1) - 1
     return f"{what}: {code}" + (f" and {more} more" if more > 0 else "")

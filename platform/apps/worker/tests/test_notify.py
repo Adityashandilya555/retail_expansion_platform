@@ -852,6 +852,7 @@ def test_steps_no_one_can_take_reach_the_client_admins_in_the_bell_and_by_mail()
         ({"kind": "incident", "step": "Create vendor", "cases": 3}, "Create vendor didn't finish"),
         ({"kind": "incident", "stage": "Legal", "cases": 1}, "Legal couldn't start"),
         ({"kind": "unsaved", "step": "Sign", "cases": 1}, "Sign: its details weren't saved"),
+        ({"kind": "refused", "step": "Sign", "cases": 1}, "Sign couldn't be sent"),
         ({"kind": "waiting", "stage": "Fit-out"}, "Fit-out waits for someone to start it"),
     ],
 )

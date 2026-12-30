@@ -77,6 +77,9 @@ root one is listed. Client admins see the count in the nav, and the owner sees i
   One that fails again is a new incident within seconds.
 - **Who reads the reason.** The engine's message can carry internals, so only the owner reads it. The worker's own
   reasons (an external task's) go to both; `external_tasks.reason` keeps any other error's text out of them.
+- **A refused submission** (kind `refused`). The engine refused what someone sent, not for their answers
+  (`tasks.not_theirs`): a route or rule of the release fails, or the engine has trouble. The person reads that it isn't
+  their answers. The step is listed while it is open and nobody sent it again; there is nothing to retry.
 - **Who is told.** Each worker pass writes one `case_stuck` event per cause a day (`attention.announce`), until it is
   gone: a bell and a mail for every client admin, whatever the flow's `notify` rules. A cause is one step or stage of a
   flow, stuck in one way, however many cases it holds up. The notice names it and a case, never the reason.

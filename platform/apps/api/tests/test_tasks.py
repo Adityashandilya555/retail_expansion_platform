@@ -27,7 +27,7 @@ from alembic.config import Config
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 
-from zm_api import delegation, handovers, lookups, reassign, tasks
+from zm_api import attention, delegation, handovers, lookups, reassign, tasks
 from zm_api.context import ClientContext, PlatformRegistry, Resolver
 from zm_api.errors import Conflict
 from zm_api.main import create_app
@@ -1256,6 +1256,38 @@ def test_a_refused_completion_gives_the_task_back_to_its_group(
         assert client.get(f"task/{task['id']}").json()["assignee"] is None  # unclaimed again
     # and with a new key it goes through (a failed submission doesn't hold the task)
     assert world.submit("bd1", task["id"], outcome="pass").json()["status"] == "committed"
+
+
+def test_a_step_the_engine_can_not_take_shows_to_the_admin_until_it_is_sent_again(
+    world: World, mx1: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue 756: a route of the release fails. The sender reads whose problem it is, the admin
+    sees the step, only the owner's list has the engine's words, and sent again it is gone."""
+    code = world.start("bd1", "audit", {"audit_store": "Indiranagar"}).json()["code"]
+    task = world.task("bd1", "zm:audit_check", code)
+
+    async def broken(self: OperatonClient, task_id: str, values: dict) -> None:
+        e = OperatonError("complete", 500, "RestException")
+        e.upstream_message = "No outgoing sequence flow of 'gw'"
+        raise e
+
+    def listed(owner: bool) -> list[tuple[str, str | None, str | None]]:
+        async def go() -> list[attention.AttentionItem]:
+            async with Stack() as stack:
+                ctx = await stack.ctx(world.slugs["pilot"])
+                return await attention.items(ctx, engine_messages=owner)
+
+        return [(i.kind, i.step, i.message) for i in asyncio.run(go()) if i.case_code == code]
+
+    with monkeypatch.context() as m:
+        m.setattr(OperatonClient, "complete", broken)
+        response = world.submit("bd1", task["id"], "broken-1", outcome="pass")
+    assert response.status_code == 502 and response.json()["detail"] == tasks.CANT_GO_ON
+    ((kind, step, message),) = listed(owner=False)
+    assert (kind, message) == ("refused", attention.REFUSED) and step
+    assert listed(owner=True) == [("refused", step, "No outgoing sequence flow of 'gw'")]
+    assert world.submit("bd1", task["id"], outcome="pass").json()["status"] == "committed"
+    assert listed(owner=False) == []
 
 
 def _start_keyed(world: World, user: str, flow: str, values: dict, key: str) -> httpx.Response:
