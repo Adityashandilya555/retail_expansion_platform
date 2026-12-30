@@ -213,13 +213,17 @@ def test_the_client_admins_hear_of_each_cause_once_a_day(monkeypatch: pytest.Mon
     engine = Engine(
         [
             incident("i1", "legal-2", "create_vendor", "09:00", incidentMessage="token=abc"),
-            incident("i2", "main-1", "create_vendor", "10:00"),
+            incident("i2", "legal-1", "create_vendor", "10:00"),
             incident("i3", "main-1", "call_legal", "11:00"),
+            incident("i5", "legal-1", "loi", "12:00"),  # another step of the same name
             incident("i4", "lost", "call_bd", "08:00"),  # no case is recorded: the owner's only
         ]
     )
     c = ctx(engine, monkeypatch)
     c.db.begin = c.db.connect
+    legal = {"businessKey": "MX-0001", "definitionKey": "zm_acme__launch__legal"}
+    monkeypatch.setitem(globals(), "INSTANCES", [*INSTANCES, {"id": "legal-1", **legal}])
+    monkeypatch.setattr(attention, "where", lambda *a: ("Legal", None if "call" in a[3] else "Go"))
     sent: dict[str, dict[str, Any]] = {}
 
     async def emit(_conn: Any, kind: str, case_id: Any, dedupe: str, **more: Any) -> bool:
@@ -228,11 +232,12 @@ def test_the_client_admins_hear_of_each_cause_once_a_day(monkeypatch: pytest.Mon
         return new
 
     monkeypatch.setattr(notifications, "emit", emit)
-    assert asyncio.run(attention.announce(c)) == Counter({attention.STUCK: 2})
+    assert asyncio.run(attention.announce(c)) == Counter({attention.STUCK: 3})
     assert asyncio.run(attention.announce(c)) == Counter()  # the same day: nothing new
     day = datetime.now(UTC).date().isoformat()
-    at = f"case_stuck:incident:launch:Legal:Create vendor:{day}"
-    assert sent[at]["cases"] == 2 and sent[at]["step"] == "Create vendor"
+    where = "zm_acme__launch__legal/create_vendor"  # the engine's keys: two steps may share a name
+    at = json.dumps(["case_stuck", "incident", "launch", where, day])
+    assert sent[at]["cases"] == 2 and sent[at]["step"] == "Go"
     assert "token" not in str(sent)
     engine.incidents = []
     assert asyncio.run(attention.announce(c)) == Counter()
