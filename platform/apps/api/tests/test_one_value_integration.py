@@ -100,6 +100,7 @@ def workflow() -> dict[str, Any]:
         ],
     }
     # issue 753: only Papers asks for `verdict`, and Money, open beside it, stops on a 1
+    # and closes the case on a 3
     doc["fields"]["verdict"] = {"type": "number", "label": "Verdict"}
     row = [[{"field": "verdict"}]]
     doc["forms"]["verdict"] = {"sections": [{"key": "v", "title": "V", "rows": row}]}
@@ -108,6 +109,11 @@ def workflow() -> dict[str, Any]:
         "when": {"field": "verdict", "op": "eq", "value": 1},
         "then": {"end_stage": True},
     }
+    closes = {
+        "key": "w_close",
+        "when": {"field": "verdict", "op": "eq", "value": 3},
+        "then": {"close_case": True},
+    }
     papers = [step("w_check", "design", form="verdict"), step("w_file", "design")]
     watched = {
         **{k: v for k, v in apart.items() if k not in ("key", "name", "stages")},
@@ -115,7 +121,7 @@ def workflow() -> dict[str, Any]:
         "name": "Watched",
         "stages": [
             stage("w_papers", "design", papers),
-            {**stage("w_money", "budget", [step("w_cost", "budget")]), "watch": [stops]},
+            {**stage("w_money", "budget", [step("w_cost", "budget")]), "watch": [stops, closes]},
         ],
     }
     doc["events"] = [
@@ -230,12 +236,22 @@ def test_two_stages_at_once(world: World, field: str, last: int) -> None:  # noq
     went_by(world, code, field, last)
 
 
-@pytest.mark.parametrize("verdict", [1, 2])
+@pytest.mark.parametrize(
+    ("verdict", "left", "ends"),
+    [
+        (1, {"W_File"}, ("open", "rejected")),
+        (2, {"W_File", "W_Cost"}, ("open", "open")),
+        (3, set(), ("closed", "closed")),
+    ],
+)
 def test_a_stages_stop_rule_hears_an_answer_only_another_stage_gives(
     world: World,  # noqa: F811
     verdict: int,
+    left: set[str],
+    ends: tuple[str, str],
 ) -> None:
-    """Issue 753: while Papers goes on with its next step, so its values weren't given back yet."""
+    """Issue 753: while Papers goes on with its next step, so its values weren't given back yet.
+    The rule ends the stage, or the case, in a job of its own."""
     code = start(world, "watched")
     check = world.step("asha", code)
     assert world.step("finn", code)["task"]["name"] == "W_Cost"
@@ -245,11 +261,13 @@ def test_a_stages_stop_rule_hears_an_answer_only_another_stage_gives(
         mine = [world.get(who, f"/app/tasks?case={code}") for who in ("asha", "finn")]
         return {t["name"] for t in [*mine[0], *mine[1]]}
 
-    left = {"W_File"} if verdict == 1 else {"W_File", "W_Cost"}
     assert eventually(lambda: names() == left), names()
-    case = world.get("sup", f"/app/cases/{code}")
-    money = next(s for s in case["stages"] if s["key"] == "w_money")
-    assert (case["status"], money["state"]) == ("open", "rejected" if verdict == 1 else "open")
+
+    def states() -> tuple[str, str]:
+        case = world.get("sup", f"/app/cases/{code}")
+        return case["status"], next(s["state"] for s in case["stages"] if s["key"] == "w_money")
+
+    assert eventually(lambda: states() == ends), states()
 
 
 @pytest.mark.parametrize("lands", [True, False])

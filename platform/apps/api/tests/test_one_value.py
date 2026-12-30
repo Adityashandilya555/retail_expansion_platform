@@ -130,6 +130,21 @@ def test_an_instance_that_ends_meanwhile_is_skipped() -> None:
     assert [i for i, _ in engine.wrote] == [ROOT, DESIGN]
 
 
+def test_a_stage_an_older_release_can_not_end_on_a_write_goes_on() -> None:
+    """Issue 753: Operaton fails when a stop rule compiled without a job ends the process it is
+    writing to. The submission is saved all the same, and the other stages are told."""
+
+    class Old(Engine):
+        async def set_variables(self, instance: str, values: dict[str, Any]) -> None:
+            if instance == DESIGN:
+                raise OperatonError("set", 500, "NullPointerException")
+            await super().set_variables(instance, values)
+
+    engine = Old(ROOT, DESIGN, COSTING)
+    asyncio.run(one_value.tell_others(engine, "MX-1", {"area": 5}))  # type: ignore[arg-type]
+    assert [i for i, _ in engine.wrote] == [ROOT, COSTING]
+
+
 def test_a_lost_lock_is_tried_again_but_not_for_ever() -> None:
     engine = Engine(ROOT, DESIGN, locks=2)
     tell(engine, DESIGN)

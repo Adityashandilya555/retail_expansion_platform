@@ -1533,7 +1533,11 @@ class _Compiler:
             **({"interrupting": True} if exits else {}),
         )
         if exits:
-            p.flow(start, self.rejected("close_case" if exits == "case" else "end_stage"))
+            # issue 753: as a job. Operaton 2.2.2 fails with a NullPointerException when a write of
+            # variables ends the process they are written to (PvmExecutionImpl.dispatchScopeEvents)
+            end = self.rejected("close_case" if exits == "case" else "end_stage")
+            assert isinstance(end, End)
+            p.flow(start, replace(end, async_before=True))
             p.scope = outer
             return
         end = p.node(watch_end(w.key), "end", "Done")

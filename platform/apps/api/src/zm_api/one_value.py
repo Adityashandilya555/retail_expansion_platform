@@ -136,7 +136,12 @@ async def tell_others(engine: OperatonClient, code: str, values: Mapping[str, An
     for instance in await engine.find_instances(query):
         try:
             await _set(engine, instance["id"], values)
-        except ApiError:
+        except ApiError as e:
+            if getattr(e, "upstream_type", None) == "NullPointerException":
+                # issue 753: a stop rule of a release compiled before its end was a job: the engine
+                # can't end the stage on a write, so the stage goes on as it did
+                _log.warning("a stop rule of case %s couldn't fire: publish again", code)
+                continue
             if any(i["id"] == instance["id"] for i in await engine.find_instances(query)):
                 raise
 
