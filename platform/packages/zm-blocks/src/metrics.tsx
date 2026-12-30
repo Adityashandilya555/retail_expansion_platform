@@ -110,18 +110,33 @@ const tileIcon = (kind: Tile["kind"], flow: Flow) => (kind === "open_cases" ? fl
 
 /** The figures of a set of tiles over a flow's cases (as kpi_strip counts them: within the page's
  * case_table's `stages`), and the client's KPIs for the `kpi` tiles; a KPI the user may not see
- * has no figure. One `GET /app/cases` and one `GET /app/kpis` at most, shared with the page. */
-export function useMetrics(ui: AppUi, page: UiPage, flowKey: string | undefined, tiles: (Tile | KpiTile)[], view?: KpiView) {
+ * has no figure. One `GET /app/cases` and one `GET /app/kpis`, shared with the page; one more for each view that `own` gives a
+ * KPI and the others don't have. `own`: a picked KPI counts the view its list shows, whatever the others count (issue 750). */
+export function useMetrics(ui: AppUi, page: UiPage, flowKey: string | undefined, tiles: (Tile | KpiTile)[], view?: KpiView, own: ReadonlyMap<string, KpiView | undefined> = new Map()) {
   const flow = flowOf(ui, flowKey);
   const keys = tiles.filter(isKpi).map((t) => t.kpi);
   const cases = useCases(flow?.key, undefined, tiles.some((t) => !isKpi(t)));
-  const kpis = useKpis(keys, view);
+  const viewOf = (key: string) => (own.has(key) ? own.get(key) : view);
+  const shared = keys.filter((key) => viewOf(key) === view);
+  const apart = (of: KpiView | undefined) => (of === view ? [] : keys.filter((key) => own.has(key) && own.get(key) === of));
+  const asked = [
+    { of: view, answer: useKpis(shared, view) },
+    { of: undefined, answer: useKpis(apart(undefined)) },
+    { of: "mine" as const, answer: useKpis(apart("mine"), "mine") },
+    { of: "department" as const, answer: useKpis(apart("department"), "department") },
+    { of: "client" as const, answer: useKpis(apart("client"), "client") },
+  ];
+  /** A KPI's answer in its view; the number it had stays until that is here. */
+  const read = (key: string) => {
+    const mine = asked.find((q) => q.of === viewOf(key))?.answer;
+    const here = mine?.data?.find((k) => k.key === key);
+    return { k: here ?? asked.flatMap((q) => q.answer.data ?? []).find((k) => k.key === key), unseen: !!mine?.data && !mine.isPlaceholderData && !here };
+  };
   if (!flow) throw new Error("the release has no flow");
   const scope = tableStages(page, ui, flow);
   const scoped = cases.data?.rows.filter((c) => inTableScope(c, scope));
-  const byKey = new Map(kpis.data?.map((k) => [k.key, k]));
   const metrics: Metric[] = tiles
-    .filter((t) => !isKpi(t) || !kpis.data || byKey.has(t.kpi))
+    .filter((t) => !isKpi(t) || !read(t.kpi).unseen)
     .map((t) => {
       if (!isKpi(t)) {
         const own = t.kind === "in_stage" ? flow.stages.find((s) => s.key === t.stage)?.icon : null;
@@ -129,7 +144,7 @@ export function useMetrics(ui: AppUi, page: UiPage, flowKey: string | undefined,
         const counted = scoped?.filter((c) => inTile(t, c));
         return { tile: t, flow, lists: !!tableOf(page, ui, flow.key), label: tileLabel(t, flow), definition: countsWhat(t, flow), codes: counted?.map((c) => c.code), within: scope, value: counted?.length, of: whole?.length, plus: cases.data?.truncated, icon: own ?? tileIcon(t.kind, flow) };
       }
-      const k = byKey.get(t.kpi);
+      const { k } = read(t.kpi);
       // days over no case at all are no figure, not 0 days
       const about = ui.flows.find((f) => f.key === k?.flow) ?? flow;
       const noun = about.case_label_plural.toLowerCase();
@@ -152,8 +167,8 @@ export function useMetrics(ui: AppUi, page: UiPage, flowKey: string | undefined,
         lists: !!k && k.unit !== "days" && !!tableOf(page, ui, about.key),
       };
     });
-  const failed = cases.isError ? cases : kpis.isError ? kpis : null;
-  return { metrics, kpis: kpis.data, failed: failed && { retry: () => void failed.refetch() } };
+  const failed = [cases, ...asked.map((q) => q.answer)].find((q) => q.isError);
+  return { metrics, kpis: asked.flatMap((q) => q.answer.data ?? []), failed: failed && { retry: () => void failed.refetch() } };
 }
 
 // what a card opens loads on the first click
