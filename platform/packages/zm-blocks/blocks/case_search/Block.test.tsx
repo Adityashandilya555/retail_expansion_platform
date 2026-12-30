@@ -1,4 +1,4 @@
-import { cleanup, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expectNoAxeViolations } from "@zm/ui/test";
 import { expect, test } from "vitest";
@@ -120,23 +120,32 @@ test("two stages with one short name are two filters", async () => {
   await waitFor(() => expect(titles()).toEqual(["Indiranagar"])); // not Bandra West, in Design
   cleanup();
   // the name Legal falls back to is another stage's short one
-  const crossed = { ...same, flows: same.flows.map((f) => ({ ...f, stages: f.stages.map((s) => (s.key === "legal" ? { ...s, name: "Title check" } : s.key === "bd" ? { ...s, short: "Title check" } : s)) })) } as AppUi;
+  const crossed = { ...same, flows: same.flows.map((f) => ({ ...f, stages: f.stages.map((s) => (s.key === "legal" ? { ...s, name: "Title check" } : s === f.stages[0] ? { ...s, short: "Title check" } : s)) })) } as AppUi;
   drawPage(page(rail), { path: "/app/find?stage=legal", routes, ui: crossed });
   await waitFor(() => expect(titles()).toEqual(["Indiranagar"])); // not Koramangala, in BD
 });
 
+/** Longer than the search waits to write its words. */
+const longer = () => act(() => new Promise((done) => setTimeout(done, 400)));
 test("a site opened right after typing: Back has the words", async () => {
   drawPage(page(rail), { path: "/app/find", routes });
-  await userEvent.type(await bar(), "bandra");
-  await userEvent.click(screen.getByRole("link", { name: "Open MX-0002" })); // before the pause is over
+  await waitFor(() => expect(titles()).toHaveLength(4));
+  fireEvent.change(await bar(), { target: { value: "bandra" } });
+  fireEvent.click(screen.getByRole("link", { name: "Open MX-0002" })); // at once: the pause isn't over
   await waitFor(() => expect(location()).toBe("/app/cases/MX-0002"));
+  await longer();
+  expect(location()).toBe("/app/cases/MX-0002"); // nothing is written on another page
   back();
   await waitFor(() => expect(location()).toBe("/app/find?q=bandra"));
   cleanup();
   drawPage(page({ layout: "one_line", filters: ["stage"] }), { path: "/app/find", routes });
-  await userEvent.type(await bar(), "koram");
-  await userEvent.click(await screen.findByRole("option", { name: /Koramangala/ }));
+  const line = await bar();
+  await userEvent.click(line);
+  fireEvent.change(line, { target: { value: "koram" } });
+  fireEvent.click(screen.getByRole("button", { name: /Koramangala/ }));
   await waitFor(() => expect(location()).toBe("/app/cases/MX-0003"));
+  await longer();
+  expect(location()).toBe("/app/cases/MX-0003"); // nothing is written on another page
   back();
   await waitFor(() => expect(location()).toBe("/app/find?q=koram"));
 });
