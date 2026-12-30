@@ -54,6 +54,35 @@ def test_a_case_at_legal_and_finance_has_both_open() -> None:
     }
 
 
+def test_a_finished_stage_of_a_list_row_has_its_end() -> None:
+    """Issue 710: a list reads no activities of an open case, so its dates come beside the marks.
+    A stage that runs again, waits or was skipped keeps none; an imported one the sheet's."""
+    at, sheet = datetime(2026, 12, 5, tzinfo=UTC), datetime(2025, 3, 5, tzinfo=UTC)
+    marks = {
+        "case_status": "open",
+        "m_bd_qualification": "done",
+        "m_legal": "done",
+        "legal_result": "rejected",
+        "m_finance": "in progress",  # reopened
+        "m_design": "skipped",
+    }
+    found = cases.stage_states(
+        STAGES,
+        marks,
+        imported={"bd_loi": (None, sheet)},
+        ends={s["key"]: at for s in STAGES},
+    )
+    ended = {s.key: (s.state, s.ended_at) for s in found if s.state != "queued"}
+    assert ended == {
+        "bd_qualification": ("done", at),
+        "bd_loi": ("done", sheet),
+        "legal": ("rejected", at),
+        "finance": ("open", None),
+        "design": ("skipped", None),
+    }
+    assert all(s.ended_at is None for s in found if s.state == "queued")
+
+
 def test_an_imported_launched_site_has_every_stage_done_with_the_sheets_dates() -> None:
     """S3-59: a completed import's instance ran no stage; `case_stage_imports` says they're done."""
     loi, launch = datetime(2025, 3, 5, tzinfo=UTC), datetime(2025, 6, 15, tzinfo=UTC)
