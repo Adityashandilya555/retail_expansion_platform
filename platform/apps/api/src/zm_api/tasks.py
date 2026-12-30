@@ -2930,7 +2930,7 @@ async def decisions_of(
             " select d.delegate from app.task_delegations d"
             " where d.operaton_task_id = s.operaton_task_id and d.kind = 'ask'"
             " and d.resolved_at is not null and exists (select 1 from jsonb_each(d.values) v"
-            # a pick's label is read again at the submit (`lookups.apply`): the same record is enough
+            # a pick's label is read again at the submit (`lookups.apply`): its record is enough
             " where v.value <> 'null' and (s.values -> v.key = v.value or"
             " (v.value -> 'source' = s.values -> v.key -> 'source'"
             " and v.value -> 'id' = s.values -> v.key -> 'id')))"
