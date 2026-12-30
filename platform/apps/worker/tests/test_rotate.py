@@ -565,7 +565,7 @@ def test_an_explicit_slug_must_be_ready_too(monkeypatch, caplog) -> None:
     monkeypatch.setattr(security, "open_context", lambda *a: opened.append(a))
     assert security.rotate_service_accounts("postgresql://unused", ["pilot"], LOCAL) == ["pilot"]
     query, params = conn.queries[0]
-    assert "status = any(%(status)s" in query
+    assert "status::text = any(%(status)s" in query
     assert params == {"all": False, "slugs": ["pilot"], "status": ["ready"]}
     assert opened == [] and "no ready client" in caplog.text
 

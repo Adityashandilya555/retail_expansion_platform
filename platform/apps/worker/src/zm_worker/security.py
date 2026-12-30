@@ -130,7 +130,7 @@ def _each_ready(
     ):
         rows = conn.execute(
             "select id, slug, operaton_url from platform.clients"
-            " where status = any(%(status)s::text[])"
+            " where status::text = any(%(status)s::text[])"  # an enum
             " and (%(all)s or slug = any(%(slugs)s::text[])) order by slug",
             {
                 "all": slugs is None,
