@@ -136,13 +136,16 @@ def test_a_stage_an_older_release_can_not_end_on_a_write_goes_on() -> None:
 
     class Old(Engine):
         async def set_variables(self, instance: str, values: dict[str, Any]) -> None:
-            if instance == DESIGN:
+            if instance == DESIGN and values.get("verdict") == "negative":
                 raise OperatonError("set", 500, "NullPointerException")
             await super().set_variables(instance, values)
 
     engine = Old(ROOT, DESIGN, COSTING)
-    asyncio.run(one_value.tell_others(engine, "MX-1", {"area": 5}))  # type: ignore[arg-type]
-    assert [i for i, _ in engine.wrote] == [ROOT, COSTING]
+    both = {"area": 5, "verdict": "negative", "shots": 2}
+    asyncio.run(one_value.tell_others(engine, "MX-1", both))  # type: ignore[arg-type]
+    assert engine.has[ROOT] == engine.has[COSTING] == both
+    # the engine takes the whole write back: the stage still gets the values its rule doesn't read
+    assert engine.has[DESIGN] == {"area": 5, "shots": 2}
 
 
 def test_a_lost_lock_is_tried_again_but_not_for_ever() -> None:

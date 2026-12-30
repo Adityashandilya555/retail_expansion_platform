@@ -126,6 +126,24 @@ async def put_back(engine: OperatonClient, told: Told) -> None:
             _log.exception("couldn't put back what %s was told", instance)
 
 
+async def _tell(
+    engine: OperatonClient, code: str, instance: str, values: Mapping[str, Any]
+) -> None:
+    """`_set`, but for a stop rule of a release compiled before its end was a job (issue 753): the
+    engine can't end the stage on a write and takes the whole write back. The values go one at a
+    time then, so only the one the rule stops on is left out and the stage goes on as it did."""
+    try:
+        await _set(engine, instance, values)
+    except OperatonError as e:
+        if e.upstream_type != "NullPointerException":
+            raise
+        if len(values) == 1:
+            _log.warning("a stop rule of case %s couldn't fire: publish again", code)
+            return
+        for name, value in values.items():
+            await _tell(engine, code, instance, {name: value})
+
+
 async def tell_others(engine: OperatonClient, code: str, values: Mapping[str, Any]) -> None:
     """Once the engine completed the step: every running instance of the case (a held one too) that
     has other values gets these. One that ended meanwhile is skipped: what an earlier one was told
@@ -135,13 +153,8 @@ async def tell_others(engine: OperatonClient, code: str, values: Mapping[str, An
     query = {"businessKey": code}
     for instance in await engine.find_instances(query):
         try:
-            await _set(engine, instance["id"], values)
-        except ApiError as e:
-            if getattr(e, "upstream_type", None) == "NullPointerException":
-                # issue 753: a stop rule of a release compiled before its end was a job: the engine
-                # can't end the stage on a write, so the stage goes on as it did
-                _log.warning("a stop rule of case %s couldn't fire: publish again", code)
-                continue
+            await _tell(engine, code, instance["id"], values)
+        except ApiError:
             if any(i["id"] == instance["id"] for i in await engine.find_instances(query)):
                 raise
 
