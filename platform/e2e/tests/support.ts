@@ -67,38 +67,37 @@ export class People {
     return page;
   }
 
-  /** The first person comes in by the workspace code, as anyone does. POST /auth/workspace allows
-   * 10 lookups a minute per IP, so the others start from the workspace it found, as a second
-   * sign-in in the same tab would. */
   private async signIn(role: string): Promise<Page> {
-    const user = this.user(role);
     const context = await this.browser.newContext(this.options);
     const page = await context.newPage();
-    if (this.workspace === null) {
-      await this.enterCode(page);
-      this.workspace = await page.evaluate((key) => sessionStorage.getItem(key), WORKSPACE_KEY);
-      expect(this.workspace, "the landing page kept the workspace").not.toBeNull();
-    } else {
-      await context.addInitScript(([key, value]) => sessionStorage.setItem(key, value), [WORKSPACE_KEY, this.workspace] as const);
-      await page.goto("/login");
-    }
-    await this.enterPassword(page, user);
+    await this.toLogin(page);
+    await this.enterPassword(page, this.user(role));
     return page;
   }
 
   /** `role` signs in on a second tab of `tab`'s browser, sharing its refresh cookie (#688). */
   async beside(tab: Page, role: string): Promise<Page> {
     const page = await tab.context().newPage();
-    await this.enterCode(page);
+    await this.toLogin(page);
     await this.enterPassword(page, this.user(role));
     return page;
   }
 
-  private async enterCode(page: Page): Promise<void> {
-    await page.goto("/");
-    await page.getByLabel(labelled("Workspace code")).fill(this.client.code);
-    await page.getByRole("button", { name: "Continue" }).click();
-    await page.waitForURL("**/login");
+  /** The first person comes in by the workspace code, as anyone does. POST /auth/workspace allows
+   * 10 lookups a minute per IP, so the others start from the workspace it found, as a second
+   * sign-in in the same tab would. */
+  private async toLogin(page: Page): Promise<void> {
+    if (this.workspace === null) {
+      await page.goto("/");
+      await page.getByLabel(labelled("Workspace code")).fill(this.client.code);
+      await page.getByRole("button", { name: "Continue" }).click();
+      await page.waitForURL("**/login");
+      this.workspace = await page.evaluate((key) => sessionStorage.getItem(key), WORKSPACE_KEY);
+      expect(this.workspace, "the landing page kept the workspace").not.toBeNull();
+    } else {
+      await page.addInitScript(([key, value]) => sessionStorage.setItem(key, value), [WORKSPACE_KEY, this.workspace] as const);
+      await page.goto("/login");
+    }
   }
 
   private async enterPassword(page: Page, user: User): Promise<void> {

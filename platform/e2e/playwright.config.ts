@@ -35,10 +35,11 @@ export default defineConfig({
     ...devices["Desktop Chrome"],
   },
   projects: [
+    // two tabs of one browser, someone else signing in on the second (#688): first, a pilot run away from look and
+    // import, which nearly use up the 10 workspace lookups a minute (POST /auth/workspace) by themselves
+    { name: "tabs", testMatch: "tabs.spec.ts" },
     { name: "pilot", testMatch: "pilot.spec.ts" },
     { name: "qsr", testMatch: "qsr.spec.ts" },
-    // two tabs of one browser, someone else signing in on the second (#688)
-    { name: "tabs", testMatch: "tabs.spec.ts" },
     // the design pass on live pages, light and dark (#59): the client app and the owner console
     { name: "look", testMatch: "look.spec.ts" },
     // the client admin's Import wizard (#356, #357), light and dark: last, as it adds sites
