@@ -3428,6 +3428,15 @@ def test_a_block_placed_on_a_flows_page_shows_that_flow(held: SimpleNamespace) -
     assert placed(columns=["code"]) == {"columns": ["code"], "flow": "vendor_onboarding"}
     assert placed(flow="store_launch") == {"flow": "store_launch"}  # as asked
 
+    def updated(**props: Any) -> Any:
+        at = {"page": "home", "region": "main", "index": 0, "draft_sha256": READ}
+        assert (r := call(held, "update_block", {**at, "props": props}))["ok"], r
+        return home()["regions"]["main"][0]["props"]
+
+    # an update replaces every prop: left out, the flow is the page's again
+    assert updated(columns=["title"]) == {"columns": ["title"], "flow": "vendor_onboarding"}
+    assert updated(flow="store_launch") == {"flow": "store_launch"}
+
 
 def test_remove_flow_is_refused_naming_a_block_on_another_page_that_points_at_the_flow(
     held: SimpleNamespace,
