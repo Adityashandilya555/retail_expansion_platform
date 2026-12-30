@@ -449,13 +449,14 @@ async def announce(ctx: ClientContext) -> Counter[str]:
     one flow, stuck in one way, however many cases it holds up. Counts `case_stuck`."""
     counts: Counter[str] = Counter()
     causes: dict[tuple[str, ...], list[AttentionItem]] = {}
-    for i in await items(ctx, engine_messages=False):
+    listed = await items(ctx, engine_messages=False)
+    for i in listed:
         causes.setdefault((i.kind, i.flow or "", i.start or i._at), []).append(i)
     if not causes:
         return counts
     day = datetime.now(UTC).date().isoformat()
     async with ctx.db.connect() as conn:
-        cases = await tasks._cases_by_code(conn, {i.case_code for i in sum(causes.values(), [])})
+        cases = await tasks._cases_by_code(conn, {i.case_code for i in listed})
     async with ctx.db.begin() as conn:
         for cause, found in causes.items():
             held = [c for i in found if (c := cases.get(i.case_code)) and c.archived_at is None]
