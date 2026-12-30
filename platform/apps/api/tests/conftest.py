@@ -59,9 +59,11 @@ NESTED_ON_PURPOSE: dict[str, tuple[set[str] | None, str]] = {
         "the locks on the case's unique values last until the case is saved, by a transaction of"
         " its own, and its number is kept even when the start fails",
     ),
-    "tasks.start_case": (_CASE_START, "the idempotency key's lock, around the same start"),
+    "tasks.start_case": (None, "the idempotency key's lock, around the whole start"),
     "imports.run": (None, "one tab runs an import; each row is saved on its own"),
     "imports.undo_import": (None, "no batch of the import runs meanwhile"),
+    "rehearsal.undo_samples": (None, "as the import's undo, by an owner"),
+    "agent/loop._claimed": (None, "one turn of a conversation at a time; what it says is kept"),
     "org_moves.finish": (
         {"org_moves._finish"},
         "one finisher at a time; each step moved is recorded on its own",
