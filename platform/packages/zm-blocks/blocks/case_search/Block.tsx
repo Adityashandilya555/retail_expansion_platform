@@ -15,7 +15,7 @@ import { Failed, flowOf, inTableScope, inTile, kpiTileKey, kpiTileOf, Loading, s
 import { isKpi, tileLabel } from "../../src/metrics";
 import type { AppUi, BlockProps, UiPage } from "../../src/registry";
 import { StartButton } from "../../src/StartButton";
-import { useKept } from "./kept";
+import { nameOf, useKept } from "./kept";
 
 /** `props` as manifest.json allows them (the renderer has already validated them). */
 type Props = {
@@ -36,10 +36,11 @@ type Props = {
 };
 type Found = Omit<Props, "flow"> & { rows: CaseRow[]; /** The cases a number pressed on the page counts; undefined: none is. */ counted?: ReadonlySet<string>; flow: AppUi["flows"][number]; prefix: string };
 
-/** What the page's strip calls the number pressed, when it gives it a name of its own. */
-function nameOnPage(page: UiPage, key: string): string | undefined {
-  const tiles = Object.values(page.regions ?? {}).flat().flatMap((ref) => (ref.block === "kpi_strip" ? (ref.props as { tiles: (Tile | KpiTile)[] }).tiles : []));
-  return tiles.find((t) => (isKpi(t) ? kpiTileKey(t.kpi) : tileKey(t)) === key)?.label;
+/** What a strip of the page calls the number pressed, when it gives it a name of its own. A count is its strip's flow's; a KPI
+ * has a flow itself. */
+function nameOnPage(page: UiPage, ui: AppUi, flow: string, key: string): string | undefined {
+  const strips = Object.values(page.regions ?? {}).flat().flatMap((ref) => (ref.block === "kpi_strip" ? [ref.props as { flow?: string; tiles: (Tile | KpiTile)[] }] : []));
+  return strips.flatMap((s) => s.tiles.filter((t) => isKpi(t) || flowOf(ui, s.flow)?.key === flow)).find((t) => (isKpi(t) ? kpiTileKey(t.kpi) : tileKey(t)) === key)?.label;
 }
 
 /** case_search v1: the design library's search bar over a flow's cases, with its filters and what it finds. Its words and
@@ -69,7 +70,7 @@ export function CaseSearch({ props, ui, page }: BlockProps) {
   const all = cases.data.rows.filter((c) => inTableScope(c, stages)); // a number counts finished ones of these stages too
   const counted = tile ? all.filter((c) => inTile(tile, c)) : kpi ? all.filter((c) => listed.has(c.code)) : undefined;
   const elsewhere = kpi && counted ? listed.size + kpi.others - counted.length : 0;
-  const label = tile ? (nameOnPage(page, tileKey(tile)) ?? tileLabel(tile, flow)) : kpi && (nameOnPage(page, kpiTileKey(kpi.key)) ?? kpi.label);
+  const label = tile ? (nameOnPage(page, ui, flow.key, tileKey(tile)) ?? tileLabel(tile, flow)) : kpi && (nameOnPage(page, ui, flow.key, kpiTileKey(kpi.key)) ?? kpi.label);
   if (rows.length === 0 && !counted)
     return (
       <Ground on={ground} className="zl-one">
@@ -112,8 +113,15 @@ export function CaseSearch({ props, ui, page }: BlockProps) {
 
 function Search({ rows, counted, prefix, flow, layout, title, hint, filters, range, photos = "city", ground = "bold", behind, pattern, subtitle_fields: subtitle, detail_fields: details, most }: Found) {
   const navigate = useNavigate();
-  const source = useMemo(() => casesSource(rows, flow, [...filters, ...(range ? [range] : [])]), [rows, flow, filters, range]);
-  const [state, setState] = useKept(prefix, source);
+  const picks = usePicks().of(prefix);
+  const said = JSON.stringify([...filters, ...(range ? [range] : [])].map((key) => [key, picks.get(nameOf(key))]));
+  const source = useMemo(() => {
+    const offered = JSON.parse(said) as [string, string | null][];
+    const made = casesSource(rows, flow, offered.map(([key]) => key), new Map(offered.flatMap(([key, id]) => (id ? [[key, id] as const] : []))));
+    // a link filters by what this search offers, as a table's: nothing would show, or clear, another filter
+    return { ...made, fields: made.fields.filter((f) => offered.some(([key]) => key === f.key)) };
+  }, [rows, flow, said]);
+  const [state, setState, save] = useKept(prefix, source);
   const within = counted ? { ...source, rows: source.rows.filter((r) => counted.has(r.key)) } : source;
   const finder = useFinderOf(within, state, setState);
   const byCode = useMemo(() => new Map(rows.map((c) => [c.code, c])), [rows]);
@@ -128,7 +136,10 @@ function Search({ rows, counted, prefix, flow, layout, title, hint, filters, ran
       <SearchBlock
         settings={settings}
         finder={finder}
-        onOpen={(r) => void navigate(`/app/cases/${encodeURIComponent(r.key)}`)}
+        onOpen={(r) => {
+          save();
+          void navigate(`/app/cases/${encodeURIComponent(r.key)}`);
+        }}
         // one line lists the first few itself: people come to open one
         show={layout === "one_line" ? undefined : (found) => <SiteCards rows={found.flatMap((r) => byCode.get(r.key) ?? [])} flow={flow} settings={{ block: "site_cards", photos, subtitle, details, most }} />}
       />

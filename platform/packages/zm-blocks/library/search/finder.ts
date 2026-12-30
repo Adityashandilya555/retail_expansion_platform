@@ -82,15 +82,13 @@ function stepOf(span: number): number {
 }
 
 /** A flow's cases as something to search: by stage, status and the fields named (start and step fields; a number becomes a
- * range). A value the person may not see is neither found nor counted. */
-export function casesSource(rows: CaseRow[], flow: NonNullable<FlowOf>, fields: string[] = []): SearchSource {
-  // two stages may share a short name: then each goes by its full one, and by its key when that is shared too (issue 734)
-  const named = new Map<string, string>();
-  for (const s of flow.stages) {
-    const alone = (name: (key: string) => string) => flow.stages.filter((x) => name(x.key) === name(s.key)).length === 1;
-    const full = (key: string) => flow.stages.find((x) => x.key === key)?.name ?? key;
-    named.set(s.key, alone((key) => shortName(flow, key)) ? shortName(flow, s.key) : alone(full) ? s.name : `${s.name} (${s.key})`);
-  }
+ * range). A value the person may not see is neither found nor counted. `asked`: what a link filters by (field, id): that field
+ * is there, with that option, though the cases alone wouldn't make it a filter. */
+export function casesSource(rows: CaseRow[], flow: NonNullable<FlowOf>, fields: string[] = [], asked: ReadonlyMap<string, string> = new Map()): SearchSource {
+  // two stages may share a short name: then each goes by its full one; a name still shared gets the key too (issue 734)
+  const apart = (names: [string, string][], other: (key: string) => string) => names.map(([key, name]): [string, string] => [key, names.filter(([, n]) => n === name).length > 1 ? other(key) : name]);
+  const full = (key: string) => flow.stages.find((s) => s.key === key)?.name ?? key;
+  const named = new Map(apart(apart(flow.stages.map((s) => [s.key, shortName(flow, s.key)]), full), (key) => `${full(key)} (${key})`));
   // a case that is over is in no stage: its status says what became of it
   const stages = (c: CaseRow) => (c.status === "open" ? stagesOf(c).flatMap((key) => (key ? [named.get(key) ?? shortName(flow, key)] : [])) : []);
   const known = fields.flatMap((key) => {
@@ -116,11 +114,16 @@ export function casesSource(rows: CaseRow[], flow: NonNullable<FlowOf>, fields: 
       values,
     };
   });
-  const options = (key: string) => [...new Set(made.flatMap((r) => (typeof r.values[key] === "string" ? [r.values[key]] : [])))] as string[];
-  const ids = (key: string) => new Map(rows.flatMap((c) => {
+  const statusLabels = new Map<string, string>(Object.entries(STATUS).map(([key, [, label]]) => [key, label]));
+  const askedOption = (key: string): string[] => {
+    const id = asked.get(key);
+    return id === undefined || key === "stage" ? [] : [key === "status" ? (statusLabels.get(id) ?? id) : startFieldText(flow, key, id)];
+  };
+  const options = (key: string) => [...new Set([...askedOption(key), ...made.flatMap((r) => (typeof r.values[key] === "string" ? [r.values[key]] : []))])] as string[];
+  const ids = (key: string) => new Map([...askedOption(key).map((label) => [asked.get(key) ?? label, label] as const), ...rows.flatMap((c) => {
     const [label, id] = [valueOf(c, key), filterValue(c.fields[key])];
     return typeof label === "string" && id !== null ? [[id, label] as const] : [];
-  }));
+  })]);
   const inOrder = [...named.values()].filter((s) => made.some((r) => has(r, "stage", s)));
   return {
     one: flow.case_label.toLowerCase(),
@@ -137,10 +140,10 @@ export function casesSource(rows: CaseRow[], flow: NonNullable<FlowOf>, fields: 
         const all = options(f.key);
         const place = all.some((o) => cityOf(o));
         // a field that names each case ("Site name") is searched by its words, not a filter
-        return all.length > 1 && all.length < Math.max(8, rows.length * 0.6) ? [{ key: f.key, label: f.label, kind: "choice", options: [...all].sort((a, b) => a.localeCompare(b)), ids: ids(f.key), ...(place && { place }) }] : [];
+        return asked.has(f.key) || (all.length > 1 && all.length < Math.max(8, rows.length * 0.6)) ? [{ key: f.key, label: f.label, kind: "choice", options: [...all].sort((a, b) => a.localeCompare(b)), ids: ids(f.key), ...(place && { place }) }] : [];
       }),
       { key: "stage", label: "Stage", kind: "choice", options: inOrder, ids: named },
-      ...(options("status").length > 1 ? [{ key: "status", label: "Status", kind: "choice" as const, options: options("status"), ids: new Map(Object.entries(STATUS).map(([key, [, label]]) => [key, label])) }] : []),
+      ...(asked.has("status") || options("status").length > 1 ? [{ key: "status", label: "Status", kind: "choice" as const, options: options("status"), ids: statusLabels }] : []),
     ],
   };
 }

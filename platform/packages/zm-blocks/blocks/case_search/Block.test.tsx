@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expectNoAxeViolations } from "@zm/ui/test";
 import { expect, test } from "vitest";
@@ -118,6 +118,48 @@ test("two stages with one short name are two filters", async () => {
   const same = { ...sampleUi, flows: [{ ...flow, stages: flow.stages.map((s) => (s.key === "legal" || s.key === "design" ? { ...s, short: "Check" } : s)) }] } as AppUi;
   drawPage(page(rail), { path: "/app/find?stage=legal", routes, ui: same });
   await waitFor(() => expect(titles()).toEqual(["Indiranagar"])); // not Bandra West, in Design
+  cleanup();
+  // the name Legal falls back to is another stage's short one
+  const crossed = { ...same, flows: same.flows.map((f) => ({ ...f, stages: f.stages.map((s) => (s.key === "legal" ? { ...s, name: "Title check" } : s.key === "bd" ? { ...s, short: "Title check" } : s)) })) } as AppUi;
+  drawPage(page(rail), { path: "/app/find?stage=legal", routes, ui: crossed });
+  await waitFor(() => expect(titles()).toEqual(["Indiranagar"])); // not Koramangala, in BD
+});
+
+test("a site opened right after typing: Back has the words", async () => {
+  drawPage(page(rail), { path: "/app/find", routes });
+  await userEvent.type(await bar(), "bandra");
+  await userEvent.click(screen.getByRole("link", { name: "Open MX-0002" })); // before the pause is over
+  await waitFor(() => expect(location()).toBe("/app/cases/MX-0002"));
+  back();
+  await waitFor(() => expect(location()).toBe("/app/find?q=bandra"));
+  cleanup();
+  drawPage(page({ layout: "one_line", filters: ["stage"] }), { path: "/app/find", routes });
+  await userEvent.type(await bar(), "koram");
+  await userEvent.click(await screen.findByRole("option", { name: /Koramangala/ }));
+  await waitFor(() => expect(location()).toBe("/app/cases/MX-0003"));
+  back();
+  await waitFor(() => expect(location()).toBe("/app/find?q=koram"));
+});
+
+test("a link's filter that no site has any more still filters, shows and clears; one this search doesn't offer is nothing", async () => {
+  drawPage(page(rail), { path: "/app/find?f_city=Pune", routes: { "GET /app/cases": () => [SITES[0], SITES[2]] } }); // both in Bengaluru
+  expect(await screen.findByText(/Nothing matches/)).toBeDefined();
+  await userEvent.click(screen.getByRole("button", { name: "Remove Pune" }));
+  await waitFor(() => expect(titles()).toEqual(["Indiranagar", "Koramangala"]));
+  expect(location()).toBe("/app/find");
+  cleanup();
+  drawPage(page({ layout: "filter_rail", filters: ["city"] }), { path: "/app/find?stage=legal", routes });
+  await waitFor(() => expect(titles()).toHaveLength(4));
+});
+
+test("the chip has the name its own flow's strip gives, not another flow's", async () => {
+  const [flow] = sampleUi.flows;
+  if (!flow) throw new Error("the fixtures have a flow");
+  const two = { ...sampleUi, flows: [flow, { ...flow, key: "vendor", name: "Vendor", case_label: "Vendor", case_label_plural: "Vendors" }] } as AppUi;
+  const named = (of: string, label: string) => ({ block: "kpi_strip", props: { flow: of, tiles: [{ kind: "open_cases", label }, { kind: "done" }] } });
+  const both: UiPage = { key: "find", layout: "standard", regions: { main: [named("vendor", "Vendors we work with"), named(flow.key, "Live sites"), { block: "case_search", props: { ...rail, flow: flow.key } }] } };
+  drawPage(both, { path: "/app/find?kpi=open_cases", routes, ui: two });
+  expect(await screen.findByRole("button", { name: "Remove Live sites" })).toBeDefined();
 });
 
 const strip = { block: "kpi_strip", props: { tiles: [{ kind: "in_stage", stage: "design", label: "On the board" }, { kind: "kpi", kpi: "late" }, { kind: "done" }] } };

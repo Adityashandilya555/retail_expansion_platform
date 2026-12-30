@@ -6,7 +6,8 @@ import { NOTHING_PICKED, type SearchSource, type SearchState } from "../../libra
 import { usePicks, type Picks } from "../../src/address";
 import { filterParam } from "../../src/cases";
 
-const nameOf = (field: string) => (field === "stage" ? "stage" : field === "status" ? "state" : filterParam(field));
+/** The name a field's filter has in the address. */
+export const nameOf = (field: string) => (field === "stage" ? "stage" : field === "status" ? "state" : filterParam(field));
 
 /** What the address says, by the search's own fields; what it can't read is no filter. */
 export function read(picks: Pick<Picks, "get">, { fields }: SearchSource): SearchState {
@@ -39,8 +40,9 @@ export function written(state: SearchState, { fields }: SearchSource): [string, 
 const PAUSE = 300;
 
 /** The state of the search whose names start with `prefix`, and how to change it: a filter is in the address at once, words
- * when the typing pauses. A link followed or Back while the page stays open is read again. */
-export function useKept(prefix: string, source: SearchSource): [SearchState, (next: (was: SearchState) => SearchState) => void] {
+ * when the typing pauses, or when the page is left (`save`, and any link). A link followed or Back while the page stays open is
+ * read again. */
+export function useKept(prefix: string, source: SearchSource): [SearchState, (next: (was: SearchState) => SearchState) => void, () => void] {
   const picks = usePicks();
   const said = read(picks.of(prefix), source);
   const key = JSON.stringify(written(said, source));
@@ -57,7 +59,20 @@ export function useKept(prefix: string, source: SearchSource): [SearchState, (ne
     now.current = { state, picks, key, source };
   });
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  useEffect(() => () => clearTimeout(timer.current), []);
+  const waiting = useRef<() => void>(undefined);
+  const save = useCallback(() => {
+    clearTimeout(timer.current);
+    waiting.current?.();
+  }, []);
+  useEffect(() => {
+    // before the link is followed: after it, the address is another page's
+    const leaving = (e: MouseEvent) => e.target instanceof Element && e.target.closest("a[href]") && save();
+    document.addEventListener("click", leaving, true);
+    return () => {
+      document.removeEventListener("click", leaving, true);
+      clearTimeout(timer.current);
+    };
+  }, [save]);
   const change = useCallback(
     (next: (was: SearchState) => SearchState) => {
       const was = now.current.state;
@@ -66,6 +81,7 @@ export function useKept(prefix: string, source: SearchSource): [SearchState, (ne
       setState(to);
       clearTimeout(timer.current);
       const write = () => {
+        waiting.current = undefined;
         if (now.current.state !== to) return; // a link or Back came in between: it says otherwise
         const kept = written(to, now.current.source);
         const as = JSON.stringify(kept);
@@ -73,10 +89,12 @@ export function useKept(prefix: string, source: SearchSource): [SearchState, (ne
         setWrote(as);
         now.current.picks.change([{ list: prefix, edit: (p) => kept.forEach(([name, value]) => (value === null ? p.delete(name) : p.set(name, value))) }]);
       };
-      if (to.picked === was.picked && to.ranges === was.ranges && to !== NOTHING_PICKED) timer.current = setTimeout(write, PAUSE);
-      else write();
+      if (to.picked === was.picked && to.ranges === was.ranges && to !== NOTHING_PICKED) {
+        waiting.current = write;
+        timer.current = setTimeout(write, PAUSE);
+      } else write();
     },
     [prefix],
   );
-  return [state, change];
+  return [state, change, save];
 }
