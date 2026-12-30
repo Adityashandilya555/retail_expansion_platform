@@ -204,6 +204,7 @@ async def refused_items(ctx: ClientContext, *, engine_messages: bool) -> list[At
                 message=why if engine_messages else REFUSED,
             )
         )
+        out[-1]._at = r.task_def_key
     return out
 
 
