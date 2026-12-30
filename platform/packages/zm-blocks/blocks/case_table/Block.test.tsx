@@ -451,6 +451,29 @@ test("S3-36: 14 stages and 30 cases in 6: tabs Active 30, the others 0, and a St
   expect(codes(table)).toHaveLength(6);
 });
 
+test.each(["table", "cards"])("issue 716: a site open in two departments is on both their lists, each naming its own stage (%s)", async (view) => {
+  vi.useFakeTimers({ now: new Date("2026-10-26T09:00:01Z"), toFake: ["Date"] });
+  const both = { ...as(MX1, "open", "done", "open", "open"), code: "MX-0009", title: "Yelahanka" };
+  // Legal has run for 3 days, Design for 1
+  both.stages = both.stages.map((s) => ({ ...s, due_at: null, started_at: s.key === "legal" ? "2026-10-23T09:00:00Z" : "2026-10-25T09:00:00Z" }));
+  const ended = { ...as(MX1, "rejected", "done", "rejected", "queued"), code: "MX-0010", title: "Hebbal" };
+  for (const [stage, name, days, codesThere] of [
+    ["legal", "Legal", "3", ["MX-0009", "MX-0010"]],
+    ["design", "Design", "1", ["MX-0009"]],
+  ] as const) {
+    const tabs = [{ kind: "open_cases" }, { kind: "rejected" }];
+    drawPage(sitesPage({ columns: ["code", "stage", "age"], stages: [stage], tabs, view }), { routes: { "GET /app/cases": () => [both, ended] } });
+    expect(await screen.findByRole("tab", { name: "Active 1" })).toBeDefined();
+    expect(screen.getByRole("tab", { name: `Rejected ${codesThere.length - 1}` })).toBeDefined(); // over: only where it was
+    if (view === "table") {
+      const table = await screen.findByRole("table", { name: "Sites" });
+      expect(cells(table)).toEqual([["MX-0009", expect.stringMatching(new RegExp(`^${name}`)), days]]);
+    } else expect(await screen.findByText(`At ${name}`)).toBeDefined();
+    cleanup();
+  }
+  vi.useRealTimers();
+});
+
 test("S3-36: the Stage dropdown lists a parallel stage held only by cases open in an earlier one too, and is searchable", async () => {
   // MX-P is open in Stage 2 and, in a parallel lane, Stage 7: no other case is in Stage 7
   const parallel: Row = {

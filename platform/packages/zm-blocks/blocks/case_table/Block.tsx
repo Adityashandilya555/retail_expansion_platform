@@ -269,17 +269,17 @@ export function CaseTable({ props, ui }: BlockProps) {
       { replace: true },
     );
 
-  /** Whole days in the stage the case is overdue in, else in its current stage. */
+  /** Whole days in the stage the case is overdue in, else in its current stage (of this table's). */
   const daysIn = (c: CaseRow): number | null => {
-    const s = ageStage(c);
+    const s = ageStage(c, only);
     return s?.started_at ? daysSince(s.started_at, s.paused_seconds) : null;
   };
   /** "+ 10 paused" under the days: what they leave out (issue 521). */
   const onHold = (c: CaseRow) => {
-    const days = Math.floor((ageStage(c)?.paused_seconds ?? 0) / 86_400);
+    const days = Math.floor((ageStage(c, only)?.paused_seconds ?? 0) / 86_400);
     return days > 0 && <Text size="xs" c="dimmed">{`+ ${days} paused`}</Text>;
   };
-  const order = (c: CaseRow) => flow.stages.findIndex((s) => s.key === currentStage(c)?.key);
+  const order = (c: CaseRow) => flow.stages.findIndex((s) => s.key === currentStage(c, only)?.key);
   // issue 558: a case is marked whatever the columns: in its own, else beside the status, the code, the title or the first
   const marked = [priority, "status", "code", "title"].find((key) => columns.includes(key)) ?? columns[0];
   const ownerName = all.flatMap((c) => c.statuses ?? []).find((s) => s.department === statusOf)?.name;
@@ -291,7 +291,7 @@ export function CaseTable({ props, ui }: BlockProps) {
       header: "Stage",
       render: (c) => (
         <Stack gap={2} miw={160}>
-          <Text size="sm">{currentStage(c)?.name ?? "—"}</Text>
+          <Text size="sm">{currentStage(c, only)?.name ?? "—"}</Text>
           <StageTracker compact stages={trackerStages(c.stages)} label={`${c.code} stages`} />
         </Stack>
       ),
@@ -381,6 +381,7 @@ export function CaseTable({ props, ui }: BlockProps) {
           <CaseCards
             rows={rows}
             flow={flow}
+            stages={only}
             subtitleFields={subtitleFields}
             columns={rated && known[priority] && !columns.includes(priority) ? [...shown, known[priority]] : shown}
             details={chosen ? shown.filter((x) => !ON_EVERY_CARD.has(x.key) && x.key !== priority && !subtitleFields.includes(x.key)) : []}

@@ -70,6 +70,17 @@ test("a picked tile keeps the table's own `stages`, and the strip counts within 
   expect(codes()).toEqual(["MX-0001"]);
 });
 
+test("issue 716: a department's numbers count a site that is open in another department's stage too", async () => {
+  const [first] = sampleCases;
+  if (!first) throw new Error("the fixtures have three sites");
+  const both = { ...first, stages: first.stages.map((s) => (s.key === "design" ? { ...s, state: "open" as const } : s)) }; // in Legal as well
+  const page = legalPage([{ kind: "in_stage", stage: "design" }, { kind: "awaiting_me" }], { stages: ["design"] });
+  drawPage(page, { path: "/app/legal?kpi=awaiting_me", routes: { "GET /app/cases": () => [{ ...both, my_tasks: 1 }] } });
+  await shows("1", /^In Design/);
+  await shows("1", /^Awaiting me/);
+  expect(codes()).toEqual(["MX-0001"]);
+});
+
 /** Every kind over sites in every state: one completed, one with Legal late beside a reopened BD. */
 function everyKindCases() {
   const [first, , third] = sampleCases;

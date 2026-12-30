@@ -94,8 +94,10 @@ const lastRejected = (stages: StageOut[]): StageOut | undefined =>
   stages.filter((s) => s.state === "rejected").sort((a, b) => Date.parse(a.ended_at ?? "0") - Date.parse(b.ended_at ?? "0")).at(-1);
 
 /** The stage a case is in: its open one, else the one that rejected the case (issue 552: the stages beside it closed
- * with it), else the last one that ran (a skipped stage never ran). */
-export const currentStage = ({ stages, status }: Placed): StageOut | undefined =>
+ * with it), else the last one that ran (a skipped stage never ran). Of several open ones the first, or the first of
+ * `of`: a list of one department's stages names its own (issue 716). */
+export const currentStage = ({ stages, status }: Placed, of?: readonly string[]): StageOut | undefined =>
+  stages.find((s) => s.state === "open" && of?.includes(s.key)) ??
   stages.find((s) => s.state === "open") ??
   (status === "rejected" ? lastRejected(stages) : undefined) ?? stages.findLast((s) => s.state !== "queued" && s.state !== "skipped");
 
@@ -273,8 +275,8 @@ export const daysSince = (at: string, paused = 0) => Math.floor((Date.now() - Da
 export const overdueStage = (c: CaseRow, stage?: string): StageOut | undefined =>
   c.stages.find((s) => s.state === "open" && (!stage || s.key === stage) && !!s.due_at && Date.parse(s.due_at) < Date.now());
 
-/** The stage case_table's "Days in stage" counts: the overdue one if any, else the current one. */
-export const ageStage = (c: CaseRow): StageOut | undefined => overdueStage(c) ?? currentStage(c);
+/** The stage case_table's "Days in stage" counts: the overdue one if any, else the current one (of its `stages`). */
+export const ageStage = (c: CaseRow, of?: readonly string[]): StageOut | undefined => overdueStage(c) ?? currentStage(c, of);
 
 /** What a stage is called where room is short (a pill, a tab, a metric card). */
 export const shortName = (flow: Flow, key: string): string => {
@@ -289,9 +291,10 @@ export function CaseStatus({ c, flow }: { c: CaseRow; flow: Flow }) {
   return <StatusPill tone="warning">{`Overdue in ${shortName(flow, late.key)}`}</StatusPill>;
 }
 
-/** A case_table's `stages` scope: cases whose current stage is one of them (all without one). */
+/** A case_table's `stages` scope: cases in one of them (all without one), also when another stage is open beside it
+ * (issue 716), as the stage filter and stage_pipeline count them. */
 export const inTableScope = (c: CaseRow, stages: readonly string[] | undefined): boolean =>
-  !stages || stages.includes(currentStage(c)?.key ?? "");
+  !stages || stagesOf(c).some((key) => stages.includes(key));
 
 /** The `stages` of the page's case_table over `flow` (the table a picked tile filters), so a tile
  * counts exactly the rows the table shows once picked. */
