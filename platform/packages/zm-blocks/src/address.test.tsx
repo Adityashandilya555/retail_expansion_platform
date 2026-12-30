@@ -82,6 +82,20 @@ test("a number filters the list of its own flow, and only it lights up", async (
   expect([on(/^In KYC/), on(/^Awaiting me/), on(/^Open vendors/)]).toEqual(["true", "true", "false"]);
 });
 
+test("whose figures: switching it moves every list that shows one of the strip's KPIs", async () => {
+  const kpi = (key: string, flow: string, scope: string) => ({ key, label: key, type: "open", unit: "count", field_unit: null, flow, value: 1, previous: null, series: [], stages: [], groups: [], scope, scopes: ["mine", "client"], departments: [], definition: "", cases: scope === "mine" ? [] : flow === "vendor" ? ["VN-2"] : ["MX-0003"], others: 0 });
+  const both = (r: Request) => {
+    const scope = new URL(r.url).searchParams.get("scope") ?? "mine";
+    return [kpi("our_sites", "store_launch", scope), kpi("our_vendors", "vendor", scope)];
+  };
+  const tiles = [{ kind: "kpi", kpi: "our_sites" }, { kind: "kpi", kpi: "our_vendors" }];
+  const path = "/app/p?kpi=kpi.our_sites.mine&vendor.kpi=kpi.our_vendors.mine";
+  draw(pageOf([SITES, VENDORS], [strip("store_launch", tiles)]), path, { "GET /app/kpis": both });
+  await userEvent.setup().click(await screen.findByRole("radio", { name: "All" }));
+  await waitFor(() => expect(location()).toBe("/app/p?kpi=kpi.our_sites.client&vendor.kpi=kpi.our_vendors.client"));
+  await shown(["MX-0003"], ["VN-2"]);
+});
+
 test("a count without a list of its flow opens its cases, and changes nothing on the page", async () => {
   draw(pageOf([SITES], [strip("vendor", [{ kind: "in_stage", stage: "kyc" }, { kind: "open_cases" }])]));
   await userEvent.setup().click(await screen.findByRole("button", { name: /^In KYC/ }));

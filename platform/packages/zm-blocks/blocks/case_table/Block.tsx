@@ -35,7 +35,7 @@ import {
   type CaseRow,
   type Tab,
 } from "../../src/cases";
-import { prefixOf, usePicks } from "../../src/address";
+import { prefixOf, usePicks, type Picks } from "../../src/address";
 import type { BlockProps } from "../../src/registry";
 import { StartCase } from "../../src/StartCase";
 
@@ -123,6 +123,7 @@ export function CaseTable({ props, ui, page }: BlockProps) {
   const picks = usePicks();
   const own = prefixOf(page, ui, props); // this list's names, another list on the page has others (issue 750)
   const params = picks.of(own);
+  const change = (edit: (p: Picks) => void) => picks.change([{ list: own, edit }]);
   const [search, setSearch] = useState("");
   const cases = useCases(flow?.key, params.get("status"), true, statusOf ?? (flow?.status_from === "per_department" ? "*" : undefined));
   const all = cases.data?.rows ?? [];
@@ -223,7 +224,7 @@ export function CaseTable({ props, ui, page }: BlockProps) {
   const byName = (options: Map<string, string>) =>
     [...options].sort((a, b) => a[1].localeCompare(b[1])).map(([value, text]) => ({ value, label: text }));
   const pick = (param: string) => (value: string | null) =>
-    picks.change(own, (p) => {
+    change((p) => {
       if (value) p.set(param, value);
       else p.delete(param);
     });
@@ -246,7 +247,7 @@ export function CaseTable({ props, ui, page }: BlockProps) {
       (!term || c.code.toLowerCase().includes(term) || c.title.toLowerCase().includes(term) || searched.some((key) => found(c, key))),
   );
   const pickTab = (key: string | null) =>
-    picks.change(own, (p) => {
+    change((p) => {
       // a tab takes over from a picked tile, and starts with every stage
       p.delete("kpi");
       p.delete("stage");
@@ -254,7 +255,7 @@ export function CaseTable({ props, ui, page }: BlockProps) {
       else p.delete("tab");
     });
   const pickStages = (keys: string[]) =>
-    picks.change(own, (p) => {
+    change((p) => {
       p.delete("stage");
       p.delete("kpi"); // the stage filter takes over from a picked tile
       for (const key of keys) p.append("stage", key);

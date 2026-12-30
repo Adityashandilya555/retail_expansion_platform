@@ -3,7 +3,7 @@ import type { Accent, KpiTone } from "@zm/ui";
 import { lazy, Suspense, useId, useState } from "react";
 import { Failed, flowOf, kpiTileKey, kpiTileOf, tileKey, type KpiTile, type KpiValue, type KpiView, type Tile } from "../../src/cases";
 import { isKpi, MetricCard, metricCols, OpensSources, useMetrics, type Metric } from "../../src/metrics";
-import { prefixesOn, prefixFor, usePicks } from "../../src/address";
+import { prefixesOn, prefixFor, usePicks, type Picks } from "../../src/address";
 import type { BlockProps } from "../../src/registry";
 
 /** `props` as manifest.json allows them (the renderer has already validated them). */
@@ -60,11 +60,13 @@ export function KpiStrip({ props, ui, page }: BlockProps) {
   const { flow, title, tiles, view: look } = props as Props;
   const headingId = useId();
   const picks = usePicks();
-  // each list has a pick of its own (issue 750); the KPI one of them shows, when it is this strip's and not another's
-  const [at, shown] = prefixesOn(page, ui)
-    .map((prefix) => [prefix, kpiTileOf(picks.of(prefix).get("kpi"))] as const)
-    .find(([, asked]) => tiles.some((t) => isKpi(t) && t.kpi === asked?.kpi)) ?? ["", null];
-  const picked = shown && kpiTileKey(shown.kpi, shown.view);
+  // each list has a pick of its own (issue 750): the KPIs they show that are this strip's, not another's
+  const listed = prefixesOn(page, ui).flatMap((list) => {
+    const asked = kpiTileOf(picks.of(list).get("kpi"));
+    return asked && tiles.some((t) => isKpi(t) && t.kpi === asked.kpi) ? [{ list, ...asked }] : [];
+  });
+  const [shown] = listed;
+  const picked = listed.map((k) => k.list + kpiTileKey(k.kpi, k.view)).join(" ");
   const [view, setView] = useState<KpiView | undefined>(shown?.view); // a link's own
   const [seen, setSeen] = useState(picked);
   if (picked !== seen) {
@@ -75,16 +77,18 @@ export function KpiStrip({ props, ui, page }: BlockProps) {
   const { metrics, kpis, failed } = useMetrics(ui, page, flow, tiles, view);
   const shownFlow = flowOf(ui, flow);
   if (!shownFlow || failed) return <Failed message="Couldn't load the figures." onRetry={() => failed?.retry()} />;
-  const pick = (list: string, key: string) =>
-    picks.change(list, (p) => {
+  const pick = (list: string, key: string) => {
+    const edit = (p: Picks) => {
       p.delete("stage"); // the tile takes over from the table's stage chips
       if (key === p.get("kpi")) p.delete("kpi");
       else p.set("kpi", key);
-    });
+    };
+    picks.change([{ list, edit }]);
+  };
   const switchView = (to: KpiView) => {
     setView(to);
-    // a picked KPI lists the cases of the view it now counts
-    if (shown) picks.change(at, (p) => p.set("kpi", kpiTileKey(shown.kpi, to)));
+    // each picked KPI lists the cases of the view it now counts
+    picks.change(listed.map((k) => ({ list: k.list, edit: (p) => p.set("kpi", kpiTileKey(k.kpi, to)) })));
   };
   const scopeSwitch = <ScopeSwitch kpis={kpis} view={view} onChange={switchView} />;
   const titled = !!title && metrics.length > 0; // no title over nothing: the user may see none of its KPIs

@@ -43,15 +43,17 @@ export function picksIn(params: URLSearchParams, prefix: string) {
 }
 export type Picks = ReturnType<typeof picksIn>;
 
-/** Reads the lists' picks (`of`), and changes one list's (`change`) leaving everything else in the address. */
+/** Reads the lists' picks (`of`), and changes one list's, or several at once (two changes in a row would each start from
+ * the same address), leaving everything else in it. */
 export function usePicks() {
   const [params, setParams] = useSearchParams();
   return {
     of: (prefix: string): Pick<Picks, "get" | "getAll"> => picksIn(params, prefix),
-    change: (prefix: string, edit: (picks: Picks) => void) =>
+    change: (edits: { list: string; edit: (picks: Picks) => void }[]) =>
+      edits.length > 0 &&
       setParams(
         (p) => {
-          edit(picksIn(p, prefix));
+          for (const { list, edit } of edits) edit(picksIn(p, list));
           return p;
         },
         { replace: true },
