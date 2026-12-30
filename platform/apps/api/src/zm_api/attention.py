@@ -20,6 +20,7 @@ step with a trigger of its own (issue 548).
 The worker tells the client's admins of what is listed, by bell and mail (`announce`, issue 756).
 """
 
+import json
 import logging
 import re
 from collections import Counter
@@ -29,7 +30,7 @@ from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, PrivateAttr
 from sqlalchemy import text
 
 from zm_api import (
@@ -107,6 +108,9 @@ class AttentionItem(BaseModel):
     start: str | None = None
     """`waiting`: the key of the stage, or the id of the step, to start with
     `POST …/attention/{id}/start`."""
+    _at: str = PrivateAttr("")
+    # where it stopped, by the engine's own keys: `announce` tells causes apart by it, as two steps
+    # may have one name
 
 
 def where(
@@ -161,6 +165,7 @@ async def unsaved_items(ctx: ClientContext, *, engine_messages: bool) -> list[At
                 message=(u.last_error or UNSAVED) if engine_messages else UNSAVED,
             )
         )
+        out[-1]._at = u.task_def_key
     return out
 
 
@@ -431,6 +436,7 @@ async def items(ctx: ClientContext, *, engine_messages: bool) -> list[AttentionI
                 else None,
             )
         )
+        out[-1]._at = f"{instance.get('definitionKey')}/{activity}"
     return sorted(out + unsaved, key=lambda a: a.since)
 
 
@@ -444,7 +450,7 @@ async def announce(ctx: ClientContext) -> Counter[str]:
     counts: Counter[str] = Counter()
     causes: dict[tuple[str, ...], list[AttentionItem]] = {}
     for i in await items(ctx, engine_messages=False):
-        causes.setdefault((i.kind, i.flow or "", i.stage or "", i.step or ""), []).append(i)
+        causes.setdefault((i.kind, i.flow or "", i.start or i._at), []).append(i)
     if not causes:
         return counts
     day = datetime.now(UTC).date().isoformat()
@@ -459,7 +465,7 @@ async def announce(ctx: ClientContext) -> Counter[str]:
             # names and a count only: the reason, which can carry internals, stays on the page
             payload = {"kind": first.kind, "stage": first.stage, "step": first.step}
             payload["cases"] = len({c.code for c in held})
-            dedupe = ":".join((STUCK, *cause, day))
+            dedupe = json.dumps([STUCK, *cause, day])
             if await notifications.emit(conn, STUCK, held[0].id, dedupe, payload=payload):
                 counts[STUCK] += 1
     return counts
