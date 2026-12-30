@@ -81,6 +81,17 @@ test("issue 716: a department's numbers count a site that is open in another dep
   expect(codes()).toEqual(["MX-0001"]);
 });
 
+test("issue 716: what a card opens names the page's own stage of a site that is in two", async () => {
+  const [first] = sampleCases;
+  if (!first) throw new Error("the fixtures have three sites");
+  const both = { ...first, stages: first.stages.map((s) => (s.key === "design" ? { ...s, state: "open" as const } : s)) }; // in Legal as well
+  const strip = { block: "kpi_strip", props: { tiles: [{ kind: "in_stage", stage: "design" }, { kind: "awaiting_me" }], view: "cards" } };
+  drawPage({ key: "design", layout: "standard", regions: { hero: [strip], main: [{ block: "case_table", props: { stages: ["design"] } }] } }, { routes: { "GET /app/cases": () => [both] } });
+  await userEvent.setup().click(await screen.findByRole("button", { name: /^In Design/ }));
+  const dialog = await screen.findByRole("dialog", { name: "In Design" });
+  expect(await within(dialog).findByText("MX-0001 · Design")).toBeDefined();
+});
+
 /** Every kind over sites in every state: one completed, one with Legal late beside a reopened BD. */
 function everyKindCases() {
   const [first, , third] = sampleCases;

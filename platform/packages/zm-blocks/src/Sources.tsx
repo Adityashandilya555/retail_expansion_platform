@@ -22,7 +22,7 @@ export default function Sources({ metric: m, flow, view, onClose }: { metric: Me
       <Stack component="ul" gap={0} m={0} p={0} style={{ listStyle: "none" }} aria-label={`The ${many} it counts`}>
         {codes.map((code) => {
           const c = rows.get(code);
-          const at = c && currentStage(c);
+          const at = c && currentStage(c, m.within);
           return (
             <Group component="li" key={code} justify="space-between" wrap="nowrap" gap="sm" py="xs" style={{ borderTop: "1px solid var(--mantine-color-default-border)" }}>
               <span>
