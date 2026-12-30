@@ -85,6 +85,8 @@ export type Metric = {
   definition?: string;
   /** The cases a count tile counts (a KPI's come from the API, when they are asked for). */
   codes?: string[];
+  /** The `stages` of the list it counts within: a case open in several is shown in one of these (issue 716). */
+  within?: string[];
   /** The figure per department, status or option (a KPI with `by`, issue 457). */
   groups?: KpiValue["groups"];
   /** Whose cases, when wider than the user's own. */
@@ -125,7 +127,7 @@ export function useMetrics(ui: AppUi, page: UiPage, flowKey: string | undefined,
         const own = t.kind === "in_stage" ? flow.stages.find((s) => s.key === t.stage)?.icon : null;
         const whole = t.kind === "done" ? scoped : t.kind === "open_cases" ? undefined : scoped?.filter((c) => c.status === "open");
         const counted = scoped?.filter((c) => inTile(t, c));
-        return { tile: t, flow, lists: !!tableOf(page, ui, flow.key), label: tileLabel(t, flow), definition: countsWhat(t, flow), codes: counted?.map((c) => c.code), value: counted?.length, of: whole?.length, plus: cases.data?.truncated, icon: own ?? tileIcon(t.kind, flow) };
+        return { tile: t, flow, lists: !!tableOf(page, ui, flow.key), label: tileLabel(t, flow), definition: countsWhat(t, flow), codes: counted?.map((c) => c.code), within: scope, value: counted?.length, of: whole?.length, plus: cases.data?.truncated, icon: own ?? tileIcon(t.kind, flow) };
       }
       const k = byKey.get(t.kpi);
       // days over no case at all are no figure, not 0 days
