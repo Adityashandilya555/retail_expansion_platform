@@ -42,10 +42,18 @@ export function AuthCard({
   );
 }
 
+let muted = false; // while SignedInElsewhere shows
+
 /** What replaces the page once someone else signed in on this browser in another tab (issue 688). The link loads the
- * app afresh, as them; notifications still open may name the first person's data, so they go too. */
+ * app afresh, as them; notifications may name the first person's data, so open ones go and a save that finishes late shows none. */
 export function SignedInElsewhere({ href, action }: { href: string; action: string }) {
-  useEffect(() => notifications.clean(), []);
+  useEffect(() => {
+    muted = true;
+    notifications.clean();
+    return () => {
+      muted = false;
+    };
+  }, []);
   return (
     <div role="alert">
       <AuthCard
@@ -114,10 +122,12 @@ const DISMISS = { "aria-label": "Dismiss" };
 
 /** An error the person can act on, as a Mantine notification (inside ZmProvider). */
 export function notifyError(message: string) {
+  if (muted) return;
   notifications.show({ color: TONE_COLORS.error, title: "Couldn't continue", message, closeButtonProps: DISMISS });
 }
 
 /** News that isn't a failure, e.g. "nothing to publish", as a Mantine notification. */
 export function notifyInfo(title: string, message: string) {
+  if (muted) return;
   notifications.show({ color: TONE_COLORS.neutral, title, message, closeButtonProps: DISMISS });
 }
