@@ -278,6 +278,7 @@ export const sampleMe: components["schemas"]["Me"] = {
 
 /** `GET /app/tasks/t-dd`: the DD checklist (real compiler output), showing the signed LOI. */
 export const sampleTask: TaskDetail = {
+  can_release: false,
   task: {
     id: "t-dd",
     name: "Fill DD checklist",

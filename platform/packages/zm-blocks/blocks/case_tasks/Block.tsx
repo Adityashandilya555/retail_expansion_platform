@@ -146,15 +146,16 @@ function TaskActions({ detail, beforeMove }: { detail: TaskDetail; beforeMove: (
             Take
           </Button>
         )}
+        {/* issue 692: also for a holder who may not do it any more, or nobody else could take it */}
+        {((held && !asked) || detail.can_release) && (
+          <Button size="compact-sm" variant="default" loading={busy} onClick={() => void run(() => api.POST("/app/tasks/{task_id}/unclaim", path), "Released")}>
+            Release
+          </Button>
+        )}
         {held && !asked && (
-          <>
-            <Button size="compact-sm" variant="default" loading={busy} onClick={() => void run(() => api.POST("/app/tasks/{task_id}/unclaim", path), "Released")}>
-              Release
-            </Button>
-            <Button size="compact-sm" variant="default" onClick={() => setAsking(true)}>
-              Ask a colleague
-            </Button>
-          </>
+          <Button size="compact-sm" variant="default" onClick={() => setAsking(true)}>
+            Ask a colleague
+          </Button>
         )}
       </Group>
       <Modal opened={asking} onClose={() => !busy && setAsking(false)} title={`Ask a colleague about ${detail.task.name}`} closeButtonProps={{ "aria-label": "Close" }}>

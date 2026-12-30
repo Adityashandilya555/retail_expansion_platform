@@ -920,6 +920,7 @@ def test_who_helped_or_corrected_did_the_work_too(world: World) -> None:
     )
     used, unused, asked, before, ours, other, fixed = (uuid.uuid4() for _ in range(7))
     picked, repicked = uuid.uuid4(), uuid.uuid4()
+    rows, no_rows, files, no_files, one = (uuid.uuid4() for _ in range(5))
     pick = {"source": "vendors", "id": "7", "label": "Acme"}
 
     def also() -> set[uuid.UUID]:
@@ -932,7 +933,14 @@ def test_who_helped_or_corrected_did_the_work_too(world: World) -> None:
 
     was = also()  # the correction above
     edit = "update app.submissions set values = values {} where operaton_task_id = %s"
-    vault_sql("pilot", edit.format("|| %s::jsonb"), json.dumps({"issue_692": pick}), task)
+    paint, tiles, lamps = ({"item": i, "cost": 5} for i in ("Paint", "Tiles", "Lamps"))
+    plan, photo, lease = ({"key": k, "sha256": k, "name": f"{k}.pdf"} for k in ("a", "b", "c"))
+    more = {
+        "issue_692": pick,
+        "issue_692_list": [paint, tiles | {"cost": 6}, lamps],
+        "issue_692_files": [plan, photo],
+    }
+    vault_sql("pilot", edit.format("|| %s::jsonb"), json.dumps(more), task)
     rent = {"monthly_rent": sent["monthly_rent"]}
     for who, values, done in (
         (used, rent, True),
@@ -941,6 +949,12 @@ def test_who_helped_or_corrected_did_the_work_too(world: World) -> None:
         # a record picked by the colleague, renamed before the owner sent it; and another one
         (picked, {"issue_692": pick | {"label": "Acme Ltd"}}, True),
         (repicked, {"issue_692": pick | {"id": "8"}}, True),
+        # the owner edited one row of theirs, and added another; or replaced all they gave
+        (rows, {"issue_692_list": [paint, tiles]}, True),
+        (no_rows, {"issue_692_list": [tiles, {}, None]}, True),
+        (files, {"issue_692_files": [lease, photo]}, True),
+        (no_files, {"issue_692_files": [lease]}, True),
+        (one, {"issue_692_list": "Paint", "issue_692": [paint]}, True),  # another type since
     ):
         vault_sql(
             "pilot",
@@ -962,11 +976,12 @@ def test_who_helped_or_corrected_did_the_work_too(world: World) -> None:
             case, field, who, kind, at,
         )  # fmt: skip
     try:
-        assert also() - was == {used, fixed, picked}
+        assert also() - was == {used, fixed, picked, rows, files}
     finally:
         vault_sql("pilot", "delete from app.value_corrections where reason = 'issue 692'")
-        vault_sql("pilot", edit.format("- 'issue_692'"), task)
+        vault_sql("pilot", edit.format("- %s::text[]"), list(more), task)
         made = [str(u) for u in (used, unused, asked, picked, repicked)]
+        made += [str(u) for u in (rows, no_rows, files, no_files, one)]
         vault_sql(
             "pilot", "delete from app.task_delegations where delegate = any(%s::uuid[])", made
         )

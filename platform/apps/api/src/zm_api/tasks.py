@@ -2933,7 +2933,13 @@ async def decisions_of(
             # a pick's label is read again at the submit (`lookups.apply`): its record is enough
             " where v.value <> 'null' and (s.values -> v.key = v.value or"
             " (v.value -> 'source' = s.values -> v.key -> 'source'"
-            " and v.value -> 'id' = s.values -> v.key -> 'id')))"
+            " and v.value -> 'id' = s.values -> v.key -> 'id')"
+            # a list, or several files: one row of theirs is enough, whatever the owner did to the
+            # others or added to it
+            " or (jsonb_typeof(v.value) = 'array' and jsonb_typeof(s.values -> v.key) = 'array'"
+            " and exists (select 1 from jsonb_array_elements(case jsonb_typeof(v.value)"
+            " when 'array' then v.value else '[]' end) e where e.value not in ('null', '{}')"
+            " and s.values -> v.key @> jsonb_build_array(e.value)))))"
             " union select x.by_user from app.value_corrections x where x.case_id = s.case_id"
             " and x.by_kind = 'client' and x.at > s.created_at"
             " and jsonb_exists(s.values, x.field)) as also"

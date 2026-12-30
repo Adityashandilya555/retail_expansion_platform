@@ -604,6 +604,26 @@ test("a step barred by separation of duties reads its reason, with no actions", 
   expect(screen.queryByRole("button", { name: "Take" })).toBeNull();
 });
 
+test("whoever holds a step they are kept from can still release it (issue 692)", async () => {
+  const reason = "You filled in, helped with or corrected this, or approved an earlier step; someone else must approve";
+  let released = false;
+  drawPage(tasksPage, {
+    path: open,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase(),
+      "GET /app/tasks/t-dd": () => dd({ editable: false, read_only_reason: reason, can_release: !released }, released ? { assignee: null } : { assignee: "u-me", assignee_name: "Me" }),
+      "POST /app/tasks/t-dd/unclaim": () => {
+        released = true;
+        return { task_id: "t-dd", assignee: null, assignee_name: null };
+      },
+    },
+  });
+  await userEvent.setup().click(await screen.findByRole("button", { name: "Release" }));
+  expect(await screen.findByText("Released")).toBeDefined();
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Release" })).toBeNull());
+  expect(screen.queryByRole("button", { name: "Ask a colleague" })).toBeNull();
+});
+
 test("a step waiting for an earlier step's details shows why instead of its form (issue 446)", async () => {
   const reason = "The previous step's details are still being saved";
   drawPage(tasksPage, {
