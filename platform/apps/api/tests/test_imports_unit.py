@@ -851,7 +851,7 @@ def test_other_requests_run_while_a_sheet_is_read(monkeypatch: pytest.MonkeyPatc
         assert go.wait(10)
         raise sheets.SheetError("done")
 
-    monkeypatch.setattr(sheets, "read", slow)
+    monkeypatch.setattr(sheets, "read_apart", slow)
 
     async def both() -> str:
         body = imports.SheetIn(kind="people", file_name="x.csv", content="")
@@ -874,7 +874,7 @@ def test_only_a_few_sheets_wait_to_be_read(monkeypatch: pytest.MonkeyPatch) -> N
         assert go.wait(10)
         raise sheets.SheetError("done")
 
-    monkeypatch.setattr(sheets, "read", slow)
+    monkeypatch.setattr(sheets, "read_apart", slow)
 
     async def many() -> list[Any]:
         body = imports.SheetIn(kind="people", file_name="x.csv", content="")

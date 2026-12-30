@@ -1632,13 +1632,13 @@ async def _read_next(name: str, content: str) -> tuple[list[str], list[dict[str,
 def _read(name: str, content: str) -> tuple[list[str], list[dict[str, Any]]]:
     """The headers and rows of an uploaded sheet, as they are stored; 422 saying why not."""
     try:
-        sheet = sheets.read(name, base64.b64decode(content, validate=True))
+        headers, rows = sheets.read_apart(name, base64.b64decode(content, validate=True))
     except (binascii.Error, sheets.SheetError) as e:
         message = str(e) if isinstance(e, sheets.SheetError) else "The file didn't arrive whole"
         raise UnprocessableContent(message) from e
-    if not sheet.rows:
+    if not rows:
         raise UnprocessableContent("The sheet has a header row but no rows")
-    return sheet.headers, [sheets.jsonable(r) for r in sheet.rows]
+    return headers, rows
 
 
 @routes.post("", status_code=201)
@@ -1717,7 +1717,8 @@ async def get_import(import_id: UUID, ctx: ClientCtx) -> ImportOut:
     mapping = (
         ImportMapping(**batch.mapping)
         if batch.mapping
-        else _suggested(
+        else await asyncio.to_thread(
+            _suggested,
             release,
             batch.kind,
             batch.headers,

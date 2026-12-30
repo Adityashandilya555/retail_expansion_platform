@@ -5,8 +5,11 @@ import csv
 import io
 import json
 import re
+import struct
+import sys
+import tracemalloc
 import zipfile
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -109,6 +112,99 @@ def test_an_unpacked_size_over_the_limit_is_refused_before_opening(
     monkeypatch.setattr("openpyxl.load_workbook", lambda *_, **__: pytest.fail("opened it"))
     monkeypatch.setattr(sheets, "MAX_UNPACKED", 1000)
     assert "once opened" in refused("x.xlsx", SMALL)
+
+
+def understated(data: bytes, part: str, more: bytes) -> bytes:
+    """The workbook with `more` after what `part` states it holds, by its size and its checksum."""
+    with zipfile.ZipFile(io.BytesIO(data)) as book:
+        real = next(i for i in book.infolist() if i.filename.endswith(part))
+        body = book.read(real)
+    out = bytearray(rezipped(data, **{part.removesuffix(".xml"): body + more}))
+    with zipfile.ZipFile(io.BytesIO(out)) as made:
+        long = next(i for i in made.infolist() if i.filename.endswith(part))
+    was = struct.pack("<LLL", long.CRC, long.compress_size, long.file_size)
+    assert out.count(was) == 2  # beside the part, and in the list at the end
+    return bytes(out.replace(was, struct.pack("<LLL", real.CRC, long.compress_size, len(body))))
+
+
+def test_a_part_that_holds_more_than_it_states_unpacks_no_more_than_that() -> None:
+    """Issue 675: openpyxl reads some parts whole, and would unpack all of it."""
+    data = understated(SMALL, "sheet1.xml", b" " * 60_000_000)
+    assert len(data) < 200_000
+    tracemalloc.start()
+    try:
+        assert sheets.read("x.xlsx", data) == sheets.read("x.xlsx", SMALL)
+        assert tracemalloc.get_traced_memory()[1] < 20_000_000
+    finally:
+        tracemalloc.stop()
+
+
+def test_what_is_really_unpacked_is_counted(monkeypatch: pytest.MonkeyPatch) -> None:
+    """One part listed many times states its size each time, but a list may leave that out."""
+    monkeypatch.setattr("openpyxl.load_workbook", lambda *_, **__: pytest.fail("opened it"))
+    monkeypatch.setattr(sheets, "sum", lambda _: 0, raising=False)  # what it states: nothing
+    monkeypatch.setattr(sheets, "MAX_UNPACKED", 1000)
+    assert "once opened" in refused("x.xlsx", SMALL)
+
+
+def test_the_text_is_counted_before_any_of_it_is_copied() -> None:
+    long = " " + "x" * 1_000_000 + " "
+    tracemalloc.start()
+    try:
+        with pytest.raises(sheets.SheetError, match="too much text"):
+            sheets._table([[long] * 300], deadline=float("inf"))
+        assert tracemalloc.get_traced_memory()[1] < 1_000_000
+    finally:
+        tracemalloc.stop()
+
+
+def test_what_json_cant_hold_is_text_or_said() -> None:
+    """Issue 675: never a 500."""
+    long = xlsx([["Site", "Shift", "Late"], ["A", timedelta(hours=30), timedelta(minutes=-90)]])
+    assert sheets.read("x.xlsx", long).rows == [{"Site": "A", "Shift": "30:00", "Late": "-1:30"}]
+    for codec in ("utf-16", "utf-16-be"):
+        body = ("" if codec == "utf-16" else "\ufeff") + "Site\tCity\nCaf\u00e9\tPune\n"
+        [row] = sheets.read("x.csv", body.encode(codec)).rows
+        assert row == {"Site": "Caf\u00e9", "City": "Pune"}
+    [row] = sheets.read("x.csv", b"Site,B\0\nA\0,\0\n").rows
+    assert row == {"Site": "A", "B": None}
+    with pytest.raises(sheets.SheetError, match="too large"):
+        sheets._table([["Rent"], [float("inf")]], deadline=float("inf"))
+    assert sheets._clean("a\ud800b") == "a?b"
+    assert sheets.number("9" * 400) is None
+
+
+def test_an_upload_is_read_in_a_process_of_its_own(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Issue 675: what it says is what `read` does; one that takes too long is stopped."""
+    monkeypatch.setenv("SECRETS_ENCRYPTION_KEY", "kept from it")
+    data = xlsx(
+        [["Site", "Opens", "Rent"], ["Caf\u00e9", datetime(2025, 3, 5), 2.5], ["B", None, 1]]
+    )
+    assert sheets.read_apart("Sites.XLSX", data) == (
+        ["Site", "Opens", "Rent"],
+        [
+            {"Site": "Caf\u00e9", "Opens": "2025-03-05T00:00:00", "Rent": 2.5},
+            {"Site": "B", "Rent": 1},
+        ],
+    )
+    for name, bad, said in (
+        ("x.csv", b"a,b\n1,2,3\n", "more cells than the header"),
+        ("x.xlsx", b"PK", "isn't an .xlsx"),
+        ("x.pdf", b"", "Upload an .xlsx"),
+    ):
+        with pytest.raises(sheets.SheetError, match=said):
+            sheets.read_apart(name, bad)
+    with monkeypatch.context() as m:
+        m.setattr(sheets, "KILL_AFTER", 0.001)
+        with pytest.raises(sheets.SheetError, match="too long to read"):
+            sheets.read_apart("x.xlsx", data)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="only Linux holds a process to it")
+def test_a_reader_out_of_memory_says_so(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sheets, "MAX_MEMORY", 60 * 1024 * 1024)
+    with pytest.raises(sheets.SheetError, match="takes too much"):
+        sheets.read_apart("x.csv", b"a\n" + b"x," * 9_000_000)
 
 
 def test_a_part_packed_another_way_is_refused() -> None:
