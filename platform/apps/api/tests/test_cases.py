@@ -6,7 +6,7 @@ import asyncio
 import copy
 import json
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -15,7 +15,7 @@ import pytest
 import respx
 from fastapi.testclient import TestClient
 
-from zm_api import cases, cases_routes, tasks
+from zm_api import cases, cases_routes, preview_mock, tasks
 from zm_api.context import Resolver
 from zm_api.errors import NotFound
 from zm_api.main import create_app
@@ -81,6 +81,46 @@ def test_a_finished_stage_of_a_list_row_has_its_end() -> None:
         "design": ("skipped", None),
     }
     assert all(s.ended_at is None for s in found if s.state == "queued")
+
+
+def test_a_stage_of_a_finished_sub_flow_keeps_its_own_end_in_a_list() -> None:
+    """Issue 710: `list_activities` gives each inner stage the end of the whole sub-flow."""
+    march, may = datetime(2026, 3, 5, tzinfo=UTC), datetime(2026, 5, 20, tzinfo=UTC)
+    inner = [{"key": k, "name": k, "department": "bd", "via": "fitout"} for k in ("a", "b")]
+    own = {"activityId": "call_fitout", "startTime": "2026-03-01T00:00:00.000+0000",
+           "endTime": "2026-05-20T00:00:00.000+0000"}  # fmt: skip
+    rows = asyncio.run(
+        cases.list_activities(None, [own], {"stages": inner}, asyncio.Semaphore(1))  # type: ignore[arg-type]
+    )
+    found = cases.stage_states(inner, {"case_status": "open"}, rows, ends={"a": march})
+    # `b`: no end of its own was found, so the sub-flow's
+    assert [(s.state, s.ended_at) for s in found] == [("done", march), ("done", may)]
+
+
+def test_a_live_row_fills_what_a_preview_row_of_the_same_state_does() -> None:
+    """Issue 710's criterion: a chart that works in the preview works on live sites."""
+    draft = matrix_retail()
+    found = preview_mock.dataset("pilot", draft, 0, date(2026, 12, 1), 40)
+    marks = {"open": "in progress", "done": "done", "rejected": "done", "skipped": "skipped"}
+    compared = set()
+    for made in (c for c in found.cases if c.status in ("open", "completed")):
+        ran = [s for s in made.stages if s.state != "queued"]
+        flow = next(f for f in draft["flows"] if f["key"] == made.flow)
+        live = cases.stage_states(
+            flow["stages"],
+            {"case_status": made.status}
+            | {f"m_{s.key}": marks[s.state] for s in ran}
+            | {f"{s.key}_result": "rejected" for s in ran if s.state == "rejected"},
+            started={f"m_{s.key}": s.started_at.isoformat() for s in ran if s.started_at},
+            ends={s.key: s.ended_at for s in ran if s.ended_at},
+        )
+
+        def filled(stages: list[cases.Stage]) -> dict[str, tuple[Any, ...]]:
+            return {s.key: (s.state, s.started_at, s.ended_at) for s in stages}
+
+        assert filled(live) == filled(made.stages)
+        compared |= {(s.state, s.ended_at is not None) for s in live}
+    assert {("done", True), ("open", False), ("queued", False)} <= compared
 
 
 def test_an_imported_launched_site_has_every_stage_done_with_the_sheets_dates() -> None:

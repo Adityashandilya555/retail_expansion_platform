@@ -170,8 +170,8 @@ def stage_states(
     with the sheet's start and end dates: done, though the engine never ran them.
 
     `ends` (issue 710): when each stage last ended, for a list, which reads no activities of an open
-    or completed case. Only a finished stage has it: one that runs again, or was moved out of, has
-    an earlier run's."""
+    or completed case, nor those inside a finished sub-flow (`list_activities`). Only a finished
+    stage has it: one that runs again, or was moved out of, has an earlier run's."""
     status = str(variables.get("case_status") or "")
     # issue 247: while its cleanup runs, a closing case's stages read as once it closed. One its
     # trigger rejected (issue 546) reads `rejected` though it never ran
@@ -215,8 +215,9 @@ def stage_states(
         since = None if state == "queued" else (started or {}).get(f"m_{k}")
         began = mine[0] if mine else time_or_none(a.get("startTime") if a else since)
         ended = mine[1] if mine else time_or_none(a.get("endTime") if a else None)
-        if ended is None and mine is None and state in ("done", "rejected"):
-            ended = (ends or {}).get(k)
+        if mine is None and state in ("done", "rejected"):
+            # over `a`'s: in a list a finished sub-flow gives all its stages its own end
+            ended = (ends or {}).get(k) or ended
         out.append(
             Stage(
                 key=k,
