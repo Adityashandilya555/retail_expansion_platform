@@ -1099,11 +1099,13 @@
       "AwayIn": {
         "properties": {
           "cover": {
+            "description": "Who covers: they get the person's tasks and roles while the window lasts.",
             "format": "uuid",
             "title": "Cover",
             "type": "string"
           },
           "ends_on": {
+            "description": "The last day away: a window lasts at most 90 days, both days included (issue 674).",
             "format": "date",
             "title": "Ends On",
             "type": "string"
@@ -1125,6 +1127,7 @@
       "AwayOut": {
         "properties": {
           "cover": {
+            "description": "Who covers: they get the person's tasks and roles while the window lasts.",
             "format": "uuid",
             "title": "Cover",
             "type": "string"
@@ -1134,6 +1137,7 @@
             "type": "string"
           },
           "ends_on": {
+            "description": "The last day away: a window lasts at most 90 days, both days included (issue 674).",
             "format": "date",
             "title": "Ends On",
             "type": "string"

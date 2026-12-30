@@ -811,6 +811,8 @@ people_routes = client_router()
 
 
 class AwayIn(BaseModel):
+    model_config = ConfigDict(use_attribute_docstrings=True)
+
     starts_on: date
     ends_on: date
     """The last day away: a window lasts at most 90 days, both days included (issue 674)."""

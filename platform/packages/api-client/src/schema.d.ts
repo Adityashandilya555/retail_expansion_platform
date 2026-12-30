@@ -5153,11 +5153,13 @@ export interface components {
             /**
              * Cover
              * Format: uuid
+             * @description Who covers: they get the person's tasks and roles while the window lasts.
              */
             cover: string;
             /**
              * Ends On
              * Format: date
+             * @description The last day away: a window lasts at most 90 days, both days included (issue 674).
              */
             ends_on: string;
             /**
@@ -5171,6 +5173,7 @@ export interface components {
             /**
              * Cover
              * Format: uuid
+             * @description Who covers: they get the person's tasks and roles while the window lasts.
              */
             cover: string;
             /** Cover Name */
@@ -5178,6 +5181,7 @@ export interface components {
             /**
              * Ends On
              * Format: date
+             * @description The last day away: a window lasts at most 90 days, both days included (issue 674).
              */
             ends_on: string;
             /**
