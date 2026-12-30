@@ -2271,7 +2271,7 @@ test("issue 423: Give to a person sends the steps with a reason and names the on
   await user.click(await screen.findByRole("option", { name: "Priya", hidden: true }));
   await user.type(dialog.getByRole("textbox", { name: /Reason/ }), "Covering for Asha");
   await user.click(give);
-  expect(await dialog.findByText(/MX-0009: Approve the lease: Priya submitted this/)).toBeDefined();
+  expect(await dialog.findByText(/MX-0009: Approve the lease: Priya filled in, helped with or corrected this/)).toBeDefined();
   const posted = seen.filter((r) => r.method === "POST");
   expect(await Promise.all(posted.map((r) => r.json()))).toEqual([{ task_ids: ["t1", "t2"], user_id: PRIYA.id, reason: "Covering for Asha" }]);
 });
