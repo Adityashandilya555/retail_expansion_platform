@@ -2589,6 +2589,71 @@ def test_set_outcomes_takes_a_button_that_rejects_the_case(held: SimpleNamespace
     assert not call(held, "set_outcomes", sent("set_outcomes", args))["ok"]
 
 
+def _teams(held: SimpleNamespace) -> list[str]:
+    """Makes the first stage's first two steps lanes; their ids."""
+    first = held.doc["flows"][0]["stages"][0]
+    steps = [t for t in first["tasks"] if "performer" in t][:2]
+    for t in steps:
+        for k in ("approval", "outcomes", "route"):
+            t.pop(k, None)
+    rest = [t for t in first["tasks"] if t not in steps]
+    first["tasks"] = [{"key": "at_once", "lanes": [[t] for t in steps]}, *rest]
+    return [t["id"] for t in steps]
+
+
+def test_the_agent_is_told_to_ask_what_the_other_teams_do(held: SimpleNamespace) -> None:
+    """Issue 552: each way to end the stage from a lane, and `others` once the owner has said."""
+    one, _ = _teams(held)
+
+    def step() -> dict[str, Any]:
+        return held.doc["flows"][0]["stages"][0]["tasks"][0]["lanes"][0][0]
+
+    def asked() -> list[str]:
+        gaps = call(held, "validate_draft", {})["gaps"]
+        return [g["tool"] for g in gaps if g["rule"] == "stage_end_others"]
+
+    no = {"id": "no", "label": "No", "to": "@reject_stage", "comment_required": True}
+    buttons = {"task_id": one, "outcomes": [no | {"others": None}]}
+    chain = {
+        "task_id": one,
+        "chain": [{"department": "management", "level": 1, "mode": "one", "of": 1, "k": 1}],
+        "send_back_to": [],
+        "allow_reject": True,
+        "reject_reasons": [],
+        "on_reject": "end_stage",
+    }
+    low = {"when": {"field": "site_name", "op": "is_empty"}, "label": "Low", "to": "@reject_stage"}
+
+    def edit(tool: str, args: dict[str, Any]) -> None:
+        result = call(held, tool, sent(tool, args))
+        assert result["ok"], result
+
+    assert asked() == []
+    edit("set_outcomes", buttons)
+    assert asked() == ["set_outcomes"]
+    edit("set_outcomes", {"task_id": one, "outcomes": [no | {"others": "finish"}]})
+    assert step()["outcomes"][0]["others"] == "finish" and asked() == []
+    edit("set_outcomes", {"task_id": one, "outcomes": []})
+    edit("set_routes", {"task_id": one, "routes": [low]})
+    assert asked() == ["set_routes"]
+    edit("set_routes", {"task_id": one, "routes": [low | {"others": "stop"}]})
+    assert step()["route"][0]["others"] == "stop" and asked() == []
+    edit("set_routes", {"task_id": one, "routes": []})
+    edit("set_approval_chain", chain)
+    assert asked() == ["set_approval_chain"]
+    edit("set_approval_chain", chain | {"others": "finish"})
+    edit("set_approval_chain", chain)  # said once, it stays
+    assert step()["approval"]["others"] == "finish" and asked() == []
+    edit("set_approval_chain", chain | {"on_reject": "reject_case"})  # that stops everything
+    assert "others" not in step()["approval"]
+    late = {"after": "P1D", "do": "end_stage"}
+    edit("set_sla", {"task_id": one, "on": "task", "sla": {"due": "P2D", "on_breach": late}})
+    assert asked() == ["set_sla"]
+    said = {"on_breach": late | {"others": "finish"}}
+    edit("set_sla", {"task_id": one, "on": "task", "sla": said})
+    assert step()["sla"]["on_breach"]["others"] == "finish" and asked() == []
+
+
 def test_set_approval_chain_says_what_a_reject_does() -> None:
     """Issue 216: end_stage (and issue 552's ends) as it is, a task id as a rework loop `{to}`."""
     doc = matrix_retail()
@@ -7209,6 +7274,18 @@ def test_update_watch_turns_a_step_into_an_exit(held: SimpleNamespace) -> None:
     args = _exit_args("stage", key="civil_high", when=None, repeat=None)
     assert call(held, "update_watch", sent("update_watch", args))["ok"]
     assert stage(held.doc, "pe_budget")["watch"][0]["then"] == {"end_stage": True}
+
+
+def test_a_watch_says_what_the_others_do(held: SimpleNamespace) -> None:
+    """Issue 552: set with the end, or alone later."""
+    _project_waits(held)
+    assert call(held, "add_watch", sent("add_watch", _exit_args("stage", others="stop")))["ok"]
+    [watch] = [w for w in stage(held.doc, "pe_budget")["watch"] if w["key"] == "civil_gone"]
+    assert watch["then"] == {"end_stage": True, "others": "stop"}
+    where = {k: v for k, v in _exit_args("stage").items() if k in ("flow", "stage", "key")}
+    assert call(held, "update_watch", sent("update_watch", where | {"others": "finish"}))["ok"]
+    [watch] = [w for w in stage(held.doc, "pe_budget")["watch"] if w["key"] == "civil_gone"]
+    assert watch["then"] == {"end_stage": True, "others": "finish"}
 
 
 def test_a_flow_watch_that_ends_things_is_invalid(held: SimpleNamespace) -> None:

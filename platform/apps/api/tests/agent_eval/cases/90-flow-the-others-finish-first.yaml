@@ -1,0 +1,19 @@
+id: 90-flow-the-others-finish-first
+area: flow
+mode: edit
+start:
+  template: qsr
+turns:
+- Before the capex estimate, two things happen at the same time. One is "Kitchen quote" by the Budget
+  Analyst, with the buttons OK and "Not workable". The other is "Signage quote" by the Designer. Not
+  workable ends only the Capex budget stage, as rejected, with a reason in words, but let the Designer
+  finish the signage quote first.
+expect:
+# issue 552: the owner has said what becomes of the other team
+- path: _tasks[name~kitchen].outcomes[to=@reject_stage].others
+  equals: finish
+- walk: {flow: launch, together: [^Kitchen quote, ^Signage quote], steps: [^Capex estimate], status: ^completed}
+- valid: true
+forbid:
+- remove_task
+keep_tasks: true

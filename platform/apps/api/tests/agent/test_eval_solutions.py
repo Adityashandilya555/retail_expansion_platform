@@ -307,6 +307,37 @@ SOLUTIONS: dict[str, Calls] = {
             },
         )
     ],
+    "90-flow-the-others-finish-first": [  # issue 552
+        (
+            "add_parallel",
+            {
+                "flow": STORE,
+                "stage": "capex",
+                "before": "qsr_capex",
+                "key": "quotes",
+                "lanes": [
+                    [step("kitchen_quote", "Kitchen quote", who("budget", 1))],
+                    [step("signage_quote", "Signage quote", who("design", 1))],
+                ],
+            },
+        ),
+        (
+            "set_outcomes",
+            {
+                "task_id": "kitchen_quote",
+                "outcomes": [
+                    {"id": "ok", "label": "OK", "comment_required": False},
+                    {
+                        "id": "no",
+                        "label": "Not workable",
+                        "to": "@reject_stage",
+                        "comment_required": True,
+                        "others": "finish",
+                    },
+                ],
+            },
+        ),
+    ],
     "41-flow-stage-only-if": [
         waits(STORE, "capex", "statutory", {"stage": "store_design", "needs": "ended"}),
         run_if(STORE, "store_design", rule("drive_thru", "is_false")),

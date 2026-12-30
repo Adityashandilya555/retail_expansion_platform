@@ -403,7 +403,8 @@ export interface OutcomeRef {
 }
 /**
  * A stage's result (issue 216): `completed`, `rejected` (an approval with `on_reject:
- * end_stage`, or a watch with `end_stage`, issue 392) or `skipped` (its `run_if` didn't hold).
+ * end_stage`, a deadline or a watch with `end_stage`, or a button or route to `@reject_stage`) or
+ * `skipped` (its `run_if` didn't hold).
  * Only a later stage's `run_if` reads it.
  */
 export interface StageRule {
@@ -1141,16 +1142,22 @@ export interface Outcome {
   id: string;
   label: string;
   /**
-   * A task id in the same stage, `@reject` (reject the case, issue 552), `@close` (close it) or
-   * `@end`; default: next step.
+   * A task id in the same stage, `@reject` (reject the case, issue 552), `@close` (close it),
+   * `@reject_stage` (end the stage with the result `rejected`, as an approval's `end_stage`) or
+   * `@end` (end it as completed; not from a parallel lane); default: next step.
    */
   to?: string | null;
   /**
-   * `@reject` always needs a comment: it is why the case was rejected.
+   * With `@reject_stage`: what happens to the stage's other open steps.
+   */
+  others?: ("stop" | "finish") | null;
+  /**
+   * `@reject` and `@reject_stage` always need a comment: it is why.
    */
   comment_required?: boolean;
   /**
-   * With `@reject`: reasons to pick one of, as an approval's; none: just the comment.
+   * With `@reject` or `@reject_stage`: reasons to pick one of, as an approval's; none: just the
+   * comment.
    */
   reject_reasons?: Option[];
   /**
@@ -1196,6 +1203,10 @@ export interface Approval {
    * `{to: <task>}` sends it back to a task of the stage.
    */
   on_reject?: ("reject_case" | "close_case" | "end_stage") | RejectTo;
+  /**
+   * With `on_reject: end_stage`: what happens to the stage's other open steps.
+   */
+  others?: ("stop" | "finish") | null;
   /**
    * What happens to an approval already given when a repair reopens the step, or an earlier one
    * it follows (issue 550): `re_approve` asks for it again; `keep` lets it stand. A repair of the
@@ -1448,6 +1459,10 @@ export interface Breach {
    */
   outcome?: string | null;
   /**
+   * With `end_stage`: what happens to the stage's other open steps.
+   */
+  others?: ("stop" | "finish") | null;
+  /**
    * Why, as the case's header and history show it, e.g. "No reply in 30 days".
    */
   reason?: string | null;
@@ -1489,10 +1504,14 @@ export interface Route {
     | RuleOutputRule
     | LegacyRule;
   /**
-   * A task id in the same stage, or an ending as a button's (issue 495): `@reject`, `@close` or
-   * `@end`.
+   * A task id in the same stage, or an ending as a button's (issue 495): `@reject`, `@close`,
+   * `@reject_stage` or `@end`.
    */
   to: string;
+  /**
+   * With `@reject_stage`: what happens to the stage's other open steps.
+   */
+  others?: ("stop" | "finish") | null;
   /**
    * With `@reject` it is why the case was rejected, as its people read it: nobody is asked.
    */
@@ -1806,7 +1825,8 @@ export interface WatchThen {
   /**
    * A step that opens at once beside the stage's own (its stage waits for it too, unless
    * its `holds_stage` is false). A stage's
-   * watch only; its outcomes and routes stay within it (no `to` a task, no `@end`).
+   * watch only; its outcomes and routes stay within it (no `to` a task, no `@end` or
+   * `@reject_stage`).
    */
   add_step?: Task | null;
   notify?: [WatchNotice, ...WatchNotice[]] | null;
@@ -1820,6 +1840,10 @@ export interface WatchThen {
    * `end_stage` does (later stages decide with `run_if`). A stage's watch only; it fires once.
    */
   end_stage?: true | null;
+  /**
+   * With `end_stage`: what happens to the stage's open steps.
+   */
+  others?: ("stop" | "finish") | null;
 }
 export interface WatchNotice {
   to: "performer" | "initiator" | "holders_manager" | DeptLevel | RolePerformer | FieldPerformer;

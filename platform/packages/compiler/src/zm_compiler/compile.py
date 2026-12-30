@@ -90,6 +90,7 @@ from zm_schema.semantics import (
     ESCALATION_TASK,
     FIELD_KEY,
     GROUP_ID,
+    STAGE_END_ENDS,
     Place,
     ancestors,
     breaches,
@@ -131,8 +132,8 @@ ENDS_CASE = ("reject_case", "close_case")
 """The `on_reject`s that end the whole case, so set no stage result."""
 
 
-ENDINGS = ("@reject", "@close")
-"""The `to`s of a button or a route that end the whole case."""
+ENDINGS = ("@reject", "@close", "@reject_stage")
+"""The `to`s of a route whose taking the engine's history must tell (`route_end`)."""
 
 
 def send_back_outcome(task_id: str) -> str:
@@ -422,6 +423,12 @@ def step_gate(step_id: str) -> str:
 STEP_UNMET = "__unmet"
 
 
+GO_END, STILL_END, NO_END, OR_END, OVER_END = STAGE_END_ENDS
+"""Issue 552, only in a stage a step may end while the others finish: the gateway in front of each
+step and block, the one after a step's own triggers, what ends the stage, a plain wait's gateway,
+and what ends a wait."""
+
+
 def step_unmet(step_id: str) -> str:
     """The event a case passes when a step's failed trigger rejects it (issue 548)."""
     return f"{step_id}{STEP_UNMET}"
@@ -443,6 +450,25 @@ def was_flag(name: str) -> str:
     """The variable of a stage's process with the value `name` had when the stage last took it from
     the case, for a step that waits for another stage (issue 548)."""
     return f"zm_was_{name}"
+
+
+def no_flag(step: str) -> str:
+    """The variable of a stage's process a step sets when it ends the stage as rejected and lets
+    the other open steps finish (issue 552); `false` again once that step is reopened."""
+    return f"zm_no_{step}"
+
+
+def opened_flag(item: str) -> str:
+    """Set in such a stage as a step or block is entered (issue 552): once the stage is ending, one
+    never entered is skipped, but a step sent back to be redone is not."""
+    return f"zm_opened_{item}"
+
+
+NO_TURN = "zm_no_turn"
+"""A counter of such a stage's process, raised by what ends the stage and by each wait that begins:
+at the same moment neither would see the other, and the wait would never end. The second loses the
+engine's optimistic lock and is done again, as with `GATE_TURN`."""
+RAISE_NO_TURN = f"${{execution.setVariable('{NO_TURN}', execution.getVariable('{NO_TURN}') + 1)}}"
 
 
 WAKE = "zm_wake"
@@ -593,6 +619,7 @@ class _Compiler:
         self.results = any(
             st.run_if is not None
             or any(t.approval and t.approval.on_reject not in ENDS_CASE for t in _tasks(st))
+            or any(x.to == "@reject_stage" for t in _tasks(st) for x in [*t.outcomes, *t.route])
             or any(w.then.end_stage for w in st.watch)  # #392: an exit watch's result
             for st in every
         )
@@ -623,6 +650,13 @@ class _Compiler:
         """Issue 548: the lanes (block, number) whose end a waiting step beside them reads."""
         self.here: Stage | None = None
         """The stage being compiled, None for a cleanup."""
+        self.noes: list[str] = []
+        """Issue 552: the steps and watches of this stage (as `no_flag` names them) that end it but
+        let its other open steps finish. None: it compiles as before."""
+        self.lane_end = "done"
+        """Where the lane (or branch) being compiled ends."""
+        self.nobodies: list[str] = []
+        """`nobody`'s `rule_fields` for the sequence being compiled."""
         self.cleans = False
         """Issue 247: the flow being compiled has a stage with cleanup, so its closes and its
         withdraw first undo the finished stages. Off otherwise: byte-identical output."""
@@ -1318,7 +1352,7 @@ class _Compiler:
         p = Proc(key, f"Clean up {stage.name}", startable=False)
         self.stage_key, self.milestones, self.wakes, self.lanes_read = stage.key, {}, {}, set()
         self.where = f"{flow.key}.{stage.key}"
-        self.here, self.undone = None, set()
+        self.here, self.undone, self.noes = None, set(), []
         marks = _marks(stage)
         self.due = {c.id: _is(m, "true") for c, m in zip(stage.cleanup, marks, strict=False)}
         ways = {t.id: self.entry(t) for t in stage.cleanup}
@@ -1402,12 +1436,28 @@ class _Compiler:
         if waiting := _waiting(stage):
             own = {over_flag(*x) for x in self.lanes_read} | {step_go_flag(t.id) for t in waiting}
             p.drops = sorted({*own, WAKE, GATE_TURN})
+        self.noes, self.lane_end = _noes(stage), "done"
         ways = {t.id: self.entry(t) for t in _tasks(stage)}
-        p.node("start", "start", "Start")
+        fresh: dict[str, Any] = {}
+        if self.noes:
+            flags = [no_flag(x) for x in self.noes]
+            added = [w.then.add_step for w in stage.watch if w.then.add_step is not None]
+            if isinstance(flow, Flow):
+                added += [b.step for b in flow.broadcasts if stage.key in b.stages]
+            flags += [opened_flag(_key(x)) for x in [*_inside(stage.tasks), *added]]
+            # on the start event: a repair may send the running stage back to it
+            clear = [("start", set_var(f, "false")) for f in flags]
+            turn = ("start", f"${{execution.setVariable('{NO_TURN}', 0)}}")
+            fresh = {"listeners": [*clear, turn]}
+            p.drops = sorted({*p.drops, *flags, NO_TURN})
+        p.node("start", "start", "Start", **fresh)
         p.flow("start", self.entry(stage.tasks[0]))
         self.undone = {c.undoes for c in stage.cleanup if c.undoes}
         self.finished = [(m, "true") for m in _marks(stage) if m == f"zm_did__{stage.key}"][:1]
         done = [("start", set_var(f"{stage.key}_result", "completed"))] if self.results else []
+        if self.noes:
+            result = f"{self.ending()} ? 'rejected' : 'completed'"
+            done = [("start", f"${{execution.setVariable('{stage.key}_result', {result})}}")]
         done += [("start", set_var(*x)) for x in self.finished]
         p.node("done", "end", "Done", **({"listeners": done} if done else {}))
         self.seq(p, stage.tasks, "done", rule_fields, ways)
@@ -1489,7 +1539,7 @@ class _Compiler:
         )
         end = p.node(f"{sid}__end", "end", "Done")
         p.flow(start, self.entry(b.step))
-        self.task(p, b.step, end, rule_fields, ways)
+        self.seq(p, [b.step], end, rule_fields, ways)
         p.scope = outer
 
     def watches(self, flow: Flow | str, stage: Stage) -> list[Watch]:
@@ -1522,6 +1572,7 @@ class _Compiler:
         )
         outer, p.scope = p.scope, sid
         exits = w.then.exits
+        finish = exits == "stage" and w.then.others == "finish"
         start = p.node(
             watch_start(w.key),
             "start",
@@ -1530,8 +1581,14 @@ class _Compiler:
             # the engine takes one name: a rule over several fields runs on every write
             variable=read[0] if len(read) == 1 else None,
             # #392: an exit criterion cancels the stage's other work, then ends as a reject does
-            **({"interrupting": True} if exits else {}),
+            **({"interrupting": True} if exits and not finish else {}),
         )
+        if finish:  # issue 552: beside the stage's open steps, which go on
+            no = self.no(p, sid, "Stage rejected")
+            p.flow(start, no)
+            p.flow(no, p.node(watch_end(w.key), "end", "Done"))
+            p.scope = outer
+            return
         if exits:
             p.flow(start, self.rejected("close_case" if exits == "case" else "end_stage"))
             p.scope = outer
@@ -1542,11 +1599,53 @@ class _Compiler:
             p.flow(start, end)
         else:
             p.flow(start, self.entry(step))
-            self.task(p, step, end, rule_fields, ways)
+            self.seq(p, [step], end, rule_fields, ways)
         p.scope = outer
 
+    def ending(self) -> str:
+        """The condition that a step has ended the stage and its open steps are to finish
+        (issue 552)."""
+        return "(" + " || ".join(_is(no_flag(x), "true") for x in self.noes) + ")"
+
+    def no(self, p: Proc, who: str, name: str) -> str:
+        """Issue 552: the event a case passes when `who` ends the stage but lets its other open
+        steps finish: no step opens after it, and what waits in the stage goes on."""
+        marks = [("start", set_var(no_flag(who), "true")), ("start", RAISE_NO_TURN)]
+        return p.node(f"{who}{NO_END}", "throw", name, listeners=marks)
+
+    def not_opened(
+        self, p: Proc, gw: str, item: StageItem, nxt: str, go: str, *, enters: bool = True
+    ) -> None:
+        """Issue 552: the gateway `gw` in front of `item` skips it, to `nxt`, when the stage is
+        ending and the case was never in it; else it goes on to `go`, and is in it if `enters`.
+        A case moved here from an older release has no flags, and skips nothing: a step sent back
+        must not be lost."""
+        key = _key(item)
+        p.node(gw, "xor", "Stage ending?")
+        c = f"${{{self.ending()} && {_is(opened_flag(key), 'false')}}}"
+        p.flow(gw, nxt, c, "Not opened", listeners=self.nobody(key, self.nobodies))
+        marks = [("take", set_var(opened_flag(key), "true"))] if enters else []
+        if isinstance(item, WaitStep):
+            marks.append(("take", RAISE_NO_TURN))
+        p.flow(gw, go, name="Go on", default=True, listeners=marks)
+
+    def or_ending(self, p: Proc, wait: str, gw: str, to: str) -> None:
+        """Issue 552: what waits at the event-based gateway `gw` also goes on, to `to`, once the
+        stage is ending: nothing would open after the wait."""
+        over = p.node(
+            f"{wait}{OVER_END}", "until", "Stage ending", condition=f"${{{self.ending()}}}"
+        )
+        p.flow(gw, over)
+        p.flow(over, to)
+
     def entry(self, item: StageItem) -> str:
-        """Where the flow enters a step or block (#215)."""
+        """Where the flow enters a step or block: with `noes`, a gateway that may skip it."""
+        return f"{_key(item)}{GO_END}" if self.noes else self.way_in(item)
+
+    def way_in(self, item: StageItem) -> str:
+        """Where a step or block starts (#215)."""
+        if self.noes and isinstance(item, WaitStep) and item.wait.timeout is None:
+            return f"{item.id}{OR_END}"
         if isinstance(item, Parallel | Decision | ForEachBlock):
             return item.key
         if isinstance(item, StartCaseStep | WaitStep | RuleStep | IntegrationStep):
@@ -1562,19 +1661,29 @@ class _Compiler:
         tid, how = t.id, t.if_not_met
         assert self.here is not None
         marks = StepMarks(self.here, tid)
+        opens = gate_condition(t, marks)
         gate = p.node(
             step_gate(tid),
             "until",
             f"{t.name}, waiting for its triggers",
-            condition=f"${{{gate_condition(t, marks)}}}",
-            listeners=[("start", ROOT_TURN)],
+            condition=f"${{{self.ending()} || ({opens})}}" if self.noes else f"${{{opens}}}",
+            listeners=[("start", ROOT_TURN), *([("start", RAISE_NO_TURN)] if self.noes else [])],
         )
-        go = self.entry(t.model_copy(update={"after": []}))
+        go = self.way_in(t.model_copy(update={"after": []}))
+        if self.noes:  # what it waits for may never come once the stage is ending
+            still = f"{tid}{STILL_END}"
+            met_next = how == "skip" or isinstance(how, NotMetReject)
+            self.not_opened(p, still, t, nxt, f"{tid}__met" if met_next else go)
+            p.flow(gate, still)
+            gate = still
+            if not met_next:
+                return
         if how != "skip" and not isinstance(how, NotMetReject):
             p.flow(gate, go)
             return
         met = p.node(f"{tid}__met", "xor", "Triggers met?")
-        p.flow(gate, met)
+        if not self.noes:
+            p.flow(gate, met)
         p.flow(met, go, f"${{{' && '.join(trigger_met(a, marks) for a in t.after)}}}")
         if how == "skip":
             p.flow(met, nxt, name="Skip", default=True)
@@ -1607,6 +1716,9 @@ class _Compiler:
         stable output); returns where it is entered."""
         for i, item in enumerate(items):
             after = self.entry(items[i + 1]) if i + 1 < len(items) else nxt
+            if self.noes:
+                self.nobodies = rule_fields
+                self.gate(p, item, after)
             if isinstance(item, Parallel):
                 self.parallel(p, item, after, rule_fields, ways)
             elif isinstance(item, Decision):
@@ -1625,6 +1737,25 @@ class _Compiler:
                 self.task(p, item, after, rule_fields, ways)
         return self.entry(items[0]) if items else nxt
 
+    def gate(self, p: Proc, item: StageItem, nxt: str) -> None:
+        """Issue 552: the gateway `entry` names. A step with a trigger of its own is entered only
+        past its triggers (`step_wait`)."""
+        waits = isinstance(item, Task) and bool(item.after)
+        self.not_opened(p, self.entry(item), item, nxt, self.way_in(item), enters=not waits)
+
+    def lane(
+        self,
+        p: Proc,
+        items: Sequence[StageItem],
+        end: str,
+        rule_fields: list[str],
+        ways: Mapping[str, str],
+    ) -> None:
+        """`seq` for one of several at once, which ends at `end`."""
+        outer, self.lane_end = self.lane_end, end
+        self.seq(p, items, end, rule_fields, ways)
+        self.lane_end = outer
+
     def parallel(
         self, p: Proc, b: Parallel, nxt: str, rule_fields: list[str], ways: Mapping[str, str]
     ) -> None:
@@ -1639,7 +1770,7 @@ class _Compiler:
         for li, lane in enumerate(b.lanes):
             end = p.node(f"{k}__lane{li}", "xor", **self.lane_listeners(k, li))
             p.flow(f"{k}__split", self.entry(lane[0]))
-            self.seq(p, lane, end, rule_fields, ways)
+            self.lane(p, lane, end, rule_fields, ways)
             p.flow(end, f"{k}__join")
         p.flow(f"{k}__join", nxt)
 
@@ -1680,7 +1811,7 @@ class _Compiler:
             end = p.node(f"{k}__b{li}_end", "xor", **self.lane_listeners(k, li))
             p.flow(f"{k}__split", gw)
             p.flow(gw, self.entry(steps[0]), f"${{{c}}}", label)
-            self.seq(p, steps, end, rule_fields, ways)
+            self.lane(p, steps, end, rule_fields, ways)
             p.flow(gw, end, name="Not needed", default=True)
             p.flow(end, f"{k}__join")
         p.flow(f"{k}__join", nxt)
@@ -1718,6 +1849,9 @@ class _Compiler:
                 first = f"execution.setVariable('{n_done}', 0)"  # item 0 starts first
                 listeners.append(("start", f"${{loopCounter == 0 ? {first} : null}}"))
                 listeners.append(("start", f"${{execution.setVariableLocal('{own}', 'false')}}"))
+        for x in _inside(b.steps) if self.noes else []:  # issue 552: each item its own
+            local = f"execution.setVariableLocal('{opened_flag(_key(x))}', 'false')"
+            listeners.append(("start", f"${{{local}}}"))
         p.node(
             f"{b.key}__fe_start", "start", "Item", **({"listeners": listeners} if listeners else {})
         )
@@ -1863,6 +1997,15 @@ class _Compiler:
         else:
             p.node(step.id, "timer", step.name, duration=step.wait.after)
         p.flow(step.id, nxt)
+        self.wait_or(p, step, nxt)
+
+    def wait_or(self, p: Proc, step: WaitStep, nxt: str) -> None:
+        """Issue 552: with `noes`, a plain wait is an event-based gateway: it, or the stage's
+        ending."""
+        if self.noes:
+            gw = p.node(self.way_in(step), "evgw", step.name)
+            p.flow(gw, step.id)
+            self.or_ending(p, step.id, gw, nxt)
 
     def wait_event(self, p: Proc, step: WaitStep, nxt: str, ways: Mapping[str, str]) -> None:
         w, sid = step.wait, step.id
@@ -1871,6 +2014,7 @@ class _Compiler:
         if w.timeout is None:
             p.node(sid, "message", step.name, message=message)
             p.flow(sid, nxt)
+            self.wait_or(p, step, nxt)
             return
         label = next(e.label for e in self.wf.events if e.key == w.event)
         if w.on_timeout == "remind":
@@ -1882,6 +2026,8 @@ class _Compiler:
         p.flow(sid, got)
         p.flow(sid, late)
         p.flow(got, nxt)
+        if self.noes:
+            self.or_ending(p, sid, sid, nxt)
         on = w.on_timeout
         if on == "close_case":
             p.flow(late, CLOSED)
@@ -1908,6 +2054,12 @@ class _Compiler:
         p.flow(f"{sid}__start", f"{sid}__split")
         p.flow(f"{sid}__split", got)
         p.flow(f"{sid}__split", late)
+        if self.noes:  # issue 552: a follow-up still open goes too, as when the event comes
+            over = p.node(
+                f"{sid}{OVER_END}", "until", "Stage ending", condition=f"${{{self.ending()}}}"
+            )
+            p.flow(f"{sid}__split", over)
+            p.flow(over, End("Stage ending", terminate=True))
         p.flow(got, End("Received", terminate=True))
         p.flow(late, rid)
         p.flow(rid, late)  # followed up: wait another timeout
@@ -1937,7 +2089,7 @@ class _Compiler:
             p.flow(after, done, kept, "Approval kept", listeners=[again])
             p.flow(after, asked, name="Ask", default=True)
 
-        def target(to: str | None) -> str | End:
+        def target(to: str | None, others: str | None = None) -> str | End:
             if to is None:
                 return after
             if to == "@end":
@@ -1946,6 +2098,8 @@ class _Compiler:
                 return CLOSED
             if to == "@reject":
                 return REJECTED
+            if to == "@reject_stage":
+                return self.rejected("end_stage", p, tid, others)
             return ways.get(to, to)  # a route still honours the skip rule and the triggers
 
         if t.after:
@@ -1987,6 +2141,9 @@ class _Compiler:
             flag = kept_flag(tid)
             reset = f"execution.setVariable('{flag}', 'false')"
             listeners["listeners"] = [("start", f"${{{_is(flag, 'kept')} ? {reset} : null}}")]
+        if tid in self.noes:  # issue 552: reopened, it hasn't ended the stage any more
+            again = ("start", set_var(no_flag(tid), "false"))
+            listeners["listeners"] = [*listeners.get("listeners", []), again]
         next_group = None
         if isinstance(perf, LevelPerformer):
             next_group = group_id(perf.department, perf.level + 1)
@@ -2008,7 +2165,7 @@ class _Compiler:
                 chosen = next(o for o in t.outcomes if o.id == late.outcome)
                 p.flow(
                     f"{tid}_breach",
-                    f"{tid}_gw" if gated else target(chosen.to),
+                    f"{tid}_gw" if gated else target(chosen.to, chosen.others),
                     listeners=[
                         ("take", set_var(f"{tid}_outcome", chosen.id)),
                         ("take", set_var(f"{tid}_comment", BREACH_COMMENTS["outcome"])),
@@ -2017,7 +2174,8 @@ class _Compiler:
                 )
             else:  # a send-back goes past the step's skip rule, as an approval's
                 gone = self.nobody(tid, rule_fields)
-                p.flow(f"{tid}_breach", late.to or self.rejected(late.do), listeners=gone)
+                to = late.to or self.rejected(late.do, p, tid, late.others)
+                p.flow(f"{tid}_breach", to, listeners=gone)
 
         outcome_var = f"{tid}_outcome" if t.outcomes else None
         form = self.wf.forms.get(t.form) if t.form else None
@@ -2045,7 +2203,8 @@ class _Compiler:
         elif len(outs) == 1 and all(r.outcome is None for r in routes):
             # one button: no gateway (a single conditional flow is refused by the engine, #213);
             # the form still shows its label and sets `<task>_outcome`
-            p.flow(tid, target(outs[0].to), name=outs[0].label, hint=f"{tid}_{outs[0].id}")
+            to = target(outs[0].to, outs[0].others)
+            p.flow(tid, to, name=outs[0].label, hint=f"{tid}_{outs[0].id}")
         else:
             self.branches(p, t, after, target)
         if approval_ids:
@@ -2193,9 +2352,7 @@ class _Compiler:
         p.flow(ms, nxt)
         return ms
 
-    def branches(
-        self, p: Proc, t: Task, after: str, target: Callable[[str | None], str | End]
-    ) -> None:
+    def branches(self, p: Proc, t: Task, after: str, target: Callable[..., str | End]) -> None:
         tid, outs, routes = t.id, t.outcomes, t.route
         p.node(tid + "_gw", "xor")
         p.flow(tid, tid + "_gw")
@@ -2203,7 +2360,8 @@ class _Compiler:
         def way(i: int, to: str) -> str | End:
             if to not in ENDINGS:
                 return target(to)
-            p.flow(p.node(route_end(tid, i), "throw", routes[i].label), target(to))
+            end = target(to, routes[i].others)
+            p.flow(p.node(route_end(tid, i), "throw", routes[i].label), end)
             return route_end(tid, i)
 
         for o in outs:
@@ -2217,7 +2375,7 @@ class _Compiler:
                     p.flow(tid + "_gw", way(i, r.to), c, r.label, hint=f"{tid}_r{i}")
             p.flow(
                 tid + "_gw",
-                target(o.to),
+                target(o.to, o.others),
                 f"${{{tid}_outcome == '{o.id}'}}",
                 o.label,
                 hint=f"{tid}_{o.id}",
@@ -2323,12 +2481,24 @@ class _Compiler:
                 return found
         return []
 
-    def rejected(self, on_reject: str | RejectTo) -> str | End:
+    def rejected(
+        self,
+        on_reject: str | RejectTo,
+        p: Proc | None = None,
+        step: str = "",
+        others: str | None = None,
+    ) -> str | End:
         """Where an approval's reject goes (#216): the case's reject or close, the stage's end
         with the result `rejected` (a terminate end: lanes still open in the stage end too), or a
-        task of the stage, straight, as a send-back."""
+        task of the stage, straight, as a send-back. When `step` lets the others finish
+        (issue 552), its lane goes straight to its end, and so to the join the others come to."""
         if isinstance(on_reject, RejectTo):
             return on_reject.to
+        if on_reject == "end_stage" and others == "finish":
+            assert p is not None
+            if f"{step}{NO_END}" not in p.nodes:
+                p.flow(self.no(p, step, "Stage rejected"), self.lane_end)
+            return f"{step}{NO_END}"
         if on_reject == "end_stage":
             result = (f"{self.stage_key}_result", "rejected")
             return End("Rejected", terminate=True, sets=[result, *self.finished])
@@ -2415,7 +2585,8 @@ class _Compiler:
                 timer = sla_timer(sla, breach, self.calendar)
                 p.node(f"{aid}_breach", "boundary", "SLA breached", host=aid, timer=timer)
                 if breach.do in ("end_stage", "reject_case", "close_case"):
-                    p.flow(f"{aid}_breach", self.rejected(breach.do))
+                    to = self.rejected(breach.do, p, t.id, breach.others)
+                    p.flow(f"{aid}_breach", to)
                 else:
                     oid = breach.do
                     if oid == "send_back" and backs is not None:
@@ -2456,7 +2627,7 @@ class _Compiler:
             if t.approval.allow_reject:
                 p.flow(
                     gw,
-                    self.rejected(t.approval.on_reject),
+                    self.rejected(t.approval.on_reject, p, t.id, t.approval.others),
                     f"${{{aid}_outcome == 'reject'}}",
                     "Reject",
                     hint=f"{aid}_reject",
@@ -2553,6 +2724,26 @@ def _filled(wf: WorkflowV1, t: Task | ApprovalStep) -> list[str]:
 
 def _uses(entry: Stage | SubflowUse, subflow: str) -> bool:
     return isinstance(entry, SubflowUse) and entry.use == subflow
+
+
+def _inside(items: Sequence[StageItem]) -> list[Any]:
+    """Every step and block of a sequence, those in its blocks included."""
+    return [x for x, _, _ in stage_items(items, "", Place(()))]
+
+
+def _key(item: StageItem) -> str:
+    return item.key if isinstance(item, Parallel | Decision | ForEachBlock) else item.id
+
+
+def _noes(stage: Stage) -> list[str]:
+    """Issue 552: the steps and watches that end the stage and let its open steps finish."""
+    return [
+        t.id
+        for t in _tasks(stage)
+        if any(x.to == "@reject_stage" and x.others == "finish" for x in [*t.outcomes, *t.route])
+        or (t.approval and t.approval.on_reject == "end_stage" and t.approval.others == "finish")
+        or any(b.do == "end_stage" and b.others == "finish" for _, b in breaches(t))
+    ] + [watch_node(w.key) for w in stage.watch if w.then.end_stage and w.then.others == "finish"]
 
 
 def _tasks(stage: Stage) -> list[Task]:

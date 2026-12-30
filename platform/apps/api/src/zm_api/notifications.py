@@ -131,9 +131,9 @@ async def route_that_ended(
     task_id: str | None = None,
     instance: str | None = None,
 ) -> dict[str, Any] | None:
-    """The route of the step that ended the case (issue 495), as the engine took it in the stage's
-    process: `instance`, or the one of `task_id`. None, and nothing read, for a step with no such
-    route.
+    """The route of the step that ended the case (issue 495) or its stage (issue 552), as the
+    engine took it in the stage's process: `instance`, or the one of `task_id`. None, and
+    nothing read, for a step with no such route.
     shortcut: in a for-each, another item's submission saved only after the case ended counts as
     ended by it too; compare the times if a second notice ever matters."""
     routes = (_task(workflow, flow_key, task_key) or {}).get("route") or []

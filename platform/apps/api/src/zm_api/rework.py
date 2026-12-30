@@ -35,6 +35,7 @@ from zm_api.context import ClientContext
 from zm_api.errors import Conflict
 from zm_api.operaton import Json
 from zm_compiler.compile import (
+    OR_END,
     go_flag,
     kept_flag,
     lanes_read,
@@ -77,6 +78,7 @@ def _ids(item: Mapping[str, Any]) -> set[str]:
         inside = set().union(*(_ids(x) for seq in sequences(item) for x in seq), set())
         return {item["key"], f"{item['key']}__join", *inside} if "key" in item else inside
     waits = {item["id"], f"{item['id']}_wait", step_gate(item["id"]), step_unmet(item["id"])}
+    waits.add(f"{item['id']}{OR_END}")  # issue 552
     return waits | set(approvals.step_ids(item) if item.get("approval") else ())
 
 

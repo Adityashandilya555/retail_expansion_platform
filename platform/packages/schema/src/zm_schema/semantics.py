@@ -173,7 +173,9 @@ CHOICE_TYPES = {"yes_no", "select", "multi_select", "checklist"}
 """Field types a `must_be` can hold to certain answers (issue 479)."""
 # Operaton group ids, widened by our image (S1-02, platform/infra/operaton/default.yml).
 GROUP_ID = re.compile(r"^[a-zA-Z0-9_-]+$")
-TERMINALS = {"@reject", "@close", "@end"}
+REJECTS = ("@reject", "@reject_stage")
+"""The `to`s that take a reason: the case, or its stage, is rejected (issue 552)."""
+TERMINALS = {"@reject", "@close", "@end", "@reject_stage"}
 ENDS_CASE = ("@reject", "@close")
 CASE_RESULTS = ("completed", "rejected", "withdrawn")
 """How a case a waiting start-case step opened can end: what a rule may read of the step."""
@@ -269,6 +271,8 @@ RESERVED_KEY_PARTS = (
 )
 STEP_GATE_ENDS = ("__after", "__met", "__unmet")
 """Issue 548: the nodes of a step's own trigger: its gate, what the gate asks, its reject."""
+STAGE_END_ENDS = ("__go", "__still", "__no", "__or", "__over")
+"""Issue 552: the nodes of a stage a step may end while its other open steps finish."""
 
 
 def clashes_with_node_ids(key: str, task_ids: Iterable[str]) -> bool:
@@ -279,7 +283,8 @@ def clashes_with_node_ids(key: str, task_ids: Iterable[str]) -> bool:
     the
     `__appr_`, `__split`, `__join`, `__lane`, `__b` and `__fe_` ids of approvals and blocks, a
     route's end of the case (`<task>__ends_<n>`, issue 495), a
-    watch's `watch__<key>` (issue 249), a waiting step's gate (`STEP_GATE_ENDS`) and who a rule
+    watch's `watch__<key>` (issue 249), a waiting step's gate (`STEP_GATE_ENDS`), the nodes of
+    a stage that ends once its open steps are done (`STAGE_END_ENDS`) and who a rule
     asks for an empty field (`ASK`, issue 492)."""
     return (
         key in RESERVED_BLOCK_KEYS
@@ -289,6 +294,7 @@ def clashes_with_node_ids(key: str, task_ids: Iterable[str]) -> bool:
         or key.endswith(STEP_GATE_ENDS)
         or any(
             key in (f"{t}_gw", f"{t}_skip", f"{t}_wait", f"{t}__refused", f"{t}__ask", f"{t}__fill")
+            or key in [f"{t}{end}" for end in STAGE_END_ENDS]
             for t in task_ids
         )
     )
@@ -579,6 +585,20 @@ def breaches(step: object) -> list[tuple[str, Breach]]:
             found.append(("approval.sla.on_breach", step.approval.sla))
         found += [(join("approval.chain", i, "sla.on_breach"), x.sla) for i, x in enumerate(chain)]
     return [(at, sla.on_breach) for at, sla in found if sla is not None and sla.on_breach]
+
+
+def ends_stage(t: Task) -> list[tuple[str, str | None, bool]]:
+    """Every way a step may end something (issue 552): where its `others` is, what it says, and
+    whether it does end the stage as rejected."""
+    found = [
+        (join(part, i, "others"), x.others, x.to == "@reject_stage")
+        for part, ways in (("outcomes", t.outcomes), ("route", t.route))
+        for i, x in enumerate(ways)
+    ]
+    if (a := t.approval) is not None:
+        ends = a.allow_reject and a.on_reject == "end_stage"
+        found.append(("approval.others", a.others, ends))
+    return found + [(join(at, "others"), b.others, b.do == "end_stage") for at, b in breaches(t)]
 
 
 def sla_at(wf: WorkflowV1, sla: Sla | None, at: object) -> Sla | None:
@@ -1261,6 +1281,15 @@ def semantic_errors(
         if count_var(b.for_each) in doc.fields:
             err(at, f"'{count_var(b.for_each)}' is a field: the block counts its items under it")
         for inner, ip, _ in stage_items(b.steps, join(path, "steps"), Place(())):
+            if isinstance(inner, Task):
+                for part, ways in (("outcomes", inner.outcomes), ("route", inner.route)):
+                    for i, way in enumerate(ways):
+                        if way.to == "@reject_stage":  # issue 552
+                            err(
+                                join(ip, part, i, "to"),
+                                "inside a for-each a step can't end the stage: its other items go"
+                                " on",
+                            )
             for where, late in breaches(inner):  # issue 516
                 if late.do == "end_stage":
                     err(
@@ -2902,10 +2931,11 @@ def semantic_errors(
                     if o.id in outcome_ids:
                         err(join(tp, "outcomes", oi, "id"), f"duplicate outcome id '{o.id}'")
                     outcome_ids.add(o.id)
-                    if o.reject_reasons and o.to != "@reject":
+                    if o.reject_reasons and o.to not in REJECTS:
                         err(
                             join(tp, "outcomes", oi, "reject_reasons"),
-                            "reasons need `to: @reject`: only a rejection takes one",
+                            "reasons need `to: @reject` or `@reject_stage`: only a rejection takes"
+                            " one",
                         )
                     check_reasons(o.reject_reasons, join(tp, "outcomes", oi, "reject_reasons"))
 
@@ -2927,10 +2957,11 @@ def semantic_errors(
                                 f"'{r.outcome}' is not an outcome of this task",
                             )
                         # issue 552: what it asks for and the history record a rejection
-                        elif any(o.id == r.outcome and o.to == "@reject" for o in t.outcomes):
+                        elif any(o.id == r.outcome and o.to in REJECTS for o in t.outcomes):
                             err(
                                 join(tp, "route", ri, "outcome"),
-                                f"'{r.outcome}' always rejects the case, so no route can follow it",
+                                f"'{r.outcome}' always rejects the case or its stage, so no route"
+                                " can follow it",
                             )
                     elif outcome_ids and rules:  # a live release ran with it ignored
                         ids = ", ".join(o.id for o in t.outcomes)
@@ -2970,6 +3001,10 @@ def semantic_errors(
                         err(join(tp, "approval.reject_reasons"), "reasons need allow_reject")
                     check_reasons(reasons, join(tp, "approval.reject_reasons"))
                 late = breaches(t)
+                for at, named, ends in ends_stage(t):
+                    if named is not None and not ends:
+                        err(join(tp, at), "`others` goes only with what ends the stage as rejected:"
+                            " `@reject_stage`, or `end_stage`")  # fmt: skip
                 for where, b in late:  # issue 516
                     check_status(b.sets_status, status_keys, join(tp, where, "sets_status"))
                     if b.to is not None:
@@ -2989,7 +3024,7 @@ def semantic_errors(
                             )
                 if tp.endswith("then.add_step"):
                     if (
-                        any(to == "@end" for to, _ in targets)
+                        any(to in ("@end", "@reject_stage") for to, _ in targets)
                         or on_reject == "end_stage"
                         or any(b.do == "end_stage" for _, b in late)
                     ):
@@ -3008,8 +3043,9 @@ def semantic_errors(
                     if to == "@end" and path in may_end and place.lane > 0:
                         err(
                             path,
-                            "A step inside parallel lanes or a for-each can't end the stage: "
-                            "its other lanes or items would wait forever",
+                            "A step inside parallel lanes or a for-each can't end the stage as "
+                            "completed: its other lanes or items would wait forever. In lanes, "
+                            "`@reject_stage` ends it as rejected",
                         )
                     if to is None or (to in TERMINALS and path in may_end):
                         continue

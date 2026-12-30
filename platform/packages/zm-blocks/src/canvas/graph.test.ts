@@ -134,6 +134,18 @@ it("names the button a route follows", () => {
   expect(Object.fromEntries(describeStep(wf, flow, step))["Can also go"]).toBe("Approved, Over 10 L: goes to “Rest”");
 });
 
+// issue 552
+it.each([["stop", "They stop"], ["finish", "They finish their open steps first"], [undefined, undefined]])("says what a rejected stage does to the others: %s", (others, said) => {
+  const ask = { id: "ask", name: "Ask", performer: by, outcomes: [{ id: "yes", label: "Yes" }, { id: "no", label: "No", to: "@reject_stage", others }] };
+  const wf = read(edit(TASKS, [ask, ...tasks]));
+  const [flow] = wf.flows;
+  const step = steps(flow?.stages[0]?.tasks ?? []).find((s) => s.id === "ask");
+  if (!flow || !step) throw new Error("no step");
+  const rows = Object.fromEntries(describeStep(wf, flow, step));
+  expect(rows.Choices).toBe("Yes\nNo: ends the stage as rejected");
+  expect(rows["Other teams then"]).toBe(said);
+});
+
 describe("diff", () => {
   const from = read(every);
   const against = (path: (string | number)[], value: unknown) => Object.fromEntries(diff(from, read(edit(path, value))));

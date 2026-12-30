@@ -1235,23 +1235,25 @@ def _task(
     if not t.get("holds_stage", True):  # issue 507
         out.append(f"{pad}  doesn't hold the stage: {AT_STAGE_END[t.get('at_stage_end')]}")
 
-    def goes(to: Any) -> str:
+    def goes(way: Json) -> str:
+        to = way.get("to")
         return {
             None: "goes on",
             "@reject": "rejects the case",
             "@close": "closes the case",
             "@end": "ends the stage",
+            "@reject_stage": "ends the stage as rejected" + _others(way),
         }.get(to, f"goes to {steps.get(to, to)}")
 
     for o in t.get("outcomes") or []:
         mine = [r for r in t.get("route") or [] if r.get("outcome") == o["id"]]  # issue 496
         for r in mine:
             when = rule_words(r["when"], fields, names, steps)
-            out.append(f"{pad}  [{o['label']}] if {when}: {goes(r['to'])}")
-        out.append(f"{pad}  [{o['label']}] {'otherwise ' if mine else ''}{goes(o.get('to'))}")
+            out.append(f"{pad}  [{o['label']}] if {when}: {goes(r)}")
+        out.append(f"{pad}  [{o['label']}] {'otherwise ' if mine else ''}{goes(o)}")
     for r in t.get("route") or [] if not t.get("outcomes") else []:
         when = rule_words(r["when"], fields, names, steps)
-        out.append(f"{pad}  if {when}: {goes(r['to'])}")
+        out.append(f"{pad}  if {when}: {goes(r)}")
     approval = t.get("approval")
     if approval:
         approvers = []
@@ -1286,11 +1288,17 @@ def _task(
         elif on_reject == "reject_case":
             self_ok += "; a reject rejects the case"
         elif on_reject == "end_stage":
-            self_ok += "; a reject ends only this stage"
+            self_ok += "; a reject ends only this stage" + _others(approval)
         elif isinstance(on_reject, dict):
             self_ok += f"; a reject sends it back to {steps.get(on_reject['to'], on_reject['to'])}"
         out.append(f"{pad}  then approved by: {' → '.join(approvers)}{self_ok}")
     return out
+
+
+def _others(way: Json) -> str:
+    """What becomes of the stage's other open steps (issue 552), once somebody has said."""
+    said = {"stop": " (the others stop)", "finish": " (the others finish their open steps first)"}
+    return said.get(way.get("others") or "", "")
 
 
 COLLECTS = {
@@ -1510,7 +1518,7 @@ def _watch(
     if then.get("close_case"):  # #392: exit criteria
         return [f"{head}, closes the case (the stage's open steps are cancelled)"]
     if then.get("end_stage"):
-        return [f"{head}, ends this stage with the result rejected"]
+        return [f"{head}, ends this stage with the result rejected{_others(then)}"]
     if then.get("add_step"):  # `add_step: null` is none
         return [
             f"{head}, opens at once:",

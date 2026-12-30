@@ -19,7 +19,7 @@ from zm_schema.models import (
     Outcome,
     WorkflowV1,
 )
-from zm_schema.semantics import many_files
+from zm_schema.semantics import REJECTS, many_files
 
 DIALECT = "https://json-schema.org/draft/2020-12/schema"
 _DATE = {"type": "string", "format": "date"}
@@ -288,7 +288,7 @@ def build_form(
                 # issue 552: marks a button that rejects the case, with the reasons it offers
                 | (
                     {"reasons": [r.model_dump() for r in o.reject_reasons]}
-                    if o.to == "@reject"
+                    if o.to in REJECTS
                     else {}
                 )
                 for o in outcomes

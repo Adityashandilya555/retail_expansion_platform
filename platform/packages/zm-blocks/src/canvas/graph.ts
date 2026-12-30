@@ -2,7 +2,10 @@
 
 export type Performer = { department?: string; level?: number; or_above?: boolean; initiator?: boolean; role?: string; from_field?: string; people_from_field?: string; fallback?: { department?: string; level?: number; role?: string } | null };
 type Approver = { department?: string; level?: number; or_above?: boolean; region_from?: string; relative?: string; up?: number; from_field?: string; manager_of?: string; rule?: string; role?: string };
-type Outcome = { id: string; label: string; to?: string; comment_required?: boolean };
+/** What a step that ends its stage as rejected does to the stage's other open steps (issue 552). */
+type Others = { others?: keyof typeof OTHERS | null };
+const OTHERS = { stop: "They stop", finish: "They finish their open steps first" };
+type Outcome = { id: string; label: string; to?: string; comment_required?: boolean } & Others;
 type Jump = { to: string };
 export type Step = {
   id: string;
@@ -11,9 +14,9 @@ export type Step = {
   form?: string;
   show?: string[];
   outcomes?: Outcome[];
-  route?: { to: string; label: string; outcome?: string | null }[];
-  approval?: { chain: { approver: Approver; name?: string | null; form?: string | null }[]; send_back_to?: string | string[] | null; on_reject?: string | Jump };
-  sla?: { due?: string | { field: string }; on_breach?: { to?: string } };
+  route?: ({ to: string; label: string; outcome?: string | null } & Others)[];
+  approval?: { chain: { approver: Approver; name?: string | null; form?: string | null }[]; send_back_to?: string | string[] | null; on_reject?: string | Jump } & Others;
+  sla?: { due?: string | { field: string }; on_breach?: { to?: string } & Others };
   skip_if?: unknown;
   /** Steps whose doers may not do this one (issue 504). */
   not_done_by?: string[];
@@ -184,9 +187,10 @@ const rows = (all: [string, string | undefined | false][]) => all.filter((r): r 
 export function describeStep(wf: Workflow, flow: Flow, s: Step): Row[] {
   const { fields, docs, approvers } = parts(wf, s);
   const name = (id: string) =>
-    id === "@reject" ? "rejects the case" : id === "@close" ? "closes the case" : id === "@end" ? "ends the stage" : `goes to “${flow.stages.flatMap((x) => steps(x.tasks)).find((x) => x.id === id)?.name ?? id}”`;
+    id === "@reject" ? "rejects the case" : id === "@close" ? "closes the case" : id === "@end" ? "ends the stage" : id === "@reject_stage" ? "ends the stage as rejected" : `goes to “${flow.stages.flatMap((x) => steps(x.tasks)).find((x) => x.id === id)?.name ?? id}”`;
   const due = s.sla?.due;
   // shortcut: a shared sub-flow it waits for is shown by its key, until a step names one often
+  const others = [...(s.outcomes ?? []), ...(s.route ?? []), s.approval, s.sla?.on_breach].find((x) => x?.others)?.others;
   const waits = s.after?.length ? waitedFor(s.after) : undefined;
   return rows([
     ["Starts after", waits && startsAfter(flow, waits)],
@@ -202,6 +206,7 @@ export function describeStep(wf: Workflow, flow: Flow, s: Step): Row[] {
     ["Sees", labels(wf, s.show ?? [])],
     ["Choices", (s.outcomes ?? []).map((o) => o.label + (o.to ? `: ${name(o.to)}` : "") + (o.comment_required ? " (comment needed)" : "")).join("\n")],
     ["Can also go", jumps(s).slice((s.outcomes ?? []).filter((o) => o.to).length).map((j) => `${j.label}: ${name(j.to)}`).join("\n")],
+    ["Other teams then", !!others && OTHERS[others]],
     ["Due", due && (typeof due === "string" ? `In ${period(due)}` : `By “${fieldName(wf, due.field)}”`)],
     ["Skipped", !!s.skip_if && "When its condition is met"],
     ["Holds its stage", s.holds_stage === false && `No. When the stage ends, ${AT_STAGE_END[s.at_stage_end ?? "stay_open"]}`],

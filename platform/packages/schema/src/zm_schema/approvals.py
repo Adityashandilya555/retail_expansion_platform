@@ -228,9 +228,9 @@ def relative_ups(
     """Every `up` a relative approver of the flow's tasks names (sub-flows included), sorted;
     `sure`: only those of steps that will certainly run, so a case that has nobody to send them
     to is refused at start. A step is sure when it has no `when`, its task has no `skip_if`, and
-    nothing in its stage can jump past it: no `route`, and no outcome going forward (`@end`, or a
-    later task; `@reject`, `@close` and a send-back end or repeat the case, they skip nothing), and
-    it is not inside a decision block's branch (#215), which may not run."""
+    nothing in its stage can jump past it: no `route`, and no outcome going forward (an end of the
+    stage, or a later task; `@reject`, `@close` and a send-back end or repeat the case, they skip
+    nothing), and it is not inside a decision block's branch (#215), which may not run."""
     ups: set[int] = set()
     for stage in flat_stages(workflow, flow):
         # a watch's step (issue 249) runs only if its rule ever holds, a cleanup step (issue 247)
@@ -241,7 +241,7 @@ def relative_ups(
         jumps = any(
             t.get("route")
             or any(
-                o.get("to") == "@end" or where.get(o.get("to"), -1) > i
+                o.get("to") in ("@end", "@reject_stage") or where.get(o.get("to"), -1) > i
                 for o in t.get("outcomes", [])
             )
             for i, (t, _) in enumerate(found)

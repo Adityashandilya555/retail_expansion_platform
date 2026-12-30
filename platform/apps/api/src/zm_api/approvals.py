@@ -17,6 +17,7 @@ from zm_api.errors import FieldError, FormInvalid
 from zm_schema import approvals as policy
 from zm_schema import flat_stages
 from zm_schema.blocks import blocks_in, stage_steps, tasks_in
+from zm_schema.semantics import REJECTS
 
 SEND_BACK = "send_back"
 SEND_BACK_TO = "send_back__"
@@ -136,12 +137,12 @@ def reject_reasons(
     workflow: Mapping[str, Any], task_def_key: str, outcome: str | None
 ) -> list[dict[str, str]] | None:
     """The reasons a decision may give, if it is a rejection: an approval's reject, or a button
-    that rejects the case (issue 552). None for any other decision."""
+    that rejects the case or its stage (issue 552). None for any other decision."""
     step = step_of(workflow, task_def_key)
     if step is not None:
         return step.reasons if outcome == "reject" else None
     button = _button(workflow, task_def_key, outcome)
-    if button is None or button.get("to") != "@reject":
+    if button is None or button.get("to") not in REJECTS:
         return None
     return list(button.get("reject_reasons") or [])
 
@@ -153,6 +154,15 @@ def rejects_case(workflow: Mapping[str, Any], task_def_key: str, outcome: str | 
         return (_button(workflow, task_def_key, outcome) or {}).get("to") == "@reject"
     on_reject = policy.on_reject(step.approval, workflow.get("schema_version"))
     return outcome == "reject" and on_reject == "reject_case"
+
+
+def rejects(workflow: Mapping[str, Any], task_def_key: str, outcome: str | None) -> bool:
+    """Whether the decision rejects the whole case or its stage (issue 552)."""
+    step = step_of(workflow, task_def_key)
+    if step is None:
+        return (_button(workflow, task_def_key, outcome) or {}).get("to") in REJECTS
+    on_reject = policy.on_reject(step.approval, workflow.get("schema_version"))
+    return outcome == "reject" and on_reject in ("reject_case", "end_stage")
 
 
 def ends_case(workflow: Mapping[str, Any], task_def_key: str, outcome: str | None) -> bool:

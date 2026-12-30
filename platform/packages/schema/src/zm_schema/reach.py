@@ -110,6 +110,7 @@ END: Node = ("end",)
 """The stage is over: its last step, `@end`, or a reject that ends it."""
 CLOSE: Node = ("close",)
 """The case is over."""
+_ENDS = {"@end": END, "@reject_stage": END, "@close": CLOSE, "@reject": CLOSE}
 
 
 @dataclass(frozen=True)
@@ -423,7 +424,7 @@ class _Graph:
         self.edges.setdefault(a, []).append((b, guard))
 
     def _to(self, to: str) -> Node:
-        return {"@end": END, "@close": CLOSE, "@reject": CLOSE}.get(to, ("in", to))
+        return _ENDS.get(to, ("in", to))
 
     def _straight(self, to: str) -> Node:
         """A send-back's target: past its skip rule."""
@@ -1044,18 +1045,28 @@ class _Reach:
             return True
         self._prune(u, u.graph)
         seen = u.graph.reach()
-        return any(
-            isinstance(t, Task)
-            and t.approval is not None
-            and t.approval.allow_reject
-            and t.approval.on_reject == "end_stage"
-            and ("appr", t.id) in seen
-            and ("judged", t.id) not in (u.graph.never or ())
-            for t in u.graph.steps.values()
-        ) or any(  # issue 516
-            b.do == "end_stage" and ("appr" if at.startswith("approval") else "do", t.id) in seen
-            for t in u.graph.steps.values()
-            for at, b in breaches(t)
+        return (
+            any(
+                isinstance(t, Task)
+                and t.approval is not None
+                and t.approval.allow_reject
+                and t.approval.on_reject == "end_stage"
+                and ("appr", t.id) in seen
+                and ("judged", t.id) not in (u.graph.never or ())
+                for t in u.graph.steps.values()
+            )
+            or any(  # issue 516
+                b.do == "end_stage"
+                and ("appr" if at.startswith("approval") else "do", t.id) in seen
+                for t in u.graph.steps.values()
+                for at, b in breaches(t)
+            )
+            or any(  # issue 552
+                x.to == "@reject_stage" and ("do", t.id) in seen
+                for t in u.graph.steps.values()
+                if isinstance(t, Task)
+                for x in [*t.outcomes, *t.route]
+            )
         )
 
     def _skipped(self, stage: Stage) -> bool:
