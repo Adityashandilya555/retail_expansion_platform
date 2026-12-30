@@ -74,7 +74,10 @@ export function KpiStrip({ props, ui, page }: BlockProps) {
     setSeen(picked);
     if (shown) setView(shown.view);
   }
-  const { metrics, kpis, failed } = useMetrics(ui, page, flow, tiles, view);
+  // a link, or another strip, may show two lists in two views: a picked figure counts what its own list lists
+  const own = new Map([...listed].reverse().map((k) => [k.kpi, k.view] as const));
+  const viewOf = (kpi: string) => (own.has(kpi) ? own.get(kpi) : view);
+  const { metrics, kpis, failed } = useMetrics(ui, page, flow, tiles, view, own);
   const shownFlow = flowOf(ui, flow);
   if (!shownFlow || failed) return <Failed message="Couldn't load the figures." onRetry={() => failed?.retry()} />;
   const pick = (list: string, key: string) => {
@@ -112,11 +115,11 @@ export function KpiStrip({ props, ui, page }: BlockProps) {
           // nothing to filter: the card opens its cases
           if (look === "cards" || !m.lists || list === undefined)
             return (
-              <OpensSources key={i} metric={m} flow={about} view={view}>
+              <OpensSources key={i} metric={m} flow={about} view={isKpi(m.tile) ? viewOf(m.tile.kpi) : view}>
                 <Card metric={m} noun={noun} opens />
               </OpensSources>
             );
-          const key = isKpi(m.tile) ? kpiTileKey(m.tile.kpi, view) : tileKey(m.tile);
+          const key = isKpi(m.tile) ? kpiTileKey(m.tile.kpi, viewOf(m.tile.kpi)) : tileKey(m.tile);
           const on = key === picks.of(list).get("kpi");
           return (
             <UnstyledButton key={i} h="100%" aria-pressed={on} onClick={() => pick(list, key)}>

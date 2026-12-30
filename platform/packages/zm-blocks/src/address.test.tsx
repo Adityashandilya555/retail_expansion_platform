@@ -96,6 +96,23 @@ test("whose figures: switching it moves every list that shows one of the strip's
   await shown(["MX-0003"], ["VN-2"]);
 });
 
+test("a link with two lists in two views: each figure counts what its own list shows", async () => {
+  const kpi = (key: string, flow: string, scope: string) => ({ key, label: key, type: "open", unit: "count", field_unit: null, flow, value: scope === "client" ? 9 : 1, previous: null, series: [], stages: [], groups: [], scope, scopes: ["mine", "client"], departments: [], definition: "", cases: [], others: 0 });
+  const both = (r: Request) => {
+    const asked = new URL(r.url).searchParams;
+    return [kpi("our_sites", "store_launch", asked.get("scope") ?? "mine"), kpi("our_vendors", "vendor", asked.get("scope") ?? "mine")].filter((k) => asked.get("keys")?.split(",").includes(k.key));
+  };
+  const tiles = [{ kind: "kpi", kpi: "our_sites" }, { kind: "kpi", kpi: "our_vendors" }];
+  draw(pageOf([SITES, VENDORS], [strip("store_launch", tiles)]), "/app/p?kpi=kpi.our_sites.mine&vendor.kpi=kpi.our_vendors.client", { "GET /app/kpis": both });
+  const figure = (name: RegExp) => screen.getByRole("button", { name });
+  await waitFor(() => expect(figure(/^our_vendors/).textContent).toContain("9"));
+  expect(figure(/^our_sites/).textContent).toContain("1");
+  expect([/^our_sites/, /^our_vendors/].map((n) => figure(n).getAttribute("aria-pressed"))).toEqual(["true", "true"]);
+  await userEvent.setup().click(figure(/^our_vendors/)); // let go, it counts what the strip does again
+  await waitFor(() => expect(location()).toBe("/app/p?kpi=kpi.our_sites.mine"));
+  await waitFor(() => expect(figure(/^our_vendors/).textContent).toContain("1"));
+});
+
 test("a count without a list of its flow opens its cases, and changes nothing on the page", async () => {
   draw(pageOf([SITES], [strip("vendor", [{ kind: "in_stage", stage: "kyc" }, { kind: "open_cases" }])]));
   await userEvent.setup().click(await screen.findByRole("button", { name: /^In KYC/ }));
