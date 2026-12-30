@@ -136,7 +136,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Store]:
     async def visible(ctx: Any, user_id: uuid.UUID, case: Any, levels: Any) -> bool:
         return user_id in SEES
 
-    async def reached(ctx: Any, conn: Any, departments: Any, only: Any, *a: Any) -> set[str]:
+    async def reached(ctx: Any, departments: Any, only: Any, *a: Any) -> set[str]:
         reached_calls.append(",".join(sorted(departments)))
         return {"MX-0001"} if "bd" in departments else set()
 

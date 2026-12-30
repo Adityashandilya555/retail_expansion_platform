@@ -926,15 +926,14 @@ async def viewer(
         archived = None
     async with ctx.db.connect() as conn:
         who = await scope.viewer(conn, user_id, levels, {t.case_code for t in inbox})
-        if who.scope != "department":
-            return who
-        found = await _reached(ctx, conn, who.departments, only, limit, flow, archived)
-        return replace(who, reached=frozenset(found))
+    if who.scope != "department":
+        return who
+    found = await _reached(ctx, who.departments, only, limit, flow, archived)
+    return replace(who, reached=frozenset(found))
 
 
 async def _reached(
     ctx: ClientContext,
-    conn: AsyncConnection,
     departments: frozenset[str],
     only: tasks.Case | None,
     limit: int | None = None,
@@ -951,17 +950,22 @@ async def _reached(
     `all_tasks`, so no case is skipped for being late in the queue. Those candidates, newest
     first, go to history one HISTORY_CHUNK at a time until `limit` of them are found to have
     reached (the later ones can't be among a list's newest `limit`) or they run out.
+    Holds a connection only for each read, never for an engine call or `_items`, which takes one
+    of its own: a few at once would hold the client's whole pool and wait for each other (#749).
     shortcut: keep the reached stages in the vault (set on commit) if lists get slow."""
     if not departments:
         return set()
     if only is not None:
-        rows = await conn.execute(
-            text(f"select {_COLUMNS} from app.cases where id = :only"), {"only": only.id}
-        )
+        async with ctx.db.connect() as conn:
+            found = await conn.execute(
+                text(f"select {_COLUMNS} from app.cases where id = :only"), {"only": only.id}
+            )
+            rows = list(found.mappings())
     else:
-        every = await tasks._workflows(
-            conn, (await conn.execute(text("select version from app.releases"))).scalars()
-        )
+        async with ctx.db.connect() as conn:
+            every = await tasks._workflows(
+                conn, (await conn.execute(text("select version from app.releases"))).scalars()
+            )
         # the steps of the departments' stages, of every stage downstream of them or parallel to
         # them (any stage that isn't strictly before one), in any release
         keys: set[str] = set()
@@ -1002,37 +1006,39 @@ async def _reached(
         # a site imported at a stage (#258, `app.case_stage_imports`) is past it too; the table
         # may not exist yet
         imports = ""
-        if (
-            await conn.execute(text("select to_regclass('app.case_stage_imports') is not null"))
-        ).scalar():
-            imports = (
-                " or exists (select 1 from app.case_stage_imports i"
-                " where i.case_id = app.cases.id and i.stage = any(:past))"
+        async with ctx.db.connect() as conn:
+            if (
+                await conn.execute(text("select to_regclass('app.case_stage_imports') is not null"))
+            ).scalar():
+                imports = (
+                    " or exists (select 1 from app.case_stage_imports i"
+                    " where i.case_id = app.cases.id and i.stage = any(:past))"
+                )
+            # a submission counts by its step's stage in the release, not by who sent it
+            found = await conn.execute(
+                text(
+                    f"select {_COLUMNS} from app.cases where (cast(:f as text) is null"
+                    " or flow_key = :f) and (cast(:archived as boolean) is null"
+                    " or (archived_at is not null) = :archived) and (code = any(:open)"
+                    " or exists (select 1 from app.submissions s where s.case_id = app.cases.id"
+                    " and s.status = 'committed'"
+                    " and split_part(s.task_def_key, '__appr_', 1) = any(:keys))"
+                    + imports
+                    + ") order by created_at desc, code desc"
+                ),
+                {
+                    "open": sorted(open_codes),
+                    "keys": sorted(keys),
+                    "f": flow,
+                    "archived": archived,
+                    **({"past": sorted(past)} if imports else {}),
+                },
             )
-        # a submission counts by its step's stage in the release, not by who sent it
-        rows = await conn.execute(
-            text(
-                f"select {_COLUMNS} from app.cases where (cast(:f as text) is null"
-                " or flow_key = :f) and (cast(:archived as boolean) is null"
-                " or (archived_at is not null) = :archived) and (code = any(:open)"
-                " or exists (select 1 from app.submissions s where s.case_id = app.cases.id"
-                " and s.status = 'committed'"
-                " and split_part(s.task_def_key, '__appr_', 1) = any(:keys))"
-                + imports
-                + ") order by created_at desc, code desc"
-            ),
-            {
-                "open": sorted(open_codes),
-                "keys": sorted(keys),
-                "f": flow,
-                "archived": archived,
-                **({"past": sorted(past)} if imports else {}),
-            },
-        )
-    candidates = [tasks.Case(**r) for r in rows.mappings()]
+            rows = list(found.mappings())
+    candidates = [tasks.Case(**r) for r in rows]
     out: set[str] = set()
     for i in range(0, len(candidates), HISTORY_CHUNK):
-        out |= await _reach_of(ctx, conn, departments, candidates[i : i + HISTORY_CHUNK])
+        out |= await _reach_of(ctx, departments, candidates[i : i + HISTORY_CHUNK])
         if limit is not None and len(out) >= limit:
             break
     return out
@@ -1040,12 +1046,22 @@ async def _reached(
 
 async def _reach_of(
     ctx: ClientContext,
-    conn: AsyncConnection,
     departments: frozenset[str],
     found: list[tasks.Case],
 ) -> set[str]:
     """Which of `found` reached a stage of `departments` (the rule `_reached` describes)."""
-    workflows = await tasks._workflows(conn, {c.release_version for c in found})
+    async with ctx.db.connect() as conn:
+        workflows = await tasks._workflows(conn, {c.release_version for c in found})
+        submitted = list(
+            await conn.execute(
+                text(
+                    "select distinct c.code, c.release_version, s.task_def_key"
+                    " from app.submissions s join app.cases c on c.id = s.case_id"
+                    " where s.status = 'committed' and c.id = any(:ids)"
+                ),
+                {"ids": [c.id for c in found]},
+            )
+        )
 
     def ours(c: tasks.Case) -> set[str]:  # the case's stages in `departments`
         flow = tasks._flow(workflows[c.release_version], c.flow)
@@ -1053,14 +1069,6 @@ async def _reach_of(
 
     stages = {c.process_instance_id: (c, ours(c)) for c in found}
     out: set[str] = set()
-    submitted = await conn.execute(
-        text(
-            "select distinct c.code, c.release_version, s.task_def_key from app.submissions s"
-            " join app.cases c on c.id = s.case_id where s.status = 'committed'"
-            " and c.id = any(:ids)"
-        ),
-        {"ids": [c.id for c in found]},
-    )
     for r in submitted:
         stage = tasks.stage_of(workflows.get(r.release_version) or {"flows": []}, r.task_def_key)
         if stage is not None and stage["department"] in departments:

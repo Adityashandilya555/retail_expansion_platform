@@ -1,8 +1,9 @@
 // Client sign-in (#22): the access token lives only in memory; the refresh token is an httpOnly
 // cookie the API sets on /auth. One refresh at a time: two with the same cookie would look like a
 // reused token, and the API would revoke the whole session.
-import { createApiClient, type components } from "@zm/api-client";
+import { createApiClient, type Problem, type components } from "@zm/api-client";
 import type { BrandLook, ZmLookOverride } from "@zm/ui";
+import { notifyError } from "@zm/ui";
 import { setSentryTag } from "@zm/ui/sentry";
 
 type TokenOut = components["schemas"]["TokenOut"];
@@ -93,6 +94,16 @@ api.use({
   },
 });
 
+// A read the API had no database connection for (#749): blocks only say what didn't load, so its
+// words go here, once however many reads of the page were refused. A change shows its own error.
+api.use({
+  async onResponse({ request, response }) {
+    if (request.method !== "GET" || response.status !== 503) return;
+    const problem = (await response.clone().json().catch(() => null)) as Problem | null;
+    if (problem?.code === "busy" && problem.detail) notifyError(problem.detail, "busy");
+  },
+});
+
 /** `X-Preview-As` (zm_api.context.parse_persona): `initiator`, or department levels `<department>:<level>[@<region>]`
  * joined by `,`, then `+<role>` for each role held; a persona may hold only roles (`+cfo`). */
 const SEAT = "[a-z][a-z0-9_]*:[1-9]\\d?(@[a-z][a-z0-9]*)?";
@@ -146,8 +157,8 @@ export async function findWorkspace(code: string): Promise<Outcome<Workspace>> {
 
 export async function signIn(code: string, email: string, password: string): Promise<Outcome<null>> {
   try {
-    const { data } = await api.POST("/auth/login", { body: { workspace_code: code, email, password } });
-    if (!data) return { ok: false, message: "Wrong email or password." };
+    const { data, error, response } = await api.POST("/auth/login", { body: { workspace_code: code, email, password } });
+    if (!data) return { ok: false, message: (response.status === 503 && error?.detail) || "Wrong email or password." };
     keep(data);
     return { ok: true, value: null };
   } catch {
@@ -180,10 +191,10 @@ export function refresh(): Promise<boolean> {
   const started = generation;
   inflight ??= (async () => {
     try {
-      const { data } = await api.POST("/auth/refresh");
+      const { data, response } = await api.POST("/auth/refresh");
       if (started !== generation) return false; // signed out meanwhile: drop the new token
       if (data) keep(data);
-      else forget();
+      else if (response.status !== 503) forget(); // a busy API says nothing about the session
       return data !== undefined;
     } catch {
       return false;
@@ -204,7 +215,8 @@ export async function signOut() {
 }
 
 export async function loadMe(): Promise<Me | null> {
-  const { data } = await api.GET("/app/me");
+  const { data, response } = await api.GET("/app/me");
+  if (response.status === 503) throw new Error("GET /app/me answered 503"); // busy, not signed out
   if (data) setSentryTag("client", data.client.slug); // errors from here on name the client (#60)
   return data ?? null;
 }

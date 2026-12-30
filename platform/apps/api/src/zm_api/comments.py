@@ -249,10 +249,9 @@ async def _mentionable_ids(ctx: ClientContext, case: tasks.Case) -> dict[UUID, s
     }
     reached: set[str] = set()
     if any(sc == "department" for sc, _ in scopes.values()):
-        async with ctx.db.connect() as conn:
-            for d in sorted(wide):
-                if case.code in await cases._reached(ctx, conn, frozenset({d}), case):
-                    reached.add(d)
+        for d in sorted(wide):
+            if case.code in await cases._reached(ctx, frozenset({d}), case):
+                reached.add(d)
     users, groups = await _task_people(ctx, case)
     out: dict[UUID, str] = {}
     for i, m in directory.people.items():

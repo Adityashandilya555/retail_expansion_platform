@@ -151,6 +151,40 @@ test("the shell hands the signed-in API to the blocks: Home's task_inbox loads t
   }
 });
 
+const busy = () => json({ type: "about:blank", title: "x", status: 503, detail: "Busy, try again", request_id: "r", errors: null, code: "busy" }, 503);
+
+test("a list the busy API didn't answer says so, once for the whole page (#749)", async () => {
+  Object.assign(blocks, { task_inbox: realBlocks.task_inbox });
+  try {
+    signedInApi(sampleUi, { "GET /app/tasks": busy, "GET /app/notifications/count": busy });
+    renderAt("/app");
+    expect(await screen.findByText("Couldn't load your tasks.")).toBeDefined();
+    expect(await screen.findAllByText("Busy, try again")).toHaveLength(1);
+  } finally {
+    Object.assign(blocks, { task_inbox: testBlocks.task_inbox });
+  }
+});
+
+test("a busy API neither signs anyone out nor calls their password wrong (#749)", async () => {
+  signedInApi(sampleUi, { "GET /app/me": busy });
+  const { unmount } = renderAt("/app");
+  expect(await screen.findByText("Can't reach Z-Matrix right now.")).toBeDefined();
+  api({ "POST /auth/refresh": busy });
+  await refresh();
+  expect(signedIn()).toBe(true);
+  unmount();
+
+  forget();
+  api({ "POST /auth/workspace": () => json(WORKSPACE), "POST /auth/login": busy });
+  renderAt("/");
+  const user = userEvent.setup();
+  await user.type(screen.getByLabelText(/Workspace code/), "PILOT{Enter}");
+  await user.type(await screen.findByLabelText(/Email/), "legal.l1@pilot.demo");
+  await user.type(screen.getByLabelText(/Password/), "s3cret{Enter}");
+  await waitFor(() => expect(screen.getAllByText("Busy, try again").length).toBeGreaterThan(0));
+  expect(screen.queryByText("Wrong email or password.")).toBeNull();
+});
+
 test("the app signs in silently with the refresh cookie", async () => {
   signedInApi(sampleUi);
   renderAt("/app");

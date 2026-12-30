@@ -79,6 +79,24 @@ def on(ctx: ClientContext, held: AsyncConnection) -> ClientContext:
     return within
 
 
+class _Reading:
+    def __init__(self, conn: AsyncConnection) -> None:
+        self._conn = conn
+
+    @asynccontextmanager
+    async def connect(self) -> AsyncIterator[AsyncConnection]:
+        yield self._conn
+
+
+def reading(ctx: ClientContext, conn: AsyncConnection) -> ClientContext:
+    """`ctx` for what only reads within the open transaction of `conn`, on that connection and not
+    a second one (#749). The transaction and its locks go on; there is no `begin`: whatever writes
+    can't run on it. One read at a time."""
+    within = copy.copy(ctx)
+    object.__setattr__(within, "db", _Reading(conn))
+    return within
+
+
 async def refuse_if_moved(
     ctx: ClientContext,
     task: Mapping[str, Any],

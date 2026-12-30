@@ -40,7 +40,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import releases
+from zm_api import handovers, releases
 from zm_api.context import ClientContext, owner_router
 from zm_api.drafts import DRAFT, OwnedClient
 from zm_api.errors import NotFound, UnprocessableContent
@@ -411,7 +411,7 @@ async def _plan(
     given a change."""
     if not tasks or not plans:
         return 0
-    origins = await _origins(ctx, tasks)
+    origins = await _origins(handovers.reading(ctx, conn), tasks)
     ids = sorted(origins)
     found = await conn.execute(
         text(

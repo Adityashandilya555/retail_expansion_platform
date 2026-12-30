@@ -42,6 +42,7 @@ from zm_api.templates import TemplateRow
 
 SERVICE_ACCOUNT = "zm-service"  # ZM_ADMIN_USER_ID on every client's Operaton (#25)
 VAULT_POOL = 5  # connections per client vault engine, in each API process
+POOL_WAIT = 5  # seconds a request waits for one of them; then 503 (`errors._busy`, #749)
 PAUSED = "This workspace is paused. Ask your administrator."
 """A revoked client (an unpaid bill): sign-in and every request say so, nothing else."""
 PREVIEW = "preview"
@@ -292,7 +293,9 @@ class Resolver:
                 return ctx
             if ctx is not None:
                 await self._live.pop(slug).aclose()
-            ctx = self._live[slug] = open_context(row, pool_size=VAULT_POOL, max_overflow=0)
+            ctx = self._live[slug] = open_context(
+                row, pool_size=VAULT_POOL, max_overflow=0, pool_timeout=POOL_WAIT
+            )
             # shortcut: closing on eviction or a resource change can cut off a request still using
             # the old resources; fine while max_clients is far above the client count, refcount
             # them if not.

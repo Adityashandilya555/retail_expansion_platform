@@ -50,6 +50,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 
 from zm_api import (
     cases,
+    handovers,
     holders,
     hooks,
     notifications,
@@ -1092,7 +1093,7 @@ async def repair(
             raise NotFound("No such case")
         tasks.refuse_archived(case)
         found = await plan(
-            ctx,
+            handovers.reading(ctx, conn),
             case,
             body.action,
             body.stage,
