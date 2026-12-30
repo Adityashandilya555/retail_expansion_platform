@@ -39,7 +39,7 @@ owner always may, through the console.
 """
 
 import logging
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Annotated, Any, Literal
 from uuid import UUID
@@ -53,6 +53,7 @@ from zm_api import (
     holders,
     hooks,
     notifications,
+    one_value,
     rework,
     step_gates,
     tasks,
@@ -1202,11 +1203,16 @@ async def _reopen(ctx: ClientContext, case: tasks.Case, found: Plan) -> str:
     return new
 
 
-async def _seed(ctx: ClientContext, case: tasks.Case, root: str) -> None:
-    """Give the reopened case the empty seeds a started one gets (`tasks.flow_routing_names`), on
-    its main instance and the stage instances already running, each only for the variables it
-    lacks: a route on a field no form filled would fail to resolve, and a restarted instance
-    carries what the history kept, which may not include nulls."""
+async def _seed(
+    ctx: ClientContext, case: tasks.Case, root: str, unsent: Collection[str] = ()
+) -> tuple[set[str], set[str]]:
+    """Give the case, reopened or on its way to `case.release_version` (#687), what one started on
+    that release has: each routing variable (`tasks.flow_routing_names`), or a rule reading one
+    that no form filled fails to resolve. Its main instance first, as a stage starting meanwhile
+    copies that one's, then the others running; each only those it lacks: the answer the case has,
+    else empty. `unsent`: those the case's last release didn't read, so an answer saved there never
+    reached the engine: that one replaces what the instance holds. Returns the variables, and the
+    instances that have them all now."""
     async with ctx.db.connect() as conn:
         workflow = (await tasks._workflows(conn, [case.release_version]))[case.release_version]
         routing = (
@@ -1217,16 +1223,38 @@ async def _seed(ctx: ClientContext, case: tasks.Case, root: str) -> None:
         ).scalar_one()
     flow = tasks._flow(workflow, case.flow)
     if flow is None:
-        return
-    seeds = tasks.flow_routing_names(routing, flow)
+        return set(), set()
     async with ctx.db.connect() as conn:  # issue 218: a for-each's count, from its field
         counts = (await tasks.case_counts(conn, [case.id], workflow))[case.id]
-    running = await ctx.operaton.find_instances({"businessKey": case.code})
-    for instance in {root, *(i["id"] for i in running)}:
-        missing = (seeds | set(counts)) - await ctx.operaton.variable_names(instance)
-        if missing:
-            seeded = dict.fromkeys(missing) | {k: v for k, v in counts.items() if k in missing}
-            await ctx.operaton.set_variables(instance, seeded)
+    names = tasks.flow_routing_names(routing, flow) | set(counts)
+    saved: dict[str, Any] | None = None
+    seen: set[str] = set()
+
+    async def give(instance: str) -> None:
+        nonlocal saved
+        held = await ctx.operaton.values(instance)
+        lacks = names - held.keys()
+        if lacks or names & set(unsent):
+            if saved is None:
+                answers = names - counts.keys()
+                saved = counts | await one_value.current(
+                    ctx, case.id, case.release_version, answers
+                )
+            late = {
+                k for k in names & set(unsent) if saved[k] is not None and held.get(k) != saved[k]
+            }
+            if lacks | late:
+                await ctx.operaton.set_variables(instance, {k: saved[k] for k in lacks | late})
+        seen.add(instance)
+
+    await give(root)
+    for i in await ctx.operaton.find_instances({"businessKey": case.code}):
+        if i["id"] != root:
+            try:
+                await give(i["id"])
+            except NotFound:  # it ended meanwhile
+                pass
+    return names, seen
 
 
 async def _record(

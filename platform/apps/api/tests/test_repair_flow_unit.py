@@ -130,8 +130,9 @@ class Engine:
             ]
         return [{"id": "pi-2"}] if self.restarted else []  # the closed pi-1 isn't running
 
-    async def variable_names(self, pid: str) -> set[str]:
-        return {"initiator", "bd_review_draft_outcome"}  # kept by the restart; no lic_* among them
+    async def values(self, pid: str) -> dict[str, Any]:
+        # kept by the restart; no lic_* among them
+        return {"initiator": "u1", "bd_review_draft_outcome": "shortlist"}
 
     async def set_variables(self, pid: str, values: dict) -> None:
         self.calls.append(("vars", pid, values))
@@ -343,11 +344,11 @@ def test_a_reopen_relinks_the_case_to_the_new_instance() -> None:
     engine = Engine(status="closed:legal", history=CLOSED)
     out, c = do(engine, "reopen", "legal")
     assert out.process_instance_id == "pi-2"
-    assert [x[0] for x in engine.calls] == ["find", "restart", "find", "vars", "find", "vars"]
+    assert [x[0] for x in engine.calls] == ["find", "restart", "find", "vars", "vars", "find"]
     assert engine.calls[3] == ("vars", "pi-2", {"case_status": "open"})
     # #243: the reopened instance gets the start's null seeds, but not over what it kept
-    seeded = engine.calls[5][2]
-    assert engine.calls[5][1] == "pi-2" and seeded["lic_fssai"] is None
+    seeded = engine.calls[4][2]
+    assert engine.calls[4][1] == "pi-2" and seeded["lic_fssai"] is None
     assert "bd_review_draft_outcome" not in seeded and set(seeded.values()) == {None}
     assert any("insert into app.case_instances" in line for line in c.db.log)
     assert any("update app.cases set process_instance_id" in line for line in c.db.log)
@@ -562,15 +563,74 @@ def test_a_reopen_seeds_a_for_each_count_from_the_case_only_where_it_is_missing(
     assert pid == "pi-2" and seeded["stores_count"] == 3
     assert seeded["lic_fssai"] is None and "bd_review_draft_outcome" not in seeded
 
-    async def kept(pid: str) -> set[str]:
-        return {"stores_count"}
+    async def kept(pid: str) -> dict[str, Any]:
+        return {"stores_count": 2}
 
     engine = Engine()
     engine.restarted = True
-    engine.variable_names = kept  # type: ignore[method-assign]
+    engine.values = kept  # type: ignore[method-assign]
     run(repair._seed(ctx(engine), CASE, "pi-2"))
     [(_, _, again)] = [c for c in engine.calls if c[0] == "vars"]
     assert "stores_count" not in again
+
+
+def seeds(
+    monkeypatch: pytest.MonkeyPatch,
+    held: dict[str, dict[str, Any]],
+    answers: dict[str, Any],
+    unsent: tuple[str, ...] = (),
+) -> dict[str, dict[str, Any]]:
+    """What `_seed` sets on each running instance of the case (`held`), whose saved answers are
+    `answers`, on a release whose rules read lic_fssai and lic_trade."""
+
+    async def saved(conn: Any, case_id: uuid.UUID, fields: list[str]) -> dict[str, Any]:
+        return {k: v for k, v in answers.items() if k in fields}
+
+    async def values(pid: str) -> dict[str, Any]:
+        if held[pid] is None:
+            raise NotFound("Not found")
+        return held[pid]
+
+    async def running(query: dict) -> list[dict]:
+        return [{"id": i} for i in held]
+
+    monkeypatch.setattr(tasks, "latest_values", saved)
+    monkeypatch.setattr(tasks, "flow_routing_names", lambda *_: {"lic_fssai", "lic_trade"})
+    engine = Engine()
+    monkeypatch.setattr(engine, "values", values)
+    monkeypatch.setattr(engine, "find_instances", running)
+    names, seen = run(repair._seed(ctx(engine), CASE, "main", unsent))
+    assert names == {"lic_fssai", "lic_trade"} and seen == {i for i in held if held[i] is not None}
+    calls = [c for c in engine.calls if c[0] == "vars"]
+    assert [c[1] for c in calls] == sorted((c[1] for c in calls), key=list(held).index)
+    return {pid: given for _, pid, given in calls}
+
+
+def test_a_moved_case_gets_only_what_it_lacks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#687: the saved answer where the case has one, else empty; what an instance holds, empty
+    too, stays; one that ended meanwhile is left."""
+    held: dict[str, Any] = {
+        "main": {"initiator": "u1"},
+        "stage": {"lic_fssai": "no"},
+        "full": {"lic_fssai": None, "lic_trade": None},
+        "ended": None,
+    }
+    assert seeds(monkeypatch, held, {"lic_fssai": "yes"}) == {
+        "main": {"lic_fssai": "yes", "lic_trade": None},
+        "stage": {"lic_trade": None},
+    }
+
+
+def test_an_answer_the_old_release_never_sent_replaces_the_empty_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#687: submitted while the case moved, on a release no rule of which read it."""
+    held = {"main": {"lic_fssai": None, "lic_trade": None}}
+    answers = {"lic_fssai": "yes", "lic_trade": "no"}
+    assert seeds(monkeypatch, held, answers, ("lic_fssai",)) == {"main": {"lic_fssai": "yes"}}
+    # nothing to send: no write, which would open a watch's step again
+    same = {"main": {"lic_fssai": "yes", "lic_trade": None}}
+    assert seeds(monkeypatch, same, answers, ("lic_fssai",)) == {}
 
 
 def test_the_preview_notes_what_a_repair_means_for_the_cleanup(

@@ -201,6 +201,7 @@ def reopened(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         return Counter()
 
     monkeypatch.setattr(reconcile.migration, "finish_reopens", fake_finish_reopens)
+    monkeypatch.setattr(reconcile.migration, "catch_up", _quiet)  # #687: its own tests
     return seen
 
 
