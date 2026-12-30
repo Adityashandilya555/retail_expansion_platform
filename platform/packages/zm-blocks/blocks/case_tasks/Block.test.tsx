@@ -592,7 +592,7 @@ test("a step held by someone else reads With <name>, with no actions", async () 
 });
 
 test("a step barred by separation of duties reads its reason, with no actions", async () => {
-  const reason = "You submitted this or approved an earlier step; someone else must approve";
+  const reason = "You filled in, helped with or corrected this, or approved an earlier step; someone else must approve";
   drawPage(tasksPage, {
     path: open,
     routes: {

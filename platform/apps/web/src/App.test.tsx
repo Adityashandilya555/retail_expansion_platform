@@ -2258,7 +2258,7 @@ test("issue 423: Give to a person sends the steps with a reason and names the on
     "GET /app/admin/attention": () => json([]),
     "GET /app/admin/attention/unreachable": () => json([LEGAL_L2]),
     "POST /app/admin/attention/unreachable/give": () =>
-      json({ done: ["t1"], refused: [{ task_id: "t2", reason: "Priya submitted this or approved an earlier step; someone else must approve" }] }),
+      json({ done: ["t1"], refused: [{ task_id: "t2", reason: "Priya filled in, helped with or corrected this, or approved an earlier step; someone else must approve" }] }),
   });
   renderAt("/app/admin/attention");
   const user = userEvent.setup();

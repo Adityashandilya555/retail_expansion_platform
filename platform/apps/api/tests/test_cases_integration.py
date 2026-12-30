@@ -907,6 +907,63 @@ def test_correct_rent_after_bd_submits(world: World) -> None:
     ]
 
 
+def test_who_helped_or_corrected_did_the_work_too(world: World) -> None:
+    """Issue 692: a colleague counts when an answer of theirs was sent, a correction when someone
+    at the client made it to a value of the submission after it was sent."""
+    code = world.codes["A"]
+    ((case, task, sent),) = vault_sql(
+        "pilot",
+        "select s.case_id, s.operaton_task_id, s.values from app.submissions s"
+        " join app.cases c on c.id = s.case_id"
+        " where c.code = %s and s.task_def_key = 'bd_site_details'",
+        code,
+    )
+    used, unused, asked, before, ours, other, fixed = (uuid.uuid4() for _ in range(7))
+
+    def also() -> set[uuid.UUID]:
+        async def go() -> list[dict[str, Any]]:
+            async with Stack() as stack:
+                return await tasks.decisions(await stack.ctx(world.slug), case)
+
+        (details,) = [d for d in asyncio.run(go()) if d["task_def_key"] == "bd_site_details"]
+        return set(details["also"])
+
+    was = also()  # the correction above
+    rent = {"monthly_rent": sent["monthly_rent"]}
+    for who, values, done in (
+        (used, rent, True),
+        (unused, {"monthly_rent": -1, "nowhere": None}, True),
+        (asked, rent, False),
+    ):
+        vault_sql(
+            "pilot",
+            "insert into app.task_delegations (case_id, operaton_task_id, task_def_key, owner,"
+            " delegate, by_user, kind, values, resolved_at) values (%s, %s, 'bd_site_details',"
+            " %s, %s, %s, 'ask', %s::jsonb, case when %s then now() end)",
+            case, task, who, who, who, json.dumps(values), done,
+        )  # fmt: skip
+    for who, field, kind, at in (
+        (before, "monthly_rent", "client", "-infinity"),
+        (ours, "monthly_rent", "owner", "now"),
+        (other, "nowhere", "client", "now"),
+        (fixed, "monthly_rent", "client", "now"),
+    ):
+        vault_sql(
+            "pilot",
+            "insert into app.value_corrections (case_id, field, reason, by_user, by_kind, at)"
+            " values (%s, %s, 'issue 692', %s, %s, %s::timestamptz)",
+            case, field, who, kind, at,
+        )  # fmt: skip
+    try:
+        assert also() - was == {used, fixed}
+    finally:
+        vault_sql("pilot", "delete from app.value_corrections where reason = 'issue 692'")
+        made = [str(u) for u in (used, unused, asked)]
+        vault_sql(
+            "pilot", "delete from app.task_delegations where delegate = any(%s::uuid[])", made
+        )
+
+
 def test_a_stuck_case_is_listed_and_a_retry_moves_it_on(world: World) -> None:
     """#261, #245: a stage whose start fails for good is in "needs attention", with the engine's
     reason for the owner only. Retried too early it is back in the list; once the cause is fixed,
