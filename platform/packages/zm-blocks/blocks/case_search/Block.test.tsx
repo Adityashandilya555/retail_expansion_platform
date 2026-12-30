@@ -2,9 +2,9 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expectNoAxeViolations } from "@zm/ui/test";
 import { expect, test } from "vitest";
-import type { UiPage } from "../../src";
-import { problem, sampleCases, startableUi } from "../../src/test";
-import { drawPage, location } from "../../src/test/render";
+import type { AppUi, UiPage } from "../../src";
+import { problem, sampleCases, sampleUi, startableUi } from "../../src/test";
+import { back, drawPage, follow, location } from "../../src/test/render";
 import type { CaseRow } from "../../src/cases";
 
 const page = (props: Record<string, unknown>): UiPage => ({ key: "find", layout: "standard", regions: { main: [{ block: "case_search", props }] } });
@@ -74,4 +74,89 @@ test("nobody else gets the button, and a failed load can be tried again", async 
   expect(screen.queryByRole("button", { name: "New Site" })).toBeNull();
   drawPage(page({ layout: "one_line", filters: ["city"] }), { routes: { "GET /app/cases": () => problem(500) } });
   expect(await screen.findByRole("button", { name: "Retry" })).toBeDefined();
+});
+
+// --- issue 734: what is picked is in the address ---------------------------------------------------
+
+const rail = { layout: "filter_rail", filters: ["stage", "city", "status"] };
+const bar = () => screen.findByRole("combobox", { name: "Search the sites" });
+
+test("words and filters are in the address, by a stage's key; a link, or Back from a site, brings them back", async () => {
+  drawPage(page(rail), { path: "/app/find?note=1", routes });
+  await waitFor(() => expect(titles()).toHaveLength(4));
+  await userEvent.click(chip("Design"));
+  await userEvent.click(chip("Mumbai"));
+  await waitFor(() => expect(location()).toBe("/app/find?note=1&stage=design&f_city=Mumbai"));
+  await userEvent.type(await bar(), "bandra");
+  await waitFor(() => expect(location()).toBe("/app/find?note=1&stage=design&f_city=Mumbai&q=bandra"));
+  await userEvent.click(screen.getByRole("link", { name: "Open MX-0002" }));
+  await waitFor(() => expect(location()).toBe("/app/cases/MX-0002"));
+  back();
+  await waitFor(() => expect(titles()).toEqual(["Bandra West"]));
+  expect(await bar()).toHaveProperty("value", "bandra");
+  await userEvent.click(screen.getByRole("button", { name: "Clear" }));
+  await waitFor(() => expect(location()).toBe("/app/find?note=1"));
+  expect(titles()).toHaveLength(4);
+});
+
+test("a link followed while the page is open is read again; typing goes on where it was", async () => {
+  drawPage(page(rail), { path: "/app/find?q=koram", routes });
+  await waitFor(() => expect(titles()).toEqual(["Koramangala"]));
+  follow("/app/find?state=completed");
+  await waitFor(() => expect(titles()).toEqual(["Juhu"]));
+  expect(await bar()).toHaveProperty("value", "");
+  await userEvent.type(await bar(), "ju");
+  await waitFor(() => expect(location()).toBe("/app/find?state=completed&q=ju"));
+  await userEvent.type(await bar(), "hu");
+  await waitFor(() => expect(location()).toBe("/app/find?state=completed&q=juhu"));
+  expect(await bar()).toHaveProperty("value", "juhu");
+});
+
+test("two stages with one short name are two filters", async () => {
+  const [flow] = sampleUi.flows;
+  if (!flow) throw new Error("the fixtures have a flow");
+  const same = { ...sampleUi, flows: [{ ...flow, stages: flow.stages.map((s) => (s.key === "legal" || s.key === "design" ? { ...s, short: "Check" } : s)) }] } as AppUi;
+  drawPage(page(rail), { path: "/app/find?stage=legal", routes, ui: same });
+  await waitFor(() => expect(titles()).toEqual(["Indiranagar"])); // not Bandra West, in Design
+});
+
+const strip = { block: "kpi_strip", props: { tiles: [{ kind: "in_stage", stage: "design", label: "On the board" }, { kind: "kpi", kpi: "late" }, { kind: "done" }] } };
+const LATE = { key: "late", label: "Late", type: "overdue", unit: "count", field_unit: null, flow: "store_launch", value: 3, previous: null, series: [], stages: [], groups: [], scope: "client", scopes: ["client"], departments: [], definition: "", cases: ["MX-0001", "MX-0003"], others: 1 };
+const withStrip = (props: Record<string, unknown> = rail): UiPage => ({ key: "find", layout: "standard", regions: { hero: [strip], main: [{ block: "case_search", props }] } });
+const counted = { ...routes, "GET /app/kpis": () => [LATE] };
+
+test("a number pressed filters the search: a chip says which, the filters narrow it, and Back undoes the press", async () => {
+  drawPage(withStrip(), { path: "/app/find", routes: counted });
+  await waitFor(() => expect(titles()).toHaveLength(4));
+  await userEvent.click(await screen.findByRole("button", { name: /On the board/, pressed: false }));
+  await waitFor(() => expect(titles()).toEqual(["Indiranagar", "Bandra West"]));
+  expect(location()).toBe("/app/find?kpi=in_stage.design");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await userEvent.click(chip("Mumbai"));
+  await waitFor(() => expect(titles()).toEqual(["Bandra West"]));
+  await userEvent.click(screen.getByRole("button", { name: "Remove On the board" }));
+  await waitFor(() => expect(titles()).toEqual(["Bandra West", "Juhu"]));
+  back();
+  await waitFor(() => expect(titles()).toEqual(["Bandra West"]));
+  back();
+  await waitFor(() => expect(titles()).toHaveLength(4));
+  await expectNoAxeViolations(document.body);
+});
+
+test("a KPI pressed lists the sites it counts, and says how many aren't here", async () => {
+  drawPage(withStrip(), { path: "/app/find?kpi=kpi.late", routes: counted });
+  await waitFor(() => expect(titles()).toEqual(["Indiranagar", "Koramangala"]));
+  expect(screen.getByRole("button", { name: "Remove Late" })).toBeDefined();
+  expect(screen.getByText("1 more site is counted, but isn't in this list.")).toBeDefined();
+});
+
+test("a number counts within the search's `stages`, and lists as many", async () => {
+  drawPage(withStrip({ ...rail, stages: ["design"] }), { path: "/app/find", routes: counted });
+  await waitFor(() => expect(titles()).toEqual(["Indiranagar", "Bandra West"]));
+  const done = screen.getByRole("button", { name: /Completed/, pressed: false });
+  const n = Number(/\d+/.exec(done.textContent ?? "")?.[0]);
+  expect(n).toBe(1);
+  await userEvent.click(done);
+  await waitFor(() => expect(location()).toBe("/app/find?kpi=done"));
+  await waitFor(() => expect(titles()).toHaveLength(n));
 });

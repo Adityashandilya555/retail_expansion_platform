@@ -50,7 +50,7 @@ function ScopeSwitch({ kpis, view, onChange }: { kpis: KpiValue[] | undefined; v
 }
 
 /** kpi_strip v1 (S2-29, #94): counts over a flow's cases (within the `stages` of the page's
- * case_table over that flow); a tile picks (or clears) `?kpi=`, which filters that table to the
+ * case_table or case_search over that flow); a tile picks (or clears) `?kpi=`, which filters that list to the
  * cases the tile counts; without one it opens them. A `kpi` tile shows one of the release's KPIs (S3-41) and lists the cases it counts the same
  * way (issue 458), unless it counts days or the page has no such table; one the user may not see (its `visible_to`)
  * shows no tile. `view: cards` (v2, S3-40): the same figures, filtering nothing: a card opens the cases behind its figure. `title` (v3, issue 459) names the group. A tile's `card` (v4) draws it as one of the design library's. */
@@ -83,7 +83,7 @@ export function KpiStrip({ props, ui, page }: BlockProps) {
       if (key === p.get("kpi")) p.delete("kpi");
       else p.set("kpi", key);
     };
-    picks.change([{ list, edit }]);
+    picks.change([{ list, edit }], true); // a step of its own: Back returns to the list as it was (issue 734)
   };
   const switchView = (to: KpiView) => {
     setView(to);

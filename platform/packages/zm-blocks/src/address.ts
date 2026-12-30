@@ -3,23 +3,20 @@
 // flow before them (`?vendor.stage=kyc`, a second list of the same flow `?vendor.2.stage=kyc`). Blocks ask here; none
 // reads the address itself.
 import { useSearchParams } from "react-router";
-import { flowOf } from "./cases";
+import { flowOf, listBlocks } from "./cases";
 import type { AppUi, UiPage } from "./registry";
 
 type List = { props: unknown; flow: string | undefined; prefix: string };
 
-/** The page's lists that keep picks (`case_table`), in the page's order. */
+/** The page's lists that keep picks: its tables, then its search. */
 function listsOf(page: UiPage, ui: AppUi): List[] {
   const seen = new Map<string | undefined, number>();
-  return Object.values(page.regions ?? {})
-    .flat()
-    .filter((ref) => ref.block === "case_table")
-    .map((ref, i) => {
-      const flow = flowOf(ui, (ref.props as { flow?: string } | undefined)?.flow)?.key;
-      const n = (seen.get(flow) ?? 0) + 1;
-      seen.set(flow, n);
-      return { props: ref.props, flow, prefix: i === 0 ? "" : n === 1 ? `${flow}.` : `${flow}.${n}.` };
-    });
+  return listBlocks(page).map((ref, i) => {
+    const flow = flowOf(ui, (ref.props as { flow?: string } | undefined)?.flow)?.key;
+    const n = (seen.get(flow) ?? 0) + 1;
+    seen.set(flow, n);
+    return { props: ref.props, flow, prefix: i === 0 ? "" : n === 1 ? `${flow}.` : `${flow}.${n}.` };
+  });
 }
 
 /** What the list drawn with `props` puts before its names. */
@@ -44,19 +41,19 @@ export function picksIn(params: URLSearchParams, prefix: string) {
 export type Picks = ReturnType<typeof picksIn>;
 
 /** Reads the lists' picks (`of`), and changes one list's, or several at once (two changes in a row would each start from
- * the same address), leaving everything else in it. */
+ * the same address), leaving everything else in it. `step`: Back undoes it. */
 export function usePicks() {
   const [params, setParams] = useSearchParams();
   return {
     of: (prefix: string): Pick<Picks, "get" | "getAll"> => picksIn(params, prefix),
-    change: (edits: { list: string; edit: (picks: Picks) => void }[]) =>
+    change: (edits: { list: string; edit: (picks: Picks) => void }[], step = false) =>
       edits.length > 0 &&
       setParams(
         (p) => {
           for (const { list, edit } of edits) edit(picksIn(p, list));
           return p;
         },
-        { replace: true },
+        { replace: !step },
       ),
   };
 }

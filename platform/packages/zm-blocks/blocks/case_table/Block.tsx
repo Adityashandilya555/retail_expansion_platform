@@ -3,6 +3,8 @@ import { CountPill, DataTable, Num, StageTracker, StatusPill, type Column } from
 import { lazy, Suspense, useState } from "react";
 import { useNavigate } from "react-router";
 import {
+  filterParam,
+  filterValue,
   CaseCode,
   ageStage,
   CaseStatus,
@@ -54,15 +56,6 @@ type Props = {
   filters?: string[];
   status_of?: string;
 };
-
-/** What a `filters` dropdown (v4, issue 256) matches a case's field by: a lookup's pick by its id,
- * anything else by its text; null for no answer. */
-function filterValue(value: unknown): string | null {
-  if (value === null || value === undefined || value === "") return null;
-  if (typeof value === "object" && "id" in value && typeof value.id === "string") return value.id;
-  return typeof value === "string" || typeof value === "number" || typeof value === "boolean" ? String(value) : JSON.stringify(value);
-}
-const filterParam = (key: string) => `f_${key}`;
 
 /** The filters of the `holders` column (issue 460): `?department=<key>` and `?holder=<user id>`, or `none` for a step
  * nobody has taken. Both read the same step: Design and Not taken lists the cases with an untaken Design step. */

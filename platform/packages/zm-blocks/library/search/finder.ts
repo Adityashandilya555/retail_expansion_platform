@@ -2,10 +2,10 @@
 // tables below it all read the same one, so a filter chosen anywhere filters everything.
 import { formatNum } from "@zm/ui";
 import { useMemo, useState } from "react";
-import { isHidden, shortName, stagesOf, startFieldText, STATUS, type CaseRow, type FlowOf } from "../../src/cases";
+import { filterValue, isHidden, shortName, stagesOf, startFieldText, STATUS, type CaseRow, type FlowOf } from "../../src/cases";
 import { cityOf } from "../photos/photos";
 
-export type ChoiceField = { key: string; label: string; kind: "choice"; options: string[]; /** Its options are cities: they can show photos. */ place?: boolean };
+export type ChoiceField = { key: string; label: string; kind: "choice"; options: string[]; /** Its options are cities: they can show photos. */ place?: boolean; /** What each option is kept as, in a link: a stage's key, a choice's id. */ ids?: Map<string, string> };
 export type NumberField = { key: string; label: string; kind: "number"; min: number; max: number; step: number; format?: { currency?: boolean; decimals?: number; compact?: boolean }; unit?: string };
 export type SearchField = ChoiceField | NumberField;
 export type SearchRow = { key: string; title: string; note?: string; side?: string; city?: string; /** Everything its words can match, in lower case. */ words: string; /** A list: it counts under each (a case in two stages at once). */ values: Record<string, string | number | string[] | undefined> };
@@ -50,6 +50,10 @@ export const sayNumber = (f: NumberField, n: number) => `${formatNum(n, f.format
 
 export function useFinder(source: SearchSource, start: SearchState = NOTHING_PICKED) {
   const [state, setState] = useState(start);
+  return useFinderOf(source, state, setState);
+}
+/** A finder whose state is kept elsewhere: `case_search` keeps it in the page's address. */
+export function useFinderOf(source: SearchSource, state: SearchState, setState: (next: (was: SearchState) => SearchState) => void) {
   return useMemo(() => {
     const change = (next: Partial<SearchState>) => setState((s) => ({ ...s, ...next }));
     const put = (key: string, value: string | undefined) => setState((s) => ({ ...s, picked: { ...s.picked, [key]: value } }));
@@ -64,9 +68,9 @@ export function useFinder(source: SearchSource, start: SearchState = NOTHING_PIC
       take: (key: string, value: string) => setState((s) => ({ ...s, words: "", picked: { ...s.picked, [key]: value } })),
       range: (key: string, value: [number, number] | undefined) => setState((s) => ({ ...s, ranges: { ...s.ranges, [key]: value } })),
       drop: (key: string) => setState((s) => ({ ...s, picked: { ...s.picked, [key]: undefined }, ranges: { ...s.ranges, [key]: undefined } })),
-      clear: () => setState(NOTHING_PICKED),
+      clear: () => setState(() => NOTHING_PICKED),
     };
-  }, [source, state]);
+  }, [source, state, setState]);
 }
 export type Finder = ReturnType<typeof useFinder>;
 
@@ -80,8 +84,15 @@ function stepOf(span: number): number {
 /** A flow's cases as something to search: by stage, status and the fields named (start and step fields; a number becomes a
  * range). A value the person may not see is neither found nor counted. */
 export function casesSource(rows: CaseRow[], flow: NonNullable<FlowOf>, fields: string[] = []): SearchSource {
+  // two stages may share a short name: then each goes by its full one, and by its key when that is shared too (issue 734)
+  const named = new Map<string, string>();
+  for (const s of flow.stages) {
+    const alone = (name: (key: string) => string) => flow.stages.filter((x) => name(x.key) === name(s.key)).length === 1;
+    const full = (key: string) => flow.stages.find((x) => x.key === key)?.name ?? key;
+    named.set(s.key, alone((key) => shortName(flow, key)) ? shortName(flow, s.key) : alone(full) ? s.name : `${s.name} (${s.key})`);
+  }
   // a case that is over is in no stage: its status says what became of it
-  const stages = (c: CaseRow) => (c.status === "open" ? stagesOf(c).flatMap((key) => (key ? [shortName(flow, key)] : [])) : []);
+  const stages = (c: CaseRow) => (c.status === "open" ? stagesOf(c).flatMap((key) => (key ? [named.get(key) ?? shortName(flow, key)] : [])) : []);
   const known = fields.flatMap((key) => {
     const f = [...flow.start_fields, ...(flow.step_fields ?? [])].find((x) => x.key === key);
     return f ? [f] : [];
@@ -106,7 +117,11 @@ export function casesSource(rows: CaseRow[], flow: NonNullable<FlowOf>, fields: 
     };
   });
   const options = (key: string) => [...new Set(made.flatMap((r) => (typeof r.values[key] === "string" ? [r.values[key]] : [])))] as string[];
-  const inOrder = flow.stages.map((s) => shortName(flow, s.key)).filter((s) => made.some((r) => has(r, "stage", s)));
+  const ids = (key: string) => new Map(rows.flatMap((c) => {
+    const [label, id] = [valueOf(c, key), filterValue(c.fields[key])];
+    return typeof label === "string" && id !== null ? [[id, label] as const] : [];
+  }));
+  const inOrder = [...named.values()].filter((s) => made.some((r) => has(r, "stage", s)));
   return {
     one: flow.case_label.toLowerCase(),
     many: (flow.case_label_plural ?? `${flow.case_label}s`).toLowerCase(),
@@ -122,10 +137,10 @@ export function casesSource(rows: CaseRow[], flow: NonNullable<FlowOf>, fields: 
         const all = options(f.key);
         const place = all.some((o) => cityOf(o));
         // a field that names each case ("Site name") is searched by its words, not a filter
-        return all.length > 1 && all.length < Math.max(8, rows.length * 0.6) ? [{ key: f.key, label: f.label, kind: "choice", options: [...all].sort((a, b) => a.localeCompare(b)), ...(place && { place }) }] : [];
+        return all.length > 1 && all.length < Math.max(8, rows.length * 0.6) ? [{ key: f.key, label: f.label, kind: "choice", options: [...all].sort((a, b) => a.localeCompare(b)), ids: ids(f.key), ...(place && { place }) }] : [];
       }),
-      { key: "stage", label: "Stage", kind: "choice", options: inOrder },
-      ...(options("status").length > 1 ? [{ key: "status", label: "Status", kind: "choice" as const, options: options("status") }] : []),
+      { key: "stage", label: "Stage", kind: "choice", options: inOrder, ids: named },
+      ...(options("status").length > 1 ? [{ key: "status", label: "Status", kind: "choice" as const, options: options("status"), ids: new Map(Object.entries(STATUS).map(([key, [, label]]) => [key, label])) }] : []),
     ],
   };
 }

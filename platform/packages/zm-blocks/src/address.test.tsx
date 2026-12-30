@@ -47,6 +47,8 @@ test("the first list keeps the plain names; a further one has its flow's, a seco
   expect(prefixFor(page, ui, "vendor")).toBe("vendor."); // a number acts on the first of its flow
   expect(prefixFor(pageOf([SITES]), ui, "vendor")).toBeUndefined();
   expect(prefixesOn(pageOf([VENDORS]), ui)).toEqual([""]); // alone: the links it always had
+  const search = { block: "case_search", props: { flow: "store_launch", layout: "one_line", filters: ["stage"] } };
+  expect([SITES, search].map((b) => prefixOf(pageOf([search, SITES]), ui, b.props))).toEqual(["", "store_launch.2."]); // so does a table with a search above it
 });
 
 test("a stage or tab picked in one list leaves the other, and a link holds both lists' picks", async () => {
