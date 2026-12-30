@@ -565,7 +565,8 @@ def test_an_explicit_slug_must_be_ready_too(monkeypatch, caplog) -> None:
     monkeypatch.setattr(security, "open_context", lambda *a: opened.append(a))
     assert security.rotate_service_accounts("postgresql://unused", ["pilot"], LOCAL) == ["pilot"]
     query, params = conn.queries[0]
-    assert "status = 'ready'" in query and params == {"all": False, "slugs": ["pilot"]}
+    assert "status = any(%(status)s" in query
+    assert params == {"all": False, "slugs": ["pilot"], "status": ["ready"]}
     assert opened == [] and "no ready client" in caplog.text
 
 
@@ -588,7 +589,8 @@ def test_a_client_with_a_step_that_runs_or_may_start_is_not_rotated(
 
 def test_engine_tls_goes_one_by_one_and_stops_at_the_first_failure(monkeypatch, caplog) -> None:
     ready = [(f"id-{s}", s, ENGINE) for s in ("a-local", "b", "c", "d")]
-    monkeypatch.setattr(security.psycopg, "connect", lambda *a, **k: Registry(ready=ready))
+    conn = Registry(ready=ready)
+    monkeypatch.setattr(security.psycopg, "connect", lambda *a, **k: conn)
     kept = {"id-a-local": {}, "id-b": {"supabase_ref": "x"}}
 
     def opened(_conn: Any, client_id: str, *_: Any) -> Any:
@@ -606,6 +608,8 @@ def test_engine_tls_goes_one_by_one_and_stops_at_the_first_failure(monkeypatch, 
     monkeypatch.setattr(security.railway, "engine_tls", engine_tls)
     with caplog.at_level(logging.INFO):
         assert security.engines_tls("postgresql://unused", None, LOCAL) == ["c"]
+    # a paused client's engine runs too, and Resume starts nothing anew
+    assert conn.queries[0][1]["status"] == ["ready", "revoked"]
     assert seen == ["x", "id-c"]  # not the local one, and nobody after the failure
     assert "engine-tls failed: not verified" in caplog.text
 

@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import asyncpg
+import psycopg
 import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -99,11 +100,11 @@ def test_the_ca_file_holds_valid_authorities() -> None:
     assert x509.load_pem_x509_certificate(db_tls.first_ca().encode()) == found[0]
 
 
-def other_server(tmp_path: Path) -> ssl.SSLContext:
-    """A certificate for 127.0.0.1's name that some other authority signed: itself."""
+def server_named(host: str, pem: Path) -> ssl.SSLContext:
+    """A server with a certificate for `host`, written to `pem`, that it signed itself."""
     key, name = (
         ec.generate_private_key(ec.SECP256R1()),
-        x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "localhost")]),
+        x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, host)]),
     )
     now = datetime.now(UTC)
     made = (
@@ -114,10 +115,9 @@ def other_server(tmp_path: Path) -> ssl.SSLContext:
         .serial_number(1)
         .not_valid_before(now - timedelta(days=1))
         .not_valid_after(now + timedelta(days=1))
-        .add_extension(x509.SubjectAlternativeName([x509.DNSName("localhost")]), critical=False)
+        .add_extension(x509.SubjectAlternativeName([x509.DNSName(host)]), critical=False)
         .sign(key, hashes.SHA256())
     )
-    pem = tmp_path / "server.pem"
     pem.write_bytes(
         key.private_bytes(
             serialization.Encoding.PEM,
@@ -131,17 +131,45 @@ def other_server(tmp_path: Path) -> ssl.SSLContext:
     return context
 
 
-@pytest.mark.parametrize("offers", [b"N", b"S"], ids=["no TLS", "another authority"])
-def test_a_server_that_cant_be_verified_gets_no_password(tmp_path: Path, offers: bytes) -> None:
+async def by_asyncpg(port: int) -> None:
+    _, args = db_tls.asyncpg_args(make_url(HOSTED))
+    await asyncpg.connect(host="localhost", port=port, user="u", password="p", timeout=5, **args)
+
+
+async def by_psycopg(port: int) -> None:
+    """The worker's: libpq reads its settings from the address."""
+    asked = db_tls.libpq_url(make_url(HOSTED)).query
+    url = f"host=localhost port={port} user=u password=p connect_timeout=5 gssencmode=disable"
+    await asyncio.to_thread(psycopg.connect, url, **asked)
+
+
+@pytest.mark.parametrize("connect", [by_asyncpg, by_psycopg])
+@pytest.mark.parametrize(
+    ("offers", "why"),
+    [
+        ("no TLS", "SSL|rejected"),
+        ("another authority", "certificate verify failed"),
+        ("another name", "match"),
+        ("ours", "closed|lost"),  # verified, so it goes on; this server knows nothing more
+    ],
+)
+def test_a_server_that_cant_be_verified_gets_no_password(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, offers: str, why: str, connect: Any
+) -> None:
     """A real socket: the server answers Postgres's request for TLS, and hears nothing more."""
     heard: list[bytes] = []
+    pem = tmp_path / "server.pem"
+    server_tls = server_named("other.example" if offers == "another name" else "localhost", pem)
+    if offers in ("another name", "ours"):  # an authority we trust signed it
+        monkeypatch.setattr(db_tls, "CA_FILE", pem)
+    db_tls._context.cache_clear()
 
     async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         await reader.readexactly(8)  # SSLRequest
-        writer.write(offers)
+        writer.write(b"N" if offers == "no TLS" else b"S")
         try:
-            if offers == b"S":
-                await writer.start_tls(other_server(tmp_path))
+            if offers != "no TLS":
+                await writer.start_tls(server_tls)
             heard.append(await reader.read(100))
         except (ssl.SSLError, OSError):
             pass
@@ -150,18 +178,17 @@ def test_a_server_that_cant_be_verified_gets_no_password(tmp_path: Path, offers:
 
     async def go() -> None:
         server = await asyncio.start_server(serve, "127.0.0.1", 0)
-        port = server.sockets[0].getsockname()[1]
-        _, args = db_tls.asyncpg_args(make_url(HOSTED))
-        with pytest.raises((ConnectionError, ssl.SSLCertVerificationError)) as refused:
-            await asyncpg.connect(
-                host="localhost", port=port, user="u", password="p", timeout=5, **args
-            )
-        if offers == b"S":
-            assert isinstance(refused.value, ssl.SSLCertVerificationError)
-        server.close()
+        try:
+            with pytest.raises((OSError, asyncpg.PostgresError, psycopg.Error), match=why):
+                await connect(server.sockets[0].getsockname()[1])
+        finally:
+            server.close()
 
-    asyncio.run(go())
-    assert b"".join(heard) == b""
+    try:
+        asyncio.run(go())
+    finally:
+        db_tls._context.cache_clear()
+    assert (b"".join(heard) != b"") is (offers == "ours")
 
 
 def test_every_engine_goes_through_db_tls() -> None:

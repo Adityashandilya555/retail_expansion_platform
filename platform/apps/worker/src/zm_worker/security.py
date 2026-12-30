@@ -118,18 +118,25 @@ def _each_ready(
     what: str,
     *,
     stop: bool = False,
+    paused: bool = False,
 ) -> list[str]:
-    """`act` on each client in `slugs`, or every ready one (None): it says what it did, for the
-    log. The slugs that failed; one failing doesn't stop the others, unless `stop`."""
+    """`act` on each client in `slugs`, or every ready one (None), and with `paused` the revoked
+    ones, whose engines run too: it says what it did, for the log. The slugs that failed; one
+    failing doesn't stop the others, unless `stop`."""
     failed: list[str] = []
     with (
         psycopg.connect(libpq(platform_dsn), autocommit=True) as conn,
         httpx.Client(timeout=30) as http,
     ):
         rows = conn.execute(
-            "select id, slug, operaton_url from platform.clients where status = 'ready'"
+            "select id, slug, operaton_url from platform.clients"
+            " where status = any(%(status)s::text[])"
             " and (%(all)s or slug = any(%(slugs)s::text[])) order by slug",
-            {"all": slugs is None, "slugs": slugs or []},
+            {
+                "all": slugs is None,
+                "slugs": slugs or [],
+                "status": ["ready", "revoked"] if paused else ["ready"],
+            },
         ).fetchall()
         for slug in sorted(set(slugs or []) - {row[1] for row in rows}):
             log.error("no ready client with this slug", extra={"client": slug})
@@ -178,9 +185,10 @@ def rotate_service_accounts(
 
 
 def engines_tls(platform_dsn: str, slugs: list[str] | None, settings: Settings) -> list[str]:
-    """Have each client's running engine check its database's certificate (issue 678), one client
-    after another: it restarts the engine. It stops at the first that fails, since what is wrong
-    there (the certificate, most likely) is wrong for the next one too."""
+    """Have each client's running engine check its database's certificate (issue 678), a paused
+    client's too, since Resume starts nothing anew. One client after another: it restarts the
+    engine. It stops at the first that fails, since what is wrong there (the certificate, most
+    likely) is wrong for the next one too."""
 
     def act(ctx: Context, _: str) -> str:
         if "supabase_ref" not in ctx.secrets:
@@ -189,7 +197,7 @@ def engines_tls(platform_dsn: str, slugs: list[str] | None, settings: Settings) 
             return "the engine restarted, and verifies its database"
         return "the engine verifies its database already"
 
-    return _each_ready(platform_dsn, slugs, settings, act, "engine-tls", stop=True)
+    return _each_ready(platform_dsn, slugs, settings, act, "engine-tls", stop=True, paused=True)
 
 
 # --- check-exposure ---------------------------------------------------------------------------

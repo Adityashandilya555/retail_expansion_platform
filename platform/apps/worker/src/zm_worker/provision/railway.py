@@ -272,16 +272,16 @@ def engine_tls(ctx: Context) -> bool:
                 f"\n{_log_tail(ctx)}"
             )
         ctx.sleep(POLL_SECONDS)
-    ctx.seal(deploy_pending=False)
     operaton_health(ctx)
+    ctx.seal(deploy_pending=False)  # last: a check that failed is made again by the next run
     return True
 
 
 def _log_tail(ctx: Context) -> str:
     """The newest deployment log lines that fit in LOG_CHARS, oldest first; '' if unavailable."""
     try:
-        project, env, auth = _railway(ctx.settings)
-        service = _find(ctx.http, auth, project, _service_name(ctx))
+        _, env, auth = _railway(ctx.settings)
+        service = _find(ctx.http, auth, env, _service_name(ctx))
         if service is None:
             return ""
         latest = gql(ctx.http, auth, INSTANCE, s=service, e=env)["serviceInstance"][

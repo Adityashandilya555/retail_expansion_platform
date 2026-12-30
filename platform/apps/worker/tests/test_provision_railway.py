@@ -81,7 +81,8 @@ class FakeRailway:
         self.headers.append(request.headers)
         data: Any
         if op == "environment":
-            edges = [{"node": {"serviceId": i, "serviceName": n}} for n, i in self.services.items()]
+            here = self.services if v["e"] == SETTINGS.railway_environment else {}
+            edges = [{"node": {"serviceId": i, "serviceName": n}} for n, i in here.items()]
             data = {"environment": {"serviceInstances": {"edges": edges}}}
         elif op == "project":
             both = {**self.elsewhere, **self.services}
@@ -499,6 +500,19 @@ def test_an_engine_that_cant_verify_its_database_is_said(
     with pytest.raises(RuntimeError, match=r"operaton-pilot is FAILED(.|\n)*line 39"):
         railway.engine_tls(context(rec))
     assert rec.secrets["deploy_pending"] is True  # so the next run deploys again
+
+
+@respx.mock
+def test_engine_tls_checks_again_after_a_check_that_failed(
+    fake: FakeRailway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec = running(fake)
+    with monkeypatch.context() as m:
+        m.setattr(railway, "operaton_health", lambda _ctx: (_ for _ in ()).throw(TimeoutError("")))
+        with pytest.raises(TimeoutError):
+            railway.engine_tls(context(rec))
+    assert rec.secrets["deploy_pending"] is True
+    assert railway.engine_tls(context(rec)) is True and rec.secrets["deploy_pending"] is False
 
 
 @respx.mock
