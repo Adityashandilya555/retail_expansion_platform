@@ -115,15 +115,20 @@ export function casesSource(rows: CaseRow[], flow: NonNullable<FlowOf>, fields: 
     };
   });
   const statusLabels = new Map<string, string>(Object.entries(STATUS).map(([key, [, label]]) => [key, label]));
-  const askedOption = (key: string): string[] => {
-    const id = asked.get(key);
-    return id === undefined || key === "stage" ? [] : [key === "status" ? (statusLabels.get(id) ?? id) : startFieldText(flow, key, id)];
-  };
-  const options = (key: string) => [...new Set([...askedOption(key), ...made.flatMap((r) => (typeof r.values[key] === "string" ? [r.values[key]] : []))])] as string[];
-  const ids = (key: string) => new Map([...askedOption(key).map((label) => [asked.get(key) ?? label, label] as const), ...rows.flatMap((c) => {
+  const ofCases = (key: string) => new Map(rows.flatMap((c) => {
     const [label, id] = [valueOf(c, key), filterValue(c.fields[key])];
     return typeof label === "string" && id !== null ? [[id, label] as const] : [];
-  })]);
+  }));
+  /** What each option is kept as; the one a link asks for goes by its own text when no case has it. */
+  const ids = (key: string) => {
+    const known = key === "status" ? statusLabels : ofCases(key);
+    const id = asked.get(key);
+    return id === undefined || known.has(id) ? known : new Map([...known, [id, startFieldText(flow, key, id)] as const]);
+  };
+  const options = (key: string) => {
+    const linked = ids(key).get(asked.get(key) ?? "");
+    return [...new Set([...(linked === undefined ? [] : [linked]), ...made.flatMap((r) => (typeof r.values[key] === "string" ? [r.values[key]] : []))])];
+  };
   const inOrder = [...named.values()].filter((s) => made.some((r) => has(r, "stage", s)));
   return {
     one: flow.case_label.toLowerCase(),
@@ -143,7 +148,7 @@ export function casesSource(rows: CaseRow[], flow: NonNullable<FlowOf>, fields: 
         return asked.has(f.key) || (all.length > 1 && all.length < Math.max(8, rows.length * 0.6)) ? [{ key: f.key, label: f.label, kind: "choice", options: [...all].sort((a, b) => a.localeCompare(b)), ids: ids(f.key), ...(place && { place }) }] : [];
       }),
       { key: "stage", label: "Stage", kind: "choice", options: inOrder, ids: named },
-      ...(asked.has("status") || options("status").length > 1 ? [{ key: "status", label: "Status", kind: "choice" as const, options: options("status"), ids: statusLabels }] : []),
+      ...(asked.has("status") || options("status").length > 1 ? [{ key: "status", label: "Status", kind: "choice" as const, options: options("status"), ids: ids("status") }] : []),
     ],
   };
 }

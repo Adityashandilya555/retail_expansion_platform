@@ -161,6 +161,21 @@ test("a link's filter that no site has any more still filters, shows and clears;
   await waitFor(() => expect(titles()).toHaveLength(4));
 });
 
+test("a filter picked keeps its options as they were: Yes, not its stored value too", async () => {
+  const [flow] = sampleUi.flows;
+  if (!flow) throw new Error("the fixtures have a flow");
+  const corner = { ...sampleUi, flows: [{ ...flow, start_fields: [...flow.start_fields, { key: "corner", label: "Corner site", type: "yes_no" }] }] } as AppUi;
+  const rows = SITES.map((c, i) => ({ ...c, fields: { ...c.fields, corner: i < 3 } }));
+  drawPage(page({ layout: "filter_rail", filters: ["corner"] }), { path: "/app/find", routes: { "GET /app/cases": () => rows }, ui: corner });
+  await waitFor(() => expect(titles()).toHaveLength(4));
+  const chips = () => within(screen.getByRole("group", { name: "Corner site" })).getAllByRole("button").map((b) => b.textContent);
+  const before = chips();
+  await userEvent.click(chip("Yes"));
+  await waitFor(() => expect(location()).toBe("/app/find?f_corner=true"));
+  expect(titles()).toHaveLength(3);
+  expect(chips().sort()).toEqual(before.sort());
+});
+
 test("the chip has the name its own flow's strip gives, not another flow's", async () => {
   const [flow] = sampleUi.flows;
   if (!flow) throw new Error("the fixtures have a flow");
