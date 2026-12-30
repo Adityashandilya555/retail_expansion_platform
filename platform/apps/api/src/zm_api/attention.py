@@ -53,6 +53,7 @@ from zm_api.operaton import OperatonError, time_of
 from zm_api.people import client_admin
 from zm_compiler import process_key
 from zm_compiler.compile import (
+    UNMET,
     go_flag,
     lanes_read,
     over_flag,
@@ -123,9 +124,9 @@ def where(
         key = activity.removeprefix("call_")
         return names.get(key, key), None
     # a step's own elements: its approval steps, a wait's event, timeout and follow-up, who
-    # a rule step asks, what fills its field, the timer that closes the case when it's late (a
-    # step may itself be called `data_breach`)
-    owner = re.split(r"__(?:appr_|event$|timeout$|remind$)", tasks.step_id(activity))[0]
+    # a rule step asks, what fills its field, its failed trigger (issue 548), the timer that closes
+    # the case when it's late (a step may itself be called `data_breach`)
+    owner = re.split(r"__(?:appr_|event$|timeout$|remind$|unmet$)", tasks.step_id(activity))[0]
     # its own stage first: another may have a decision with the same key (issue 492)
     near = sorted(stages, key=lambda s: not process_key.endswith(f"__{s['key']}"))
     for step in (owner, owner.removesuffix("_breach")):
@@ -133,6 +134,8 @@ def where(
             for i in (*steps_in(stage_steps(s)), *blocks_in(s["tasks"])):
                 if step in (i.get("id"), i.get("key")):
                     return s["name"], i.get("name") or step
+    if activity.startswith(UNMET) and (stage := names.get(activity.removeprefix(UNMET))):
+        return stage, None  # its trigger failed (issue 546): it never starts
     *_, before, last = ["", *process_key.split("__")]  # `<flow>__<stage>`, or `…__cleanup`
     if last == "cleanup":
         return names.get(before), "Cleanup"
@@ -446,7 +449,8 @@ STUCK = "case_stuck"
 async def announce(ctx: ClientContext) -> Counter[str]:
     """The worker's pass (issue 756): one event per cause a day, until it is gone, on its
     longest-waiting case, for the client admins' bell and mail. A cause is one step (or stage) of
-    one flow, stuck in one way, however many cases it holds up. Counts `case_stuck`."""
+    one flow, stuck in one way, however many cases it holds up; fixed and stuck again the same day,
+    it is told the next. Counts `case_stuck`."""
     counts: Counter[str] = Counter()
     causes: dict[tuple[str, ...], list[AttentionItem]] = {}
     listed = await items(ctx, engine_messages=False)
@@ -464,7 +468,10 @@ async def announce(ctx: ClientContext) -> Counter[str]:
                 continue
             first = found[0]
             # names and a count only: the reason, which can carry internals, stays on the page
-            payload = {"kind": first.kind, "stage": first.stage, "step": first.step}
+            step = first.step
+            if step and step == first._at.rpartition("/")[2]:  # the engine's id: no name was found
+                step = f"A step of {first.stage}" if first.stage else "A step"
+            payload = {"kind": first.kind, "stage": first.stage, "step": step}
             payload["cases"] = len({c.code for c in held})
             dedupe = json.dumps([STUCK, *cause, day])
             if await notifications.emit(conn, STUCK, held[0].id, dedupe, payload=payload):

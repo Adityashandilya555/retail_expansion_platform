@@ -241,6 +241,27 @@ def test_the_client_admins_hear_of_each_cause_once_a_day(monkeypatch: pytest.Mon
     assert asyncio.run(attention.announce(c)) == Counter()
 
 
+@pytest.mark.parametrize(
+    ("instance", "activity", "stage", "step"),
+    [("legal-2", "join_x", "Legal", "A step of Legal"), ("main-1", "join_x", None, "A step")],
+)
+def test_a_notice_never_shows_the_engines_own_id(
+    monkeypatch: pytest.MonkeyPatch, instance: str, activity: str, stage: str | None, step: str
+) -> None:
+    c = ctx(Engine([incident("i1", instance, activity, "09:00")]), monkeypatch)
+    c.db.begin = c.db.connect
+    sent: list[dict[str, Any]] = []
+
+    async def emit(*_: Any, payload: dict[str, Any]) -> bool:
+        sent.append(payload)
+        return True
+
+    monkeypatch.setattr(notifications, "emit", emit)
+    asyncio.run(attention.announce(c))
+    assert sent == [{"kind": "incident", "stage": stage, "step": step, "cases": 1}]
+    assert [i.step for i in listed(c, owner=True)] == [activity]  # the list still says where
+
+
 def test_every_page_of_incidents_is_read(monkeypatch: pytest.MonkeyPatch) -> None:
     many = [incident(f"i{n}", "main-1", "call_legal", "08:00") for n in range(201)]
     assert len(listed(ctx(Engine(many), monkeypatch), owner=True)) == 201
@@ -254,6 +275,9 @@ def test_every_page_of_incidents_is_read(monkeypatch: pytest.MonkeyPatch) -> Non
         ("bd_task_breach", "zm_acme__launch__bd", ("BD", "Find a site")),
         ("bd_task__appr_bd_L2_breach", "zm_acme__launch__bd", ("BD", "Find a site")),
         ("start", "zm_acme__launch__legal__cleanup", ("Legal", "Cleanup")),
+        ("bd_task__unmet", "zm_acme__launch__bd", ("BD", "Find a site")),
+        ("unmet_legal", "zm_acme__launch", ("Legal", None)),
+        ("unmet_gone", "zm_acme__launch", (None, "unmet_gone")),
         ("join_x", "zm_acme__launch__legal", ("Legal", "join_x")),
         ("join_x", "", (None, "join_x")),
     ],
