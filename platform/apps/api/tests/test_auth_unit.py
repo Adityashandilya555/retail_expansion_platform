@@ -399,22 +399,27 @@ def test_hashing_leaves_the_loop_and_the_transaction_free(
 ) -> None:
     import threading
 
-    from zm_api import auth
+    from zm_api import auth, users
 
     started, go, held = threading.Event(), threading.Event(), []
 
-    def slow(*_: object) -> bool:
+    def slow(*_: object) -> object:
         held.append(signs.open)
         started.set()
-        return go.wait(10)
+        return go.wait(10) and "hashed"
 
-    monkeypatch.setattr(auth, "_verify", slow)
+    async def synced(*_: object) -> None:
+        return None
+
+    monkeypatch.setattr(auth, hashes, slow)
+    monkeypatch.setattr(users, "sync_user", synced)
+    if "workspace_code" in body:
+        body = body | {"workspace_code": signs.pilot.workspace_code}
 
     async def both() -> tuple[int, int]:
         transport = httpx.ASGITransport(app=signs.app)
         async with httpx.AsyncClient(transport=transport, base_url="http://t") as http:
-            body = {"email": "a@zm.demo", "password": "pw"}
-            signing = asyncio.create_task(http.post("/owner/auth/login", json=body))
+            signing = asyncio.create_task(http.post(path, json=body))
             assert await asyncio.to_thread(started.wait, 10)
             other = await http.get("/healthz")  # answered while the password is being hashed
             go.set()
