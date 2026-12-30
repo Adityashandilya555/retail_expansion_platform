@@ -99,6 +99,25 @@ def workflow() -> dict[str, Any]:
             later,
         ],
     }
+    # issue 753: only Papers asks for `verdict`, and Money, open beside it, stops on a 1
+    doc["fields"]["verdict"] = {"type": "number", "label": "Verdict"}
+    row = [[{"field": "verdict"}]]
+    doc["forms"]["verdict"] = {"sections": [{"key": "v", "title": "V", "rows": row}]}
+    stops = {
+        "key": "w_no",
+        "when": {"field": "verdict", "op": "eq", "value": 1},
+        "then": {"end_stage": True},
+    }
+    papers = [step("w_check", "design", form="verdict"), step("w_file", "design")]
+    watched = {
+        **{k: v for k, v in apart.items() if k not in ("key", "name", "stages")},
+        "key": "watched",
+        "name": "Watched",
+        "stages": [
+            stage("w_papers", "design", papers),
+            {**stage("w_money", "budget", [step("w_cost", "budget")]), "watch": [stops]},
+        ],
+    }
     doc["events"] = [
         *doc.get("events", []),
         {
@@ -108,7 +127,7 @@ def workflow() -> dict[str, Any]:
             "sets": [{"field": "area", "from": "area"}],
         },
     ]
-    doc["flows"] += [apart, gated]
+    doc["flows"] += [apart, gated, watched]
     return doc
 
 
@@ -209,6 +228,27 @@ def test_two_stages_at_once(world: World, field: str, last: int) -> None:  # noq
     report = world.step("asha", code)
     assert world.submit("asha", report, {}).status_code == 200
     went_by(world, code, field, last)
+
+
+@pytest.mark.parametrize("verdict", [1, 2])
+def test_a_stages_stop_rule_hears_an_answer_only_another_stage_gives(
+    world: World,  # noqa: F811
+    verdict: int,
+) -> None:
+    """Issue 753: while Papers goes on with its next step, so its values weren't given back yet."""
+    code = start(world, "watched")
+    check = world.step("asha", code)
+    assert world.step("finn", code)["task"]["name"] == "W_Cost"
+    send(world, "asha", check, "verdict", verdict)
+
+    def names() -> set[str]:
+        return {t["name"] for t in world.get("sup", f"/app/tasks?case={code}")}
+
+    left = {"W_File"} if verdict == 1 else {"W_File", "W_Cost"}
+    assert eventually(lambda: names() == left), names()
+    case = world.get("sup", f"/app/cases/{code}")
+    money = next(s for s in case["stages"] if s["key"] == "w_money")
+    assert (case["status"], money["state"]) == ("open", "rejected" if verdict == 1 else "open")
 
 
 @pytest.mark.parametrize("lands", [True, False])
