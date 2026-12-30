@@ -10,8 +10,12 @@ const casePath = (code: string) => `/app/cases/${encodeURIComponent(code)}`;
 
 /** One case as a card (case_table `view: cards`, S3-40): its code, title, subtitle, where it is,
  * the stage strip, the page's other columns by name (`details`, issue 462), and History and Open. */
-function CaseCard({ c, flow, stages, subtitleFields, details }: { c: CaseRow; flow: Flow; stages?: string[]; subtitleFields: string[]; details: Column<CaseRow>[] }) {
+function CaseCard({ c, flow, stages, subtitleFields, details, onLeave }: { c: CaseRow; flow: Flow; stages?: string[]; subtitleFields: string[]; details: Column<CaseRow>[]; onLeave?: () => void }) {
   const navigate = useNavigate();
+  const go = (to: string) => {
+    onLeave?.();
+    void navigate(to);
+  };
   const subtitle = subtitleFields
     .filter((key) => isHidden(c, key) || (c.fields[key] !== null && c.fields[key] !== undefined && c.fields[key] !== ""))
     .map((key) => (isHidden(c, key) ? `${fieldOf(flow, key)?.label ?? key}: Hidden` : startFieldText(flow, key, c.fields[key])))
@@ -77,10 +81,10 @@ function CaseCard({ c, flow, stages, subtitleFields, details }: { c: CaseRow; fl
           </Stack>
         )}
         <Group justify="flex-end" gap="xs">
-          <Button size="xs" variant="subtle" onClick={() => navigate(`${casePath(c.code)}?tab=activity`)} aria-label={`History of ${c.code}`}>
+          <Button size="xs" variant="subtle" onClick={() => go(`${casePath(c.code)}?tab=activity`)} aria-label={`History of ${c.code}`}>
             History
           </Button>
-          <Button size="xs" variant="light" onClick={() => navigate(casePath(c.code))} aria-label={`Open ${c.code}`}>
+          <Button size="xs" variant="light" onClick={() => go(casePath(c.code))} aria-label={`Open ${c.code}`}>
             Open
           </Button>
         </Group>
@@ -102,6 +106,7 @@ export function CaseCards({
   error,
   onRetry,
   emptyText,
+  onLeave,
 }: {
   rows: CaseRow[];
   flow: Flow;
@@ -114,6 +119,8 @@ export function CaseCards({
   error: string | null;
   onRetry: () => void;
   emptyText: string;
+  /** Before a card opens its case. */
+  onLeave?: () => void;
 }) {
   const [sort, setSort] = useState<Sort>(null);
   if (error) return <Failed message={error} onRetry={onRetry} />;
@@ -144,7 +151,7 @@ export function CaseCards({
       </Group>
       <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="sm">
         {sortRows(rows, columns, sort).map((c) => (
-          <CaseCard key={c.code} c={c} flow={flow} stages={stages} subtitleFields={subtitleFields} details={details} />
+          <CaseCard key={c.code} c={c} flow={flow} stages={stages} subtitleFields={subtitleFields} details={details} onLeave={onLeave} />
         ))}
       </SimpleGrid>
     </Stack>

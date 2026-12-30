@@ -4,7 +4,7 @@
 // `status` is the business status there) and a range, `f_<field>=<from>..<to>`.
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { SearchSource, SearchState } from "../library/search/finder";
-import { usePicks, type Picks } from "./address";
+import { late, usePicks, type Late, type Picks } from "./address";
 import { filterParam } from "./cases";
 
 export const NOTHING_PICKED: SearchState = { words: "", picked: {}, ranges: {} };
@@ -64,11 +64,13 @@ export function useKept(prefix: string, source: Pick<SearchSource, "fields">): [
   useEffect(() => {
     now.current = { state, picks, key, source };
   });
-  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const waiting = useRef<() => void>(undefined);
+  const waits = useRef<{ typed: Late; timer?: ReturnType<typeof setTimeout> }>(undefined);
+  const forget = useCallback(() => {
+    clearTimeout(waits.current?.timer);
+    if (waits.current) late.delete(waits.current.typed);
+  }, []);
   const save = useCallback(() => {
-    clearTimeout(timer.current);
-    waiting.current?.();
+    if (waits.current && late.has(waits.current.typed)) now.current.picks.change([]);
   }, []);
   useEffect(() => {
     // before the link is followed: after it, the address is another page's
@@ -76,31 +78,34 @@ export function useKept(prefix: string, source: Pick<SearchSource, "fields">): [
     document.addEventListener("click", leaving, true);
     return () => {
       document.removeEventListener("click", leaving, true);
-      clearTimeout(timer.current);
+      forget();
     };
-  }, [save]);
+  }, [save, forget]);
   const change = useCallback(
     (next: (was: SearchState) => SearchState) => {
       const was = now.current.state;
       const to = next(was);
       now.current.state = to;
       setState(to);
-      clearTimeout(timer.current);
-      const write = () => {
-        waiting.current = undefined;
-        if (now.current.state !== to) return; // a link or Back came in between: it says otherwise
-        const kept = written(to, now.current.source);
-        const as = JSON.stringify(kept);
-        if (as === now.current.key) return;
-        setWrote(as);
-        now.current.picks.change([{ list: prefix, edit: (p) => kept.forEach(([name, value]) => (value === null ? p.delete(name) : p.set(name, value))) }]);
+      forget();
+      const typed: Late = {
+        list: prefix,
+        edit: (p) => written(to, now.current.source).forEach(([name, value]) => (value === null ? p.delete(name) : p.set(name, value))),
+        take: () => {
+          clearTimeout(waits.current?.timer);
+          if (now.current.state !== to) return false; // a link or Back came in between: it says otherwise
+          const as = JSON.stringify(written(to, now.current.source));
+          if (as === now.current.key) return false;
+          setWrote(as);
+          return true;
+        },
       };
-      if (to.picked === was.picked && to !== NOTHING_PICKED) {
-        waiting.current = write;
-        timer.current = setTimeout(write, PAUSE);
-      } else write();
+      late.add(typed);
+      waits.current = { typed };
+      if (to.picked === was.picked && to !== NOTHING_PICKED) waits.current.timer = setTimeout(save, PAUSE);
+      else save();
     },
-    [prefix],
+    [prefix, save, forget],
   );
   return [state, change, save];
 }

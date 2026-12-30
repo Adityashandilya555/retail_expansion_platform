@@ -229,6 +229,22 @@ test("a second KPI pressed waits for its own answer, not every site meanwhile", 
   await waitFor(() => expect(titles()).toEqual(["Bandra West"]));
 });
 
+test.each([["a KPI, whose answer takes a while", /Late/, "kpi.late", ["Koramangala"]], ["a count, with a stage picked", /On the board/, "in_stage.design", []]])("words typed right before pressing %s stay, also after Back", async (_, tile, kpi, left) => {
+  const slowly = { ...routes, "GET /app/kpis": async () => (await new Promise((done) => setTimeout(done, 50)), [LATE]) };
+  drawPage(withStrip(), { path: "/app/find?stage=bd_qualification", routes: slowly });
+  const press = await screen.findByRole("button", { name: tile, pressed: false });
+  await waitFor(() => expect(titles()).toEqual(["Koramangala"]));
+  fireEvent.change(await bar(), { target: { value: "koram" } });
+  fireEvent.click(press); // at once: the pause isn't over
+  await waitFor(() => expect(location()).toMatch(new RegExp(`kpi=${kpi}`)));
+  await longer();
+  expect(new URLSearchParams(location()?.split("?")[1]).get("q")).toBe("koram");
+  expect(await bar()).toHaveProperty("value", "koram");
+  expect(titles()).toEqual(left);
+  back();
+  await waitFor(() => expect(location()).toBe("/app/find?stage=bd_qualification&q=koram"));
+});
+
 test("a number pressed takes over from open or finished", async () => {
   drawPage(withStrip(), { path: "/app/find?state=completed", routes: counted });
   await waitFor(() => expect(titles()).toEqual(["Juhu"]));

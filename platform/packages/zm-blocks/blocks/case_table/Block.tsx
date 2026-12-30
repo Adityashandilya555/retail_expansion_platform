@@ -376,6 +376,7 @@ export function CaseTable({ props, ui, page }: BlockProps) {
             error={error}
             onRetry={retry}
             emptyText={emptyText}
+            onLeave={keep}
           />
         </Suspense>
       ) : (

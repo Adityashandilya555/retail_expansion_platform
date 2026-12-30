@@ -40,20 +40,31 @@ export function picksIn(params: URLSearchParams, prefix: string) {
 }
 export type Picks = ReturnType<typeof picksIn>;
 
+type Edit = { list: string; edit: (picks: Picks) => void };
+/** What was typed and waits for a pause (`kept.ts`). The next change of the address takes it along, whichever list or number
+ * makes it, or that change would be read as the newer word and the typing lost. `take`: false when it is out of date. */
+export type Late = Edit & { take: () => boolean };
+export const late = new Set<Late>();
+
 /** Reads the lists' picks (`of`), and changes one list's, or several at once (two changes in a row would each start from
  * the same address), leaving everything else in it. `step`: Back undoes it. */
 export function usePicks() {
   const [params, setParams] = useSearchParams();
   return {
     of: (prefix: string): Pick<Picks, "get" | "getAll"> => picksIn(params, prefix),
-    change: (edits: { list: string; edit: (picks: Picks) => void }[], step = false) =>
-      edits.length > 0 &&
-      setParams(
-        (p) => {
-          for (const { list, edit } of edits) edit(picksIn(p, list));
-          return p;
-        },
-        { replace: !step },
-      ),
+    change: (edits: Edit[], step = false) => {
+      const typed = [...late].filter((l) => l.take());
+      late.clear();
+      const write = (all: Edit[], replace: boolean) =>
+        setParams(
+          (p) => {
+            for (const { list, edit } of all) edit(picksIn(p, list));
+            return p;
+          },
+          { replace },
+        );
+      if (typed.length > 0 && (step || edits.length === 0)) write(typed, true); // so Back has the words too
+      if (edits.length > 0) write([...typed, ...edits], !step);
+    },
   };
 }
