@@ -346,19 +346,26 @@ async def _give_back(ctx: ClientContext, s: Stuck) -> bool:
     try:
         async with handovers.handing(ctx, s.case.id, [task_id]) as conn:
             await handovers.refuse_if_moved(ctx, s.task)
-            await ctx.operaton.hand(task_id, None)
-            async with conn.begin():
-                await reassign.record(
-                    conn,
-                    s,  # type: ignore[arg-type]  # its case is all it reads
-                    s.task["taskDefinitionKey"],
-                    task_id,
-                    await hooks._system_user(conn),
-                    from_user=tasks._person_uuid(reassign._holder(s.task)),
-                    kind="unclaim",
-                    reason=WHY_BACK,
-                    to_group=",".join(s.groups) or None,
-                )
+            try:
+                await ctx.operaton.hand(task_id, None)
+                async with conn.begin():
+                    await reassign.record(
+                        conn,
+                        s,  # type: ignore[arg-type]  # its case is all it reads
+                        s.task["taskDefinitionKey"],
+                        task_id,
+                        await hooks._system_user(conn),
+                        from_user=tasks._person_uuid(reassign._holder(s.task)),
+                        kind="unclaim",
+                        reason=WHY_BACK,
+                        to_group=",".join(s.groups) or None,
+                    )
+            except BaseException:  # theirs again, or no later pass would find it to write this
+                try:
+                    await ctx.operaton.restore_holder(s.task)
+                except Exception:
+                    _log.exception("couldn't give task %s back to its holder", task_id)
+                raise
     except ApiError as e:  # submitted or handed on meanwhile; the next pass reads it again
         _log.warning("a step wasn't given back: %r", e, extra={"client": ctx.client.slug})
         return False

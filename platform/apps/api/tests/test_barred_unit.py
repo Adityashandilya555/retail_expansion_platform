@@ -71,6 +71,9 @@ class Engine:
     async def hand(self, _id: str, user: str | None) -> None:
         self.task["assignee"] = user
 
+    async def restore_holder(self, task: dict[str, Any]) -> None:
+        self.task["assignee"] = task["assignee"]
+
 
 class World:
     """One case at the approval of what Sam submitted, by BD L2: Sam alone, unless `people` says
@@ -263,6 +266,17 @@ def test_a_holder_who_became_barred_gives_the_step_back_to_the_others(
     assert w.passed() == {} and w.task["assignee"] == str(SAM)  # its case is on hold
     del w.task["suspended"]
     read = dict(w.task)
+    record = reassign.record
+
+    async def fails(*_: Any, **__: Any) -> None:
+        assert w.task["assignee"] is None
+        raise RuntimeError("the database went away")
+
+    monkeypatch.setattr(reassign, "record", fails)
+    with pytest.raises(RuntimeError):
+        w.passed()
+    assert w.task["assignee"] == str(SAM)  # his again, so the next pass tries again
+    monkeypatch.setattr(reassign, "record", record)
     assert w.passed() == {"given_back": 1}
     assert w.task["assignee"] is None and w.engine.groups == ["bd__L2"]
     [row] = w.recorded
