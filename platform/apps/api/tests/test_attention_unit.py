@@ -4,15 +4,16 @@ engine's own half (a failed start, its incident, the retry) is in test_cases_int
 import asyncio
 import json
 import uuid
+from collections import Counter
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
 import httpx
 import pytest
 
-from zm_api import attention, connections, hooks, one_value, reassign, tasks
+from zm_api import attention, connections, hooks, notifications, one_value, reassign, tasks
 from zm_api.errors import Conflict, FormInvalid, NotFound
 from zm_api.operaton import OperatonClient
 
@@ -203,6 +204,36 @@ def test_a_process_with_no_case_shows_to_the_owner_only(monkeypatch: pytest.Monk
     ((code, flow, step),) = [(i.case_code, i.flow, i.step) for i in listed(c, owner=True)]
     assert (code, flow, step) == ("start-9", None, "call_bd")
     assert listed(c, owner=False) == []
+
+
+def test_the_client_admins_hear_of_each_cause_once_a_day(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Issue 756: two cases stuck at one step are one notice; the engine's reason is in none."""
+    engine = Engine(
+        [
+            incident("i1", "legal-2", "create_vendor", "09:00", incidentMessage="token=abc"),
+            incident("i2", "main-1", "create_vendor", "10:00"),
+            incident("i3", "main-1", "call_legal", "11:00"),
+            incident("i4", "lost", "call_bd", "08:00"),  # no case is recorded: the owner's only
+        ]
+    )
+    c = ctx(engine, monkeypatch)
+    c.db.begin = c.db.connect
+    sent: dict[str, dict[str, Any]] = {}
+
+    async def emit(_conn: Any, kind: str, case_id: Any, dedupe: str, **more: Any) -> bool:
+        new = dedupe not in sent
+        sent.setdefault(dedupe, {"kind": kind, **more["payload"]})
+        return new
+
+    monkeypatch.setattr(notifications, "emit", emit)
+    assert asyncio.run(attention.announce(c)) == Counter({attention.STUCK: 2})
+    assert asyncio.run(attention.announce(c)) == Counter()  # the same day: nothing new
+    day = datetime.now(UTC).date().isoformat()
+    at = f"case_stuck:incident:launch:Legal:Create vendor:{day}"
+    assert sent[at]["cases"] == 2 and sent[at]["step"] == "Create vendor"
+    assert "token" not in str(sent)
+    engine.incidents = []
+    assert asyncio.run(attention.announce(c)) == Counter()
 
 
 def test_every_page_of_incidents_is_read(monkeypatch: pytest.MonkeyPatch) -> None:

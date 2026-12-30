@@ -16,12 +16,15 @@ listed too (issue 446, kind `unsaved`), its id the submission's: Retry saves the
 A stage whose trigger can no longer be met, or whose `run_if` doesn't hold (issue 483), waits for
 someone when its `if_not_met` says so (issue 546, kind `waiting`): Start anyway opens it. So does a
 step with a trigger of its own (issue 548).
+
+The worker tells the client's admins of what is listed, by bell and mail (`announce`, issue 756).
 """
 
 import logging
 import re
+from collections import Counter
 from collections.abc import Mapping
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
@@ -33,6 +36,7 @@ from zm_api import (
     connections,
     handovers,
     hooks,
+    notifications,
     one_value,
     reassign,
     rework,
@@ -428,6 +432,37 @@ async def items(ctx: ClientContext, *, engine_messages: bool) -> list[AttentionI
             )
         )
     return sorted(out + unsaved, key=lambda a: a.since)
+
+
+STUCK = "case_stuck"
+
+
+async def announce(ctx: ClientContext) -> Counter[str]:
+    """The worker's pass (issue 756): one event per cause a day, until it is gone, on its
+    longest-waiting case, for the client admins' bell and mail. A cause is one step (or stage) of
+    one flow, stuck in one way, however many cases it holds up. Counts `case_stuck`."""
+    counts: Counter[str] = Counter()
+    causes: dict[tuple[str, ...], list[AttentionItem]] = {}
+    for i in await items(ctx, engine_messages=False):
+        causes.setdefault((i.kind, i.flow or "", i.stage or "", i.step or ""), []).append(i)
+    if not causes:
+        return counts
+    day = datetime.now(UTC).date().isoformat()
+    async with ctx.db.connect() as conn:
+        cases = await tasks._cases_by_code(conn, {i.case_code for i in sum(causes.values(), [])})
+    async with ctx.db.begin() as conn:
+        for cause, found in causes.items():
+            held = [c for i in found if (c := cases.get(i.case_code)) and c.archived_at is None]
+            if not held:  # ended or archived since
+                continue
+            first = found[0]
+            # names and a count only: the reason, which can carry internals, stays on the page
+            payload = {"kind": first.kind, "stage": first.stage, "step": first.step}
+            payload["cases"] = len({c.code for c in held})
+            dedupe = ":".join((STUCK, *cause, day))
+            if await notifications.emit(conn, STUCK, held[0].id, dedupe, payload=payload):
+                counts[STUCK] += 1
+    return counts
 
 
 def by_hand(workflow: Mapping[str, Any], flow: str, step: str) -> list[ReceivableField] | None:
