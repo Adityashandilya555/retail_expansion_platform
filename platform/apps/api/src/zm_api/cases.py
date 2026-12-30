@@ -215,8 +215,9 @@ def stage_states(
         since = None if state == "queued" else (started or {}).get(f"m_{k}")
         began = mine[0] if mine else time_or_none(a.get("startTime") if a else since)
         ended = mine[1] if mine else time_or_none(a.get("endTime") if a else None)
-        if mine is None and state in ("done", "rejected"):
-            # over `a`'s: in a list a finished sub-flow gives all its stages its own end
+        if mine is None and state in ("done", "rejected") and (a is None or a.get("whole")):
+            # a run's own end stays: a stage that rejects the case was cut short, and `ends` has
+            # only its earlier runs
             ended = (ends or {}).get(k) or ended
         out.append(
             Stage(
@@ -1297,6 +1298,7 @@ async def list_activities(
                     "activityId": f"call_{k}",
                     "startTime": a.get("startTime"),
                     "endTime": a["endTime"],
+                    "whole": True,  # the times of the sub-flow, not the stage's own
                 }
                 for k in inside[use]
             ]

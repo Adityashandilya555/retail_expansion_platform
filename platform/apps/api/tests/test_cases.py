@@ -97,6 +97,20 @@ def test_a_stage_of_a_finished_sub_flow_keeps_its_own_end_in_a_list() -> None:
     assert [(s.state, s.ended_at) for s in found] == [("done", march), ("done", may)]
 
 
+def test_a_stage_that_rejects_the_case_ended_then_not_when_an_earlier_run_did() -> None:
+    """Issue 710: `stage_ends` leaves out runs cut short, as the one that rejects is."""
+    march, may = "2026-03-05T00:00:00.000+0000", "2026-05-20T00:00:00.000+0000"
+    runs = [call("legal", march, march), call("legal", march, may, canceled=True)]
+    found = cases.stage_states(
+        STAGES,
+        {"case_status": "rejected:legal", "m_legal": "in progress"},
+        runs,
+        ends={"legal": datetime(2026, 3, 5, tzinfo=UTC)},
+    )
+    [legal] = [s for s in found if s.key == "legal"]
+    assert (legal.state, legal.ended_at) == ("rejected", datetime(2026, 5, 20, tzinfo=UTC))
+
+
 def test_a_live_row_fills_what_a_preview_row_of_the_same_state_does() -> None:
     """Issue 710's criterion: a chart that works in the preview works on live sites."""
     draft = matrix_retail()
