@@ -1286,6 +1286,16 @@ def test_a_step_the_engine_can_not_take_shows_to_the_admin_until_it_is_sent_agai
     ((kind, step, message),) = listed(owner=False)
     assert (kind, message) == ("refused", attention.REFUSED) and step
     assert listed(owner=True) == [("refused", step, "No outgoing sequence flow of 'gw'")]
+    # sent again, and that one failed for another reason: the step is stuck as it was
+    vault_sql(
+        "pilot",
+        "insert into app.submissions (case_id, operaton_task_id, task_def_key, form_key,"
+        " release_version, values, submitted_by, idempotency_key, status, last_error)"
+        " select case_id, operaton_task_id, task_def_key, form_key, release_version, values,"
+        " submitted_by, 'broken-2', 'failed', 'the task is still open after a retried completion'"
+        " from app.submissions where idempotency_key = 'broken-1'",
+    )
+    assert [i[0] for i in listed(owner=False)] == ["refused"]
     assert world.submit("bd1", task["id"], outcome="pass").json()["status"] == "committed"
     assert listed(owner=False) == []
 

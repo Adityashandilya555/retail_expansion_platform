@@ -3871,7 +3871,8 @@ async def stuck_saves(ctx: ClientContext) -> list[Unsaved]:
 
 async def refused_submissions(ctx: ClientContext) -> list[Unsaved]:
     """Needs attention's refused submissions (issue 756), the oldest first: the last one of a step
-    that is still open. Sent again and taken, or the step gone, it is off the list by itself."""
+    that is still open. Sent again and taken (or on its way), or the step gone, it is off the list
+    by itself; not when what was sent after it failed too."""
     async with ctx.db.connect() as conn:
         rows = (
             await conn.execute(
@@ -3882,12 +3883,13 @@ async def refused_submissions(ctx: ClientContext) -> list[Unsaved]:
                     " where s.status = 'failed' and starts_with(s.last_error, :refused)"
                     " and c.archived_at is null and not exists (select 1 from app.submissions n"
                     " where n.case_id = s.case_id and n.operaton_task_id = s.operaton_task_id"
+                    " and n.status in ('pending', 'completed', 'committed')"
                     " and n.created_at > s.created_at) order by s.created_at, s.id"
                 ),
                 {"refused": REFUSED},
             )
         ).mappings()
-        found = {r["operaton_task_id"]: dict(r) for r in rows}
+        found = {r["operaton_task_id"]: dict(r) for r in rows}  # the newest of each
     if not found:
         return []
     still = {t["id"] for t in await ctx.operaton.all_tasks({"taskIdIn": list(found)})}
