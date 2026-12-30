@@ -4815,8 +4815,21 @@ def set_page(doc: Doc, a: PageIn) -> Patch:
     return _set(_ptr("apps", "pages", i), page, values)
 
 
+LISTS_FIRST_FLOW = frozenset(
+    {"case_table", "case_search", "kpi_strip", "case_chart", "trend_chart", "welcome_hero"}
+)
+"""Blocks that show the release's first flow when they name none, whatever their page is about."""
+
+
 def place_block(doc: Doc, a: NewBlock) -> Patch:
     i, page = _page(doc, a.page)
+    if (
+        a.block in LISTS_FIRST_FLOW
+        and page.get("flow")
+        and len(doc["flows"]) > 1
+        and a.props.get("flow") is None
+    ):  # issue 750: on the vendors' page a list is of vendors, and says so
+        a = a.model_copy(update={"props": {**a.props, "flow": page["flow"]}})
     placed = [*page.get("regions", {}).get(a.region, [])]
     at = len(placed) if a.index is None else a.index
     if not 0 <= at <= len(placed):

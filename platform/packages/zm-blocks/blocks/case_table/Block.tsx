@@ -1,7 +1,7 @@
 import { Chip, Group, MultiSelect, ScrollArea, Select, Stack, Tabs, Text, TextInput, VisuallyHidden } from "@mantine/core";
 import { CountPill, DataTable, Num, StageTracker, StatusPill, type Column } from "@zm/ui";
 import { lazy, Suspense, useState } from "react";
-import { useNavigate, useSearchParams } from "react-router";
+import { useNavigate } from "react-router";
 import {
   CaseCode,
   ageStage,
@@ -35,6 +35,7 @@ import {
   type CaseRow,
   type Tab,
 } from "../../src/cases";
+import { prefixOf, usePicks } from "../../src/address";
 import type { BlockProps } from "../../src/registry";
 import { StartCase } from "../../src/StartCase";
 
@@ -106,7 +107,7 @@ function sortable(flow: FlowOf, key: string, value: unknown): number | string {
  * brings the Department and Held by filters. A flow with a `priority` (issue 558) marks its urgent, high and low cases
  * and gets a Priority filter (`?priority=`). A field the user may not see reads "Hidden": the API never sent its
  * values, so nothing here can match, order or count by them. */
-export function CaseTable({ props, ui }: BlockProps) {
+export function CaseTable({ props, ui, page }: BlockProps) {
   const {
     flow: flowKey,
     columns: chosen,
@@ -119,7 +120,9 @@ export function CaseTable({ props, ui }: BlockProps) {
   } = props as Props;
   const flow = flowOf(ui, flowKey);
   const navigate = useNavigate();
-  const [params, setParams] = useSearchParams();
+  const picks = usePicks();
+  const own = prefixOf(page, ui, props); // this list's names, another list on the page has others (issue 750)
+  const params = picks.of(own);
   const [search, setSearch] = useState("");
   const cases = useCases(flow?.key, params.get("status"), true, statusOf ?? (flow?.status_from === "per_department" ? "*" : undefined));
   const all = cases.data?.rows ?? [];
@@ -220,14 +223,10 @@ export function CaseTable({ props, ui }: BlockProps) {
   const byName = (options: Map<string, string>) =>
     [...options].sort((a, b) => a[1].localeCompare(b[1])).map(([value, text]) => ({ value, label: text }));
   const pick = (param: string) => (value: string | null) =>
-    setParams(
-      (p) => {
-        if (value) p.set(param, value);
-        else p.delete(param);
-        return p;
-      },
-      { replace: true },
-    );
+    picks.change(own, (p) => {
+      if (value) p.set(param, value);
+      else p.delete(param);
+    });
   // the fields the search looks in, besides the code and the title: those the page shows, and the flow's unique fields
   // (issue 481) shown or not. The API leaves out the ones hidden from the user
   const unique = (flow.unique_fields ?? []).map((f) => f.key);
@@ -247,27 +246,19 @@ export function CaseTable({ props, ui }: BlockProps) {
       (!term || c.code.toLowerCase().includes(term) || c.title.toLowerCase().includes(term) || searched.some((key) => found(c, key))),
   );
   const pickTab = (key: string | null) =>
-    setParams(
-      (p) => {
-        // a tab takes over from a picked tile, and starts with every stage
-        p.delete("kpi");
-        p.delete("stage");
-        if (key && tabs[0] && key !== tileKey(tabs[0])) p.set("tab", key);
-        else p.delete("tab");
-        return p;
-      },
-      { replace: true },
-    );
+    picks.change(own, (p) => {
+      // a tab takes over from a picked tile, and starts with every stage
+      p.delete("kpi");
+      p.delete("stage");
+      if (key && tabs[0] && key !== tileKey(tabs[0])) p.set("tab", key);
+      else p.delete("tab");
+    });
   const pickStages = (keys: string[]) =>
-    setParams(
-      (p) => {
-        p.delete("stage");
-        p.delete("kpi"); // the stage filter takes over from a picked tile
-        for (const key of keys) p.append("stage", key);
-        return p;
-      },
-      { replace: true },
-    );
+    picks.change(own, (p) => {
+      p.delete("stage");
+      p.delete("kpi"); // the stage filter takes over from a picked tile
+      for (const key of keys) p.append("stage", key);
+    });
 
   /** Whole days in the stage the case is overdue in, else in its current stage (of this table's). */
   const daysIn = (c: CaseRow): number | null => {

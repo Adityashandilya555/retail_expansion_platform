@@ -96,7 +96,9 @@ export type Metric = {
   icon: string;
   /** The tile it draws. */
   tile: Tile | KpiTile;
-  /** A KPI over cases, not days, with a case_table on the page to list them (issue 458). */
+  /** The flow whose cases it counts: a KPI's own, else its strip's (issue 750). */
+  flow?: Flow;
+  /** Over cases, not days, with a case_table of theirs on the page to list them (issue 458). */
   lists?: boolean;
 };
 
@@ -113,7 +115,6 @@ export function useMetrics(ui: AppUi, page: UiPage, flowKey: string | undefined,
   const cases = useCases(flow?.key, undefined, tiles.some((t) => !isKpi(t)));
   const kpis = useKpis(keys, view);
   if (!flow) throw new Error("the release has no flow");
-  const noun = flow.case_label_plural.toLowerCase();
   const scope = tableStages(page, ui, flow);
   const scoped = cases.data?.rows.filter((c) => inTableScope(c, scope));
   const byKey = new Map(kpis.data?.map((k) => [k.key, k]));
@@ -124,13 +125,16 @@ export function useMetrics(ui: AppUi, page: UiPage, flowKey: string | undefined,
         const own = t.kind === "in_stage" ? flow.stages.find((s) => s.key === t.stage)?.icon : null;
         const whole = t.kind === "done" ? scoped : t.kind === "open_cases" ? undefined : scoped?.filter((c) => c.status === "open");
         const counted = scoped?.filter((c) => inTile(t, c));
-        return { tile: t, label: tileLabel(t, flow), definition: countsWhat(t, flow), codes: counted?.map((c) => c.code), value: counted?.length, of: whole?.length, plus: cases.data?.truncated, icon: own ?? tileIcon(t.kind, flow) };
+        return { tile: t, flow, lists: !!tableOf(page, ui, flow.key), label: tileLabel(t, flow), definition: countsWhat(t, flow), codes: counted?.map((c) => c.code), value: counted?.length, of: whole?.length, plus: cases.data?.truncated, icon: own ?? tileIcon(t.kind, flow) };
       }
       const k = byKey.get(t.kpi);
       // days over no case at all are no figure, not 0 days
+      const about = ui.flows.find((f) => f.key === k?.flow) ?? flow;
+      const noun = about.case_label_plural.toLowerCase();
       const empty = !!k && (k.value === null || (k.unit === "days" && k.counted === 0));
       return {
         tile: t,
+        flow: about,
         label: t.label ?? k?.label ?? t.kpi,
         value: empty ? null : k?.value,
         of: k?.planned ?? undefined,
@@ -143,7 +147,7 @@ export function useMetrics(ui: AppUi, page: UiPage, flowKey: string | undefined,
         delta: k && change(k),
         series: k?.series.map((p) => p.value),
         icon: "flag",
-        lists: !!k && k.unit !== "days" && !!tableOf(page, ui, k.flow ?? flow.key),
+        lists: !!k && k.unit !== "days" && !!tableOf(page, ui, about.key),
       };
     });
   const failed = cases.isError ? cases : kpis.isError ? kpis : null;

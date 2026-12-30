@@ -3410,6 +3410,25 @@ def test_remove_flow_removes_kpis_on_its_stages_and_keeps_others(held: SimpleNam
     assert [k["key"] for k in held.doc["kpis"] if k["key"].startswith("k_")] == ["k_keep"]
 
 
+def test_a_block_placed_on_a_flows_page_shows_that_flow(held: SimpleNamespace) -> None:
+    """Issue 750: a list that names no flow shows the release's first one, on any page."""
+    with_vendor_flow(held)
+
+    def home() -> Doc:
+        return next(p for p in held.doc["apps"]["pages"] if p["key"] == "home")
+
+    place = {**ARGS["place_block"], "page": "home", "region": "main", "block": "case_table"}
+
+    def placed(**props: Any) -> Any:
+        assert (r := call(held, "place_block", {**place, "props": props, "index": 0}))["ok"], r
+        return home()["regions"]["main"][0]["props"]
+
+    assert placed(columns=["code"]) == {"columns": ["code"]}  # a page about no flow
+    home()["flow"] = "vendor_onboarding"
+    assert placed(columns=["code"]) == {"columns": ["code"], "flow": "vendor_onboarding"}
+    assert placed(flow="store_launch") == {"flow": "store_launch"}  # as asked
+
+
 def test_remove_flow_is_refused_naming_a_block_on_another_page_that_points_at_the_flow(
     held: SimpleNamespace,
 ) -> None:
