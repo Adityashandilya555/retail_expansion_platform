@@ -241,8 +241,9 @@ def test_a_stages_stop_rule_hears_an_answer_only_another_stage_gives(
     assert world.step("finn", code)["task"]["name"] == "W_Cost"
     send(world, "asha", check, "verdict", verdict)
 
-    def names() -> set[str]:
-        return {t["name"] for t in world.get("sup", f"/app/tasks?case={code}")}
+    def names() -> set[str]:  # each sees their own department's
+        mine = [world.get(who, f"/app/tasks?case={code}") for who in ("asha", "finn")]
+        return {t["name"] for t in [*mine[0], *mine[1]]}
 
     left = {"W_File"} if verdict == 1 else {"W_File", "W_Cost"}
     assert eventually(lambda: names() == left), names()
