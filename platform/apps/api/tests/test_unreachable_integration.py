@@ -576,7 +576,8 @@ def test_who_corrects_the_work_while_holding_its_approval_can_let_it_go(world: W
     can release it; if she doesn't, the worker gives it back, and Lena approves."""
     legal = {"department": "legal", "level": 3, "scope": "own"}
     world.patch("dana", memberships=[legal])
-    world.patch("lena", status="active")
+    # not through People: someone who never set a password would be invited again, not active
+    vault_sql("pilot", "update app.users set status = 'active' where id = %s", world.ids["lena"])
     try:
         code, task_id, _ = _filed_by_gia(world)
 
