@@ -4,7 +4,7 @@
 export { AppFrame, type NavItem } from "./AppFrame";
 export { AccentSwatches, AppearanceMenu, BackdropPicker, accentLabel } from "./AppearanceMenu";
 export { backdropOf, storedBackdrop, useAppBackdrop, type BackdropChoice, type BackdropPick } from "./backdrop";
-export { AuthCard, SignInForm, notifyError, notifyInfo } from "./SignIn";
+export { AuthCard, SignedInElsewhere, SignInForm, notifyError, notifyInfo } from "./SignIn";
 export { dayText, timeText } from "./dates";
 export { DataTable, sortRows, type Column, type Paging, type Selection, type Sort } from "./DataTable";
 export { CaughtUp } from "./illustrations/CaughtUp";

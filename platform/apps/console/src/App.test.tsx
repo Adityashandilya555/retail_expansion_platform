@@ -1,12 +1,13 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { QueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
 import { PRESET_DESCRIPTIONS } from "@zm/ui";
 import { expectNoAxeViolations } from "@zm/ui/test";
 import { MemoryRouter } from "react-router";
 import { afterEach, expect, test, vi } from "vitest";
 import { ConsoleApp } from "./App";
-import { currentOwner, forget, refresh, signedIn, signOut } from "./session";
+import { api as ownerApi, currentOwner, forget, refresh, signedIn, signIn, signOut } from "./session";
 
 type ClientDetail = components["schemas"]["ClientDetail"];
 type StepOut = components["schemas"]["StepOut"];
@@ -17,7 +18,9 @@ const json = (body: unknown, status = 200) =>
 const problem = (status: number, errors: { path: string; message: string }[] | null = null) =>
   json({ type: "about:blank", title: "x", status, detail: "x", request_id: "r", errors }, status);
 const OWNER = { id: "6f0c1b9e-5d2a-4c1e-9a7b-3d8e2f1a0b4c", email: "adi@zm.demo", name: "Adi" };
-const TOKEN = { access_token: "o1", token_type: "bearer", expires_in: 900 };
+/** An access token as the API shapes it: the tab reads whose it is (#688). */
+const tokenOf = (sub: string) => ({ access_token: `e30.${btoa(JSON.stringify({ sub, kind: "owner" }))}.sig`, token_type: "bearer", expires_in: 900 });
+const TOKEN = tokenOf(OWNER.id);
 
 function api(routes: Record<string, Handler>): string[] {
   const calls: string[] = [];
@@ -129,7 +132,7 @@ test("an owner signs in with the keyboard only and lands on the clients list", a
   const calls = api({
     "POST /owner/auth/refresh": () => problem(401),
     "POST /owner/auth/login": () => json(TOKEN),
-    "GET /owner/me": (r) => (r.headers.get("authorization") === "Bearer o1" ? json(OWNER) : problem(401)),
+    "GET /owner/me": (r) => (r.headers.get("authorization") === `Bearer ${TOKEN.access_token}` ? json(OWNER) : problem(401)),
     "GET /owner/clients": () => json([]),
     "GET /owner/client-proposals": () => json([]),
   });
@@ -182,14 +185,66 @@ test("a refresh that lands after sign-out doesn't sign the owner back in (Codex,
 });
 
 test("a stale token gets one refresh before the owner is sent to sign-in", async () => {
-  let fresh = "o1";
+  let fresh = TOKEN.access_token;
   api({
     "POST /owner/auth/refresh": () => json({ ...TOKEN, access_token: fresh }),
     "GET /owner/me": (r) => (r.headers.get("authorization") === `Bearer ${fresh}` ? json(OWNER) : problem(401)),
   });
   expect(await currentOwner()).toEqual(OWNER);
-  fresh = "o2"; // o1 expired, and its timed refresh never landed
+  fresh = `${TOKEN.access_token}2`; // the first expired, and its timed refresh never landed
   expect(await currentOwner()).toEqual(OWNER);
+});
+
+// --- someone else signs in on this browser (#688) ---
+
+test.each([
+  ["another owner", tokenOf("6f0c1b9e-5d2a-4c1e-9a7b-000000000002")],
+  ["a token that can't be read", { ...TOKEN, access_token: "o2" }],
+])("a renewal that answers %s stops the tab", async (_, other) => {
+  let answer = TOKEN;
+  const calls = signedInApi({ "POST /owner/auth/refresh": () => json(answer), "GET /owner/clients": () => json([]) });
+  renderAt("/");
+  await screen.findByRole("button", { name: "Account: Adi" });
+  await waitFor(() => expect(calls).toContain("GET /owner/change-requests"));
+
+  const cleared = vi.spyOn(QueryClient.prototype, "clear");
+  answer = other;
+  const before = calls.length;
+  await act(async () => expect(await Promise.all([refresh(), refresh()])).toEqual([false, false]));
+
+  expect(screen.getByRole("heading", { level: 1, name: "Someone else signed in" })).toBeDefined();
+  expect((cleared.mock.contexts[0] as QueryClient).getQueryCache().getAll()).toEqual([]); // nor the queries it had cached
+  cleared.mockRestore();
+  expect(screen.getByRole("link", { name: "Open the console" }).getAttribute("href")).toBe("/");
+  expect(screen.queryByRole("button", { name: "Account: Adi" })).toBeNull();
+  await expectNoAxeViolations();
+
+  expect(signedIn()).toBe(false);
+  await expect(ownerApi.GET("/owner/clients")).rejects.toThrow();
+  expect(await currentOwner().catch(() => null)).toBeNull();
+  expect(calls.slice(before)).toEqual(["POST /owner/auth/refresh"]);
+});
+
+test("a renewal that answers the same owner carries on", async () => {
+  signedInApi({ "GET /owner/clients": () => json([]) });
+  renderAt("/");
+  await screen.findByRole("button", { name: "Account: Adi" });
+  await act(async () => expect(await refresh()).toBe(true));
+  expect(screen.getByRole("button", { name: "Account: Adi" })).toBeDefined();
+});
+
+test("a renewal refused before the other owner signs in doesn't let the tab become them; a sign-in here does", async () => {
+  const other = tokenOf("6f0c1b9e-5d2a-4c1e-9a7b-000000000002");
+  let answer: () => Response = () => json(TOKEN);
+  api({ "POST /owner/auth/refresh": () => answer(), "POST /owner/auth/login": () => json(other) });
+  expect(await refresh()).toBe(true);
+  answer = () => problem(401); // signed out on the other tab
+  expect(await refresh()).toBe(false);
+  answer = () => json(other);
+  expect(await refresh()).toBe(false);
+  expect(signedIn()).toBe(false);
+  expect(await signIn("other@zm.demo", "s3cret")).toBeNull();
+  expect(await refresh()).toBe(true);
 });
 
 // --- clients (#29) ----------------------------------------------------------------------------

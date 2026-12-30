@@ -1,14 +1,14 @@
 import { Center, Loader, Menu } from "@mantine/core";
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AppFrame, AuthCard, notifyError, SignInForm, ZmProvider } from "@zm/ui";
+import { AppFrame, AuthCard, notifyError, SignedInElsewhere, SignInForm, ZmProvider } from "@zm/ui";
 import { Bot, Building2, FilePen, UserPlus } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { BrowserRouter, Navigate, Outlet, Route, Routes, useLocation, useNavigate, useSearchParams } from "react-router";
 import { AssistantsPage } from "./Assistants";
 import { AuthorizeAssistant } from "./AuthorizeAssistant";
 import { ReviewPage, ReviewQueue } from "./ChangeRequests";
 import { ClientPage, ClientsList, NewClient } from "./Clients";
-import { api, currentOwner, must, signIn, signOut } from "./session";
+import { api, currentOwner, must, signIn, signOut, tabStopped, watchStopped } from "./session";
 import { SignupLists, SignupPreview } from "./SignupPage";
 
 /** Where sign-in returns to: a path in the console only, never another site. */
@@ -45,7 +45,17 @@ const NAV = [
   { key: "signup-page", label: "Sign-up page", to: "/signup-page", icon: UserPlus },
 ];
 
-function SignedIn({ framed = true }: { framed?: boolean }) {
+/** The console, until another owner signs in on this browser in another tab (#688): then nothing of this one's stays. */
+function SignedIn({ framed }: { framed?: boolean }) {
+  const queries = useQueryClient();
+  const stopped = useSyncExternalStore(watchStopped, tabStopped);
+  useEffect(() => {
+    if (stopped) queries.clear();
+  }, [stopped, queries]);
+  return stopped ? <SignedInElsewhere href="/" action="Open the console" /> : <SignedInConsole framed={framed} />;
+}
+
+function SignedInConsole({ framed = true }: { framed?: boolean }) {
   const navigate = useNavigate();
   const { pathname, search } = useLocation();
   const queries = useQueryClient();

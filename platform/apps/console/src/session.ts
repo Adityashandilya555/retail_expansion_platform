@@ -1,7 +1,7 @@
 // Owner sign-in (#22): like the client app's session (apps/web/src/session.ts), on /owner/auth.
 // The access token lives only in memory; one refresh at a time, so a doubled call can't look
 // like a reused refresh token.
-import { createApiClient, type components } from "@zm/api-client";
+import { createApiClient, tokenOwner, type components } from "@zm/api-client";
 
 type TokenOut = components["schemas"]["TokenOut"];
 export type OwnerMe = components["schemas"]["OwnerMe"];
@@ -9,8 +9,13 @@ export type OwnerMe = components["schemas"]["OwnerMe"];
 let token: string | null = null;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let inflight: Promise<boolean> | null = null;
-// Bumped by forget(): a refresh started before a sign-out must not bring the session back.
+// Bumped by drop(): a refresh started before a sign-out must not bring the session back.
 let generation = 0;
+// Whose token this tab holds (#688): undefined until someone signed in, null for one that can't be read.
+// Kept when a renewal is refused, so the next one can't make the tab someone else's either.
+let who: string | null | undefined;
+let stopped = false; // another person or client signed in on another tab: nothing more is sent
+const watchers = new Set<() => void>();
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000";
 export const api = createApiClient(API_BASE, () => token);
@@ -27,16 +32,44 @@ export async function must<T>(call: Promise<{ data?: T; error?: { detail?: strin
 
 function keep(t: TokenOut) {
   token = t.access_token;
+  who = tokenOwner(token);
+  stopped = false;
   clearTimeout(timer);
   timer = setTimeout(() => void refresh(), Math.max(t.expires_in - 60, 5) * 1000);
 }
 
-export function forget() {
+function drop() {
   generation += 1;
   clearTimeout(timer);
   token = null;
   inflight = null;
 }
+
+/** Drops the in-memory session (signing out, and between tests): whoever signs in next is welcome. */
+export function forget() {
+  drop();
+  who = undefined;
+  stopped = false;
+}
+
+/** Whether someone else signed in on this browser, so this tab has stopped (#688); for useSyncExternalStore. */
+export const tabStopped = () => stopped;
+export function watchStopped(changed: () => void) {
+  watchers.add(changed);
+  return () => void watchers.delete(changed);
+}
+
+function stop() {
+  drop();
+  stopped = true;
+  watchers.forEach((changed) => changed());
+}
+
+api.use({
+  onRequest({ schemaPath }) {
+    if (stopped && !schemaPath.startsWith("/owner/auth/")) throw new Error("Someone else signed in"); // signing in here still works
+  },
+});
 
 export const signedIn = () => token !== null;
 
@@ -52,14 +85,23 @@ export async function signIn(email: string, password: string): Promise<string | 
 }
 
 export function refresh(): Promise<boolean> {
+  if (stopped) return Promise.resolve(false);
   const started = generation;
   inflight ??= (async () => {
     try {
       const { data } = await api.POST("/owner/auth/refresh");
       if (started !== generation) return false; // signed out meanwhile: drop the new token
-      if (data) keep(data);
-      else forget();
-      return data !== undefined;
+      if (!data) {
+        drop();
+        return false;
+      }
+      const next = tokenOwner(data.access_token);
+      if (who !== undefined && (next === null || next !== who)) {
+        stop();
+        return false;
+      }
+      keep(data);
+      return true;
     } catch {
       return false;
     } finally {

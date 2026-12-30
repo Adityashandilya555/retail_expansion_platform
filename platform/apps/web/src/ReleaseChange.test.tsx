@@ -26,7 +26,7 @@ const ADMIN = {
 function adminApi(routes: Record<string, Handler>) {
   const calls: { key: string; body: unknown }[] = [];
   const all: Record<string, Handler> = {
-    "POST /auth/refresh": () => json({ access_token: "t1", token_type: "bearer", expires_in: 900 }),
+    "POST /auth/refresh": () => json({ access_token: `e30.${btoa(JSON.stringify({ sub: ADMIN.id, client: ADMIN.client.slug }))}.sig`, token_type: "bearer", expires_in: 900 }),
     "GET /app/me": () => json(ADMIN),
     "GET /app/ui": () => json(sampleUi),
     "GET /app/admin/attention": () => json([]),

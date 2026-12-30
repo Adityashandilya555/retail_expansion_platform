@@ -26,4 +26,14 @@ export function createApiClient(baseUrl: string, getToken?: () => string | null 
   return client;
 }
 
+/** Whose access token it is, to compare with another (issue 688); null when it can't be read. The API alone checks tokens. */
+export function tokenOwner(token: string): string | null {
+  try {
+    const { client, sub } = JSON.parse(atob((token.split(".")[1] ?? "").replace(/-/g, "+").replace(/_/g, "/"))) as Record<string, unknown>;
+    return typeof sub === "string" ? JSON.stringify([client, sub]) : null;
+  } catch {
+    return null;
+  }
+}
+
 export type ApiClient = ReturnType<typeof createApiClient>;

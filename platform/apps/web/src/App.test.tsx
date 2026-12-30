@@ -1,5 +1,6 @@
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { QueryClient } from "@tanstack/react-query";
 import { blocks, type AppUi, type UiPage } from "@zm/blocks";
 import { sampleCase, sampleCases, sampleUi, startableUi, testBlocks } from "@zm/blocks/test";
 import { accentStorageKey, DEFAULT_SCHEME_KEY, PRESETS, schemeStorageKey } from "@zm/ui";
@@ -7,7 +8,7 @@ import { expectNoAxeViolations } from "@zm/ui/test";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
 import { ClientApp } from "./App";
-import { forget, refresh, signedIn, signOut } from "./session";
+import { api as client, currentUser, forget, refresh, signedIn, signIn, signOut } from "./session";
 
 type Handler = (request: Request) => Response | Promise<Response>;
 const json = (body: unknown, status = 200) =>
@@ -16,7 +17,6 @@ const problem = (status: number, detail: string) =>
   json({ type: "about:blank", title: "x", status, detail, request_id: "r", errors: null }, status);
 
 const WORKSPACE = { client_name: "Matrix Retail", theme: "quartz", accent: "teal" };
-const TOKEN = { access_token: "t1", token_type: "bearer", expires_in: 900 };
 const ME = {
   id: "0b4c6f2e-1111-4a2b-9c3d-000000000001",
   email: "legal.l1@pilot.demo",
@@ -26,6 +26,13 @@ const ME = {
   memberships: [{ department: "legal", level: 1, scope: "own" }],
   preferences: { color_scheme: null, accent: null },
 };
+/** An access token as the API shapes it: the tab reads whose it is (#688). */
+const tokenOf = (sub: string, slug: string) => ({
+  access_token: `e30.${btoa(JSON.stringify({ sub, kind: "client", client: slug }))}.sig`,
+  token_type: "bearer",
+  expires_in: 900,
+});
+const TOKEN = tokenOf(ME.id, ME.client.slug);
 
 /** Stubs the API by "METHOD /path"; returns the calls it saw. */
 function api(routes: Record<string, Handler>): string[] {
@@ -82,8 +89,8 @@ test("keyboard only: workspace code, then email and password, then the app", asy
   const calls = api({
     "POST /auth/workspace": () => json(WORKSPACE),
     "POST /auth/login": () => json(TOKEN),
-    "GET /app/me": (r) => (r.headers.get("authorization") === "Bearer t1" ? json(ME) : problem(401, "Sign in again")),
-    "GET /app/ui": (r) => (r.headers.get("authorization") === "Bearer t1" ? json(sampleUi) : problem(401, "Sign in again")),
+    "GET /app/me": (r) => (r.headers.get("authorization") === `Bearer ${TOKEN.access_token}` ? json(ME) : problem(401, "Sign in again")),
+    "GET /app/ui": (r) => (r.headers.get("authorization") === `Bearer ${TOKEN.access_token}` ? json(sampleUi) : problem(401, "Sign in again")),
   });
   renderAt("/");
   const user = userEvent.setup();
@@ -139,7 +146,7 @@ test("the shell hands the signed-in API to the blocks: Home's task_inbox loads t
     const task = { id: "t1", name: "DD checklist", flow: "store_launch", case_code: "MX-0001", stage: "legal" };
     signedInApi(sampleUi, {
       "GET /app/tasks": (r) =>
-        r.headers.get("authorization") === "Bearer t1"
+        r.headers.get("authorization") === `Bearer ${TOKEN.access_token}`
           ? json([{ ...task, created: "2026-10-20T09:00:00Z", assignee: null, form_key: "zm:dd" }])
           : problem(401, "Sign in again"),
     });
@@ -203,6 +210,116 @@ test("a refresh that lands after sign-out doesn't sign the user back in (Codex, 
   land(json(TOKEN)); // the server did rotate, but the person has signed out since
   expect(await late).toBe(false);
   expect(signedIn()).toBe(false);
+});
+
+// --- someone else signs in on this browser (#688) --------------------------------------------------
+
+const LEGAL2 = "0b4c6f2e-1111-4a2b-9c3d-000000000002";
+const stoppedHeading = () => screen.queryByRole("heading", { level: 1, name: "Someone else signed in" });
+
+test.each([
+  ["another person", tokenOf(LEGAL2, "pilot-local")],
+  ["another client", tokenOf(ME.id, "qsr-local")],
+  ["a token that can't be read", { ...TOKEN, access_token: "t2" }],
+])("a renewal that answers %s stops the tab", async (_, other) => {
+  let answer = TOKEN;
+  const calls = signedInApi(sampleUi, { "POST /auth/refresh": () => json(answer) });
+  renderAt("/app/legal");
+  await screen.findByRole("region", { name: "task_inbox" });
+  await waitFor(() => expect(calls).toContain("GET /app/tasks"));
+
+  const cleared = vi.spyOn(QueryClient.prototype, "clear");
+  answer = other;
+  const before = calls.length;
+  // several at once share the one renewal
+  await act(async () => expect(await Promise.all([refresh(), refresh()])).toEqual([false, false]));
+
+  expect(stoppedHeading()).not.toBeNull();
+  expect((cleared.mock.contexts[0] as QueryClient).getQueryCache().getAll()).toEqual([]); // nor the queries it had cached
+  cleared.mockRestore();
+  expect(screen.getByRole("link", { name: "Open the app" }).getAttribute("href")).toBe("/app");
+  expect(document.body.textContent).not.toMatch(/Legal Executive|Matrix Retail/);
+  expect(screen.queryByRole("region")).toBeNull();
+  await expectNoAxeViolations();
+
+  // nothing leaves the tab any more, neither an approval nor another renewal
+  expect(signedIn()).toBe(false);
+  await expect(client.POST("/app/notifications/read", { body: { ids: null } })).rejects.toThrow();
+  expect(await refresh()).toBe(false);
+  window.dispatchEvent(new Event("visibilitychange")); // back to the tab: nothing refetches
+  expect(calls.slice(before)).toEqual(["POST /auth/refresh"]);
+});
+
+test("a renewal that answers the same person carries on", async () => {
+  let answer = TOKEN;
+  const seen: (string | null)[] = [];
+  signedInApi(sampleUi, {
+    "POST /auth/refresh": () => json(answer),
+    "POST /app/notifications/read": (r) => {
+      seen.push(r.headers.get("authorization"));
+      return json({});
+    },
+  });
+  renderAt("/app/legal");
+  await screen.findByRole("region", { name: "task_inbox" });
+  answer = { ...TOKEN, access_token: `${TOKEN.access_token}2` };
+  await act(async () => expect(await refresh()).toBe(true));
+  expect(stoppedHeading()).toBeNull();
+  await client.POST("/app/notifications/read", { body: { ids: null } });
+  expect(seen).toEqual([`Bearer ${TOKEN.access_token}2`]);
+});
+
+test("a request already waiting stays the first person's, and what follows it isn't sent", async () => {
+  let answer = TOKEN;
+  let land: (r: Response) => void = () => {};
+  const seen: (string | null)[] = [];
+  api({
+    "POST /auth/refresh": () => json(answer),
+    "POST /app/notifications/read": (r) => {
+      seen.push(r.headers.get("authorization"));
+      return new Promise<Response>((resolve) => (land = resolve));
+    },
+  });
+  await refresh();
+  const read = () => client.POST("/app/notifications/read", { body: { ids: null } });
+  const twoSteps = read().then(read); // as an upload does: start, then confirm
+  await waitFor(() => expect(seen).toHaveLength(1));
+  answer = tokenOf(LEGAL2, "pilot-local");
+  await refresh();
+  land(json({}));
+  await expect(twoSteps).rejects.toThrow();
+  expect(seen).toEqual([`Bearer ${TOKEN.access_token}`]);
+});
+
+test("a renewal refused before the other person signs in doesn't let the tab become them", async () => {
+  let answer: () => Response = () => json(TOKEN);
+  api({ "POST /auth/refresh": () => answer(), "GET /app/me": () => json(ME) });
+  expect(await refresh()).toBe(true);
+  answer = () => problem(401, "Sign in again"); // signed out on the other tab
+  expect(await refresh()).toBe(false);
+  answer = () => json(tokenOf(LEGAL2, "pilot-local"));
+  expect(await currentUser()).toBeNull();
+  expect(signedIn()).toBe(false);
+});
+
+test("a sign-in in the same tab accepts anyone, also after the tab stopped or signed out", async () => {
+  let answer = TOKEN;
+  api({
+    "POST /auth/refresh": () => json(answer),
+    "POST /auth/login": () => json(tokenOf(LEGAL2, "qsr-local")),
+    "POST /auth/logout": () => new Response(null, { status: 204 }),
+    "GET /app/me": () => json(ME),
+  });
+  await refresh();
+  answer = tokenOf(LEGAL2, "qsr-local");
+  expect(await refresh()).toBe(false);
+  expect(await signIn("QSR", "legal.l2@qsr.demo", "s3cret")).toEqual({ ok: true, value: null });
+  expect(await refresh()).toBe(true);
+  expect(await currentUser()).toEqual(ME);
+
+  await signOut();
+  answer = TOKEN;
+  expect(await refresh()).toBe(true);
 });
 
 // --- the shell (#27) ------------------------------------------------------------------------------
@@ -1151,7 +1268,7 @@ test("/invite/:token sets the password and opens the app", async () => {
       sent.push(await r.json());
       return json(TOKEN);
     },
-    "GET /app/me": (r) => (r.headers.get("authorization") === "Bearer t1" ? json(ME) : problem(401, "Sign in again")),
+    "GET /app/me": (r) => (r.headers.get("authorization") === `Bearer ${TOKEN.access_token}` ? json(ME) : problem(401, "Sign in again")),
     "GET /app/ui": () => json(sampleUi),
   });
   renderAt("/invite/pilot-local.abc123");

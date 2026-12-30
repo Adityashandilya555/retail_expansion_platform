@@ -75,22 +75,38 @@ export class People {
     const context = await this.browser.newContext(this.options);
     const page = await context.newPage();
     if (this.workspace === null) {
-      await page.goto("/");
-      await page.getByLabel(labelled("Workspace code")).fill(this.client.code);
-      await page.getByRole("button", { name: "Continue" }).click();
-      await page.waitForURL("**/login");
+      await this.enterCode(page);
       this.workspace = await page.evaluate((key) => sessionStorage.getItem(key), WORKSPACE_KEY);
       expect(this.workspace, "the landing page kept the workspace").not.toBeNull();
     } else {
       await context.addInitScript(([key, value]) => sessionStorage.setItem(key, value), [WORKSPACE_KEY, this.workspace] as const);
       await page.goto("/login");
     }
+    await this.enterPassword(page, user);
+    return page;
+  }
+
+  /** `role` signs in on a second tab of `tab`'s browser, sharing its refresh cookie (#688). */
+  async beside(tab: Page, role: string): Promise<Page> {
+    const page = await tab.context().newPage();
+    await this.enterCode(page);
+    await this.enterPassword(page, this.user(role));
+    return page;
+  }
+
+  private async enterCode(page: Page): Promise<void> {
+    await page.goto("/");
+    await page.getByLabel(labelled("Workspace code")).fill(this.client.code);
+    await page.getByRole("button", { name: "Continue" }).click();
+    await page.waitForURL("**/login");
+  }
+
+  private async enterPassword(page: Page, user: User): Promise<void> {
     await page.getByLabel(labelled("Email")).fill(user.email);
     await page.getByLabel(labelled("Password")).fill(user.password);
     await page.getByRole("button", { name: /sign in/i }).click();
     await page.waitForURL("**/app");
     await expect(page.getByRole("button", { name: new RegExp(escape(user.name)) })).toBeVisible();
-    return page;
   }
 
   async close(): Promise<void> {

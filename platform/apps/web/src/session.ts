@@ -1,7 +1,7 @@
 // Client sign-in (#22): the access token lives only in memory; the refresh token is an httpOnly
 // cookie the API sets on /auth. One refresh at a time: two with the same cookie would look like a
 // reused token, and the API would revoke the whole session.
-import { createApiClient, type components } from "@zm/api-client";
+import { createApiClient, tokenOwner, type components } from "@zm/api-client";
 import type { BrandLook, ZmLookOverride } from "@zm/ui";
 import { setSentryTag } from "@zm/ui/sentry";
 
@@ -15,8 +15,13 @@ export type Outcome<T> = { ok: true; value: T } | { ok: false; message: string }
 let token: string | null = null;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let inflight: Promise<boolean> | null = null;
-// Bumped by forget(): a refresh started before a sign-out must not bring the session back.
+// Bumped by drop(): a refresh started before a sign-out must not bring the session back.
 let generation = 0;
+// Whose token this tab holds (#688): undefined until someone signed in, null for one that can't be read.
+// Kept when a renewal is refused, so the next one can't make the tab someone else's either.
+let who: string | null | undefined;
+let stopped = false; // another person or client signed in on another tab: nothing more is sent
+const watchers = new Set<() => void>();
 let previewAsk: PreviewAsk = {}; // the preview studio's switches (S3-42)
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000";
@@ -48,18 +53,39 @@ export function savedWorkspace(): Workspace | null {
 
 function keep(t: TokenOut) {
   token = t.access_token;
+  who = tokenOwner(token);
+  stopped = false;
   clearTimeout(timer);
   timer = setTimeout(() => void refresh(), Math.max(t.expires_in - 60, 5) * 1000);
 }
 
-/** Drops the in-memory session (signing out, and between tests). */
-export function forget() {
+function drop() {
   generation += 1;
   clearTimeout(timer);
   token = null;
   inflight = null;
   previewAsk = {};
   setSentryTag("client", undefined);
+}
+
+/** Drops the in-memory session (signing out, and between tests): whoever signs in next is welcome. */
+export function forget() {
+  drop();
+  who = undefined;
+  stopped = false;
+}
+
+/** Whether someone else signed in on this browser, so this tab has stopped (#688); for useSyncExternalStore. */
+export const tabStopped = () => stopped;
+export function watchStopped(changed: () => void) {
+  watchers.add(changed);
+  return () => void watchers.delete(changed);
+}
+
+function stop() {
+  drop();
+  stopped = true;
+  watchers.forEach((changed) => changed());
 }
 
 export const signedIn = () => token !== null;
@@ -84,7 +110,8 @@ export function askPreview(change: PreviewAsk) {
 }
 
 api.use({
-  onRequest({ request }) {
+  onRequest({ request, schemaPath }) {
+    if (stopped && !schemaPath.startsWith("/auth/")) throw new Error("Someone else signed in"); // signing in here still works
     const { as, seed, release } = previewAsk;
     if (as) request.headers.set("X-Preview-As", as);
     if (seed) request.headers.set("X-Preview-Seed", String(seed));
@@ -177,14 +204,23 @@ export async function acceptInvite(inviteToken: string, password: string): Promi
 
 /** A new access token from the refresh cookie; true when signed in. */
 export function refresh(): Promise<boolean> {
+  if (stopped) return Promise.resolve(false);
   const started = generation;
   inflight ??= (async () => {
     try {
       const { data } = await api.POST("/auth/refresh");
       if (started !== generation) return false; // signed out meanwhile: drop the new token
-      if (data) keep(data);
-      else forget();
-      return data !== undefined;
+      if (!data) {
+        drop();
+        return false;
+      }
+      const next = tokenOwner(data.access_token);
+      if (who !== undefined && (next === null || next !== who)) {
+        stop();
+        return false;
+      }
+      keep(data);
+      return true;
     } catch {
       return false;
     } finally {

@@ -1,6 +1,6 @@
 import { Button, Center, Paper, PasswordInput, Stack, Text, TextInput, Title } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { TONE_COLORS } from "./theme";
 
 /** The centred card each sign-in step sits in, in the client app and the owner console (#22). */
@@ -39,6 +39,24 @@ export function AuthCard({
         </Stack>
       </Paper>
     </Center>
+  );
+}
+
+/** What replaces the page once someone else signed in on this browser in another tab (issue 688). The link loads the
+ * app afresh, as them; notifications still open may name the first person's data, so they go too. */
+export function SignedInElsewhere({ href, action }: { href: string; action: string }) {
+  useEffect(() => notifications.clean(), []);
+  return (
+    <div role="alert">
+      <AuthCard
+        title="Someone else signed in"
+        description="Another person or workspace signed in on this browser in another tab, so this tab has stopped."
+      >
+        <Button component="a" href={href} fullWidth>
+          {action}
+        </Button>
+      </AuthCard>
+    </div>
   );
 }
 
