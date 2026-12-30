@@ -109,7 +109,7 @@ Provisioning turns each client project's Data API off and probes it once (`data_
 - **No lockout:** nothing needs clearing, and open sessions go on. Someone on a new browser may have to wait up to 15 minutes while their account's limit is used up; a browser they used before doesn't.
 - An account that doesn't exist is counted and answered the same way.
 - The limits are in the API's memory (one replica), so a restart clears them. Constants: `zm_api/auth.py`.
-- The address is Railway's `X-Real-IP` (`zm_api/visitor.py`). HUMAN: after the deploy to test, check that two networks have separate limits before promoting.
+- The address is Railway's `X-Real-IP` (`zm_api/visitor.py`). HUMAN: after the deploy to test, check before promoting that two networks have separate limits, and that a request which brings its own `X-Real-IP` still counts under the address Railway sees: the limits are only as good as that.
 
 ## Backups and point-in-time recovery: HUMAN
 1. **Enable PITR** on each client project, and on `zm-platform`: Supabase Dashboard → project → Database → Backups → Point in time (a billed add-on; it may need a larger compute size first). Record the retention chosen.
