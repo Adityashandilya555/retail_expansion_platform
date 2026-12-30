@@ -1,16 +1,21 @@
-// A search's words and filters, kept in the page's address (issue 734), so Back and a copied link bring them back. By
+// A search's words and filters, kept in the page's address (issue 734), so Back and a copied link bring them back; also
+// the words of a table's own search box, which is a search with no filters (`WORDS`). By
 // case_table's names: `stage=<key>`, `f_<field>=<id>`; the search's own are `q` (its words), `state` (open, completed, …:
 // `status` is the business status there) and a range, `f_<field>=<from>..<to>`.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { NOTHING_PICKED, type SearchSource, type SearchState } from "../../library/search/finder";
-import { usePicks, type Picks } from "../../src/address";
-import { filterParam } from "../../src/cases";
+import type { SearchSource, SearchState } from "../library/search/finder";
+import { usePicks, type Picks } from "./address";
+import { filterParam } from "./cases";
+
+export const NOTHING_PICKED: SearchState = { words: "", picked: {}, ranges: {} };
+/** Words alone, with nothing to filter by. */
+export const WORDS: Pick<SearchSource, "fields"> = { fields: [] };
 
 /** The name a field's filter has in the address. */
 export const nameOf = (field: string) => (field === "stage" ? "stage" : field === "status" ? "state" : filterParam(field));
 
 /** What the address says, by the search's own fields; what it can't read is no filter. */
-export function read(picks: Pick<Picks, "get">, { fields }: SearchSource): SearchState {
+export function read(picks: Pick<Picks, "get">, { fields }: Pick<SearchSource, "fields">): SearchState {
   const state: SearchState = { words: picks.get("q") ?? "", picked: {}, ranges: {} };
   for (const f of fields) {
     const said = picks.get(nameOf(f.key));
@@ -25,7 +30,7 @@ export function read(picks: Pick<Picks, "get">, { fields }: SearchSource): Searc
 }
 
 /** The names and values a state is kept under; null: not there. */
-export function written(state: SearchState, { fields }: SearchSource): [string, string | null][] {
+export function written(state: SearchState, { fields }: Pick<SearchSource, "fields">): [string, string | null][] {
   return [
     ["q", state.words.trim() || null],
     ...fields.map((f): [string, string | null] => {
@@ -36,13 +41,14 @@ export function written(state: SearchState, { fields }: SearchSource): [string, 
   ];
 }
 
-/** Long enough that a word being typed isn't written letter by letter: a browser refuses too many changes at once. */
+/** Long enough that a word being typed isn't written letter by letter, nor a slider step by step: a browser refuses too many
+ * changes at once. */
 const PAUSE = 300;
 
-/** The state of the search whose names start with `prefix`, and how to change it: a filter is in the address at once, words
- * when the typing pauses, or when the page is left (`save`, and any link). A link followed or Back while the page stays open is
+/** The state of the search whose names start with `prefix`, and how to change it: a choice is in the address at once, words
+ * and a range when the typing or the sliding pauses, or when the page is left (`save`, and any link). A link followed or Back while the page stays open is
  * read again. */
-export function useKept(prefix: string, source: SearchSource): [SearchState, (next: (was: SearchState) => SearchState) => void, () => void] {
+export function useKept(prefix: string, source: Pick<SearchSource, "fields">): [SearchState, (next: (was: SearchState) => SearchState) => void, () => void] {
   const picks = usePicks();
   const said = read(picks.of(prefix), source);
   const key = JSON.stringify(written(said, source));
@@ -89,7 +95,7 @@ export function useKept(prefix: string, source: SearchSource): [SearchState, (ne
         setWrote(as);
         now.current.picks.change([{ list: prefix, edit: (p) => kept.forEach(([name, value]) => (value === null ? p.delete(name) : p.set(name, value))) }]);
       };
-      if (to.picked === was.picked && to.ranges === was.ranges && to !== NOTHING_PICKED) {
+      if (to.picked === was.picked && to !== NOTHING_PICKED) {
         waiting.current = write;
         timer.current = setTimeout(write, PAUSE);
       } else write();

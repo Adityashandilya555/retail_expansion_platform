@@ -209,6 +209,59 @@ test("a number pressed filters the search: a chip says which, the filters narrow
   await expectNoAxeViolations(document.body);
 });
 
+test("a second KPI pressed waits for its own answer, not every site meanwhile", async () => {
+  let answer = () => {};
+  const held = new Promise<void>((done) => (answer = done));
+  const two = { ...strip, props: { tiles: [{ kind: "kpi", kpi: "late" }, { kind: "kpi", kpi: "slow" }] } };
+  const both: UiPage = { key: "find", layout: "standard", regions: { hero: [two], main: [{ block: "case_search", props: rail }] } };
+  const SLOW = { ...LATE, key: "slow", label: "Slow", cases: ["MX-0002"], others: 0 };
+  const kpis = async (r: Request) => {
+    const asked = new URL(r.url).searchParams;
+    if (asked.get("keys") === "slow") await held;
+    return [LATE, SLOW].filter((k) => asked.get("keys")?.split(",").includes(k.key));
+  };
+  drawPage(both, { path: "/app/find?kpi=kpi.late", routes: { ...routes, "GET /app/kpis": kpis } });
+  await waitFor(() => expect(titles()).toEqual(["Indiranagar", "Koramangala"]));
+  await userEvent.click(await screen.findByRole("button", { name: /Slow/, pressed: false }));
+  await waitFor(() => expect(location()).toBe("/app/find?kpi=kpi.slow"));
+  expect(titles()).toEqual([]);
+  answer();
+  await waitFor(() => expect(titles()).toEqual(["Bandra West"]));
+});
+
+test("a number pressed takes over from open or finished", async () => {
+  drawPage(withStrip(), { path: "/app/find?state=completed", routes: counted });
+  await waitFor(() => expect(titles()).toEqual(["Juhu"]));
+  await userEvent.click(await screen.findByRole("button", { name: /On the board/, pressed: false }));
+  await waitFor(() => expect(titles()).toEqual(["Indiranagar", "Bandra West"]));
+  expect(location()).toBe("/app/find?kpi=in_stage.design");
+});
+
+test("a chip pressed stays where it is", async () => {
+  drawPage(page({ layout: "filter_rail", filters: ["status"] }), { path: "/app/find", routes });
+  await waitFor(() => expect(titles()).toHaveLength(4));
+  const chips = () => within(screen.getByRole("group", { name: "Status" })).getAllByRole("button").map((b) => b.textContent);
+  const before = chips();
+  await userEvent.click(chip("Completed"));
+  await waitFor(() => expect(location()).toBe("/app/find?state=completed"));
+  expect(chips()).toEqual(before);
+});
+
+test("a range is written when the sliding pauses, not at each step", async () => {
+  const [flow] = sampleUi.flows;
+  if (!flow) throw new Error("the fixtures have a flow");
+  const sized = { ...sampleUi, flows: [{ ...flow, start_fields: [...flow.start_fields, { key: "area", label: "Area", type: "number" }] }] } as AppUi;
+  const rows = SITES.map((c, i) => ({ ...c, fields: { ...c.fields, area: 100 * (i + 1) } }));
+  drawPage(page({ layout: "filter_rail", filters: ["city"], range: "area" }), { path: "/app/find", routes: { "GET /app/cases": () => rows }, ui: sized });
+  await waitFor(() => expect(titles()).toHaveLength(4));
+  const [low] = screen.getAllByRole("slider");
+  if (!low) throw new Error("no slider");
+  for (const value of ["150", "200", "250"]) fireEvent.change(low, { target: { value } });
+  expect(location()).toBe("/app/find");
+  await waitFor(() => expect(location()).toBe("/app/find?f_area=250..400"));
+  expect(titles()).toEqual(["Koramangala", "Juhu"]);
+});
+
 test("a KPI pressed lists the sites it counts, and says how many aren't here", async () => {
   drawPage(withStrip(), { path: "/app/find?kpi=kpi.late", routes: counted });
   await waitFor(() => expect(titles()).toEqual(["Indiranagar", "Koramangala"]));

@@ -356,6 +356,9 @@ export function useKpis(keys: readonly string[], view?: KpiView, cases = false) 
   });
 }
 
+/** Whether KPI `key`'s answer isn't here yet: while another KPI is asked for, `useKpis` keeps the one before. */
+export const stillLoads = (kpis: ReturnType<typeof useKpis>, key: string): boolean => kpis.isPending || (kpis.isPlaceholderData && !kpis.data.some((k) => k.key === key));
+
 /** case_table's tab kinds (S3-36): the tile kinds plus `rejected` (issue 552) and `closed`, cases ended early. */
 export const TAB_KINDS = [...TILE_KINDS, "rejected", "closed"] as const;
 /** A case_table tab (S3-36), as its v2 manifest allows it. */

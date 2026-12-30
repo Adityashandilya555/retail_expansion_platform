@@ -3,6 +3,7 @@
 import { formatNum } from "@zm/ui";
 import { useMemo, useState } from "react";
 import { filterValue, isHidden, shortName, stagesOf, startFieldText, STATUS, type CaseRow, type FlowOf } from "../../src/cases";
+import { NOTHING_PICKED } from "../../src/kept";
 import { cityOf } from "../photos/photos";
 
 export type ChoiceField = { key: string; label: string; kind: "choice"; options: string[]; /** Its options are cities: they can show photos. */ place?: boolean; /** What each option is kept as, in a link: a stage's key, a choice's id. */ ids?: Map<string, string> };
@@ -12,7 +13,7 @@ export type SearchRow = { key: string; title: string; note?: string; side?: stri
 export type SearchSource = { /** What a row is called: "site", "sites". */ one: string; many: string; fields: SearchField[]; rows: SearchRow[] };
 
 export type SearchState = { words: string; picked: Record<string, string | undefined>; ranges: Record<string, [number, number] | undefined> };
-export const NOTHING_PICKED: SearchState = { words: "", picked: {}, ranges: {} };
+export { NOTHING_PICKED };
 
 const SMALL = new Set(["a", "and", "at", "for", "in", "of", "on", "the", "to", "with"]);
 /** `sites`, `malls` and `ready` find "site", "mall" and "ready to open". */
@@ -127,7 +128,8 @@ export function casesSource(rows: CaseRow[], flow: NonNullable<FlowOf>, fields: 
   };
   const options = (key: string) => {
     const linked = ids(key).get(asked.get(key) ?? "");
-    return [...new Set([...(linked === undefined ? [] : [linked]), ...made.flatMap((r) => (typeof r.values[key] === "string" ? [r.values[key]] : []))])];
+    // last, and only when no case has it: a chip pressed stays where it is
+    return [...new Set([...made.flatMap((r) => (typeof r.values[key] === "string" ? [r.values[key]] : [])), ...(linked === undefined ? [] : [linked])])];
   };
   const inOrder = [...named.values()].filter((s) => made.some((r) => has(r, "stage", s)));
   return {

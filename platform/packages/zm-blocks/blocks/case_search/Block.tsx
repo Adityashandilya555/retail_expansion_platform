@@ -11,11 +11,11 @@ import { casesSource, useFinderOf } from "../../library/search/finder";
 import { SearchBlock } from "../../library/search/SearchBlock";
 import type { SearchSettings } from "../../library/settings";
 import { prefixOf, usePicks } from "../../src/address";
-import { Failed, flowOf, inTableScope, inTile, kpiTileKey, kpiTileOf, Loading, stagesOf, tileKey, tileOf, useCases, useKpis, type CaseRow, type KpiTile, type Tile } from "../../src/cases";
+import { Failed, flowOf, inTableScope, inTile, kpiTileKey, kpiTileOf, Loading, stagesOf, stillLoads, tileKey, tileOf, useCases, useKpis, type CaseRow, type KpiTile, type Tile } from "../../src/cases";
 import { isKpi, tileLabel } from "../../src/metrics";
+import { nameOf, useKept } from "../../src/kept";
 import type { AppUi, BlockProps, UiPage } from "../../src/registry";
 import { StartButton } from "../../src/StartButton";
-import { nameOf, useKept } from "./kept";
 
 /** `props` as manifest.json allows them (the renderer has already validated them). */
 type Props = {
@@ -44,7 +44,7 @@ function nameOnPage(page: UiPage, ui: AppUi, flow: string, key: string): string 
 }
 
 /** case_search v1: the design library's search bar over a flow's cases, with its filters and what it finds. Its words and
- * filters are in the page's address (issue 734, `kept.ts`). A number pressed on the page (`?kpi=`) keeps it to the cases it
+ * filters are in the page's address (issue 734, `src/kept.ts`). A number pressed on the page (`?kpi=`) keeps it to the cases it
  * counts, as it does a case_table: a chip says which, and the filters narrow those. */
 // ponytail: searched in the browser over GET /app/cases (the newest 500, as case_table); past that it says so
 export function CaseSearch({ props, ui, page }: BlockProps) {
@@ -61,7 +61,7 @@ export function CaseSearch({ props, ui, page }: BlockProps) {
   const plural = flow.case_label_plural.toLowerCase();
   if (cases.isError) return <Failed message={`Couldn't load the ${plural}.`} onRetry={() => void cases.refetch()} />;
   if (asked && kpis.isError) return <Failed message={`Couldn't load the ${plural}.`} onRetry={() => void kpis.refetch()} />;
-  if (cases.isPending || (asked && kpis.isPending)) return <Loading />;
+  if (cases.isPending || (asked && stillLoads(kpis, asked.kpi))) return <Loading />;
   // a KPI the user may not see, one in days or one of another flow filters nothing, as in case_table
   const kpi = asked && kpis.data?.find((k) => k.key === asked.kpi && k.cases && (!k.flow || k.flow === flow.key));
   // a case open in two stages at once belongs to both

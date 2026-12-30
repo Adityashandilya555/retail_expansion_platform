@@ -80,6 +80,7 @@ export function KpiStrip({ props, ui, page }: BlockProps) {
   const pick = (list: string, key: string) => {
     const edit = (p: Picks) => {
       p.delete("stage"); // the tile takes over from the table's stage chips
+      p.delete("state"); // and from a search's open or finished, which a count is about itself
       if (key === p.get("kpi")) p.delete("kpi");
       else p.set("kpi", key);
     };
