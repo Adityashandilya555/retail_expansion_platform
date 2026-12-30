@@ -96,19 +96,35 @@ export function casesSource(rows: CaseRow[], flow: NonNullable<FlowOf>, fields: 
     const f = [...flow.start_fields, ...(flow.step_fields ?? [])].find((x) => x.key === key);
     return f ? [f] : [];
   });
-  const valueOf = (c: CaseRow, key: string) => {
+  const textOf = (c: CaseRow, key: string) => {
     const v = c.fields[key];
     if (isHidden(c, key) || v === null || v === undefined || v === "") return undefined;
     return typeof v === "number" ? v : startFieldText(flow, key, v);
   };
+  // each option of a field by what it is kept as: a record's id, a choice's. Two records of one name are two options, told
+  // apart by their ids as the stages are, and one record renamed since is one
+  const offered = new Map(
+    known.map((f) => {
+      const texts = new Map(rows.flatMap((c) => {
+        const [text, id] = [textOf(c, f.key), filterValue(c.fields[f.key])];
+        return typeof text === "string" && id !== null ? [[id, text] as const] : [];
+      }));
+      return [f.key, new Map(apart([...texts], (id) => `${texts.get(id)} (${id})`))] as const;
+    }),
+  );
+  const valueOf = (c: CaseRow, key: string) => {
+    const text = textOf(c, key);
+    return typeof text === "string" ? (offered.get(key)?.get(filterValue(c.fields[key]) ?? "") ?? text) : text;
+  };
   const made = rows.map((c): SearchRow => {
-    const values: SearchRow["values"] = { stage: stages(c), status: STATUS[c.status][1], ...Object.fromEntries(known.map((f) => [f.key, valueOf(c, f.key)])) };
-    const city = Object.values(values).find((v) => typeof v === "string" && cityOf(v)) as string | undefined;
-    const names = Object.values(values).flat().filter((v) => typeof v === "string");
+    const texts: SearchRow["values"] = { stage: stages(c), status: STATUS[c.status][1], ...Object.fromEntries(known.map((f) => [f.key, textOf(c, f.key)])) };
+    const values: SearchRow["values"] = { ...texts, ...Object.fromEntries(known.map((f) => [f.key, valueOf(c, f.key)])) };
+    const city = Object.values(texts).find((v) => typeof v === "string" && cityOf(v)) as string | undefined;
+    const names = Object.values(texts).flat().filter((v) => typeof v === "string");
     return {
       key: c.code,
       title: c.title,
-      note: known.flatMap((f) => (typeof values[f.key] === "string" && values[f.key] !== c.title ? [values[f.key]] : [])).join(", "),
+      note: known.flatMap((f) => (typeof texts[f.key] === "string" && texts[f.key] !== c.title ? [texts[f.key]] : [])).join(", "),
       side: stages(c).join(", ") || STATUS[c.status][1],
       city,
       words: [c.code, c.title, ...names, ...(cityOf(city)?.also ?? []), cityOf(city)?.state ?? ""].join(" ").toLowerCase(),
@@ -116,13 +132,9 @@ export function casesSource(rows: CaseRow[], flow: NonNullable<FlowOf>, fields: 
     };
   });
   const statusLabels = new Map<string, string>(Object.entries(STATUS).map(([key, [, label]]) => [key, label]));
-  const ofCases = (key: string) => new Map(rows.flatMap((c) => {
-    const [label, id] = [valueOf(c, key), filterValue(c.fields[key])];
-    return typeof label === "string" && id !== null ? [[id, label] as const] : [];
-  }));
   /** What each option is kept as; the one a link asks for goes by its own text when no case has it. */
   const ids = (key: string) => {
-    const known = key === "status" ? statusLabels : ofCases(key);
+    const known = key === "status" ? statusLabels : (offered.get(key) ?? new Map<string, string>());
     const id = asked.get(key);
     return id === undefined || known.has(id) ? known : new Map([...known, [id, startFieldText(flow, key, id)] as const]);
   };

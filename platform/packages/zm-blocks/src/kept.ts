@@ -60,6 +60,13 @@ export function useKept(prefix: string, source: Pick<SearchSource, "fields">): [
     setWrote(null);
     if (key !== wrote) setState(said); // not our own words, which may have grown since
   }
+  // the same address may name an option otherwise once more cases are here: a link's record, by its id until one has it
+  const names = JSON.stringify(said.picked);
+  const [named, setNamed] = useState(names);
+  if (names !== named) {
+    setNamed(names);
+    if (key === seen) setState((s) => ({ ...s, picked: said.picked }));
+  }
   const now = useRef({ state, picks, key, source });
   useEffect(() => {
     now.current = { state, picks, key, source };
@@ -90,11 +97,13 @@ export function useKept(prefix: string, source: Pick<SearchSource, "fields">): [
       forget();
       const typed: Late = {
         list: prefix,
-        edit: (p) => written(to, now.current.source).forEach(([name, value]) => (value === null ? p.delete(name) : p.set(name, value))),
+        edit: (p) => written(now.current.state, now.current.source).forEach(([name, value]) => (value === null ? p.delete(name) : p.set(name, value))),
         take: () => {
           clearTimeout(waits.current?.timer);
-          if (now.current.state !== to) return false; // a link or Back came in between: it says otherwise
-          const as = JSON.stringify(written(to, now.current.source));
+          const { state: is } = now.current;
+          // a link or Back came in between: it says otherwise. Another name for what is picked is no change
+          if (is.words !== to.words || is.ranges !== to.ranges) return false;
+          const as = JSON.stringify(written(is, now.current.source));
           if (as === now.current.key) return false;
           setWrote(as);
           return true;

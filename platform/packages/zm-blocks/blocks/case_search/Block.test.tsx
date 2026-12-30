@@ -176,6 +176,23 @@ test("a filter picked keeps its options as they were: Yes, not its stored value 
   expect(chips().sort()).toEqual(before.sort());
 });
 
+test("two records of one name are two filters, kept by their ids; typing keeps the one a link picked", async () => {
+  const [flow] = sampleUi.flows;
+  if (!flow) throw new Error("the fixtures have a flow");
+  const owned = { ...sampleUi, flows: [{ ...flow, start_fields: [...flow.start_fields, { key: "vendor", label: "Vendor", type: "lookup" }] }] } as AppUi;
+  const vendor = (id: string, label = "Acme") => ({ source: "vendors", id, label });
+  const picks = [vendor("7"), vendor("8"), vendor("9", "Bricks"), vendor("9", "Bricks & Co")]; // the last was renamed
+  const rows = SITES.map((c, i) => ({ ...c, fields: { ...c.fields, vendor: picks[i] } }));
+  drawPage(page({ layout: "filter_rail", filters: ["vendor"] }), { path: "/app/find?f_vendor=8", routes: { "GET /app/cases": () => rows }, ui: owned });
+  await waitFor(() => expect(titles()).toEqual(["Bandra West"]));
+  await userEvent.type(await bar(), "ban");
+  await waitFor(() => expect(location()).toBe("/app/find?f_vendor=8&q=ban"));
+  expect(titles()).toEqual(["Bandra West"]);
+  await userEvent.click(screen.getByRole("button", { name: "Clear" }));
+  const chips = within(screen.getByRole("group", { name: "Vendor" })).getAllByRole("button").map((b) => b.textContent);
+  expect(chips).toEqual(["Acme (7) 1", "Acme (8) 1", "Bricks & Co 2"]);
+});
+
 test("the chip has the name its own flow's strip gives, not another flow's", async () => {
   const [flow] = sampleUi.flows;
   if (!flow) throw new Error("the fixtures have a flow");
