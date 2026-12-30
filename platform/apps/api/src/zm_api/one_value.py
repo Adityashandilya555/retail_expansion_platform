@@ -4,8 +4,9 @@
 variables, and each running stage of the case has a copy of its own, taken as it started and given
 back as it ends. A field that two steps fill while both may be open (stages side by side, a step
 beside its stage, issue 507) would so be left with whichever copy was given back last, not with the
-value saved last. So whatever saves such a field, a submission, an event, a connector or a rule
-table, tells every running instance of the case, within `reassign.moving`:
+value saved last. A stage's watch (#249) may read a field that only a step of another stage fills:
+its own copy would never change (issue 753). So whatever saves such a field, a submission, an event,
+a connector or a rule table, tells every running instance of the case, within `reassign.moving`:
 
 - the case's main process (and the sub-flow the step is in) before the engine completes the step: a
   rule after it may run in that same call. Neither has a watch, but a stage waiting there for its
@@ -25,24 +26,38 @@ from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID
 
+from pydantic import TypeAdapter
 from sqlalchemy import text
 
 from zm_api import tasks
 from zm_api.context import ClientContext
 from zm_api.errors import ApiError
 from zm_api.operaton import OperatonClient, OperatonError
+from zm_compiler.conditions import fields_read
+from zm_schema.models import Condition
 from zm_schema.rules import person_inputs, person_var
 
 _log = logging.getLogger(__name__)
 
 TRIES = 3
+_CONDITION: TypeAdapter[Any] = TypeAdapter(Condition)
 
 
-def shared(routing_vars: Mapping[str, Iterable[str]]) -> set[str]:
-    """The routing names more than one step (or event) sends. Not counting the start form, which is
-    over before any of them opens."""
+def _watched(workflow: Mapping[str, Any]) -> set[str]:
+    """The routing names the watches of its stages read, a sub-flow's too. Not a flow's own watch:
+    each stage that fills its field has it (`Watch`)."""
+    flows = [*workflow.get("flows", []), *(workflow.get("subflows") or {}).values()]
+    rules = [w["when"] for f in flows for st in f.get("stages", []) for w in st.get("watch") or []]
+    return {name for rule in rules for name in fields_read(_CONDITION.validate_python(rule))}
+
+
+def shared(routing_vars: Mapping[str, Iterable[str]], workflow: Mapping[str, Any]) -> set[str]:
+    """The routing names more than one step (or event) sends, and those one sends that a stage's
+    watch reads. Not counting the start form, which is over before any of them opens."""
     steps = [set(names) for key, names in routing_vars.items() if not key.startswith("start:")]
-    return {name for name, n in Counter(x for s in steps for x in s).items() if n > 1}
+    sent = Counter(x for s in steps for x in s)
+    watched = _watched(workflow)
+    return {name for name, n in sent.items() if n > 1 or name in watched}
 
 
 @dataclass
@@ -129,8 +144,8 @@ async def tell_others(engine: OperatonClient, code: str, values: Mapping[str, An
 async def shared_of(
     ctx: ClientContext, version: int, values: Mapping[str, Any]
 ) -> tuple[dict[str, Any], bool]:
-    """Those of the engine's `values` that another step of the release sends too, and whether it
-    has sub-flows."""
+    """Those of the engine's `values` that the case's other stages need too (`shared`), and whether
+    the release has sub-flows."""
     if not values:
         return {}, False
     async with ctx.db.connect() as conn:
@@ -139,7 +154,7 @@ async def shared_of(
             {"v": version},
         )
         row = found.one()
-    both = shared(row.routing_vars)
+    both = shared(row.routing_vars, row.workflow)
     return {k: v for k, v in values.items() if k in both}, bool(row.workflow.get("subflows"))
 
 
