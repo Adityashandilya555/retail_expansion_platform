@@ -20,12 +20,13 @@ from fastapi.testclient import TestClient
 from zm_api import migration, repair
 from zm_api.context import ClientContext
 from zm_api.main import create_app
+from zm_api.operaton import OperatonClient
 from zm_api.publish import publish
 from zm_api.releases import cache_clear
 from zm_api.users import seed_users
 
 from .conftest import bearer, eventually, token, with_flow_pages
-from .test_close_case_integration import DOMAIN, World, clear, flow, step
+from .test_close_case_integration import DOMAIN, TABLES, World, clear, flow, step
 from .test_publish import INI, engine_client, platform_sql, register, vault_sql
 from .test_tasks import Stack, env_vars
 
@@ -36,14 +37,20 @@ def parking(op: str, value: str) -> dict[str, str]:
     return {"field": "parking", "op": op, "value": value}
 
 
-def workflow(rules: bool, asked: str | None, required: bool = False) -> dict[str, Any]:
-    """`asked`: the form with Parking ("start" or "first"), None: the release has no such field."""
+def workflow(
+    rules: bool, asked: str | None, required: bool = False, on_third: bool = False
+) -> dict[str, Any]:
+    """`asked`: the form with Parking ("start" or "first"), None: the release has no such field.
+    `on_third`: Two's rule is on its first step, which the job that starts the stage reads."""
     first, second = step("first") | {"form": "first"}, step("second")
     two: dict[str, Any] = {"key": "two", "after": ["one"], "tasks": [step("third")]}
     last: list[Any] = [step("plain")]
     if rules:
         second["skip_if"] = parking("eq", "yes")
-        two["run_if"] = parking("ne", "no") | {"if_empty": "match"}
+        if on_third:
+            two["tasks"][0]["skip_if"] = parking("eq", "yes")
+        else:
+            two["run_if"] = parking("ne", "no") | {"if_empty": "match"}
         permit = {"label": "Permit", "when": parking("eq", "yes"), "steps": [step("permit")]}
         last = [
             {
@@ -93,6 +100,13 @@ def env(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv(k, v)
 
 
+def undeploy(slug: str) -> None:
+    """The client's releases leave the engine, their cases too."""
+    with engine_client("qsr") as op:
+        for d in op.get("deployment", params={"name": f"{slug}-release"}).json():
+            op.delete(f"deployment/{d['id']}", params={"cascade": "true"}).raise_for_status()
+
+
 @pytest.fixture(scope="module")
 def world() -> Iterator[World]:
     with pytest.MonkeyPatch.context() as mp:
@@ -126,9 +140,16 @@ def world() -> Iterator[World]:
             vault_sql("qsr", "delete from app.field_decisions")
             clear()
             cache_clear()
-            with engine_client("qsr") as op:
-                for d in op.get("deployment", params={"name": f"{slug}-release"}).json():
-                    op.delete(f"deployment/{d['id']}", params={"cascade": "true"})
+            undeploy(slug)
+
+
+@pytest.fixture(autouse=True)
+def fresh(world: World) -> None:
+    """No release of an earlier test, whose fields a draft couldn't drop."""
+    for table in ("app.field_decisions", *(t for t in TABLES if t != "app.drafts")):
+        vault_sql("qsr", f"delete from {table}")
+    cache_clear()
+    undeploy(world.slug)
 
 
 def within[T](w: World, do: Callable[[ClientContext, Stack], Awaitable[T]]) -> T:
@@ -221,11 +242,31 @@ def test_the_answer_the_case_has_already(world: World) -> None:
     opens(world, code, "Plain")  # Two didn't run
 
 
-def test_the_answer_submitted_during_the_move(world: World) -> None:
+@pytest.mark.parametrize("engine_moved", [False, True])
+def test_the_answer_submitted_during_the_move(
+    world: World, monkeypatch: pytest.MonkeyPatch, engine_moved: bool
+) -> None:
+    """Before the engine moves the case, its step is still v1's, which doesn't send the answer."""
     old = release(world, workflow(False, "first"))
     code = world.start()
     release(world, workflow(True, "first"))
-    move(world, old, code, lambda: world.submit(code, "First", parking="no"))
+
+    def answer() -> None:
+        world.submit(code, "First", parking="no")
+
+    if engine_moved:
+        move(world, old, code, answer)
+    else:
+        batch, answered = OperatonClient.migrate_async, []
+
+        async def after_the_answer(self: OperatonClient, *args: Any) -> Any:
+            if not answered:
+                answered.append(await asyncio.to_thread(answer))
+            return await batch(self, *args)
+
+        monkeypatch.setattr(OperatonClient, "migrate_async", after_the_answer)
+        move(world, old, code)
+        assert answered
     world.submit(code, "Second")
     opens(world, code, "Plain")  # Two didn't run
 
@@ -238,7 +279,7 @@ def test_a_case_already_standing_still_goes_on(
     old = release(world, workflow(False, None))
     stuck, refused = world.start(), world.start()
     world.submit(stuck, "First")
-    release(world, workflow(True, "start"))
+    release(world, workflow(True, "start", on_third=True))
 
     async def nothing(*_: Any, **__: Any) -> Any:
         return set(), set()
