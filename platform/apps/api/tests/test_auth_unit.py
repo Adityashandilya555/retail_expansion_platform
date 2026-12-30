@@ -371,8 +371,31 @@ def test_unknown_and_known_accounts_are_limited_alike(signs: SignIn) -> None:
     assert known[-1].status_code == 429
 
 
+def test_every_spelling_the_database_takes_for_one_account_shares_its_limit() -> None:
+    """`citext` folds each character to one; Python's `lower()` makes two of some, and folds a
+    sigma by its place in the word."""
+    from zm_api.auth import _account
+
+    for spellings in (["i@x.in", "I@X.IN", "\u0130@x.in", " i@x.in "], ["\u03c3s", "\u03a3S"]):
+        assert len({_account("client", "PILOT", s) for s in spellings}) == 1
+    assert _account("owner", "ος") == _account("owner", "Ος") != _account("owner", "οσ")
+    assert _account("client", "a", "b") != _account("client", "ab", "")
+
+
+BODY = {"email": "a@zm.demo", "password": "a-long-password"}
+
+
+@pytest.mark.parametrize(
+    ("path", "body", "hashes"),
+    [
+        ("/owner/auth/login", BODY, "_verify"),
+        ("/auth/login", {**BODY, "workspace_code": "PILOT"}, "_verify"),
+        ("/auth/invite/accept", {"token": "pilot-local.x", **BODY}, "hash_password"),
+    ],
+    ids=["owner", "client", "invite"],
+)
 def test_hashing_leaves_the_loop_and_the_transaction_free(
-    signs: SignIn, monkeypatch: pytest.MonkeyPatch
+    signs: SignIn, monkeypatch: pytest.MonkeyPatch, path: str, body: dict[str, str], hashes: str
 ) -> None:
     import threading
 

@@ -436,8 +436,9 @@ def _clear_cookie(response: Response, t: _Tokens) -> None:
 
 
 def _account(*parts: str) -> str:
-    """One key per account, whether or not it exists (workspace codes and emails ignore case)."""
-    return _sha("\0".join(p.strip().lower() for p in parts))
+    """One key per account, whether or not it exists. Workspace codes and emails are `citext`: case
+    is folded as the database does it, one character to one."""
+    return _sha("\0".join("".join(c.lower()[0] for c in p.strip()) for p in parts))
 
 
 def _devices(request: Request, t: _Tokens) -> dict[str, str]:
