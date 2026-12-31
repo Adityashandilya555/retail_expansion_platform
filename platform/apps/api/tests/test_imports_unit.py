@@ -832,71 +832,6 @@ def test_a_person_column_keeps_to_the_rows_region_and_splits_several() -> None:
     assert [p.plan.action for p in found] == ["import", "import", "refuse", "refuse"]
 
 
-def test_a_refused_sheet_is_422() -> None:
-    """Issue 675: before anything of the client's is read, whatever is wrong with the file."""
-    for name, data, said in (
-        ("x.xlsx", b"PK", sheets.NOT_XLSX),
-        ("x.csv", b"a,b\n", "no rows"),
-        ("x.csv", None, "didn't arrive whole"),
-    ):
-        content = "*" if data is None else base64.b64encode(data).decode()
-        body = imports.SheetIn(kind="people", file_name=name, content=content)
-        with pytest.raises(UnprocessableContent) as refused:
-            asyncio.run(imports.upload(body, None, uuid.uuid4()))  # type: ignore[arg-type]
-        assert said in str(refused.value.detail)
-
-
-def test_other_requests_run_while_a_sheet_is_read(monkeypatch: pytest.MonkeyPatch) -> None:
-    started, go = threading.Event(), threading.Event()
-
-    def slow(*_: Any) -> Any:
-        started.set()
-        assert go.wait(10)
-        raise sheets.SheetError("done")
-
-    monkeypatch.setattr(sheets, "read_apart", slow)
-
-    async def both() -> str:
-        body = imports.SheetIn(kind="people", file_name="x.csv", content="")
-        reading = asyncio.create_task(imports.upload(body, None, uuid.uuid4()))  # type: ignore[arg-type]
-        assert await asyncio.to_thread(started.wait, 10)  # the loop goes on meanwhile
-        assert not reading.done()
-        go.set()
-        with pytest.raises(UnprocessableContent) as refused:
-            await reading
-        return str(refused.value.detail)
-
-    assert asyncio.run(both()) == "done"
-
-
-def test_only_a_few_sheets_wait_to_be_read(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The next upload is turned away at once; every place is free again after."""
-    go = threading.Event()
-
-    def slow(*_: Any) -> Any:
-        assert go.wait(10)
-        raise sheets.SheetError("done")
-
-    monkeypatch.setattr(sheets, "read_apart", slow)
-
-    async def many() -> list[Any]:
-        body = imports.SheetIn(kind="people", file_name="x.csv", content="")
-        sent = [
-            asyncio.create_task(imports.upload(body, None, uuid.uuid4()))  # type: ignore[arg-type]
-            for _ in range(imports.MAX_READING)
-        ]
-        await asyncio.sleep(0)  # each has taken its place
-        with pytest.raises(ServiceUnavailable) as full:
-            await imports.upload(body, None, uuid.uuid4())  # type: ignore[arg-type]
-        assert full.value.headers == {"Retry-After": "60"}
-        go.set()
-        return await asyncio.gather(*sent, return_exceptions=True)
-
-    ended = asyncio.run(many())
-    assert [type(e) for e in ended] == [UnprocessableContent] * imports.MAX_READING
-    assert imports._reading == 0
-
-
 # --- issue 744: a sheet's values are checked like a form's ---------------------------------------
 
 
@@ -1069,3 +1004,68 @@ def test_a_long_lists_options_are_matched_without_comparing_everything(
     monkeypatch.setattr(imports, "MAX_LIKELY", 0)
     found = imports._matches("City", "city", "City", options, rows)
     assert [v.suggested for v in found.values if not v.exact] == [None, None]
+
+
+def test_a_refused_sheet_is_422() -> None:
+    """Issue 675: before anything of the client's is read, whatever is wrong with the file."""
+    for name, data, said in (
+        ("x.xlsx", b"PK", sheets.NOT_XLSX),
+        ("x.csv", b"a,b\n", "no rows"),
+        ("x.csv", None, "didn't arrive whole"),
+    ):
+        content = "*" if data is None else base64.b64encode(data).decode()
+        body = imports.SheetIn(kind="people", file_name=name, content=content)
+        with pytest.raises(UnprocessableContent) as refused:
+            asyncio.run(imports.upload(body, None, uuid.uuid4()))  # type: ignore[arg-type]
+        assert said in str(refused.value.detail)
+
+
+def test_other_requests_run_while_a_sheet_is_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    started, go = threading.Event(), threading.Event()
+
+    def slow(*_: Any) -> Any:
+        started.set()
+        assert go.wait(10)
+        raise sheets.SheetError("done")
+
+    monkeypatch.setattr(sheets, "read_apart", slow)
+
+    async def both() -> str:
+        body = imports.SheetIn(kind="people", file_name="x.csv", content="")
+        reading = asyncio.create_task(imports.upload(body, None, uuid.uuid4()))  # type: ignore[arg-type]
+        assert await asyncio.to_thread(started.wait, 10)  # the loop goes on meanwhile
+        assert not reading.done()
+        go.set()
+        with pytest.raises(UnprocessableContent) as refused:
+            await reading
+        return str(refused.value.detail)
+
+    assert asyncio.run(both()) == "done"
+
+
+def test_only_a_few_sheets_wait_to_be_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The next upload is turned away at once; every place is free again after."""
+    go = threading.Event()
+
+    def slow(*_: Any) -> Any:
+        assert go.wait(10)
+        raise sheets.SheetError("done")
+
+    monkeypatch.setattr(sheets, "read_apart", slow)
+
+    async def many() -> list[Any]:
+        body = imports.SheetIn(kind="people", file_name="x.csv", content="")
+        sent = [
+            asyncio.create_task(imports.upload(body, None, uuid.uuid4()))  # type: ignore[arg-type]
+            for _ in range(imports.MAX_READING)
+        ]
+        await asyncio.sleep(0)  # each has taken its place
+        with pytest.raises(ServiceUnavailable) as full:
+            await imports.upload(body, None, uuid.uuid4())  # type: ignore[arg-type]
+        assert full.value.headers == {"Retry-After": "60"}
+        go.set()
+        return await asyncio.gather(*sent, return_exceptions=True)
+
+    ended = asyncio.run(many())
+    assert [type(e) for e in ended] == [UnprocessableContent] * imports.MAX_READING
+    assert imports._reading == 0
