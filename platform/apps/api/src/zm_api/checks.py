@@ -34,7 +34,7 @@ from pydantic import BaseModel, ConfigDict, StringConstraints
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
-from zm_api import connections, drafts, ready, releases, sandbox
+from zm_api import connections, drafts, ready, releases, sandbox, storage_limits
 from zm_api.context import ClientContext, OwnerCtx, owner_router
 from zm_api.drafts import OwnedClient
 from zm_api.errors import Conflict, FieldError, NotFound, UnprocessableContent
@@ -333,7 +333,12 @@ async def _alone(conn: AsyncConnection, at: Subject) -> list[Gap]:
     return ready.alone(at.doc, people, rehearsal=at.ctx.client.stage == "rehearsal")
 
 
-SOURCES: tuple[Source, ...] = (_roles, _managers, _connections, _alone)
+async def _storage(_conn: AsyncConnection, at: Subject) -> list[Gap]:
+    """`storage_limit` (issue 752)."""
+    return storage_limits.gap(at.ctx.client, at.doc)
+
+
+SOURCES: tuple[Source, ...] = (_roles, _managers, _connections, _alone, _storage)
 """Each reads the client's database on the connection it is given, never a second one: Publish
 holds its lock on it."""
 

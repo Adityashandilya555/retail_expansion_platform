@@ -118,6 +118,7 @@ First rules (since #539 every rule, its phase and what it stops by default are i
 | every flow has a stage and every stage a step (#536: a draft may hold an empty one, nothing that runs may) | **error**, phase 3 |
 | every brief item is `answered`, `default` or `not_needed` | error before Publish |
 | the owner gave or accepted the size of every upload: a brief item names it in `refs` (`uploads.py`, #752) | stops Release to client; a live client isn't asked |
+| no upload is bigger than the client's Supabase plan takes (`storage_limits.py`, #752); at Publish the worker raises the project's limit when it is lower | error |
 | every department that owns a stage has its department page and nav item (recipe `configure.md:160`) | warning |
 | a home page with a hero; every KPI shown by some tile | warning |
 | every flow has business statuses, and something sets them | warning |

@@ -6150,6 +6150,7 @@ export interface components {
             status: "new" | "provisioning" | "ready" | "failed" | "suspended" | "revoked" | "deleting";
             /** Steps */
             steps: components["schemas"]["StepOut"][];
+            storage?: components["schemas"]["ClientStorage"] | null;
             /** Template Key */
             template_key: string;
             /** Workspace Code */
@@ -6260,6 +6261,33 @@ export interface components {
             via: string;
             /** Workspace Code */
             workspace_code: string;
+        };
+        /**
+         * ClientStorage
+         * @description What the client's files take (issue 752), as the worker measured it, once a day.
+         */
+        ClientStorage: {
+            /** All Used Bytes */
+            all_used_bytes: number;
+            /** Growth Bytes 30D */
+            growth_bytes_30d: number;
+            /** Included Bytes */
+            included_bytes: number | null;
+            /**
+             * Measured At
+             * Format: date-time
+             */
+            measured_at: string;
+            /** Plan */
+            plan: string | null;
+            /** Share */
+            share: number | null;
+            /** Upload Limit Mb */
+            upload_limit_mb: number | null;
+            /** Used Bytes */
+            used_bytes: number;
+            /** Warning */
+            warning: boolean;
         };
         /** ClientTokenIn */
         ClientTokenIn: {

@@ -54,12 +54,16 @@ class Client:
     stage: Stage = "live"
     """issue 358: `rehearsal` (test users, no invite links), `releasing` (the purge runs; the worker
     skips it), `live`."""
+    upload_limit_mb: int | None = None
+    """Issue 752: the biggest file its Supabase project takes, as the worker last read it."""
+    storage_plan: str | None = None
+    """The Supabase plan that decides it, e.g. `free` or `pro`."""
 
 
 def from_row(row: Mapping[str, Any]) -> "Client":
     """A Client from a `select *` row, ignoring columns it doesn't know: a migration that adds one
     runs while the previous release still serves (Railway preDeploy)."""
-    return Client(**{f.name: row[f.name] for f in fields(Client)})
+    return Client(**{f.name: row[f.name] for f in fields(Client) if f.name in row})
 
 
 async def get_client(

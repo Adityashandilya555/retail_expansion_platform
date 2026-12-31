@@ -34,7 +34,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.pool import NullPool
 
-from zm_api import checks, registry, releases, templates
+from zm_api import checks, registry, releases, storage_limits, templates
 from zm_api.context import ClientContext, OwnerCtx, open_context, owner_router
 from zm_api.drafts import OwnedClient
 from zm_api.errors import (
@@ -196,12 +196,35 @@ class EngineHistory(BaseModel):
     """The largest `act_hi_*` tables, largest first."""
 
 
+class ClientStorage(BaseModel):
+    """What the client's files take (issue 752), as the worker measured it, once a day."""
+
+    measured_at: datetime
+    used_bytes: int
+    growth_bytes_30d: int
+    """Of the files of the last 30 days."""
+    upload_limit_mb: int | None
+    """The biggest file its storage takes; null for a local client, or before the first reading."""
+    plan: str | None
+    """Our Supabase organisation's plan."""
+    all_used_bytes: int
+    """All clients' files together: the plan's space is one for all of them."""
+    included_bytes: int | None
+    """The space in the plan; null when the plan isn't known or has no fixed space."""
+    share: float | None
+    """All clients' files over the included space, 0-1 or more; null without one."""
+    warning: bool
+    """At STORAGE_WARN of the space or more: the console warns."""
+
+
 class ClientDetail(ClientOut):
     steps: list[StepOut]
     releases: list[ReleaseOut]
     """Newest first."""
     engine_history: EngineHistory | None = None
     """Null until the worker's first reading."""
+    storage: ClientStorage | None = None
+    """Likewise."""
 
 
 class UserCounts(BaseModel):
@@ -271,6 +294,22 @@ DISK_WARN = 0.7
 """The share of a client's disk at which the console warns (S3-60)."""
 
 
+STORAGE_WARN = 0.8
+"""The share of the plan's space at which the console warns (issue 752)."""
+GB = 1024**3
+
+
+def client_storage(row: Any) -> ClientStorage:
+    space = storage_limits.PLAN_SPACE_GB.get(row["plan"] or "")
+    share = round(row["all_used_bytes"] / (space * GB), 4) if space else None
+    return ClientStorage(
+        **row,
+        included_bytes=space * GB if space else None,
+        share=share,
+        warning=share is not None and share >= STORAGE_WARN,
+    )
+
+
 def engine_history(row: Any) -> EngineHistory:
     """A `platform.engine_history` row as the console shows it, with the disk share worked out."""
     used = row["disk_used_bytes"] if row["disk_used_bytes"] is not None else row["database_bytes"]
@@ -331,11 +370,28 @@ async def _detail(conn: AsyncConnection, client_id: UUID) -> ClientDetail:
         .mappings()
         .one_or_none()
     )
+    stored = (
+        (
+            await conn.execute(
+                text(
+                    "select s.measured_at, s.used_bytes, s.growth_bytes_30d, c.upload_limit_mb,"
+                    " c.storage_plan as plan, (select sum(o.used_bytes)::bigint"
+                    " from platform.client_storage o) as all_used_bytes"
+                    " from platform.client_storage s join platform.clients c on c.id = s.client_id"
+                    " where s.client_id = :id and s.measured_at is not null"
+                ),
+                {"id": client_id},
+            )
+        )
+        .mappings()
+        .one_or_none()
+    )
     return ClientDetail(
         **row,
         steps=[StepOut(**s) for s in steps.mappings()],
         releases=[ReleaseOut(**r) for r in releases.mappings()],
         engine_history=engine_history(history) if history else None,
+        storage=client_storage(stored) if stored else None,
     )
 
 

@@ -267,7 +267,9 @@ def ctx_of(engine: FakeEngine, conn: FakeConn | None = None) -> Any:
 
         begin = connect
 
-    return SimpleNamespace(operaton=engine, db=Db(), client=SimpleNamespace(slug="pilot-local"))
+    return SimpleNamespace(
+        operaton=engine, db=Db(), client=SimpleNamespace(slug="pilot-local", supabase_ref=None)
+    )
 
 
 LIVE = {"org": {"departments": [dept("legal", 1, 2, 3), dept("audit", 1, 2)]}}
@@ -551,7 +553,9 @@ def publishing(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     state["ctx"] = SimpleNamespace(
         db=PublishDb(),
         operaton=Deployer(),
-        client=SimpleNamespace(slug="pilot-local", id=uuid.uuid4(), stage="live"),
+        client=SimpleNamespace(
+            slug="pilot-local", supabase_ref=None, id=uuid.uuid4(), stage="live"
+        ),
     )
     return state
 

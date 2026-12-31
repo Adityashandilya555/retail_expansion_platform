@@ -264,7 +264,9 @@ def test_the_workers_move_checks_its_release_change_under_publishs_lock(
     monkeypatch.setattr(migration, "settle", never)
     monkeypatch.setattr(migration, "impact", never)
     vault = LockVault(chosen)
-    ctx: Any = SimpleNamespace(db=vault, client=SimpleNamespace(slug="pilot-local"))
+    ctx: Any = SimpleNamespace(
+        db=vault, client=SimpleNamespace(slug="pilot-local", supabase_ref=None)
+    )
     with pytest.raises(Conflict, match="release change to v3 is no longer open"):
         asyncio.run(migration.start(ctx, 1, ["MX-1"], None, to_version=3, change_id=uuid.uuid4()))
     assert vault.locks == ["zm_migrate:pilot-local", "zm_publish:pilot-local"]
@@ -276,7 +278,9 @@ def test_an_owners_move_takes_only_the_move_lock(monkeypatch: pytest.MonkeyPatch
 
     monkeypatch.setattr(migration, "settle", busy)
     vault = LockVault(None)
-    ctx: Any = SimpleNamespace(db=vault, client=SimpleNamespace(slug="pilot-local"))
+    ctx: Any = SimpleNamespace(
+        db=vault, client=SimpleNamespace(slug="pilot-local", supabase_ref=None)
+    )
     with pytest.raises(Conflict, match="still running"):
         asyncio.run(migration.start(ctx, 1, ["MX-1"], uuid.uuid4()))
     assert vault.locks == ["zm_migrate:pilot-local"]

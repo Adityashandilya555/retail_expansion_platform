@@ -27,6 +27,7 @@ import { Brand } from "./Brand";
 import { BuildChecks, type Place } from "./Checks";
 import { ClientCards } from "./ClientCards";
 import { EngineHistory } from "./EngineHistory";
+import { StorageUse } from "./StorageUse";
 import { Attention } from "./Attention";
 import { Broadcasts } from "./Broadcasts";
 import { Connections } from "./Connections";
@@ -641,6 +642,7 @@ export function ClientPage() {
             {c.status === "ready" && c.releases.length > 0 && <Attention clientId={id} />}
 
             {c.status === "ready" && <EngineHistory clientName={c.name} reading={c.engine_history} />}
+            {c.status === "ready" && <StorageUse reading={c.storage} />}
 
             {c.status === "ready" && <Look clientId={id} />}
 
