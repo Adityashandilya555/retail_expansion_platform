@@ -16,23 +16,28 @@ listed too (issue 446, kind `unsaved`), its id the submission's: Retry saves the
 A stage whose trigger can no longer be met, or whose `run_if` doesn't hold (issue 483), waits for
 someone when its `if_not_met` says so (issue 546, kind `waiting`): Start anyway opens it. So does a
 step with a trigger of its own (issue 548).
+
+The worker tells the client's admins of what is listed, by bell and mail (`announce`, issue 756).
 """
 
+import json
 import logging
 import re
+from collections import Counter
 from collections.abc import Mapping
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, PrivateAttr
 from sqlalchemy import text
 
 from zm_api import (
     connections,
     handovers,
     hooks,
+    notifications,
     one_value,
     reassign,
     rework,
@@ -48,6 +53,7 @@ from zm_api.operaton import OperatonError, time_of
 from zm_api.people import client_admin
 from zm_compiler import process_key
 from zm_compiler.compile import (
+    UNMET,
     go_flag,
     lanes_read,
     over_flag,
@@ -103,6 +109,9 @@ class AttentionItem(BaseModel):
     start: str | None = None
     """`waiting`: the key of the stage, or the id of the step, to start with
     `POST …/attention/{id}/start`."""
+    _at: str = PrivateAttr("")
+    # where it stopped, by the engine's own keys: `announce` tells causes apart by it, as two steps
+    # may have one name
 
 
 def where(
@@ -115,9 +124,9 @@ def where(
         key = activity.removeprefix("call_")
         return names.get(key, key), None
     # a step's own elements: its approval steps, a wait's event, timeout and follow-up, who
-    # a rule step asks, what fills its field, the timer that closes the case when it's late (a
-    # step may itself be called `data_breach`)
-    owner = re.split(r"__(?:appr_|event$|timeout$|remind$)", tasks.step_id(activity))[0]
+    # a rule step asks, what fills its field, its failed trigger (issue 548), the timer that closes
+    # the case when it's late (a step may itself be called `data_breach`)
+    owner = re.split(r"__(?:appr_|event$|timeout$|remind$|unmet$)", tasks.step_id(activity))[0]
     # its own stage first: another may have a decision with the same key (issue 492)
     near = sorted(stages, key=lambda s: not process_key.endswith(f"__{s['key']}"))
     for step in (owner, owner.removesuffix("_breach")):
@@ -125,6 +134,8 @@ def where(
             for i in (*steps_in(stage_steps(s)), *blocks_in(s["tasks"])):
                 if step in (i.get("id"), i.get("key")):
                     return s["name"], i.get("name") or step
+    if activity.startswith(UNMET) and (stage := names.get(activity.removeprefix(UNMET))):
+        return stage, None  # its trigger failed (issue 546): it never starts
     *_, before, last = ["", *process_key.split("__")]  # `<flow>__<stage>`, or `…__cleanup`
     if last == "cleanup":
         return names.get(before), "Cleanup"
@@ -157,6 +168,7 @@ async def unsaved_items(ctx: ClientContext, *, engine_messages: bool) -> list[At
                 message=(u.last_error or UNSAVED) if engine_messages else UNSAVED,
             )
         )
+        out[-1]._at = u.task_def_key
     return out
 
 
@@ -427,7 +439,44 @@ async def items(ctx: ClientContext, *, engine_messages: bool) -> list[AttentionI
                 else None,
             )
         )
+        out[-1]._at = f"{instance.get('definitionKey')}/{activity}"
     return sorted(out + unsaved, key=lambda a: a.since)
+
+
+STUCK = "case_stuck"
+
+
+async def announce(ctx: ClientContext) -> Counter[str]:
+    """The worker's pass (issue 756): one event per cause a day, until it is gone, on its
+    longest-waiting case, for the client admins' bell and mail. A cause is one step (or stage) of
+    one flow, stuck in one way, however many cases it holds up; fixed and stuck again the same day,
+    it is told the next. Counts `case_stuck`."""
+    counts: Counter[str] = Counter()
+    causes: dict[tuple[str, ...], list[AttentionItem]] = {}
+    listed = await items(ctx, engine_messages=False)
+    for i in listed:
+        causes.setdefault((i.kind, i.flow or "", i.start or i._at), []).append(i)
+    if not causes:
+        return counts
+    day = datetime.now(UTC).date().isoformat()
+    async with ctx.db.connect() as conn:
+        cases = await tasks._cases_by_code(conn, {i.case_code for i in listed})
+    async with ctx.db.begin() as conn:
+        for cause, found in causes.items():
+            held = [c for i in found if (c := cases.get(i.case_code)) and c.archived_at is None]
+            if not held:  # ended or archived since
+                continue
+            first = found[0]
+            # names and a count only: the reason, which can carry internals, stays on the page
+            step = first.step
+            if step and step == first._at.rpartition("/")[2]:  # the engine's id: no name was found
+                step = f"A step of {first.stage}" if first.stage else "A step"
+            payload = {"kind": first.kind, "stage": first.stage, "step": step}
+            payload["cases"] = len({c.code for c in held})
+            dedupe = json.dumps([STUCK, *cause, day])
+            if await notifications.emit(conn, STUCK, held[0].id, dedupe, payload=payload):
+                counts[STUCK] += 1
+    return counts
 
 
 def by_hand(workflow: Mapping[str, Any], flow: str, step: str) -> list[ReceivableField] | None:

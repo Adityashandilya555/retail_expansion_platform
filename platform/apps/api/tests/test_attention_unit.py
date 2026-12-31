@@ -4,15 +4,16 @@ engine's own half (a failed start, its incident, the retry) is in test_cases_int
 import asyncio
 import json
 import uuid
+from collections import Counter
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
 import httpx
 import pytest
 
-from zm_api import attention, connections, hooks, one_value, reassign, tasks
+from zm_api import attention, connections, hooks, notifications, one_value, reassign, tasks
 from zm_api.errors import Conflict, FormInvalid, NotFound
 from zm_api.operaton import OperatonClient
 
@@ -205,6 +206,62 @@ def test_a_process_with_no_case_shows_to_the_owner_only(monkeypatch: pytest.Monk
     assert listed(c, owner=False) == []
 
 
+def test_the_client_admins_hear_of_each_cause_once_a_day(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Issue 756: two cases stuck at one step are one notice; the engine's reason is in none."""
+    engine = Engine(
+        [
+            incident("i1", "legal-2", "create_vendor", "09:00", incidentMessage="token=abc"),
+            incident("i2", "legal-1", "create_vendor", "10:00"),
+            incident("i3", "main-1", "call_legal", "11:00"),
+            incident("i5", "legal-1", "loi", "12:00"),  # another step of the same name
+            incident("i4", "lost", "call_bd", "08:00"),  # no case is recorded: the owner's only
+        ]
+    )
+    c = ctx(engine, monkeypatch)
+    c.db.begin = c.db.connect
+    legal = {"businessKey": "MX-0001", "definitionKey": "zm_acme__launch__legal"}
+    monkeypatch.setitem(globals(), "INSTANCES", [*INSTANCES, {"id": "legal-1", **legal}])
+    monkeypatch.setattr(attention, "where", lambda *a: ("Legal", None if "call" in a[3] else "Go"))
+    sent: dict[str, dict[str, Any]] = {}
+
+    async def emit(_conn: Any, kind: str, case_id: Any, dedupe: str, **more: Any) -> bool:
+        new = dedupe not in sent
+        sent.setdefault(dedupe, {"kind": kind, **more["payload"]})
+        return new
+
+    monkeypatch.setattr(notifications, "emit", emit)
+    assert asyncio.run(attention.announce(c)) == Counter({attention.STUCK: 3})
+    assert asyncio.run(attention.announce(c)) == Counter()  # the same day: nothing new
+    day = datetime.now(UTC).date().isoformat()
+    where = "zm_acme__launch__legal/create_vendor"  # the engine's keys: two steps may share a name
+    at = json.dumps(["case_stuck", "incident", "launch", where, day])
+    assert sent[at]["cases"] == 2 and sent[at]["step"] == "Go"
+    assert "token" not in str(sent)
+    engine.incidents = []
+    assert asyncio.run(attention.announce(c)) == Counter()
+
+
+@pytest.mark.parametrize(
+    ("instance", "activity", "stage", "step"),
+    [("legal-2", "join_x", "Legal", "A step of Legal"), ("main-1", "join_x", None, "A step")],
+)
+def test_a_notice_never_shows_the_engines_own_id(
+    monkeypatch: pytest.MonkeyPatch, instance: str, activity: str, stage: str | None, step: str
+) -> None:
+    c = ctx(Engine([incident("i1", instance, activity, "09:00")]), monkeypatch)
+    c.db.begin = c.db.connect
+    sent: list[dict[str, Any]] = []
+
+    async def emit(*_: Any, payload: dict[str, Any]) -> bool:
+        sent.append(payload)
+        return True
+
+    monkeypatch.setattr(notifications, "emit", emit)
+    asyncio.run(attention.announce(c))
+    assert sent == [{"kind": "incident", "stage": stage, "step": step, "cases": 1}]
+    assert [i.step for i in listed(c, owner=True)] == [activity]  # the list still says where
+
+
 def test_every_page_of_incidents_is_read(monkeypatch: pytest.MonkeyPatch) -> None:
     many = [incident(f"i{n}", "main-1", "call_legal", "08:00") for n in range(201)]
     assert len(listed(ctx(Engine(many), monkeypatch), owner=True)) == 201
@@ -218,6 +275,9 @@ def test_every_page_of_incidents_is_read(monkeypatch: pytest.MonkeyPatch) -> Non
         ("bd_task_breach", "zm_acme__launch__bd", ("BD", "Find a site")),
         ("bd_task__appr_bd_L2_breach", "zm_acme__launch__bd", ("BD", "Find a site")),
         ("start", "zm_acme__launch__legal__cleanup", ("Legal", "Cleanup")),
+        ("bd_task__unmet", "zm_acme__launch__bd", ("BD", "Find a site")),
+        ("unmet_legal", "zm_acme__launch", ("Legal", None)),
+        ("unmet_gone", "zm_acme__launch", (None, "unmet_gone")),
         ("join_x", "zm_acme__launch__legal", ("Legal", "join_x")),
         ("join_x", "", (None, "join_x")),
     ],

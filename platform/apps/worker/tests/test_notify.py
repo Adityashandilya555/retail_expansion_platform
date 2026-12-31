@@ -14,7 +14,7 @@ from typing import Any
 import httpx
 import pytest
 
-from zm_api import cases, missing_details, pauses, reassign, releases, tasks, unreachable
+from zm_api import attention, cases, missing_details, pauses, reassign, releases, tasks, unreachable
 from zm_api.errors import NotFound
 from zm_schema import WorkflowV1
 from zm_worker import notify
@@ -843,6 +843,31 @@ def test_steps_no_one_can_take_reach_the_client_admins_in_the_bell_and_by_mail()
         (BEN, "in_app"),
     ]
     assert {n["title"] for n in db.notifications} == {"No one can take 3 steps: Audit · L1"}
+    assert {n["link"] for n in db.notifications} == {notify.ATTENTION}
+
+
+@pytest.mark.parametrize(
+    ("payload", "title"),
+    [
+        ({"kind": "incident", "step": "Create vendor", "cases": 3}, "Create vendor didn't finish"),
+        ({"kind": "incident", "stage": "Legal", "cases": 1}, "Legal couldn't start"),
+        ({"kind": "unsaved", "step": "Sign", "cases": 1}, "Sign: its details weren't saved"),
+        ({"kind": "waiting", "stage": "Fit-out"}, "Fit-out waits for someone to start it"),
+    ],
+)
+def test_a_stuck_case_reaches_the_client_admins_in_the_bell_and_by_mail(
+    payload: dict[str, Any], title: str
+) -> None:
+    """Issue 756: what is stuck and where, opening Needs attention."""
+    db = Db()
+    seed(db, attention.STUCK, payload=payload)
+    cycle(db, Engine())
+    assert sorted((n["user"], n["channel"]) for n in db.notifications) == [
+        (BEN, "email"),
+        (BEN, "in_app"),
+    ]
+    more = " and 2 more" if payload.get("cases") == 3 else ""
+    assert {n["title"] for n in db.notifications} == {f"{title}: {db.cases[0]['code']}{more}"}
     assert {n["link"] for n in db.notifications} == {notify.ATTENTION}
 
 
