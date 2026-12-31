@@ -435,9 +435,11 @@ async def notify_waiting(ctx: ClientContext) -> Counter[str]:
                 await conn.execute(
                     text(
                         "select l.id, l.step, l.wait and l.notified_at is null as wait,"
-                        " l.parent_instance_id, l.result, l.failures, c.process_instance_id"
+                        " l.parent_instance_id, l.result, l.failures, c.process_instance_id,"
+                        " p.code as parent"
                         # a child deleted for good (issue 556) left its result
                         " from app.case_links l left join app.cases c on c.id = l.child_case_id"
+                        " join app.cases p on p.id = l.parent_case_id"
                         " where (l.result is null and c.deleting_at is null and c.id is not null)"
                         " or (l.result is not null and l.wait and l.notified_at is null)"
                         " order by l.id"
@@ -511,7 +513,7 @@ async def _refused_to_hear(ctx: ClientContext, link: Mapping[str, Any], e: ApiEr
     """The waiting case can't go on: a rule right after the wait fails, say. Logged until it is on
     Needs attention, not every 5 seconds for as long as it lasts."""
     if link["failures"] < tasks.STUCK_AFTER:
-        told = {"client": ctx.client.slug, "link": link["id"], "step": link["step"]}
+        told = {"client": ctx.client.slug, "case": link["parent"], "step": link["step"]}
         log.error("a waiting case couldn't go on", exc_info=e, extra=told)
     await _note(
         ctx,

@@ -431,6 +431,7 @@ def _link(**kw: Any) -> dict[str, Any]:
         "result": None,
         "failures": 0,
         "process_instance_id": "child-1",
+        "parent": "MX-0007",
         **kw,
     }
 
@@ -494,7 +495,9 @@ def _told(wrong: ApiError, *links: dict[str, Any]) -> tuple[Any, Db, Engine]:
     return ext.notify_waiting(_ctx(db, engine)), db, engine
 
 
-def test_a_waiting_case_the_engine_refuses_is_counted_and_the_others_hear() -> None:
+def test_a_waiting_case_the_engine_refuses_is_counted_and_the_others_hear(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     """Issue 724: with why and since when; logged only until it is on Needs attention."""
     wrong = OperatonError("correlate", 500, "ProcessEngineException")
     wrong.upstream_message = "Unknown property used in expression"
@@ -505,6 +508,10 @@ def test_a_waiting_case_the_engine_refuses_is_counted_and_the_others_hear() -> N
     [(sql, values)] = [(s, p) for s, p in db.statements if "failures + 1" in s]
     assert values == {"i": 1, "e": "Unknown property used in expression"}
     assert "failing_since = coalesce(failing_since, now())" in sql
+    assert [(r.case, r.step) for r in caplog.records] == [("MX-0007", "open_vendor")]  # type: ignore[attr-defined]
+    listed, _, _ = _told(wrong, _link(result="completed", failures=3))  # on Needs attention by now
+    asyncio.run(listed)
+    assert len(caplog.records) == 1
 
 
 def test_an_error_about_a_missing_thing_is_a_refusal_too() -> None:
