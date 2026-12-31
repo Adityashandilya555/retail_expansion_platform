@@ -139,14 +139,16 @@ async def person(conn: AsyncConnection, user_id: UUID) -> Person:
     ).all()
     if not rows or rows[0].status != "active":
         raise Unauthorized()
-    # the roles of everyone they cover today are theirs too (an out-of-office window, #232): read
-    # here, so a role step reaches the cover with no role_holders row
+    # the roles of everyone active they cover today are theirs too (an out-of-office window, #232;
+    # someone who left passes none on, issue 674): read here, so a role step reaches the cover with
+    # no role_holders row
     held = (
         await conn.execute(
             text(
                 "select role from app.role_holders where user_id = :id or user_id in"
-                " (select user_id from app.away where cover = :id"
-                " and current_date between starts_on and ends_on)"
+                " (select a.user_id from app.away a join app.users p on p.id = a.user_id"
+                " and p.status = 'active' where a.cover = :id"
+                " and current_date between a.starts_on and a.ends_on)"
             ),
             {"id": user_id},
         )
@@ -1272,6 +1274,7 @@ async def held_groups(
             "select h.user_id::text as id, h.role from app.role_holders h"
             " where h.user_id::text = any(:ids) union select a.cover::text, h.role"
             " from app.away a join app.role_holders h on h.user_id = a.user_id"
+            " join app.users p on p.id = a.user_id and p.status = 'active'"
             " where a.cover::text = any(:ids) and current_date between a.starts_on and a.ends_on"
         ),
         {"ids": list(people)},
@@ -2919,12 +2922,30 @@ async def decisions_in(conn: AsyncConnection, case_id: UUID) -> list[dict[str, A
 async def decisions_of(
     conn: AsyncConnection, cases: Iterable[UUID]
 ) -> dict[UUID, list[dict[str, Any]]]:
-    """`decisions_in` of several cases, each there even with none."""
+    """`decisions_in` of several cases, each there even with none. `also`: who else did the work of
+    a submission (issue 692): a colleague asked to help, when an answer of theirs is in it, and
+    whoever at the client corrected one of its values since."""
     found: dict[UUID, list[dict[str, Any]]] = {c: [] for c in cases}
     rows = await conn.execute(
         text(
             "select s.case_id, s.id, s.task_def_key, s.outcome, s.submitted_by, u.name,"
-            " s.created_at, s.status, s.item"
+            " s.created_at, s.status, s.item, array("
+            " select d.delegate from app.task_delegations d"
+            " where d.operaton_task_id = s.operaton_task_id and d.kind = 'ask'"
+            " and d.resolved_at is not null and exists (select 1 from jsonb_each(d.values) v"
+            # a pick's label is read again at the submit (`lookups.apply`): its record is enough
+            " where v.value <> 'null' and (s.values -> v.key = v.value or"
+            " (v.value -> 'source' = s.values -> v.key -> 'source'"
+            " and v.value -> 'id' = s.values -> v.key -> 'id')"
+            # a list, or several files: one row of theirs is enough, whatever the owner did to the
+            # others or added to it
+            " or (jsonb_typeof(v.value) = 'array' and jsonb_typeof(s.values -> v.key) = 'array'"
+            " and exists (select 1 from jsonb_array_elements(case jsonb_typeof(v.value)"
+            " when 'array' then v.value else '[]' end) e where e.value not in ('null', '{}')"
+            " and s.values -> v.key @> jsonb_build_array(e.value)))))"
+            " union select x.by_user from app.value_corrections x where x.case_id = s.case_id"
+            " and x.by_kind = 'client' and x.at > s.created_at"
+            " and jsonb_exists(s.values, x.field)) as also"
             " from app.submissions s left join app.users u on u.id = s.submitted_by"
             # a submission the engine took but not committed yet still starts a round, so a
             # resubmission awaiting the reconciler never shows the old round's decisions
@@ -2938,7 +2959,10 @@ async def decisions_of(
     return found
 
 
-SELF_APPROVAL = "You submitted this or approved an earlier step; someone else must approve"
+SELF_APPROVAL = (
+    "You filled in, helped with or corrected this, or approved an earlier step; someone else must"
+    " approve"
+)
 
 
 def bar_reason(workflow: Mapping[str, Any], key: str) -> str:
@@ -2952,7 +2976,8 @@ def bar_reason(workflow: Mapping[str, Any], key: str) -> str:
 
 async def barred_approvers(ctx: ClientContext, view: "TaskView") -> set[UUID]:
     """Separation of duties (#217): who may not complete this approval step. The bar covers
-    everyone who submitted the task it approves in this case (any round), and also anyone who
+    everyone who submitted the task it approves in this case (any round), helped fill it in or
+    corrected its values since (issue 692, `decisions_of`), and also anyone who
     decided another step of the same chain this round (so one person can't approve twice); and
     the initiator when a relative step fell back to the department's top level, as they may be
     in it. Empty when the approval allows it (every one before schema v3). For any other step:
@@ -3024,7 +3049,8 @@ async def _kept(
         seen = await decisions(ctx, case.id)
     starts = [i for i, d in enumerate(seen) if d["task_def_key"] == step.task["id"]]
     this_round = seen[starts[-1] + 1 :] if starts else seen
-    barred = {seen[i]["submitted_by"] for i in starts} | {
+    did = [seen[i] for i in starts]
+    barred = {who for d in did for who in (d["submitted_by"], *d.get("also", ()))} | {
         d["submitted_by"]
         for d in this_round
         if d["task_def_key"] in step.ids and d["task_def_key"] != key
@@ -3329,7 +3355,7 @@ async def _send(
         encode=encodes_lists(view.release.workflow),
         counts=count_names(view.release.workflow),
     )
-    both = one_value.shared(view.release.routing_vars)
+    both = one_value.shared(view.release.routing_vars, view.release.workflow)
     shared = {k: v for k, v in values.items() if k in both}
     if not await _still_pending(held, sub.id):
         raise handovers.HandedOn(HANDED_ON)

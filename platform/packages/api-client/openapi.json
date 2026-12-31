@@ -1100,11 +1100,13 @@
       "AwayIn": {
         "properties": {
           "cover": {
+            "description": "Who covers: they get the person's tasks and roles while the window lasts.",
             "format": "uuid",
             "title": "Cover",
             "type": "string"
           },
           "ends_on": {
+            "description": "The last day away: a window lasts at most 90 days, both days included (issue 674).",
             "format": "date",
             "title": "Ends On",
             "type": "string"
@@ -1126,6 +1128,7 @@
       "AwayOut": {
         "properties": {
           "cover": {
+            "description": "Who covers: they get the person's tasks and roles while the window lasts.",
             "format": "uuid",
             "title": "Cover",
             "type": "string"
@@ -1135,6 +1138,7 @@
             "type": "string"
           },
           "ends_on": {
+            "description": "The last day away: a window lasts at most 90 days, both days included (issue 674).",
             "format": "date",
             "title": "Ends On",
             "type": "string"
@@ -3673,7 +3677,7 @@
           },
           "file_ids": {
             "default": [],
-            "description": "Confirmed uploads of yours (at most 20), attached to the comment.",
+            "description": "Confirmed uploads of yours for a comment on this case (`POST /app/files/upload` with\n`case`; at most 20), attached to the comment.",
             "items": {
               "format": "uuid",
               "type": "string"
@@ -15126,6 +15130,12 @@
               }
             ],
             "description": "Only on an approval step (#52)."
+          },
+          "can_release": {
+            "default": false,
+            "description": "The user holds the step and is kept from doing it (`read_only_reason`): they can still give\nit back to its group.",
+            "title": "Can Release",
+            "type": "boolean"
           },
           "case": {
             "$ref": "#/components/schemas/CaseOut"

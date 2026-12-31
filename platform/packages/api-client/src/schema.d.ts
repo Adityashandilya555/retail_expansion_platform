@@ -5155,11 +5155,13 @@ export interface components {
             /**
              * Cover
              * Format: uuid
+             * @description Who covers: they get the person's tasks and roles while the window lasts.
              */
             cover: string;
             /**
              * Ends On
              * Format: date
+             * @description The last day away: a window lasts at most 90 days, both days included (issue 674).
              */
             ends_on: string;
             /**
@@ -5173,6 +5175,7 @@ export interface components {
             /**
              * Cover
              * Format: uuid
+             * @description Who covers: they get the person's tasks and roles while the window lasts.
              */
             cover: string;
             /** Cover Name */
@@ -5180,6 +5183,7 @@ export interface components {
             /**
              * Ends On
              * Format: date
+             * @description The last day away: a window lasts at most 90 days, both days included (issue 674).
              */
             ends_on: string;
             /**
@@ -6351,7 +6355,8 @@ export interface components {
             body: string;
             /**
              * File Ids
-             * @description Confirmed uploads of yours (at most 20), attached to the comment.
+             * @description Confirmed uploads of yours for a comment on this case (`POST /app/files/upload` with
+             *     `case`; at most 20), attached to the comment.
              * @default []
              */
             file_ids: string[];
@@ -11128,6 +11133,13 @@ export interface components {
         TaskDetail: {
             /** @description Only on an approval step (#52). */
             approval?: components["schemas"]["ApprovalOut"] | null;
+            /**
+             * Can Release
+             * @description The user holds the step and is kept from doing it (`read_only_reason`): they can still give
+             *     it back to its group.
+             * @default false
+             */
+            can_release: boolean;
             case: components["schemas"]["CaseOut"];
             /**
              * Clashes

@@ -337,8 +337,9 @@ async def people(ctx: ClientContext) -> Everyone:
                     " from app.users u"
                     " left join app.memberships m on m.user_id = u.id"
                     " left join app.role_holders h on h.user_id = u.id or h.user_id in"
-                    " (select user_id from app.away where cover = u.id"
-                    " and current_date between starts_on and ends_on)"
+                    " (select a.user_id from app.away a join app.users p on p.id = a.user_id"
+                    " and p.status = 'active' where a.cover = u.id"
+                    " and current_date between a.starts_on and a.ends_on)"
                     " where u.status = 'active' and not u.is_system order by u.name, u.email"
                 )
             )

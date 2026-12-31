@@ -363,8 +363,10 @@ def test_each_rule_rows_script_matches_that_row_on_the_engine(hit: str) -> None:
 # --- issue 391: events, watches and broadcasts on the engine -------------------------------------
 
 
-def walk(draft: dict[str, Any], *moves: dict[str, Any]) -> tuple[sandbox.Trace, list[str]]:
-    """Runs `moves` on a case of the draft's `store_launch` and the paths the run proves."""
+def walk(
+    draft: dict[str, Any], *moves: dict[str, Any], flow: str = "store_launch"
+) -> tuple[sandbox.Trace, list[str]]:
+    """Runs `moves` on a case of the draft's `flow` and the paths the run proves."""
     from zm_schema import paths
 
     workflow = migrate(draft).model_dump(mode="json", by_alias=True, exclude_unset=True)
@@ -376,14 +378,12 @@ def walk(draft: dict[str, Any], *moves: dict[str, Any]) -> tuple[sandbox.Trace, 
         engine = sandbox.client()
         assert engine is not None
         try:
-            return await sandbox.simulate(
-                engine, "pilot", workflow, release, "store_launch", script
-            )
+            return await sandbox.simulate(engine, "pilot", workflow, release, flow, script)
         finally:
             await engine.aclose()
 
     trace = asyncio.run(run())
-    proved = paths.taken(draft, sandbox.run_of("store_launch", trace))
+    proved = paths.taken(draft, sandbox.run_of(flow, trace))
     assert deployments_left() == []
     return trace, proved
 
@@ -412,6 +412,27 @@ def test_a_remind_wait_proves_its_timer_or_its_event_not_both() -> None:
     assert "wait:signed" in proved and "event:signed" not in proved
     _, proved = walk(remind, AUTO, SIGNED, AUTO)
     assert "event:signed" in proved and "wait:signed" not in proved
+
+
+@pytest.mark.parametrize(
+    ("verdict", "left", "money", "case"),
+    [
+        (1, {"w_file"}, "done", "open"),
+        (2, {"w_file", "w_cost"}, "in progress", "open"),
+        (3, set(), "done", "closed:w_money"),
+    ],
+)
+def test_a_stages_stop_rule_hears_another_stages_answer_as_in_production(
+    verdict: int, left: set[str], money: str, case: str
+) -> None:
+    """Issue 753: only Papers asks for the verdict; Money, open beside it, stops on a 1 and closes
+    the case on a 3."""
+    from .test_one_value_integration import workflow as watched
+
+    check = {"task": "w_check", "values": {"verdict": verdict}}
+    trace, _ = walk(watched(), check, flow="watched")
+    assert {t.task for t in trace.open_tasks} == left, trace
+    assert (trace.stages["w_money"], trace.case_status) == (money, case), trace
 
 
 @pytest.mark.parametrize(("budget", "fires"), [(6_000_000, True), (500, False)])

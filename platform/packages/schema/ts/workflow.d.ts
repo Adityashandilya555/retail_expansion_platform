@@ -1170,7 +1170,8 @@ export interface Approval {
    */
   chain: [ApprovalStep, ...ApprovalStep[]];
   /**
-   * Whoever submitted the task may approve it too (#217); off: separation of duties.
+   * Whoever did the task may approve it too (#217): submitted it, helped fill it in, or corrected
+   * its values since; off: separation of duties.
    */
   allow_self?: boolean;
   /**
