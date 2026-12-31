@@ -116,10 +116,10 @@ def each(order: str, *after: Any) -> Doc:
     return doc
 
 
-@pytest.mark.parametrize(("order", "silent"), [("sequential", True), ("parallel", False)])
-def test_items_that_share_one_field_a_later_rule_reads(order: str, silent: bool) -> None:
+@pytest.mark.parametrize("order", ["sequential", "parallel"])
+def test_items_that_share_one_field_a_later_rule_reads(order: str) -> None:
     it = one(each(order, [AFTER]))
-    assert (it.kind, it.silent) == ("items", silent)
+    assert (it.kind, it.silent) == ("items", True)
     assert "every item of 'per_area' fills 'amount'" in it.message
     assert "line_items" in it.message and "goes by the last one" in it.message
     assert found(each(order, [step("c", "note")])) == []
@@ -185,3 +185,46 @@ def test_only_a_silent_one_a_rule_reads_is_more_than_advice() -> None:
     assert asked.phase == 7 and asked.tool == "add_field"
     assert "advice" not in asked.as_dict()
     assert gaps({"flows": 3}) == []
+
+
+def test_advice_never_hides_a_conflict_nobody_is_asked_about() -> None:
+    """`a` or the ERP, by a decision, beside `b`: the first pair is asked, the second isn't."""
+    ways = {
+        "key": "d", "name": "Way", "otherwise": [ERP],
+        "branches": [{"label": "Big", "when": {"field": "size", "op": "gt", "value": 5},
+                      "steps": [A]}],
+    }  # fmt: skip
+    beside = {"after": ["s0"]}
+    doc = build([step("x")], {"tasks": [ways]} | beside, {"tasks": [B]} | beside, [AFTER])
+    doc["flows"][0]["stages"][3]["after"] = [{"stage": k, "needs": "ended"} for k in ("s1", "s2")]
+    it = found(doc)
+    assert {(o.silent, o.message.split(" may ")[0]) for o in it} == {
+        (False, "'a' and 'b'"), (True, "'erp' and 'b'"),
+    }  # fmt: skip
+
+
+def test_an_item_of_a_loop_isnt_asked_beside_another_step() -> None:
+    doc = each("parallel", [AFTER])
+    loop = doc["flows"][0]["stages"][0]["tasks"]
+    doc["flows"][0]["stages"][0]["tasks"] = [{"key": "both", "lanes": [loop, [B]]}]
+    kinds = {o.kind: o for o in found(doc)}
+    it = kinds["at_once"]
+    assert it.silent and "an item of a for-each replaces the other's value" in it.message
+
+
+def test_the_end_of_a_loop_and_a_start_rule_read_too() -> None:
+    doc = each("sequential", [step("c", "note")])
+    doc["flows"][0]["stages"][0]["tasks"][0]["until"] = BIG
+    assert found(doc) == []  # read after each item, as it is meant
+    doc["flows"][0]["stages"][0]["tasks"] = [
+        {"key": "both", "lanes": [doc["flows"][0]["stages"][0]["tasks"], [ERP]]}
+    ]
+    it = one(doc)
+    assert it.silent and "The end of the loop 'per_area'" in it.message
+    doc = build([lanes(A, ERP)], [step("c", "note")])
+    assert not one(doc).silent
+    doc["flows"][0]["start_rules"] = [
+        {"key": "soon", "label": "Start it", "opens": {"stage": "s1"}, "when": BIG,
+         "who": [{"role": "cfo"}]}
+    ]  # fmt: skip
+    assert one(doc).silent

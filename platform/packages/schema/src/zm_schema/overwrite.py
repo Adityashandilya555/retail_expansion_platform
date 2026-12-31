@@ -9,7 +9,8 @@ ends them.
 - a connector's outputs, the event a step waits for, and a collecting rule table's `into`: nobody
   is asked, whoever wrote it before;
 - a step sent to running cases (a broadcast): twice, if someone sends it twice;
-- an item of a for-each: every item writes the one field the case has.
+- an item of a for-each: every item writes the one field the case has, and nobody is asked
+  (`tasks.guarded_fields` leaves such steps out).
 
 Not compared: a correction, missing details, an import and handing a step over, which a person
 does on purpose, once, and which tell every running stage; and a linked case, which has values of
@@ -87,10 +88,12 @@ class _Finder(_Pairs):
         self.sets = {e.key: {s.field for s in e.sets} for e in doc.events}
         self.start = start
         """What the start form fills."""
-        self.out: dict[tuple[str, str, str], Overwrite] = {}
+        self.out: dict[tuple[str, ...], Overwrite] = {}
         self.reads: dict[str, list[str]] = {}
         """Field → every rule of the flow that reads it, in words."""
         self.pairs: list[tuple[Step, Step, str]] = []
+        self.looped: set[str] = set()
+        """The paths of the steps a for-each repeats."""
 
     # --- who writes what
 
@@ -132,6 +135,8 @@ class _Finder(_Pairs):
         elif isinstance(item, Decision):
             for branch in item.branches:
                 yield _condition_fields(branch.when), f"the branches of {_quoted(item.key)}"
+        elif isinstance(item, ForEachBlock) and item.until is not None:
+            yield _condition_fields(item.until), f"the end of the loop {_quoted(item.key)}"
         elif isinstance(item, RuleStep) and item.rule in self.doc.rules:
             table = self.doc.rules[item.rule]
             yield set(table.inputs), f"rule table {_quoted(table.name)}"
@@ -167,6 +172,9 @@ class _Finder(_Pairs):
         found = super().stages(entries, p, early, broadcasts)
         steps, _ = self.laid_once
         before = self.before(entries, steps, early)
+        every = [x for found_ in steps.values() for x in found_]
+        loops = tuple(f"{path}." for item, path, _ in every if isinstance(item, ForEachBlock))
+        self.looped |= {path for _, path, _ in every if path.startswith(loops)}
         readers = self.readers(entries, steps)
         watched = [
             (_condition_fields(w.when), f"the watch {_quoted(w.key)}")
@@ -201,7 +209,8 @@ class _Finder(_Pairs):
         if stage == r.stage:
             if r.at is None:
                 return True
-            inside = step[1].startswith((f"{r.at[1]}.", f"{r.at[1]}["))
+            # a decision is read before its branches; a loop's end, after each item
+            inside = isinstance(r.at[0], Decision) and step[1].startswith(f"{r.at[1]}.")
             return inside or comes_after(step[1], step[2], r.at[1], r.at[2])
         done = before.get((stage, step[1]), set())
         if r.at is None:
@@ -216,7 +225,7 @@ class _Finder(_Pairs):
             if not isinstance(block, ForEachBlock):
                 continue
             for step in (x for x in steps if x[1].startswith(f"{path}.")):
-                for field, how in self.writes(step[0]).items():
+                for field in self.writes(step[0]):
                     rules = [
                         r.words for r in readers
                         if field in r.fields and not (r.at and r.at[1].startswith(f"{path}."))
@@ -228,18 +237,12 @@ class _Finder(_Pairs):
                     ]  # fmt: skip
                     if not rules:
                         continue
-                    silent = block.order == "sequential" or self.silent(field, how)
-                    today = (
-                        "each replaces the one before without asking"
-                        if silent
-                        else "each is asked before replacing the one before"
-                    )
                     self.add(
-                        "items", step[1], field, silent,
+                        "items", step[1], field, True,
                         f"every item of {_quoted(block.key)} fills '{field}' in"
-                        f" {_quoted(step[0].id)}: {today}, so {_all(rules)} goes by the last one"
-                        " only. Collect them in a line_items column (add_field), or count them"
-                        " with a rule table (set_rule_table)",
+                        f" {_quoted(step[0].id)}: each replaces the one before without asking, so"
+                        f" {_all(rules)} goes by the last one only. Collect them in a line_items"
+                        " column (add_field), or count them with a rule table (set_rule_table)",
                     )  # fmt: skip
 
     def later(
@@ -270,13 +273,20 @@ class _Finder(_Pairs):
                         " again (set_show)",
                     )  # fmt: skip
 
-    def add(self, kind: Kind, path: str, field: str, silent: bool, message: str) -> None:
-        self.out.setdefault((kind, path, field), Overwrite(kind, path, field, message, silent))
+    def add(
+        self, kind: Kind, path: str, field: str, silent: bool, message: str, other: str = ""
+    ) -> None:
+        """`other`: where the other writer is, so that one conflict never hides the next."""
+        key = (kind, path, field, other)
+        self.out.setdefault(key, Overwrite(kind, path, field, message, silent))
 
     def at_once(self) -> None:
         """Once every rule is known: those that may be open at once."""
-        for (one, _, _), (two, path, _), field in self.pairs:
-            hows = self.writes(one)[field], self.writes(two)[field]
+        for (one, there, _), (two, path, _), field in self.pairs:
+            hows = tuple(
+                "loop" if at in self.looped and how == "person" else how
+                for at, how in ((there, self.writes(one)[field]), (path, self.writes(two)[field]))
+            )
             rules = self.reads.get(field, [])
             quiet = self.silent(field, *hows)
             if not rules and (one is two or (quiet and set(hows) == {"person"})):
@@ -286,8 +296,8 @@ class _Finder(_Pairs):
                 who = f"'{one.id}', sent twice,"
             other = next((h for h in hows if h != "person"), None)
             if other is not None:
-                a = "an" if other == "event" else "a"
-                today = f"{a} {other} replaces the other's value without asking"
+                by = {"event": "an event", "loop": "an item of a for-each"}.get(other, f"a {other}")
+                today = f"{by} replaces the other's value without asking"
             else:
                 today = "the last one's stands, and nobody is asked" if quiet else ASKS
             read = f". {_all(rules).capitalize()} may go by either" if rules else ""
@@ -305,13 +315,14 @@ class _Finder(_Pairs):
             self.add(
                 "at_once", path, field, quiet and bool(rules),
                 f"{who} may be open at once and both fill '{field}': {today}{read}. {ways}",
+                there,
             )  # fmt: skip
 
 
 def overwrites(doc: WorkflowV1) -> list[Overwrite]:
     """Every value of the draft one step may replace for another, by flow, in the draft's order of
     paths; those of a sub-flow once."""
-    found: dict[tuple[str, str, str], Overwrite] = {}
+    found: dict[tuple[str, ...], Overwrite] = {}
     for fi, flow in enumerate(doc.flows):
         p = join("flows", fi)
         form = doc.forms.get(flow.start.form) if flow.start.form else None
@@ -323,6 +334,13 @@ def overwrites(doc: WorkflowV1) -> list[Overwrite]:
         for step in {x[1]: x for each in steps.values() for x in each}.values():
             if step[1].startswith(f"{p}.broadcasts["):
                 finder.clash(step, step)
+        for fields, words in (
+            *((_condition_fields(w.when), f"the watch {_quoted(w.key)}") for w in flow.watch),
+            *((_condition_fields(x.when), f"the start rule {_quoted(x.label)}")
+              for x in flow.start_rules if x.when is not None),
+        ):  # fmt: skip
+            for field in fields:
+                finder.reads.setdefault(field, []).append(words)
         finder.at_once()
         for key, one in finder.out.items():
             found.setdefault(key, one)
