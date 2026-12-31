@@ -10619,13 +10619,92 @@ export interface components {
             content: string;
             /** File Name */
             file_name: string;
+            /** Header Row */
+            header_row?: number | null;
             /**
              * Kind
              * @enum {string}
              */
             kind: "cases" | "people" | "list";
+            /** Tab */
+            tab?: string | null;
             /** Target */
             target?: string | null;
+        };
+        /** SheetLine */
+        SheetLine: {
+            /** Row */
+            row: number;
+            /** Text */
+            text: string;
+        };
+        /**
+         * SheetOut
+         * @description An uploaded sheet, and what else of the file could be read: send it again with another
+         *     `header_row` or `tab` to read that (issue 744).
+         */
+        SheetOut: {
+            /**
+             * Counts
+             * @default {}
+             */
+            counts: {
+                [key: string]: {
+                    [key: string]: number;
+                };
+            };
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Failed */
+            failed: number;
+            /** Fields */
+            fields: components["schemas"]["ImportField"][];
+            /** File Name */
+            file_name: string;
+            /** First Lines */
+            first_lines: components["schemas"]["SheetLine"][];
+            /** Header Row */
+            header_row: number;
+            /** Headers */
+            headers: string[];
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Imported */
+            imported: number;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "cases" | "people" | "list";
+            mapping: components["schemas"]["ImportMapping"];
+            /** Sample */
+            sample: {
+                [key: string]: string;
+            }[];
+            /** Skipped */
+            skipped: number;
+            /** Stages */
+            stages: components["schemas"]["ImportStage"][];
+            /** Status */
+            status: string;
+            /** Tab */
+            tab: string | null;
+            /** Tabs */
+            tabs: string[];
+            /** Target */
+            target: string | null;
+            /** Total */
+            total: number;
+            /** Values */
+            values: {
+                [key: string]: string[];
+            };
         };
         /** SignedUrl */
         SignedUrl: {
@@ -13037,7 +13116,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ImportOut"];
+                    "application/json": components["schemas"]["SheetOut"];
                 };
             };
             /** @description Problem details (RFC 9457) */

@@ -28,7 +28,7 @@ import re
 from collections import Counter
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
 from typing import Any, Literal
 from urllib.parse import quote
@@ -44,7 +44,18 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import endings, limits, lists, people, releases, sheets, step_gates, tasks, uniques
+from zm_api import (
+    endings,
+    limits,
+    lists,
+    lookups,
+    people,
+    releases,
+    sheets,
+    step_gates,
+    tasks,
+    uniques,
+)
 from zm_api.auth import Membership
 from zm_api.context import ClientContext, ClientCtx, UserId, client_context
 from zm_api.errors import (
@@ -59,6 +70,7 @@ from zm_api.releases import ReleaseRow
 from zm_compiler.compile import GATE_TURN, UNDOABLE, cleanup_marks, milestone_flag, step_ref
 from zm_schema import picks
 from zm_schema.conditions import rows_vars
+from zm_schema.forms import hidden_fields
 from zm_schema.missing import Placed
 from zm_schema.models import WorkflowV1, after_keys, after_step, after_triggers, gated
 from zm_schema.uniques import Rule, fingerprint, rules_for
@@ -98,6 +110,10 @@ class SheetIn(BaseModel):
     file_name: str = Field(min_length=1, max_length=200)
     content: str = Field(max_length=(sheets.MAX_BYTES * 4) // 3 + 4)
     """The file, base64."""
+    header_row: int | None = Field(None, ge=1)
+    """The row with the headers, as the person picked it; none: it is looked for."""
+    tab: str | None = Field(None, max_length=200)
+    """The workbook's tab to read, as the person picked it; none: the first with rows."""
 
 
 class ImportField(BaseModel):
@@ -193,6 +209,26 @@ class ImportOut(BaseModel):
     created_at: datetime
 
 
+class SheetLine(BaseModel):
+    row: int
+    text: str
+    """What its first cells say."""
+
+
+class SheetOut(ImportOut):
+    """An uploaded sheet, and what else of the file could be read: send it again with another
+    `header_row` or `tab` to read that (issue 744)."""
+
+    header_row: int
+    """The row taken as the headers."""
+    first_lines: list[SheetLine]
+    """The first rows that aren't blank: those that may have the headers."""
+    tabs: list[str]
+    """The workbook's tabs; none for a .csv."""
+    tab: str | None
+    """The one read."""
+
+
 class ImportSummary(BaseModel):
     id: UUID
     kind: Kind
@@ -213,7 +249,7 @@ class PastImport(ImportSummary):
 
 class RowPlan(BaseModel):
     row: int
-    """The row's number in the sheet (the header is row 1)."""
+    """The row's number in the sheet, as Excel shows it."""
     ref: str | None = None
     """Its ID (sites) or email (people)."""
     action: Literal["import", "skip", "refuse"]
@@ -405,6 +441,20 @@ def _guess(headers: list[str], names: Iterable[str]) -> str | None:
     return best[1] if best[0] >= 0.75 else None
 
 
+STATUS_NAMES = ["status", "stage", "state"]
+
+
+def _id_names(workflow: Mapping[str, Any], flow_key: str | None) -> list[str]:
+    """What a sheet's ID column may be called: "<case> id" too, for the flow's case label ("Site
+    ID"), or any flow's when none is named."""
+    labels = [
+        f["case_label"].lower()
+        for f in workflow["flows"]
+        if f.get("case_label") and (not flow_key or f["key"] == flow_key)
+    ]
+    return ["id", "code", "ref", "reference", *(f"{x} id" for x in labels)]
+
+
 DONE = " done"
 """A template sheet's stage date column: "<stage name> done" (issue 355)."""
 
@@ -426,14 +476,8 @@ def suggest_cases(
     """A first mapping of a cases sheet: columns by header similarity, the ID and status
     columns by name, and with `flow_key` a "<stage> done" column as the date that stage ended
     (the template sheet's). Also the agent's `propose_import_mapping`; it never imports."""
-    # "<case> id" for the flow's case label ("Site ID"), or any flow's when none is named
-    labels = [
-        f["case_label"].lower()
-        for f in workflow["flows"]
-        if f.get("case_label") and (not flow_key or f["key"] == flow_key)
-    ]
-    id_column = _guess(headers, ["id", "code", "ref", "reference", *(f"{x} id" for x in labels)])
-    status_column = _guess(headers, ["status", "stage", "state"])
+    id_column = _guess(headers, _id_names(workflow, flow_key))
+    status_column = _guess(headers, STATUS_NAMES)
     by_name = {
         h.lower(): k
         for k, h in done_headers(flow_stages(workflow, flow_key) if flow_key else []).items()
@@ -450,37 +494,54 @@ def suggest_cases(
     )
 
 
-def _option(f: Mapping[str, Any], v: str) -> str | None:
-    options = f.get("options")
-    if not options:
-        return v
-    for o in options:
-        oid = o["id"] if isinstance(o, dict) else str(o)
-        label = o.get("label", oid) if isinstance(o, dict) else oid
-        if v.strip().lower() in (oid.lower(), str(label).lower()):
-            return oid
-    return None
+Known = Mapping[str, str]
+"""What a sheet may write for each option → its id (`_known`)."""
+
+
+def _known(options: Iterable[tuple[str, str]]) -> Known:
+    """Each option's id and label (`options`), lower-cased, → its id; an id as it is written
+    before any other's."""
+    pairs = list(options)
+    out: dict[str, str] = {}
+    for oid, label in pairs:
+        out.setdefault(oid.lower(), oid)
+        out.setdefault(label.lower(), oid)
+    return out | {oid: oid for oid, _ in pairs}
+
+
+def _option(known: Known, v: str) -> str | None:
+    return known.get(v.strip()) or known.get(v.strip().lower())
+
+
+def _options(f: Mapping[str, Any]) -> list[tuple[str, str]] | None:
+    """A select's options as (id, label); None for one with no list of them at all."""
+    if (options := f.get("options")) is None:
+        return None
+    each = (o if isinstance(o, dict) else {"id": str(o)} for o in options)
+    return [(o["id"], str(o.get("label", o["id"]))) for o in each]
 
 
 def _value(
-    f: Mapping[str, Any], cell: sheets.Cell, chosen: Mapping[str, str | None] | None = None
+    f: Mapping[str, Any],
+    cell: sheets.Cell,
+    chosen: Mapping[str, str | None] | None = None,
+    known: Known | None = None,
 ) -> tuple[Any, str | None]:
     """A cell as the field's value, or the problem. `chosen`: the admin's matches of this field's
-    sheet values to option ids (`ImportMapping.values`), read before matching."""
-    kind = f["type"]
-    if kind == "select":
-        if cell is not None and chosen and (text_ := sheets.as_text(cell)) in chosen:
-            picked = chosen[text_]  # None: "Leave empty"
-            ids = {o["id"] if isinstance(o, dict) else str(o) for o in f.get("options") or []}
-            # no options of its own: from a data list (options_from), else none is left to pick
-            if picked is None or picked in ids or (not ids and f.get("options_from")):
+    sheet values to option ids (`ImportMapping.values`), read before matching. `known`: a select's
+    options, unless it has no list of them."""
+    if f["type"] == "select" and cell is not None:
+        said = sheets.as_text(cell)
+        if chosen and said in chosen:
+            picked = chosen[said]  # None: "Leave empty"
+            if picked is None or known is None or known.get(picked) == picked:
                 return picked, None
             return None, f"{picked!r} is no longer an option of {f.get('label')}"
-        found = _option(f, sheets.as_text(cell)) if cell is not None else None
-        if cell is not None and found is None:
-            return None, f"{sheets.as_text(cell)!r} isn't an option of {f.get('label')}"
+        found = said if known is None else _option(known, said)
+        if found is None:
+            return None, f"{said!r} isn't an option of {f.get('label')}"
         return found, None
-    return sheets.convert("number" if kind == "percent" else kind, cell)
+    return sheets.convert(f["type"], cell)
 
 
 def _people(
@@ -577,6 +638,11 @@ def plan_cases(
             lists[at] = tasks.pickable(whole, [key], people, {key: rule}, values)[key]
         return lists[at]
 
+    known = {
+        key: _known(options)
+        for key in mapping.columns.values()
+        if (options := _options(defs.get(key, {}))) is not None
+    }
     # people last: whom a field may name can depend on the row's region
     columns = sorted(
         mapping.columns.items(), key=lambda c: defs.get(c[1], {}).get("type") == PERSON
@@ -584,7 +650,7 @@ def plan_cases(
     seen: dict[str, int] = {}
     out = []
     for i, row in enumerate(rows):
-        n = i + 2
+        n = sheets.row_number(row, i)
         ref = ref_of(row, mapping.id_column)
         p = Planned(RowPlan(row=n, ref=ref, action="import"))
         out.append(p)
@@ -610,7 +676,8 @@ def plan_cases(
             if defs[key].get("type") not in FIELD_TYPES:
                 p.refuse("unsupported_field", f"{header}: {key} can't be imported from a sheet")
                 continue
-            value, problem = _value(defs[key], row.get(header), mapping.values.get(key))
+            cell, chosen = row.get(header), mapping.values.get(key)
+            value, problem = _value(defs[key], cell, chosen, known.get(key))
             if problem:
                 bad.add(key)
                 kind = "not_an_option" if defs[key]["type"] == "select" else "unreadable"
@@ -675,6 +742,52 @@ def with_formulas(forms: Mapping[str, Mapping[str, Any]], planned: list[Planned]
         p.values = {k: v for k, v in p.values.items() if k not in computed}
         got = tasks.with_computed(whole, p.values)
         p.values |= {k: v for k, v in got.items() if k not in p.values and v is not None}
+
+
+def refuse_unfit(
+    forms: Mapping[str, Mapping[str, Any]], mapping: ImportMapping, planned: Iterable[Planned]
+) -> None:
+    """Refuse each row with a value its field's form would refuse, in the form's words (issue
+    744): a bound, a length, a pattern, an answer it doesn't take. A bound that another field gives
+    holds once that field has a value. Nothing is said of a field left empty, nor of one no form
+    would show with the row's values."""
+    whole = tasks.as_one_form(forms.values())
+    columns = {key: header for header, key in mapping.columns.items()}
+    for p in planned:
+        if p.plan.action == "skip":
+            continue
+        try:
+            tasks._validate(whole, p.values, only=columns)
+        except FormInvalid as e:
+            for x in e.errors or []:
+                key = tasks._field_of({"path": x.path})
+                on = [
+                    f["schema"] for f in forms.values() if key in f["schema"].get("properties", {})
+                ]
+                if all(key in hidden_fields(schema, p.values) for schema in on):
+                    continue  # by its section's rule, which `whole` doesn't have
+                p.refuse("not_accepted", f"{columns[key]}: {x.message}")
+                p.plan.action = "refuse"
+
+
+def percent_warnings(
+    workflow: Mapping[str, Any], mapping: ImportMapping, rows: Sequence[Mapping[str, sheets.Cell]]
+) -> list[str]:
+    """Each percent column whose every value is under 1, some written without a percent sign: 0.18
+    may be 18 %, which only the person knows (issue 744)."""
+    out = []
+    for header, key in mapping.columns.items():
+        if workflow["fields"].get(key, {}).get("type") != "percent":
+            continue
+        cells = [c for r in rows if (c := r.get(header)) is not None]
+        found = [n for c in cells if (n := sheets.convert("percent", c)[0]) is not None]
+        plain = next((n for c in cells if "%" not in str(c) and (n := sheets.number(c))), None)
+        if plain is not None and all(abs(n) < 1 for n in found):
+            out.append(
+                f"{header}: every value is under 1, so {plain} comes in as {plain} %. If it is a"
+                f" share of 1, write it as a percent in the sheet: {round(plain * 100, 10):g}%"
+            )
+    return out
 
 
 def placed_in(workflow: Mapping[str, Any], flow_key: str) -> Placed:
@@ -786,13 +899,11 @@ def plan_people(
     col = {v: k for k, v in mapping.columns.items()}
     by_dept = {d.key.lower(): d for d in departments} | {d.name.lower(): d for d in departments}
     by_region = {r.key.lower(): r for r in regions} | {r.name.lower(): r for r in regions}
-    emails = {
-        sheets.as_text(r.get(col.get("email", ""))).lower(): i + 2 for i, r in enumerate(rows)
-    }
+    emails = {sheets.as_text(r.get(col.get("email", ""))).lower() for r in rows}
     seen: dict[str, int] = {}
     out = []
     for i, row in enumerate(rows):
-        n = i + 2
+        n = sheets.row_number(row, i)
 
         def cell(k: str, row: Mapping[str, sheets.Cell] = row) -> sheets.Cell:
             return row.get(col[k]) if k in col else None
@@ -874,13 +985,16 @@ def plan_list(
     mapping: ImportMapping,
     rows: list[Mapping[str, sheets.Cell]],
     existing: set[str],
+    people: Sequence[tasks.Active] = (),
 ) -> list[Planned]:
-    """Each row a list row. A row whose values an active row already has is skipped."""
+    """Each row a list row. A row whose values an active row already has is skipped. `people`:
+    whom a person column may name, by name or email."""
     by_key = {c["key"]: c for c in columns}
+    listed = {str(p.id): tasks.Candidate(str(p.id), p.name, p.email) for p in people}
     seen: dict[str, int] = {}
     out = []
     for i, row in enumerate(rows):
-        n = i + 2
+        n = sheets.row_number(row, i)
         p = Planned(RowPlan(row=n, action="import"))
         out.append(p)
         raw: dict[str, Any] = {}
@@ -889,8 +1003,14 @@ def plan_list(
             if c is None:
                 p.refuse("unknown_field", f"{header}: no column {key} in this list")
                 continue
-            kind = c.get("type", "text")
-            value, problem = sheets.convert(kind if kind != "user" else "text", row.get(header))
+            if c.get("type") == PERSON:
+                value, problem = _people(c, row.get(header), listed)
+                if problem:
+                    message = f"{header}: people it can't name"
+                    p.refuse("not_a_person", f"{header}: {problem}", message)
+                raw[key] = value
+                continue
+            value, problem = sheets.convert(c.get("type", "text"), row.get(header))
             if problem:
                 p.refuse("unreadable", f"{header}: {problem}", f"{header}: unreadable")
             raw[key] = value
@@ -948,6 +1068,10 @@ LIKELY = 0.6
 Bengaluru (0.67), "Bombay" isn't Mumbai (0.5)."""
 
 
+MAX_LIKELY = 100_000
+"""Values × options compared to suggest likely ones, about two seconds' work."""
+
+
 def _matches(
     column: str,
     key: str,
@@ -956,11 +1080,15 @@ def _matches(
     rows: list[Mapping[str, sheets.Cell]],
 ) -> ValueColumn:
     counts = Counter(sheets.as_text(r[column]) for r in rows if r.get(column) is not None)
+    known = _known((o.id, o.label) for o in options)
+    left = MAX_LIKELY
     out = []
-    for value, n in counts.items():
-        v = value.strip().lower()
-        exact = next((o.id for o in options if v in (o.id.lower(), o.label.lower())), None)
-        best = max(options, key=lambda o: sheets.similarity(value, o.id, o.label), default=None)
+    for value, n in counts.most_common():
+        exact = _option(known, value)
+        best = None
+        # shortcut: past MAX_LIKELY the rarest values get no suggestion, only a pick by hand
+        if exact is None and (left := left - len(options)) >= 0:
+            best = max(options, key=lambda o: sheets.similarity(value, o.id, o.label), default=None)
         likely = best and sheets.similarity(value, best.id, best.label) >= LIKELY
         out.append(
             ValueMatch(
@@ -988,11 +1116,9 @@ def value_columns(
     for column, key in mapping.columns.items():
         if kind == "cases":
             f = defs.get(key, {})
-            if f.get("type") != "select" or not f.get("options"):
+            if f.get("type") != "select" or (known := _options(f)) is None:
                 continue
-            options = [
-                ImportOption(id=o["id"], label=o.get("label", o["id"])) for o in f["options"]
-            ]
+            options = [ImportOption(id=oid, label=label) for oid, label in known]
             out.append(_matches(column, key, f.get("label", key), options, rows))
         elif kind == "people" and key == "department":
             options = [ImportOption(id=d.key, label=d.name) for d in departments]
@@ -1067,11 +1193,18 @@ def template_sheet(release: ReleaseRow, flow: str | None, list_key: str | None) 
 
 
 def problems_sheet(batch: "Batch", planned: list[Planned]) -> bytes:
-    """The uploaded sheet with a Problem column: each refused row's errors (issue 355)."""
+    """The uploaded sheet with a Problem column: each refused row's errors (issue 355), on the row
+    it had there, which the errors name."""
     book = Workbook()
     sheet = book.active
+    at = planned[0].plan.row - 1 if planned else 1  # the headers, right above the first row
+    for _ in range(at - 1):
+        sheet.append([])
     sheet.append([*batch.headers, "Problem"])
     for row, p in zip(batch.rows, planned, strict=True):
+        for _ in range(p.plan.row - at - 1):
+            sheet.append([])
+        at = p.plan.row
         problem = "; ".join(p.plan.errors) if p.plan.action == "refuse" else None
         sheet.append([*(row.get(h) for h in batch.headers), problem])
     for line in sheet.iter_rows():  # uploaded text starting with "=", headers too, stays text
@@ -1182,15 +1315,20 @@ async def plan(
         required = start_required(release, flow)
         named = any(wf["fields"].get(k, {}).get("type") == PERSON for k in mapping.columns.values())
         who = await tasks.active_people(conn) if named else []
-        planned = plan_cases(wf, flow, mapping, batch.headers, batch.rows, existing, required, who)
+        offered = await lookups.with_options(conn, wf, mapping.columns.values())
+        planned = plan_cases(
+            offered, flow, mapping, batch.headers, batch.rows, existing, required, who
+        )
         with_formulas(release.forms, planned[rows])
+        refuse_unfit(release.forms, mapping, planned[rows])
         refuse_unheld(wf, placed_in(wf, flow), planned[rows])
         rule = {n for names in release.routing_vars.values() for n in names if n in wf["fields"]}
         rule |= {n.rpartition("_")[0] for n in rows_vars(tasks._flow(wf, str(batch.target)))}
         labels = {k: f.get("label", k) for k, f in wf["fields"].items()}
         binding = rules_for(wf, flow)
         clashing = shared_values(planned, binding, await _taken(conn, planned, binding))
-        warnings = rule_warnings(planned, rule, labels) + clashing
+        warnings = percent_warnings(wf, mapping, batch.rows)
+        warnings += rule_warnings(planned, rule, labels) + clashing
     elif batch.kind == "people":
         planned = plan_people(
             await people.departments(conn),
@@ -1201,7 +1339,9 @@ async def plan(
         )
     else:
         columns = next(x for x in wf.get("lists", []) if x["key"] == batch.target)["columns"]
-        planned = plan_list(columns, mapping, batch.rows, existing)
+        named = any(c.get("type") == PERSON for c in columns)
+        who = await tasks.active_people(conn) if named else []
+        planned = plan_list(columns, mapping, batch.rows, existing, who)
     return planned, warnings, release
 
 
@@ -1615,7 +1755,7 @@ MAX_READING = 4
 _reading = 0
 
 
-async def _read_next(name: str, content: str) -> tuple[list[str], list[dict[str, Any]]]:
+async def _read_next(name: str, content: str, tab: str | None = None) -> sheets.Lines:
     """`_read` in its turn, or 503 at once when enough wait."""
     global _reading
     if _reading >= MAX_READING:
@@ -1624,28 +1764,61 @@ async def _read_next(name: str, content: str) -> tuple[list[str], list[dict[str,
         )
     _reading += 1
     try:
-        return await asyncio.get_running_loop().run_in_executor(_reader, _read, name, content)
+        return await asyncio.get_running_loop().run_in_executor(_reader, _read, name, content, tab)
     finally:
         _reading -= 1
 
 
-def _read(name: str, content: str) -> tuple[list[str], list[dict[str, Any]]]:
-    """The headers and rows of an uploaded sheet, as they are stored; 422 saying why not."""
+NO_ROWS = "The sheet has a header row but no rows"
+
+
+def _read(name: str, content: str, tab: str | None = None) -> sheets.Lines:
+    """The lines of an uploaded sheet; 422 saying why not."""
     try:
-        headers, rows = sheets.read_apart(name, base64.b64decode(content, validate=True))
+        found = sheets.read_apart(name, base64.b64decode(content, validate=True), tab)
     except (binascii.Error, sheets.SheetError) as e:
         message = str(e) if isinstance(e, sheets.SheetError) else "The file didn't arrive whole"
         raise UnprocessableContent(message) from e
-    if not rows:
-        raise UnprocessableContent("The sheet has a header row but no rows")
-    return headers, rows
+    if len(found.lines) < 2:
+        raise UnprocessableContent(NO_ROWS if found.lines else "The sheet is empty")
+    return found
+
+
+def _headed(lines: list[sheets.Line], names: Iterable[str], row: int | None) -> sheets.Sheet:
+    """`sheets.headed`; 422 saying why not."""
+    try:
+        sheet = sheets.headed(lines, names, row)
+    except sheets.SheetError as e:
+        raise UnprocessableContent(str(e)) from e
+    if not sheet.rows:
+        raise UnprocessableContent(NO_ROWS)
+    return sheet
+
+
+def _header_names(
+    release: ReleaseRow,
+    kind: Kind,
+    target: str | None,
+    targets: list[ImportField],
+    saved: Mapping[str, Any] | None,
+) -> list[str]:
+    """What the sheet's headers may be called: its fields, what `suggest_cases` looks for, and the
+    headers of the last sheet mapped."""
+    out = [n for f in targets for n in (f.key, f.label)]
+    if kind == "cases":
+        stages = flow_stages(release.workflow, str(target))
+        out += [*_id_names(release.workflow, target), *STATUS_NAMES, *done_headers(stages).values()]
+    if saved:
+        m = ImportMapping(**saved)
+        out += [h for h in (*m.columns, m.id_column, m.status_column) if h]
+    return out
 
 
 @routes.post("", status_code=201)
-async def upload(body: SheetIn, ctx: ClientCtx, uid: UserId) -> ImportOut:
+async def upload(body: SheetIn, ctx: ClientCtx, uid: UserId) -> SheetOut:
     """Read the sheet and keep its rows for the dry run; nothing is imported yet. The mapping
     is the one saved for this kind and target, or one suggested from the headers."""
-    headers, rows = await _read_next(body.file_name, body.content)
+    found = await _read_next(body.file_name, body.content, body.tab)
     target = None if body.kind == "people" else body.target
     async with ctx.db.begin() as conn:
         release = await _release(conn)
@@ -1656,6 +1829,9 @@ async def upload(body: SheetIn, ctx: ClientCtx, uid: UserId) -> ImportOut:
                 {"k": body.kind, "t": target or ""},
             )
         ).scalar_one_or_none()
+        names = _header_names(release, body.kind, target, targets, saved)
+        sheet = await asyncio.to_thread(_headed, found.lines, names, body.header_row)
+        headers, rows = sheet.headers, sheet.stored()
         mapping = (
             _kept(saved, headers)
             if saved
@@ -1679,7 +1855,18 @@ async def upload(body: SheetIn, ctx: ClientCtx, uid: UserId) -> ImportOut:
             )
         ).scalar_one()
         batch = await _batch(conn, import_id)
-    return _out(batch, release, mapping)
+    return SheetOut(
+        **dict(_out(batch, release, mapping)),
+        header_row=sheet.header_row,
+        first_lines=[
+            SheetLine(
+                row=n, text=" · ".join(sheets.as_text(c) for c in cells if c is not None)[:200]
+            )
+            for n, cells in found.lines[: sheets.HEADER_LINES]
+        ],
+        tabs=found.tabs,
+        tab=found.tab,
+    )
 
 
 def _attachment(name: str) -> dict[str, str]:
@@ -1765,7 +1952,10 @@ async def values(import_id: UUID, body: ImportMapping, ctx: ClientCtx) -> list[V
         batch = await _batch(conn, import_id)
         release = await _release(conn)
         depts = await people.departments(conn) if batch.kind == "people" else []
-    return value_columns(release, batch.kind, body, batch.rows, depts)
+        if batch.kind == "cases":
+            wf = await lookups.with_options(conn, release.workflow, body.columns.values())
+            release = replace(release, workflow=wf)
+    return await asyncio.to_thread(value_columns, release, batch.kind, body, batch.rows, depts)
 
 
 @routes.get("/{import_id}/problems.xlsx", response_class=Response)

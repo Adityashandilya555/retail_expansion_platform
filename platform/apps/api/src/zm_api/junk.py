@@ -39,6 +39,7 @@ from zm_api import (
     endings,
     imports,
     releases,
+    sheets,
     start_rules,
     tasks,
     uniques,
@@ -684,8 +685,8 @@ async def _forget_picks(conn: AsyncConnection, code: str) -> None:
 
 async def _forget_sheets(conn: AsyncConnection, case_id: UUID) -> None:
     """The case's row in every sheet of sites of the flow it was imported into (it may have moved
-    since), by the ID it had there: emptied, not taken out, so the rows after it keep their
-    numbers."""
+    since), by the ID it had there: emptied but for its number, not taken out, so the rows after it
+    keep their place."""
     ref = (
         await conn.execute(
             text(
@@ -706,16 +707,22 @@ async def _forget_sheets(conn: AsyncConnection, case_id: UUID) -> None:
         {"f": ref.target},
     )
     for b in batches.all():
-        mine = {i for i, r in enumerate(b.sheet_rows) if imports.ref_of(r, b.col) == ref[0]}
+        mine = {
+            i: sheets.row_number(r, i)
+            for i, r in enumerate(b.sheet_rows)
+            if imports.ref_of(r, b.col) == ref[0]
+        }
         if not mine:
             continue
-        said = tuple(f"Row {i + 2}:" for i in mine)
+        said = tuple(f"Row {n}:" for n in mine.values())
         await conn.execute(
             text("update app.imports set sheet_rows = :r, errors = :e where id = :i").bindparams(
                 bindparam("r", type_=JSONB), bindparam("e", type_=JSONB)
             ),
             {
-                "r": [{} if i in mine else r for i, r in enumerate(b.sheet_rows)],
+                "r": [
+                    {sheets.ROW: mine[i]} if i in mine else r for i, r in enumerate(b.sheet_rows)
+                ],
                 "e": [e for e in b.errors or [] if not str(e).startswith(said)],
                 "i": b.id,
             },

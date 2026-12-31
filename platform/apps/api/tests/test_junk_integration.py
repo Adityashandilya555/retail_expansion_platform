@@ -359,13 +359,13 @@ def lived_in(world: World, bucket: Bucket) -> str:
         " values (%s, %s, 'email', %s, %s, %s)",
         *(event_id, who, cid, f"{code} {MARKER}", f"/app/cases/{code}"),
     )
-    rows = [{"ID": "S-1", "Site": "Kept"}, {"ID": "S-2", "Site": MARKER}]
+    rows = [{"ID": "S-1", "Site": "Kept"}, {"ID": "S-2", "Site": MARKER, " row": 7}]  # 744
     [[batch]] = vault_sql(
         "qsr",
         "insert into app.imports (kind, target, file_name, headers, sheet_rows, mapping, status,"
         " total, position, errors, created_by) values ('cases', 'launch', 'x.xlsx',"
         ' \'["ID", "Site"]\', %s, \'{"id_column": "ID"}\', \'done\', 2, 2, %s, %s) returning id',
-        *(json.dumps(rows), json.dumps(["Row 2: no", f"Row 3: {MARKER}"]), who),
+        *(json.dumps(rows), json.dumps(["Row 2: no", f"Row 7: {MARKER}"]), who),
     )
     vault_sql(
         "qsr",
@@ -423,7 +423,8 @@ def test_a_deleted_case_leaves_one_line_and_nothing_else(world: World, bucket: B
     assert left["app.case_deletions"] == 1
     assert vault_sql("qsr", decided)[0][0] == 0
     assert bucket.objects == {}
-    assert "S-1" in json.dumps(vault_sql("qsr", "select sheet_rows, errors from app.imports"))
+    [(rows, errors)] = vault_sql("qsr", "select sheet_rows, errors from app.imports")
+    assert rows == [{"ID": "S-1", "Site": "Kept"}, {" row": 7}] and errors == ["Row 2: no"]
     [line] = vault_sql("qsr", "select to_jsonb(d) - 'id' - 'at' from app.case_deletions d")
     assert line[0] == {
         "code": code,

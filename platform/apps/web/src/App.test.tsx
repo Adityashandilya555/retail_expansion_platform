@@ -1717,6 +1717,13 @@ const SHEET = {
     dates: {},
   },
   created_at: "2026-12-01T00:00:00Z",
+  header_row: 1,
+  first_lines: [
+    { row: 1, text: "Site ID · Site · Status" },
+    { row: 2, text: "S-01 · Indiranagar · LOI signed" },
+  ],
+  tabs: [],
+  tab: null,
 };
 const DRY = {
   rows: [
@@ -1776,6 +1783,42 @@ test("S3-59: Import uploads a sheet, dry-runs the mapping, imports in batches an
   expect(await within(past).findByText("Undone")).toBeDefined();
   await user.click(screen.getByRole("button", { name: "Start over" }));
   expect(await screen.findByLabelText(/^Sheet/)).toBeDefined();
+});
+
+test("#744: the row of headers and the tab are shown, and picking another reads the file again", { timeout: 20_000 }, async () => {
+  const lines = [{ row: 1, text: "Our sites" }, { row: 3, text: "Site ID · Site" }];
+  const first = { ...SHEET, first_lines: lines, header_row: 1, headers: ["Our sites", "Column 2"], tabs: ["Sites", "Old"], tab: "Sites" };
+  let uploads = 0;
+  const seen = adminApi({
+    "GET /app/admin/lists": () => json([CITIES]),
+    "GET /app/admin/imports": () => json([]),
+    "POST /app/admin/imports": () => {
+      uploads++;
+      if (uploads === 3) return problem(422, "The sheet has a header row but no rows");
+      return json(uploads === 1 ? first : { ...first, id: "imp-2", header_row: 3, headers: SHEET.headers }, 201);
+    },
+  });
+  renderAt("/app/admin/import");
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("combobox", { name: "What to import" }));
+  await user.click(await screen.findByRole("option", { name: "Sites (Store launch)", hidden: true }));
+  await user.upload(document.querySelector("input[type=file]") as HTMLInputElement, new File(["x"], "sites.xlsx"));
+  const headers = await screen.findByRole("combobox", { name: "Row with the headers" });
+  expect(headers).toHaveProperty("value", "Row 1: Our sites");
+  await user.click(headers);
+  await user.click(await screen.findByRole("option", { name: "Row 3: Site ID · Site", hidden: true }));
+  await waitFor(() => expect(screen.getByRole("combobox", { name: "Row with the headers" })).toHaveProperty("value", "Row 3: Site ID · Site"));
+  // a tab that can't be read says why, and what was read stays
+  await user.click(screen.getByRole("combobox", { name: "Tab" }));
+  await user.click(await screen.findByRole("option", { name: "Old", hidden: true }));
+  expect(await screen.findByText("The sheet has a header row but no rows")).toBeDefined();
+  expect(screen.getByRole("combobox", { name: "Tab" })).toHaveProperty("value", "Sites");
+  const sent = (await bodies(seen, "POST")) as { content: string; tab?: string; header_row?: number }[];
+  expect(sent.map((b) => [atob(b.content), b.tab, b.header_row])).toEqual([
+    ["x", undefined, undefined],
+    ["x", "Sites", 3],
+    ["x", "Old", undefined],
+  ]);
 });
 
 test("PR 379 review: while the first batch is on its way the steps stay put, so its progress and Undo show", { timeout: 20_000 }, async () => {

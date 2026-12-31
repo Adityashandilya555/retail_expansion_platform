@@ -180,15 +180,19 @@ def test_an_upload_is_read_in_a_process_of_its_own(monkeypatch: pytest.MonkeyPat
     data = xlsx(
         [["Site", "Opens", "Rent"], ["Caf\u00e9", datetime(2025, 3, 5), 2.5], ["B", None, 1]]
     )
-    assert sheets.read_apart("Sites.XLSX", data) == (
-        ["Site", "Opens", "Rent"],
+    assert sheets.read_apart("Sites.XLSX", data) == sheets.Lines(
         [
-            {"Site": "Caf\u00e9", "Opens": "2025-03-05T00:00:00", "Rent": 2.5},
-            {"Site": "B", "Rent": 1},
+            (1, ["Site", "Opens", "Rent"]),
+            (2, ["Caf\u00e9", "2025-03-05T00:00:00", 2.5]),
+            (3, ["B", None, 1]),
         ],
+        ["Sheet"],
+        "Sheet",
     )
+    with pytest.raises(sheets.SheetError, match="no tab"):
+        sheets.read_apart("x.xlsx", data, "-\0 \u0930")
     for name, bad, said in (
-        ("x.csv", b"a,b\n1,2,3\n", "more cells than the header"),
+        ("x.csv", b"a\n" + b"," * 400, "more than 300 columns"),
         ("x.xlsx", b"PK", "isn't an .xlsx"),
         ("x.pdf", b"", "Upload an .xlsx"),
     ):
@@ -358,3 +362,93 @@ def test_distinct_values() -> None:
     rows = [{"s": "LOI signed"}, {"s": None}, {"s": "Launched"}, {"s": "LOI signed"}]
     assert sheets.distinct(rows, "s") == ["LOI signed", "Launched"]
     assert sheets.distinct(rows, "s", limit=1) == ["LOI signed"]
+
+
+# --- issue 744: a sheet as the person sees it ----------------------------------------------------
+
+
+def styled(cells: dict[str, tuple[object, str]], **more: dict[str, object]) -> bytes:
+    """A workbook with `cells` (A1 → value, number format), and a tab of plain cells per `more`."""
+    book = Workbook()
+    for at, (value, fmt) in cells.items():
+        book.active[at] = value
+        book.active[at].number_format = fmt
+    for title, plain in more.items():
+        tab = book.create_sheet(title)
+        for at, value in plain.items():
+            tab[at] = value
+    out = io.BytesIO()
+    book.save(out)
+    return out.getvalue()
+
+
+def test_a_percent_cell_is_read_as_it_is_shown() -> None:
+    data = styled(
+        {
+            "A1": ("Share", "General"),
+            "A2": (0.18, "0%"),
+            "A3": (0.07, "0.00%"),
+            "A4": (0.18, "General"),
+            "A5": (18, '0"%"'),  # the sign is only text: the cell holds 18
+            "A6": ("18%", "General"),
+            "A7": (1, "[Red]0%"),
+        }
+    )
+    found = [r["Share"] for r in sheets.read("x.xlsx", data).rows]
+    assert found == ["18%", "7%", 0.18, 18, "18%", "100%"]
+    assert [sheets.convert("percent", v) for v in found] == [
+        (n, None) for n in (18, 7, 0.18, 18, 18, 100)
+    ]
+    assert sheets.convert("percent", " 12.5 % ") == (12.5, None)
+    assert sheets.convert("percent", "%")[1] == "'%' isn't a number"
+    # any other number is refused, as its form refuses it: 18 and 0.18 are both guesses
+    assert sheets.convert("number", "18%")[1] == "'18%' isn't a number"
+
+
+def test_each_row_keeps_its_own_number() -> None:
+    data = xlsx([["Site"], [None], [None], ["A"], [None], ["B"]])
+    for name, body in (("x.xlsx", data), ("x.csv", b"Site,\n,\n\nA,\n,\nB,\n")):
+        sheet = sheets.read(name, body)
+        assert sheet.numbers == [4, 6]
+        assert [sheets.row_number(r, i) for i, r in enumerate(sheet.stored())] == [4, 6]
+    assert sheets.row_number({"Site": "A"}, 0) == 2  # one kept before rows had numbers
+    with pytest.raises(sheets.SheetError, match="Row 5 has more cells"):
+        sheets.read("x.csv", b"a,b\n\n\n1,2\n1,2,3\n")
+
+
+NAMES = ["Site name", "City", "Monthly rent"]
+
+
+def test_the_headers_are_the_line_with_the_most_names() -> None:
+    body = b"Site list 2026,,\nBy,Asha,\n\nSite Name,City,Rent monthly\nA,Pune,5\n"
+    lines = sheets.lines("x.csv", body).lines
+    sheet = sheets.headed(lines, NAMES)
+    assert (sheet.header_row, sheet.headers) == (4, ["Site Name", "City", "Rent monthly"])
+    assert (sheet.numbers, sheet.rows[0]["City"]) == ([5], "Pune")
+    # the first line when no line has a name
+    plain = sheets.lines("x.csv", b"a,b\n1,2\n").lines
+    assert sheets.headed(plain, NAMES).header_row == 1
+
+
+def test_a_title_over_headers_nobody_knows_doesnt_stop_the_upload() -> None:
+    """Else the person never sees the lines to pick from."""
+    lines = sheets.lines("x.csv", b"Our sites,,\nxx,yy,zz\n1,2,3\n4,5,6\n").lines
+    assert sheets.headed(lines, NAMES).header_row == 2
+
+
+def test_a_picked_header_line_is_taken_or_refused() -> None:
+    lines = sheets.lines("x.csv", b"City,Site name\nxx,yy\n\nA,Pune\n").lines
+    assert sheets.headed(lines, NAMES, 2).headers == ["xx", "yy"]
+    with pytest.raises(sheets.SheetError, match="Row 3 is blank"):
+        sheets.headed(lines, NAMES, 3)
+
+
+def test_the_tabs_a_workbook_shows_and_the_one_read() -> None:
+    cover = {"A1": ("Our sites", "General")}
+    data = styled(cover, Sites={"A1": "Site", "A2": "A"}, Old={"A1": "Site", "A2": "B"})
+    found = sheets.lines("x.xlsx", data)  # the cover has no rows
+    assert (found.tabs, found.tab) == (["Sheet", "Sites", "Old"], "Sites")
+    assert sheets.lines("x.xlsx", data, "Old").lines == [(1, ["Site"]), (2, ["B"])]
+    assert sheets.lines("x.csv", b"a\n1\n").tabs == []
+    with pytest.raises(sheets.SheetError, match="no tab 'Gone'"):
+        sheets.lines("x.xlsx", data, "Gone")

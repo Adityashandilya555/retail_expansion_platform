@@ -1,10 +1,14 @@
 """The sheet reader (S3-59): one `.xlsx` or `.csv` file as headers and rows, for every
 import (sites, people, data lists). A Google Sheet is File → Download → .xlsx.
-`.xlsx` is read with openpyxl in read-only mode (its first sheet, values not formulas);
+`.xlsx` is read with openpyxl in read-only mode (one tab, values not formulas);
 `.csv` with the stdlib, UTF-8 (with or without a BOM) or Windows-1252, comma, semicolon
 or tab separated.
 
-Cells stay as the sheet holds them (text, numbers, dates, booleans); the importer converts each to
+The file is read as its lines (`lines`), each with its own number in the sheet; `headed` then
+finds the headers among the first ones, or takes the line the person picked (issue 744).
+
+Cells stay as the sheet holds them (text, numbers, dates, booleans), but for a number shown as a
+percent, which is its text ("18%", not 0.18); the importer converts each to
 its field's type with `convert`, which reads Indian number formats ("2,20,000", "₹ 1.5 L") and
 day-first dates ("05/03/2025" is 5 March), as the sheets this replaces are written.
 
@@ -28,7 +32,8 @@ import zipfile
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
-from difflib import SequenceMatcher
+from difflib import SequenceMatcher, get_close_matches
+from itertools import zip_longest
 from typing import Any
 
 MAX_ROWS = 5000
@@ -50,8 +55,15 @@ KILL_AFTER = MAX_SECONDS + 10
 """When the process of `read_apart` is stopped, its start included."""
 MAX_MEMORY = 1024 * 1024 * 1024
 """The address space of that process (on Linux)."""
+TOO_MANY_ROWS = "The sheet has more than {} rows: split it"
 TOO_MUCH = "The sheet takes too much to read: delete what you don't import, or split it"
 PIECE = 64 * 1024
+HEADER_LINES = 10
+"""The first lines that aren't blank, among which the headers are looked for."""
+ALIKE = 0.75
+"""How alike a header and a field's name must be to be the same (`similarity`)."""
+ROW = " row"
+"""A stored row's own number in the sheet, under a name no header can have: they are stripped."""
 NOT_XLSX = "This isn't an .xlsx file Excel or Google Sheets saved"
 
 Cell = str | int | float | bool | date | datetime | None
@@ -61,11 +73,40 @@ class SheetError(ValueError):
     """The file can't be read as a sheet; the message says why, for the person."""
 
 
+Line = tuple[int, list[Cell]]
+"""A line's number in the sheet, as Excel shows it, and its cells up to the last with a value."""
+
+
+@dataclass(frozen=True)
+class Lines:
+    """What a file holds, before one of its lines is taken as the headers."""
+
+    lines: list[Line]
+    """Those that aren't blank."""
+    tabs: list[str]
+    """The tabs the workbook shows; none for a `.csv`."""
+    tab: str | None
+    """The one read."""
+
+
 @dataclass(frozen=True)
 class Sheet:
     headers: list[str]
     rows: list[dict[str, Cell]]
     """Each row by header; a blank cell is None. Rows with every cell blank are left out."""
+    numbers: list[int]
+    """Each row's own number in the sheet."""
+    header_row: int
+
+    def stored(self) -> list[dict[str, Any]]:
+        """The rows as the import keeps them, each with its number (`row_number`)."""
+        return [{ROW: n} | jsonable(r) for n, r in zip(self.numbers, self.rows, strict=True)]
+
+
+def row_number(row: Mapping[str, Any], i: int) -> int:
+    """The number in the sheet of the stored `row`, the `i`th; by its place for one kept before
+    rows had their number (issue 744)."""
+    return row.get(ROW, i + 2)
 
 
 def _headers(raw: list[Cell]) -> list[str]:
@@ -98,9 +139,9 @@ def _clean(v: Any) -> Cell:
     return v
 
 
-def _table(lines: Iterable[Sequence[Any]], deadline: float) -> Sheet:
-    headers: list[str] | None = None
-    rows: list[dict[str, Cell]] = []
+def _table(lines: Iterable[Sequence[Any]], deadline: float) -> list[Line]:
+    """The lines that aren't blank, within what a sheet may hold."""
+    out: list[Line] = []
     kept = 0
     for n, line in enumerate(lines, start=1):
         if n > MAX_LINES:
@@ -123,19 +164,52 @@ def _table(lines: Iterable[Sequence[Any]], deadline: float) -> Sheet:
         if all(v is None for v in cells):
             continue
         kept += said
-        if headers is None:
-            while cells and cells[-1] is None:
-                cells.pop()
-            headers = _headers(cells)
-            continue
-        if len(rows) == MAX_ROWS:
-            raise SheetError(f"The sheet has more than {MAX_ROWS} rows: split it")
-        if any(v is not None for v in cells[len(headers) :]):
-            raise SheetError(f"Row {len(rows) + 2} has more cells than the header row")
-        rows.append({h: cells[i] if i < len(cells) else None for i, h in enumerate(headers)})
-    if headers is None:
+        while cells[-1] is None:
+            cells.pop()
+        if len(out) == MAX_ROWS + HEADER_LINES:  # `headed` counts those below the headers
+            raise SheetError(TOO_MANY_ROWS.format(MAX_ROWS))
+        out.append((n, cells))
+    return out
+
+
+def _header_line(lines: list[Line], names: Iterable[str]) -> int:
+    """Which of the first lines has the headers: the first of those with the most cells like one
+    of `names`. Between equals, one no row below is wider than: a title over the headers is a cell
+    or two, and headers named nothing like a field are still found under it."""
+    wanted = sorted({n for x in names if (n := _norm(x))})
+    widest, below = 0, [0] * len(lines)
+    for i in range(len(lines) - 1, -1, -1):
+        below[i], widest = widest, max(widest, len(lines[i][1]))
+
+    def fit(i: int) -> tuple[int, bool]:
+        cells = lines[i][1]
+        said = [_norm(c[:200]) for c in cells if isinstance(c, str)]
+        named = sum(1 for c in said if get_close_matches(c, wanted, 1, ALIKE))
+        return named, len(cells) >= below[i]
+
+    return max(range(max(1, min(HEADER_LINES, len(lines) - 1))), key=fit)
+
+
+def headed(lines: list[Line], names: Iterable[str] = (), row: int | None = None) -> Sheet:
+    """The lines as headers and the rows below them. The headers are line number `row`, else the
+    one found by the `names` a header may have (`_header_line`); what is above them is left out."""
+    if not lines:
         raise SheetError("The sheet is empty")
-    return Sheet(headers, rows)
+    if row is None:
+        at = _header_line(lines, names)
+    else:
+        found = next((i for i, (n, _) in enumerate(lines) if n == row), None)
+        if found is None:
+            raise SheetError(f"Row {row} is blank: pick another one for the headers")
+        at = found
+    header_row, first = lines[at]
+    headers, below = _headers(first), lines[at + 1 :]
+    if len(below) > MAX_ROWS:
+        raise SheetError(TOO_MANY_ROWS.format(MAX_ROWS))
+    if wide := next((n for n, cells in below if len(cells) > len(headers)), None):
+        raise SheetError(f"Row {wide} has more cells than the header row")
+    rows = [dict(zip_longest(headers, cells)) for _, cells in below]
+    return Sheet(headers, rows, [n for n, _ in below], header_row)
 
 
 def _text(data: bytes) -> str:
@@ -154,7 +228,7 @@ def _lines(body: str) -> Iterator[str]:
         yield line
 
 
-def _csv(data: bytes, deadline: float) -> Sheet:
+def _csv(data: bytes, deadline: float) -> list[Line]:
     body = _text(data)
     first = body.split("\n", 1)[0]
     delimiter = max((",", ";", "\t"), key=first.count)
@@ -196,15 +270,44 @@ def _unpacked(data: bytes) -> io.BytesIO:
     return out
 
 
-def _xlsx(data: bytes, deadline: float) -> Sheet:
+_LITERAL = re.compile(r'"[^"]*"|\\.')
+"""Text in a number format, a percent sign too: it is shown, and says nothing of the number."""
+
+
+def _seen(cell: Any) -> Any:
+    """An openpyxl cell's value; a number shown as a percent as that text, which is what the person
+    wrote: 0.18 as "18%"."""
+    v = cell.value
+    if type(v) not in (int, float) or not cell.has_style:
+        return v
+    try:
+        shown = _LITERAL.sub("", cell.number_format or "")
+    except IndexError:  # a style the workbook doesn't have
+        return v
+    if "%" not in shown or not math.isfinite(v):
+        return v
+    return f"{v * 100:.10f}".rstrip("0").rstrip(".") + "%"
+
+
+def _xlsx(data: bytes, deadline: float, tab: str | None = None) -> Lines:
+    """The tab named `tab`, else the first the workbook shows that has rows under a first line."""
     from openpyxl import load_workbook  # only an import that has an .xlsx loads it
 
     try:
         book = load_workbook(_unpacked(data), read_only=True, data_only=True)
         try:
-            ws = book.worksheets[0]
-            ws.reset_dimensions()  # the size a sheet states may be far from its data
-            return _table(ws.iter_rows(values_only=True), deadline)
+            shown = [ws for ws in book.worksheets if ws.sheet_state == "visible"]
+            tabs = [ws.title for ws in shown]
+            if tab is not None and tab not in tabs:
+                raise SheetError(f"The workbook has no tab {tab!r}")
+            found: list[Line] = []
+            for ws in shown:
+                if tab in (None, ws.title):
+                    ws.reset_dimensions()  # the size a sheet states may be far from its data
+                    found = _table(([_seen(c) for c in row] for row in ws.iter_rows()), deadline)
+                    if tab is not None or len(found) > 1:
+                        return Lines(found, tabs, ws.title)
+            return Lines(found, tabs, tabs[-1] if tabs else None)
         finally:
             book.close()
     except SheetError:
@@ -222,23 +325,30 @@ def _kind(name: str) -> str:
     return kind
 
 
-def read(name: str, data: bytes) -> Sheet:
-    """A sheet from a file's name and bytes; SheetError for anything else. For an upload,
-    `read_apart`."""
+def lines(name: str, data: bytes, tab: str | None = None) -> Lines:
+    """A file's lines from its name and bytes, those of the `tab` named; SheetError for anything
+    else. For an upload, `read_apart`."""
     deadline = clock.monotonic() + MAX_SECONDS
     if len(data) > MAX_BYTES:
         raise SheetError(f"The file is over {MAX_BYTES // (1024 * 1024)} MB")
-    return _csv(data, deadline) if _kind(name) == "csv" else _xlsx(data, deadline)
+    if _kind(name) == "csv":
+        return Lines(_csv(data, deadline), [], None)
+    return _xlsx(data, deadline, tab)
 
 
-def read_apart(name: str, data: bytes) -> tuple[list[str], list[dict[str, Any]]]:
-    """The headers and rows (`jsonable`) of an uploaded sheet, read by `main` in a process of its
+def read(name: str, data: bytes) -> Sheet:
+    """A file's `lines` with its headers found, read in this process."""
+    return headed(lines(name, data).lines)
+
+
+def read_apart(name: str, data: bytes, tab: str | None = None) -> Lines:
+    """The `lines` of an uploaded sheet, a date as its ISO text, read by `main` in a process of its
     own, which gets none of this one's secrets. It blocks for up to `KILL_AFTER`: call it from a
     thread."""
     keep = {k: v for k in ("PATH", "PYTHONPATH") if (v := os.environ.get(k))}
     try:
         done = subprocess.run(  # noqa: S603 - this module, by this interpreter
-            [sys.executable, "-m", "zm_api.sheets", _kind(name), str(MAX_MEMORY)],
+            [sys.executable, "-m", "zm_api.sheets", _kind(name), str(MAX_MEMORY), json.dumps(tab)],
             input=data, capture_output=True, timeout=KILL_AFTER, env=keep, check=False,
         )  # fmt: skip
     except subprocess.TimeoutExpired as e:
@@ -249,19 +359,19 @@ def read_apart(name: str, data: bytes) -> tuple[list[str], list[dict[str, Any]]]
         raise SheetError(TOO_MUCH) from e
     if "error" in found:
         raise SheetError(found["error"])
-    return found["headers"], found["rows"]
+    return Lines([(n, cells) for n, cells in found["lines"]], found["tabs"], found["tab"])
 
 
-def main(kind: str, memory: str) -> None:
+def main(kind: str, memory: str, tab: str) -> None:
     """The process of `read_apart`: the file on stdin, what it holds or why not on stdout."""
     if sys.platform == "linux":
         import resource
 
         resource.setrlimit(resource.RLIMIT_AS, (int(memory), int(memory)))
     try:
-        sheet = read(f"sheet.{kind}", sys.stdin.buffer.read())
-        rows = [jsonable(r) for r in sheet.rows]
-        said = json.dumps({"headers": sheet.headers, "rows": rows}, allow_nan=False)
+        found = lines(f"sheet.{kind}", sys.stdin.buffer.read(), json.loads(tab))
+        # a date as its ISO text, as `jsonable` keeps it
+        said = json.dumps(vars(found), allow_nan=False, default=lambda v: v.isoformat())
     except (SheetError, MemoryError) as e:
         said = json.dumps({"error": str(e) if isinstance(e, SheetError) else TOO_MUCH})
     sys.stdout.write(said)
@@ -380,8 +490,9 @@ def convert(kind: str, v: Cell) -> tuple[Any, str | None]:
     is (None, None): the importer decides whether a blank is allowed."""
     if v is None:
         return None, None
-    if kind in {"number", "currency", "integer"}:
-        found = number(v)
+    if kind in {"number", "currency", "integer", "percent"}:
+        percent = kind == "percent" and isinstance(v, str)
+        found = number(str(v).strip().removesuffix("%") if percent else v)
         if found is None:
             return None, f"{as_text(v)!r} isn't a number"
         if kind == "integer" and not float(found).is_integer():
@@ -420,7 +531,7 @@ def similarity(header: str, key: str, label: str) -> float:
 
 
 def suggest(
-    headers: Iterable[str], fields: Mapping[str, str], threshold: float = 0.75
+    headers: Iterable[str], fields: Mapping[str, str], threshold: float = ALIKE
 ) -> dict[str, str]:
     """header → field key for the headers alike enough to a field (`fields`: key → label), best
     pairs first, each field at most once."""
