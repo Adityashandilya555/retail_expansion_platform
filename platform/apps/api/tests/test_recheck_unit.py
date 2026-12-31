@@ -760,6 +760,23 @@ def test_a_bigger_approval_says_how_many_it_had_and_needs() -> None:
     assert (found.was, found.now) == ("1 approval", "3 approvals")
 
 
+def test_a_bigger_approval_with_another_condition_is_read_both_ways() -> None:
+    def found(then: int, now: int, *asked: str, **values: Any) -> list[tuple[str, str]]:
+        """The approval above `then`, of three people above `now`, on a 12 lakh site."""
+        old = asks(by("legal", 2, when=above(then)))
+        new = asks(by("legal", 2, when=above(now), mode="all", of=3))
+        done = {STEP: [T0], **{appr(k): [T1] for k in asked}}
+        rec = {"values": {"ca_amount": 1_200_000, **values}, "done": done}
+        return [(x.was, x.now) for x in assess(SkippingOperaton(), old, new, **rec).rechecks]
+
+    assert found(1_000_000, 1_500_000, "legal_L2") == [("Asked", "Not asked")]
+    assert found(1_000_000, 1_100_000, "legal_L2") == [("1 approval", "3 approvals")]
+    assert found(1_500_000, 1_000_000) == [("Not asked", "Asked")]
+    assert found(1_500_000, 1_400_000) == []
+    # the same condition, false when the case passed it: it never had one approval
+    assert found(1_000_000, 1_000_000) == [("Not asked", "Asked")]
+
+
 def test_a_site_at_a_level_whose_number_a_new_senior_took_misses_the_senior() -> None:
     """The old L3 is L2 now and still holds the step: the new L3 would never be asked."""
     down, same = [(2, {("legal", 3): ("legal", 2)})], asks(by("legal", 3))

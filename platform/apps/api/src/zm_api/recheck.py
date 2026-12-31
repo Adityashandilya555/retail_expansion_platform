@@ -78,8 +78,8 @@ class Added:
     """How many approvals it takes, those of the same approver's earlier steps included."""
     had: Mapping[str, Mapping[str, Any]]
     """The approval steps the old release has there, each with its chain link."""
-    then: int = 0
-    """How many approvals it took in the old release; 0: it is new."""
+    then: str = ""
+    """Its id in `had` when it was there for fewer people; "": it is new."""
 
 
 class Sent(NamedTuple):
@@ -221,24 +221,22 @@ def _added(
     new: Mapping[str, Any],
     rule: Rule,
     chain_then: Sequence[Mapping[str, Any]],
-    link_then: Mapping[str, Any] | None,
+    then: str,
 ) -> Added:
     """`rule`, an approval step that its step, with the chain `chain_then`, didn't have or had for
-    fewer people (`link_then`)."""
+    fewer people (as `then`)."""
     task, name, chain = rule.item["id"], rule.item["name"], rule.item["approval"]["chain"]
     i = step_ids(task, chain).index(rule.id)
     link = chain[i]
     same = [x for x in chain[: i + 1] if step_ids(task, [x]) == step_ids(task, [link])]
-    how = "was added"
-    if link_then is not None:
-        how = f"needed {needed(link)} people"
-    asked = step_name(new, name, link if link_then is None else {**link, "mode": "one"})
+    how = f"needed {needed(link)} people" if then else "was added"
+    asked = step_name(new, name, {**link, "mode": "one"} if then else link)
     return Added(
         f"finished {name} before the {asked.removeprefix(f'{name}: ')} {how}",
         link,
         sum(needed(x) for x in same),
         dict(zip(step_ids(task, chain_then), chain_then, strict=True)),
-        0 if link_then is None else needed(link_then),
+        then,
     )
 
 
@@ -256,7 +254,7 @@ def changed_rules(
     was = flow_rules(old, flow_key)
     out = []
     for key, r in flow_rules(new, flow_key).items():
-        then, before, link_then = was.get(key), None, None
+        then, before, fewer = was.get(key), None, ""
         if r.kind == "approval" and (step := was.get(("skip_if", r.item["id"]))):
             before = (step.item.get("approval") or {}).get("chain", [])
             ids = step_ids(step.id, [_renumbered(x, moved or {}) for x in before])
@@ -265,16 +263,16 @@ def changed_rules(
             then = was.get(("approval", id_then))
             chain = r.item["approval"]["chain"]
             link = chain[step_ids(step.id, chain).index(r.id)]
-            if link_then is not None and needed(link) <= needed(link_then):
-                link_then = None
-        if then is not None and link_then is None:
+            if link_then is not None and needed(link) > needed(link_then):
+                fewer = id_then
+        if then is not None and not fewer:
             if _canon(then.body) == _canon(r.body):
                 continue
             if then.id == r.id:
                 out.append(r)
                 continue
         if before is not None:
-            out.append(replace(r, added=_added(new, r, before, link_then)))
+            out.append(replace(r, added=_added(new, r, before, fewer)))
     return out
 
 
@@ -411,7 +409,7 @@ def _asked(yes: bool) -> str:
 def _step(activity: str) -> str:
     """The step (or the decision, for what it asks first) an activity of a stage belongs to: the
     step's own, its trigger's gate, what it asks first, and its approval steps."""
-    return tasks.step_id(re.split("#|__appr_|__after$", activity, maxsplit=1)[0])
+    return tasks.step_id(re.split("#|__appr_|(?:__after$)", activity, maxsplit=1)[0])
 
 
 def _decided(rule: Rule, f: Facts) -> list[tuple[str, Sent]]:
@@ -515,6 +513,10 @@ def recheck(rule: Rule, f: Facts) -> Recheck | None:
         task, added = rule.item["id"], rule.added
         if task not in f.done:
             return None
+        if added and added.then == rule.id:  # its `when` may have changed as well
+            when = added.had[rule.id].get("when")
+            if _canon(when) != _canon(rule.body) and (x := recheck(replace(rule, added=None), f)):
+                return x
         here = (*f.at.get(k, ()), *f.beside)
         open_ = {a.split("#", 1)[0] for a in here if _step(a) == task}
         asked = added is None and (rule.id in open_ or rule.id in f.done)
@@ -527,9 +529,9 @@ def recheck(rule: Rule, f: Facts) -> Recheck | None:
         if _covered(rule, added, f, open_):
             return None
         was, now = _asked(False), _asked(True)
-        if added.then:
-            was = f"{added.then} approval{'s' * (added.then > 1)}"
-            now = f"{needed(added.link)} approvals"
+        if added.then in open_ or added.then in f.done:
+            had = needed(added.had[added.then])
+            was, now = f"{had} approval{'s' * (had > 1)}", f"{needed(added.link)} approvals"
         if holds is None or names(rule.body) & f.due:
             holds = f.sure(rule.body)
         if holds is None or holds and passed is None:
