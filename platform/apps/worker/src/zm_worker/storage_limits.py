@@ -15,6 +15,7 @@ Management API: `GET`/`PATCH /v1/projects/{ref}/config/storage` with `fileSizeLi
 import asyncio
 import logging
 import os
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import timedelta
 
@@ -33,6 +34,8 @@ log = logging.getLogger("zm_worker.storage_limits")
 
 MB = 1024 * 1024
 DUE = timedelta(hours=23)
+VAULT_TIMEOUT = 60
+"""Seconds the sum over one client's files may take."""
 BUCKET_TRIES = 5
 """Storage takes up the project's new limit a little after the PATCH: until then it refuses a
 bucket limit above the old one (413)."""
@@ -97,19 +100,29 @@ async def raise_to(
         if limit < mb:
             raise RuntimeError(f"the project still takes only {limit} MB after it was raised")
         log.info("the project takes files of %d MB now", limit)
-    await _raise_bucket(http, ref, service_key, mb, pause)
-    return Found(limit, plan)
+    return Found(min(limit, await _raise_bucket(http, ref, service_key, mb, pause)), plan)
+
+
+NONE = 1 << 31
+"""MB, for a bucket with no limit of its own: the project's holds."""
+
+
+async def _bucket_limit(http: httpx.AsyncClient, ref: str, service_key: str) -> int:
+    """The bucket's own limit for one file, in whole MB."""
+    url = f"{_project_url(ref)}/storage/v1/bucket/{BUCKET}"
+    found = await http.get(url, headers=auth_headers(service_key))
+    found.raise_for_status()
+    own = found.json().get("file_size_limit")
+    return NONE if own is None else int(own) // MB
 
 
 async def _raise_bucket(
     http: httpx.AsyncClient, ref: str, service_key: str, mb: int, pause: float
-) -> None:
+) -> int:
+    """The bucket's limit in MB, once it takes files of `mb`."""
+    if (own := await _bucket_limit(http, ref, service_key)) >= mb:
+        return own
     url, headers = f"{_project_url(ref)}/storage/v1/bucket/{BUCKET}", auth_headers(service_key)
-    found = await http.get(url, headers=headers)
-    found.raise_for_status()
-    own = found.json().get("file_size_limit")
-    if own is None or own >= mb * MB:  # none of its own: the project's holds
-        return
     body = {"public": False, "allowed_mime_types": BUCKET_TYPES, "file_size_limit": mb * MB}
     for left in reversed(range(BUCKET_TRIES)):
         saved = await http.put(url, json=body, headers=headers)
@@ -117,6 +130,7 @@ async def _raise_bucket(
             break
         await asyncio.sleep(pause)
     saved.raise_for_status()
+    return mb
 
 
 # --- the registry --------------------------------------------------------------------------------
@@ -186,6 +200,7 @@ async def used(client: Client) -> tuple[int, int]:
     ctx = open_context(client, poolclass=NullPool)
     try:
         async with ctx.db.connect() as conn:
+            await conn.execute(text(f"set local statement_timeout = '{VAULT_TIMEOUT}s'"))
             row = (
                 await conn.execute(
                     text(
@@ -249,24 +264,34 @@ async def measure_due(registry: PlatformRegistry, mgmt: httpx.AsyncClient | None
 
 
 async def _limit_or_none(mgmt: httpx.AsyncClient, client: Client) -> int | None:
+    """What the project and its bucket both take."""
     try:
-        return await limit_of(mgmt, str(client.supabase_ref))
+        ref, key = str(client.supabase_ref), secrets.unseal(client.secrets or b"")
+        async with httpx.AsyncClient(timeout=20) as http:
+            own = await _bucket_limit(http, ref, key["service_role_key"])
+        return min(await limit_of(mgmt, ref), own)
     except (httpx.HTTPError, KeyError, ValueError) as exc:
         log.warning("upload limit unknown (%s)", type(exc).__name__, extra={"client": client.slug})
         return None
 
 
-async def _run(measure: bool) -> int:
+async def _run(
+    work: Callable[[PlatformRegistry, httpx.AsyncClient | None], Awaitable[int]],
+) -> int:
     registry, mgmt = PlatformRegistry(), management()
     try:
-        done = await answer_requests(registry, mgmt)
-        return done + (await measure_due(registry, mgmt) if measure else 0)
+        return await work(registry, mgmt)
     finally:
         if mgmt is not None:
             await mgmt.aclose()
         await registry.aclose()
 
 
-def run_once(measure: bool = False) -> int:
-    """One look for sizes to answer; `measure`: the daily readings that are due too."""
-    return asyncio.run(_run(measure))
+def answer_once() -> int:
+    """One look for the sizes a Publish waits for."""
+    return asyncio.run(_run(answer_requests))
+
+
+def measure_once() -> int:
+    """The daily readings that are due."""
+    return asyncio.run(_run(measure_due))

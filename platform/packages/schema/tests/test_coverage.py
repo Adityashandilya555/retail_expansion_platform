@@ -706,7 +706,14 @@ def test_every_rule_has_a_title_and_what_nobody_can_pass() -> None:
 
     assert all(rule.title and 1 <= rule.phase <= 9 for rule in RULES.values())
     fixed = {k for k, rule in RULES.items() if not rule.passable}
-    draft = {"invalid", "page_name", "owner_decision", "unique_clash", "empty_stage"}
+    draft = {
+        "invalid",
+        "page_name",
+        "owner_decision",
+        "unique_clash",
+        "empty_stage",
+        "storage_limit",
+    }
     assert fixed == draft | {"not_published"}
 
 

@@ -347,11 +347,11 @@ async def publish(
     from zm_api import junk  # which imports this module
 
     slug = ctx.client.slug
-    if ctx.client.supabase_ref is not None:  # issue 752: before the lock, since it may take a while
-        async with ctx.db.connect() as conn:
-            draft = await releases.get_draft(conn)
-        await storage_limits.ensure(platform, ctx.client, draft or {})
     try:
+        if ctx.client.supabase_ref is not None:  # issue 752: before the lock, it may take a while
+            async with ctx.db.connect() as conn:
+                draft = await releases.get_draft(conn)
+            await storage_limits.ensure(platform, ctx.client, draft or {})
         # One transaction holds the per-client lock from reading the draft to recording the
         # release, so concurrent publishes deploy and number their versions in the same order.
         async with ctx.db.begin() as conn:

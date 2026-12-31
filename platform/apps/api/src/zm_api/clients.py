@@ -208,7 +208,8 @@ class ClientStorage(BaseModel):
     plan: str | None
     """Our Supabase organisation's plan."""
     all_used_bytes: int
-    """All clients' files together: the plan's space is one for all of them."""
+    """The files of all clients on Supabase together: the plan's space is one for all of them. A
+    local client's aren't in it."""
     included_bytes: int | None
     """The space in the plan; null when the plan isn't known or has no fixed space."""
     share: float | None
@@ -376,7 +377,9 @@ async def _detail(conn: AsyncConnection, client_id: UUID) -> ClientDetail:
                 text(
                     "select s.measured_at, s.used_bytes, s.growth_bytes_30d, c.upload_limit_mb,"
                     " c.storage_plan as plan, (select sum(o.used_bytes)::bigint"
-                    " from platform.client_storage o) as all_used_bytes"
+                    " from platform.client_storage o"
+                    " join platform.clients oc on oc.id = o.client_id"
+                    " where oc.supabase_ref is not null) as all_used_bytes"
                     " from platform.client_storage s join platform.clients c on c.id = s.client_id"
                     " where s.client_id = :id and s.measured_at is not null"
                 ),

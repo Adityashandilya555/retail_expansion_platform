@@ -17,7 +17,8 @@ def no_history_size(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture(autouse=True)
 def no_storage_limits(monkeypatch: pytest.MonkeyPatch) -> None:
     """Likewise the upload limits (issue 752; test_storage_limits.py calls the functions itself)."""
-    monkeypatch.setattr(storage_limits, "run_once", lambda measure=False: 0)
+    monkeypatch.setattr(storage_limits, "answer_once", lambda: 0)
+    monkeypatch.setattr(storage_limits, "measure_once", lambda: 0)
 
 
 @pytest.fixture(autouse=True)

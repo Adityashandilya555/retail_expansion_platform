@@ -190,34 +190,37 @@ def start_history(stop: threading.Event) -> threading.Thread | None:
 
 
 def storage_pass(measure: bool) -> None:
-    """Upload limits a Publish waits for, and the daily reading of the files (issue 752); a failure
+    """Upload limits a Publish waits for, or the daily reading of the files (issue 752); a failure
     is logged and waits for the next look."""
     try:
         from zm_worker import storage_limits  # imports zm_api, like the reconciler
 
-        storage_limits.run_once(measure)
+        storage_limits.measure_once() if measure else storage_limits.answer_once()
     except Exception:
         log.exception("storage limits pass failed")
 
 
-def storage_loop(stop: threading.Event, every: float = STORAGE_EVERY) -> None:
-    """In its own thread: someone who pressed Publish waits for it."""
-    measured: float | None = None
+def storage_loop(stop: threading.Event, every: float, measure: bool) -> None:
     while not stop.is_set():
-        measure = measured is None or time.monotonic() - measured >= HISTORY_EVERY
-        if measure:
-            measured = time.monotonic()
         storage_pass(measure)
         stop.wait(every)
 
 
-def start_storage(stop: threading.Event) -> threading.Thread | None:
-    """None until PLATFORM_DATABASE_URL and SECRETS_ENCRYPTION_KEY are set (as the reconciler)."""
+def start_storage(stop: threading.Event) -> list[threading.Thread]:
+    """Two threads: whoever pressed Publish doesn't wait for a slow client's files to be summed.
+    None until PLATFORM_DATABASE_URL and SECRETS_ENCRYPTION_KEY are set (as the reconciler)."""
     if not all(os.environ.get(v) for v in RECONCILE_ENV):
-        return None
-    thread = threading.Thread(target=storage_loop, args=(stop,), name="storage", daemon=True)
-    thread.start()
-    return thread
+        return []
+    threads = [
+        threading.Thread(target=storage_loop, args=(stop, every, measure), name=name, daemon=True)
+        for name, every, measure in (
+            ("storage-limits", STORAGE_EVERY, False),
+            ("storage-use", HISTORY_EVERY, True),
+        )
+    ]
+    for thread in threads:
+        thread.start()
+    return threads
 
 
 def external_pass() -> None:
@@ -257,7 +260,7 @@ def run(stop: threading.Event, interval: float) -> None:
         tick()
         stop.wait(interval)
     # each hands itself back at its next wait or call
-    for thread in (provisioner, relay, external, history, storage):
+    for thread in (provisioner, relay, external, history, *storage):
         if thread is not None:
             thread.join(timeout=30)
     log.info("worker stopped")

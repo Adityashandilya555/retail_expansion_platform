@@ -171,6 +171,23 @@ def test_the_files_are_measured_once_a_day_and_shown_to_the_owner(
         assert (found["used_bytes"], found["growth_bytes_30d"]) == (900 * MB, 300 * MB)
         assert (found["plan"], found["upload_limit_mb"]) == ("free", 50)
         assert found["warning"] and found["share"] == 0.8789  # of the 1 GB of the free plan
+        # a local client's files are on no plan
+        [local] = asyncio.run(
+            platform_sql(
+                "insert into platform.clients (slug, name, workspace_code, template_key, status)"
+                " values (:s, 'Local', :c, 'qsr', 'new') returning id",
+                s=(slug := f"l752-{uuid.uuid4().hex[:6]}"), c=slug.upper(),
+            )
+        )  # fmt: skip
+        asyncio.run(
+            platform_sql(
+                "insert into platform.client_storage (client_id, used_bytes, growth_bytes_30d,"
+                " measured_at) values (:i, 5000000000, 0, now())",
+                i=local["id"],
+            )
+        )
+        assert cloud.call("GET", "")["storage"]["all_used_bytes"] == 900 * MB
+        asyncio.run(platform_sql("delete from platform.clients where id = :i", i=local["id"]))
         before = stored(cloud)["measured_at"]
         worker(measure=True)
         assert stored(cloud)["measured_at"] == before

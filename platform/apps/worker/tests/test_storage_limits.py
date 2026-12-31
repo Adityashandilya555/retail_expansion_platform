@@ -3,11 +3,13 @@ stood in for; the registry's side is in the API's test_storage_limits_integratio
 
 import asyncio
 import json
+import threading
 
 import httpx
 import pytest
 import respx
 
+import zm_worker.__main__ as worker_main
 from zm_worker import storage_limits
 from zm_worker.storage_limits import MB, Found, raise_to
 
@@ -57,14 +59,14 @@ def test_a_lower_limit_is_raised_on_the_project_then_on_the_bucket() -> None:
     assert put.call_count == 2
 
 
-@pytest.mark.parametrize("own", [None, 100 * MB])
+@pytest.mark.parametrize(("own", "both"), [(None, 500), (100 * MB, 100)])
 @respx.mock
-def test_nothing_that_takes_it_already_is_touched(own: int | None) -> None:
+def test_nothing_that_takes_it_already_is_touched(own: int | None, both: int) -> None:
     """Never lowered: a project of 500 MB and a bucket of 100 stay for a draft that needs 80."""
     plan()
     respx.get(CONFIG).mock(return_value=limit(500))
     respx.get(BUCKET).respond(json={"file_size_limit": own})
-    assert to(80) == Found(500, "pro")
+    assert to(80) == Found(both, "pro")
     assert {c.request.method for c in respx.calls} == {"GET"}
 
 
@@ -97,23 +99,41 @@ def test_a_raise_that_didnt_take_is_an_error() -> None:
         to(80)
 
 
-def test_the_loop_measures_first_then_only_looks_for_requests(
+@respx.mock
+def test_what_is_kept_is_what_both_the_project_and_the_bucket_take() -> None:
+    """Else a later, bigger upload would pass Publish and be refused by Storage."""
+    plan()
+    respx.get(CONFIG).mock(return_value=limit(100))
+    respx.get(BUCKET).respond(json={"file_size_limit": 50 * MB})
+    respx.put(BUCKET).respond(200)
+    assert to(80) == Found(80, "pro")
+
+
+def test_a_failed_look_is_tried_again_and_measuring_has_a_thread_of_its_own(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import threading
-
-    import zm_worker.__main__ as worker_main
-
     stop, seen = threading.Event(), []
 
-    def once(measure: bool = False) -> int:
-        seen.append(measure)
-        if len(seen) == 3:
-            stop.set()
+    def answer() -> int:
+        seen.append("answer")
         if len(seen) == 2:
-            raise RuntimeError("the registry is down")  # logged, and tried again
-        return 0
+            stop.set()
+        raise RuntimeError("the registry is down")
 
-    monkeypatch.setattr(storage_limits, "run_once", once)
-    worker_main.storage_loop(stop, every=0)
-    assert seen == [True, False, False]
+    monkeypatch.setattr(storage_limits, "answer_once", answer)
+    worker_main.storage_loop(stop, 0, False)
+    assert seen == ["answer", "answer"]
+
+    for name in worker_main.RECONCILE_ENV:
+        monkeypatch.setenv(name, "x")
+    slow = threading.Event()
+    answered = threading.Event()
+    monkeypatch.setattr(storage_limits, "measure_once", lambda: slow.wait(10) and 0)
+    monkeypatch.setattr(storage_limits, "answer_once", lambda: answered.set() or 0)
+    stop = threading.Event()
+    threads = worker_main.start_storage(stop)
+    assert answered.wait(5)  # while a client's files are still being summed
+    slow.set()
+    stop.set()
+    for thread in threads:
+        thread.join(5)
