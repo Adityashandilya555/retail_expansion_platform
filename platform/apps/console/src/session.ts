@@ -77,6 +77,7 @@ export async function signIn(email: string, password: string): Promise<string | 
   try {
     const { data } = await api.POST("/owner/auth/login", { body: { email, password } });
     if (!data) return "Wrong email or password.";
+    drop(); // a renewal still on its way was for whoever was here before
     keep(data);
     return null;
   } catch {

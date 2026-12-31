@@ -8,7 +8,7 @@ import { expectNoAxeViolations } from "@zm/ui/test";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
 import { ClientApp } from "./App";
-import { api as client, currentUser, forget, refresh, signedIn, signIn, signOut } from "./session";
+import { acceptInvite, api as client, currentUser, forget, refresh, savedWorkspace, signedIn, signIn, signOut, tabStopped } from "./session";
 
 type Handler = (request: Request) => Response | Promise<Response>;
 const json = (body: unknown, status = 200) =>
@@ -246,7 +246,11 @@ test.each([
   expect(signedIn()).toBe(false);
   await expect(client.POST("/app/notifications/read", { body: { ids: null } })).rejects.toThrow();
   expect(await refresh()).toBe(false);
-  window.dispatchEvent(new Event("visibilitychange")); // back to the tab: nothing refetches
+  // back to the tab: nothing refetches, given the time a request takes to reach fetch
+  await act(async () => {
+    window.dispatchEvent(new Event("visibilitychange"));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  });
   expect(calls.slice(before)).toEqual(["POST /auth/refresh"]);
 });
 
@@ -300,6 +304,44 @@ test("a renewal refused before the other person signs in doesn't let the tab bec
   answer = () => json(tokenOf(LEGAL2, "pilot-local"));
   expect(await currentUser()).toBeNull();
   expect(signedIn()).toBe(false);
+});
+
+test("once another client took over, the first one's look isn't kept for the reload", async () => {
+  sessionStorage.setItem("zm:workspace", JSON.stringify({ ...WORKSPACE, code: "PILOT" }));
+  let answer = TOKEN;
+  api({ "POST /auth/refresh": () => json(answer) });
+  await refresh();
+  expect(savedWorkspace()).not.toBeNull();
+  answer = tokenOf(ME.id, "qsr-local");
+  await refresh();
+  expect(savedWorkspace()).toBeNull();
+});
+
+test.each([
+  ["a sign-in", () => signIn("QSR", "legal.l2@qsr.demo", "s3cret"), () => json(TOKEN)],
+  ["a sign-in", () => signIn("QSR", "legal.l2@qsr.demo", "s3cret"), () => problem(401, "Sign in again")],
+  ["an accepted invite", () => acceptInvite("qsr-local.abc", "a-long-enough-password"), () => json(TOKEN)],
+])("%s isn't undone by an older renewal that answers late", async (_, enter, late) => {
+  const mine = tokenOf(LEGAL2, "qsr-local");
+  let land: (r: Response) => void = () => {};
+  const seen: (string | null)[] = [];
+  api({
+    "POST /auth/refresh": () => new Promise<Response>((resolve) => (land = resolve)),
+    "POST /auth/login": () => json(mine),
+    "POST /auth/invite/accept": () => json(mine),
+    "GET /app/me": (r) => {
+      seen.push(r.headers.get("authorization"));
+      return json(ME);
+    },
+  });
+  const older = refresh();
+  await waitFor(() => expect(fetch).toHaveBeenCalled());
+  expect(await enter()).toEqual({ ok: true, value: null });
+  land(late());
+  expect(await older).toBe(false);
+  expect(tabStopped()).toBe(false);
+  await currentUser();
+  expect(seen).toEqual([`Bearer ${mine.access_token}`]);
 });
 
 test("a sign-in in the same tab accepts anyone, also after the tab stopped or signed out", async () => {

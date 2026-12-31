@@ -85,6 +85,11 @@ export function watchStopped(changed: () => void) {
 function stop() {
   drop();
   stopped = true;
+  try {
+    sessionStorage.removeItem(WORKSPACE_KEY); // the first client's look, which the reload would start with
+  } catch {
+    // Blocked storage: nothing was kept.
+  }
   watchers.forEach((changed) => changed());
 }
 
@@ -175,6 +180,7 @@ export async function signIn(code: string, email: string, password: string): Pro
   try {
     const { data } = await api.POST("/auth/login", { body: { workspace_code: code, email, password } });
     if (!data) return { ok: false, message: "Wrong email or password." };
+    drop(); // a renewal still on its way was for whoever was here before
     keep(data);
     return { ok: true, value: null };
   } catch {
@@ -195,6 +201,7 @@ export async function acceptInvite(inviteToken: string, password: string): Promi
             : "We couldn't set your password. Try again, or ask your administrator for help.";
       return { ok: false, message };
     }
+    drop(); // a renewal still on its way was for whoever was here before
     keep(data);
     return { ok: true, value: null };
   } catch {

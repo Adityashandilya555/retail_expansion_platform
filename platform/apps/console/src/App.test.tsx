@@ -7,7 +7,7 @@ import { expectNoAxeViolations } from "@zm/ui/test";
 import { MemoryRouter } from "react-router";
 import { afterEach, expect, test, vi } from "vitest";
 import { ConsoleApp } from "./App";
-import { api as ownerApi, currentOwner, forget, refresh, signedIn, signIn, signOut } from "./session";
+import { api as ownerApi, currentOwner, forget, refresh, signedIn, signIn, signOut, tabStopped } from "./session";
 
 type ClientDetail = components["schemas"]["ClientDetail"];
 type StepOut = components["schemas"]["StepOut"];
@@ -223,6 +223,25 @@ test.each([
   await expect(ownerApi.GET("/owner/clients")).rejects.toThrow();
   expect(await currentOwner().catch(() => null)).toBeNull();
   expect(calls.slice(before)).toEqual(["POST /owner/auth/refresh"]);
+});
+
+test.each([
+  ["the other owner", () => json(TOKEN)],
+  ["a refusal", () => problem(401)],
+])("a sign-in isn't undone by an older renewal that answers %s late", async (_, late) => {
+  const mine = tokenOf("6f0c1b9e-5d2a-4c1e-9a7b-000000000002");
+  let land: (r: Response) => void = () => {};
+  api({
+    "POST /owner/auth/refresh": () => new Promise<Response>((resolve) => (land = resolve)),
+    "POST /owner/auth/login": () => json(mine),
+  });
+  const older = refresh();
+  await waitFor(() => expect(fetch).toHaveBeenCalled());
+  expect(await signIn("other@zm.demo", "s3cret")).toBeNull();
+  land(late());
+  expect(await older).toBe(false);
+  expect(tabStopped()).toBe(false);
+  expect(signedIn()).toBe(true);
 });
 
 test("a renewal that answers the same owner carries on", async () => {
