@@ -21,6 +21,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.exc import IntegrityError
 
 from zm_api import (
+    approvals,
     errors,
     handovers,
     missing_details,
@@ -2062,6 +2063,28 @@ def test_the_initiator_is_barred_from_a_relative_step_that_fell_back(
     if barred:
         with pytest.raises(errors.Forbidden, match="someone else must approve"):
             asyncio.run(tasks.refuse_self_approval(ctx, view, me))  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("allow_self", [False, True])
+def test_who_helped_with_the_work_or_corrected_it_may_not_approve_it(
+    monkeypatch: pytest.MonkeyPatch, allow_self: bool
+) -> None:
+    """Issue 692: in any round, as whoever submitted it. Not whoever corrected another step."""
+    wf, tid = _with_approval([{"approver": {"department": "bd", "level": 2}}])
+    approvals.step_of(wf, f"{tid}__appr_bd_L2").task["approval"]["allow_self"] = allow_self  # type: ignore[union-attr]
+    ana, helper, corrector, redid, other = (uuid.uuid4() for _ in range(5))
+
+    async def decisions(_ctx: Any, _case: Any) -> list[dict[str, Any]]:
+        return [
+            {"task_def_key": tid, "submitted_by": ana, "also": [helper, corrector]},
+            {"task_def_key": "another", "submitted_by": other, "also": [other]},
+            {"task_def_key": tid, "submitted_by": redid, "also": []},
+        ]
+
+    monkeypatch.setattr(tasks, "decisions", decisions)
+    case = SimpleNamespace(id=uuid.uuid4(), flow=wf["flows"][0]["key"])
+    got = asyncio.run(tasks._barred(None, wf, f"{tid}__appr_bd_L2", case))  # type: ignore[arg-type]
+    assert got == (set() if allow_self else {ana, helper, corrector, redid})
 
 
 def test_a_barred_user_reads_the_step_but_may_not_claim_or_submit_it(

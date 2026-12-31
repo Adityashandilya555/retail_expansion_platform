@@ -571,6 +571,51 @@ def test_allowed_with_a_reason_only_while_nobody_else_can(world: World) -> None:
     assert (decided["by_name"], decided["comment"]) == ("Gia", "Only me here")
 
 
+def test_who_corrects_the_work_while_holding_its_approval_can_let_it_go(world: World) -> None:
+    """Issue 692: Dana takes the approval and corrects the licence, so she may not approve it. She
+    can release it; if she doesn't, the worker gives it back, and Lena approves."""
+    legal = {"department": "legal", "level": 3, "scope": "own"}
+    world.patch("dana", memberships=[legal])
+    # not through People: someone who never set a password would be invited again, not active
+    vault_sql("pilot", "update app.users set status = 'active' where id = %s", world.ids["lena"])
+    try:
+        code, task_id, _ = _filed_by_gia(world)
+
+        def dana(action: str) -> None:
+            path = f"/app/tasks/{task_id}/{action}"
+            done = world.http.post(path, headers=world.auth("dana"))
+            assert done.status_code == 200, done.text
+
+        dana("claim")
+        assert _open(world, "dana", task_id)["can_release"] is False  # hers to do
+        vault_sql(
+            "pilot",
+            "insert into app.value_corrections (case_id, field, reason, by_user, by_kind)"
+            " select id, 'fssai_no', 'typo', %s, 'client' from app.cases where code = %s",
+            world.ids["dana"],
+            code,
+        )
+        seen = _open(world, "dana", task_id)
+        assert seen["read_only_reason"] == tasks.SELF_APPROVAL and seen["can_release"] is True
+        assert _open(world, "lena", task_id)["can_release"] is False
+        dana("unclaim")
+        assert engine_task(task_id)["assignee"] is None
+
+        with engine_client("pilot") as op:  # as if she had not released it
+            op.post(
+                f"task/{task_id}/assignee", json={"userId": world.ids["dana"]}
+            ).raise_for_status()
+        _fall_back(world)
+        assert engine_task(task_id)["assignee"] is None
+        assert candidates(task_id) == (["legal__L3"], [])
+        last = world.reassigned(code)[-1]
+        assert (last["to_name"], last["reason"]) == (LEGAL_L3, barred.WHY_BACK)
+        _submit(world, "lena", task_id, {}, outcome="approve")
+    finally:
+        world.patch("dana", memberships=[{"department": "design", "level": 1, "scope": "own"}])
+        world.patch("lena", status="deactivated")
+
+
 def test_nobody_approves_their_own_work_while_the_policy_lets_someone_take_it(world: World) -> None:
     """Issue 503: a CFO is no candidate, but `reassign.by` names the role. What Gia may do and what
     the CFO may open agree, each time."""

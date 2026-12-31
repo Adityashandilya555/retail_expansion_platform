@@ -15127,6 +15127,12 @@
             ],
             "description": "Only on an approval step (#52)."
           },
+          "can_release": {
+            "default": false,
+            "description": "The user holds the step and is kept from doing it (`read_only_reason`): they can still give\nit back to its group.",
+            "title": "Can Release",
+            "type": "boolean"
+          },
           "case": {
             "$ref": "#/components/schemas/CaseOut"
           },

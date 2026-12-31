@@ -11128,6 +11128,13 @@ export interface components {
         TaskDetail: {
             /** @description Only on an approval step (#52). */
             approval?: components["schemas"]["ApprovalOut"] | null;
+            /**
+             * Can Release
+             * @description The user holds the step and is kept from doing it (`read_only_reason`): they can still give
+             *     it back to its group.
+             * @default false
+             */
+            can_release: boolean;
             case: components["schemas"]["CaseOut"];
             /**
              * Clashes
