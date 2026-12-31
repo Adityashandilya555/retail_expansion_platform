@@ -19,6 +19,7 @@ from typing import Any
 import pytest
 
 from zm_api import migration, release_change
+from zm_api.users import seed_users
 
 from .test_publish import engine_client, vault_sql
 from .test_publish_flow import V1_LABEL, V2_LABEL, Site, draft, env, site  # noqa: F401 (fixtures)
@@ -440,3 +441,44 @@ def test_only_a_site_that_runs_asks_for_its_missing_details(moving: Site) -> Non
     assert asks()
     call("bd1", "POST", f"/cases/{code}/withdraw", reason="Landlord backed out")
     assert not asks()
+
+
+def test_an_ended_site_stays_in_the_list_of_whoever_was_asked_for_its_details(
+    moving: Site,
+) -> None:
+    """Greptile on #841: the open request is all that makes the site theirs. It opens still, so it
+    is listed still, with nothing to do."""
+    s = moving
+    s.publish()
+    code = s.start()["code"]
+
+    async def join() -> uuid.UUID:
+        lena = {"email": "lena@publish-flow.test", "name": "Lena", "department": "legal"}
+        async with Stack() as stack:  # Legal L1 sees their own sites only
+            [seeded] = await seed_users(await stack.ctx(s.slug), [{**lena, "level": 1}])
+        return seeded.id
+
+    s.users["lena"] = lena = asyncio.run(join())
+
+    def listed() -> list[tuple[str, int]]:
+        found = s.http.get("/app/cases", headers=s.as_user("lena"))
+        assert found.status_code == 200, found.text
+        return [(c["code"], c["my_tasks"]) for c in found.json()]
+
+    assert listed() == []
+    vault_sql(
+        "pilot",
+        "insert into app.missing_details (case_id, flow, step, fields, release_version, assignee)"
+        " select id, flow_key, 'start', array['city'], 1, %s from app.cases where code = %s",
+        lena,
+        code,
+    )
+    assert listed() == [(code, 1)]
+    task = s.task("bd2", "bd_review_draft", code)
+    said = {"outcome": "reject", "values": {"bd_review_draft_comment": "Too small"}}
+    headers = s.as_user("bd2", **{"Idempotency-Key": str(uuid.uuid4())})
+    done = s.http.post(f"/app/tasks/{task['id']}/submit", json=said, headers=headers)
+    assert done.status_code == 200, done.text
+    assert listed() == [(code, 0)]
+    page = s.http.get(f"/app/cases/{code}", headers=s.as_user("lena"))
+    assert page.status_code == 200 and page.json()["my_tasks"] == 0
