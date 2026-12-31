@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from fastapi.testclient import TestClient
 
-from zm_api import cases, kpis, preview, preview_mock, scope, tasks, ui
+from zm_api import cases, kpis, kpis_routes, preview, preview_mock, scope, tasks, ui
 from zm_api.context import Preview
 from zm_api.kpis import CaseSpan, Facts, Run
 from zm_api.pauses import Pause
@@ -695,8 +695,10 @@ def test_a_deleted_case_counts_only_where_nothing_narrows_the_count() -> None:
 @pytest.fixture
 def loaded(monkeypatch: pytest.MonkeyPatch, vault: dict[str, Any]) -> list[int]:  # noqa: F811
     """The client's facts (`facts()`, case codes a to j), counting the loads; the user's scope by
-    the release's rule, their own cases in `vault["own"]` (none by default)."""
+    the release's rule, their own cases in `vault["own"]` (none by default). The clock stands at
+    `NOW`, as the facts are of 2026: "this year" is another one since."""
     reads: list[int] = []
+    monkeypatch.setattr(kpis_routes, "_now", lambda: NOW)
     vault["own"] = set()
 
     async def load(_conn: Any, fields: Any = (), decisions: bool = False, *_: Any) -> Facts:
