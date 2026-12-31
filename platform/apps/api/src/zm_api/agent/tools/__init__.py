@@ -4938,9 +4938,8 @@ def _list_pages(doc: Doc, flow: str) -> list[str]:
         for p in doc.get("apps", {}).get("pages", [])
         if p.get("department") is None
         and any(
-            b.get("block") == "case_table"
+            page_names.lists_all(b.get("block", ""), b.get("props", {}))
             and b.get("props", {}).get("flow", first) == flow
-            and b.get("props", {}).get("stages") is None  # `[]` shows no case (#370)
             for r in p.get("regions", {}).values()
             for b in r
         )
@@ -4948,11 +4947,11 @@ def _list_pages(doc: Doc, flow: str) -> list[str]:
 
 
 def object_views(doc: Doc, flow_key: str) -> Patch:
-    """What `flow_key` lacks of its list page (a case_table of all its cases), the nav item to it
-    and its case page. Its first case page (the one the app opens) is repaired: filled when it
-    has no block, else given a case_header above its blocks and the steps, comments and
-    corrections it has no place for (issue 539). Other pages it has are kept as they are. Props as
-    matrix-retail's Sites and Site pages."""
+    """What `flow_key` lacks of its list page (a case_table or case_search of all its cases), the
+    nav item to it and its case page. Its first case page (the one the app opens) is repaired:
+    filled when it has no block, else given a case_header above its blocks and the steps, comments
+    and corrections it has no place for (issue 539). Other pages it has are kept as they are. Props
+    as matrix-retail's Sites and Site pages."""
     fi = _flow(doc, flow_key)
     flow = doc["flows"][fi]
     apps = doc.get("apps", {})

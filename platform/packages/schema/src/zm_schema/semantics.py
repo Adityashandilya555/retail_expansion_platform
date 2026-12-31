@@ -4938,16 +4938,87 @@ def table_warnings(doc: WorkflowV1) -> list[Error]:
     ]
 
 
+STRONG = ("solid", "deep", "bright")
+"""The chart tones that fill the block with colour."""
+
+
+def _strong(ref: BlockRef) -> bool:
+    if ref.block == "case_search":
+        return ref.props.get("ground", "bold") == "bold"
+    tone = "deep" if ref.props.get("design") == "map" else "plain"  # what each is drawn in
+    return ref.block == "case_chart" and ref.props.get("tone", tone) in STRONG
+
+
+def _moves(ref: BlockRef) -> bool:
+    """Whether the block brings a moving background: the one-line search always has one."""
+    return "behind" in ref.props or (
+        ref.block == "case_search" and ref.props.get("layout") == "one_line"
+    )
+
+
+def _together(pi: int, page: Page) -> Iterator[Error]:
+    """What doesn't go together on one page, and blocks that can't say anything there (issue 730).
+    Each names the page and the block to change."""
+    placed = [
+        (join("apps.pages", pi, "regions", region, i), region, ref)
+        for region, refs in page.regions.items()
+        for i, ref in enumerate(refs)
+    ]
+
+    def said(at: str, region: str, ref: BlockRef, what: str) -> Error:
+        return Error(at, f"page '{page.key}', region '{region}': block '{ref.block}' {what}")
+
+    for x in [x for x in placed if x[2].block == "case_search"][1:]:
+        yield said(*x, "is a second search, and a page has one: remove one of them")
+    for x in [x for x in placed if _strong(x[2])][2:]:
+        yield said(
+            *x,
+            "is the third in a strong colour, and a page has two at most: make one light"
+            " (`ground`) or plain (`tone`)",
+        )
+    # the app's own backdrop takes the place of every block's, so it never comes on top
+    for x in [x for x in placed if _moves(x[2])][1:]:
+        yield said(
+            *x,
+            "brings a second moving background, and a page has one: leave out a `behind`, or use"
+            " another search layout",
+        )
+    for at, region, ref in placed:
+        props = ref.props
+        if (
+            ref.block == "case_chart"
+            and props.get("by") == "status"
+            and props.get("count", "open") == "open"
+        ):
+            yield said(
+                at,
+                region,
+                ref,
+                "counts open cases by status, which is always one bar: count `all`, or count by"
+                " stage",
+            )
+        other = props.get("flow", page.flow)
+        if page.layout == "case" and ref.block in page_names.OF_PAGE and other != page.flow:
+            yield said(
+                at,
+                region,
+                ref,
+                f"draws flow '{other}' on a case page of flow '{page.flow}': this case is never in"
+                " it, so leave `flow` out",
+            )
+
+
 def page_warnings(doc: WorkflowV1) -> list[Error]:
-    """Pages that don't look finished (S3-43); advice, not an error. A page that is one table
-    with nothing above it reads as a spreadsheet: a hero or metric block, or cards instead, fix
-    it. A flow a cards list shows (case_table `view: cards`; no `flow`: the first) draws each
-    stage's short name in the card's strip, else its full name: one longer than a short name
-    may be crowds the strip."""
+    """Pages that don't look finished (S3-43) or don't work (`_together`); advice, not an error,
+    listed by `coverage` as `page_design`. A page that is one table with nothing above it reads as
+    a spreadsheet: a hero or metric block, or cards instead, fix it. A flow a cards list shows
+    (case_table `view: cards`; no `flow`: the first) draws each stage's short name in the card's
+    strip, else its full name: one longer than a short name may be crowds the strip."""
     out: list[Error] = []
     first = doc.flows[0].key if doc.flows else None
     carded: set[str | None] = set()
     for pi, page in enumerate(doc.apps.pages):
+        out += _together(pi, page)
         placed = [ref for refs in page.regions.values() for ref in refs]
         tables = [ref for ref in placed if ref.block == "case_table"]
         carded |= {r.props.get("flow", first) for r in tables if r.props.get("view") == "cards"}

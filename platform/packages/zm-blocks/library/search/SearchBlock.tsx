@@ -179,62 +179,64 @@ function FilterRail({ settings, finder: f, onOpen, show }: Props) {
     return v ? [{ key: x.key, v }] : [];
   });
   return (
-    <Ground className="zl-rail">
-      <Ground on={groundOf(settings)} className="zl-rail-side">
-        <Bar settings={settings} finder={f} size="rail" />
-        <KitButton className="zl-rail-open" kind="soft" leftSection={<SlidersHorizontal size={16} aria-hidden />} aria-expanded={filters} onClick={() => setFilters(!filters)}>
-          {filters ? "Hide filters" : chosen.length > 0 ? `Filters, ${chosen.length} on` : "Filters"}
-        </KitButton>
-        <div className="zl-rail-filters" data-open={filters || undefined}>
-          {number && <Range finder={f} field={number} />}
-          {choices(f, settings.filters).map((x) => (
-            <Filter key={x.key} finder={f} field={x} photos={photos} most={x.options.length > 8 ? 5 : 8} />
-          ))}
-        </div>
-      </Ground>
-      <div className="zl-rail-main">
-        <div className="zl-rail-top">
-          <h2 className="zl-title" aria-live="polite">
-            <Num value={n} animate ff="heading" /> {n === 1 ? f.source.one : f.source.many}
-          </h2>
-          {chosen.map((c) => (
-            <button key={c.key} type="button" className="zk-token" aria-label={`Remove ${c.v}`} onClick={() => f.drop(c.key)}>
-              {c.v}
-              <X size={13} aria-hidden />
-            </button>
-          ))}
-          {f.any && (
-            <KitButton kind="bare" size="sm" onClick={f.clear}>
-              Clear
-            </KitButton>
+    <div className="zl-rail-fit">
+      <Ground className="zl-rail">
+        <Ground on={groundOf(settings)} className="zl-rail-side">
+          <Bar settings={settings} finder={f} size="rail" />
+          <KitButton className="zl-rail-open" kind="soft" leftSection={<SlidersHorizontal size={16} aria-hidden />} aria-expanded={filters} onClick={() => setFilters(!filters)}>
+            {filters ? "Hide filters" : chosen.length > 0 ? `Filters, ${chosen.length} on` : "Filters"}
+          </KitButton>
+          <div className="zl-rail-filters" data-open={filters || undefined}>
+            {number && <Range finder={f} field={number} />}
+            {choices(f, settings.filters).map((x) => (
+              <Filter key={x.key} finder={f} field={x} photos={photos} most={x.options.length > 8 ? 5 : 8} />
+            ))}
+          </div>
+        </Ground>
+        <div className="zl-rail-main">
+          <div className="zl-rail-top">
+            <h2 className="zl-title" aria-live="polite">
+              <Num value={n} animate ff="heading" /> {n === 1 ? f.source.one : f.source.many}
+            </h2>
+            {chosen.map((c) => (
+              <button key={c.key} type="button" className="zk-token" aria-label={`Remove ${c.v}`} onClick={() => f.drop(c.key)}>
+                {c.v}
+                <X size={13} aria-hidden />
+              </button>
+            ))}
+            {f.any && (
+              <KitButton kind="bare" size="sm" onClick={f.clear}>
+                Clear
+              </KitButton>
+            )}
+          </div>
+          {n === 0 ? (
+            <Nothing finder={f} />
+          ) : show ? (
+            show(f.rows)
+          ) : (
+            show !== null && (
+              <>
+                <ul className="zl-cards">
+                  {(all ? f.rows : f.rows.slice(0, most)).map((r) => (
+                    <li key={r.key}>
+                      <Lit aria-label={r.title}>
+                        <FoundRows rows={[r]} photos={photos} onOpen={onOpen} />
+                      </Lit>
+                    </li>
+                  ))}
+                </ul>
+                {n > most && (
+                  <KitButton kind="line" onClick={() => setAll(!all)}>
+                    {all ? "Show fewer" : `Show all ${n}`}
+                  </KitButton>
+                )}
+              </>
+            )
           )}
         </div>
-        {n === 0 ? (
-          <Nothing finder={f} />
-        ) : show ? (
-          show(f.rows)
-        ) : (
-          show !== null && (
-            <>
-              <ul className="zl-cards">
-                {(all ? f.rows : f.rows.slice(0, most)).map((r) => (
-                  <li key={r.key}>
-                    <Lit aria-label={r.title}>
-                      <FoundRows rows={[r]} photos={photos} onOpen={onOpen} />
-                    </Lit>
-                  </li>
-                ))}
-              </ul>
-              {n > most && (
-                <KitButton kind="line" onClick={() => setAll(!all)}>
-                  {all ? "Show fewer" : `Show all ${n}`}
-                </KitButton>
-              )}
-            </>
-          )
-        )}
-      </div>
-    </Ground>
+      </Ground>
+    </div>
   );
 }
 

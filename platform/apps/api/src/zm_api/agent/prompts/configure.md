@@ -306,7 +306,10 @@ it off the blocks it lists with `update_block` first.
   list as a `case_search` (`filter_rail` with three or more filters or a `range`, `photo_search` when
   people start from the city, else `one_line`); a `card` on the figures that matter most; `case_chart`
   for a trend (a `count` KPI with `per: month`), a ranking or a map of cities. At most one
-  `case_search` and two strong tones (`solid`, `deep`, `bright`) per page.
+  `case_search`, one moving background and two strong tones (`solid`, `deep`, `bright`) per page;
+  `next_steps` names the block when a page breaks this.
+- With several flows, give every list, search, chart, count and map its `flow`: Publish stops at one
+  that names none, since it would show the first flow's cases.
 - Give every stage a `short` name (at most 12 characters) with `update_stage`; its `icon` you
   pick when you add it. The case cards' stage strip shows both.
 

@@ -35,7 +35,6 @@ import {
   photoFor,
   PIECES,
   pickSearch,
-  placementProblems,
   placeOf,
   PLACES,
   SEARCH_LAYOUTS,
@@ -134,22 +133,6 @@ describe("what an agent may write", () => {
 });
 
 describe("where things go", () => {
-  const chart = (over: Partial<ChartSettings> = {}): ChartSettings => ({ block: "chart", design: "skyline", title: "Opened", ...over });
-  const search = (over: Partial<SearchSettings> = {}): SearchSettings => ({ block: "search", layout: "one_line", filters: ["city"], photos: "city", style: "light", ...over });
-
-  test("a page made of the library's own places passes", () => {
-    expect(placementProblems({ top_bar: search({ layout: "top_bar" }), band: search({ layout: "photo_search", style: "bold" }), tiles: 4, main: [chart({ design: "map" }), { block: "task_list", view: "rows" }], side: [chart({ design: "line" })] })).toEqual([]);
-  });
-
-  test("what doesn't go together is said in a sentence", () => {
-    expect(placementProblems({ side: [chart({ design: "map" })] })).toEqual(['Map behind glass doesn\'t go in "side": it goes in "main".']);
-    expect(placementProblems({ band: search(), main: [search({ layout: "filter_rail" })] })).toContain("A page has one search of its own, not two.");
-    expect(placementProblems({ band: search({ layout: "photo_search", photos: "none" }) })).toHaveLength(1);
-    expect(placementProblems({ band: search({ style: "bold" }), main: [chart({ tone: "deep" }), chart({ tone: "solid" })] })).toHaveLength(1);
-    expect(placementProblems({ behind: { block: "background", kind: "ripple" }, band: search() })).toHaveLength(1);
-    expect(placementProblems({ tiles: 9 })).toHaveLength(1);
-  });
-
   test.each([
     [{ list: false }, "top_bar"],
     [{ list: true, jump: true, filters: 5 }, "one_line"],
