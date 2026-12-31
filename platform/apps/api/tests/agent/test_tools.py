@@ -6997,8 +6997,9 @@ def test_once_only_unseen_screens_are_left_next_steps_gives_one_departments_link
     monkeypatch.setattr(checks, "SOURCES", (gaps,))
     monkeypatch.setattr(screens, "listed", seen)
     held.ctx.client.stage, held.ctx.client.id = "rehearsal", CLIENT_740
-    assert "screens" not in call(held, "next_steps", {})  # the brief comes first
-    own_brief(held)
+    brief, held.doc["brief"] = held.doc["brief"], {"items": []}
+    assert "screens" not in call(held, "next_steps", {})  # an empty brief comes first
+    held.doc["brief"] = brief
     steps = call(held, "next_steps", {})
     assert steps["phase"] == 6
     asked = steps["screens"]
