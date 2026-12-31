@@ -2168,6 +2168,15 @@ test("a step the engine refused is listed without Retry (issue 756)", async () =
   expect(screen.queryByRole("button", { name: "Retry MX-0007" })).toBeNull();
 });
 
+test("a case that can't go on after the one it waited for is listed without Retry (issue 724)", async () => {
+  adminApi({
+    "GET /app/admin/attention": () => json([{ id: "7", kind: "unheard", case_code: "MX-0007", flow: "f", stage: "Legal", step: "Contract", since: "2026-12-13T08:00:00Z", message: "It keeps trying.", by_hand: null, start: null }]),
+  });
+  renderAt("/app/admin/attention");
+  expect(await screen.findByText("Contract: its case ended, but this one can't go on")).toBeDefined();
+  expect(screen.queryByRole("button", { name: "Retry MX-0007" })).toBeNull();
+});
+
 test("#546: a stage waiting for a step that can't be done any more is started by hand", async () => {
   let stuck = [{ id: "p1", kind: "waiting", case_code: "MX-0007", flow: "f", stage: "Design", step: null, since: "2026-12-13T08:00:00Z", message: "It waits for Title check in Legal, which can't happen any more", start: "design" }];
   const seen = adminApi({

@@ -865,12 +865,13 @@
           },
           "kind": {
             "default": "incident",
-            "description": "`unsaved` (issue 446): the engine took the step but its details weren't saved; `id` is the\nsubmission's. Retry saves them again. `waiting` (issue 546): the stage's trigger, or the\n`step`'s own (issue 548), can't be met any more and someone has to start it; `id` is the process\ninstance that waits, `start` the stage or step. `refused` (issue 756): someone sent the step and\nthe engine refused it, not for their answers; `id` is the submission's. No Retry: they send it\nagain once the cause is mended.",
+            "description": "`unsaved` (issue 446): the engine took the step but its details weren't saved; `id` is the\nsubmission's. Retry saves them again. `waiting` (issue 546): the stage's trigger, or the\n`step`'s own (issue 548), can't be met any more and someone has to start it; `id` is the process\ninstance that waits, `start` the stage or step. `refused` (issue 756): someone sent the step and\nthe engine refused it, not for their answers; `id` is the submission's. No Retry: they send it\nagain once the cause is mended. `unheard` (issue 724): the case the step opened has ended, but\nthe engine can't go on with this one; no Retry, as it is tried again all the time.",
             "enum": [
               "incident",
               "unsaved",
               "waiting",
-              "refused"
+              "refused",
+              "unheard"
             ],
             "title": "Kind",
             "type": "string"
