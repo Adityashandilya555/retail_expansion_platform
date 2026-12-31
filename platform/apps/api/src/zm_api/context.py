@@ -29,7 +29,7 @@ from uuid import UUID
 
 import jwt
 from fastapi import APIRouter, Depends, Request
-from sqlalchemy import URL, make_url
+from sqlalchemy import URL, make_url, text
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from zm_api import secrets, settings
@@ -371,8 +371,33 @@ def _claims(request: Request, kind: str) -> dict[str, Any]:
     return claims
 
 
+async def owner_active(platform: PlatformRegistry, owner_id: UUID) -> bool:
+    """Whether the owner may still use the console, read on every request: a suspension counts at
+    once (issue 679). The connection is back in the pool before the route runs."""
+    async with platform.engine().connect() as conn:
+        found = await conn.execute(
+            text("select 1 from platform.owners where id = :id and status = 'active'"),
+            {"id": owner_id},
+        )
+        return found.first() is not None
+
+
+async def _owner(request: Request, claims: dict[str, Any]) -> UUID:
+    """The active owner a token belongs to, or 401."""
+    try:
+        owner_id = UUID(claims["sub"])
+    except ValueError:
+        raise Unauthorized() from None
+    if not await owner_active(request.app.state.platform, owner_id):
+        raise Unauthorized()
+    return owner_id
+
+
 async def client_context(request: Request) -> ClientContext:
-    slug = _claims(request, "client").get("client")
+    claims = _claims(request, "client")
+    if claims["kind"] == "preview":  # it ends with the owner who opened it
+        await _owner(request, claims)
+    slug = claims.get("client")
     if not isinstance(slug, str):
         raise Unauthorized()
     resolver: Resolver = request.app.state.resolver
@@ -495,11 +520,8 @@ def _studio(request: Request, default: Preview) -> Preview:
     return replace(found, seed=int(seed), live=release == "live")
 
 
-def owner_context(request: Request) -> OwnerContext:
-    try:
-        return OwnerContext(owner_id=UUID(_claims(request, "owner")["sub"]))
-    except ValueError:
-        raise Unauthorized() from None
+async def owner_context(request: Request) -> OwnerContext:
+    return OwnerContext(owner_id=await _owner(request, _claims(request, "owner")))
 
 
 ClientCtx = Annotated[ClientContext, Depends(client_context)]

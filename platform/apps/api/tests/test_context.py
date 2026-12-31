@@ -2,8 +2,11 @@
 
 import asyncio
 import base64
+import re
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import timedelta
+from types import SimpleNamespace
 
 import httpx
 import jwt
@@ -11,7 +14,7 @@ import pytest
 import respx
 from fastapi.testclient import TestClient
 
-from zm_api import secrets
+from zm_api import context, secrets
 from zm_api.context import (
     ClientCtx,
     OwnerCtx,
@@ -159,6 +162,84 @@ def test_a_valid_token_on_the_other_surface_is_403_problem(api: TestClient) -> N
     r = api.get("/app/probe/sites/MX-0001", headers=bearer(owner))
     assert r.status_code == 403 and r.headers["content-type"] == "application/problem+json"
     assert "www-authenticate" not in r.headers
+
+
+class Owners:
+    """The platform database with these active owners; `reads` are the ids asked for."""
+
+    def __init__(self, *active: str) -> None:
+        self.active, self.reads = set(active), []
+
+    def engine(self) -> "Owners":
+        return self
+
+    @asynccontextmanager
+    async def connect(self):  # noqa: ANN201
+        yield self
+
+    async def execute(self, sql: object, params: dict) -> SimpleNamespace:
+        assert "status = 'active'" in str(sql)
+        self.reads.append(str(params["id"]))
+        found = (1,) if str(params["id"]) in self.active else None
+        return SimpleNamespace(first=lambda: found)
+
+
+ADI, GONE = "6f0c1b9e-5d2a-4c1e-9a7b-3d8e2f1a0b4c", "6f0c1b9e-5d2a-4c1e-9a7b-3d8e2f1a0b4d"
+
+
+@pytest.fixture
+def owners(api: TestClient, real_owner_check: None) -> Owners:
+    api.app.state.platform = found = Owners(ADI)  # type: ignore[attr-defined]
+    return found
+
+
+def test_a_suspended_owner_is_401_on_an_owner_route(api: TestClient, owners: Owners) -> None:
+    """Issue 679: also on a route that forgot to ask for the owner."""
+    for path in ("/owner/probe/me", "/owner/probe/open"):
+        gone = api.get(path, headers=bearer(token("owner", client=None, sub=GONE)))
+        assert gone.status_code == 401 and gone.json()["title"] == "Unauthorized"
+        assert api.get(path, headers=bearer(token("owner", client=None, sub=ADI))).is_success
+
+
+def test_the_owner_is_read_once_per_request(api: TestClient, owners: Owners) -> None:
+    @(router := owner_router()).get("/probe/twice")
+    async def twice(owner: OwnerCtx) -> dict[str, str]:
+        return {"owner": str(owner.owner_id)}
+
+    api.app.include_router(router)  # type: ignore[attr-defined]
+    assert api.get("/owner/probe/twice", headers=bearer(token("owner", None, sub=ADI))).is_success
+    assert owners.reads == [ADI]
+
+
+def test_only_owners_and_their_previews_are_read(api: TestClient, owners: Owners) -> None:
+    assert api.get("/owner/probe/me", headers=bearer(token())).status_code == 403
+    assert api.get("/app/probe/open", headers=bearer(token())).is_success
+    bad = api.get("/owner/probe/me", headers=bearer(token("owner", None, sub="nobody")))
+    assert bad.status_code == 401
+    assert owners.reads == []
+
+
+def test_a_suspended_owners_preview_is_401(
+    api: TestClient, owners: Owners, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(context, "PREVIEW_ROUTES", {"/app/probe/open"})
+    seen = [
+        api.get("/app/probe/open", headers=bearer(token("preview", sub=who))).status_code
+        for who in (ADI, GONE)
+    ]
+    assert seen == [200, 401]
+
+
+def test_every_owner_route_checks_the_owner(api: TestClient, owners: Owners) -> None:
+    gone, asked = bearer(token("owner", client=None, sub=GONE)), 0
+    for path, methods in api.app.openapi()["paths"].items():  # type: ignore[attr-defined]
+        if not path.startswith("/owner/") or path.startswith("/owner/auth/"):
+            continue
+        for method in methods:
+            url = re.sub(r"{\w+}", ADI, path)
+            assert api.request(method, url, headers=gone).status_code == 401, (method, path)
+            asked += 1
+    assert asked > 50
 
 
 def resolve(resolver: Resolver, slug: str):
