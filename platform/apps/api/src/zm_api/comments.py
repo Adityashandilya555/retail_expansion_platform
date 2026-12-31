@@ -186,6 +186,7 @@ async def _directory(ctx: ClientContext, case: tasks.Case) -> Directory:
                 "select user_id, role, region from app.role_holders union all"
                 " select a.cover, h.role, h.region from app.role_holders h join app.away a"
                 " on a.user_id = h.user_id and current_date between a.starts_on and a.ends_on"
+                " join app.users p on p.id = a.user_id and p.status = 'active'"
             )
         )
         for r in by_role:
