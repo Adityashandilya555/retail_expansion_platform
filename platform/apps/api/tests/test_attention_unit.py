@@ -141,6 +141,12 @@ def ctx(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(tasks, "_workflows", workflows)
     monkeypatch.setattr(tasks, "stuck_saves", no_stuck_saves)  # issue 446: tested below
     monkeypatch.setattr(tasks, "refused_submissions", no_stuck_saves)  # issue 756: tested below
+
+    async def none_unheard(ctx: Any, *, engine_messages: bool) -> list[Any]:
+        return []
+
+    # issue 724: tested in test_waiting_cases_integration.py
+    monkeypatch.setattr(attention, "unheard_items", none_unheard)
     monkeypatch.setattr(tasks, "retry_commit", not_a_save)
 
     async def none_waiting(ctx: Any, instance_id: str | None = None) -> list[Any]:

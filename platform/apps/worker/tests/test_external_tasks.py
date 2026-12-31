@@ -72,12 +72,15 @@ class Engine:
             self.sent.append((message, instance, values))
         return self.receiver
 
-    async def history_instance(self, instance_id: str) -> dict[str, Any]:
-        return self.instances[instance_id]
+    async def histories(self, ids: list[str]) -> dict[str, dict[str, Any]]:
+        return {i: self.instances[i] for i in ids if i in self.instances}
 
     async def history_variables(self, ids: list[str], names: list[str], **_: Any) -> list[Any]:
-        status = self.status.get(ids[0])
-        return [] if status is None else [{"name": "case_status", "value": status}]
+        return [
+            {"processInstanceId": i, "name": "case_status", "value": self.status[i]}
+            for i in ids
+            if i in self.status
+        ]
 
 
 class World:
@@ -243,6 +246,7 @@ def test_a_message_without_receiver_is_retried_next_pass(monkeypatch: pytest.Mon
         "wait": True,
         "parent_instance_id": "stage-1",
         "result": "completed",
+        "failures": 0,
         "process_instance_id": "child-1",
     }
     marked: list[int] = []
@@ -265,6 +269,7 @@ def test_a_message_without_receiver_is_retried_next_pass(monkeypatch: pytest.Mon
             return SimpleNamespace(mappings=lambda: SimpleNamespace(all=lambda: rows))
 
     engine = Engine()
+    engine.instances["stage-1"] = {"state": "ACTIVE", "endTime": None}
     db = SimpleNamespace(connect=lambda: Conn([link]), begin=lambda: Conn([]))
     ctx = SimpleNamespace(operaton=engine, db=db, client=SimpleNamespace(slug="pilot"))
     out = asyncio.run(ext.notify_waiting(ctx))  # type: ignore[arg-type]
@@ -381,7 +386,9 @@ def test_a_link_is_recorded_once_per_external_task() -> None:
     child = uuid.uuid4()
     task = {"id": "t1", "processInstanceId": "stage-1"}
     asyncio.run(ext._record(db, PARENT, child, "open_vendor", task, True))
-    sql, params = db.statements[0]
+    (older, which), (sql, params) = db.statements
+    assert "set notified_at = now()" in older  # what the step opened before ends no wait (724)
+    assert which == {"i": "stage-1", "s": "open_vendor", "t": "t1"}
     assert "on conflict (external_task_id) do nothing" in sql
     assert params["c"] == child and params["t"] == "t1" and params["w"] is True
 
@@ -422,6 +429,7 @@ def _link(**kw: Any) -> dict[str, Any]:
         "wait": True,
         "parent_instance_id": "stage-1",
         "result": None,
+        "failures": 0,
         "process_instance_id": "child-1",
         **kw,
     }
@@ -469,6 +477,57 @@ def test_the_pending_query_takes_every_unresulted_link_and_the_unsent_waiting_on
     sql = db.statements[0][0]
     assert "l.result is null and c.deleting_at is null" in sql
     assert "l.result is not null and l.wait and l.notified_at is null" in sql
+
+
+def _told(wrong: OperatonError, *links: dict[str, Any]) -> tuple[Any, Db, Engine]:
+    """A pass over ended children where telling `stage-1` fails with `wrong`."""
+    engine, db = Engine(), Db(list(links))
+    engine.receiver = True
+    real = engine.correlate
+
+    async def correlate(message: str, instance: str, values: dict[str, Any]) -> bool:
+        if instance == "stage-1":
+            raise wrong
+        return await real(message, instance, values)
+
+    engine.correlate = correlate  # type: ignore[method-assign]
+    return ext.notify_waiting(_ctx(db, engine)), db, engine
+
+
+def test_a_waiting_case_the_engine_refuses_is_counted_and_the_others_hear() -> None:
+    """Issue 724: with why and since when; logged only until it is on Needs attention."""
+    wrong = OperatonError("correlate", 500, "ProcessEngineException")
+    wrong.upstream_message = "Unknown property used in expression"
+    behind = _link(id=2, parent_instance_id="stage-2", result="completed")
+    run, db, engine = _told(wrong, _link(result="completed"), behind)
+    assert asyncio.run(run) == Counter(error=1, notified=1)
+    assert [i for _, i, _ in engine.sent] == ["stage-2"]
+    [(sql, values)] = [(s, p) for s, p in db.statements if "failures + 1" in s]
+    assert values == {"i": 1, "e": "Unknown property used in expression"}
+    assert "failing_since = coalesce(failing_since, now())" in sql
+
+
+def test_an_engine_that_does_not_answer_ends_the_pass_and_counts_for_nobody() -> None:
+    silent = OperatonError("correlate", None, None)
+    behind = _link(id=2, parent_instance_id="stage-2", result="completed")
+    run, db, engine = _told(silent, _link(result="completed"), behind)
+    with pytest.raises(OperatonError):
+        asyncio.run(run)
+    assert engine.sent == [] and [s for s, _ in db.statements if "failures" in s[:40]] == []
+
+
+def test_a_stage_that_is_over_is_not_told_again() -> None:
+    """Issue 724: it ended, or the history no longer has it; one that runs is told next time."""
+    engine, links = (
+        Engine(),
+        [_link(id=n, parent_instance_id=f"s{n}", result="completed") for n in (1, 2, 3)],
+    )
+    links[2]["failures"] = 2  # refused before, on hold now
+    engine.instances = {"s1": {"endTime": "2026-12-31T10:00:00"}, "s3": {"endTime": None}}
+    db = Db(links)
+    assert asyncio.run(ext.notify_waiting(_ctx(db, engine))) == Counter(over=2, unreceived=1)
+    assert [p["i"] for s, p in db.statements if "set notified_at = now()" in s] == [1, 2]
+    assert [p["i"] for s, p in db.statements if "set failures = 0" in s] == [3]
 
 
 def test_a_pass_runs_the_handler_of_each_task_then_the_waiting_links(
