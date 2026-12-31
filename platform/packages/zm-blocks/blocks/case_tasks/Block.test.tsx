@@ -4,7 +4,7 @@ import { sampleAllocate, sampleApproval } from "@zm/forms/samples";
 import { expectNoAxeViolations } from "@zm/ui/test";
 import { afterEach, expect, test, vi } from "vitest";
 import { problem, sampleCase, sampleTask } from "../../src/test";
-import { casePage, drawPage, location } from "../../src/test/render";
+import { casePage, drawPage, follow, location } from "../../src/test/render";
 
 const PATH = "/app/cases/MX-0001";
 const tasksPage = casePage({ tasks: [{ block: "case_tasks", props: {} }] });
@@ -1185,5 +1185,19 @@ test("issue 718: an unreachable server and an error of its own read apart, both 
   expect(await screen.findByText("Couldn't load this task.")).toBeDefined();
   answer = () => sampleTask;
   await user.click(screen.getByRole("button", { name: "Retry" }));
+  expect(await screen.findByRole("group", { name: "Fill DD checklist" })).toBeDefined();
+});
+
+test("issue 718: a step newer than the kept site isn't called done while the site is read again", async () => {
+  let answer: () => unknown = () => sampleCase({ tasks: [] });
+  drawPage(tasksPage, { path: `${PATH}?tab=tasks`, routes: { "GET /app/cases/MX-0001": () => answer(), "GET /app/tasks/t-dd": () => sampleTask } });
+  await screen.findByText("Nothing for you to do on this site");
+  follow("/app");
+  let arrive = () => {};
+  answer = () => new Promise((done) => (arrive = () => done(sampleCase())));
+  follow(`${PATH}?tab=tasks&task=t-dd`);
+  await screen.findByText("Nothing for you to do on this site"); // the kept copy
+  expect(screen.queryByText(GONE)).toBeNull();
+  arrive();
   expect(await screen.findByRole("group", { name: "Fill DD checklist" })).toBeDefined();
 });

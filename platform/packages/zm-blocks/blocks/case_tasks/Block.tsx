@@ -1,5 +1,5 @@
 import { Accordion, Anchor, Button, Group, Modal, MultiSelect, Select, Stack, Text, Textarea, Title } from "@mantine/core";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useIsFetching, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components, Problem } from "@zm/api-client";
 import type { FieldSchema, FormSchema, ZmFormProps } from "@zm/forms";
 import { DataTable, Notice, notifyError, notifyInfo, StatusPill, timeText } from "@zm/ui";
@@ -230,7 +230,8 @@ function Changed({ changed, answer, fields }: Asking & { fields: Record<string, 
 const saved = async (saver: RefObject<DraftSaver | null>) => (await saver.current?.flush()) ?? true;
 
 const GONE = "This step is done or was given to someone else.";
-const Gone = () => <Notice tone="warning" title={GONE} />;
+/** Said once the site's steps are read again: a kept copy may be from before a new step. */
+const Gone = () => (useIsFetching({ queryKey: ["app", "case"] }) ? <Loading /> : <Notice tone="warning" title={GONE} />);
 const requestPath = (id: string) => `/app/missing-details/${encodeURIComponent(id)}`;
 
 /** One task's form, inline: submitting closes it and refreshes the case and the inboxes. */
