@@ -2758,20 +2758,35 @@ async def _set_status(
 
 async def taken_off(conn: AsyncConnection, view: TaskView, blank: Iterable[str]) -> list[str]:
     """Of the fields a step done again leaves `blank`, the documents whose value on the case is
-    still what its earlier round put there (issue 733): the sender took the file off, so the value
-    goes too. Another step's file, another item's, or that of someone deciding at the same time (a
-    round before this task was made) stays."""
+    still what its earlier round, or a missing-details request of this step since, put there (issue
+    733): the sender took the file off, so the value goes too. Another step's file, another item's,
+    or that of someone deciding at the same time (a round before this task was made) stays. So does
+    every file of a step whose form opens without its earlier ones, an approval or `on_return:
+    empty`: a blank there takes nothing off."""
+    from zm_api import returned  # it reads this module
+
     documents = sorted(set(document_fields(view.form)) & set(blank))
     if not documents:
         return []
+    if (
+        approvals.step_of(view.release.workflow, view.form_key)
+        or returned.on_return(view) == "empty"
+    ):
+        return []
     rows = await conn.execute(
         text(
-            "select v.field from (select distinct on (field) field, value, submission_id"
+            "select v.field from (select distinct on (field) field, value, at, submission_id,"
+            " missing_details_id"
             " from app.case_values where case_id = :c and field = any(:f)"
             " order by field, at desc, id desc) v"
-            " join app.submissions s on s.id = v.submission_id"
-            " where v.value <> 'null' and s.task_def_key = :t and s.created_at < :made"
+            " left join app.missing_details m on m.id = v.missing_details_id and v.at < :made"
+            # the step's own round: the one that gave the value, or any before a request's (which
+            # knows no item, and whose file a step without a round doesn't open with)
+            " where v.value <> 'null' and exists (select 1 from app.submissions s"
+            " where s.case_id = :c and s.task_def_key = :t and s.created_at < :made"
             " and s.item is not distinct from cast(:item as text)"
+            " and (s.id = v.submission_id"
+            " or (m.step = :t and s.item is null and s.status = 'committed')))"
         ),
         {
             "c": view.case.id,

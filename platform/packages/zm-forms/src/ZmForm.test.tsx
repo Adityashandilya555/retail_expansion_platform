@@ -969,6 +969,7 @@ describe("a slot for many files (issue 733)", () => {
   });
   const input = (c: HTMLElement) => c.querySelector("input[type=file]") as HTMLInputElement;
   const drop = (c: HTMLElement, dropped: File[]) => fireEvent.drop(c.querySelector("[data-zm-drop]") as HTMLElement, { dataTransfer: { files: dropped } });
+  const choose = () => screen.getByRole("button", { name: "Choose files" });
   const going = () => screen.queryAllByRole("progressbar").map((b) => b.getAttribute("aria-label"));
   const answerAll = async (names: string[]) => {
     for (const n of names) {
@@ -1022,14 +1023,16 @@ describe("a slot for many files (issue 733)", () => {
     expect(await screen.findByText("4 added: at most 4")).toBeDefined();
     expect(api.upload).toHaveBeenCalledTimes(3);
     expect(screen.getByRole("alert").textContent).toContain("d.jpg, e.jpg"); // the full slot keeps the line
-    expect(container.querySelector("[data-zm-drop]")).toBeNull();
+    expect(choose().getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "Remove old.jpg" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull()); // there is room again
   });
 
   test("one that fails says so by name, and gives its place back", async () => {
     const { container } = renderForm({ schema: slot({ max_files: 2 }), files: files() });
     drop(container, [jpg("a.jpg"), jpg("b.jpg")]);
     await waitFor(() => expect(puts.size).toBe(2));
-    expect(container.querySelector("[data-zm-drop]")).toBeNull(); // both places are taken
+    expect(choose().getAttribute("aria-disabled")).toBe("true"); // both places are taken
     puts.get("a.jpg")?.answer(500);
     puts.get("b.jpg")?.answer(200);
     expect(await screen.findByText("1 added: at most 2")).toBeDefined();
@@ -1038,6 +1041,51 @@ describe("a slot for many files (issue 733)", () => {
     drop(container, [jpg("a2.jpg")]);
     await answerAll(["a2.jpg"]);
     expect(await screen.findByText("2 added: at most 2")).toBeDefined();
+  });
+
+  test("a pick that fills the slot keeps the keyboard focus on its button, and the end is announced", async () => {
+    const { container, user } = renderForm({ schema: slot({ max_files: 2 }), files: files() });
+    choose().focus();
+    await user.upload(input(container), [jpg("a.jpg"), jpg("b.jpg")]);
+    choose().focus();
+    expect(document.activeElement).toBe(choose()); // still there and focusable, though it opens nothing
+    await answerAll(["a.jpg", "b.jpg"]);
+    expect(await screen.findByText("2 added: at most 2")).toBeDefined();
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("2 files uploaded"));
+    expect(document.activeElement).toBe(choose());
+  });
+
+  test("a slot that opens full offers no upload", () => {
+    renderForm({ schema: slot({ max_files: 1, min_files: 1 }), files: files(), values: {} });
+    expect(screen.queryByRole("button", { name: "Choose files" })).toBeNull();
+    renderForm({ schema: slot({ max_files: 2 }), files: files(), values: { photos: [stored("a.jpg"), stored("b.jpg")] } });
+    expect(screen.queryByRole("button", { name: "Choose files" })).toBeNull();
+  });
+
+  test("leaving the form starts none of the files still waiting", async () => {
+    const api = files();
+    const { container, unmount } = renderForm({ schema: slot({}), files: api });
+    drop(container, Array.from({ length: 9 }, (_, i) => jpg(`p${i}.jpg`)));
+    await waitFor(() => expect(puts.size).toBe(3));
+    unmount();
+    await answerAll(["p0.jpg", "p1.jpg", "p2.jpg"]);
+    await waitFor(() => expect(api.confirm).toHaveBeenCalledTimes(3));
+    await act(async () => new Promise((done) => setTimeout(done, 20)));
+    expect(api.upload).toHaveBeenCalledTimes(3);
+  });
+
+  test("a slot a rule hides while files wait lets the form be submitted", async () => {
+    const schema = slot({});
+    Object.assign(schema.properties, { more: { title: "More", type: "string", "x-zm-type": "text" } });
+    Object.assign(schema.properties.photos as object, { "x-zm-visible-if": { field: "more", op: "eq", value: "y" } });
+    schema["x-zm-layout"]?.[0]?.rows.unshift([{ field: "more" }]);
+    const { container, user } = renderForm({ schema, files: files(), values: { more: "y" } });
+    drop(container, Array.from({ length: 5 }, (_, i) => jpg(`p${i}.jpg`)));
+    await waitFor(() => expect(puts.size).toBe(3));
+    await user.type(screen.getByLabelText("More"), "es");
+    await waitFor(() => expect(container.querySelector("[data-zm-slot]")).toBeNull());
+    await answerAll(["p0.jpg", "p1.jpg", "p2.jpg"]);
+    await waitFor(() => expect(screen.getByRole<HTMLButtonElement>("button", { name: "Submit" }).disabled).toBe(false));
   });
 
   test("a slot for one that gets several takes none and says so", async () => {

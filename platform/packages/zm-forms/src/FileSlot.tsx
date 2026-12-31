@@ -134,8 +134,8 @@ export function put(url: string, file: File, onProgress: (fraction: number) => v
 }
 
 /** A slot's versions on the case, with preview and download: under its slot, and in a task's case data panel (where the
- * approver opens what they approve). `uploads` lists them again; `onUnavailable` gets why this workspace has no files. */
-export function FileVersions({ name, label, files, uploads = 0, onUnavailable }: { name: string; label: string; files: FileApi; uploads?: number; onUnavailable?: (why: string) => void }) {
+ * approver opens what they approve). `onUnavailable` gets why this workspace has no files. */
+export function FileVersions({ name, label, files, onUnavailable }: { name: string; label: string; files: FileApi; onUnavailable?: (why: string) => void }) {
   const [versions, setVersions] = useState<FileVersion[]>([]);
   const [problem, setProblem] = useState<string | null>(null);
 
@@ -154,7 +154,7 @@ export function FileVersions({ name, label, files, uploads = 0, onUnavailable }:
     return () => {
       live = false;
     };
-  }, [files, name, uploads, onUnavailable]);
+  }, [files, name, onUnavailable]);
 
   return (
     <>
@@ -254,17 +254,32 @@ export function FileSlot({ name, label, rule, value, held, onChange, error, with
   const [active, setActive] = useState<Upload[]>([]);
   const [status, setStatus] = useState("");
   const [problems, setProblems] = useState<string[]>([]);
-  const [uploads, setUploads] = useState(0); // each confirmed upload lists the versions again
+  const [had, setHad] = useState(held);
   const busy = useRef(false); // set at once: a slot for one starts one upload, whatever is dropped meanwhile
   const waiting = useRef<Upload[]>([]);
   const running = useRef(0);
   const nextId = useRef(0);
+  const through = useRef(0); // files uploaded since the slot was last idle
+  const gone = useRef(false); // the form was left: files still waiting never start
   const picker = useRef<HTMLButtonElement>(null); // after Remove, keyboard focus lands here
   const slot = useRef<HTMLDivElement>(null); // or on the slot, if it can't upload any more
 
   const many = held !== undefined;
   // both from the same render: a file moves from `active` to the value in one update, so none is counted twice or missed
   const room = many ? Math.max(0, (rule.max_files ?? Infinity) - held - active.length) : 1;
+
+  useEffect(() => {
+    gone.current = false;
+    return () => {
+      gone.current = true;
+    };
+  }, []);
+
+  if (held !== had) {
+    setHad(held);
+    // a file taken off the list gives a place back: "Not added" is no longer true
+    if ((held ?? 0) < (had ?? 0)) setProblems((before) => before.filter((p) => !p.startsWith("At most ")));
+  }
 
   function pick(picked: File[]) {
     if (picked.length === 0 || !files || busy.current) return;
@@ -291,12 +306,17 @@ export function FileSlot({ name, label, rule, value, held, onChange, error, with
   }
 
   function next() {
+    if (gone.current) return waiting.current.splice(0).forEach(() => onUploading?.(false));
     while (running.current < AT_ONCE) {
       const upload = waiting.current.shift();
       if (!upload) return;
       running.current++;
       void send(upload).finally(() => {
         running.current--;
+        if (many && running.current === 0 && waiting.current.length === 0 && through.current > 0) {
+          setStatus(`${through.current} ${through.current === 1 ? "file" : "files"} uploaded`);
+          through.current = 0;
+        }
         next();
       });
     }
@@ -311,8 +331,8 @@ export function FileSlot({ name, label, rule, value, held, onChange, error, with
         if (!many) setStatus(`Uploading ${file.name}: ${Math.floor(fraction * 4) * 25}%`); // several would talk over each other
       });
       onChange(await files.confirm(started.file_id));
+      through.current++;
       setStatus(`Uploaded ${file.name}`);
-      setUploads((n) => n + 1);
     } catch (e) {
       setStatus("");
       const why = unavailableFor(e);
@@ -330,8 +350,8 @@ export function FileSlot({ name, label, rule, value, held, onChange, error, with
     pick([...e.dataTransfer.files]);
   }
 
-  // full, with nothing left to say
-  if (room === 0 && active.length === 0 && problems.length === 0) return null;
+  // full, with nothing left to say; one that filled up here stays, for the focus and the last status message
+  if (room === 0 && active.length === 0 && problems.length === 0 && !status) return null;
   const shown = problems.length > 0 ? problems.map((p, i) => <div key={i}>{p}</div>) : error;
   const current = isDocument(value) ? value : null;
   const describedBy = [`${id}-rule`, shown ? `${id}-error` : null].filter(Boolean).join(" ");
@@ -374,20 +394,21 @@ export function FileSlot({ name, label, rule, value, held, onChange, error, with
           {unavailable}
         </Text>
       ) : (
-        !readOnly &&
-        room > 0 && (
+        !readOnly && (
           <Paper withBorder p="sm" style={{ borderStyle: "dashed" }} onDragOver={(e) => e.preventDefault()} onDrop={drop} data-zm-drop>
             <Group gap="sm">
-              <FileButton multiple={many} onChange={(f: File | File[] | null) => pick(f ? [f].flat() : [])} accept={types.map((a) => `.${a}`).join(",")} disabled={!many && active.length > 0}>
+              <FileButton multiple={many} onChange={(f: File | File[] | null) => pick(f ? [f].flat() : [])} accept={types.map((a) => `.${a}`).join(",")} disabled={room === 0 || (!many && active.length > 0)}>
                 {(props) => (
-                  <Button ref={picker} variant="default" size="xs" {...props} disabled={!many && active.length > 0}>
+                  <Button ref={picker} variant="default" size="xs" {...props} disabled={!many && active.length > 0} {...(room === 0 && { "data-disabled": true, "aria-disabled": true })}>
                     {many ? "Choose files" : current ? "Replace file" : "Choose file"}
                   </Button>
                 )}
               </FileButton>
-              <Text size="sm" c="dimmed">
-                or drop {many ? "them" : "it"} here
-              </Text>
+              {room > 0 && (
+                <Text size="sm" c="dimmed">
+                  or drop {many ? "them" : "it"} here
+                </Text>
+              )}
             </Group>
           </Paper>
         )
@@ -410,7 +431,7 @@ export function FileSlot({ name, label, rule, value, held, onChange, error, with
           {shown}
         </Input.Error>
       )}
-      {files && <FileVersions name={name} label={label} files={files} uploads={uploads} onUnavailable={setUnavailable} />}
+      {files && <FileVersions name={name} label={label} files={files} onUnavailable={setUnavailable} />}
     </Stack>
   );
 }

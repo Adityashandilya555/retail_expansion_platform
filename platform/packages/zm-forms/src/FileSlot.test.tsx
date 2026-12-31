@@ -126,7 +126,7 @@ test("an upload goes to the signed URL with progress announced, then is confirme
   expect(files.confirm).toHaveBeenCalledWith("f9");
   expect(screen.getByRole("status").textContent).toBe("Uploaded dd.pdf");
   expect(screen.queryByRole("progressbar")).toBeNull();
-  await waitFor(() => expect(files.versions).toHaveBeenCalledTimes(2)); // on mount, and again after the confirm (a render later)
+  expect(files.versions).toHaveBeenCalledTimes(1); // an upload has no version before the step is submitted
 });
 
 test("a file the API refuses on confirm shows the reason and fills nothing", async () => {
