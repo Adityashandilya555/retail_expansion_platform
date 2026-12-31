@@ -798,7 +798,9 @@ async def take_out(change_request_id: UUID, owner: OwnerCtx, request: Request) -
 
 
 @routes.get("/clients/{client_id}/draft/requests")
-async def draft_requests(ctx: drafts.OwnedClient, request: Request) -> DraftRequests:
+async def draft_requests(
+    client_id: UUID, ctx: drafts.OwnedClient, request: Request
+) -> DraftRequests:
     """The change requests with edits in the draft that nobody approved, for the Publish dialog."""
     async with ctx.db.connect() as vault:
         return await asked(vault, _platform(request), ctx.client.id)
