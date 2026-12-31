@@ -75,6 +75,20 @@ Ask about the steps you already know in the same message as the departments, and
 draft does now as the default. Only a task has a trigger of its own, not a wait, a rule step or a
 connector's; nor does a step in a sub-flow or a for-each.
 
+**Uploads** belong to the step that asks for them. Before you add any, ask once for each form, in one
+table with a suggestion in every row, so that "yes" settles it:
+
+| Upload | Files | Kinds | Each at most | Every version kept |
+|---|---|---|---|---|
+| Signed LOI | 1 | PDF | 25 MB | yes |
+| Site photos | 3 to 10 | JPG, PNG | 10 MB | no |
+
+and once for the client, "About how many cases start in a month?" (`sites_per_month`, the number in
+the answer). Save the answer as `files_<form>` with `fields.<key>` of each upload in `refs`: that is
+what confirms a size. Then read back what `next_steps` says in `uploads`: "At most 125 MB for each
+site; with 100 sites a month 12.5 GB a month, 150 GB a year". An upload nobody confirmed stops
+Release to client, not trying it.
+
 Fields, forms, documents and buttons of the steps belong to this part. Remove the example stage in
 the batch that adds the first real one.
 

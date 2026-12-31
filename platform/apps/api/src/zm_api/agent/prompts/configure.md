@@ -98,7 +98,8 @@ result: set up the whole organisation (departments, levels, roles) in one, and e
 forms in another. A stage whose steps aren't known yet stays empty (`add_stage` with no tasks,
 `add_flow` with no first stage): never add a placeholder step. `next_steps` stops at Steps and forms
 until it has one. `add_document_slot` on a step with no form makes the form: don't arrange an empty
-one first. Leave out an argument you don't need when its schema lets you; a call that doesn't fit is
+one first. In a named change, an upload the owner gave no size for gets your suggestion: say it in
+your answer and ask whether it is right. Leave out an argument you don't need when its schema lets you; a call that doesn't fit is
 answered with the right `shape`.
 
 Confirm before removing. Before any `remove_…` tool, on its own or in a batch, `renumber_levels`,

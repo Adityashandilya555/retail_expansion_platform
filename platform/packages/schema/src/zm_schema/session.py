@@ -19,6 +19,7 @@ from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from zm_schema import uploads
 from zm_schema.models import (
     AnyTrigger,
     Approval,
@@ -55,6 +56,8 @@ class Question:
     """What to offer: a yes settles it."""
     needed: bool = False
     """Compulsory: an answer in words, never `not_needed` or `later`."""
+    again: bool = False
+    """Still to be asked although its item is settled: it asks about what came since."""
 
     def as_dict(self) -> dict[str, Any]:
         out = {"id": self.id, "part": self.part, "ask": self.ask, "default": self.default}
@@ -237,7 +240,9 @@ def session(doc: Doc) -> Session:
     guided = any(i in items for i in OBJECT)
     settled, ask = {}, None
     for part in PARTS:
-        left = [q for q in _questions(doc, items, part) if not _answered(q, items.get(q.id))]
+        left = [
+            q for q in _questions(doc, items, part) if q.again or not _answered(q, items.get(q.id))
+        ]
         own = [i for i in items.values() if _part(i) == part]
         waiting = [i for i in own if i.get("state", "open") == "open"]
         settled[part] = not waiting and (not left if guided else bool(own))
@@ -294,7 +299,53 @@ def _questions(doc: Doc, items: Mapping[str, Any], part: str) -> list[Question]:
     if all(_answered(q, items.get(q.id)) for q in found):
         # what each department does is known, so the draft may hold its steps
         found += _steps(doc)
+        found += _uploads(doc)
     return found
+
+
+def _uploads(doc: Doc) -> Iterator[Question]:
+    """Issue 752: a question for each form with uploads whose sizes nobody confirmed, and once how
+    many cases to expect."""
+    used = {
+        t["form"]: t.get("name")
+        for flow in _maps(doc.get("flows"))
+        for t in _tasks(flow.get("stages"))
+        if isinstance(t.get("form"), str)
+    }
+    for form, slots in uploads.unconfirmed(doc):
+        where = f"in '{used[form]}'" if used.get(form) else "when a case is started"
+        labels = ", ".join(s.label for s in slots)
+        yield Question(
+            _id("files", form),
+            "tasks",
+            f"What is uploaded {where} ({labels}): for each, how many files, which kinds, how big"
+            " may one be, and is every version kept?",
+            " ".join(f"{s.said()}." for s in slots),
+            again=True,
+        )
+    if uploads.by_form(doc):
+        yield Question(
+            uploads.CASES,
+            "tasks",
+            "About how many cases start in a month? It says how much space the uploads need.",
+            "Not known yet.",
+        )
+
+
+def _maps(value: Any) -> list[Mapping[str, Any]]:
+    return [x for x in value if isinstance(x, Mapping)] if isinstance(value, list) else []
+
+
+def _tasks(value: Any) -> Iterator[Mapping[str, Any]]:
+    """Every step inside `value`, in lanes, branches and loops too."""
+    if isinstance(value, list):
+        for x in value:
+            yield from _tasks(x)
+    elif isinstance(value, Mapping):
+        if "performer" in value:
+            yield value
+        for x in value.values():
+            yield from _tasks(x)
 
 
 def _id(kind: str, key: str) -> str:

@@ -1,0 +1,123 @@
+"""Issue 752: the uploads of a draft, whether the owner confirmed their sizes, and the space."""
+
+import copy
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from zm_schema import coverage, uploads
+from zm_schema.session import QUESTIONS, session
+
+BLANK = Path(__file__).resolve().parents[2] / "templates" / "blank" / "workflow.json"
+
+
+def slot(label: str, **rule: Any) -> dict[str, Any]:
+    return {"type": "document", "label": label, "document": {"accept": ["pdf"], **rule}}
+
+
+def doc(*items: dict[str, Any]) -> dict[str, Any]:
+    """A step with two uploads on its form, every other question of the setup answered."""
+    out = json.loads(BLANK.read_text())
+    out["fields"] |= {
+        "loi": slot("Signed LOI", max_mb=25, keep_versions=True),
+        "photos": slot("Site photos", max_mb=10, min_files=3, max_files=10)
+        | {"document": {"accept": ["jpg", "png"], "max_mb": 10, "min_files": 3, "max_files": 10}},
+    }
+    rows = [[{"field": "loi"}], [{"field": "photos"}]]
+    out["forms"]["visit"] = {"sections": [{"key": "files", "title": "Files", "rows": rows}]}
+    out["flows"][0]["stages"][0]["tasks"][0] |= {"form": "visit", "name": "Site visit"}
+    step = out["flows"][0]["stages"][0]["tasks"][0]["id"]
+    asked = [(q.id, q.part) for q in QUESTIONS]
+    asked += [("tasks_admin", "tasks"), (f"step_{step}", "tasks")]
+    done = [item(i, part) for i, part in asked]
+    out["brief"] = {"items": [*done, *items]}
+    return out
+
+
+def item(i: str, part: str = "tasks", **more: Any) -> dict[str, Any]:
+    return {"id": i, "part": part, "ask": f"{i}?", "state": "answered", "answer": "yes", **more}
+
+
+def files(*keys: str, **more: Any) -> dict[str, Any]:
+    return item("files_visit", refs=[f"fields.{k}" for k in keys], **more)
+
+
+def unsaid(d: dict[str, Any]) -> list[str]:
+    return [g.path for g in coverage(d) if g.rule == "slot_size"]
+
+
+def test_one_question_asks_for_every_upload_of_a_form_with_what_the_draft_suggests() -> None:
+    found = session(doc())
+    assert found.part == "tasks"
+    [sizes, cases] = found.ask
+    assert (sizes.id, cases.id) == ("files_visit", "sites_per_month")
+    assert "uploaded in 'Site visit' (Signed LOI, Site photos)" in sizes.ask
+    assert sizes.default == (
+        "Signed LOI: 1 file, PDF, at most 25 MB, every version kept."
+        " Site photos: 3 to 10 files, JPG or PNG, at most 10 MB each, only the last version kept."
+    )
+
+
+def test_a_size_is_confirmed_by_an_answer_that_names_the_upload() -> None:
+    cases = item("sites_per_month", answer="100")
+    assert unsaid(doc()) == ["fields.loi", "fields.photos"]
+    assert session(doc(files("loi", "photos"), cases)).part is None
+    assert unsaid(doc(files("loi", "photos"), cases)) == []
+    # added later, or left out of the answer: asked about, that one alone
+    later = doc(files("loi"), cases)
+    assert unsaid(later) == ["fields.photos"]
+    [again] = session(later).ask
+    assert again.id == "files_visit" and "(Site photos)" in again.ask
+
+
+@pytest.mark.parametrize("state", ["open", "later", "not_needed", "example"])
+def test_an_answer_that_isnt_one_confirms_nothing(state: str) -> None:
+    assert unsaid(doc(files("loi", "photos", state=state))) == ["fields.loi", "fields.photos"]
+
+
+def test_a_draft_without_uploads_is_asked_nothing_about_them() -> None:
+    d = doc()
+    del d["forms"]["visit"], d["flows"][0]["stages"][0]["tasks"][0]["form"]
+    assert session(d).part is None and unsaid(d) == [] and uploads.space(d) is None
+
+
+def test_the_space_is_what_every_file_at_its_largest_takes() -> None:
+    assert uploads.space(doc()) == {"mb_per_case": 125}
+    said = doc(item("sites_per_month", answer="About 1,200, more in winter"))
+    assert uploads.space(said) == {
+        "mb_per_case": 125, "cases_per_month": 1200, "gb_per_month": 150.0, "gb_per_year": 1800.0,
+    }  # fmt: skip
+    assert uploads.cases_per_month(doc(item("sites_per_month", answer="Not known yet."))) is None
+
+
+@pytest.mark.parametrize(
+    ("rule", "words"),
+    [
+        ({"max_mb": 5, "max_files": 1}, "1 file, PDF, at most 5 MB,"),
+        ({"max_mb": 5, "min_files": 2}, "2 files or more, PDF, at most 5 MB each,"),
+        ({"max_mb": 5, "max_files": 4}, "up to 4 files, PDF, at most 5 MB each,"),
+        ({"max_mb": 5, "min_files": 4, "max_files": 4}, "4 files, PDF, at most 5 MB each,"),
+        ({}, "1 file, PDF, at most 25 MB,"),
+    ],
+)
+def test_a_slot_in_words(rule: dict[str, Any], words: str) -> None:
+    d = copy.deepcopy(doc())
+    d["fields"]["loi"] = slot("LOI", **rule)
+    assert words in uploads.by_form(d)["visit"][0].said()
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        {"forms": 3},
+        {"forms": {"visit": {"sections": [None, {"rows": [None, [None, {"field": 7}]]}]}}},
+        {"fields": {"loi": {"type": "document", "document": {"accept": 3, "max_mb": "x"}}}},
+        {"brief": {"items": [None, {"id": "x", "state": "answered", "refs": [3]}]}},
+        {"flows": [{"stages": 4}, None]},
+    ],
+)
+def test_a_draft_half_made_never_raises(broken: dict[str, Any]) -> None:
+    d = doc() | broken
+    coverage(d), session(d), uploads.space(d)

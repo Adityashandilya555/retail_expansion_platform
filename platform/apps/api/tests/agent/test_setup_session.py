@@ -180,6 +180,38 @@ def test_each_part_is_one_batch_and_the_next_one_opens(new: SimpleNamespace) -> 
     assert not [g for g in coverage(new.doc) if g.severity == "error"]
 
 
+def test_the_uploads_of_a_form_are_asked_for_in_one_question_and_read_back(
+    new: SimpleNamespace,
+) -> None:
+    """Issue 752: a size in the draft that nobody gave is a suggestion, still to be asked."""
+    new.ctx.client.stage = "rehearsal"  # a live client is asked nothing
+    for op in (CENTRAL, ASSOCIATED, ORGANISATION, PARTS["tasks"]):
+        do(new, op)
+    slot = {"task_id": "a2", "required": True, "section": None, "required_if": None}
+    loi = {**slot, "key": "loi", "label": "Signed LOI", "accept": ["pdf"], "max_mb": 25,
+           "keep_versions": True, "min_files": None, "max_files": None}  # fmt: skip
+    photos = {**slot, "key": "photos", "label": "Site photos", "accept": ["jpg", "png"],
+              "max_mb": 10, "keep_versions": False, "min_files": 3, "max_files": 10}  # fmt: skip
+    do(new, batch("Uploads", ("add_document_slot", loi), ("add_document_slot", photos)))
+    steps = call(new, "next_steps", {})
+    assert steps["session"]["part"] == "tasks"
+    [sizes, cases] = steps["session"]["ask"]
+    assert (sizes["id"], cases["id"]) == ("files_a2", "sites_per_month")
+    assert "(Signed LOI, Site photos)" in sizes["ask"] and "at most 10 MB each" in sizes["default"]
+    assert steps["uploads"] == {"mb_per_case": 125}
+    assert {g["path"] for g in steps["gaps"] if g["rule"] == "slot_size"} == {
+        "fields.loi", "fields.photos",
+    }  # fmt: skip
+
+    op = answers(files_a2=("default", "As suggested"), sites_per_month="100")
+    op[1]["items"][0]["refs"] = ["fields.loi", "fields.photos"]
+    do(new, op)
+    steps = call(new, "next_steps", {})
+    assert steps["session"]["part"] == "approvals"
+    assert "slot_size" not in {g["rule"] for g in steps["gaps"]}
+    assert steps["uploads"]["gb_per_month"] == 12.5 and steps["uploads"]["gb_per_year"] == 150.0
+
+
 def test_a_refresh_goes_on_from_the_first_unsettled_part(new: SimpleNamespace) -> None:
     do(new, CENTRAL)
     do(new, ASSOCIATED)

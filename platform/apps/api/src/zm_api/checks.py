@@ -140,6 +140,8 @@ def decide(gaps: Sequence[Gap], kept: Kept, stage: str) -> list[Check]:
     """Each gap with what it stops, those stopping Publish first."""
     found = []
     for gap in gaps:
+        if RULES[gap.rule].release_only and stage != "rehearsal":
+            continue  # it is released already: there is nothing left for it to hold up
         passed = kept.passes.get(gap.id) if RULES[gap.rule].passable else None
         stops, relaxed = stops_at(gap.rule, kept, stage), None
         at, by = stops_at(gap.rule, Kept(), stage), kept.relaxed.get(gap.rule)

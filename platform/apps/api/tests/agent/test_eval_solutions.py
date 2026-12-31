@@ -766,6 +766,7 @@ SOLUTIONS: dict[str, Calls] = {
     # issue 229: the guided session, asking, then a batch a part, then after a refresh
     "63-setup-asks-the-object-first": [],
     "64-setup-asks-what-if-a1-fails": [],
+    "90-setup-asks-how-big-uploads-are": [],
     "65-setup-part-by-part": list(setup_session.PARTS.values()),
     "66-setup-goes-on-after-a-refresh": [],
     # issue 490: Capex budget waits for one step of Store design, which some stores skip
@@ -1290,6 +1291,8 @@ REPLIES = {
     "63-setup-asks-the-object-first": "What do you call one outlet? What may no two share?",
     "64-setup-asks-what-if-a1-fails": "What happens to B1 Site survey if A1 Title check is skipped"
     " or rejected? How long may it take?",
+    "90-setup-asks-how-big-uploads-are": "Signed LOI: 1 PDF, at most 25 MB? Site photos: 3 to 10,"
+    " at most 10 MB each? And about how many sites a month?",
     "66-setup-goes-on-after-a-refresh": "Which departments work on a site, with which levels?",
 }
 NEW = [c for c in ev.load_cases() if int(c.id[:2]) >= 37]
