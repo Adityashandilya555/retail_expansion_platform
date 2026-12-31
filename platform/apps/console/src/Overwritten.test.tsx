@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { expectNoAxeViolations, renderWithZm } from "@zm/ui/test";
 import { afterEach, expect, test, vi } from "vitest";
 import { Overwritten } from "./Overwritten";
@@ -33,4 +34,19 @@ test("with nothing replaced there is no section", async () => {
   const asked = draw([]);
   await waitFor(() => expect(asked).toHaveBeenCalled());
   expect(screen.queryByRole("heading")).toBeNull();
+});
+
+test("a failed look says so, and can be tried again", async () => {
+  let up = false;
+  vi.stubGlobal("fetch", vi.fn(async () => (up ? new Response(JSON.stringify([row]), { headers: { "content-type": "application/json" } }) : new Response("{}", { status: 503, headers: { "content-type": "application/json" } }))));
+  renderWithZm(
+    <QueryClientProvider client={new QueryClient()}>
+      <Overwritten clientId="0c9f7a52-3b1e-4c8d-9f6a-2e5b7d1c4a90" />
+    </QueryClientProvider>,
+  );
+  const retry = await screen.findByRole("button", { name: "Retry" });
+  await expectNoAxeViolations();
+  up = true;
+  await userEvent.setup().click(retry);
+  expect(await screen.findByRole("table")).toBeDefined();
 });

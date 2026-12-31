@@ -52,6 +52,7 @@ const signedInApi = (routes: Record<string, Handler>) =>
     [`GET /owner/clients/${ID}/draft/dropped-flows`]: () => json({ flows: [], targets: [], can_delete: false }),
     [`GET /owner/clients/${ID}/draft/moves`]: () => json({ moves: [], problems: [] }),
     [`GET /owner/clients/${ID}/checks`]: () => json({ checks: [], settings: [] }),
+    [`GET /owner/clients/${ID}/overwritten`]: () => json([]),
     [`GET /owner/clients/${ID}/migration`]: () => json({ to_version: null, releases: [] }),
     [`GET /owner/clients/${ID}/migration/moves`]: () => json([]),
     [`GET /owner/clients/${ID}/release-change`]: () => json({ to_version: null, older: [], change: null, moves: [] }),

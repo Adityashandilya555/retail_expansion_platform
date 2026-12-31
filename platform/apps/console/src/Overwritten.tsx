@@ -1,9 +1,9 @@
 // Where one step really replaced another's answer in the client's cases (issue 644). Names and counts only: the API sends no
 // value. Drawn once there is something to say.
-import { Stack, Text, Title } from "@mantine/core";
+import { Button, Stack, Text, Title } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
-import { DataTable, timeText } from "@zm/ui";
+import { DataTable, Notice, timeText } from "@zm/ui";
 import { api, must } from "./session";
 
 type Row = components["schemas"]["Overwritten"];
@@ -14,6 +14,14 @@ export function Overwritten({ clientId }: { clientId: string }) {
     queryFn: () => must(api.GET("/owner/clients/{client_id}/overwritten", { params: { path: { client_id: clientId } } })),
     retry: false,
   });
+  if (found.isError)
+    return (
+      <Notice tone="error" title="Couldn't look for answers one step replaced for another.">
+        <Button mt="sm" variant="default" onClick={() => void found.refetch()}>
+          Retry
+        </Button>
+      </Notice>
+    );
   if (!found.data?.length) return null;
   return (
     <Stack gap="sm">
