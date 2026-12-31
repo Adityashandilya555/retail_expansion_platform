@@ -1,10 +1,19 @@
 from collections import Counter
+from collections.abc import Iterator
 
 import pytest
 
+import zm_worker
 import zm_worker.__main__ as worker_main
 from zm_api import archives, junk, pauses
 from zm_worker import away, external_tasks, history_size, relay, schedules
+
+
+@pytest.fixture(autouse=True)
+def not_stopping() -> Iterator[None]:
+    """A test's stop signal is not the next one's."""
+    yield
+    zm_worker.stopping.clear()
 
 
 @pytest.fixture(autouse=True)

@@ -12,10 +12,11 @@
    outbox's unique `dedupe`.
 2. **Fan out.** Every unprocessed `app.events` row becomes `app.notifications` rows, by the case's
    release (`Flow.notify`; unset: the defaults), unique by (event, user, channel).
-3. **Mail.** Unsent email rows are claimed the way reminders are (`sent_at` set, put back with the
-   reason when Resend fails) and sent with `Idempotency-Key: zm-notify:<id>`, so an event reaches
-   a person once. Someone who switched mail off (`preferences.email_notifications = off`) has the
-   row settled without a mail; their bell still lists it.
+3. **Mail.** Unsent email rows are claimed a few at a time (`claimed_at`, issue 707; given back with
+   the reason when Resend fails) and sent with `Idempotency-Key: zm-notify:<id>`, so an event
+   reaches a person once; `sent_at` is set once Resend took the mail. Someone who switched mail
+   off (`preferences.email_notifications = off`) has the row settled without a mail; their bell
+   still lists it.
 
 An escalation is a candidate or assignee the job executor added to a task (its identity-link log
 entry has no `assignerId`: the API's changes carry the service account) more than a second after
@@ -58,7 +59,7 @@ from zm_schema import flat_stages, group_id, role_group
 from zm_schema.blocks import tasks_in
 from zm_schema.models import Escalation, Sla
 from zm_schema.semantics import sla_later, sla_offset, watch_of_start
-from zm_worker import invites, reminders, working_days
+from zm_worker import invites, reminders, stopping, working_days
 
 log = logging.getLogger("zm_worker.notify")
 
@@ -1159,6 +1160,37 @@ async def fan_out(ctx: ClientContext, out: Counter[str]) -> None:
 
 # --- mail --------------------------------------------------------------------------------------
 
+CLAIM = 50  # mails claimed at a time: each may take 10 s, and a claim lapses after 10 minutes
+
+
+async def _claim(ctx: ClientContext, after: int, rehearsal: bool) -> list[dict[str, Any]]:
+    """The next due `email` rows past id `after`, claimed; those that never go are settled."""
+    async with ctx.db.begin() as conn:
+        rows = await conn.execute(
+            text(
+                "with due as (select n.id, u.email, u.preferences->>'email_notifications' as pref,"
+                " (:rehearsal or n.case_id in"
+                " (select id from app.cases where archived_at is not null)) as held"
+                " from app.notifications n join app.users u on u.id = n.user_id"
+                " where n.channel = 'email' and n.sent_at is null and n.id > :after"
+                f" and (n.claimed_at is null or n.claimed_at {invites.LAPSED})"
+                " order by n.id limit :n for update of n skip locked)"
+                " update app.notifications n set"
+                " sent_at = case when held or pref = 'off' then now() end,"
+                " claimed_at = case when held or pref = 'off' then null else now() end,"
+                " suppressed_at = case when held and pref is distinct from 'off' then now() end"
+                " from due where n.id = due.id"
+                " returning n.id, n.title, n.link, due.email, due.pref, n.suppressed_at"
+            ),
+            {"n": CLAIM, "after": after, "rehearsal": rehearsal},
+        )
+        return sorted((dict(r) for r in rows.mappings()), key=lambda r: r["id"])
+
+
+async def _write(ctx: ClientContext, statement: str, **params: Any) -> None:
+    async with ctx.db.begin() as conn:
+        await conn.execute(text(statement), params)
+
 
 async def mail_out(ctx: ClientContext, mail: httpx.AsyncClient | None, out: Counter[str]) -> None:
     """Mails the due `email` rows. A rehearsal's (issue 361) are settled without a send, and
@@ -1168,64 +1200,67 @@ async def mail_out(ctx: ClientContext, mail: httpx.AsyncClient | None, out: Coun
     rehearsal = not invites.mails_people(ctx.client)
     if mail is None and not rehearsal:
         return
-    async with ctx.db.begin() as conn:
-        rows = [
-            dict(r)
-            for r in (
-                await conn.execute(
-                    text(
-                        "update app.notifications n set sent_at = now(),"
-                        " suppressed_at = case when (:rehearsal or n.case_id in"
-                        " (select id from app.cases where archived_at is not null)) and"
-                        " u.preferences->>'email_notifications' is distinct from 'off'"
-                        " then now() end from app.users u"
-                        " where u.id = n.user_id and n.id in (select id from app.notifications"
-                        " where channel = 'email' and sent_at is null order by id limit :n"
-                        " for update skip locked) returning n.id, n.title, n.link, u.email,"
-                        " u.preferences->>'email_notifications' as pref, n.suppressed_at"
-                    ),
-                    {"n": BATCH, "rehearsal": rehearsal},
+    await _write(
+        ctx,
+        "update app.notifications set send_error = :why where channel = 'email'"
+        f" and sent_at is null and claimed_at {invites.EXPIRED}"
+        " and send_error is distinct from :why",
+        why=invites.GIVEN_UP,
+    )
+    after = 0
+    for _ in range(BATCH // CLAIM):
+        rows = await _claim(ctx, after, rehearsal)
+        if not rows:
+            return
+        after = rows[-1]["id"]
+        for i, row in enumerate(rows):
+            if stopping.is_set():
+                await _write(
+                    ctx,
+                    "update app.notifications set claimed_at = null where id = any(:ids)",
+                    ids=[r["id"] for r in rows[i:]],
                 )
-            ).mappings()
-        ]
-    if rehearsal:
-        for row in rows:
-            out["email_skipped" if row["pref"] == "off" else "email_suppressed"] += 1
-        return
+                return
+            if row["pref"] == "off":
+                out["email_skipped"] += 1  # settled above: nothing to send, nothing to retry
+            elif row["suppressed_at"] is not None:
+                out["email_suppressed"] += 1
+            else:
+                out["emailed" if await _mail_one(ctx, mail, row) else "email_failed"] += 1
+
+
+async def _mail_one(ctx: ClientContext, mail: httpx.AsyncClient, row: dict[str, Any]) -> bool:
+    """Sends a claimed mail and says so on its row, or gives it back with why it didn't go."""
     base = os.environ.get("CLIENT_APP_BASE_URL", "").rstrip("/")
-    for row in rows:
-        if row["pref"] == "off":
-            out["email_skipped"] += 1  # settled above: nothing to send, nothing to retry
-            continue
-        if row["suppressed_at"] is not None:
-            out["email_suppressed"] += 1
-            continue
-        try:
-            await invites.email(
-                mail,
-                row["email"],
-                row["title"],
-                f"{row['title']}\n\nOpen it: {base}{row['link']}\n",
-                f"zm-notify:{row['id']}",
-            )
-        except httpx.HTTPError as e:
-            status = e.response.status_code if isinstance(e, httpx.HTTPStatusError) else None
-            log.warning(
-                "notification mail not sent (%s)",
-                status or type(e).__name__,
-                extra={"client": ctx.client.slug},
-            )
-            async with ctx.db.begin() as conn:
-                await conn.execute(
-                    text(
-                        "update app.notifications set sent_at = null, send_error = :why"
-                        " where id = :id"
-                    ),
-                    {"id": row["id"], "why": invites.why(e)},
-                )
-            out["email_failed"] += 1
-            continue
-        out["emailed"] += 1
+    try:
+        await invites.email(
+            mail,
+            row["email"],
+            row["title"],
+            f"{row['title']}\n\nOpen it: {base}{row['link']}\n",
+            f"zm-notify:{row['id']}",
+        )
+    except httpx.HTTPError as e:
+        status = e.response.status_code if isinstance(e, httpx.HTTPStatusError) else None
+        log.warning(
+            "notification mail not sent (%s)",
+            status or type(e).__name__,
+            extra={"client": ctx.client.slug},
+        )
+        await _write(
+            ctx,
+            "update app.notifications set claimed_at = null, send_error = :why where id = :id",
+            id=row["id"],
+            why=invites.why(e),
+        )
+        return False
+    await _write(  # it went, even if its case was archived meanwhile
+        ctx,
+        "update app.notifications set sent_at = now(), claimed_at = null, suppressed_at = null"
+        " where id = :id",
+        id=row["id"],
+    )
+    return True
 
 
 async def send(

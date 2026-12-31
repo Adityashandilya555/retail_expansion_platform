@@ -79,7 +79,7 @@ class Db:
         if "insert into app.sla_notices" in sql:
             key = (p["t"], p["k"])
             new = key not in self.claims
-            if "who" in p:  # an unsent mail, no claim
+            if "mine" in p:  # an unsent mail, no claim
                 if new or p["mine"]:
                     self.claims.discard(key)
                     self.unsent[key] = p
@@ -87,6 +87,8 @@ class Db:
             self.claims.add(key)
             self.unsent.pop(key, None)
             return SimpleNamespace(first=lambda: (1,) if new else None)
+        if "update app.sla_notices" in sql:  # sent, or given up (test_mail_restart_integration.py)
+            return None
         if "tried_at is distinct from" in sql:
             self.unsent = {k: m for k, m in self.unsent.items() if m["now"] == p["now"]}
             return None

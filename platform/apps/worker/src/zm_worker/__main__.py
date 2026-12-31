@@ -6,7 +6,7 @@ import sys
 import threading
 import time
 
-from zm_worker import logs, vault_migrate
+from zm_worker import logs, stopping, vault_migrate
 
 log = logging.getLogger("zm_worker")
 
@@ -428,10 +428,9 @@ def main(argv: list[str] | None = None) -> None:
             " | check-exposure [--quiet] | reseal"
             " | ops-account PERSON (--client SLUG | --all) [--remove]]"
         )
-    stop = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
-        signal.signal(sig, lambda *_: stop.set())
-    run(stop, float(os.environ.get("WORKER_TICK_SECONDS", "30")))
+        signal.signal(sig, lambda *_: stopping.set())
+    run(stopping, float(os.environ.get("WORKER_TICK_SECONDS", "30")))
 
 
 if __name__ == "__main__":  # pragma: no cover

@@ -25,6 +25,12 @@ log = logging.getLogger("zm_worker.invites")
 
 RESEND_URL = "https://api.resend.com/emails"
 MAIL_ENV = ("RESEND_API_KEY", "EMAIL_FROM", "CLIENT_APP_BASE_URL")
+# Issue 707: a mail is claimed (`claimed_at`) while it is sent. A claim left by a worker that died
+# lapses, and the mail goes with the same key, which Resend sends once within 24 hours; an older
+# one could go twice, so it is the owner's to know.
+LAPSED = "between now() - interval '23 hours' and now() - interval '10 minutes'"
+EXPIRED = "< now() - interval '23 hours'"
+GIVEN_UP = "The worker stopped while sending it: it may not have gone, and isn't tried again"
 _warned = False
 
 

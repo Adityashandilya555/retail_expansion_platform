@@ -234,20 +234,22 @@ class Db:
                     }
                 )
             return R()
-        if "update app.notifications n set sent_at = now()" in sql:
+        if "update app.notifications n set" in sql:  # the claim (test_mail_restart_integration.py)
             rows = []
             for n in self.notifications:
-                if n["channel"] == "email" and n["sent_at"] is None:
-                    n["sent_at"] = NOW
+                if n["channel"] == "email" and n["sent_at"] is None and n["id"] > p["after"]:
                     user = self.users[n["user"]]
                     off = user["prefs"] == "off"
                     away = next(c for c in self.cases if c["id"] == n["case"]).get("archived_at")
-                    n["suppressed_at"] = NOW if (p["rehearsal"] or away) and not off else None
+                    held = p["rehearsal"] or away
+                    n["sent_at"] = NOW if held or off else None
+                    n["suppressed_at"] = NOW if held and not off else None
                     rows.append({**n, "email": user["email"], "pref": user["prefs"]})
             return R(mappings=lambda: iter(rows))
-        if "set sent_at = null" in sql:
-            row = next(n for n in self.notifications if n["id"] == p["id"])
-            row.update(sent_at=None, send_error=p["why"])
+        if "update app.notifications set" in sql:
+            if "id" in p:  # sent, or given back with why it wasn't
+                row = next(n for n in self.notifications if n["id"] == p["id"])
+                row.update({"send_error": p["why"]} if "why" in p else {"sent_at": NOW})
             return R()
         raise AssertionError(sql)
 
