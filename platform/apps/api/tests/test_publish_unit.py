@@ -385,7 +385,7 @@ def test_publish_answers_400_with_the_engines_reasons(
     monkeypatch.setattr(releases, "get_draft", draft)
     monkeypatch.setattr(releases, "published_fields", empty)
     monkeypatch.setattr(publish.decisions, "load", lambda _conn: asyncio.sleep(0, {}))
-    monkeypatch.setattr(publish.drafts, "proved_now", lambda _conn: asyncio.sleep(0, set()))
+    monkeypatch.setattr(publish.drafts, "proved", lambda *_: asyncio.sleep(0, set()))
     monkeypatch.setattr(publish, "_ensure_groups", empty)
     monkeypatch.setattr(releases, "active_release", lambda _conn: asyncio.sleep(0, None))
     refusal = OperatonError("deploy", 400, "ParseException", PARSE_REFUSAL["details"])

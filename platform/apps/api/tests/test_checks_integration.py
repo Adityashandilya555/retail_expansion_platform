@@ -168,7 +168,7 @@ def test_one_unproved_reject_path_stops_a_live_client_until_the_owner_says_why(
     assert [entry[1] for entry in s.log()[0]] == ["paths_proved"]
 
     # the process changed: every path is asked about again
-    task["delegable"] = not task.get("delegable", False)
+    task["delegable"] = False
     s.save()
     [error] = s.call("POST", "/publish", 422)["errors"]
     assert error["path"] == "checks.paths_proved"

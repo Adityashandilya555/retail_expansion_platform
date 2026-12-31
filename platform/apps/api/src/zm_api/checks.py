@@ -484,7 +484,7 @@ async def at_publish(
     """In Publish's transaction: its checks, refused (422) when one stops it; and whether Publish
     waits for the engine check. `reason` (the command line's) passes whatever stops it."""
     kept = await load(conn)
-    proved = await drafts.proved_now(conn)
+    proved = await drafts.proved(conn, draft)
     gaps = await _look(conn, ctx, draft, proved, live.workflow if live else None, kept)
     found = decide(gaps, kept, ctx.client.stage)
     if reason:

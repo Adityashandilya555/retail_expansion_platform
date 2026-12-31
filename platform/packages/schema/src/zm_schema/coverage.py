@@ -163,7 +163,7 @@ class Gap:
         reads or means something else, but not because a list position moved."""
         # a path is its id, since a label may be in its message; elsewhere the message says how bad
         # it is, e.g. how many people are left
-        said = self.name if self.rule == "paths_proved" else self.message
+        said = (self.rule == "paths_proved" and self.name) or self.message
         body = json.dumps([self.rule, said, self.about])
         return hashlib.sha256(body.encode()).hexdigest()
 

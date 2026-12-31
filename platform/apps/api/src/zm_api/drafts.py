@@ -477,22 +477,19 @@ async def record_check(
     )
 
 
-async def proved(conn: AsyncConnection, doc: Any, draft_sha256: str) -> set[str]:
+async def proved(conn: AsyncConnection, doc: Any, draft_sha256: str | None = None) -> set[str]:
     """The path ids the runs on a draft with `doc`'s process took (#354, issue 735). By the draft
-    itself too: a run from before migration 0077 has no process."""
+    itself too, `draft_sha256` or else the one stored: a run from before migration 0077 has no
+    process."""
     rows = await conn.execute(
         text(
             "select distinct unnest(paths) from app.draft_checks"
-            " where process_sha256 = :process or draft_sha256 = :sha"
+            " where process_sha256 = :process"
+            f" or draft_sha256 = coalesce(cast(:sha as text), {_DRAFT_SHA})"
         ),
         {"process": process.digest(doc), "sha": draft_sha256},
     )
     return set(rows.scalars())
-
-
-async def proved_now(conn: AsyncConnection) -> set[str]:
-    """`proved` for the draft as it is now (#354)."""
-    return await proved(conn, *await read(conn))
 
 
 async def proved_release(conn: AsyncConnection, doc: Any, release_sha256: str) -> set[str]:

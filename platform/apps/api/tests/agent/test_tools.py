@@ -6912,10 +6912,10 @@ def stopped(held: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> dict[str,
     from zm_api import checks, publish
     from zm_api.errors import UnprocessableContent
 
-    async def none(_conn: Any) -> Any:
+    async def none(*_: Any) -> Any:
         return set()
 
-    monkeypatch.setattr(drafts, "proved_now", none)
+    monkeypatch.setattr(drafts, "proved", none)
     try:
         publish._compile("held", held.doc, [], {})
         asyncio.run(checks.at_publish(None, held.ctx, held.doc, None))  # type: ignore[arg-type]
