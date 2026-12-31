@@ -464,7 +464,7 @@ async def notify_waiting(ctx: ClientContext) -> Counter[str]:
             sent = await ctx.operaton.correlate(
                 child_done_message(step), link["parent_instance_id"], {f"{step}_result": result}
             )
-        except OperatonError as e:
+        except ApiError as e:  # `NotFound` too: a failing step can say something doesn't exist
             if not tasks.refused(e):
                 raise
             await _refused_to_hear(ctx, link, e)
@@ -507,7 +507,7 @@ async def _note(ctx: ClientContext, link: Mapping[str, Any], what: str, **values
         await conn.execute(text(f"update app.case_links set {what}"), {"i": link["id"], **values})
 
 
-async def _refused_to_hear(ctx: ClientContext, link: Mapping[str, Any], e: OperatonError) -> None:
+async def _refused_to_hear(ctx: ClientContext, link: Mapping[str, Any], e: ApiError) -> None:
     """The waiting case can't go on: a rule right after the wait fails, say. Logged until it is on
     Needs attention, not every 5 seconds for as long as it lasts."""
     if link["failures"] < tasks.STUCK_AFTER:
@@ -518,7 +518,7 @@ async def _refused_to_hear(ctx: ClientContext, link: Mapping[str, Any], e: Opera
         link,
         "failures = failures + 1, last_error = :e, failing_since = coalesce(failing_since, now())"
         " where id = :i",
-        e=(e.upstream_message or e.upstream_type or str(e))[:1000],
+        e=(getattr(e, "upstream_message", None) or reason(e))[:1000],
     )
 
 

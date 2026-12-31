@@ -15,7 +15,7 @@ import psycopg
 import pytest
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from zm_api.errors import FieldError, FormInvalid, NotFound
+from zm_api.errors import ApiError, FieldError, FormInvalid, NotFound
 from zm_api.operaton import OperatonError
 from zm_worker import external_tasks as ext
 
@@ -479,7 +479,7 @@ def test_the_pending_query_takes_every_unresulted_link_and_the_unsent_waiting_on
     assert "l.result is not null and l.wait and l.notified_at is null" in sql
 
 
-def _told(wrong: OperatonError, *links: dict[str, Any]) -> tuple[Any, Db, Engine]:
+def _told(wrong: ApiError, *links: dict[str, Any]) -> tuple[Any, Db, Engine]:
     """A pass over ended children where telling `stage-1` fails with `wrong`."""
     engine, db = Engine(), Db(list(links))
     engine.receiver = True
@@ -505,6 +505,14 @@ def test_a_waiting_case_the_engine_refuses_is_counted_and_the_others_hear() -> N
     [(sql, values)] = [(s, p) for s, p in db.statements if "failures + 1" in s]
     assert values == {"i": 1, "e": "Unknown property used in expression"}
     assert "failing_since = coalesce(failing_since, now())" in sql
+
+
+def test_an_error_about_a_missing_thing_is_a_refusal_too() -> None:
+    """Issue 724: the client turns the engine's "execution x doesn't exist" into `NotFound`."""
+    behind = _link(id=2, parent_instance_id="stage-2", result="completed")
+    run, db, engine = _told(NotFound("Not found in the engine"), _link(result="completed"), behind)
+    assert asyncio.run(run) == Counter(error=1, notified=1)
+    assert [p["e"] for s, p in db.statements if "failures + 1" in s] == ["Not found in the engine"]
 
 
 def test_an_engine_that_does_not_answer_ends_the_pass_and_counts_for_nobody() -> None:
