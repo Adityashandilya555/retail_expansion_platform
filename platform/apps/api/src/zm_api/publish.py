@@ -31,7 +31,8 @@
    doesn't have until the next publish writes that row again. Then
    ship the client's approved change requests whose edits a release carries (S2-24b,
    `cr_review.ship`): `shipped`, with the first release that carried them as
-   `shipped_in_version`. A retried publish ships what the failed one didn't.
+   `shipped_in_version`. A retried publish ships what the failed one didn't. One still undecided
+   refuses the publish in step 1 (issue 700).
    The release records the owner's "Move running sites" choice (`move_running`, issue 333);
    checked, it opens a release change with the defaults (issue 434, `release_change`), which the
    worker carries out.
@@ -360,6 +361,9 @@ async def publish(
             decided = await decisions.load(conn)
             wf, release = _compile(slug, draft, published, decided)
             live = await releases.active_release(conn)
+            # issue 700: nothing of a request goes live before it is approved
+            asked = await cr_review.asked(conn, platform, ctx.client.id)
+            cr_review.refuse_undecided(asked)
             await _refuse_dropped_flows_with_open_cases(ctx, live, wf)
             moves = org_moves.moves_of(draft)
             if moves and live is not None:  # before anything is deployed (issue 332)
@@ -449,9 +453,13 @@ async def publish(
 
         async with platform.begin() as conn:
             await cr_review.ship(conn, ctx.client.id, shipping)
+            await cr_review.used(conn, ctx.client.id, asked.rejected)
     except (SQLAlchemyError, OSError) as e:
         # Operaton may already hold the deployment; publishing again is safe and completes it.
         raise ServiceUnavailable("Couldn't record the release; publish again to retry") from e
+    warnings += tuple(f"Rejected, but its edits went live: {r.summary}" for r in asked.rejected)
+    reopened = await cr_review.reopen_undone(ctx, platform)
+    warnings += tuple(cr_review.BACK.format(r) for r in reopened)
     if skipped is not None:
         warnings += ("The engine check was skipped: the sandbox engine couldn't run it",)
     warnings += await _follow_moves(ctx, applied)

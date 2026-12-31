@@ -13,12 +13,21 @@ patch, made by the agent's own tools on the live release: the owner sees it draw
 `POST …/apply` puts it in the draft as one logged, undoable edit, if the draft hasn't changed in the
 same places (`zm_api.rebase`); else the agent applies it like the others.
 
-`rejected` is open from `submitted` and `in_review`; a rejected request's edits, if any, stay in
-the draft for the owner to undo.
+What we answer is what happens (issue 700): nothing of a request goes live before it is approved.
+- `rejected` is open from `submitted` and `in_review`, and takes the request's edits back out of the
+  draft, all or none. When a later edit builds on one, nothing is rejected; the owner may keep them
+  (`edits_kept`), and the client's admin reads that part of the request was used.
+- Publish is refused while an open request has edits in the draft (`refuse_undecided`): approve it,
+  or take them out (`POST …/take-out`, which leaves it in review).
+- An approved request whose last edit is undone goes back to `in_review` (`reopen_undone`).
+
+Requests are in the control plane and edits in the client's vault, so the draft always comes first
+and the status after it: pressing again after a crash finds the edits gone and finishes.
 """
 
 import copy
 import json
+import logging
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -31,7 +40,8 @@ import jsonpointer
 from fastapi import Query, Request
 from pydantic import BaseModel, ConfigDict, StringConstraints
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncConnection
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from zm_api import drafts, releases
 from zm_api.change_requests import MAX_PAYLOAD, Kind, Status
@@ -44,12 +54,16 @@ from zm_schema.conditions import FieldLeaf, fields_of
 from zm_schema.locale import case_nouns
 from zm_schema.versioning import upgrade
 
+log = logging.getLogger("zm_api")
+
 Doc = dict[str, Any]
 Patch = list[Doc]
 OPEN = ("submitted", "in_review")  # a request still waiting for a decision
 NO_CHANGES = "Apply the request with the agent first: no edit in the draft is linked to it"
 DECIDED = "This request is already {status}"
 FLOW = "change_flow"
+OPEN_REQUESTS = "open_requests"  # Problem.code of a Publish with undecided requests in the draft
+EDITS_STAY = "edits_stay"  # Problem.code of a Reject whose edits can't be taken out
 MOVED = "The draft has changed in the same place since v{version}: use Edit with assistant"
 DOCUMENT_RULE = {"accept": ["pdf"], "max_mb": 25, "keep_versions": True}
 
@@ -332,7 +346,8 @@ def decided(request: Mapping[str, Any], status: str | None) -> str:
 
 _COLUMNS = (
     "r.id, r.client_id, c.slug as client_slug, c.name as client_name, r.kind, r.payload, r.note,"
-    " r.status, r.review_note, r.shipped_in_version, r.created_at, r.updated_at"
+    " r.status, r.review_note, r.shipped_in_version, r.edits_kept, r.created_at,"
+    " r.updated_at"
 )
 # a changed flow's patch can run to hundreds of KB: not in a list
 _LISTED = _COLUMNS.replace("r.payload", "r.payload - 'patch' as payload")
@@ -355,6 +370,8 @@ class ReviewOut(BaseModel):
     status: Status
     review_note: str | None
     shipped_in_version: int | None
+    edits_kept: bool = False
+    """Rejected, with its edits left in the draft."""
     created_at: datetime
     updated_at: datetime
 
@@ -382,6 +399,9 @@ class RejectIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     note: Note
     """Why, for the client admin."""
+    keep_edits: bool = False
+    """Leave its edits in the draft; they no longer belong to it. False: they are undone, or the
+    answer is a 409 `edits_stay` that names what is in the way."""
 
 
 class ApproveIn(BaseModel):
@@ -453,6 +473,132 @@ async def ship(conn: AsyncConnection, client_id: UUID, versions: Mapping[UUID, i
         ),
         [{"c": client_id, "v": version, "id": cr} for cr, version in versions.items()],
     )
+
+
+STANDING = (
+    "select c.change_request_id, count(*) from app.draft_changes c"
+    " where c.change_request_id is not null"
+    " and not exists (select 1 from app.draft_changes u where u.undoes = c.id)"
+    " group by c.change_request_id"
+)
+
+
+async def standing(vault: AsyncConnection) -> dict[UUID, int]:
+    """Request → how many of its edits are in the draft (not undone)."""
+    return {request: n for request, n in await vault.execute(text(STANDING))}
+
+
+class DraftRequest(BaseModel):
+    """A change request with edits in the client's draft."""
+
+    model_config = ConfigDict(use_attribute_docstrings=True)
+
+    id: UUID
+    summary: str
+    status: Status
+    edits: int
+
+
+class DraftRequests(BaseModel):
+    model_config = ConfigDict(use_attribute_docstrings=True)
+
+    open: list[DraftRequest]
+    """Not decided yet: Publish waits until each is approved, or its edits taken out."""
+    rejected: list[DraftRequest]
+    """Rejected before a Reject took the edits out, so they are still there. Publish doesn't wait
+    for them; once it is done their client's admin reads that part of the request was used."""
+
+
+async def in_draft(
+    conn: AsyncConnection, client_id: UUID, edits: Mapping[UUID, int]
+) -> DraftRequests:
+    """The client's requests among `edits` (`standing`) that nobody approved, oldest first."""
+    if not edits:
+        return DraftRequests(open=[], rejected=[])
+    rows = await conn.execute(
+        text(
+            "select id, payload - 'patch' as payload, status from platform.change_requests"
+            " where client_id = :c and id = any(:ids) and not edits_kept"
+            " and status in ('submitted', 'in_review', 'rejected') order by created_at, id"
+        ),
+        {"c": client_id, "ids": list(edits)},
+    )
+    found = [
+        DraftRequest(id=r.id, summary=summary(r.payload), status=r.status, edits=edits[r.id])
+        for r in rows
+    ]
+    return DraftRequests(
+        open=[r for r in found if r.status in OPEN],
+        rejected=[r for r in found if r.status == "rejected"],
+    )
+
+
+async def asked(vault: AsyncConnection, platform: AsyncEngine, client_id: UUID) -> DraftRequests:
+    """`in_draft` of the draft as it is now."""
+    edits = await standing(vault)
+    async with platform.connect() as conn:
+        return await in_draft(conn, client_id, edits)
+
+
+def refuse_undecided(found: DraftRequests) -> None:
+    """409 when Publish would make an undecided request live."""
+    if found.open:
+        raise Conflict(
+            "The draft holds edits of change requests nobody has decided: "
+            + "; ".join(f"'{r.summary}'" for r in found.open)
+            + ". Approve each, or take its edits out",
+            code=OPEN_REQUESTS,
+        )
+
+
+async def reopen_undone(ctx: ClientContext, platform: AsyncEngine) -> list[str]:
+    """After an undo, and after each publish: the client's approved requests with no edit left in
+    the draft are in review again; their summaries are answered. The requests are locked before the
+    edits are read, so an approval at the same moment isn't sent back on an old count. What was
+    undone is saved by now, so when this can't be, it is logged and the next publish does it."""
+    try:
+        async with platform.begin() as conn:
+            rows = await conn.execute(
+                text(
+                    "select id, payload - 'patch' as payload from platform.change_requests"
+                    " where client_id = :c and status = 'approved' order by created_at for update"
+                ),
+                {"c": ctx.client.id},
+            )
+            approved = {r.id: summary(r.payload) for r in rows}
+            if not approved:
+                return []
+            async with ctx.db.connect() as vault:
+                edits = await standing(vault)
+            undone = [cr for cr in approved if cr not in edits]
+            if undone:
+                await conn.execute(
+                    text(
+                        "update platform.change_requests set status = 'in_review',"
+                        " updated_at = now() where id = any(:ids)"
+                    ),
+                    {"ids": undone},
+                )
+            return [approved[cr] for cr in undone]
+    except (SQLAlchemyError, OSError):
+        log.exception("couldn't send undone change requests back to review")
+        return []
+
+
+BACK = "Back in review, with no edit left in the draft: {}"
+
+
+async def used(conn: AsyncConnection, client_id: UUID, rejected: Sequence[DraftRequest]) -> None:
+    """Rejected requests whose edits a publish shipped all the same (`DraftRequests.rejected`):
+    their client's admin reads that part of them was used."""
+    if rejected:
+        await conn.execute(
+            text(
+                "update platform.change_requests set edits_kept = true, updated_at = now()"
+                " where client_id = :c and status = 'rejected' and id = any(:ids)"
+            ),
+            {"c": client_id, "ids": [r.id for r in rejected]},
+        )
 
 
 async def start_review(conn: AsyncConnection, client_id: UUID, cr: UUID) -> Doc:
@@ -621,6 +767,36 @@ async def apply(change_request_id: UUID, owner: OwnerCtx, request: Request) -> R
         return await _one(conn, change_request_id)
 
 
+async def _take_out(ctx: ClientContext, owner: OwnerCtx, cr: UUID, otherwise: str) -> None:
+    """Undo the request's edits; the 409 of one that can't be, with what that means here."""
+    try:
+        await drafts.undo_request(ctx, owner.owner_id, cr)
+    except Conflict as e:
+        raise Conflict(f"{otherwise}. {e.detail}", code=EDITS_STAY) from None
+
+
+@routes.post("/change-requests/{change_request_id}/take-out")
+async def take_out(change_request_id: UUID, owner: OwnerCtx, request: Request) -> ReviewOut:
+    """Undo the request's edits, all or none (409 `edits_stay` names what is in the way), and leave
+    its status: one in review can be applied again. For Publish, which waits for an open one."""
+    async with _platform(request).begin() as conn:
+        found = await _one(conn, change_request_id, lock=True)
+        if found.status not in (*OPEN, "rejected"):
+            raise Conflict(DECIDED.format(status=found.status))
+        ctx = await _context(request, found.client_id)
+        if ctx is None:
+            raise Conflict("This client isn't ready")
+        await _take_out(ctx, owner, change_request_id, "Nothing was taken out")
+        return found
+
+
+@routes.get("/clients/{client_id}/draft/requests")
+async def draft_requests(ctx: drafts.OwnedClient, request: Request) -> DraftRequests:
+    """The change requests with edits in the draft that nobody approved, for the Publish dialog."""
+    async with ctx.db.connect() as vault:
+        return await asked(vault, _platform(request), ctx.client.id)
+
+
 async def _decide(
     request: Request,
     change_request_id: UUID,
@@ -628,24 +804,35 @@ async def _decide(
     to: Literal["approved", "rejected"],
     note: str | None,
     allowed: tuple[str, ...],
+    keep_edits: bool = False,
 ) -> ReviewOut:
     async with _platform(request).begin() as conn:
         found = await _one(conn, change_request_id, lock=True)
         if found.status not in allowed:
             raise Conflict(DECIDED.format(status=found.status))
-        if to == "approved":
-            ctx = await _context(request, found.client_id)
-            if ctx is None or await linked_changes(ctx, change_request_id) == 0:
-                raise Conflict(NO_CHANGES)
+        ctx = await _context(request, found.client_id)
+        edits = 0 if ctx is None else await linked_changes(ctx, change_request_id)
+        if to == "approved" and (ctx is None or not edits):
+            raise Conflict(NO_CHANGES)
+        if to == "rejected" and ctx is not None and edits and not keep_edits:
+            await _take_out(ctx, owner, change_request_id, "Nothing was rejected")
+            edits = 0
         await conn.execute(
             text(
                 "update platform.change_requests set status = cast(:to as"
                 " platform.change_request_status), review_note = coalesce(:note, review_note),"
-                " reviewed_by = :by, updated_at = now() where id = :id"
+                " edits_kept = :kept, reviewed_by = :by, updated_at = now() where id = :id"
             ),
-            {"to": to, "note": note, "by": owner.owner_id, "id": change_request_id},
+            {
+                "to": to,
+                "note": note,
+                "kept": to == "rejected" and edits > 0,
+                "by": owner.owner_id,
+                "id": change_request_id,
+            },
         )
-        if to == "approved":  # its edits may already be out (published before the approval)
+        # its edits may be out already, by a publish from before it waited for the answer
+        if to == "approved" and ctx is not None:
             async with ctx.db.connect() as vault:
                 await ship(conn, found.client_id, await carried(vault, change_request_id))
         return await _one(conn, change_request_id)
@@ -655,9 +842,12 @@ async def _decide(
 async def reject(
     change_request_id: UUID, body: RejectIn, owner: OwnerCtx, request: Request
 ) -> ReviewOut:
-    """With a note the client admin sees. The draft is left as it is: undo any edits already
-    applied for it in the dock."""
-    return await _decide(request, change_request_id, owner, "rejected", body.note, OPEN)
+    """With a note the client admin sees. Edits already made for it are undone first, all or none:
+    a 409 `edits_stay` names what is in the way, and nothing has changed. With `keep_edits` they
+    stay, and the client admin reads that part of the request was used."""
+    return await _decide(
+        request, change_request_id, owner, "rejected", body.note, OPEN, body.keep_edits
+    )
 
 
 @routes.post("/change-requests/{change_request_id}/approve")

@@ -15,7 +15,7 @@ import httpx
 import pytest
 import respx
 
-from zm_api import org_moves, people, publish, releases
+from zm_api import cr_review, org_moves, people, publish, releases
 from zm_api.auth import Membership, access_pending
 from zm_api.errors import Conflict, NotFound, UnprocessableContent
 from zm_api.operaton import OperatonClient, OperatonError
@@ -504,6 +504,9 @@ def publishing(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def empty(*_: Any, **__: Any) -> Any:
         return []
 
+    async def nothing_asked(*_: Any) -> cr_review.DraftRequests:
+        return cr_review.DraftRequests(open=[], rejected=[])
+
     async def get_draft(*_: Any, **__: Any) -> dict[str, Any]:
         return state["draft"]
 
@@ -543,6 +546,8 @@ def publishing(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(publish, "_clear_moves", clear)
     monkeypatch.setattr(publish.cr_review, "carried", lambda _c: asyncio.sleep(0, {}))
     monkeypatch.setattr(publish.cr_review, "ship", none)
+    monkeypatch.setattr(publish.cr_review, "asked", nothing_asked)
+    monkeypatch.setattr(publish.cr_review, "reopen_undone", empty)
     monkeypatch.setattr(org_moves, "held_levels", lambda _c: asyncio.sleep(0, {"legal": {1, 2}}))
     monkeypatch.setattr(org_moves, "apply", apply)
     monkeypatch.setattr(org_moves, "unplaced", lambda _c, _w: asyncio.sleep(0, ["Kiran"]))

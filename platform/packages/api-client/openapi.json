@@ -2705,6 +2705,12 @@
             "title": "Created At",
             "type": "string"
           },
+          "edits_kept": {
+            "default": false,
+            "description": "Rejected, but part of it was used: what we had done for it stayed (issue 700).",
+            "title": "Edits Kept",
+            "type": "boolean"
+          },
           "id": {
             "format": "uuid",
             "title": "Id",
@@ -4909,6 +4915,15 @@
             "description": "The release this draft was published as; null until publish records it.",
             "title": "Base Version"
           },
+          "reopened": {
+            "default": [],
+            "description": "What an undo sent back to review: the approved change requests, in one line each, that have\nno edit left in the draft (issue 700).",
+            "items": {
+              "type": "string"
+            },
+            "title": "Reopened",
+            "type": "array"
+          },
           "template_key": {
             "anyOf": [
               {
@@ -4951,6 +4966,69 @@
           "updated_by"
         ],
         "title": "DraftOut",
+        "type": "object"
+      },
+      "DraftRequest": {
+        "description": "A change request with edits in the client's draft.",
+        "properties": {
+          "edits": {
+            "title": "Edits",
+            "type": "integer"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "submitted",
+              "in_review",
+              "approved",
+              "rejected",
+              "shipped"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "summary": {
+            "title": "Summary",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "summary",
+          "status",
+          "edits"
+        ],
+        "title": "DraftRequest",
+        "type": "object"
+      },
+      "DraftRequests": {
+        "properties": {
+          "open": {
+            "description": "Not decided yet: Publish waits until each is approved, or its edits taken out.",
+            "items": {
+              "$ref": "#/components/schemas/DraftRequest"
+            },
+            "title": "Open",
+            "type": "array"
+          },
+          "rejected": {
+            "description": "Rejected before a Reject took the edits out, so they are still there. Publish doesn't wait\nfor them; once it is done their client's admin reads that part of the request was used.",
+            "items": {
+              "$ref": "#/components/schemas/DraftRequest"
+            },
+            "title": "Rejected",
+            "type": "array"
+          }
+        },
+        "required": [
+          "open",
+          "rejected"
+        ],
+        "title": "DraftRequests",
         "type": "object"
       },
       "DroppedCaseOut": {
@@ -12256,6 +12334,11 @@
       "RejectIn": {
         "additionalProperties": false,
         "properties": {
+          "keep_edits": {
+            "default": false,
+            "title": "Keep Edits",
+            "type": "boolean"
+          },
           "note": {
             "maxLength": 2000,
             "minLength": 1,
@@ -12883,6 +12966,12 @@
             "title": "Created At",
             "type": "string"
           },
+          "edits_kept": {
+            "default": false,
+            "description": "Rejected, with its edits left in the draft.",
+            "title": "Edits Kept",
+            "type": "boolean"
+          },
           "id": {
             "format": "uuid",
             "title": "Id",
@@ -13015,6 +13104,12 @@
             "format": "date-time",
             "title": "Created At",
             "type": "string"
+          },
+          "edits_kept": {
+            "default": false,
+            "description": "Rejected, with its edits left in the draft.",
+            "title": "Edits Kept",
+            "type": "boolean"
           },
           "id": {
             "format": "uuid",
@@ -24743,7 +24838,7 @@
     },
     "/owner/change-requests/{change_request_id}/reject": {
       "post": {
-        "description": "With a note the client admin sees. The draft is left as it is: undo any edits already\napplied for it in the dock.",
+        "description": "With a note the client admin sees. Edits already made for it are undone first, all or none:\na 409 `edits_stay` names what is in the way, and nothing has changed. With `keep_edits` they\nstay, and the client admin reads that part of the request was used.",
         "operationId": "reject_owner_change_requests__change_request_id__reject_post",
         "parameters": [
           {
@@ -24790,6 +24885,50 @@
           }
         },
         "summary": "Reject",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/change-requests/{change_request_id}/take-out": {
+      "post": {
+        "description": "Undo the request's edits, all or none (409 `edits_stay` names what is in the way), and leave\nits status: one in review can be applied again. For Publish, which waits for an open one.",
+        "operationId": "take_out_owner_change_requests__change_request_id__take_out_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "change_request_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Change Request Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Take Out",
         "tags": [
           "owner"
         ]
@@ -27518,6 +27657,50 @@
           }
         },
         "summary": "Draft Moves",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/draft/requests": {
+      "get": {
+        "description": "The change requests with edits in the draft that nobody approved, for the Publish dialog.",
+        "operationId": "draft_requests_owner_clients__client_id__draft_requests_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DraftRequests"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Draft Requests",
         "tags": [
           "owner"
         ]

@@ -116,6 +116,9 @@ class DraftOut(BaseModel):
     """The release this draft was published as; null until publish records it."""
     updated_at: datetime
     updated_by: UUID | None
+    reopened: list[str] = []
+    """What an undo sent back to review: the approved change requests, in one line each, that have
+    no edit left in the draft (issue 700)."""
 
 
 class KeyChanges(BaseModel):
@@ -815,41 +818,74 @@ async def undo(
     async with ctx.db.begin() as conn:
         doc = await _draft(conn, lock=True)
         row = await _to_undo(conn, author, own_only, change_id, conversation_id, via)
-        later = await _later(conn, row)
-        if row["current"] and not any(x["open"] for x in later):
-            patch = row["inverse"]
-            after = _apply(doc, patch)  # exactly the earlier state: not validated again
-            # except against a release published since: every later publish would refuse the draft
-            published = await releases.published_fields(conn)
-            had = versioning.errors(published, doc)
-            brought = [e.message for e in versioning.errors(published, after) if e not in had]
-            if brought:
-                raise Conflict(f"Can't undo {row['summary']!r}: " + "; ".join(brought))
-        else:
-            if not later or not later[0]["current"]:
-                raise Conflict(OUTSIDE)
-            # off the event loop: whole drafts are patched and validated
-            base = await asyncio.to_thread(_back, doc, later)
-            if base is None or not await _is_draft(conn, base, row["after_sha256"]):
-                raise _outside(later)
-            published = await releases.published_fields(conn)
-            after, patch = await asyncio.to_thread(
-                _reach_back, doc, base, row, author, later, published
+        return await _take_back(conn, author, doc, row, conversation_id)
+
+
+async def undo_request(ctx: ClientContext, author: UUID, change_request_id: UUID) -> int:
+    """Take a change request's edits back out of the draft, newest first, as `undo` does each: all
+    of them, or none with its 409 (issue 700). How many; 0 when none still stands, so a repeat
+    after a crash is safe."""
+    taken = 0
+    async with ctx.db.begin() as conn:
+        while True:
+            doc = await _draft(conn, lock=True)
+            found = await conn.execute(
+                text(
+                    f"select {_LOGGED} from app.draft_changes c"
+                    f" where change_request_id = :cr and {_STANDS} order by id desc limit 1"
+                ),
+                {"cr": change_request_id},
             )
-        await _nobody_left_behind(conn, row, doc, after)
-        return await _log(
-            conn,
-            after,
-            {
-                "author_owner_id": author,
-                "conversation_id": conversation_id,
-                "tool": "undo",
-                "patch": patch,
-                "inverse": inverse(doc, after),
-                "summary": f"Undo: {row['summary']}",
-                "undoes": row["id"],
-            },
+            row = found.mappings().one_or_none()
+            if row is None:
+                return taken
+            await _take_back(conn, author, doc, row, None)
+            taken += 1
+
+
+async def _take_back(
+    conn: AsyncConnection,
+    author: UUID,
+    doc: dict[str, Any],
+    row: Mapping[str, Any],
+    conversation_id: UUID | None,
+) -> ChangeOut:
+    """`doc`, the locked draft, without the change `row`, saved and logged; or a 409."""
+    later = await _later(conn, row)
+    if row["current"] and not any(x["open"] for x in later):
+        patch = row["inverse"]
+        after = _apply(doc, patch)  # exactly the earlier state: not validated again
+        # except against a release published since: every later publish would refuse the draft
+        published = await releases.published_fields(conn)
+        had = versioning.errors(published, doc)
+        brought = [e.message for e in versioning.errors(published, after) if e not in had]
+        if brought:
+            raise Conflict(f"Can't undo {row['summary']!r}: " + "; ".join(brought))
+    else:
+        if not later or not later[0]["current"]:
+            raise Conflict(OUTSIDE)
+        # off the event loop: whole drafts are patched and validated
+        base = await asyncio.to_thread(_back, doc, later)
+        if base is None or not await _is_draft(conn, base, row["after_sha256"]):
+            raise _outside(later)
+        published = await releases.published_fields(conn)
+        after, patch = await asyncio.to_thread(
+            _reach_back, doc, base, row, author, later, published
         )
+    await _nobody_left_behind(conn, row, doc, after)
+    return await _log(
+        conn,
+        after,
+        {
+            "author_owner_id": author,
+            "conversation_id": conversation_id,
+            "tool": "undo",
+            "patch": patch,
+            "inverse": inverse(doc, after),
+            "summary": f"Undo: {row['summary']}",
+            "undoes": row["id"],
+        },
+    )
 
 
 @dataclass(frozen=True)
@@ -1026,14 +1062,20 @@ async def list_changes(
 
 @routes.post(DRAFT + "/undo")
 async def undo_change(
-    ctx: OwnedClient, owner: OwnerCtx, change_id: Annotated[int | None, Query(ge=1)] = None
+    ctx: OwnedClient,
+    owner: OwnerCtx,
+    request: Request,
+    change_id: Annotated[int | None, Query(ge=1)] = None,
 ) -> DraftOut:
     """Undo one change, `change_id`, and keep what came after it; without it, the newest not yet
     undone. 409 when there is none or it can't be undone (a later change touched the same part or
     builds on it, the draft was written outside the log since, or a published field would be deleted
     or retyped)."""
+    from zm_api import cr_review  # it imports this module
+
     await undo(ctx, owner.owner_id, change_id=change_id)
-    return await draft_out(ctx)
+    reopened = await cr_review.reopen_undone(ctx, request.app.state.platform.engine())
+    return (await draft_out(ctx)).model_copy(update={"reopened": reopened})
 
 
 @routes.get(DRAFT + "/diff")

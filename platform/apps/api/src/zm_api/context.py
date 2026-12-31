@@ -82,6 +82,10 @@ class Sources(Protocol):
 
     async def templates(self) -> list[TemplateRow]: ...
 
+    async def reopen_undone(self, ctx: "ClientContext") -> list[str]:
+        """After an undo: `cr_review.reopen_undone`, since requests live in the control plane."""
+        ...
+
 
 class WorkingCopy(Protocol):
     """A workflow the agent's tools read and edit in place of the draft: what a client admin is

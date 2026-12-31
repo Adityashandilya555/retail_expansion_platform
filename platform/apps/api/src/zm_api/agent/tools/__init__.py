@@ -5327,9 +5327,13 @@ async def undo_change(ctx: ClientContext, author: UUID, a: Undo, by: By) -> Resu
         conversation_id=by.conversation,
         via=by.via,
     )
+    reopened = await ctx.sources.reopen_undone(ctx) if ctx.sources is not None else []
+    from zm_api import cr_review  # it imports the drafts these tools use
+
+    said = "".join(". " + cr_review.BACK.format(r) for r in reopened)
     return {
         "ok": True,
-        "summary": change.summary,
+        "summary": change.summary + said,
         "draft_sha256": change.after_sha256,
         "change_id": change.id,
     }

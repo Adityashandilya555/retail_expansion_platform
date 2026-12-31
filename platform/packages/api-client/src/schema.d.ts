@@ -2792,10 +2792,32 @@ export interface paths {
         put?: never;
         /**
          * Reject
-         * @description With a note the client admin sees. The draft is left as it is: undo any edits already
-         *     applied for it in the dock.
+         * @description With a note the client admin sees. Edits already made for it are undone first, all or none:
+         *     a 409 `edits_stay` names what is in the way, and nothing has changed. With `keep_edits` they
+         *     stay, and the client admin reads that part of the request was used.
          */
         post: operations["reject_owner_change_requests__change_request_id__reject_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/change-requests/{change_request_id}/take-out": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Take Out
+         * @description Undo the request's edits, all or none (409 `edits_stay` names what is in the way), and leave
+         *     its status: one in review can be applied again. For Publish, which waits for an open one.
+         */
+        post: operations["take_out_owner_change_requests__change_request_id__take_out_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3742,6 +3764,26 @@ export interface paths {
          * @description Who and what the draft's org moves take where when it is published (issue 332).
          */
         get: operations["draft_moves_owner_clients__client_id__draft_moves_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/draft/requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Draft Requests
+         * @description The change requests with edits in the draft that nobody approved, for the Publish dialog.
+         */
+        get: operations["draft_requests_owner_clients__client_id__draft_requests_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -5934,6 +5976,12 @@ export interface components {
              */
             created_at: string;
             /**
+             * Edits Kept
+             * @description Rejected, but part of it was used: what we had done for it stayed (issue 700).
+             * @default false
+             */
+            edits_kept: boolean;
+            /**
              * Id
              * Format: uuid
              */
@@ -6856,6 +6904,13 @@ export interface components {
              * @description The release this draft was published as; null until publish records it.
              */
             base_version: number | null;
+            /**
+             * Reopened
+             * @description What an undo sent back to review: the approved change requests, in one line each, that have
+             *     no edit left in the draft (issue 700).
+             * @default []
+             */
+            reopened: string[];
             /** Template Key */
             template_key: string | null;
             /**
@@ -6869,6 +6924,40 @@ export interface components {
             workflow: {
                 [key: string]: unknown;
             };
+        };
+        /**
+         * DraftRequest
+         * @description A change request with edits in the client's draft.
+         */
+        DraftRequest: {
+            /** Edits */
+            edits: number;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "submitted" | "in_review" | "approved" | "rejected" | "shipped";
+            /** Summary */
+            summary: string;
+        };
+        /** DraftRequests */
+        DraftRequests: {
+            /**
+             * Open
+             * @description Not decided yet: Publish waits until each is approved, or its edits taken out.
+             */
+            open: components["schemas"]["DraftRequest"][];
+            /**
+             * Rejected
+             * @description Rejected before a Reject took the edits out, so they are still there. Publish doesn't wait
+             *     for them; once it is done their client's admin reads that part of the request was used.
+             */
+            rejected: components["schemas"]["DraftRequest"][];
         };
         /** DroppedCaseOut */
         DroppedCaseOut: {
@@ -9925,6 +10014,11 @@ export interface components {
         };
         /** RejectIn */
         RejectIn: {
+            /**
+             * Keep Edits
+             * @default false
+             */
+            keep_edits: boolean;
             /** Note */
             note: string;
         };
@@ -10189,6 +10283,12 @@ export interface components {
              */
             created_at: string;
             /**
+             * Edits Kept
+             * @description Rejected, with its edits left in the draft.
+             * @default false
+             */
+            edits_kept: boolean;
+            /**
              * Id
              * Format: uuid
              */
@@ -10247,6 +10347,12 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+            /**
+             * Edits Kept
+             * @description Rejected, with its edits left in the draft.
+             * @default false
+             */
+            edits_kept: boolean;
             /**
              * Id
              * Format: uuid
@@ -16982,6 +17088,37 @@ export interface operations {
             };
         };
     };
+    take_out_owner_change_requests__change_request_id__take_out_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                change_request_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReviewOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     list_client_proposals_owner_client_proposals_get: {
         parameters: {
             query?: never;
@@ -18600,6 +18737,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OrgMovesOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    draft_requests_owner_clients__client_id__draft_requests_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DraftRequests"];
                 };
             };
             /** @description Problem details (RFC 9457) */

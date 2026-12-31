@@ -6,7 +6,8 @@ from typing import Any
 
 from sqlalchemy import text
 
-from zm_api.context import PlatformRegistry, Resolver, open_context
+from zm_api import cr_review
+from zm_api.context import ClientContext, PlatformRegistry, Resolver, open_context
 from zm_api.errors import NotFound, ServiceUnavailable
 from zm_api.registry import get_client
 from zm_api.templates import TemplateRow
@@ -40,6 +41,9 @@ class PlatformSources:
         if found is None:
             raise missing
         return found
+
+    async def reopen_undone(self, ctx: ClientContext) -> list[str]:
+        return await cr_review.reopen_undone(ctx, self._platform.engine())
 
     async def templates(self) -> list[TemplateRow]:
         """The templates owners saved from a release (disk ones come from the folder)."""
