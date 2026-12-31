@@ -21,7 +21,7 @@ const reading = (over: Partial<components["schemas"]["ClientStorage"]> = {}) => 
 test("shows what the client's files take, its growth and the plan's space", async () => {
   renderWithZm(<StorageUse reading={reading()} />);
   expect(screen.getByText("Files: 12 GB, +1.5 GB in the last 30 days")).toBeDefined();
-  expect(screen.getByText(/^all clients: 40 GB of 100 GB · biggest file: 50 MB · measured /)).toBeDefined();
+  expect(screen.getByText(/^all clients here: 40 GB of 100 GB · biggest file: 50 MB · measured /)).toBeDefined();
   expect(screen.queryByText(/of the plan's space/)).toBeNull();
   await expectNoAxeViolations();
 });
@@ -29,7 +29,7 @@ test("shows what the client's files take, its growth and the plan's space", asyn
 test("warns at 80% of the space, which all clients share", async () => {
   renderWithZm(<StorageUse reading={reading({ all_used_bytes: 81 * GB, share: 0.81, warning: true })} />);
   expect(screen.getByText("File storage is at 81% of the plan's space")).toBeDefined();
-  expect(screen.getByText(/All clients together use 81 GB of the 100 GB in our Supabase plan, 12 GB of it here/)).toBeDefined();
+  expect(screen.getByText(/The clients of this console together use 81 GB of the 100 GB in our Supabase plan, 12 GB of it here. Our other environments share that space/)).toBeDefined();
   await expectNoAxeViolations();
 });
 

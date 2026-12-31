@@ -216,3 +216,12 @@ def test_a_draft_made_bigger_while_it_is_published_is_asked_about_again(cloud: S
     assert asyncio.run(settle(80)).upload_limit_mb == 80
     with pytest.raises(ServiceUnavailable, match="try again"):
         asyncio.run(settle(50))
+
+
+def test_a_local_clients_page_opens_with_no_client_on_supabase(
+    make: Callable[..., Site],  # noqa: F811
+) -> None:
+    s = make("rehearsal")
+    assert worker(measure=True) >= 1
+    found = s.call("GET", "")["storage"]
+    assert (found["all_used_bytes"], found["warning"], found["plan"]) == (0, False, None)
