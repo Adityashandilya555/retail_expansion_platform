@@ -382,7 +382,7 @@ def test_a_live_clients_publish_waits_for_a_tested_connection(
     s.call("POST", "/publish")
 
 
-# --- issue 740: a person looks at every screen before it is published ------------------------------
+# --- issue 740: a person looks at every screen before it is published -----------------------------
 
 FORM = "step:qsr_licences"
 

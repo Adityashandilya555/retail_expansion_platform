@@ -11,6 +11,8 @@ import { forget } from "./session";
 const ID = "0c9f7a52-3b1e-4c8d-9f6a-2e5b7d1c4a90";
 const WEB = "http://localhost:5173";
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+const PEOPLE = [{ key: "bd:1", label: "BD L1" }, { key: "initiator", label: "Initiator only" }];
+const SCREENS = ["legal", "design"].map((d) => ({ screen: `page:${d}`, name: `${d} page`, department: d, as: `${d}:1`, members: [`${d}:1`], roles: [`${d} L1`], state: "not yet", digest: d, by: null, at: null }));
 const problem = (status: number, detail: string) => json({ type: "about:blank", title: "x", status, detail, request_id: "r", errors: null }, status);
 
 beforeEach(() => void vi.useFakeTimers({ shouldAdvanceTime: true }));
@@ -22,7 +24,7 @@ afterEach(() => {
 const lettime = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
 
 /** Opens the view; `token` answers each asking with the next number. */
-function open(query: string, token: (n: number) => Response = (n) => json({ access_token: `t${n}`, token_type: "bearer", expires_in: 900 }), signedIn = true) {
+function open(query: string, token: (n: number) => Response = (n) => json({ access_token: `t${n}`, token_type: "bearer", expires_in: 900 }), signedIn = true, people = () => json(PEOPLE)) {
   const asked: unknown[] = [];
   vi.stubGlobal(
     "fetch",
@@ -30,11 +32,12 @@ function open(query: string, token: (n: number) => Response = (n) => json({ acce
       const path = new URL(r.url).pathname;
       if (path === "/owner/auth/refresh") return signedIn ? json({ access_token: "o1", token_type: "bearer", expires_in: 90_000 }) : problem(401, "Sign in again");
       if (path === "/owner/me") return json({ id: "o", email: "adi@zm.demo", name: "Adi" });
-      if (path.endsWith("/preview/personas")) return json([{ key: "bd:1", label: "BD L1" }, { key: "initiator", label: "Initiator only" }]);
+      if (path.endsWith("/preview/personas")) return people();
       if (path === `/owner/clients/${ID}/preview-token`) {
         asked.push(await r.json());
         return token(asked.length);
       }
+      if (path.endsWith("/draft/screens")) return json(SCREENS);
       return problem(404, "x");
     }),
   );
@@ -101,4 +104,38 @@ test("draws the page at a phone's width too", async () => {
   const shown = await frame();
   await userEvent.setup({ advanceTimers: vi.advanceTimersByTime }).click(screen.getByRole("radio", { name: "Phone" }));
   await waitFor(() => expect(shown.width).toBe("390"));
+});
+
+test("goes on past the token's end as the same person while a half-made edit leaves nobody to name", async () => {
+  let drawn = true;
+  const asked = open("?as=initiator", undefined, true, () => (drawn ? json(PEOPLE) : problem(422, "The draft has no flow yet")));
+  const shown = await frame();
+  const handed = vi.spyOn(shown.contentWindow as Window, "postMessage");
+  drawn = false;
+  await lettime(800_000);
+  expect(handed).toHaveBeenCalledWith({ type: "zm:preview-token", token: "t2" }, WEB);
+  expect(asked[1]).toEqual(asked[0]);
+});
+
+test("a draft with nobody in it says so", async () => {
+  open("", undefined, true, () => json([]));
+  expect(await screen.findByText(/nobody to preview it as yet/)).toBeDefined();
+});
+
+test("the block pressed in the frame is what Change something is about, and Next screen opens another as its own role", async () => {
+  const asked = open("?open=page:legal&as=legal:1");
+  const shown = await frame();
+  const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+  await user.click(await screen.findByRole("button", { name: "Change something" }));
+  const say = (said: unknown, source: Window | null) => act(() => void window.dispatchEvent(new MessageEvent("message", { data: { type: "zm:preview-block", said }, origin: WEB, source })));
+  say("from elsewhere", window);
+  say({ not: "text" }, shown.contentWindow);
+  expect(screen.queryByText(/^About:/)).toBeNull();
+  say("legal page, main, 1st: task_inbox", shown.contentWindow);
+  expect(await screen.findByText("About: legal page, main, 1st: task_inbox")).toBeDefined();
+  await user.click(screen.getByRole("button", { name: "Next screen" }));
+  await waitFor(async () => expect((await frame()).src).toContain("/preview?as=design%3A1&open=page%3Adesign#"));
+  expect(asked.at(-1)).toEqual({ as: { memberships: [{ department: "design", level: 1, region: null }], roles: [] }, renew: true });
+  expect(await screen.findByText("design page, as design L1")).toBeDefined();
+  expect(screen.queryByRole("textbox", { name: "What should change?" })).toBeNull();
 });

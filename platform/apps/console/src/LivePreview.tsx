@@ -34,13 +34,17 @@ export function LivePreview() {
   const frame = useRef<HTMLIFrameElement>(null);
   const renewNow = useRef<() => void>(() => undefined);
 
+  const chosen = useRef<string | null>(null);
+
   /** Whom to ask the token for, and what the frame then shows. "Initiator only" has no seat of its own, so its token is
    * the first persona's, as in the client page's Preview. */
   const who = useCallback(async () => {
     if (asked.as && asked.as !== "initiator") return { token: asked.as, shows: asked.as };
+    if (chosen.current) return { token: chosen.current, shows: asked.as ?? chosen.current }; // the draft can't name anybody while it can't be drawn
     const { data, error } = await api.GET("/owner/clients/{client_id}/preview/personas", { params: { path: { client_id: id } } });
     const first = data?.find((p) => p.key !== "initiator")?.key;
     if (!first) throw new Error(error?.detail ?? "The draft has nobody to preview it as yet.");
+    chosen.current = first;
     return { token: first, shows: asked.as ?? first };
   }, [asked, id]);
 

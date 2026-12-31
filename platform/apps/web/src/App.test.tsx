@@ -1514,6 +1514,20 @@ describe("issue 740: a live preview", () => {
     expect(calls).toContain("GET /app/tasks"); // an edit may change those too
   });
 
+  test("takes the newly signed logo links of the same draft before the old ones end", async () => {
+    let n = 0;
+    drafted(() => digested("d1", { client: { ...sampleUi.client, brand: { ...sampleUi.client.brand, mark_url: `https://files.example/mark.png?signed=${++n}` } as AppUi["client"]["brand"] } }));
+    renderAt("/preview?open=page:legal#p1");
+    await screen.findByText("Preview — draft of Matrix Retail as Legal L1");
+    const icon = () => document.head.querySelector<HTMLLinkElement>('link[rel="icon"][href*="signed="]')?.href;
+    const first = icon();
+    expect(first).toBeDefined();
+    await lettime(60_000);
+    expect(icon()).toBe(first); // not drawn again for nothing
+    await lettime(31 * 60_000);
+    expect(icon()).not.toBe(first);
+  });
+
   test("keeps the last good page and says why while the draft can't be drawn", async () => {
     let now: AppUi | string = digested("d1");
     drafted(() => now);
@@ -1556,7 +1570,7 @@ describe("issue 740: a live preview", () => {
     await screen.findByText("Preview — draft of Matrix Retail as Legal L1");
     held.token = "p2"; // the old one is refused from here on
     await lettime(3500);
-    expect(screen.getByRole("heading", { name: "This preview has ended" })).toBeDefined();
+    expect(await screen.findByRole("heading", { name: "This preview has ended" })).toBeDefined();
     await expectNoAxeViolations();
     const next = { type: "zm:preview-token", token: "p2" };
     told(next, "https://elsewhere.example"); // another address

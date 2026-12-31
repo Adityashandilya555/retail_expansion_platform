@@ -6977,6 +6977,35 @@ def quiet(monkeypatch: pytest.MonkeyPatch, kept: Any = None) -> None:
     monkeypatch.setattr(checks, "SOURCES", ())
 
 
+CLIENT_740 = "0c9f7a52-3b1e-4c8d-9f6a-2e5b7d1c4a90"
+
+
+@pytest.mark.usefixtures("real_checks")
+def test_once_only_unseen_screens_are_left_next_steps_gives_one_departments_links(
+    held: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue 740: they come before any proof."""
+    from zm_api import checks, preview, screens
+
+    async def seen(_conn: Any, slug: str, doc: dict[str, Any]) -> list[screens.Seen]:
+        return [screens.Seen(x, "not yet") for x in screens.looks(preview.build(slug, doc))]
+
+    async def gaps(conn: Any, at: Any) -> Any:
+        return await screens.gaps(conn, at)
+
+    quiet(monkeypatch)
+    monkeypatch.setattr(checks, "SOURCES", (gaps,))
+    monkeypatch.setattr(screens, "listed", seen)
+    held.ctx.client.stage, held.ctx.client.id = "rehearsal", CLIENT_740
+    assert "screens" not in call(held, "next_steps", {})  # the brief comes first
+    own_brief(held)
+    steps = call(held, "next_steps", {})
+    assert steps["phase"] == 6
+    asked = steps["screens"]
+    assert asked["department"] == "Everyone" and asked["left"] == asked["of"]
+    assert all(f"/clients/{CLIENT_740}/preview?open=" in x["link"] for x in asked["ask"])
+
+
 def test_with_nothing_stopping_publish_the_phase_is_null(held: SimpleNamespace) -> None:
     held.ctx.client.stage = "rehearsal"
     steps = call(held, "next_steps", {})
