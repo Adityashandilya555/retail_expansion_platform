@@ -45,6 +45,7 @@ from zm_api import case_controls, cases, releases, tasks
 from zm_api.context import ClientContext, ClientCtx, client_context, owner_router
 from zm_api.drafts import OwnedClient
 from zm_api.errors import ApiError, Conflict, FieldError, NotFound, UnprocessableContent
+from zm_api.operaton import OperatonError
 from zm_api.people import client_admin
 from zm_compiler import broadcast_message, process_key
 
@@ -331,6 +332,11 @@ async def each(
             except ApiError:  # the engine refused: the case was put back as it was
                 _log.exception("bulk action: case %s not changed", case.code)
                 return Skipped(code=case.code, why="The engine refused: try again")
+            except Exception:  # e.g. no database connection: the others' answers still count
+                _log.exception("bulk action: case %s failed", case.code)
+                return Skipped(
+                    code=case.code, why="Something went wrong: check the case before trying again"
+                )
             return case.code
 
     results = await asyncio.gather(*(one(c) for c in found))
@@ -401,7 +407,16 @@ async def broadcast(
     async def send(case: tasks.Case) -> None:
         for st in stages:
             message = broadcast_message(f.flow, key, st)
-            if await ctx.operaton.correlate_all(message, case.code, {}):
+            try:
+                took = await ctx.operaton.correlate_all(message, case.code, {})
+            except OperatonError as e:
+                if e.upstream_type is not None:
+                    raise
+                # not the engine's own refusal: the step may have opened, and can't be put back
+                raise Conflict(
+                    "No answer from the engine: check the case before sending again"
+                ) from e
+            if took:
                 reached.setdefault(case.code, []).append(st)
 
     async def send_named(case: tasks.Case) -> None:
@@ -415,8 +430,7 @@ async def broadcast(
     if isinstance(to, CasesIn):
         found, others = await named(ctx, to)
         _, missed = await each(found, send_named)
-        # one whose second stage failed did get the step in its first
-        skipped = others + [x for x in missed if x.code not in reached]
+        skipped = others + missed
     elif f.stage is None and not f.fields:
         for st in stages:
             took = await ctx.operaton.correlate_everywhere(broadcast_message(f.flow, key, st))
@@ -424,8 +438,9 @@ async def broadcast(
             for code in {i.get("businessKey") for i in running if i.get("businessKey")}:
                 reached.setdefault(str(code), []).append(st)
     else:
-        for case in await matching(ctx, f):
-            await send(case)
+        _, skipped = await each(await matching(ctx, f), send)
+    # one whose second stage failed did get the step in its first
+    skipped = [x for x in skipped if x.code not in reached]
     async with ctx.db.begin() as conn:
         known = await tasks._cases_by_code(conn, reached)
         for code, done in sorted(reached.items()):

@@ -35,10 +35,11 @@ const COLUMNS: Column<Found["cases"][number]>[] = [
 ];
 
 /** Before an action on many: how many it is, with that number to type; and the reason, for one that has none yet. */
-function Confirm({ title, says, count, why, onClose, onYes }: { title: string; says?: string; count?: number; why: boolean; onClose: () => void; onYes: (reason: string) => void }) {
+function Confirm({ title, says, count, why, open, onClose, onYes }: { title: string; says?: string; count?: number; why: boolean; open: boolean; onClose: () => void; onYes: (reason: string) => void }) {
   const [typed, setTyped] = useState("");
   const [reason, setReason] = useState("");
-  const ready = (count === undefined || typed.trim() === String(count)) && (!why || reason.trim() !== "");
+  // off while the dialog fades: a double-click acts once
+  const ready = open && (count === undefined || typed.trim() === String(count)) && (!why || reason.trim() !== "");
   return (
     <Stack gap="sm">
       {says && <Text size="sm">{says}</Text>}
@@ -68,6 +69,7 @@ export function Bulk({ ui }: { ui: AppUi }) {
   const [open, setOpen] = useState(false); // its dialog: closed, it still says what it said while it fades
   const [busy, setBusy] = useState<Act | "select" | null>(null);
   const [result, setResult] = useState<Result | null>(null);
+  const running = useRef(false); // a second click can come before the buttons are drawn off
   const resultRef = useRef<HTMLDivElement>(null);
   useEffect(() => resultRef.current?.focus(), [result]); // its button is off by now: the keyboard goes on from here
   const flow = ui.flows.find((f) => f.key === flowKey);
@@ -133,10 +135,13 @@ export function Bulk({ ui }: { ui: AppUi }) {
   }
 
   async function run({ act, ...to }: Job, why: string) {
+    if (running.current) return;
+    running.current = true;
     const failed = "Couldn't do that.";
     const data = await (act === "send"
       ? call(act, api.POST("/app/admin/broadcasts/{key}", { params: { path: { key: cast ?? "" } }, body: to }), "Couldn't send the step.")
       : call(act, act === "hold" ? api.POST("/app/admin/bulk/hold", { body: { ...to, reason: why } }) : api.POST("/app/admin/bulk/resume", { body: { ...to, reason: why } }), failed));
+    running.current = false;
     if (!data) return;
     setResult({ job: { act, ...to }, done: data.cases, skipped: data.skipped ?? [] });
     setTicked([]);
@@ -234,7 +239,7 @@ export function Bulk({ ui }: { ui: AppUi }) {
             {fields.map((f) => {
               const name = `${f.label} (optional)`;
               const value = values[f.key] ?? "";
-              return f.type === "yes_no" || (f.type === "select" && !lists.isError) ? (
+              return f.type === "yes_no" || (f.type === "select" && (f.options || !lists.isError)) ? (
                 <Select
                   key={f.key}
                   label={name}
@@ -323,6 +328,7 @@ export function Bulk({ ui }: { ui: AppUi }) {
             says={says()}
             count={again && asking.codes.length <= MANY ? undefined : asking.codes.length}
             why={again}
+            open={open}
             onClose={() => setOpen(false)}
             onYes={(why) => {
               setOpen(false);

@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { blocks, type AppUi, type UiPage } from "@zm/blocks";
 import { sampleCase, sampleCases, sampleUi, startableUi, testBlocks } from "@zm/blocks/test";
@@ -1789,6 +1789,42 @@ test("issue 698: with 600 matching the page says so, and gives them in batches o
   expect(screen.queryByText("Show the next batch")).toBeNull();
   expect((await bodies(seen, "POST")).at(-1)).toEqual({ flow: "store_launch", stage: "legal", fields: {}, after: "MX-0500" });
 });
+
+test("issue 698: a double-click in the dialog acts once", { timeout: 20_000 }, async () => {
+  const { seen, user, show } = await bulkPage(
+    { "POST /app/admin/bulk/select": listed(sites(2)), "POST /app/admin/bulk/hold": () => json({ action: "hold", cases: codesOf(sites(2)), skipped: [] }) },
+    false,
+  );
+  await show();
+  await user.type(screen.getByRole("textbox", { name: /Why/ }), "x");
+  await user.click(screen.getByRole("button", { name: "Put 2 sites on hold" }));
+  const dialog = await screen.findByRole("dialog");
+  await user.type(within(dialog).getByRole("textbox"), "2");
+  const go = within(dialog).getByRole<HTMLButtonElement>("button", { name: "Put 2 sites on hold" });
+  act(() => {
+    go.click();
+    go.click(); // before anything was drawn again
+  });
+  expect(go.disabled).toBe(true); // nor while the dialog fades, once the first was answered
+  expect(await screen.findByText("2 sites put on hold")).toBeDefined();
+  expect((await bodies(seen, "POST")).length).toBe(2); // the list and one hold
+});
+
+test("issue 698: without the lists' rows only their fields are typed; a fixed choice is still picked", async () => {
+  const start_fields = [
+    { key: "format", label: "Format", type: "select", options: [{ id: "cafe", label: "Café" }] },
+    { key: "city", label: "City", type: "select" },
+  ];
+  await bulkPage(
+    {
+      "GET /app/ui": () => json({ ...sampleUi, flows: sampleUi.flows.map((f) => ({ ...f, start_fields })) }),
+      "GET /app/admin/bulk/options/store_launch": () => problem(500, "Down"),
+    },
+    false,
+  );
+  expect(await screen.findByRole("textbox", { name: "City (optional)" }, { timeout: 15_000 })).toBeDefined();
+  expect(screen.getByRole("combobox", { name: "Format (optional)" })).toBeDefined();
+}, 20_000);
 
 test("issue 698: a choice, a list's rows and yes/no are picked, and sent as they are stored", async () => {
   const start_fields = [

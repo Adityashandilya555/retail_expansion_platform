@@ -11,14 +11,14 @@ const RECHECK = { flow: "store_launch", key: "fssai", label: "Re-check FSSAI", s
 
 afterEach(() => vi.unstubAllGlobals());
 
-function draw(found: unknown[]) {
+function draw(found: unknown[], skipped: unknown[] = []) {
   const sent: { method: string; path: string; body: unknown }[] = [];
   vi.stubGlobal(
     "fetch",
     vi.fn(async (r: Request) => {
       const path = new URL(r.url).pathname;
       sent.push({ method: r.method, path, body: r.method === "POST" ? await r.clone().json() : null });
-      if (r.method === "POST") return json({ broadcast: "fssai", cases: ["MX-0001", "MX-0004"] });
+      if (r.method === "POST") return json({ broadcast: "fssai", cases: ["MX-0001", "MX-0004"], skipped });
       return json(found);
     }),
   );
@@ -49,6 +49,15 @@ test("issue 248: the owner sends Re-check FSSAI to Legal cases in Bengaluru", as
     }),
   );
   expect(await screen.findByText("Re-check FSSAI opened in MX-0001, MX-0004.")).toBeDefined();
+});
+
+test("issue 698: a case the send may not have reached is named", async () => {
+  draw([RECHECK], [{ code: "MX-0002", why: "No answer from the engine: check the case before sending again" }]);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Send Re-check FSSAI" }));
+  await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Send" }));
+  expect(await screen.findByText("Re-check FSSAI opened in MX-0001, MX-0004.")).toBeDefined();
+  expect(await screen.findByText("MX-0002: No answer from the engine: check the case before sending again")).toBeDefined();
 });
 
 test("a release without broadcasts shows nothing", async () => {

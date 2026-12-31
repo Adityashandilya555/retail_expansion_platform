@@ -26,6 +26,7 @@ from zm_api import (
     uniques,
 )
 from zm_api.errors import ApiError, Conflict, Forbidden, UnprocessableContent
+from zm_api.operaton import OperatonError
 from zm_compiler import ESCALATE_MESSAGE, ESCALATION_TASK, GRANT, broadcast_message
 
 ASHA = uuid.uuid4()
@@ -816,6 +817,26 @@ def test_of_14_named_the_two_that_left_the_stage_are_skipped_by_name(
     assert len(ctx.db.writes) == 12
 
 
+def test_one_cases_unexpected_error_doesnt_hide_what_was_done(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue 698: e.g. no connection to be had for MX-0002 (a `TimeoutError`, no `ApiError`)."""
+    ctx = bulk_world(monkeypatch, [case(1), case(2), case(3)], BulkEngine())
+    hold = case_controls.hold_case
+
+    async def hold_case(ctx: Any, c: tasks.Case, reason: Any, by: Any) -> Any:
+        if c.code == "MX-0002":
+            raise TimeoutError("QueuePool limit reached")
+        return await hold(ctx, c, reason, by)
+
+    monkeypatch.setattr(case_controls, "hold_case", hold_case)
+    out = asyncio.run(bulk.bulk_hold(ctx, ASHA, names("MX-0001", "MX-0002", "MX-0003"), True))
+    assert out.cases == ["MX-0001", "MX-0003"]
+    assert [(s.code, s.why) for s in out.skipped] == [
+        ("MX-0002", "Something went wrong: check the case before trying again")
+    ]
+
+
 def test_a_code_of_another_flow_or_of_no_case_is_skipped(monkeypatch: pytest.MonkeyPatch) -> None:
     ctx = bulk_world(monkeypatch, [case(1), replace(case(2), flow="survey")], BulkEngine())
     out = asyncio.run(bulk.bulk_hold(ctx, ASHA, names("MX-0001", "MX-0002", "MX-9999"), True))
@@ -975,10 +996,13 @@ class CastEngine:
     def __init__(self, in_legal: set[str]) -> None:
         self.in_legal = in_legal
         self.held: set[str] = set()
+        self.fails: dict[str, Exception] = {}
         self.calls: list[tuple[Any, ...]] = []
 
     async def correlate_all(self, message: str, business_key: str, values: dict) -> int:
         self.calls.append(("one", message, business_key))
+        if business_key in self.fails:
+            raise self.fails[business_key]
         return 1 if business_key in self.in_legal else 0
 
     async def find_instances(self, query: dict) -> list[dict]:
@@ -1063,6 +1087,33 @@ def test_a_client_admins_broadcast_reaches_only_the_named_cases(
         ]
     assert "MX-0005" not in {c[2] for c in engine.calls}
     assert [(row["u"], row["k"]) for _, row in ctx.db.writes] == [(ASHA, "client")] * 2
+
+
+@pytest.mark.parametrize("by", ["client", "owner"])
+def test_a_send_that_fails_for_one_case_records_and_names_the_rest(
+    monkeypatch: pytest.MonkeyPatch, by: Any
+) -> None:
+    """Issue 698: a lost answer may have opened the step, so it never says "try again"; one the
+    engine refused may. The console's filtered send records whom it reached too."""
+    engine = CastEngine(in_legal={"MX-0001", "MX-0002", "MX-0003", "MX-0004"})
+    engine.fails = {
+        "MX-0002": OperatonError("correlate_all", None, None),
+        "MX-0003": OperatonError("correlate_all", 500, "ProcessEngineException"),
+    }
+    found = [case(n) for n in range(1, 5)]
+    ctx = cast_world(monkeypatch, found, engine)
+    to = (
+        bulk.CasesIn(flow="launch", stage="legal", codes=[c.code for c in found])
+        if by == "client"
+        else bulk.CaseFilter(flow="launch", stage="legal")
+    )
+    out = asyncio.run(bulk.broadcast(ctx, None, by, "fssai", to))
+    assert out.cases == ["MX-0001", "MX-0004"]
+    assert [(s.code, s.why) for s in out.skipped] == [
+        ("MX-0002", "No answer from the engine: check the case before sending again"),
+        ("MX-0003", "The engine refused: try again"),
+    ]
+    assert [row["c"] for _, row in ctx.db.writes] == [found[0].id, found[3].id]
 
 
 def test_a_broadcast_without_a_filter_is_one_message_to_every_waiting_stage(
