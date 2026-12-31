@@ -2,6 +2,7 @@
 engine's own half (a failed start, its incident, the retry) is in test_cases_integration.py."""
 
 import asyncio
+import dataclasses
 import json
 import uuid
 from collections import Counter
@@ -15,7 +16,7 @@ import pytest
 
 from zm_api import attention, connections, hooks, notifications, one_value, reassign, tasks
 from zm_api.errors import Conflict, FormInvalid, NotFound
-from zm_api.operaton import OperatonClient
+from zm_api.operaton import OperatonClient, OperatonError
 
 WORKFLOW = {
     "flows": [
@@ -139,6 +140,7 @@ def ctx(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(tasks, "_cases_by_code", by_code)
     monkeypatch.setattr(tasks, "_workflows", workflows)
     monkeypatch.setattr(tasks, "stuck_saves", no_stuck_saves)  # issue 446: tested below
+    monkeypatch.setattr(tasks, "refused_submissions", no_stuck_saves)  # issue 756: tested below
     monkeypatch.setattr(tasks, "retry_commit", not_a_save)
 
     async def none_waiting(ctx: Any, instance_id: str | None = None) -> list[Any]:
@@ -359,6 +361,45 @@ def test_a_stuck_save_is_listed_with_the_incidents_for_both_audiences(
     quiet = ctx(Engine([]), monkeypatch)
     monkeypatch.setattr(tasks, "stuck_saves", stuck_saves)
     assert [i.kind for i in listed(quiet, owner=False)] == ["unsaved"]
+
+
+def test_a_refused_submission_is_listed_with_the_engines_words_for_the_owner_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue 756."""
+    c = ctx(Engine([]), monkeypatch)
+    sent = dataclasses.replace(stuck("08:30"), last_error=f"{tasks.REFUSED}no way out of 'gw' 42")
+
+    async def refused(ctx: Any) -> list[tasks.Unsaved]:
+        return [sent]
+
+    monkeypatch.setattr(tasks, "refused_submissions", refused)
+    (admin,), (owner,) = listed(c, owner=False), listed(c, owner=True)
+    assert (admin.id, admin.kind, admin.stage) == (str(sent.id), "refused", "BD")
+    assert admin.message == attention.REFUSED and owner.message == "no way out of 'gw' 42"
+
+
+def _engine_says(status: int, kind: str | None, message: str = "", code: int = 0) -> OperatonError:
+    e = OperatonError("complete", status, kind)
+    e.upstream_message, e.upstream_code = message, code
+    return e
+
+
+@pytest.mark.parametrize(
+    ("e", "theirs"),
+    [
+        (_engine_says(500, "RestException", "No outgoing sequence flow"), False),
+        (_engine_says(400, "RestException", "a value it can't read"), True),
+        (_engine_says(500, "TaskAlreadyClaimedException"), True),
+        (_engine_says(500, "RestException", "a lost lock", code=1), True),
+        (_engine_says(500, "RestException", "task with id 't' is suspended."), True),
+        (_engine_says(502, None), True),  # no clear answer: the reconciler finds out
+        (NotFound("gone"), True),
+    ],
+)
+def test_only_a_refusal_the_sender_can_not_mend_needs_attention(e: Any, theirs: bool) -> None:
+    assert tasks.not_theirs(e) is not theirs
+    assert tasks._refusal(e).startswith(tasks.REFUSED) is not theirs
 
 
 def test_retry_saves_a_stuck_save_without_asking_the_engine(

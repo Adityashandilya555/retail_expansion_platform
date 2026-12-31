@@ -2159,6 +2159,15 @@ test("#245: an admin's nav counts the stuck cases; the page says where each stop
   expect(seen.filter((r) => r.method === "POST").length).toBe(2);
 });
 
+test("a step the engine refused is listed without Retry (issue 756)", async () => {
+  adminApi({
+    "GET /app/admin/attention": () => json([{ id: "s1", kind: "refused", case_code: "MX-0007", flow: "f", stage: "Legal", step: "Sign", since: "2026-12-13T08:00:00Z", message: "Someone sent this step and the system refused it.", by_hand: null, start: null }]),
+  });
+  renderAt("/app/admin/attention");
+  expect(await screen.findByText("Sign couldn't be sent")).toBeDefined();
+  expect(screen.queryByRole("button", { name: "Retry MX-0007" })).toBeNull();
+});
+
 test("#546: a stage waiting for a step that can't be done any more is started by hand", async () => {
   let stuck = [{ id: "p1", kind: "waiting", case_code: "MX-0007", flow: "f", stage: "Design", step: null, since: "2026-12-13T08:00:00Z", message: "It waits for Title check in Legal, which can't happen any more", start: "design" }];
   const seen = adminApi({

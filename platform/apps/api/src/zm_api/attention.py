@@ -17,6 +17,10 @@ A stage whose trigger can no longer be met, or whose `run_if` doesn't hold (issu
 someone when its `if_not_met` says so (issue 546, kind `waiting`): Start anyway opens it. So does a
 step with a trigger of its own (issue 548).
 
+A step whose submission the engine refused through no fault of its sender (issue 756, kind
+`refused`) is listed while it is open and nobody has sent it again. There is nothing to retry: once
+the cause is mended, the person sends it again.
+
 The worker tells the client's admins of what is listed, by bell and mail (`announce`, issue 756).
 """
 
@@ -87,11 +91,13 @@ class AttentionItem(BaseModel):
     model_config = ConfigDict(use_attribute_docstrings=True)
 
     id: str
-    kind: Literal["incident", "unsaved", "waiting"] = "incident"
+    kind: Literal["incident", "unsaved", "waiting", "refused"] = "incident"
     """`unsaved` (issue 446): the engine took the step but its details weren't saved; `id` is the
     submission's. Retry saves them again. `waiting` (issue 546): the stage's trigger, or the
     `step`'s own (issue 548), can't be met any more and someone has to start it; `id` is the process
-    instance that waits, `start` the stage or step."""
+    instance that waits, `start` the stage or step. `refused` (issue 756): someone sent the step and
+    the engine refused it, not for their answers; `id` is the submission's. No Retry: they send it
+    again once the cause is mended."""
     case_code: str
     flow: str | None
     """Null when the process has no case recorded (its start failed half-way): the owner's only."""
@@ -169,6 +175,39 @@ async def unsaved_items(ctx: ClientContext, *, engine_messages: bool) -> list[At
             )
         )
         out[-1]._at = u.task_def_key
+    return out
+
+
+REFUSED = (
+    "Someone sent this step and the system refused it. Their answers aren't the cause. The platform"
+    " team can see why; once it is mended, the step can be sent again."
+)
+
+
+async def refused_items(ctx: ClientContext, *, engine_messages: bool) -> list[AttentionItem]:
+    """The open steps whose submission the engine refused (issue 756): its words for the owner."""
+    found = await tasks.refused_submissions(ctx)
+    if not found:
+        return []
+    async with ctx.db.connect() as conn:
+        workflows = await tasks._workflows(conn, {r.release_version for r in found})
+    out = []
+    for r in found:
+        stage, step = where(workflows.get(r.release_version, {}), r.flow, "", r.task_def_key)
+        why = (r.last_error or "").removeprefix(tasks.REFUSED)
+        out.append(
+            AttentionItem(
+                id=str(r.id),
+                kind="refused",
+                case_code=r.case_code,
+                flow=r.flow,
+                stage=stage,
+                step=step,
+                since=r.since,
+                message=why if engine_messages else REFUSED,
+            )
+        )
+        out[-1]._at = r.task_def_key
     return out
 
 
@@ -389,6 +428,7 @@ async def start_waiting(ctx: ClientContext, instance_id: str, what: str, by: str
 async def items(ctx: ClientContext, *, engine_messages: bool) -> list[AttentionItem]:
     """Every case held up by a failure, or by a trigger that failed, the longest wait first."""
     unsaved = await unsaved_items(ctx, engine_messages=engine_messages)
+    unsaved += await refused_items(ctx, engine_messages=engine_messages)
     unsaved += [*await waiting_items(ctx), *await waiting_step_items(ctx)]
     found = await ctx.operaton.root_incidents()
     if not found:
