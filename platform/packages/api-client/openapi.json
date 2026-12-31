@@ -8722,6 +8722,26 @@
         "title": "LoginIn",
         "type": "object"
       },
+      "LookIn": {
+        "properties": {
+          "digest": {
+            "maxLength": 64,
+            "title": "Digest",
+            "type": "string"
+          },
+          "screen": {
+            "maxLength": 200,
+            "title": "Screen",
+            "type": "string"
+          }
+        },
+        "required": [
+          "screen",
+          "digest"
+        ],
+        "title": "LookIn",
+        "type": "object"
+      },
       "MailOut": {
         "properties": {
           "missing": {
@@ -13500,6 +13520,106 @@
           "at"
         ],
         "title": "SavedFieldOut",
+        "type": "object"
+      },
+      "ScreenOut": {
+        "properties": {
+          "as": {
+            "description": "The persona to look at it as.",
+            "title": "As",
+            "type": "string"
+          },
+          "at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "At"
+          },
+          "by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who looked at it as it is now, and when.",
+            "title": "By"
+          },
+          "department": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its department's name; null for a screen of everyone's.",
+            "title": "Department"
+          },
+          "digest": {
+            "description": "What it draws now: sent back with a look.",
+            "title": "Digest",
+            "type": "string"
+          },
+          "members": {
+            "description": "Everyone who sees it just so, as `as`.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Members",
+            "type": "array"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "roles": {
+            "description": "And by name.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Roles",
+            "type": "array"
+          },
+          "screen": {
+            "description": "Its key, as the preview's `open` takes it.",
+            "title": "Screen",
+            "type": "string"
+          },
+          "state": {
+            "description": "`as published`: the live release draws the same, so nobody is asked.",
+            "enum": [
+              "looked at",
+              "changed since",
+              "not yet",
+              "as published"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "screen",
+          "name",
+          "department",
+          "as",
+          "members",
+          "roles",
+          "state",
+          "digest",
+          "by",
+          "at"
+        ],
+        "title": "ScreenOut",
         "type": "object"
       },
       "SearchOut": {
@@ -27452,6 +27572,110 @@
           }
         },
         "summary": "Draft Moves",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/draft/screens": {
+      "get": {
+        "description": "Every screen of the draft, once for each group of roles that sees the same, with who looked\nat it as it is now; 422 while the draft can't be drawn.",
+        "operationId": "get_screens_owner_clients__client_id__draft_screens_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ScreenOut"
+                  },
+                  "title": "Response Get Screens Owner Clients  Client Id  Draft Screens Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Screens",
+        "tags": [
+          "owner"
+        ]
+      },
+      "post": {
+        "description": "Looks right, pressed by the owner on this screen as they saw it (`digest`); 409 when it has\nchanged since.",
+        "operationId": "look_owner_clients__client_id__draft_screens_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LookIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ScreenOut"
+                  },
+                  "title": "Response Look Owner Clients  Client Id  Draft Screens Post",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Look",
         "tags": [
           "owner"
         ]

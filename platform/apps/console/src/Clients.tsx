@@ -21,7 +21,7 @@ import {
   timeText,
 } from "@zm/ui";
 import { lazy, Suspense, useEffect, useId, useRef, useState, type FormEvent } from "react";
-import { useNavigate, useParams, useSearchParams } from "react-router";
+import { useLocation, useNavigate, useParams, useSearchParams } from "react-router";
 import { Dock } from "./agent/Dock";
 import { Brand } from "./Brand";
 import { BuildChecks, type Place } from "./Checks";
@@ -490,6 +490,8 @@ export function ClientPage() {
   const { id = "" } = useParams();
   // Edit with assistant (#46): /clients/<id>?apply=<change request id> opens the dock for it
   const applying = useSearchParams()[0].get("apply");
+  // written in the live preview's screen check (issue 740), to send from here
+  const say = (useLocation().state as { say?: string } | null)?.say;
   const navigate = useNavigate();
   const queries = useQueryClient();
   const client = useQuery({
@@ -507,7 +509,7 @@ export function ClientPage() {
   // ponytail: this page's own turn only; one in another tab, or another owner's, can still be published
   // mid-way. A client-wide lock that turns share and publish takes would close that.
   const [turning, setTurning] = useState(false);
-  const [tab, setTab] = useState<string | null>(applying ? "configure" : "overview");
+  const [tab, setTab] = useState<string | null>(applying || say ? "configure" : "overview");
   const [actions, setActions] = useState<HTMLDivElement | null>(null); // the dock's Undo, Preview and Publish go here
   const waiting = useId();
   // issue 542: a link of Release to client; its section shows once its tab does
@@ -735,7 +737,7 @@ export function ClientPage() {
         )}
         {/* the agent dock (#41); kept mounted, so a conversation survives a look at the overview */}
         <Tabs.Panel value="configure">
-          {c.status === "ready" && <Dock clientId={id} clientName={c.name} next={next} applying={applying} onTurn={setTurning} actions={actions} />}
+          {c.status === "ready" && <Dock clientId={id} clientName={c.name} next={next} applying={applying} say={say} onTurn={setTurning} actions={actions} />}
         </Tabs.Panel>
       </Tabs>
 

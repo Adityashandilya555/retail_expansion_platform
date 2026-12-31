@@ -10,6 +10,8 @@ export const PREVIEW_POLL_MS = 3000;
 /** The console's message with the next token, and this app's when it has none left (apps/console LivePreview.tsx). */
 export const TOKEN_MESSAGE = "zm:preview-token";
 export const ENDED_MESSAGE = "zm:preview-ended";
+/** The name of the block a person pressed, for the console's "Change something". */
+export const BLOCK_MESSAGE = "zm:preview-block";
 
 /** This tab's preview, null outside one. In the console's frame it takes each next token, and asks for one once it ended
  * (a reload, or a laptop that slept). */
@@ -35,6 +37,10 @@ export function useLivePreview(): PreviewState {
     if (ended && window.parent !== window) window.parent.postMessage({ type: ENDED_MESSAGE }, CONSOLE);
   }, [ended]);
   return state;
+}
+
+export function tellBlock(said: string) {
+  if (window.parent !== window) window.parent.postMessage({ type: BLOCK_MESSAGE, said }, CONSOLE);
 }
 
 const PLACE: Record<string, string> = { hero: "top", aside: "side" };

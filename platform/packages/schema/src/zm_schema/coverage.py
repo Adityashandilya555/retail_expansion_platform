@@ -93,6 +93,8 @@ RULES: dict[str, Rule] = {
     "feature_place": Rule(6, "Features with no place on a page", "publish"),
     "department_page": Rule(6, "Department pages"),
     "home_hero": Rule(6, "Home and KPI tiles"),
+    # made by the API: a person looks at each screen before it is published (issue 740)
+    "screens_seen": Rule(6, "Screens nobody looked at", "publish"),
     "paths_proved": Rule(7, "Paths not proved", "release"),
     # made by the API: the engine that proves a draft, and the client's own database
     "sandbox_engine": Rule(7, "The engine check can't run", "live"),

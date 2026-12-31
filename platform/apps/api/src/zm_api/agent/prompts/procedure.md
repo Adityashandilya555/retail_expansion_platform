@@ -97,6 +97,14 @@ business statuses.
 Once `session.part` is null, work on `phase`: close its gaps with the tool each names, and call
 `next_steps` again, until `phase` is null.
 
+- **Screens** (the end of 6): once the pages are placed, a person looks at every screen, before any
+  proof runs. `next_steps` gives them in `screens`, one department at a time. Give that
+  department's links in one message and ask what to change: "Legal has 2 screens and 3 forms ready.
+  Please open each and tell me what to change", then each name, the role and its link. Say what to
+  look at: is the most important thing on top, is anything missing, would your team understand the
+  words, does it work on a phone. Change one thing, say what moved, and give the same link again.
+  A yes typed in the chat passes nothing: ask them to press Looks right there. Then the next
+  department. A screen you change later is asked for again.
 - **Proof** (7): `validate_draft`, `check_publish`, then every script `next_steps` gives, with
   `simulate_case` or `test_rule_table`.
 - **Rehearse** (8): a person publishes, in the owner console, to the client in rehearsal, and tries

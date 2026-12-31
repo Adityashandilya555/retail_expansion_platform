@@ -6,6 +6,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
 import { DataTable, Notice, notifyError } from "@zm/ui";
 import { useState } from "react";
+import { ScreensLeft } from "./Screens";
 import { api, must } from "./session";
 
 type CheckOut = components["schemas"]["CheckOut"];
@@ -17,6 +18,8 @@ const SHOWN = 3;
 const REHEARSE = 8;
 /** The engine check's reason goes with the Publish it is for, not with a pass. */
 export const ENGINE = "sandbox_engine";
+/** Its problems are links: a person passes each screen in the live preview (issue 740). */
+const SCREENS = "screens_seen";
 
 /** A section of the client page: its tab, and its element's id there. */
 export type Place = { tab: "overview" | "configure" | "rehearsal"; id?: string };
@@ -128,7 +131,7 @@ function Stopped({ clientId, step, check, go }: { clientId: string; step: Step; 
           </Button>
         )}
       </Group>
-      <Problems check={check} />
+      {check.rule === SCREENS ? <ScreensLeft clientId={clientId} /> : <Problems check={check} />}
       {go && <Fix rule={check.rule} go={go} />}
       {asking && (
         <>

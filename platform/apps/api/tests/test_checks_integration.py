@@ -98,6 +98,16 @@ class Site:
 
         asyncio.run(go())
 
+    def look(self, but: tuple[str, ...] = ()) -> None:
+        """Looks right on every screen of the draft that is left (but some)."""
+        for x in self.call("GET", "/draft/screens"):
+            if x["state"] in ("not yet", "changed since") and x["screen"] not in but:
+                body = {"screen": x["screen"], "digest": x["digest"]}
+                self.call("POST", "/draft/screens", json=body)
+
+    def screens(self) -> dict[str, str]:
+        return {x["screen"]: x["state"] for x in self.call("GET", "/draft/screens")}
+
 
 @pytest.fixture
 def make(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[str], Site]]:
@@ -117,9 +127,12 @@ def make(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[str], Site]]:
     )
     with TestClient(create_app()) as http:
 
-        def go(stage: str) -> Site:
+        def go(stage: str, looked: bool = True) -> Site:
+            """`looked`: a person has looked at every screen, which other tests aren't about."""
             client_id, slug = asyncio.run(register("qsr", "qsr", stage))
             made.append(Site(http, client_id, slug, owner["id"]))
+            if looked:
+                made[-1].look()
             return made[-1]
 
         try:
@@ -161,6 +174,7 @@ def test_one_unproved_reject_path_stops_a_live_client_until_the_owner_says_why(
     # the process changed: the path is asked about again
     s.doc["flows"][0]["stages"][0]["tasks"][0]["name"] = "Another step"
     s.save()
+    s.look()  # its form has a new name on it (issue 740)
     s.prove(but=REJECT)
     s.call("POST", "/publish", 422)
     s.prove()  # and once it is proved, the pass goes
@@ -366,3 +380,90 @@ def test_a_live_clients_publish_waits_for_a_tested_connection(
     assert [e["path"] for e in refused["errors"]] == ["checks.connection_unset"]
     s.pass_("connection_unset", "Set up next week")
     s.call("POST", "/publish")
+
+
+# --- issue 740: a person looks at every screen before it is published ------------------------------
+
+FORM = "step:qsr_licences"
+
+
+def test_publish_waits_for_the_screens_nobody_looked_at_and_names_them(
+    make: Callable[..., Site],
+) -> None:
+    s = make("rehearsal", looked=False)
+    s.look(but=("page:legal", FORM))
+    refused = s.call("POST", "/publish", 422)
+    [error] = refused["errors"]
+    assert error["path"] == "checks.screens_seen"
+    stopping = s.stopping()["screens_seen"]
+    assert len(stopping["problems"]) == 2
+    assert any("Legal & Statutory page, as Legal & Statutory L1" in p for p in stopping["problems"])
+    s.look()
+    assert "screens_seen" not in s.stopping()
+    s.call("POST", "/publish")
+
+    # published: only a screen an edit touches is asked for again, and an undo brings the look back
+    assert set(s.screens().values()) == {"looked at"}
+    before = copy.deepcopy(s.doc)
+    s.doc["fields"]["extra"] = {"type": "text", "label": "Extra check"}
+    s.doc["forms"]["qsr_licences"]["sections"][0]["rows"].append([{"field": "extra"}])
+    s.save()
+    left = {k for k, state in s.screens().items() if state != "looked at"}
+    assert left == {FORM} and s.screens()[FORM] == "changed since"
+    s.doc = before
+    s.save()
+    assert s.screens()[FORM] == "looked at"
+
+
+def test_another_owner_sees_who_passed_a_screen_and_when(make: Callable[..., Site]) -> None:
+    s = make("rehearsal", looked=False)
+    s.look(but=(FORM,))
+    found = {x["screen"]: x for x in s.call("GET", "/draft/screens")}
+    assert found["page:legal"]["by"] == "Asha" and found["page:legal"]["at"]
+    assert (found[FORM]["by"], found[FORM]["state"]) == (None, "not yet")
+
+
+def test_a_look_is_of_the_screen_as_it_was_seen(make: Callable[..., Site]) -> None:
+    s = make("rehearsal", looked=False)
+    seen = next(x for x in s.call("GET", "/draft/screens") if x["screen"] == FORM)
+    s.doc["forms"]["qsr_licences"]["sections"][0]["title"] = "Another title"
+    s.save()
+    body = {"screen": FORM, "digest": seen["digest"]}
+    assert (
+        "changed while you were looking"
+        in s.call("POST", "/draft/screens", 409, json=body)["detail"]
+    )
+    assert s.screens()[FORM] == "not yet"
+
+
+def test_a_client_published_before_this_isnt_asked_for_its_old_screens(
+    make: Callable[..., Site],
+) -> None:
+    s = make("live")
+    s.prove()
+    s.call("POST", "/publish")
+    vault_sql("qsr", "delete from app.draft_checks where kind = 'look'")
+    assert set(s.screens().values()) == {"as published"} and "screens_seen" not in s.stopping()
+    s.doc["apps"]["nav"][1]["label"] = "All sites"
+    s.save()
+    assert {k for k, state in s.screens().items() if state != "as published"} == {"page:stores"}
+    assert len(s.stopping()["screens_seen"]["problems"]) == 1
+
+
+def test_a_person_passes_the_screens_with_a_reason_kept_on_the_release(
+    make: Callable[..., Site],
+) -> None:
+    s = make("rehearsal", looked=False)
+    s.pass_("screens_seen", "The client saw them in the workshop")
+    s.call("POST", "/publish")
+    assert ("publish", "screens_seen", "The client saw them in the workshop") in s.log()[0]
+
+
+def test_only_an_owner_in_the_console_passes_a_screen(make: Callable[..., Site]) -> None:
+    s = make("rehearsal", looked=False)
+    x = s.call("GET", "/draft/screens")[0]
+    body = {"screen": x["screen"], "digest": x["digest"]}
+    url = f"/owner/clients/{s.id}/draft/screens"
+    for headers in (bearer(token("client", client=s.slug)), bearer("zmpat_" + "a" * 40), {}):
+        assert s.http.post(url, headers=headers, json=body).status_code in (401, 403)
+    assert s.screens()[x["screen"]] == "not yet"

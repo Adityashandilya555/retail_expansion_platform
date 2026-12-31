@@ -10,7 +10,7 @@ import { lazy, Suspense, useEffect, useState, type ComponentType } from "react";
 import { Link, Navigate, Route, Routes, useLocation, useNavigate, useParams } from "react-router";
 import { Team } from "./Team";
 
-import { PREVIEW_POLL_MS, sayBlock, useLivePreview } from "./livePreview";
+import { PREVIEW_POLL_MS, sayBlock, tellBlock, useLivePreview } from "./livePreview";
 import { applyPreferences, savePreferences } from "./preferences";
 import { api, askPreview, brandLook, currentUser, forget, loadUi, previewAsked, signOut, type AppUi, type Me, type Workspace } from "./session";
 
@@ -226,6 +226,7 @@ function PreviewEnded() {
 
 /** What was pressed goes to the clipboard; where the browser refuses that, it is shown to copy by hand. */
 function copyName(said: string) {
+  tellBlock(said); // the console's "Change something" names it too
   navigator.clipboard.writeText(said).then(
     () => notifyInfo("Copied", said),
     () => notifyInfo("Copy this", said),

@@ -331,7 +331,13 @@ async def _alone(conn: AsyncConnection, at: Subject) -> list[Gap]:
     return ready.alone(at.doc, people, rehearsal=at.ctx.client.stage == "rehearsal")
 
 
-SOURCES: tuple[Source, ...] = (_roles, _managers, _connections, _alone)
+async def _screens(conn: AsyncConnection, at: Subject) -> list[Gap]:
+    from zm_api import screens  # it draws previews, which are compiled as Publish compiles
+
+    return await screens.gaps(conn, at)
+
+
+SOURCES: tuple[Source, ...] = (_roles, _managers, _connections, _alone, _screens)
 """Each reads the client's database on the connection it is given, never a second one: Publish
 holds its lock on it."""
 
@@ -761,7 +767,7 @@ async def get_checks(
     return await listed(ctx, step)
 
 
-async def _owner_name(request: Request, owner: UUID) -> str:
+async def owner_name(request: Request, owner: UUID) -> str:
     async with request.app.state.platform.engine().connect() as conn:
         name = await conn.execute(
             text("select name from platform.owners where id = :id"), {"id": owner}
@@ -790,7 +796,7 @@ async def pass_check(
     if _seen(left) != body.seen:
         raise Conflict("These problems have changed; look at them again")
     by = Pass(
-        body.reason, owner.owner_id, await _owner_name(request, owner.owner_id), datetime.now(UTC)
+        body.reason, owner.owner_id, await owner_name(request, owner.owner_id), datetime.now(UTC)
     )
     async with ctx.db.begin() as conn:
         await _keep(conn, [c.gap for c in left], by)
@@ -814,7 +820,7 @@ async def set_check(
     down = body.mode == "warn" and default_mode(rule) == "stop"
     if down and body.reason is None:
         raise UnprocessableContent("Say why this check may only warn")
-    name = await _owner_name(request, owner.owner_id)
+    name = await owner_name(request, owner.owner_id)
     async with ctx.db.begin() as conn:
         if body.mode == default_mode(rule):  # follow the default, should it change
             await conn.execute(text("delete from app.check_settings where rule = :r"), {"r": rule})

@@ -137,6 +137,7 @@ export function Dock({
   clientName,
   next,
   applying = null,
+  say = "",
   onTurn,
   actions,
 }: {
@@ -144,6 +145,8 @@ export function Dock({
   clientName: string;
   next: number;
   applying?: string | null;
+  /** What the owner wrote elsewhere for the assistant (the screen check, issue 740): it waits in the message box. */
+  say?: string;
   onTurn?: (turning: boolean) => void;
   actions?: HTMLElement | null;
 }) {
@@ -183,7 +186,7 @@ export function Dock({
     enabled: applying !== null,
   });
   const [chat, setChat] = useState<Chat>(EMPTY);
-  const [said, setSaid] = useState("");
+  const [said, setSaid] = useState(say);
   const [running, setRunning] = useState<string | null>(null); // a turn: "" thinking, else the tool it runs
   const [waiting, setWaiting] = useState(false); // its stream dropped: reading back until it ends
   const sending = useRef(false); // `running`, already set for a second click in the same render

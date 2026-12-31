@@ -119,6 +119,7 @@ First rules (since #539 every rule, its phase and what it stops by default are i
 | every brief item is `answered`, `default` or `not_needed` | error before Publish |
 | every department that owns a stage has its department page and nav item (recipe `configure.md:160`) | warning |
 | a home page with a hero; every KPI shown by some tile | warning |
+| a person looked at every screen as it is now, as each group of roles that sees it (`screens.py`, #740); one the live release draws the same isn't asked for | error |
 | every flow has business statuses, and something sets them | warning |
 | every lookup's source and every `options_from` list exists | error (#539) |
 | every connector step's connection is set in the console, and its last test worked (`connections.py`, #533) | stops Release to client (a rehearsal never calls out, C2), and a live client's Publish (#539) |

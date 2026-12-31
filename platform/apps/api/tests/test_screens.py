@@ -51,3 +51,91 @@ def test_an_unknown_screen_is_refused_with_what_there_is() -> None:
         screens.find(matrix_retail(), "step:legal_dd_checklst")
     with pytest.raises(NotFound, match="page:sites"):
         screens.find(matrix_retail(), "wat:sites")
+
+
+# --- the screen check: what a look is of ----------------------------------------------------------
+
+
+def looked(doc: dict[str, Any]) -> list[screens.Look]:
+    return screens.looks(preview.build("t", doc))
+
+
+def asked_again(change: Any) -> set[str]:
+    """The screens a look no longer covers once `change` is made to matrix-retail."""
+    before, doc = {x.key for x in looked(matrix_retail())}, matrix_retail()
+    change(doc)
+    return {x.screen.key for x in looked(doc) if x.key not in before}
+
+
+def _add_field(doc: dict[str, Any]) -> None:
+    doc["fields"]["extra"] = {"type": "text", "label": "Extra check"}
+    doc["forms"]["legal_dd_checklist"]["sections"][0]["rows"].append([{"field": "extra"}])
+
+
+def test_a_new_field_asks_again_only_for_the_screens_that_show_it() -> None:
+    assert asked_again(_add_field) == {"step:legal_dd_checklist"}
+
+
+@pytest.mark.parametrize(
+    ("change", "again"),
+    [
+        (lambda d: d["kpis"][0].update(label="Opened"), {"page:home"}),
+        (lambda d: d["apps"]["nav"][1].update(label="All sites"), {"page:sites"}),
+        (lambda d: d["fields"]["dd_oc_cc"].update(label="OC"), {"step:legal_dd_checklist"}),
+        # nothing a person sees on a screen
+        (lambda d: d["flows"][0]["stages"][0]["tasks"][1].update(sla={"due": "P9D"}), set()),
+        (lambda d: d["org"].setdefault("roles", []).append({"key": "cfo", "name": "CFO"}), set()),
+        (lambda d: d["brief"]["items"].clear(), set()),
+    ],
+)
+def test_a_change_elsewhere_undoes_no_look(change: Any, again: set[str]) -> None:
+    assert asked_again(change) == again
+
+
+def test_a_look_holds_whatever_order_and_process_it_is_computed_in() -> None:
+    assert [x.key for x in looked(matrix_retail())] == [x.key for x in looked(matrix_retail())]
+
+
+def test_a_page_is_looked_at_once_for_each_group_that_sees_the_same() -> None:
+    doc = matrix_retail()
+    [home] = [x for x in looked(doc) if x.screen.key == "page:home"]
+    assert len(home.roles) == len(preview.people_of(preview.build("t", doc).workflow))
+    kpi = next(
+        n["kpi"]
+        for refs in doc["apps"]["pages"][0]["regions"].values()
+        for ref in refs
+        for n in (ref.get("props") or {}).get("tiles", [])
+        if n["kind"] == "kpi"
+    )
+    next(k for k in doc["kpis"] if k["key"] == kpi)["visible_to"] = ["legal"]
+    two = [x for x in looked(doc) if x.screen.key == "page:home"]
+    assert len(two) == 2 and {"legal:1", "legal:2"} in [set(x.members) for x in two]
+    assert all(x.as_ in x.members for x in two)
+
+
+def test_a_role_that_cant_see_a_page_isnt_in_its_group() -> None:
+    found = {x.screen.key: x for x in looked(matrix_retail())}
+    assert not any(m.startswith("design") for m in found["page:legal"].members)
+    assert found["step:legal_dd_checklist"].members == ("legal:1",)  # who fills it in
+
+
+@pytest.mark.parametrize("template", load_templates(), ids=lambda t: t.key)
+def test_every_screen_of_a_template_is_looked_at_by_somebody(template: Any) -> None:
+    release = preview.build("t", copy.deepcopy(template.workflow))
+    assert {x.screen.key for x in screens.looks(release)} == {
+        s.key for s in screens.screens(release.workflow)
+    }
+
+
+def test_the_assistant_gets_one_departments_screens_at_a_time() -> None:
+    doc = preview.build("t", matrix_retail()).workflow
+    seen = [
+        screens.Seen(x, "looked at" if x.screen.department is None else "not yet")
+        for x in looked(matrix_retail())
+    ]
+    found = screens.to_ask(doc, seen, "the-client", "https://console.example/")
+    assert found["department"] == "Business development" and found["left"] < found["of"]
+    assert found["ask"][0]["link"].startswith(
+        "https://console.example/clients/the-client/preview?open=page%3Abd&as=bd%3A1"
+    )
+    assert not any("Legal" in x["name"] for x in found["ask"])

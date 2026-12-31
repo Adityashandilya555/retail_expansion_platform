@@ -3750,6 +3750,32 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/owner/clients/{client_id}/draft/screens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Screens
+         * @description Every screen of the draft, once for each group of roles that sees the same, with who looked
+         *     at it as it is now; 422 while the draft can't be drawn.
+         */
+        get: operations["get_screens_owner_clients__client_id__draft_screens_get"];
+        put?: never;
+        /**
+         * Look
+         * @description Looks right, pressed by the owner on this screen as they saw it (`digest`); 409 when it has
+         *     changed since.
+         */
+        post: operations["look_owner_clients__client_id__draft_screens_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/owner/clients/{client_id}/draft/theme": {
         parameters: {
             query?: never;
@@ -8452,6 +8478,13 @@ export interface components {
             /** Workspace Code */
             workspace_code: string;
         };
+        /** LookIn */
+        LookIn: {
+            /** Digest */
+            digest: string;
+            /** Screen */
+            screen: string;
+        };
         /** MailOut */
         MailOut: {
             /**
@@ -10464,6 +10497,54 @@ export interface components {
             by: string;
             /** By Name */
             by_name: string;
+        };
+        /** ScreenOut */
+        ScreenOut: {
+            /**
+             * As
+             * @description The persona to look at it as.
+             */
+            as: string;
+            /** At */
+            at: string | null;
+            /**
+             * By
+             * @description Who looked at it as it is now, and when.
+             */
+            by: string | null;
+            /**
+             * Department
+             * @description Its department's name; null for a screen of everyone's.
+             */
+            department: string | null;
+            /**
+             * Digest
+             * @description What it draws now: sent back with a look.
+             */
+            digest: string;
+            /**
+             * Members
+             * @description Everyone who sees it just so, as `as`.
+             */
+            members: string[];
+            /** Name */
+            name: string;
+            /**
+             * Roles
+             * @description And by name.
+             */
+            roles: string[];
+            /**
+             * Screen
+             * @description Its key, as the preview's `open` takes it.
+             */
+            screen: string;
+            /**
+             * State
+             * @description `as published`: the live release draws the same, so nobody is asked.
+             * @enum {string}
+             */
+            state: "looked at" | "changed since" | "not yet" | "as published";
         };
         /** SearchOut */
         SearchOut: {
@@ -18571,6 +18652,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OrgMovesOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_screens_owner_clients__client_id__draft_screens_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScreenOut"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    look_owner_clients__client_id__draft_screens_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LookIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScreenOut"][];
                 };
             };
             /** @description Problem details (RFC 9457) */

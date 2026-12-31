@@ -3,14 +3,16 @@
 // before the old one ends and handed to the frame, as long as this view is open and its owner signed in. The token can't
 // renew itself. Each side takes a message only from the other's address and window (apps/web livePreview.ts).
 import { Anchor, Box, Group, SegmentedControl, Stack, Text } from "@mantine/core";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
 import { onWeb, personaAs } from "./Preview";
 import { DEVICES, type Device } from "./PreviewGrid";
+import { ScreenBar } from "./Screens";
 import { api } from "./session";
 
 const TOKEN_MESSAGE = "zm:preview-token";
 const ENDED_MESSAGE = "zm:preview-ended";
+const BLOCK_MESSAGE = "zm:preview-block";
 const EARLY_S = 120; // a new token this long before the old one ends
 const AGAIN_MS = 5000; // after one that couldn't be had
 
@@ -19,8 +21,11 @@ type Width = "fit" | Device;
 /** `/clients/:id/preview?open=<screen>&as=<persona>`: what the assistant's `preview_link` gives. */
 export function LivePreview() {
   const { id = "" } = useParams();
-  const [params] = useSearchParams();
-  const [asked] = useState(() => ({ open: params.get("open"), as: params.get("as") }));
+  const [params, setParams] = useSearchParams();
+  // the screen of the link, then each the screen check goes on to: the address says which, so a reload keeps it
+  const [open, as] = [params.get("open"), params.get("as")];
+  const asked = useMemo(() => ({ open, as }), [open, as]);
+  const [block, setBlock] = useState<string | null>(null); // the one last pressed under "Show block names"
   const [src, setSrc] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [width, setWidth] = useState<Width>("fit");
@@ -42,7 +47,7 @@ export function LivePreview() {
   useEffect(() => {
     let open = true;
     let asking = false;
-    let started = false;
+    let started = false; // another screen starts another frame, with a token of its own
     let timer: ReturnType<typeof setTimeout> | undefined;
     async function renew() {
       if (asking) return;
@@ -87,7 +92,9 @@ export function LivePreview() {
   useEffect(() => {
     function hear(e: MessageEvent<unknown>) {
       if (e.origin !== new URL(onWeb("/")).origin || e.source !== frame.current?.contentWindow) return;
-      if ((e.data as { type?: unknown } | null)?.type === ENDED_MESSAGE) renewNow.current();
+      const { type, said } = (e.data ?? {}) as { type?: unknown; said?: unknown };
+      if (type === ENDED_MESSAGE) renewNow.current();
+      if (type === BLOCK_MESSAGE && typeof said === "string") setBlock(said.slice(0, 300));
     }
     window.addEventListener("message", hear);
     return () => window.removeEventListener("message", hear);
@@ -122,6 +129,16 @@ export function LivePreview() {
           ]}
         />
       </Group>
+      <ScreenBar
+        clientId={id}
+        open={open}
+        as={as}
+        block={block}
+        onGo={(next) => {
+          setBlock(null);
+          setParams({ open: next.screen, as: next.as });
+        }}
+      />
       <Box ref={room} flex={1} mih={0} style={{ overflow: "hidden", display: "flex", justifyContent: "center" }}>
         {src ? (
           <Box w={drawn * scale} h={h}>
