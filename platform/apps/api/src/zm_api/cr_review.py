@@ -21,6 +21,9 @@ What we answer is what happens (issue 700): nothing of a request goes live befor
   or take them out (`POST …/take-out`, which leaves it in review).
 - An approved request whose last edit is undone goes back to `in_review` (`reopen_undone`).
 
+An answer also shuts the request in the client's vault, under the draft's lock
+(`drafts.answer_request`), so an edit the agent is still making for it is refused.
+
 Requests are in the control plane and edits in the client's vault, so the draft always comes first
 and the status after it: pressing again after a crash finds the edits gone and finishes.
 """
@@ -29,7 +32,8 @@ import copy
 import json
 import logging
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Annotated, Any, Literal
@@ -59,7 +63,6 @@ log = logging.getLogger("zm_api")
 Doc = dict[str, Any]
 Patch = list[Doc]
 OPEN = ("submitted", "in_review")  # a request still waiting for a decision
-NO_CHANGES = "Apply the request with the agent first: no edit in the draft is linked to it"
 DECIDED = "This request is already {status}"
 FLOW = "change_flow"
 OPEN_REQUESTS = "open_requests"  # Problem.code of a Publish with undecided requests in the draft
@@ -572,6 +575,7 @@ async def reopen_undone(ctx: ClientContext, platform: AsyncEngine) -> list[str]:
                 edits = await standing(vault)
             undone = [cr for cr in approved if cr not in edits]
             if undone:
+                await drafts.reopen_requests(ctx, undone)
                 await conn.execute(
                     text(
                         "update platform.change_requests set status = 'in_review',"
@@ -746,6 +750,7 @@ async def apply(change_request_id: UUID, owner: OwnerCtx, request: Request) -> R
                 raise Conflict(str(e)) from None
             return found.payload["patch"]
 
+        await drafts.reopen_requests(ctx, [change_request_id])  # an answer that broke half way
         # if the status can't be stored after this, the edit stays, linked and undoable
         done = await drafts.apply_change(
             ctx,
@@ -767,10 +772,11 @@ async def apply(change_request_id: UUID, owner: OwnerCtx, request: Request) -> R
         return await _one(conn, change_request_id)
 
 
-async def _take_out(ctx: ClientContext, owner: OwnerCtx, cr: UUID, otherwise: str) -> None:
-    """Undo the request's edits; the 409 of one that can't be, with what that means here."""
+@contextmanager
+def _in_the_way(otherwise: str) -> Iterator[None]:
+    """The 409 of an edit that can't be undone, with what that means here."""
     try:
-        await drafts.undo_request(ctx, owner.owner_id, cr)
+        yield
     except Conflict as e:
         raise Conflict(f"{otherwise}. {e.detail}", code=EDITS_STAY) from None
 
@@ -786,7 +792,8 @@ async def take_out(change_request_id: UUID, owner: OwnerCtx, request: Request) -
         ctx = await _context(request, found.client_id)
         if ctx is None:
             raise Conflict("This client isn't ready")
-        await _take_out(ctx, owner, change_request_id, "Nothing was taken out")
+        with _in_the_way("Nothing was taken out"):
+            await drafts.undo_request(ctx, owner.owner_id, change_request_id)
         return found
 
 
@@ -811,12 +818,15 @@ async def _decide(
         if found.status not in allowed:
             raise Conflict(DECIDED.format(status=found.status))
         ctx = await _context(request, found.client_id)
-        edits = 0 if ctx is None else await linked_changes(ctx, change_request_id)
-        if to == "approved" and (ctx is None or not edits):
-            raise Conflict(NO_CHANGES)
-        if to == "rejected" and ctx is not None and edits and not keep_edits:
-            await _take_out(ctx, owner, change_request_id, "Nothing was rejected")
-            edits = 0
+        if ctx is None and to == "approved":
+            raise Conflict(drafts.NO_CHANGES)
+        edits = 0
+        if ctx is not None and to == "approved":
+            await drafts.answer_request(ctx, owner.owner_id, change_request_id, "approve")
+        elif ctx is not None:
+            how: Literal["keep", "reject"] = "keep" if keep_edits else "reject"
+            with _in_the_way("Nothing was rejected"):
+                edits = await drafts.answer_request(ctx, owner.owner_id, change_request_id, how)
         await conn.execute(
             text(
                 "update platform.change_requests set status = cast(:to as"

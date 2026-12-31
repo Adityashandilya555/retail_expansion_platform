@@ -570,6 +570,8 @@ async def apply_change(
         doc = await _draft(conn, lock=True)
         if draft_sha256 is not None and (await read(conn))[1] != draft_sha256:
             raise Conflict(STALE)
+        if change_request_id is not None and await _decided(conn, change_request_id):
+            raise Conflict(ANSWERED)
         return await _change(
             conn,
             doc,
@@ -821,26 +823,88 @@ async def undo(
         return await _take_back(conn, author, doc, row, conversation_id)
 
 
+NO_CHANGES = "Apply the request with the agent first: no edit in the draft is linked to it"
+ANSWERED = (
+    "The owner has just answered this change request, so nothing more goes in the draft for it."
+    " Stop applying it"
+)
+
+
+async def _decided(conn: AsyncConnection, change_request_id: UUID) -> bool:
+    found = await conn.execute(
+        text("select 1 from app.decided_requests where change_request_id = :cr"),
+        {"cr": change_request_id},
+    )
+    return found.first() is not None
+
+
 async def undo_request(ctx: ClientContext, author: UUID, change_request_id: UUID) -> int:
     """Take a change request's edits back out of the draft, newest first, as `undo` does each: all
     of them, or none with its 409 (issue 700). How many; 0 when none still stands, so a repeat
     after a crash is safe."""
-    taken = 0
     async with ctx.db.begin() as conn:
-        while True:
-            doc = await _draft(conn, lock=True)
-            found = await conn.execute(
-                text(
-                    f"select {_LOGGED} from app.draft_changes c"
-                    f" where change_request_id = :cr and {_STANDS} order by id desc limit 1"
-                ),
-                {"cr": change_request_id},
-            )
-            row = found.mappings().one_or_none()
-            if row is None:
-                return taken
-            await _take_back(conn, author, doc, row, None)
-            taken += 1
+        return await _undo_request(conn, author, change_request_id)
+
+
+async def answer_request(
+    ctx: ClientContext,
+    author: UUID,
+    change_request_id: UUID,
+    answer: Literal["approve", "reject", "keep"],
+) -> int:
+    """The draft's part of an owner's answer to a change request, under the draft's lock: a reject
+    takes its edits out first, `keep` rejects it and leaves them, and an approval needs one (409).
+    From then on no edit is made for it, not even by a turn of the agent already running. How many
+    of its edits stand."""
+    async with ctx.db.begin() as conn:
+        await _draft(conn, lock=True)
+        if answer == "reject":
+            await _undo_request(conn, author, change_request_id)
+        left = len(await _standing_of(conn, change_request_id))
+        if answer == "approve" and not left:
+            raise Conflict(NO_CHANGES)
+        await conn.execute(
+            text(
+                "insert into app.decided_requests (change_request_id) values (:cr)"
+                " on conflict do nothing"
+            ),
+            {"cr": change_request_id},
+        )
+        return left
+
+
+async def reopen_requests(ctx: ClientContext, change_request_ids: Sequence[UUID]) -> None:
+    """Requests in review again: edits may be made for them."""
+    async with ctx.db.begin() as conn:
+        await conn.execute(
+            text("delete from app.decided_requests where change_request_id = any(:ids)"),
+            {"ids": list(change_request_ids)},
+        )
+
+
+async def _standing_of(
+    conn: AsyncConnection, change_request_id: UUID
+) -> Sequence[Mapping[str, Any]]:
+    """The request's edits in the draft (not undone), newest first."""
+    found = await conn.execute(
+        text(
+            f"select {_LOGGED} from app.draft_changes c"
+            f" where change_request_id = :cr and {_STANDS} order by id desc"
+        ),
+        {"cr": change_request_id},
+    )
+    return found.mappings().all()
+
+
+async def _undo_request(conn: AsyncConnection, author: UUID, change_request_id: UUID) -> int:
+    taken = 0
+    while True:
+        doc = await _draft(conn, lock=True)
+        rows = await _standing_of(conn, change_request_id)  # read again: each undo is a new draft
+        if not rows:
+            return taken
+        await _take_back(conn, author, doc, rows[0], None)
+        taken += 1
 
 
 async def _take_back(

@@ -20,7 +20,7 @@ from alembic.config import Config
 from fastapi.testclient import TestClient
 
 from zm_api import cr_review, drafts
-from zm_api.errors import ServiceUnavailable
+from zm_api.errors import Conflict, ServiceUnavailable
 from zm_api.main import create_app
 from zm_api.releases import cache_clear, seed_draft
 
@@ -661,14 +661,14 @@ def test_a_crash_between_the_draft_and_the_status_is_finished_by_pressing_again(
     before = draft_of(world)
     cr = world.request(STATE_AND_DISTRICT)
     apply_with_agent(world, cr)
-    undo = drafts.undo_request
+    answer = drafts.answer_request
 
     async def then_dies(*args: Any) -> int:
-        await undo(*args)
+        await answer(*args)
         raise ServiceUnavailable("the control plane went away")
 
     with monkeypatch.context() as broken:
-        broken.setattr(drafts, "undo_request", then_dies)
+        broken.setattr(drafts, "answer_request", then_dies)
         assert world.review(cr, "reject", note="No").status_code == 503
     assert draft_of(world) == before and detail_of(world, cr)["status"] == "in_review"
     assert world.review(cr, "reject", note="No").status_code == 200
@@ -715,6 +715,40 @@ def test_a_request_rejected_before_this_is_listed_once_and_nothing_is_undone(
     assert waiting(world) == {"open": [], "rejected": []}
     mine = world.http.get(f"/app/admin/change-requests/{cr}", headers=world.as_admin()).json()
     assert (mine["status"], mine["edits_kept"]) == ("rejected", True)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("answer", ["reject", "keep", "approve"])
+def test_an_edit_the_agent_still_makes_after_the_answer_is_refused(
+    world: World, answer: str
+) -> None:
+    """Greptile on issue 700's PR: a turn asks for the request's status once, as it starts."""
+    assert world.publish() == 1
+    cr = world.request(STATE_AND_DISTRICT)
+    apply_with_agent(world, cr)
+
+    async def late() -> None:
+        async with Stack() as stack:
+            ctx = await stack.ctx(world.slug)
+            await drafts.apply_change(
+                ctx, world.owner, "update_field", RELABEL, "Late", change_request_id=uuid.UUID(cr)
+            )
+
+    if answer == "approve":
+        assert world.review(cr, "approve").status_code == 200
+    else:
+        done = world.review(cr, "reject", note="No", keep_edits=answer == "keep")
+        assert done.status_code == 200, done.text
+    before = draft_of(world)
+    with pytest.raises(Conflict, match="has just answered"):
+        asyncio.run(late())
+    assert draft_of(world) == before
+    if answer == "approve":  # back in review, it takes edits again
+        for _ in range(3):
+            undo_newest(world)
+        assert shipped(world, cr) == ("in_review", None)
+        apply_with_agent(world, cr)
+        asyncio.run(late())
 
 
 @pytest.mark.integration

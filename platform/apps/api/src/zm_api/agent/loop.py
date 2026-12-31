@@ -829,6 +829,7 @@ async def start_conversation(
     # the request goes in_review only if the conversation is stored too
     async with request.app.state.platform.engine().begin() as conn:
         kept = await cr_review.start_review(conn, ctx.client.id, body.change_request_id)
+        await drafts.reopen_requests(ctx, [body.change_request_id])  # an answer that broke half way
         return ConversationOut(**await _create(ctx, owner.owner_id, body.mode, kept))
 
 
