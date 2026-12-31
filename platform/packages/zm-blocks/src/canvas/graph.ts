@@ -4,7 +4,7 @@ export type Performer = { department?: string; level?: number; or_above?: boolea
 type Approver = { department?: string; level?: number; or_above?: boolean; region_from?: string; relative?: string; up?: number; from_field?: string; manager_of?: string; rule?: string; role?: string };
 /** What a step that ends its stage as rejected does to the stage's other open steps (issue 552). */
 type Others = { others?: keyof typeof OTHERS | null };
-const OTHERS = { stop: "They stop", finish: "They finish their open steps first" };
+const OTHERS = { stop: "they stop", finish: "they finish their open steps first" };
 type Outcome = { id: string; label: string; to?: string; comment_required?: boolean } & Others;
 type Jump = { to: string };
 export type Step = {
@@ -15,8 +15,8 @@ export type Step = {
   show?: string[];
   outcomes?: Outcome[];
   route?: ({ to: string; label: string; outcome?: string | null } & Others)[];
-  approval?: { chain: { approver: Approver; name?: string | null; form?: string | null }[]; send_back_to?: string | string[] | null; on_reject?: string | Jump } & Others;
-  sla?: { due?: string | { field: string }; on_breach?: { to?: string } & Others };
+  approval?: { chain: { approver: Approver; name?: string | null; form?: string | null; sla?: Step["sla"] }[]; send_back_to?: string | string[] | null; on_reject?: string | Jump; sla?: Step["sla"] } & Others;
+  sla?: { due?: string | { field: string }; on_breach?: { to?: string } & Others } | null;
   skip_if?: unknown;
   /** Steps whose doers may not do this one (issue 504). */
   not_done_by?: string[];
@@ -165,16 +165,19 @@ export const period = (iso: string) => {
 };
 const system = (s: Step) => !s.performer && !s.approval;
 
+/** A route's label, after its button's when it is tried once that is chosen. */
+const routeLabel = (s: Step, r: NonNullable<Step["route"]>[number]) => {
+  const button = s.outcomes?.find((o) => o.id === r.outcome);
+  return button ? `${button.label}, ${r.label}` : r.label;
+};
+
 /** Where a step may go other than the next one: the target's id and the words on the line. */
 function jumps(s: Step): { to: string; label: string }[] {
   const to = (j: string | Jump | null | undefined, label: string) => (j && typeof j === "object" ? [{ to: j.to, label }] : []);
   const back = s.approval?.send_back_to;
   return [
     ...(s.outcomes ?? []).flatMap((o) => (o.to ? [{ to: o.to, label: o.label }] : [])),
-    ...(s.route ?? []).map((r) => {
-      const button = s.outcomes?.find((o) => o.id === r.outcome); // it is tried once this button is chosen
-      return { to: r.to, label: button ? `${button.label}, ${r.label}` : r.label };
-    }),
+    ...(s.route ?? []).map((r) => ({ to: r.to, label: routeLabel(s, r) })),
     ...(back ? [back].flat() : []).map((id) => ({ to: id, label: "Send back" })),
     ...to(s.approval?.on_reject, "Reject"),
     ...(s.sla?.on_breach?.to ? [{ to: s.sla.on_breach.to, label: "If late" }] : []),
@@ -190,7 +193,9 @@ export function describeStep(wf: Workflow, flow: Flow, s: Step): Row[] {
     id === "@reject" ? "rejects the case" : id === "@close" ? "closes the case" : id === "@end" ? "ends the stage" : id === "@reject_stage" ? "ends the stage as rejected" : `goes to “${flow.stages.flatMap((x) => steps(x.tasks)).find((x) => x.id === id)?.name ?? id}”`;
   const due = s.sla?.due;
   // shortcut: a shared sub-flow it waits for is shown by its key, until a step names one often
-  const others = [...(s.outcomes ?? []), ...(s.route ?? []), s.approval, s.sla?.on_breach].find((x) => x?.others)?.others;
+  const late = [s.sla, s.approval?.sla, ...(s.approval?.chain ?? []).map((a) => a.sla)].map((sla, i) => ({ label: i ? "If its approval is late" : "If late", others: sla?.on_breach?.others }));
+  const ends = [...(s.outcomes ?? []), ...(s.route ?? []).map((r) => ({ label: routeLabel(s, r), others: r.others })), { label: "Reject", others: s.approval?.others }, ...late];
+  const others = [...new Set(ends.flatMap((x) => (x.others ? [`${x.label}: ${OTHERS[x.others]}`] : [])))];
   const waits = s.after?.length ? waitedFor(s.after) : undefined;
   return rows([
     ["Starts after", waits && startsAfter(flow, waits)],
@@ -206,7 +211,7 @@ export function describeStep(wf: Workflow, flow: Flow, s: Step): Row[] {
     ["Sees", labels(wf, s.show ?? [])],
     ["Choices", (s.outcomes ?? []).map((o) => o.label + (o.to ? `: ${name(o.to)}` : "") + (o.comment_required ? " (comment needed)" : "")).join("\n")],
     ["Can also go", jumps(s).slice((s.outcomes ?? []).filter((o) => o.to).length).map((j) => `${j.label}: ${name(j.to)}`).join("\n")],
-    ["Other teams then", !!others && OTHERS[others]],
+    ["Other teams then", others.join("\n")],
     ["Due", due && (typeof due === "string" ? `In ${period(due)}` : `By “${fieldName(wf, due.field)}”`)],
     ["Skipped", !!s.skip_if && "When its condition is met"],
     ["Holds its stage", s.holds_stage === false && `No. When the stage ends, ${AT_STAGE_END[s.at_stage_end ?? "stay_open"]}`],

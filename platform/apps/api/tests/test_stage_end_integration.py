@@ -45,8 +45,8 @@ def workflow(others: str) -> dict[str, Any]:
     return doc
 
 
-def begin(world: World, others: str) -> str:
-    doc = json.dumps(workflow(others))
+def begin(world: World, says: str | dict[str, Any]) -> str:
+    doc = json.dumps(workflow(says) if isinstance(says, str) else says)
     vault_sql("qsr", "update app.drafts set workflow = %s::jsonb", doc)
     world.call("owner", "POST", "/publish", json={})
     code = world.start()
@@ -108,6 +108,23 @@ def test_the_others_stop(world: World) -> None:
     assert eventually(lambda: world.names(code) == ["Hand Over"]), world.names(code)
     assert state(world, code) == "rejected"
     assert rejections(world, code) == {"Title": ("Title not clear", "Two owners")}
+
+
+def test_a_release_that_doesnt_say_what_the_others_do_keeps_its_history(world: World) -> None:
+    """As every release before issue 552: the decision is there, without a `rejected` line."""
+    doc = workflow("stop")
+    [draw] = doc["flows"][0]["stages"][0]["tasks"][0]["lanes"][2]
+    chain = [{"approver": {"department": "bd", "level": 1}}]
+    draw["approval"] = {"chain": chain, "allow_self": True, "on_reject": "end_stage"}
+    assert validate(doc) == []
+    code = begin(world, doc)
+    no(world, code, "Draw")
+    [approve] = [n for n in world.names(code) if "Draw" in n]
+    no(world, code, approve, outcome="reject", comment="Too small")
+    assert eventually(lambda: world.names(code) == ["Hand Over"]), world.names(code)
+    assert state(world, code) == "rejected" and rejections(world, code) == {}
+    said = [(d["outcome"], d["comment"]) for d in world.detail(code)["history"]]
+    assert ("reject", "Too small") in said
 
 
 def test_a_rejection_needs_its_reason(world: World) -> None:

@@ -846,7 +846,9 @@ def title(
     return {
         "task_assigned": f"New task: {name} ({code})",
         "approved": f"{code} was approved",
-        "rejected": f"{code} was rejected",
+        "rejected": f"{code}: {stage} was rejected"
+        if (event["payload"] or {}).get("only_stage")
+        else f"{code} was rejected",
         "sent_back": f"{code} was sent back",
         "stage_started": f"{code}: {stage} started",
         "stage_completed": f"{code}: {stage} completed",

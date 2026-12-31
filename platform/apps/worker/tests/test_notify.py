@@ -990,6 +990,18 @@ def test_a_notice_never_names_a_holder_who_is_a_restricted_fields_value() -> Non
     assert notify.title(wf, case, asked, CFO) == "Help asked: Check (T-001)"
 
 
+def test_a_rejected_stage_is_named_as_the_case_goes_on() -> None:
+    """Issue 552: "T-001 was rejected" is for the whole case."""
+    wf = workflow()
+    first = wf["flows"][0]["stages"][0]
+    event = {"kind": "rejected", "task_key": "check", "payload": {"outcome": "no"}}
+    event["stage"] = first["key"]
+    case = {"code": "T-001", "flow_key": "f"}
+    assert notify.title(wf, case, event) == "T-001 was rejected"
+    event["payload"]["only_stage"] = True
+    assert notify.title(wf, case, event) == f"T-001: {first['name']} was rejected"
+
+
 def test_nor_an_approver_a_restricted_field_decides() -> None:
     wf = workflow()
     wf["fields"]["who"] = {"type": "user", "label": "Who"}

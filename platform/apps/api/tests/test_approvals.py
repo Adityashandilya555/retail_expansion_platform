@@ -159,6 +159,20 @@ def test_which_decisions_reject_the_whole_case() -> None:
     assert not approvals.rejects_case(qsr(on_reject="end_stage"), L2, "reject")
 
 
+def test_a_stages_rejection_counts_where_its_release_says_what_the_others_do() -> None:
+    """Issue 552: a case on an older release keeps the history it had."""
+    old, new = qsr(on_reject="end_stage"), qsr(on_reject="end_stage", others="stop")
+    assert not approvals.rejects(old, L2, "reject")
+    assert approvals.rejects(new, L2, "reject") and not approvals.rejects(new, L2, "approve")
+    assert approvals.rejects(qsr(), L2, "reject")
+    button = with_failed(to="@reject_stage")
+    assert approvals.rejects(button, "qsr_site_signoff", "failed")
+    assert approvals.rejects_stage(old, L2, "reject")
+    assert approvals.rejects_stage(button, "qsr_site_signoff", "failed")
+    assert not approvals.rejects_stage(with_failed(to="@reject"), "qsr_site_signoff", "failed")
+    assert not approvals.rejects_stage(qsr(), L2, "reject")
+
+
 def test_labels() -> None:
     wf = qsr(
         send_back_to=["qsr_licences", "qsr_dd"], reject_reasons=[{"id": "t", "label": "Title"}]

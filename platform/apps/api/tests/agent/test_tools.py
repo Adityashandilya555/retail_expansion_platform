@@ -7284,8 +7284,15 @@ def test_a_watch_says_what_the_others_do(held: SimpleNamespace) -> None:
     assert watch["then"] == {"end_stage": True, "others": "stop"}
     where = {k: v for k, v in _exit_args("stage").items() if k in ("flow", "stage", "key")}
     assert call(held, "update_watch", sent("update_watch", where | {"others": "finish"}))["ok"]
-    [watch] = [w for w in stage(held.doc, "pe_budget")["watch"] if w["key"] == "civil_gone"]
-    assert watch["then"] == {"end_stage": True, "others": "finish"}
+    # sent again with its end only: the choice stays; one that ends the case has none
+    for ends, then in (
+        ("stage", {"end_stage": True, "others": "finish"}),
+        ("case", {"close_case": True}),
+        ("stage", {"end_stage": True}),
+    ):
+        assert call(held, "update_watch", sent("update_watch", where | {"ends": ends}))["ok"]
+        [watch] = [w for w in stage(held.doc, "pe_budget")["watch"] if w["key"] == "civil_gone"]
+        assert watch["then"] == then
 
 
 def test_a_flow_watch_that_ends_things_is_invalid(held: SimpleNamespace) -> None:

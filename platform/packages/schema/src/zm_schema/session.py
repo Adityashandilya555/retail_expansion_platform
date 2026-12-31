@@ -381,7 +381,10 @@ class _Around:
         self.stages = {s.key: s for s in flat_stage_models(wf, flow)}
         sets = _Sets(wf)
         self.beside = {
-            x.step: x for s in self.stages.values() for x in stage_enders(wf, s) if x.step
+            x.step: x
+            for s in self.stages.values()
+            for x in stage_enders(wf, s, flow.broadcasts)
+            if x.step
         }
         self.graphs = {k: _Graph(s.tasks, [], sets) for k, s in self.stages.items()}
         self.into: dict[str, dict[Node, list[tuple[Node, Guard | None]]]] = {}

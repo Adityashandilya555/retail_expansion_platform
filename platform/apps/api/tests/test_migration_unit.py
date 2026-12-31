@@ -308,6 +308,24 @@ def test_a_case_parked_at_a_rule_step_moves_or_is_listed() -> None:
     assert gone.blocks == [("later", "moves once it is past Pick the approver")]
 
 
+@pytest.mark.parametrize("at", ["paid", "paid__or"])
+def test_a_wait_that_is_built_in_another_way_isnt_called_gone(at: str) -> None:
+    """Issue 552: `others: finish` puts a plain wait behind a gateway, both ways of the move."""
+
+    class Waiting(FakeOperaton):
+        async def activity_instances(self, instance: str) -> dict[str, Any]:
+            if instance == "p1":
+                return await super().activity_instances(instance)
+            return tree(act(at, "intermediateMessageCatch", "Token paid"))
+
+    doc = live(matrix_retail())
+    legal = next(s for s in doc["flows"][0]["stages"] if s["key"] == "legal")
+    legal["tasks"].append({"id": "paid", "name": "Token paid", "wait": {"event": "paid"}})
+    found = assess(Waiting(), release(2, doc))
+    assert found.problems == ["Token paid waits in another way in v2"]
+    assert assess(Waiting()).problems == ["Token paid isn't in v2"]
+
+
 def test_a_removed_step_or_stage_stops_the_case() -> None:
     assert assess(FakeOperaton(v2_task=False)).problems == ["Fill DD checklist isn't in v2"]
     stage = "Stage Legal - Due diligence isn't in v2"

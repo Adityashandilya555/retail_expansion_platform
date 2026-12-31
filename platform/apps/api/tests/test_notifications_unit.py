@@ -293,6 +293,21 @@ def test_a_route_that_ended_the_case_is_a_rejection(
     assert by_a_person == {"rejected" not in kinds}
 
 
+@pytest.mark.parametrize(("to", "stage"), [("@reject_stage", True), ("@reject", None)])
+def test_a_rejection_says_whether_only_its_stage_ended(
+    monkeypatch: pytest.MonkeyPatch, to: str, stage: bool | None
+) -> None:
+    """Issue 552: the case goes on, so its people aren't told that it was rejected."""
+    raw = copy.deepcopy(RAW)
+    outcomes = raw["flows"][0]["stages"][0]["tasks"][0]["outcomes"]
+    next(o for o in outcomes if o["id"] == "changes")["to"] = to
+    db = Db()
+    db.workflow = WorkflowV1.model_validate(raw).model_dump(mode="json")
+    commit_with(monkeypatch, db, "lc_signature", "changes")
+    [event] = [e for e in db.events.values() if e["kind"] == "rejected"]
+    assert event["payload"].get("only_stage") is stage
+
+
 def test_last_approval_emits_one_approved_event_and_earlier_steps_none(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

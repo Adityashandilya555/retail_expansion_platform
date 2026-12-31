@@ -308,13 +308,19 @@ async def record_commit(
             ends = approvals.ends_step(step, task_def_key, seen, submission_id)
     found = effects(workflow, flow_key, task_def_key, outcome, ends, route)
     stage = tasks.stage_of(workflow, task_def_key)
+    only_stage = (
+        approvals.rejects_stage(workflow, task_def_key, outcome)
+        if route is None
+        else route["to"] == "@reject_stage"
+    )
     where: dict[str, Any] = {
         "task_id": task_id,
         "task_key": task_def_key,
         "stage": stage["key"] if stage else None,
         # a route's rule decided, not the sender, so they are told too (nobody is of their own act)
         "actor": actor if route is None else None,
-        "payload": {"outcome": outcome},
+        # issue 552: the case goes on, so its people are told which stage it was
+        "payload": {"outcome": outcome} | ({"only_stage": True} if only_stage else {}),
         "at": at,
     }
     kinds = list(found.kinds)

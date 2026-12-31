@@ -18,7 +18,7 @@ from pydantic import ValidationError
 
 from zm_schema.at_once import stage_enders
 from zm_schema.errors import join
-from zm_schema.models import FieldDef, RuleCell, Stage, WorkflowV1
+from zm_schema.models import FieldDef, Flow, RuleCell, Stage, WorkflowV1
 from zm_schema.paths import paths
 from zm_schema.rules import CELL_OPS, _cell_problem
 from zm_schema.semantics import filled_before
@@ -513,7 +513,7 @@ def _stage_end_others(doc: Doc) -> Iterator[Gap]:
             for top, key, flow in holders
             for si, st in enumerate(flow.stages)
             if isinstance(st, Stage)
-            for x in stage_enders(wf, st)
+            for x in stage_enders(wf, st, flow.broadcasts if isinstance(flow, Flow) else ())
             if x.others is None
         ]
     except (ValueError, TypeError, KeyError, AttributeError, IndexError, RecursionError):

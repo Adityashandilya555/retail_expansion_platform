@@ -1377,6 +1377,19 @@ class _Reach:
         ]
 
 
+def _rejects(step: Any, node: Node, guard: Guard | None) -> bool:
+    """Whether the way out of `node` that `guard` is on, one to the stage's end, rejects it."""
+    if node[0] == "appr":
+        return True
+    if not isinstance(step, Task) or node[0] != "do":
+        return False
+    if guard is None:  # its deadline
+        return True
+    if isinstance(guard[2], int):
+        return step.route[guard[2]].to == "@reject_stage"
+    return any(f"{o.id}:otherwise" == guard[2] and o.to == "@reject_stage" for o in step.outcomes)
+
+
 class _Trip:
     """Looks for one case that starts and gets to a task's routes with `holds` true and none of
     `shut` (issue 487). A field gets one value for the whole case, whenever a form fills it; the
@@ -1637,7 +1650,7 @@ class _Trip:
                 if to != END:
                     yield from self._enter(i, to, c, had, dim)
                 elif i + 1 < len(self.walks):
-                    ended = "rejected" if node[0] == "appr" else "completed"
+                    ended = "rejected" if _rejects(step, node, g) else "completed"
                     exits = [w.when for w in u.stage.watch if w.then.exits]
                     for d in self._known(c, had, dim, self._reads((w, True) for w in exits)):
                         if not any(self._hold([(w, True)], d, had) for w in exits):

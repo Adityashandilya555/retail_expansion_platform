@@ -319,9 +319,11 @@ class Ender:
         return {None: stop, "stop": stop, "finish": finish}
 
 
-def stage_enders(doc: WorkflowV1, st: Stage) -> list[Ender]:
-    """Every way a step or a watch of `st` ends it while others may be open."""
-    items, pairs = _Pairs(doc).stage(st, "")
+def stage_enders(doc: WorkflowV1, st: Stage, broadcasts: Sequence[Broadcast] = ()) -> list[Ender]:
+    """Every way a step or a watch of `st` ends it while others may be open; `broadcasts`, those of
+    its flow, whose steps may be too."""
+    sent = [(b.step, "", Place(())) for b in broadcasts if st.key in b.stages]
+    items, pairs = _Pairs(doc).stage(st, "", sent)
     open_with: dict[int, list[Any]] = {}
     for (a, _, _), (b, _, _) in pairs:
         open_with.setdefault(id(a), []).append(b)
@@ -332,7 +334,7 @@ def stage_enders(doc: WorkflowV1, st: Stage) -> list[Ender]:
     def who(steps: Sequence[Any]) -> str:
         teams: dict[str, list[str]] = {}
         for x in steps:
-            if not isinstance(x, Task):  # nobody does it
+            if not isinstance(x, Task) or _side(x):  # nobody does it, or it goes on whatever ends
                 continue
             by = x.performer
             team = departments.get(getattr(by, "department", None) or "")
@@ -351,7 +353,7 @@ def stage_enders(doc: WorkflowV1, st: Stage) -> list[Ender]:
                 for at, says, ends in ends_stage(item)
                 if ends
             ]
-    busy = who([x for x, _, _ in items if id(x) in open_with])
+    busy = who([x for x, _, _ in items])  # a watch is no step: whatever is open is beside it
     for i, w in enumerate(st.watch):
         if w.then.end_stage and busy:
             at = join("watch", i, "then.others")

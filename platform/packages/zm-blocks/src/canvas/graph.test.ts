@@ -135,7 +135,7 @@ it("names the button a route follows", () => {
 });
 
 // issue 552
-it.each([["stop", "They stop"], ["finish", "They finish their open steps first"], [undefined, undefined]])("says what a rejected stage does to the others: %s", (others, said) => {
+it.each([["stop", "No: they stop"], ["finish", "No: they finish their open steps first"], [undefined, undefined]])("says what a rejected stage does to the others: %s", (others, said) => {
   const ask = { id: "ask", name: "Ask", performer: by, outcomes: [{ id: "yes", label: "Yes" }, { id: "no", label: "No", to: "@reject_stage", others }] };
   const wf = read(edit(TASKS, [ask, ...tasks]));
   const [flow] = wf.flows;
@@ -144,6 +144,16 @@ it.each([["stop", "They stop"], ["finish", "They finish their open steps first"]
   const rows = Object.fromEntries(describeStep(wf, flow, step));
   expect(rows.Choices).toBe("Yes\nNo: ends the stage as rejected");
   expect(rows["Other teams then"]).toBe(said);
+});
+
+it("says it for each way the step may end the stage", () => {
+  const no = { to: "@reject_stage" };
+  const ask = { id: "ask", name: "Ask", performer: by, outcomes: [{ id: "yes", label: "Yes" }, { id: "no", label: "No", ...no, others: "finish" }, { id: "never", label: "Never", ...no, others: "stop" }], route: [{ when: { field: "rent", op: "gt", value: 5 }, ...no, label: "Too dear", outcome: "yes", others: "stop" }], sla: { due: "P1D", on_breach: { after: "P1D", do: "end_stage", others: "finish" } } };
+  const wf = read(edit(TASKS, [ask, ...tasks]));
+  const [flow] = wf.flows;
+  const step = steps(flow?.stages[0]?.tasks ?? []).find((s) => s.id === "ask");
+  if (!flow || !step) throw new Error("no step");
+  expect(Object.fromEntries(describeStep(wf, flow, step))["Other teams then"]).toBe("No: they finish their open steps first\nNever: they stop\nYes, Too dear: they stop\nIf late: they finish their open steps first");
 });
 
 describe("diff", () => {

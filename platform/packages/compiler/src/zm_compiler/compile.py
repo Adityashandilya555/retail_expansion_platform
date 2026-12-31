@@ -1455,9 +1455,10 @@ class _Compiler:
         self.undone = {c.undoes for c in stage.cleanup if c.undoes}
         self.finished = [(m, "true") for m in _marks(stage) if m == f"zm_did__{stage.key}"][:1]
         done = [("start", set_var(f"{stage.key}_result", "completed"))] if self.results else []
-        if self.noes:
-            result = f"{self.ending()} ? 'rejected' : 'completed'"
-            done = [("start", f"${{execution.setVariable('{stage.key}_result', {result})}}")]
+        if self.noes:  # as it ends: a step a watch or a broadcast opened may say no after `done`
+            done = [("start", set_var(f"{stage.key}_result", "completed"))]
+            rejected = f"execution.setVariable('{stage.key}_result', 'rejected')"
+            p.ends = [f"${{{self.ending()} ? {rejected} : null}}"]
         done += [("start", set_var(*x)) for x in self.finished]
         p.node("done", "end", "Done", **({"listeners": done} if done else {}))
         self.seq(p, stage.tasks, "done", rule_fields, ways)
@@ -1538,7 +1539,7 @@ class _Compiler:
             f"{sid}__start", "start", b.label, message=broadcast_message(flow.key, b.key, stage.key)
         )
         end = p.node(f"{sid}__end", "end", "Done")
-        p.flow(start, self.entry(b.step))
+        p.flow(start, self.added(p, sid, b.step, end))
         self.seq(p, [b.step], end, rule_fields, ways)
         p.scope = outer
 
@@ -1598,9 +1599,19 @@ class _Compiler:
         if step is None:  # notify: the worker reads the start event from history
             p.flow(start, end)
         else:
-            p.flow(start, self.entry(step))
+            p.flow(start, self.added(p, sid, step, end))
             self.seq(p, [step], end, rule_fields, ways)
         p.scope = outer
+
+    def added(self, p: Proc, sid: str, step: Task, end: str) -> str:
+        """Where the watch or broadcast `sid` enters the step it opens. It may open it again and
+        again, so once the stage is ending it doesn't, also when the step was open before."""
+        if not self.noes:
+            return self.entry(step)
+        gw = p.node(f"{sid}{GO_END}", "xor", "Stage ending?")
+        p.flow(gw, end, f"${{{self.ending()}}}", "Not opened")
+        p.flow(gw, self.entry(step), name="Go on", default=True)
+        return gw
 
     def ending(self) -> str:
         """The condition that a step has ended the stage and its open steps are to finish
@@ -2937,10 +2948,12 @@ def _share(c: "_Compiler", proc: Proc, stage: Stage, fills: set[str]) -> None:
         if not shared or node["kind"] == "throw":  # a side step's own event only opens it
             continue
         gives: list[str] = []
+        # issue 552: a wait behind a gateway begins there; its own listeners run as the event comes
+        begins = proc.nodes.get(f"{nid}{OR_END}", node)
         for n in shared:
             case, mine = f"{ROOT}.getVariable({root}, '{n}')", f"execution.getVariable('{n}')"
             was = was_flag(f"{nid}__{n}")
-            node.setdefault("listeners", []).extend(
+            begins.setdefault("listeners", []).extend(
                 [
                     # not one it has already, which would open a watch's step again
                     (

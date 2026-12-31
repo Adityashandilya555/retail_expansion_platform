@@ -157,12 +157,24 @@ def rejects_case(workflow: Mapping[str, Any], task_def_key: str, outcome: str | 
 
 
 def rejects(workflow: Mapping[str, Any], task_def_key: str, outcome: str | None) -> bool:
-    """Whether the decision rejects the whole case or its stage (issue 552)."""
+    """Whether the decision rejects the whole case or its stage (issue 552). An approval's reject
+    of its stage only counts where its release says what the `others` do: the history of a case on
+    an older one stays as it was."""
     step = step_of(workflow, task_def_key)
     if step is None:
         return (_button(workflow, task_def_key, outcome) or {}).get("to") in REJECTS
     on_reject = policy.on_reject(step.approval, workflow.get("schema_version"))
-    return outcome == "reject" and on_reject in ("reject_case", "end_stage")
+    ends = on_reject == "reject_case" or (on_reject == "end_stage" and step.approval.get("others"))
+    return outcome == "reject" and bool(ends)
+
+
+def rejects_stage(workflow: Mapping[str, Any], task_def_key: str, outcome: str | None) -> bool:
+    """Whether the decision rejects its stage only, and the case goes on."""
+    step = step_of(workflow, task_def_key)
+    if step is None:
+        return (_button(workflow, task_def_key, outcome) or {}).get("to") == "@reject_stage"
+    on_reject = policy.on_reject(step.approval, workflow.get("schema_version"))
+    return outcome == "reject" and on_reject == "end_stage"
 
 
 def ends_case(workflow: Mapping[str, Any], task_def_key: str, outcome: str | None) -> bool:

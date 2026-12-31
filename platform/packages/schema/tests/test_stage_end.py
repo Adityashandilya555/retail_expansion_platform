@@ -100,6 +100,36 @@ def test_nothing_is_asked_where_nobody_works_beside() -> None:
     assert gaps(draft(alone)) == [] and gaps(draft(whole)) == []
 
 
+WATCH = {
+    "key": "w",
+    "when": {"field": "site_name", "op": "eq", "value": "x"},
+    "then": {"end_stage": True},
+}
+
+
+def test_a_watch_cancels_whatever_is_open_so_one_lane_is_asked_about_too() -> None:
+    [gap] = gaps(draft(stage("a", [step("a1"), step("a2")], watch=[WATCH])))
+    assert "'A1', 'A2'" in gap.message
+
+
+def test_a_step_that_doesnt_hold_the_stage_goes_on_whatever_the_others_do() -> None:
+    side = step("it", holds_stage=False, at_stage_end="stay_open")
+    assert gaps(draft(stage("a", step("a1", approval=APPROVAL), side))) == []
+    [gap] = gaps(draft(stage("a", step("a1", approval=APPROVAL), step("a2"), side)))
+    assert "'A2'" in gap.message and "'IT'" not in gap.message
+
+
+def test_a_broadcasts_team_is_named_too() -> None:
+    sent = {"key": "b", "label": "Check it", "stages": ["a"], "step": step("again")}
+    doc = draft(stage("a", step("a1", approval=APPROVAL)), stage("b", step("b1"), after=["a"]))
+    assert gaps(doc) == []
+    doc["flows"][0]["broadcasts"] = [sent]
+    [gap] = gaps(doc)
+    assert "'AGAIN'" in gap.message
+    doc["flows"][0]["broadcasts"] = [{**sent, "stages": ["b"]}]
+    assert gaps(doc) == []
+
+
 def lanes(**a1: Any) -> dict[str, Any]:
     steps = [[task("a1", "A1", **a1)], [task("a2", "A2")], [task("a3", "A3")]]
     return one_stage({"key": "together", "lanes": steps})

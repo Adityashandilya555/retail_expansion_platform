@@ -4012,7 +4012,8 @@ def update_watch(doc: Doc, a: WatchChanges) -> Patch:
     if a.when is not None:
         new["when"] = _rule(a.when)
     if a.add_step is not None or a.notify is not None or a.ends is not None:
-        new["then"] = _then(a.add_step, a.notify, a.ends, a.others)
+        kept = watch["then"].get("others") if a.ends == "stage" else None
+        new["then"] = _then(a.add_step, a.notify, a.ends, a.others or kept)
     elif a.others is not None:  # issue 552
         new["then"] = {**watch["then"], "others": a.others}
     if a.repeat is not None:

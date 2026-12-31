@@ -39,8 +39,8 @@ def test_the_others_finish_first(how: str) -> None:
     # every step and block can be skipped, and the end says how the stage ended
     for step in ("teams", "legal_check", "legal_sign", "fin_budget", "fin_po", "projects", "it"):
         assert f'id="{step}__go"' in out
-    end = out.split('id="done"', 1)[1].split("</bpmn:endEvent>")[0]
-    assert "? 'rejected' : 'completed'" in end
+    end = "? execution.setVariable('check_result', 'rejected') : null}"
+    assert out.index(end) < out.index("removeVariable('zm_no_legal_check')")
 
 
 def test_only_the_stage_that_says_so_changes() -> None:

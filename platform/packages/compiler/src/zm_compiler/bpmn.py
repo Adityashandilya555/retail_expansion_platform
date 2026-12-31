@@ -101,6 +101,8 @@ class Proc:
         (`operaton:out variables="all"`): another stage's that its own copy holds stale (#394)."""
         self.opens: list[str] = []
         """Expressions the process runs once, as it starts with its copy of the case's variables."""
+        self.ends: list[str] = []
+        """Expressions it runs as it ends, before it drops any."""
         self.scope: str | None = None
         """The sub-process new nodes go in: a for-each's embedded one (issue 218) or a watch's
         event subprocess (issue 249); None: the process itself."""
@@ -185,7 +187,7 @@ class Proc:
         if not self.startable:
             attrs += ' operaton:isStartableInTasklist="false"'
         body.append(f"<bpmn:process {attrs}>")
-        if self.opens or self.drops:
+        if self.opens or self.ends or self.drops:
             body.append(
                 "<bpmn:extensionElements>"
                 + "".join(
@@ -193,6 +195,10 @@ class Proc:
                     for e in self.opens
                 )
                 # a process-level end listener runs before the caller's output mapping
+                + "".join(
+                    f'<operaton:executionListener event="end" expression={quoteattr(e)} />'
+                    for e in self.ends
+                )
                 + "".join(
                     '<operaton:executionListener event="end" '
                     f"expression=\"${{execution.removeVariable('{v}')}}\" />"

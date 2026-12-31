@@ -10,7 +10,7 @@ from typing import Any
 import httpx
 import pytest
 
-from zm_compiler import Release, compile
+from zm_compiler import Release, broadcast_message, compile
 from zm_schema import validate
 
 from .conftest import doc, four_teams
@@ -98,6 +98,11 @@ class Case:
             assert done.status_code == 204, done.text
         else:
             run_timers(self.rest, "legal_check", self.key, "timer-transition")
+
+    def send(self, step: str, **numbers: int) -> None:
+        sent = {"variables": {k: {"value": v, "type": "Long"} for k, v in numbers.items()}}
+        done = self.rest.post(f"/task/{self.task(step)['id']}/complete", json=sent)
+        assert done.status_code == 204, done.text
 
     def task(self, step: str) -> dict[str, Any]:
         [found] = self.rest.get(
@@ -375,6 +380,136 @@ def test_what_else_is_open_in_the_stage(rest, deploy) -> None:
     case.do("sign_off")
     case.open(["hand_over", "it"])
     assert case.result() == ["rejected"]
+
+
+def when(field: str, op: str, value: Any) -> dict[str, Any]:
+    return {"field": field, "op": op, "value": value}
+
+
+def extra(data: dict[str, Any], **more: Any) -> dict[str, Any]:
+    return {**lanes_of(data)[3][0], "id": "extra", "name": "Extra", **more}
+
+
+def test_a_no_after_every_lane_is_done(rest, deploy) -> None:
+    """A step a watch added is all that is open; what it says ends the stage as rejected still."""
+    data = four_teams("button", "stop")
+    data["flows"][0]["stages"][1]["watch"] = [
+        {
+            "key": "big",
+            "when": when("budget", "gt", 100),
+            "then": {"add_step": extra(data, form="score")},
+        },
+        {
+            "key": "low",
+            "when": when("score", "lt", 30),
+            "then": {"end_stage": True, "others": "finish"},
+        },
+    ]
+    case = Case(rest, deploy, data).start()
+    case.open(TEAMS)
+    case.send("fin_budget", budget=500)
+    case.decide("legal_check", "yes")
+    case.decide(FIN, "approve")
+    case.open(["extra", "fin_po", "it", "legal_sign", "projects"])
+    for step in ("fin_po", "it", "legal_sign", "projects"):
+        case.do(step)
+    case.open(["extra"])
+    case.send("extra", score=10)
+    case.over()
+
+
+def test_a_repeating_watch_opens_nothing_after_the_no(rest, deploy) -> None:
+    """Its step was open and done before; the budget sent back is still redone."""
+    data = four_teams("button", "finish")
+    data["flows"][0]["stages"][1]["watch"] = [
+        {
+            "key": "big",
+            "when": when("budget", "gt", 100),
+            "then": {"add_step": extra(data)},
+            "repeat": True,
+        }
+    ]
+    case = Case(rest, deploy, data).start()
+    case.open(TEAMS)
+    case.send("fin_budget", budget=500)
+    case.open(["extra", FIN, "it", "legal_check", "projects"])
+    case.do("extra")
+    case.do("it")
+    case.do("projects")
+    case.reject("button")
+    case.decide(FIN, "send_back")
+    case.open(["fin_budget"])
+    case.send("fin_budget", budget=600)
+    case.open([FIN])
+    case.decide(FIN, "approve")
+    case.over()
+
+
+def test_a_broadcast_sent_again_opens_nothing_after_the_no(rest, deploy) -> None:
+    data = four_teams("button", "finish")
+    flow = data["flows"][0]
+    flow["broadcasts"] = [
+        {"key": "check_it", "label": "Check it", "stages": ["check"], "step": extra(data)}
+    ]
+    case = Case(rest, deploy, data).start()
+    case.open(TEAMS)
+
+    def send() -> None:
+        name = broadcast_message(flow["key"], "check_it", "check")
+        sent = rest.post("/message", json={"messageName": name, "businessKey": case.key})
+        assert sent.status_code == 204, sent.text
+
+    send()
+    case.open(["extra", *TEAMS])
+    case.do("extra")
+    case.reject("button")
+    send()
+    case.open(["fin_budget", "it", "projects"])
+    case.do("it")
+    case.do("projects")
+    case.do("fin_budget")
+    case.decide(FIN, "approve")
+    case.over()
+
+
+def test_an_events_value_wins_over_the_cases_old_one(rest, deploy) -> None:
+    """A step that doesn't hold the stage fills the same date: the wait takes the case's value as
+    it begins, not as the event brings a newer one."""
+    data = waits("event")
+    lanes = lanes_of(data)
+    row = {"key": "signed", "title": "Signed", "rows": [[{"field": "vendor_signed_on"}]]}
+    data["forms"]["signed"] = {"sections": [row]}
+    beside = {"holds_stage": False, "at_stage_end": "stay_open", "form": "signed"}
+    lanes[3] = [lanes[3][0] | beside]
+    lanes[2][1]["skip_if"] = {"field": "vendor_signed_on", "op": "is_empty"}
+    case = Case(rest, deploy, data).start()
+    case.open(["fin_budget", "it", "legal_check"])
+    assert len(eventually(lambda: _signed(rest, case.key))) == 1
+    case.open(["fin_budget", "it", "legal_check", "projects"])
+
+
+@pytest.mark.parametrize("skipped", [False, True])
+def test_a_watch_that_holds_as_the_stage_starts(rest, deploy, skipped) -> None:
+    """The flags are reset as the stage starts, before the watch says no: the stage's first steps
+    open, and it is rejected, also when each of its steps is skipped."""
+    data = four_teams("button", "stop")
+    big = when("site_name", "eq", "Big")
+    data["flows"][0]["stages"][1]["watch"] = [
+        {"key": "at_start", "when": big, "then": {"end_stage": True, "others": "finish"}}
+    ]
+    if skipped:
+        for step in (x for lane in lanes_of(data) for x in lane):
+            step["skip_if"] = big
+    case = Case(rest, deploy, data).start()
+    if not skipped:
+        case.open(TEAMS)
+        case.decide("legal_check", "yes")
+        case.do("it")
+        case.do("projects")
+        case.do("fin_budget")
+        case.decide(FIN, "approve")
+    case.over()
+    assert case.ended("legal_sign") == [] and case.ended("fin_po") == []
 
 
 def test_in_a_shared_subflow(rest, deploy) -> None:
