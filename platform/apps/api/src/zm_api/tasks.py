@@ -3262,9 +3262,11 @@ async def _submit(
             raise ServiceUnavailable(
                 "The process engine didn't answer; your submission is saved and will finish shortly"
             ) from e
-        await _set_status(ctx, sub.id, "failed", _reason(e))
+        await _set_status(ctx, sub.id, "failed", _refusal(e))
         if _claimed(e):
             raise Conflict("Someone else has taken this task") from e
+        if not_theirs(e):  # issue 756
+            e.detail = CANT_GO_ON
         raise
     await _set_status(ctx, sub.id, "completed")
     try:
@@ -3622,6 +3624,36 @@ def refused(e: ApiError) -> bool:
     return True
 
 
+CANT_GO_ON = (
+    "This step couldn't go on because of a problem in the system, not in your answers. They are"
+    " still in this form. Your admin can see it under Needs attention."
+)
+REFUSED = "The engine refused it: "
+"""How `last_error` begins on a submission refused through no fault of its sender (issue 756)."""
+
+
+def not_theirs(e: ApiError) -> bool:
+    """The engine refused a submission for a reason its sender can't mend: a route or a rule of
+    the release fails, or the engine itself has trouble (it answers both alike). Not values it
+    rejects (400), a step someone else took or that is over, nor a case put on hold meanwhile
+    (`SuspendedEntityInteractionException`, by its words: a RestException wraps it)."""
+    return (
+        isinstance(e, OperatonError)
+        and e.upstream_type is not None
+        and e.status != 400
+        and not _claimed(e)
+        and "is suspended" not in (e.upstream_message or "")
+    )
+
+
+def _refusal(e: ApiError) -> str:
+    """`last_error` of a refused submission. The engine's own words are for the owner, as an
+    incident's are (`attention`): never logged, nor shown to the client."""
+    if not not_theirs(e):
+        return _reason(e)
+    return REFUSED + (getattr(e, "upstream_message", None) or _reason(e))[:1000]
+
+
 def _reason(e: ApiError) -> str:
     kind = getattr(e, "upstream_type", None)
     return f"{type(e).__name__}{f' ({kind})' if kind else ''}: {e.detail}"
@@ -3667,7 +3699,9 @@ async def _bump_attempts(conn: AsyncConnection, submission_id: UUID) -> None:
 
 async def _fail(ctx: ClientContext, sub: Submission, reason: str) -> str:
     await _set_status(ctx, sub.id, "failed", reason)
-    _log.error("submission %s failed: %s", sub.id, reason, extra={"client": ctx.client.slug})
+    # not the engine's own words, which can quote a value
+    said = "the engine refused it" if reason.startswith(REFUSED) else reason
+    _log.error("submission %s failed: %s", sub.id, said, extra={"client": ctx.client.slug})
     return "failed"
 
 
@@ -3751,7 +3785,7 @@ async def _retry(
         end = await handovers.ended(ctx, task_id)
         if end is not None and end.took(sub.id):  # the first try landed after all
             return "completed", ""
-        return "failed", f"retry refused: {_reason(e)}"
+        return "failed", _refusal(e) if not_theirs(e) else f"retry refused: {_reason(e)}"
     return "completed", ""
 
 
@@ -3833,6 +3867,37 @@ async def stuck_saves(ctx: ClientContext) -> list[Unsaved]:
             {"n": STUCK_AFTER},
         )
         return [Unsaved(**r) for r in rows.mappings()]
+
+
+async def refused_submissions(ctx: ClientContext) -> list[Unsaved]:
+    """Needs attention's refused submissions (issue 756), the oldest first: the last one of a step
+    that is still open. Sent again and taken (or on its way), or the step gone, it is off the list
+    by itself; not when what was sent after it failed too."""
+    async with ctx.db.connect() as conn:
+        rows = (
+            await conn.execute(
+                text(
+                    "select s.id, c.code as case_code, c.flow_key as flow, s.release_version,"
+                    " s.task_def_key, s.created_at as since, s.last_error, s.operaton_task_id"
+                    " from app.submissions s join app.cases c on c.id = s.case_id"
+                    " where s.status = 'failed' and starts_with(s.last_error, :refused)"
+                    " and c.archived_at is null and not exists (select 1 from app.submissions n"
+                    " where n.case_id = s.case_id and n.operaton_task_id = s.operaton_task_id"
+                    " and n.status in ('pending', 'completed', 'committed')"
+                    " and n.created_at > s.created_at) order by s.created_at, s.id"
+                ),
+                {"refused": REFUSED},
+            )
+        ).mappings()
+        found = {r["operaton_task_id"]: dict(r) for r in rows}  # the newest of each
+    if not found:
+        return []
+    still = {t["id"] for t in await ctx.operaton.all_tasks({"taskIdIn": list(found)})}
+    return [
+        Unsaved(**{k: v for k, v in r.items() if k != "operaton_task_id"})
+        for task_id, r in found.items()
+        if task_id in still
+    ]
 
 
 async def retry_commit(ctx: ClientContext, submission_id: str) -> bool:

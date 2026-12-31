@@ -137,6 +137,30 @@ def real_checks() -> None:
     """Asks `no_checks` to leave `zm_api.checks` as it is."""
 
 
+@pytest.fixture(scope="session", autouse=True)
+def owner_check() -> Iterator[Any]:
+    """Every owner a test signs in as is active (issue 679): most have no row. For the session,
+    since module fixtures act as owners too."""
+    from zm_api import context
+
+    real = context.owner_active
+
+    async def active(*_: object) -> bool:
+        return True
+
+    context.owner_active = active
+    yield real
+    context.owner_active = real
+
+
+@pytest.fixture
+def real_owner_check(owner_check: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The check as the app does it: the owner has a row, and it is active."""
+    from zm_api import context
+
+    monkeypatch.setattr(context, "owner_active", owner_check)
+
+
 @pytest.fixture
 def address_unfillable(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every type is fillable since S3-55; the #172 check stays for the next new type, so its

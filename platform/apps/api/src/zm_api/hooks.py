@@ -51,6 +51,7 @@ from zm_api import (
     secrets,
     tasks,
     uniques,
+    visitor,
 )
 from zm_api.context import ClientContext, owner_router
 from zm_api.drafts import OwnedClient
@@ -86,6 +87,9 @@ SKEW = 300
 """Seconds a signed delivery's timestamp may be off from now."""
 RATE = (120, 60.0)
 """Deliveries a client takes a minute from one address, all events together."""
+RATE_IP = (600, 60.0)
+"""Deliveries a minute from one address to any client, counted before the client is looked up: one
+sender may serve several."""
 NO_CASE = "No case has that code"
 SEVERAL = "More than one case has that code"
 NOTHING_WAITS = "Nothing of the case waits for this event now"
@@ -449,11 +453,14 @@ async def receive(client: str, event: str, request: Request, response: Response)
     hex>` with a Unix `X-Zm-Timestamp` within five minutes, or `Authorization: Bearer <secret>`.
     `X-Zm-Delivery` names the delivery (else the body's SHA-256): sent again, it is ignored. 503:
     the engine was unavailable, or the case is being changed right now: send it again."""
+    address = visitor.address(request)
+    if not request.app.state.hook_ip_limit.allow(address):
+        raise TooManyRequests(retry_after=60)
     ctx = await request.app.state.resolver.resolve(client)
     if ctx is None:
         raise NotFound("No such client")
     limit: RateLimit = request.app.state.hook_limit
-    if not limit.allow(f"{ctx.client.slug} {request.client.host if request.client else '-'}"):
+    if not limit.allow(f"{ctx.client.slug} {address}"):
         raise TooManyRequests(retry_after=60)
     body = await _read(request)
     async with ctx.db.connect() as conn:

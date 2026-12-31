@@ -261,6 +261,7 @@ def provision_local(argv: list[str]) -> None:
     default qsr-local); needs PLATFORM_DATABASE_URL and SECRETS_ENCRYPTION_KEY. Files (#51): with
     LOCAL_STORAGE_URL and LOCAL_STORAGE_SERVICE_KEY (and LOCAL_STORAGE_CONTAINER_URL when the API
     runs in its container), any client but the isolation one gets the Supabase CLI's Storage."""
+    from zm_api.registry import is_slug
     from zm_worker.provision import local
 
     parser = argparse.ArgumentParser(prog="zm-worker provision-local")
@@ -271,6 +272,8 @@ def provision_local(argv: list[str]) -> None:
     parser.add_argument("--name", help="display name (default from the slug)")
     parser.add_argument("--workspace-code", help="sign-in code (default: the slug, upper case)")
     args = parser.parse_args(argv)
+    if not is_slug(args.slug):  # the API answers any other name as no client's (issue 677)
+        parser.error("the slug takes small letters, digits and inner hyphens, 40 at most")
     template = args.template or local.DEFAULT_TEMPLATES.get(args.slug)
     if template is None:
         parser.error("--template is needed for this slug")

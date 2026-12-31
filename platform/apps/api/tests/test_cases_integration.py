@@ -27,7 +27,7 @@ from alembic.config import Config
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 
-from zm_api import cases, repair, tasks
+from zm_api import attention, cases, repair, tasks
 from zm_api.context import PlatformRegistry, Resolver
 from zm_api.errors import NotFound
 from zm_api.main import create_app
@@ -956,6 +956,29 @@ def test_a_stuck_case_is_listed_and_a_retry_moves_it_on(world: World) -> None:
             assert (
                 world.http.get("/app/admin/attention", headers=world.auth("bd1")).status_code == 403
             )
+
+            async def told() -> None:  # issue 756: two passes of the worker, one event
+                async with Stack() as stack:
+                    ctx = await stack.ctx(world.slug)
+                    for _ in range(2):
+                        await attention.announce(ctx)
+
+            asyncio.run(told())
+            assert vault_sql(
+                "pilot",
+                "select e.payload from app.events e join app.cases c on c.id = e.case_id"
+                " where e.kind = 'case_stuck' and c.code = %s",
+                code,
+            ) == [
+                (
+                    {
+                        "kind": "incident",
+                        "stage": "BD - Site qualification",
+                        "step": None,
+                        "cases": 1,
+                    },
+                )
+            ]
 
             retry = f"/app/admin/attention/{item['id']}/retry"
             pause = f"process-instance/{main}/suspended"  # what a hold does

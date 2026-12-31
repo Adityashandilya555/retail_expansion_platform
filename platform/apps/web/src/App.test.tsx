@@ -133,6 +133,23 @@ test("a wrong password shows the same generic error", async () => {
   expect(await screen.findByText("Wrong email or password.")).toBeDefined();
 });
 
+test.each([
+  [429, "Too many attempts. Wait a few minutes and try again."],
+  [503, "Z-Matrix is busy. Try again in a moment."],
+])("a limited sign-in says to wait (%i)", async (status, said) => {
+  api({
+    "POST /auth/workspace": () => json(WORKSPACE),
+    "POST /auth/login": () => problem(status, "No"),
+  });
+  renderAt("/");
+  const user = userEvent.setup();
+  await user.keyboard("PILOT{Enter}");
+  await screen.findByRole("heading", { level: 1, name: "Matrix Retail" });
+  await user.type(screen.getByLabelText(/Email/), "someone@zm.demo");
+  await user.type(screen.getByLabelText(/Password/), "right{Enter}");
+  expect(await screen.findByText(said)).toBeDefined();
+});
+
 test("the shell hands the signed-in API to the blocks: Home's task_inbox loads the user's tasks (#30)", async () => {
   Object.assign(blocks, { task_inbox: realBlocks.task_inbox });
   try {
@@ -2140,6 +2157,15 @@ test("#245: an admin's nav counts the stuck cases; the page says where each stop
   await user.click(within(table).getByRole("button", { name: "Retry MX-0009" }));
   expect(await screen.findByText("The engine didn't answer")).toBeDefined();
   expect(seen.filter((r) => r.method === "POST").length).toBe(2);
+});
+
+test("a step the engine refused is listed without Retry (issue 756)", async () => {
+  adminApi({
+    "GET /app/admin/attention": () => json([{ id: "s1", kind: "refused", case_code: "MX-0007", flow: "f", stage: "Legal", step: "Sign", since: "2026-12-13T08:00:00Z", message: "Someone sent this step and the system refused it.", by_hand: null, start: null }]),
+  });
+  renderAt("/app/admin/attention");
+  expect(await screen.findByText("Sign couldn't be sent")).toBeDefined();
+  expect(screen.queryByRole("button", { name: "Retry MX-0007" })).toBeNull();
 });
 
 test("#546: a stage waiting for a step that can't be done any more is started by hand", async () => {
