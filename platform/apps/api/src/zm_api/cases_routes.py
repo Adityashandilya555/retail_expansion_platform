@@ -205,6 +205,19 @@ class OpenStepOut(_Model):
     """The deadline is a date field the user may not see."""
 
 
+class WaitingStepOut(_Model):
+    """A step of an open stage that hasn't opened yet: it waits for its own triggers (issue 549)."""
+
+    name: str
+    stage: str
+    department: str
+    """Its department's name."""
+    own_department: bool
+    """The user belongs to that department."""
+    triggers: list[TriggerOut]
+    """What it still waits for; what is met already is left out."""
+
+
 class DecisionOut(_Model):
     task: str
     task_name: str
@@ -371,6 +384,9 @@ class CaseDetail(CaseRow):
     open_steps: list[OpenStepOut] = []
     """Every open step of the case, oldest first, with who holds it and its deadline: for anyone
     who may see the case, under the same field rule as `holders`."""
+    waiting_steps: list[WaitingStepOut] = []
+    """The steps of its open stages that wait for their own triggers, in flow order, with what each
+    still waits for: for anyone who may see the case, as `stages`' triggers are."""
     history: list[DecisionOut]
     """Committed submissions, oldest first."""
     events: list[EventOut]
@@ -478,6 +494,9 @@ async def get_case(code: str, ctx: ClientCtx, uid: Viewer) -> CaseDetail:
         sections=[s.__dict__ for s in detail.sections],
         tasks=[t.__dict__ for t in detail.open_tasks],
         open_steps=_steps(detail),
+        waiting_steps=[
+            {k: v for k, v in w.__dict__.items() if k != "key"} for w in detail.waiting_steps
+        ],
         history=[d.__dict__ for d in detail.history],
         events=[e.__dict__ for e in detail.events],
         starting=[s.__dict__ for s in detail.starting],

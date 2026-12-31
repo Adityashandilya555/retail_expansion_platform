@@ -48,11 +48,11 @@ from zm_api.context import ClientContext
 from zm_api.errors import NotFound
 from zm_api.holders import Holder
 from zm_api.operaton import Json, time_of, time_or_none
-from zm_api.step_gates import waiting
+from zm_api.step_gates import WaitingStep, still_waiting, waiting
 from zm_api.triggers import TriggerOut
 from zm_api.words import deadline_words
 from zm_compiler import ESCALATION_TASK
-from zm_compiler.compile import cleanup_marks, route_end, step_unmet, unruled_node
+from zm_compiler.compile import cleanup_marks, process_key, route_end, step_unmet, unruled_node
 from zm_schema import approvals as policy
 from zm_schema import audience, flat_stages, group_id
 from zm_schema.blocks import asked_in, blocks_in, stage_steps, steps_in, tasks_in
@@ -1846,6 +1846,8 @@ class CaseDetail:
     open_tasks: list[OpenTask] = field(default_factory=list)
     open_steps: list[holders.Line] = field(default_factory=list)
     """Every open step, whoever may act on it (issue 463)."""
+    waiting_steps: list[WaitingStep] = field(default_factory=list)
+    """The steps of its open stages that wait for their own triggers (issue 549)."""
     history: list[Decision] = field(default_factory=list)
     events: list[Event] = field(default_factory=list)
     starting: list[Starting] = field(default_factory=list)
@@ -2387,12 +2389,17 @@ async def get_case(
         if active is None
         else business_codes.shown(active.workflow, case.flow, shown),
     )
+    gated: list[WaitingStep] = []
     if row.status == "open":
         row.stages = with_triggers(row.stages, variables, workflow, stored)
         running = {str(a["calledProcessInstanceId"]) for a in activities
                    if a.get("calledProcessInstanceId") and not a.get("endTime")}  # fmt: skip
         at = sorted({case.process_instance_id, *running})
         row.stages = await with_conditions(ctx, row.stages, at, workflow, stored)
+        main_key = process_key(ctx.client.slug, case.flow)
+        gated = await still_waiting(
+            ctx.operaton, workflow, stored, main_key, case.process_instance_id, me.levels
+        )
 
     def controlled(kind: case_controls.Control, rules: Mapping[str, Any] = workflow) -> bool:
         return case_controls.may(
@@ -2523,6 +2530,7 @@ async def get_case(
         else [],
         open_tasks=open_tasks,
         open_steps=steps,
+        waiting_steps=gated,
         history=[
             Decision(
                 task=d.task_def_key,

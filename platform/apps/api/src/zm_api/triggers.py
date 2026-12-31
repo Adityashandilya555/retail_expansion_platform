@@ -67,10 +67,14 @@ def _said(entry: Any, places: Mapping[str, Mapping[str, Any]], version: Any) -> 
     return str(step.get("name", entry["step"])), verb + (f", or {name} over" if late else "")
 
 
-def of_flow(
-    workflow: Mapping[str, Any], flow: Mapping[str, Any], held: Mapping[str, Any] | None = None
-) -> dict[str, list[TriggerOut]]:
-    """Each stage's triggers, by stage key. `held`: a running case's `marks`."""
+def _outs(
+    workflow: Mapping[str, Any],
+    flow: Mapping[str, Any],
+    after: Sequence[Any],
+    held: Mapping[str, Any] | None,
+    own: Mapping[str, bool] | None = None,
+) -> list[TriggerOut]:
+    """The entries of one `after`. `own`: for a step's, as `trigger_state` takes it."""
     places, version = _places(workflow, flow), workflow.get("schema_version")
     flat = flat_stages(workflow, flow)
 
@@ -81,7 +85,7 @@ def of_flow(
         return [s["key"] for s in inner if s["key"] not in followed] or [key]
 
     def out(entry: Any) -> TriggerOut:
-        state = None if held is None else trigger_state(entry, held, version)
+        state = None if held is None else trigger_state(entry, held, version, own)
         if (some := after_any(entry)) is not None:
             of = [out(x) for x in some[0]]
             enough = enough_words(some[1])
@@ -97,7 +101,26 @@ def of_flow(
         full = f"{name} {verb}"
         return TriggerOut(needs=needs, waits_for=name, full=full, stages=ends(key), state=state)
 
-    return {k: [out(e) for e in after] for k, after in entries(workflow, flow).items()}
+    return [out(e) for e in after]
+
+
+def of_flow(
+    workflow: Mapping[str, Any], flow: Mapping[str, Any], held: Mapping[str, Any] | None = None
+) -> dict[str, list[TriggerOut]]:
+    """Each stage's triggers, by stage key. `held`: a running case's `marks`."""
+    return {k: _outs(workflow, flow, a, held) for k, a in entries(workflow, flow).items()}
+
+
+def of_step(
+    workflow: Mapping[str, Any],
+    flow: Mapping[str, Any],
+    step: Mapping[str, Any],
+    held: Mapping[str, Any],
+    own: Mapping[str, bool],
+) -> list[TriggerOut]:
+    """The triggers of a step that waits at its gate (issue 548). `held`: the marks of the case's
+    main instance; `own`: which steps of its own stage are over (`own_over`)."""
+    return _outs(workflow, flow, step.get("after") or [], held, own)
 
 
 def marks(workflow: Mapping[str, Any], flow: Mapping[str, Any]) -> set[str]:

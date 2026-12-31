@@ -62,9 +62,12 @@ export const rejectedText = (e: CaseEvent, stages: { key: string; name: string }
  * nobody told us. */
 export function waitsText(s: StageOut): string | undefined {
   const left = s.state === "queued" ? (s.triggers ?? []).filter((t) => t.state !== "met") : [];
-  if (left.length === 0) return undefined;
-  return `Waits for ${left.map((t) => (t.state === "failed" ? `${t.waits_for} (can't happen any more)` : t.waits_for)).join(" and ")}`;
+  return left.length === 0 ? undefined : `Waits for ${leftText(left)}`;
 }
+
+/** What is still waited for, in words. */
+export const leftText = (left: NonNullable<StageOut["triggers"]>) =>
+  left.map((t) => (t.state === "failed" ? `${t.waits_for} (can't happen any more)` : t.waits_for)).join(" and ");
 
 export const trackerStages = (stages: StageOut[], flow?: Flow): Stage[] =>
   stages.map((s) => {

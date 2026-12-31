@@ -5632,6 +5632,13 @@ export interface components {
              */
             title: string;
             /**
+             * Waiting Steps
+             * @description The steps of its open stages that wait for their own triggers, in flow order, with what each
+             *     still waits for: for anyone who may see the case, as `stages`' triggers are.
+             * @default []
+             */
+            waiting_steps: components["schemas"]["WaitingStepOut"][];
+            /**
              * Withdraw Reason Required
              * @default false
              */
@@ -12037,6 +12044,31 @@ export interface components {
             cases: number;
             /** Version */
             version: number;
+        };
+        /**
+         * WaitingStepOut
+         * @description A step of an open stage that hasn't opened yet: it waits for its own triggers (issue 549).
+         */
+        WaitingStepOut: {
+            /**
+             * Department
+             * @description Its department's name.
+             */
+            department: string;
+            /** Name */
+            name: string;
+            /**
+             * Own Department
+             * @description The user belongs to that department.
+             */
+            own_department: boolean;
+            /** Stage */
+            stage: string;
+            /**
+             * Triggers
+             * @description What it still waits for; what is met already is left out.
+             */
+            triggers: components["schemas"]["TriggerOut"][];
         };
         /** WaiveIn */
         WaiveIn: {

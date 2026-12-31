@@ -7,7 +7,7 @@ import { lazy, Suspense, useMemo, useRef, useState, type ComponentType, type Ref
 import { useSearchParams } from "react-router";
 import { fileApi, peopleLoader, picksLoader, uniqueChecker, useBlocksApi } from "../../src/api";
 import { CommentThread } from "../../src/CommentThread";
-import { Failed, FieldValue, flowOf, HiddenValue, holderText, Loading, WithCase, type CaseDetail } from "../../src/cases";
+import { Failed, FieldValue, flowOf, HiddenValue, holderText, leftText, Loading, WithCase, type CaseDetail } from "../../src/cases";
 import type { BlockProps } from "../../src/registry";
 import { TakenSteps } from "../../src/Taken";
 import type { DraftSaver } from "./draftSaver";
@@ -21,6 +21,7 @@ const EscalationNote = lazy(() => forms().then((m) => ({ default: m.EscalationNo
 
 type Decision = CaseDetail["history"][number];
 type OpenStep = CaseDetail["open_steps"][number];
+type WaitingStep = CaseDetail["waiting_steps"][number];
 
 const named = (t: Pick<OpenStep, "name" | "item">) => (t.item ? `${t.name} · ${t.item}` : t.name);
 const With = ({ step }: { step: OpenStep }) => (step.holder.state === "hidden" ? <HiddenValue /> : holderText(step.holder));
@@ -426,6 +427,8 @@ export function CaseTasks({ props, ui, page }: BlockProps) {
         const movable = c.tasks.filter((t) => t.can_reassign);
         const above = new Set([...shown, ...movable].map((t) => t.id));
         const openSteps = c.open_steps ?? []; // an API deployed before this app sends none
+        // steps of an open stage that wait for others (issue 549); an API deployed before this app sends none
+        const waiting = (c.waiting_steps ?? []).filter((s) => props.open_steps !== "mine" && (props.open_steps !== "own_department" || s.own_department));
         const others = openSteps.filter(
           (s) => props.open_steps !== "mine" && (props.open_steps !== "own_department" || s.own_department) && !(s.task && above.has(s.task)),
         );
@@ -526,6 +529,18 @@ export function CaseTasks({ props, ui, page }: BlockProps) {
                   { key: "department", header: "Department", render: (s) => s.holder.departments.map((d) => d.name).join(", ") || "—" },
                   { key: "with", header: "With", render: (s) => <With step={s} /> },
                   { key: "due", header: "Due", render: (s) => <Due step={s} /> },
+                ]}
+              />
+            )}
+            {waiting.length > 0 && (
+              <DataTable<WaitingStep>
+                caption="Steps not open yet"
+                rows={waiting}
+                rowKey={(s) => String(waiting.indexOf(s))}
+                columns={[
+                  { key: "step", header: "Step", render: (s) => s.name },
+                  { key: "department", header: "Department", render: (s) => s.department },
+                  { key: "waits", header: "Waits for", render: (s) => leftText(s.triggers) },
                 ]}
               />
             )}
