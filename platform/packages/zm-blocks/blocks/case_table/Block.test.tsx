@@ -1,11 +1,11 @@
-import { cleanup, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expectNoAxeViolations } from "@zm/ui/test";
 import { afterEach, expect, test, vi } from "vitest";
 import type { AppUi, UiPage } from "../../src";
 import { legalIn5Days, problem, sampleCases, sampleUi, startableUi } from "../../src/test";
 import { daysSince } from "../../src/cases";
-import { drawPage, location } from "../../src/test/render";
+import { back, drawPage, location } from "../../src/test/render";
 
 const sitesPage = (props: Record<string, unknown>): UiPage => ({
   key: "sites",
@@ -63,6 +63,21 @@ test("a row opens the case page", async () => {
   const table = await screen.findByRole("table", { name: "Sites" });
   await userEvent.setup().click(await within(table).findByText("Bandra West"));
   expect(location()).toBe("/app/cases/MX-0003");
+});
+
+test("issue 750: the words of the search box are there again after Back from a site opened at once", async () => {
+  drawPage(sitesPage(SITES), { path: "/app/sites", routes });
+  const table = await screen.findByRole("table", { name: "Sites" });
+  await within(table).findByText("Bandra West");
+  const box = () => screen.getByRole("searchbox", { name: "Search sites" });
+  fireEvent.change(box(), { target: { value: "bandra" } });
+  fireEvent.click(within(table).getByText("Bandra West"));
+  await waitFor(() => expect(location()).toBe("/app/cases/MX-0003"));
+  back();
+  await waitFor(() => expect(location()).toBe("/app/sites?q=bandra"));
+  expect(codes(await screen.findByRole("table", { name: "Sites" }))).toEqual(["MX-0003"]);
+  await userEvent.clear(box());
+  await waitFor(() => expect(location()).toBe("/app/sites"));
 });
 
 test("on a department page `stages` keeps the cases in those stages; defaults fill flow and columns", async () => {

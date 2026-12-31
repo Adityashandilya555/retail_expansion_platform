@@ -1,8 +1,10 @@
 import { Chip, Group, MultiSelect, ScrollArea, Select, Stack, Tabs, Text, TextInput, VisuallyHidden } from "@mantine/core";
 import { CountPill, DataTable, Num, StageTracker, StatusPill, type Column } from "@zm/ui";
-import { lazy, Suspense, useState } from "react";
+import { lazy, Suspense } from "react";
 import { useNavigate } from "react-router";
 import {
+  filterParam,
+  filterValue,
   CaseCode,
   ageStage,
   CaseStatus,
@@ -26,6 +28,7 @@ import {
   shortName,
   stagesOf,
   startFieldText,
+  stillLoads,
   tileKey,
   businessStatuses,
   tileOf,
@@ -36,6 +39,7 @@ import {
   type Tab,
 } from "../../src/cases";
 import { prefixOf, usePicks, type Picks } from "../../src/address";
+import { useKept, WORDS } from "../../src/kept";
 import type { BlockProps } from "../../src/registry";
 import { StartCase } from "../../src/StartCase";
 
@@ -54,15 +58,6 @@ type Props = {
   filters?: string[];
   status_of?: string;
 };
-
-/** What a `filters` dropdown (v4, issue 256) matches a case's field by: a lookup's pick by its id,
- * anything else by its text; null for no answer. */
-function filterValue(value: unknown): string | null {
-  if (value === null || value === undefined || value === "") return null;
-  if (typeof value === "object" && "id" in value && typeof value.id === "string") return value.id;
-  return typeof value === "string" || typeof value === "number" || typeof value === "boolean" ? String(value) : JSON.stringify(value);
-}
-const filterParam = (key: string) => `f_${key}`;
 
 /** The filters of the `holders` column (issue 460): `?department=<key>` and `?holder=<user id>`, or `none` for a step
  * nobody has taken. Both read the same step: Design and Not taken lists the cases with an untaken Design step. */
@@ -124,7 +119,7 @@ export function CaseTable({ props, ui, page }: BlockProps) {
   const own = prefixOf(page, ui, props); // this list's names, another list on the page has others (issue 750)
   const params = picks.of(own);
   const change = (edit: (p: Picks) => void) => picks.change([{ list: own, edit }]);
-  const [search, setSearch] = useState("");
+  const [{ words: search }, setKept, keep] = useKept(own, WORDS); // `?q=`, so Back from a case has it (issue 750)
   const cases = useCases(flow?.key, params.get("status"), true, statusOf ?? (flow?.status_from === "per_department" ? "*" : undefined));
   const all = cases.data?.rows ?? [];
   // issue 558: a flow whose cases have a priority; by default its column shows once one isn't normal, as in the inbox
@@ -144,7 +139,7 @@ export function CaseTable({ props, ui, page }: BlockProps) {
   const tile = tileOf(params.get("kpi"));
   // a KPI the user may not see, one in days or one of another flow filters nothing
   const kpi = asked && kpis.data?.find((k) => k.key === asked.kpi && k.cases && (!k.flow || k.flow === flow.key));
-  const finding = !!asked && kpis.isPending;
+  const finding = !!asked && stillLoads(kpis, asked.kpi);
   const byTile = !!tile || !!kpi || finding;
   const term = search.trim().toLowerCase();
   // the flow's business statuses (S3-33): one Select option each; the API filters by the chosen one
@@ -381,6 +376,7 @@ export function CaseTable({ props, ui, page }: BlockProps) {
             error={error}
             onRetry={retry}
             emptyText={emptyText}
+            onLeave={keep}
           />
         </Suspense>
       ) : (
@@ -389,7 +385,10 @@ export function CaseTable({ props, ui, page }: BlockProps) {
           columns={withMark}
           rows={rows}
           rowKey={(c) => c.code}
-          onRowClick={(c) => navigate(`/app/cases/${encodeURIComponent(c.code)}`)}
+          onRowClick={(c) => {
+            keep();
+            void navigate(`/app/cases/${encodeURIComponent(c.code)}`);
+          }}
           loading={loading}
           error={error}
           onRetry={retry}
@@ -531,7 +530,10 @@ export function CaseTable({ props, ui, page }: BlockProps) {
               aria-label={`Search ${plural}`}
               placeholder={searched.length > 0 ? "Search by code, name or details" : "Search by code or name"}
               value={search}
-              onChange={(e) => setSearch(e.currentTarget.value)}
+              onChange={(e) => {
+                const words = e.currentTarget.value;
+                setKept((s) => ({ ...s, words }));
+              }}
               w={240}
             />
             <StartCase flow={flow} />
