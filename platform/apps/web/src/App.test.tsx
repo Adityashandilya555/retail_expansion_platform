@@ -1717,7 +1717,7 @@ test("S3-34: Team lists open steps with reassign", async () => {
   const user = userEvent.setup();
   await user.click(nav().getByRole("button", { name: "Team" }));
   const table = await screen.findByRole("table", { name: "Team steps" });
-  expect(within(table).getByText("Asha Rao")).toBeDefined();
+  expect(await within(table).findByText("Asha Rao")).toBeDefined();
   expect(within(table).getByText("Unassigned")).toBeDefined();
   expect(within(table).getByText("3d")).toBeDefined(); // 80 hours
   expect(within(table).getByText("5h")).toBeDefined();
