@@ -43,9 +43,10 @@ import json
 import logging
 import re
 from collections import Counter
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+from functools import partial
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
@@ -1145,10 +1146,11 @@ async def _assess(
     counts: Mapping[str, float | str | None] | None = None,
     rec: recheck.CaseRecords | None = None,
     org: Sequence[org_moves.Plan] = (),
+    release_of: Callable[[str], Awaitable[ReleaseRow]] | None = None,
 ) -> Running:
     """The case as it runs now (`instance`: its main process in Operaton), and whether it can move
     from `old` to `new`. `rec`: its values and submissions, for the rules it passed (issue 366);
-    `org`: the releases with org moves."""
+    `org`: the releases with org moves; `release_of`: finds a process definition's release."""
     flow = next((f for f in old.workflow.get("flows", []) if f.get("key") == case.flow), {})
     stage_names = {
         s["key"]: s.get("name", s["key"]) for s in tasks.flat_flow(old.workflow, flow)["stages"]
@@ -1284,7 +1286,10 @@ async def _assess(
                 on=old.version,
                 moves=org,
             )
-            await recheck.deadlines(operaton, old.workflow, case.flow, case.code, changed, facts)
+            fired_on = release_of if case.started_version != old.version else None
+            await recheck.deadlines(
+                operaton, old, plans.key_of, fired_on, case.flow, case.code, changed, facts
+            )
             facts.tables = await recheck.tables(
                 operaton, new, case.flow, case.code, changed, facts.values
             )
@@ -1447,6 +1452,7 @@ async def impact(
                     counts.get(c.id),
                     recs.get(c.id),
                     org,
+                    partial(releases.release_for_task, ctx),
                 )
                 for c in mine
             )

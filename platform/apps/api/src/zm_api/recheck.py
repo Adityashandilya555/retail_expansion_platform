@@ -35,7 +35,7 @@ where the case is), except a rule table's outputs, which come from Operaton's de
 
 import json
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, NamedTuple
@@ -50,7 +50,7 @@ from zm_api.errors import ApiError
 from zm_api.operaton import OperatonClient, time_of
 from zm_api.org_moves import Place, Plan
 from zm_api.releases import ReleaseRow
-from zm_schema.approvals import approver, needed, step_ids, step_name, task_sla
+from zm_schema.approvals import approver, needed, step_ids, step_name
 from zm_schema.blocks import blocks_in, is_block, is_step, sequences, steps_in, watch_steps
 from zm_schema.conditions import certain, evaluate, limit_var, today_in
 from zm_schema.groups import did_var
@@ -434,10 +434,10 @@ def _buttons_away(step: Mapping[str, Any]) -> set[str]:
     return {o["id"] for o in step.get("outcomes") or [] if o.get("to")}
 
 
-def _turn_passed(rule: Rule, f: Facts, open_: set[str]) -> bool:
+def _turn_passed(rule: Rule, f: Facts, open_: set[str]) -> bool | None:
     """Whether the case, its task done, is past approval step `rule`, which it wasn't asked: the
-    flow neither asks it still nor would have gone another way before it. `open_`: the task's
-    activities the case is at."""
+    flow neither asks it still nor would have gone another way before it; None when a route that
+    may have led away can't be read. `open_`: the task's activities the case is at."""
     task, k = rule.item["id"], rule.stage
     if k in f.again or (k not in f.at and f.marks.get(k) is None):
         return False  # an earlier stage runs again, and this one after it
@@ -453,7 +453,8 @@ def _turn_passed(rule: Rule, f: Facts, open_: set[str]) -> bool:
         return False
     button = f.sent[task][-1].outcome if f.sent.get(task) else None
     routes = [r for r in rule.item.get("route") or [] if r.get("outcome") in (None, button)]
-    return button not in _buttons_away(rule.item) and not any(f.holds(r["when"]) for r in routes)
+    away = [button in _buttons_away(rule.item), *(f.holds(r["when"]) for r in routes)]
+    return False if True in away else None if None in away else True
 
 
 def _covered(rule: Rule, added: Added, f: Facts, open_: set[str]) -> bool:
@@ -517,7 +518,8 @@ def recheck(rule: Rule, f: Facts) -> Recheck | None:
         here = (*f.at.get(k, ()), *f.beside)
         open_ = {a.split("#", 1)[0] for a in here if _step(a) == task}
         asked = added is None and (rule.id in open_ or rule.id in f.done)
-        if not asked and not _turn_passed(rule, f, open_):
+        passed = asked or _turn_passed(rule, f, open_)
+        if passed is False:
             return None
         holds = f.decides(rule)
         if added is None:
@@ -530,7 +532,7 @@ def recheck(rule: Rule, f: Facts) -> Recheck | None:
             now = f"{needed(added.link)} approvals"
         if holds is None or names(rule.body) & f.due:
             holds = f.sure(rule.body)
-        if holds is None:
+        if holds is None or holds and passed is None:
             why = f"{added.why}, and whether it is needed can't be told yet"
             return Recheck(rule.kind, rule.id, k, was, "Can't tell yet", why)
         return out(was, now) if holds else None
@@ -680,37 +682,50 @@ def _outputs(rows: Iterable[Mapping[str, Any]]) -> str:
 
 async def deadlines(
     operaton: OperatonClient,
-    old: Mapping[str, Any],
+    old: ReleaseRow,
+    known: Collection[str],
+    fired_on: Callable[[str], Awaitable[ReleaseRow]] | None,
     flow_key: str,
     code: str,
     changed: list[Rule],
     f: Facts,
 ) -> None:
     """Adds to `f` what a deadline did (#219) at the steps that get an approval, which leaves no
-    submission: it pressed the task's button, or refused an approval."""
-    late: dict[str, str] = {}
-    steps = flow_rules(old, flow_key)
-    came = [r for r in changed if r.added and (r.stage in f.at or f.marks.get(r.stage))]
-    for task in {r.item["id"] for r in came}:
-        step = steps[("skip_if", task)].item
-        chain = step_ids(task, (step.get("approval") or {}).get("chain", []))
-        found = {k: task_sla(old, step, i).get("on_breach") for i, k in enumerate(chain)}
-        late |= {k: x["do"] for k, x in found.items() if x and x["do"] != "approve"}
-        own = task_sla(old, step).get("on_breach")
-        if own and own["do"] == "outcome":
-            late[task] = own["outcome"]
-    runs = {flow_key, *(r.stage for r in came)}  # the main process has the side steps (issue 507)
-    for run in await operaton.history_instances(code) if late else ():
+    submission: it pressed the task's button, or refused an approval. What it did is what the
+    release it fired on says: `old`, whose process definitions are `known`, or for a case that
+    moved before, the one `fired_on` finds by the definition."""
+    from zm_api.case_controls import task_slas  # it reads modules that import this one
+
+    came = {
+        r.item["id"]: r.stage
+        for r in changed
+        if r.added and (r.stage in f.at or f.marks.get(r.stage))
+    }
+
+    def late(release: ReleaseRow) -> dict[str, Any]:
+        slas = {k: x.get("on_breach") for k, x in task_slas(release.workflow).items()}
+        return {k: x for k, x in slas.items() if x and k.split("__appr_")[0] in came}
+
+    if not came or not (fired_on or late(old)):
+        return
+    runs = {flow_key, *came.values()}  # the main process has the side steps (issue 507)
+    for run in await operaton.history_instances(code):
         if str(run.get("processDefinitionKey", "")).rsplit("__", 1)[-1] not in runs:
             continue
         for b in await operaton.history_activities(run["id"], "boundaryTimer"):
             key, breach, _ = str(b.get("activityId")).rpartition("_breach")
-            if not breach or key not in late or not b.get("endTime"):
+            if not breach or key.split("__appr_")[0] not in came or not b.get("endTime"):
+                continue
+            definition = str(b.get("processDefinitionId"))
+            release = old if fired_on is None or definition in known else await fired_on(definition)
+            did = late(release).get(key) or {}
+            outcome = did.get("outcome") if key in came else did.get("do")
+            if outcome is None or (key not in came and outcome == "approve"):
                 continue
             at = time_of(b["endTime"])
             f.done[key] = sorted([*f.done.get(key, ()), at])
             f.sent[key] = sorted(
-                [*f.sent.get(key, ()), Sent(at, late[key], f.on)], key=lambda x: x.at
+                [*f.sent.get(key, ()), Sent(at, outcome, release.version)], key=lambda x: x.at
             )
 
 

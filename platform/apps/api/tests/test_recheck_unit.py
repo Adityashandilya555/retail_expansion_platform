@@ -73,6 +73,7 @@ def assess(
     new: dict[str, Any],
     org: Any = (),
     forms: Any = None,
+    earlier: Any = None,
     **rec: Any,
 ) -> migration.Running:
     async def run() -> migration.Running:
@@ -83,13 +84,14 @@ def assess(
             plans,
             a,
             b,
-            CASE,
+            replace(CASE, started_version=0) if earlier else CASE,
             {"id": "p1", "definitionId": f"{MAIN}:1"},
             set(),
             asyncio.Semaphore(2),
             None,
             recheck.CaseRecords(**rec, sent=sent(rec.get("done", {}), rec.get("values", {}))),
             org,
+            earlier,
         )
 
     return asyncio.run(run())
@@ -837,11 +839,11 @@ def test_the_impact_lists_a_missing_approval_with_its_reason() -> None:
 
 
 class Late(SkippingOperaton):
-    """What the deadlines of Legal's first run did."""
+    """What the deadlines of Legal's first run did, on release `on`."""
 
-    def __init__(self, *fired: str) -> None:
+    def __init__(self, *fired: str, on: int = 1) -> None:
         super().__init__()
-        self.fired = fired
+        self.fired, self.on = fired, f"{MAIN}__legal:{on}"
 
     async def history_instances(self, code: str) -> list[dict[str, Any]]:
         keys = {"m": MAIN, "s1": f"{MAIN}__legal", "s2": f"{MAIN}__finance"}
@@ -851,7 +853,8 @@ class Late(SkippingOperaton):
         assert run in ("m", "s1"), "another stage's run is read"
         assert kind == "boundaryTimer"
         late = self.fired if run == "s1" else ()
-        return [{"activityId": f"{x}_breach", "endTime": T1.isoformat()} for x in late]
+        timer = {"endTime": T1.isoformat(), "processDefinitionId": self.on}
+        return [{"activityId": f"{x}_breach", **timer} for x in late]
 
 
 def test_a_step_or_an_approval_its_deadline_ended_leaves_no_submission() -> None:
@@ -862,7 +865,8 @@ def test_a_step_or_an_approval_its_deadline_ended_leaves_no_submission() -> None
             {"id": "ok", "label": "OK", "to": None},
             {"id": "ask", "label": "Ask", "to": "legal_change_request"},
         ]
-        t["sla"] = {"due": "P1D", "on_breach": do or {"do": "outcome", "outcome": "ok"}}
+        if do is not False:
+            t["sla"] = {"due": "P1D", "on_breach": do or {"do": "outcome", "outcome": "ok"}}
         return out
 
     def found(operaton: Any, old: Any, new: Any, **rec: Any) -> list[str]:
@@ -880,10 +884,25 @@ def test_a_step_or_an_approval_its_deadline_ended_leaves_no_submission() -> None
     done, fired = {STEP: [T0]}, Late(appr("legal_L3"))
     for do, misses in (("reject", []), ("approve", [appr("legal_L2")])):  # nobody approved
         assert found(fired, asks(late(do)), asks(l2, late(do)), done=done) == misses
+
+    # what it did is what the release it fired on says, whatever the next one says
+    def fired_on(doc: dict[str, Any]) -> Any:
+        async def read(definition: str) -> Any:
+            assert definition == f"{MAIN}__legal:0"
+            return release(0, doc)
+
+        return read
+
+    went_on, away = fired_on(doc()), fired_on(doc(do=ask))
+    for do in (None, ask, False):  # on the case's release: the same, another way, no deadline
+        now, new = doc(do=do), doc(l2, do=do)
+        assert found(Late(STEP, on=0), now, new, earlier=went_on) == [appr("legal_L2")]
+        assert found(Late(STEP, on=0), now, new, earlier=away) == []
     # a case that never came to the stage has no history to read
     old, new = doc(), doc(l2)
     changed, f = recheck.changed_rules(old, new, FLOW), facts(at={"bd_loi": set()}, marks={})
-    asyncio.run(recheck.deadlines(None, old, FLOW, "A-1", changed, f))  # type: ignore[arg-type]
+    v = release(1, old)
+    asyncio.run(recheck.deadlines(None, v, {}, None, FLOW, "A-1", changed, f))  # type: ignore[arg-type]
 
 
 def test_a_stage_is_reached_again_from_the_one_the_case_was_sent_back_to() -> None:
@@ -932,3 +951,22 @@ def test_a_sub_flow_stage_is_judged_by_its_own_process() -> None:
     held = asyncio.run(migration._mark(InSubflow(), ["p1", "sub1"], "legal"))  # type: ignore[arg-type]
     assert held == "done"
     assert asyncio.run(migration._mark(InSubflow(), ["p1"], "legal")) is None  # type: ignore[arg-type]
+
+
+def test_a_way_past_the_approvals_that_cant_be_read_makes_it_cant_tell_yet() -> None:
+    def doc(when: Any, *chain: dict[str, Any]) -> dict[str, Any]:
+        out = asks(*chain)
+        [t] = [t for t in stage(out, "legal")["tasks"] if t["id"] == STEP]
+        t["route"] = [{"when": when, "to": "legal_change_request", "label": "Past it"}]
+        return out
+
+    def found(way: Any, **link: Any) -> list[tuple[str, str]]:
+        l2 = by("legal", 2, **link)
+        return missing(doc(way), doc(way, l2), done={STEP: [T0]})
+
+    unread, why = {"stage": "finance", "is": "rejected"}, WHY.format("Legal L2")
+    late = f"{why}, and whether it is needed can't be told yet"
+    assert found(unread) == [("legal_L2", late)]
+    assert found(unread, when=above(1_500_000)) == []  # not needed either way
+    assert found(above(1)) == []  # it went past
+    assert found(above(1_500_000)) == [("legal_L2", why)]
