@@ -7,14 +7,17 @@ echoes it. Run uvicorn with `--no-access-log` so the request line stays the only
 import json
 import logging
 import re
+import sys
 import time
 import uuid
 from contextvars import ContextVar
 from datetime import UTC, datetime
+from types import TracebackType
 
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from zm_api import quiet
 from zm_api.secrets import scrub
 
 request_id: ContextVar[str | None] = ContextVar("request_id", default=None)
@@ -33,20 +36,41 @@ class JsonFormatter(logging.Formatter):
             "ts": datetime.fromtimestamp(record.created, UTC).isoformat(),
             "level": record.levelname.lower(),
             "logger": record.name,
-            "msg": record.getMessage(),
+            "msg": quiet.message_of(record),
             "client": getattr(record, "client", client.get()),
             "request_id": getattr(record, "request_id", request_id.get()),
         }
         out.update({k: getattr(record, k) for k in _EXTRA if hasattr(record, k)})
-        if record.exc_info:
-            out["exc"] = self.formatException(record.exc_info)
-        return scrub(json.dumps(out, default=str))  # no DSN password or sealed box (#58)
+        if record.exc_info and record.exc_info[1] is not None:
+            out["exc"] = quiet.formatted(record.exc_info[1])  # nothing a person typed (issue 703)
+        return json.dumps(scrub(out))  # no password, key, token or sealed box (#58)
+
+
+HTTP = ("httpx", "httpx2", "httpcore", "httpcore2")
+SERVER = ("uvicorn", "uvicorn.error")
 
 
 def configure(level: str = "info") -> None:
+    """The log of the API and of the worker: every line, a crash's too, through `JsonFormatter`."""
     handler = logging.StreamHandler()
     handler.setFormatter(JsonFormatter())
     logging.basicConfig(level=level.upper(), handlers=[handler], force=True)
+    for name in HTTP:  # they write each call's whole address, which names the file (issue 703)
+        logging.getLogger(name).setLevel(logging.WARNING)
+    for (
+        name
+    ) in SERVER:  # it has set up a handler of its own by now, which prints errors as they are
+        logging.getLogger(name).handlers.clear()
+        logging.getLogger(name).propagate = True
+    sys.excepthook = _stopped
+
+
+def _stopped(kind: type[BaseException], exc: BaseException, tb: TracebackType | None) -> None:
+    """The last line of a process, or of a worker's command, that an error ended."""
+    if issubclass(kind, KeyboardInterrupt):
+        sys.__excepthook__(kind, exc, tb)
+        return
+    logging.getLogger("zm_api").critical("stopped by an error", exc_info=(kind, exc, tb))
 
 
 class RequestLogMiddleware:

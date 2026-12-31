@@ -41,7 +41,15 @@ Each client's vault also seals each **unsent invite token** (`app.invites.sealed
 - **GitHub**: repo secrets `SONAR_TOKEN` (CI) and `VERCEL_TOKEN` (`zm-web-deploy.yml`; can deploy both web apps, so scope it to the team and give it an expiry date). Environment `zm-test` (the exposure check below): `PLATFORM_DATABASE_URL`, `SUPABASE_ACCESS_TOKEN`.
 
 ### Logs
-The API's and the worker's JSON log formatters mask any URL password (`postgresql://user:***@host`) and any sealed box (`gAAAAA…`) as their last step (`zm_api.secrets.scrub`), and provisioning redacts every sealed value from `last_error` (`runner.redact`). Tests: `apps/api/tests/test_secrets.py`, `apps/worker/tests/test_rotate.py`.
+The API and the worker write the same JSON lines (`zm_api.logs`), and send the same errors to Sentry when it is on.
+- **No secrets.** Every string is masked last: URL passwords (`postgresql://user:***@host`), `password=`, bearer tokens, JWTs, known keys and sealed boxes (`zm_api.secrets.scrub`). Provisioning also redacts every sealed value from `last_error` (`runner.redact`).
+- **Nothing a person typed, no file names (issue 703).** `zm_api.quiet` writes an error that quotes its values as its type, SQLSTATE, constraint and table, or as where in the input it was: never the parameters, Postgres's `DETAIL` or the failing row. The traceback, request id, client and route stay, so a fault can still be found. httpx's own line for each call is off, since its address names the file.
+- Tests: `apps/api/tests/test_quiet.py`, `test_secrets.py`, `test_sentry.py`, `apps/worker/tests/test_rotate.py`.
+
+**What was written before this** may still hold such values. `HUMAN:` for each environment, once:
+1. Railway: look up how long our plan keeps logs and whether old ones can be deleted. If they can't, write down the day they are gone by themselves: test `TBD`, production `TBD`.
+2. Sentry, only if `SENTRY_DSN_API` was ever set: look up how long it keeps events, and delete the issues from before this change.
+3. Railway log drains or copies someone exported: delete those too.
 
 ## Operaton service account (`zm-service`)
 Changing `ZM_ADMIN_USER_PASSWORD` alone rotates nothing: Operaton creates the admin user only when it is missing (`CreateAdminUserConfiguration.java:65`). The user changes its own password instead.

@@ -215,8 +215,6 @@ def check_exposure(
     Retry runs the step (switch off, probe) again. Needs no sealed secret: only the plain
     supabase_ref column and the Management API. `quiet` (public CI logs: the fork is public)
     logs only the counts; the details stay in provisioning_steps."""
-    if quiet:  # httpx logs each request's URL at INFO: a project ref, the probe that answered
-        logging.getLogger("httpx").setLevel(logging.WARNING)
     rows = conn.execute(
         "select id, slug, supabase_ref from platform.clients"
         " where status = 'ready' and supabase_ref is not null order by slug"
