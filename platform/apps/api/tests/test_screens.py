@@ -1,6 +1,8 @@
 """Issue 740: the screens of a draft, and the role each is opened as."""
 
 import copy
+import json
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -127,6 +129,33 @@ def test_a_site_page_is_asked_again_for_what_its_steps_filled_in_only_where_it_s
     both = {"step:legal_dd_checklist", "case:store_launch"}
     assert shows(None) == shows(["_steps"]) == both
     assert shows(["_other"]) == {"step:legal_dd_checklist"}
+
+
+@pytest.mark.parametrize(
+    ("block", "props", "shows"),
+    [
+        ("welcome_hero", {}, False),
+        ("welcome_hero", {"find": True}, True),
+        ("case_table", {}, True),
+        ("kpi_strip", {"tiles": [{"kind": "open_cases"}, {"kind": "awaiting_me"}]}, False),
+    ],
+)
+def test_a_new_stage_name_asks_again_only_for_pages_that_show_it(
+    block: str, props: dict[str, Any], shows: bool
+) -> None:
+    doc = matrix_retail()
+    home = doc["apps"]["pages"][0]
+    home["regions"] = {k: [] for k in home["regions"]}
+    home["regions"][next(iter(home["regions"]))] = [{"block": block, "props": props}]
+
+    def drawn() -> str:
+        release = SimpleNamespace(workflow=doc, forms={})
+        who = next(iter(preview.people_of(doc)))
+        return json.dumps(screens._page(doc, release, home, who, set()))  # type: ignore[arg-type]
+
+    before = drawn()
+    doc["flows"][0]["stages"][2]["name"] = "Zed"
+    assert (drawn() != before) == shows
 
 
 def test_a_flow_without_a_site_page_is_looked_at_as_the_built_in_one() -> None:

@@ -211,6 +211,13 @@ def _stages(flow: Doc) -> list[Any]:
     return [named, flow.get("statuses")]
 
 
+SHOW_STAGES = frozenset(
+    "activity_feed case_activity case_chart case_header case_search case_table case_tasks flow_map"
+    " stage_pipeline task_inbox".split()
+)
+"""The blocks that show a flow's stages or statuses without naming them in their settings."""
+
+
 CASE_PAGE: dict[str, Any] = {
     "header": [{"block": "case_header"}],
     "overview": [{"block": "case_fields"}],
@@ -261,7 +268,9 @@ def _page(doc: Doc, release: ReleaseRow, page: Doc, who: Preview, hidden: set[st
             about = page_names.flow_of(block, props, page.get("flow"), first)
             flow = flows.get(about or "", {})
             said = [_named(doc, n, about, who, hidden) for n in page_names.names_in(block, props)]
-            drawn = [block, props, _nouns(flow), _stages(flow), said]
+            drawn = [block, props, _nouns(flow), said]
+            if block in SHOW_STAGES or (block == "welcome_hero" and props.get("find")):
+                drawn.append(_stages(flow))
             if block in ("task_inbox", "activity_feed") and not props.get("flow"):
                 drawn.append([[_nouns(f), _stages(f)] for f in flows.values()])
             if block == "flow_map":

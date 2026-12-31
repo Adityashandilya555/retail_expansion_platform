@@ -1295,8 +1295,12 @@ READS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
     (  # #350: the template misses nothing but its proof, which a live client's Publish needs
         "next_steps",
         {},
-        lambda r: (r["ok"], {g["rule"] for g in r["gaps"] if g["severity"] == "error"}),
-        (True, {"paths_proved", "brief_example", "screens_seen"}),
+        # and in a real vault that nobody looked at its screens yet (issue 740)
+        lambda r: (
+            r["ok"],
+            {g["rule"] for g in r["gaps"] if g["severity"] == "error"} - {"screens_seen"},
+        ),
+        (True, {"paths_proved", "brief_example"}),
     ),
     ("diff_vs_live", {}, lambda r: "site_name" in r["data"]["fields"]["added"], True),
     # #226: the unit tests have no sandbox engine; CI's integration run has one, where both pass
