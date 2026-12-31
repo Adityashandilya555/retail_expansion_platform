@@ -161,7 +161,9 @@ class Gap:
     def id(self) -> str:
         """Names exactly this problem: an owner who passed it (issue 539) is asked again once it
         reads or means something else, but not because a list position moved."""
-        said = self.name if self.name and self.about else self.message  # a label may be in it
+        # a path is its id, since a label may be in its message; elsewhere the message says how bad
+        # it is, e.g. how many people are left
+        said = self.name if self.rule == "paths_proved" else self.message
         body = json.dumps([self.rule, said, self.about])
         return hashlib.sha256(body.encode()).hexdigest()
 
