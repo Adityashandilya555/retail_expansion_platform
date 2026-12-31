@@ -70,8 +70,9 @@ NESTED_ON_PURPOSE: dict[str, tuple[set[str] | None, str]] = {
     ),
     "migration.start": (None, "one move at a time; the move before it is settled on its own"),
     "repair.repair": (
-        {"repair._reopen", "repair._seed", "repair._done"},
-        "the case's row is locked; the new process is linked on its own, before the engine goes on",
+        {"repair._reopen"},
+        "the case's lock is held; the new process is linked in a transaction of its own, on a"
+        " connection taken before the engine restarts the case",
     ),
     "rehearsal._casting": (None, "one cast is made at a time, by an owner"),
     "tasks.reconcile": ({"reassign.moving"}, "the worker's pass, one task after another"),

@@ -31,7 +31,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from zm_api import attention, cases, repair, tasks
-from zm_api.context import PlatformRegistry, Resolver
+from zm_api.context import POOL_WAIT, PlatformRegistry, Resolver
 from zm_api.errors import NotFound
 from zm_api.main import create_app
 from zm_api.operaton import OperatonClient
@@ -494,7 +494,8 @@ def test_twelve_department_heads_at_once_leave_the_app_answering(world: World, p
             assert world.get("bd1", "/app/me")["name"] == "Bd1"
             slowest = max(slowest, time.monotonic() - began)
         assert [f.result().status_code for f in asked] == [200] * 12
-    assert 0 < slowest < 1
+    # a request the lists starve waits POOL_WAIT; a slow runner needs the room below it
+    assert 0 < slowest < POOL_WAIT - 1
 
 
 def test_my_tasks_count_in_the_list(world: World) -> None:

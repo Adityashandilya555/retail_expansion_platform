@@ -18,6 +18,8 @@ let timer: ReturnType<typeof setTimeout> | undefined;
 let inflight: Promise<boolean> | null = null;
 // Bumped by forget(): a refresh started before a sign-out must not bring the session back.
 let generation = 0;
+const BUSY_RETRY_MS = 15_000;
+let busy = false; // the last renewal got a 503: it says nothing about the session (#749)
 let previewAsk: PreviewAsk = {}; // the preview studio's switches (S3-42)
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000";
@@ -195,11 +197,17 @@ export async function acceptInvite(inviteToken: string, password: string): Promi
 export function refresh(): Promise<boolean> {
   const started = generation;
   inflight ??= (async () => {
+    busy = false;
     try {
       const { data, response } = await api.POST("/auth/refresh");
       if (started !== generation) return false; // signed out meanwhile: drop the new token
+      busy = response.status === 503;
       if (data) keep(data);
-      else if (response.status !== 503) forget(); // a busy API says nothing about the session
+      else if (!busy) forget();
+      else if (token) {
+        clearTimeout(timer);
+        timer = setTimeout(() => void refresh(), BUSY_RETRY_MS);
+      }
       return data !== undefined;
     } catch {
       return false;
@@ -228,7 +236,9 @@ export async function loadMe(): Promise<Me | null> {
 
 /** The signed-in user, signing in silently from the refresh cookie after a reload; null = signed out. */
 export async function currentUser(): Promise<Me | null> {
-  return signedIn() || (await refresh()) ? loadMe() : null;
+  if (signedIn() || (await refresh())) return loadMe();
+  if (busy) throw new Error("POST /auth/refresh answered 503"); // Retry, not the sign-in page
+  return null;
 }
 
 /** The active release's screens for this user (#27); null before the client's first publish. */

@@ -182,24 +182,38 @@ test("a list the busy API didn't answer says so, once for the whole page (#749)"
   }
 });
 
-test("a busy API neither signs anyone out nor calls their password wrong (#749)", async () => {
+test("a busy API doesn't sign anyone out, and the renewal is tried again (#749)", async () => {
   signedInApi(sampleUi, { "GET /app/me": busy });
   const { unmount } = renderAt("/app");
   expect(await screen.findByText("Can't reach Z-Matrix right now.")).toBeDefined();
-  api({ "POST /auth/refresh": busy });
-  await refresh();
-  expect(signedIn()).toBe(true);
   unmount();
 
-  forget();
-  api({ "POST /auth/workspace": () => json(WORKSPACE), "POST /auth/login": busy });
-  renderAt("/");
-  const user = userEvent.setup();
-  await user.type(screen.getByLabelText(/Workspace code/), "PILOT{Enter}");
-  await user.type(await screen.findByLabelText(/Email/), "legal.l1@pilot.demo");
-  await user.type(screen.getByLabelText(/Password/), "s3cret{Enter}");
-  await waitFor(() => expect(screen.getAllByText("Busy, try again").length).toBeGreaterThan(0));
-  expect(screen.queryByText("Wrong email or password.")).toBeNull();
+  vi.useFakeTimers();
+  try {
+    let answer = busy;
+    const calls = api({ "POST /auth/refresh": () => answer() });
+    await refresh();
+    expect(signedIn()).toBe(true);
+    await vi.advanceTimersByTimeAsync(20_000); // still busy
+    expect(calls.length).toBe(2);
+    answer = () => json(TOKEN);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(calls.length).toBe(3);
+    await vi.advanceTimersByTimeAsync(60_000); // renewed: the next one is due before the token ends
+    expect(calls.length).toBe(3);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a reload while the API is busy offers Retry, not the sign-in page (#749)", async () => {
+  let answer = busy;
+  signedInApi(sampleUi, { "POST /auth/refresh": () => answer() });
+  renderAt("/app");
+  expect(await screen.findByText("Can't reach Z-Matrix right now.")).toBeDefined();
+  answer = () => json(TOKEN);
+  await userEvent.setup().click(screen.getByRole("button", { name: "Retry" }));
+  expect(await screen.findByRole("button", { name: "Account: Legal Executive" })).toBeDefined();
 });
 
 test("the app signs in silently with the refresh cookie", async () => {

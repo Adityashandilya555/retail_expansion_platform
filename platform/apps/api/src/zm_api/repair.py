@@ -47,6 +47,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, StringConstraints
 from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 
 from zm_api import (
     cases,
@@ -1113,6 +1114,9 @@ async def repair(
                 await uniques.settle(conn, case.id, locked=True)
             else:
                 await ctx.operaton.modify(found.instance_id, found.instructions, annotation)
+        except PoolTimeout:  # `_reopen` got no connection: nothing has restarted yet (#749)
+            await _put_back(ctx, case, had)
+            raise
         except OperatonError as e:
             await _put_back(ctx, case, had)
             raise UnprocessableContent(
@@ -1121,16 +1125,18 @@ async def repair(
         if found.restarts and not await _restart(ctx, case, found.restarts, annotation):
             found = _paused_instead(found)
         row = await _record(conn, case, found, body, actor, kind)
-    await _wake(ctx, case, now)
+        workflow = (await tasks._workflows(conn, [case.release_version]))[case.release_version]
+    await _wake(ctx, case, now, workflow)
     # #231: notify
     return RepairOut(id=row, case_code=case.code, process_instance_id=now)
 
 
-async def _wake(ctx: ClientContext, case: tasks.Case, main: str) -> None:
+async def _wake(
+    ctx: ClientContext, case: tasks.Case, main: str, workflow: Mapping[str, Any]
+) -> None:
     """Issue 548: a stage skipped marks it on the case's main process, which a step waiting in
-    another stage's process doesn't see by itself."""
-    async with ctx.db.connect() as conn:
-        workflow = (await tasks._workflows(conn, [case.release_version]))[case.release_version]
+    another stage's process doesn't see by itself. It takes no connection: the repair is saved, so
+    a full pool must not answer that it failed."""
     key = process_key(ctx.client.slug, case.flow)
     try:
         await step_gates.wake(ctx.operaton, workflow, case.flow, key, main)
@@ -1177,12 +1183,18 @@ def _paused_instead(found: Plan) -> Plan:
 async def _reopen(ctx: ClientContext, case: tasks.Case, found: Plan) -> str:
     """Restart the closed instance, and return the new one (`case_status` open again). The case
     is relinked to it as soon as it is found, in its own transaction: a failure after that can't
-    leave a running instance the case doesn't point at."""
+    leave a running instance the case doesn't point at. Its connection is taken before the restart,
+    for the same reason: a full pool refuses the reopen while nothing has changed (#749)."""
     assert found.definition_id is not None
-    await ctx.operaton.restart(found.definition_id, [found.instance_id], found.instructions)
+    async with ctx.db.connect() as own:
+        return await _reopen_on(handovers.on(ctx, own), case, found, found.definition_id)
+
+
+async def _reopen_on(ctx: ClientContext, case: tasks.Case, found: Plan, definition_id: str) -> str:
+    await ctx.operaton.restart(definition_id, [found.instance_id], found.instructions)
     # restart answers nothing: the new instance is the case's main process instance now running
     running = await ctx.operaton.find_instances(
-        {"businessKey": case.code, "processDefinitionId": found.definition_id}
+        {"businessKey": case.code, "processDefinitionId": definition_id}
     )
     new = next((i["id"] for i in running if i["id"] != found.instance_id), None)
     if new is None:
