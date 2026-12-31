@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
-from zm_api import migration, org_moves, recheck
+from zm_api import migration, org_moves, recheck, tasks
 from zm_schema.rules import ROW
 
 from .test_auto_move_unit import FLOW, SkippingOperaton, stage, task, v1
@@ -71,7 +71,7 @@ def assess(
     operaton: Any,
     old: dict[str, Any],
     new: dict[str, Any],
-    moved: Any = None,
+    org: Any = (),
     forms: Any = None,
     **rec: Any,
 ) -> migration.Running:
@@ -88,8 +88,8 @@ def assess(
             set(),
             asyncio.Semaphore(2),
             None,
-            recheck.CaseRecords(**rec),
-            moved,
+            recheck.CaseRecords(**rec, sent=sent(rec.get("done", {}), rec.get("values", {}))),
+            org,
         )
 
     return asyncio.run(run())
@@ -236,7 +236,7 @@ def test_a_rule_on_an_outcome_reads_the_submission_and_one_on_an_engine_variable
 # --- review of #366: no guess without evidence, defaults for added or removed conditions ---------
 
 T0, T1, T2 = (datetime(2026, 12, d, tzinfo=UTC) for d in (2, 3, 4))
-TYPES = {"ca_amount": "currency"}
+TYPES = {"ca_amount": "currency", "city": "text"}
 
 
 def facts(**kw: Any) -> recheck.Facts:
@@ -496,11 +496,31 @@ def appr(who: str) -> str:
     return f"{STEP}__appr_{who}"
 
 
+def sent(
+    done: dict[str, list[datetime]], values: dict[str, Any], **kw: Any
+) -> dict[str, list[recheck.Sent]]:
+    """`done` as the records hold it. `said`: a step's outcome each time, else its latest; `on`:
+    the release it was sent on, else v1."""
+    said, on = kw.get("said", {}), kw.get("on", {})
+    return {
+        k: [
+            recheck.Sent(t, o, on.get(k, 1))
+            for t, o in zip(at, said.get(k, [values.get(f"{k}_outcome")] * len(at)), strict=True)
+        ]
+        for k, at in done.items()
+    }
+
+
 def missing(old: dict[str, Any], new: dict[str, Any], **kw: Any) -> list[tuple[str, str]]:
-    """Each approval the case misses, by approver, with the reason."""
-    kw = {"at": PAST, "marks": {"legal": "in progress"}, **kw}
-    moved, f = kw.pop("moved", {}), facts(**kw)
-    f.due, f.beside = kw.get("due", set()), kw.get("beside", set())
+    """Each approval a case on v1 (`runs`) misses, by approver, with the reason. `moves`: the org
+    moves by release."""
+    kw = {"at": PAST, "marks": {"legal": "in progress"}, "runs": 1, "moves": [], **kw}
+    f = facts(**kw)
+    f.sent = sent(f.done, f.values, said=kw.get("said", {}), on=kw.get("on", {}))
+    f.on, f.moves = kw["runs"], kw["moves"]
+    for name in ("due", "beside", "again"):
+        setattr(f, name, kw.get(name, set()))
+    moved = org_moves.since(f.moves, f.on)
     found = [recheck.recheck(r, f) for r in recheck.changed_rules(old, new, FLOW, moved)]
     return [(x.rule.removeprefix(appr("")), x.why) for x in found if x is not None]
 
@@ -541,8 +561,28 @@ def test_an_approval_the_new_flow_still_asks_is_not_missing() -> None:
     done = {STEP: [T0], appr("legal_L1"): [T1]}
     assert missing(old, new, done=done, at={"legal": {"legal_open"}}) == []
     assert missing(old, new, done=done, at={"bd_loi": {"bd_upload_loi"}}, marks={}) == []
+    # the engine goes on to Legal again, though its mark says done
+    back = {"at": {"bd_loi": {"bd_upload_loi"}}, "marks": {"legal": "done"}}
+    assert missing(old, new, done=done, **back, again={"legal"}) == []
+    assert missing(old, new, done=done, **back) != []
+    # at what the step waits for or asks first, before it or before an approval's condition
+    for here in (f"{STEP}__after", f"{STEP}__ask0_city", f"{STEP}__ask2_ca_amount"):
+        assert missing(old, new, done={STEP: [T0]}, at={"legal": {here}}) == []
     # beside it in the other lane, or past both: it doesn't come again
     assert missing(old, new, done=done, at={"legal": {"legal_kyc"}}) != []
+    assert missing(old, new, done=done) != []
+
+
+def test_a_case_sent_back_to_the_decision_before_the_step_reaches_it_again() -> None:
+    def branch(*chain: dict[str, Any]) -> dict[str, Any]:
+        out = asks(*chain)
+        steps = stage(out, "legal")["tasks"]
+        ways = [{"label": "Big", "when": above(1), "steps": [steps[0]]}]
+        steps[0:1] = [{"key": "size", "name": "Size", "branches": ways, "otherwise": []}]
+        return out
+
+    old, new, done = branch(), branch(by("legal", 2)), {STEP: [T0]}
+    assert missing(old, new, done=done, at={"legal": {"size__ask0_ca_amount"}}) == []
     assert missing(old, new, done=done) != []
 
 
@@ -590,6 +630,14 @@ def test_a_condition_decides_whether_an_added_approval_is_missing() -> None:
     high, low = (asks(by("legal", 2, when=above(n))) for n in (1_500_000, 1_000_000))
     assert missing(old, high, done=done) == []  # 12 L isn't above 15 L
     assert missing(old, low, done=done) == [("legal_L2", WHY.format("Legal L2"))]
+    # a detail still to come can't turn it
+    west = {"all": [{"field": "city", "op": "eq", "value": "Pune"}, above(1)]}
+    here = {"values": {"city": "Delhi"}, "due": {"ca_amount"}}
+    assert missing(old, asks(by("legal", 2, when=west)), done=done, **here) == []
+    either = asks(by("legal", 2, when={"any": west["all"]}))
+    assert missing(old, either, done=done, **here | {"values": {"city": "Pune"}}) == [
+        ("legal_L2", WHY.format("Legal L2"))
+    ]
     # it can't be read: the amount is still to come, or it asks about a stage's result
     later = f"{WHY.format('Legal L2')}, and whether it is needed can't be told yet"
     assert missing(old, high, done=done, values={}, due={"ca_amount"}) == [("legal_L2", later)]
@@ -617,6 +665,7 @@ def test_the_same_or_a_higher_level_of_the_department_covers_an_added_approval()
     two = {**l2, "mode": "all", "of": 2}
     assert left([l3], [two, l3], {"legal_L3": [T1]}) == ["legal_L2"]
     assert left([{**l3, "mode": "all", "of": 2}], [two], {"legal_L3": [T1, T2]}) == []
+    assert left([l3], [two, l3], {}, at=waits) == ["legal_L2"]  # nor will it be
     given = {"legal_L1": [T1], "legal_L1_1": [T2]}
     assert left([l1, l1], [by("pe", 2), l1, l1], given) == ["pe_L2"]
     assert left([l1], [l1, l1], {"legal_L1": [T1]}) == ["legal_L1_1"]
@@ -642,11 +691,31 @@ def test_only_an_approval_of_the_answers_as_they_are_now_covers_one() -> None:
 def test_renumbered_levels_are_not_missing_approvals() -> None:
     old, new = asks(by("legal", 2)), asks(by("legal", 3))
     done = {STEP: [T0], appr("legal_L2"): [T1]}
+    up = [(2, {("legal", 2): ("legal", 3)})]
     assert missing(old, new, done=done) != []
-    assert missing(old, new, done=done, moved={("legal", 2): ("legal", 3)}) == []
+    assert missing(old, new, done=done, moves=up) == []
+    # its condition was false then: the renumbered step isn't an added one
+    old, new = (asks(by("legal", n, when=above(1))) for n in (2, 3))
+    assert missing(old, new, done={STEP: [T0]}, moves=up) == []
+    # a new senior took the number of the one who approved
+    same = asks(by("legal", 3))
+    approved, down = {STEP: [T0], appr("legal_L3"): [T1]}, [(2, {("legal", 3): ("legal", 2)})]
+    assert missing(same, same, done=approved) == []
+    assert missing(same, same, done=approved, moves=down) == [("legal_L3", WHY.format("Legal L3"))]
     plans = [(2, {("bd", 2): ("legal", 1)}), (3, {("legal", 1): ("legal", 2)}), (4, {})]
     assert org_moves.since(plans, 1) == {("bd", 2): ("legal", 2), ("legal", 1): ("legal", 2)}
     assert org_moves.since(plans, 2) == {("legal", 1): ("legal", 2)}
+
+
+def test_an_approval_given_on_an_earlier_release_still_covers_one() -> None:
+    """v1 asked L3, who approved; v2 asks L2, v3 L1 too. The case is on v2."""
+    old, new = asks(by("legal", 2)), asks(by("legal", 1), by("legal", 2))
+    done = {STEP: [T0], appr("legal_L3"): [T1]}
+    assert missing(old, new, done=done, runs=2) == []
+    # v2 made that L3 an L1; v3 asks a new L2 on a step v2 asked nobody on
+    down = [(2, {("legal", 3): ("legal", 1)})]
+    assert missing(asks(), asks(by("legal", 1)), done=done, runs=2, moves=down) == []
+    assert missing(asks(), asks(by("legal", 2)), done=done, runs=2, moves=down) != []
 
 
 def test_in_a_for_each_every_item_done_needs_the_added_approval() -> None:
@@ -665,6 +734,22 @@ def test_in_a_for_each_every_item_done_needs_the_added_approval() -> None:
     assert missing(each(by("legal", 3)), new, done=two) != []  # approved for one of two items
     two[appr("legal_L3")] = [T1, T2]
     assert missing(each(by("legal", 3)), new, done=two) == []
+    # an item sent back takes no approval until it is sent again
+    said = {appr("legal_L3"): ["send_back"]}
+    once = {STEP: [T0], appr("legal_L3"): [T1]}
+    at = {"legal": {STEP}}
+    assert missing(each(by("legal", 3)), new, done=once, said=said, at=at) == []
+    # nor does one whose button leads away
+    old = each()
+    for doc in (old, new):
+        [block] = [x for x in stage(doc, "legal")["tasks"] if "for_each" in x]
+        block["steps"][0]["outcomes"] = [
+            {"id": "ok", "label": "OK", "to": None},
+            {"id": "ask", "label": "Ask", "to": "legal_change_request"},
+        ]
+    both = {STEP: [T0, T1]}
+    assert missing(old, new, done=both, said={STEP: ["ask", "ask"]}) == []
+    assert missing(old, new, done=both, said={STEP: ["ask", "ok"]}) != []
 
 
 def test_the_impact_lists_a_missing_approval_with_its_reason() -> None:
@@ -682,9 +767,71 @@ def test_the_impact_lists_a_missing_approval_with_its_reason() -> None:
     assert assess(SkippingOperaton(), asks(), new).rechecks == []
     # approved by the same level before the levels were renumbered
     senior = {STEP: [AT], appr("legal_L2"): [T0]}
-    renumbered = {("legal", 2): ("legal", 3)}
+    renumbered = [(2, {("legal", 2): ("legal", 3)})]
     old, new = asks(by("legal", 2)), asks(by("legal", 3))
-    assert assess(SkippingOperaton(), old, new, moved=renumbered, done=senior).rechecks == []
+    assert assess(SkippingOperaton(), old, new, org=renumbered, done=senior).rechecks == []
+
+
+class Late(SkippingOperaton):
+    """What the deadlines of Legal's first run did."""
+
+    def __init__(self, *fired: str) -> None:
+        super().__init__()
+        self.fired = fired
+
+    async def history_instances(self, code: str) -> list[dict[str, Any]]:
+        return [{"id": "s1"}]
+
+    async def history_activities(self, run: str, kind: str = "") -> list[dict[str, Any]]:
+        assert (run, kind) == ("s1", "boundaryTimer")
+        return [{"activityId": f"{x}_breach", "endTime": T1.isoformat()} for x in self.fired]
+
+
+def test_a_step_or_an_approval_its_deadline_ended_leaves_no_submission() -> None:
+    def doc(*chain: dict[str, Any], do: Any = None) -> dict[str, Any]:
+        out = asks(*chain)
+        [t] = [t for t in stage(out, "legal")["tasks"] if t["id"] == STEP]
+        t["outcomes"] = [
+            {"id": "ok", "label": "OK", "to": None},
+            {"id": "ask", "label": "Ask", "to": "legal_change_request"},
+        ]
+        t["sla"] = {"due": "P1D", "on_breach": do or {"do": "outcome", "outcome": "ok"}}
+        return out
+
+    def found(operaton: Any, old: Any, new: Any, **rec: Any) -> list[str]:
+        return [x.rule for x in assess(operaton, old, new, **rec).rechecks]
+
+    l2 = by("legal", 2)
+    assert found(Late(STEP), doc(), doc(l2)) == [appr("legal_L2")]
+    assert found(Late(), doc(), doc(l2)) == []  # it isn't done
+    ask = {"do": "outcome", "outcome": "ask"}
+    assert found(Late(STEP), doc(do=ask), doc(l2, do=ask)) == []  # it led away
+
+    def late(do: str) -> dict[str, Any]:
+        return by("legal", 3, sla={"due": "P1D", "on_breach": {"do": do}})
+
+    done, fired = {STEP: [T0]}, Late(appr("legal_L3"))
+    for do, misses in (("reject", []), ("approve", [appr("legal_L2")])):  # nobody approved
+        assert found(fired, asks(late(do)), asks(l2, late(do)), done=done) == misses
+
+
+def test_a_stage_is_reached_again_from_the_one_the_case_was_sent_back_to() -> None:
+    doc = v1()
+    ahead = migration._again(doc, FLOW, {"bd_loi"})
+    assert {"legal", "finance", "design"} <= ahead
+    assert not ahead & {"bd_loi", "bd_qualification"}
+    assert "finance" not in migration._again(doc, FLOW, {"legal"})  # side by side
+    # a sub-flow's stages come with its use, and not while the case is in it
+    [flow] = [f for f in doc["flows"] if f["key"] == FLOW]
+    inner = [{"key": "permits", "name": "Permits", "tasks": []}]
+    doc["subflows"] = {"noc": {"name": "NOC", "stages": inner}}
+    flow["stages"].append({"key": "fire", "use": "noc", "after": ["legal"]})
+    [permits] = [s["key"] for s in tasks._flow(doc, FLOW)["stages"] if s.get("via") == "fire"]
+    assert permits in migration._again(doc, FLOW, {"bd_loi"})
+    assert permits not in migration._again(doc, FLOW, {"fire", permits})
+    # one with a gate of its own starts by its marks alone
+    stage(doc, "legal")["if_not_met"] = "start"
+    assert "legal" not in migration._again(doc, FLOW, {"bd_loi"})
 
 
 def test_a_condition_on_a_detail_the_case_will_be_asked_for_cant_be_told_yet() -> None:

@@ -43,7 +43,7 @@ import json
 import logging
 import re
 from collections import Counter
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Annotated, Any, Literal
@@ -1077,6 +1077,16 @@ async def _skipped(
     return skipped_steps(old.workflow, new.workflow, case.flow, finished, at)
 
 
+def _again(workflow: Mapping[str, Any], flow_key: str, at: set[str]) -> set[str]:
+    """The stages a case at `at` comes to again though their mark may still say `done`: the engine
+    goes on to them from one it was sent back to."""
+    if (flow := tasks._flow(workflow, flow_key)) is None:
+        return set()
+    entries = repair._entries(workflow, flow_key)  # a sub-flow's stages: by its use
+    onward = repair._onward(entries, repair._early(flow), at) - at
+    return {s["key"] for s in flow["stages"] if (s.get("via") or s["key"]) in onward}
+
+
 async def _mark(operaton: OperatonClient, holders: Iterable[str], stage: str) -> Any:
     """The stage's `m_<stage>` mark on the first of `holders` that has it: the main process, or a
     sub-flow's own while that runs."""
@@ -1134,11 +1144,11 @@ async def _assess(
     gate: asyncio.Semaphore,
     counts: Mapping[str, float | str | None] | None = None,
     rec: recheck.CaseRecords | None = None,
-    moved: Mapping[org_moves.Place, org_moves.Place] | None = None,
+    org: Sequence[org_moves.Plan] = (),
 ) -> Running:
     """The case as it runs now (`instance`: its main process in Operaton), and whether it can move
     from `old` to `new`. `rec`: its values and submissions, for the rules it passed (issue 366);
-    `moved`: where the org moves since `old` took each level."""
+    `org`: the releases with org moves."""
     flow = next((f for f in old.workflow.get("flows", []) if f.get("key") == case.flow), {})
     stage_names = {
         s["key"]: s.get("name", s["key"]) for s in tasks.flat_flow(old.workflow, flow)["stages"]
@@ -1246,6 +1256,7 @@ async def _assess(
     at_new = missing_details.places(
         new.workflow, new.forms, case.flow, case.started_version, rec.values
     )
+    moved = org_moves.since(org, old.version)
     changed = recheck.changed_rules(old.workflow, new.workflow, case.flow, moved)
     if changed or out.skipped:  # issue 366: what the changed rules it passed would decide now
         main = case.process_instance_id
@@ -1263,12 +1274,17 @@ async def _assess(
                 types=tasks.field_types(new.workflow, new.workflow.get("fields", {})),
                 levels=tasks._org_levels(new.workflow),
                 zone=timezone_of(new.workflow),
-                done=rec.done,
+                done=dict(rec.done),
+                sent=dict(rec.sent),
                 at=at,
                 marks={k: await _mark(operaton, holders, k) for k in {r.stage for r in changed}},
                 beside={str(a.get("activityId")) for a in activities(trees[0])},
+                again=_again(new.workflow, case.flow, set(at)),
                 due=set(at_new),
+                on=old.version,
+                moves=org,
             )
+            await recheck.deadlines(operaton, old.workflow, case.flow, case.code, changed, facts)
             facts.tables = await recheck.tables(
                 operaton, new, case.flow, case.code, changed, facts.values
             )
@@ -1416,7 +1432,6 @@ async def impact(
     out = []
     for version, old in olds.items():
         plans = await Plans.between(ctx.operaton, old, new)
-        moved = org_moves.since(org, version)
         mine = [c for c in found if c.release_version == version]
         assessed = await asyncio.gather(
             *(
@@ -1431,7 +1446,7 @@ async def impact(
                     gate,
                     counts.get(c.id),
                     recs.get(c.id),
-                    moved,
+                    org,
                 )
                 for c in mine
             )

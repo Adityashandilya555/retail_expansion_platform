@@ -93,7 +93,19 @@ def test_a_site_past_the_step_is_listed_and_a_redo_asks_the_new_approver(
         assert eventually(lambda: is_open(past, "legal_agreement"))
         assert eventually(lambda: is_open(waits, FIRST))
         at = datetime.now(UTC)
-        done = {past: {"legal_dd": [at], FIRST: [datetime.now(UTC)]}, waits: {"legal_dd": [at]}}
+        approved = datetime.now(UTC)
+        records = {
+            past: recheck.CaseRecords(
+                done={"legal_dd": [at], FIRST: [approved]},
+                sent={
+                    "legal_dd": [recheck.Sent(at, None, 1)],
+                    FIRST: [recheck.Sent(approved, "approve", 1)],
+                },
+            ),
+            waits: recheck.CaseRecords(
+                done={"legal_dd": [at]}, sent={"legal_dd": [recheck.Sent(at, None, 1)]}
+            ),
+        }
 
         async def moved() -> dict[str, list[recheck.Recheck]]:
             """What the move says of each, and then the move."""
@@ -104,9 +116,17 @@ def test_a_site_past_the_step_is_listed_and_a_redo_asks_the_new_approver(
                 for code, instance in ids.items():
                     case = migration._Case(uuid.uuid4(), code, "store_launch", 1, 1, instance)
                     here = (await operaton.process_instances([instance]))[0]
-                    rec = recheck.CaseRecords(done=done[code])
                     found[code] = await migration._assess(
-                        operaton, plans, old, new, case, here, set(), asyncio.Semaphore(2), {}, rec
+                        operaton,
+                        plans,
+                        old,
+                        new,
+                        case,
+                        here,
+                        set(),
+                        asyncio.Semaphore(2),
+                        {},
+                        records[code],
                     )
                 assert [r.problems for r in found.values()] == [[], []]
                 for r in found.values():
