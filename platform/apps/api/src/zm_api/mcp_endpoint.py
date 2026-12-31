@@ -20,10 +20,12 @@ from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, get_args
+from urllib.parse import urlencode
 
 import mcp_types as types
 from mcp.server.lowlevel import Server
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import text
 from starlette.requests import Request
 from starlette.types import Receive, Scope, Send
@@ -35,16 +37,24 @@ from zm_api import (
     mcp_oauth,
     mcp_prompts,
     owner_tokens,
+    preview,
     procedure,
     releases,
+    screens,
     settings,
     templates,
     visitor,
 )
 from zm_api.agent import tools
 from zm_api.auth import RateLimit
-from zm_api.context import ClientContext
-from zm_api.errors import ApiError, TooManyRequests, Unauthorized
+from zm_api.context import PERSONA_FORMAT, ClientContext, parse_persona
+from zm_api.errors import (
+    ApiError,
+    NotFound,
+    TooManyRequests,
+    Unauthorized,
+    UnprocessableContent,
+)
 from zm_api.owner_tokens import TokenOwner
 from zm_api.sources import PlatformSources
 from zm_schema import catalogue
@@ -88,6 +98,13 @@ _CLIENT_ID = {
 }
 
 
+class PreviewLink(BaseModel):
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    screen: str | None = None
+    as_: str | None = Field(None, alias="as")
+
+
 def _with_client(schema: dict[str, Any]) -> dict[str, Any]:
     return {
         **schema,
@@ -97,7 +114,6 @@ def _with_client(schema: dict[str, Any]) -> dict[str, Any]:
 
 
 def tool_list() -> list[types.Tool]:
-    only_client = _with_client({"type": "object", "additionalProperties": False})
     own = [
         types.Tool(
             name="list_clients",
@@ -108,9 +124,14 @@ def tool_list() -> list[types.Tool]:
         ),
         types.Tool(
             name="preview_link",
-            description="The owner console page of a client, where a person previews the draft"
-            " as a role and publishes it.",
-            input_schema=only_client,
+            description="An owner console page to give a person. Without `screen`: the client's"
+            " page, where they preview the draft as a role and publish it. With `screen`: the live"
+            " preview opened exactly there, which follows your edits while it stays open; give it"
+            " after placing a page or changing a form. A screen is `page:<page key>`,"
+            " `case:<flow key>` (a case's page), `start:<flow key>` (the form that starts one) or"
+            " `step:<task id>` (a step's form). `as`: the role to look as, e.g. `legal:2` or"
+            " `+cfo`; left out, one that sees that screen. It works for a signed-in owner only.",
+            input_schema=_with_client(tools._schema(PreviewLink, False)),
         ),
         types.Tool(
             name="propose_import_mapping",
@@ -207,15 +228,52 @@ async def call_tool(request: Request, name: str, args: dict[str, Any]) -> types.
     except ApiError as e:
         return _refused(e.detail or "Refused")
     if name == "preview_link":
-        if settings.console_base_url() is None:
-            return _refused("The console's address isn't set (CONSOLE_BASE_URL); open it yourself")
-        url = client_setup.console_page(f"/clients/{ctx.client.id}")
-        return _result(
-            {"ok": True, "summary": "Open it, pick Preview as, then Preview", "url": url}
-        )
+        try:
+            return _result(await preview_link(ctx, PreviewLink.model_validate(rest)))
+        except ValidationError as e:
+            said = "; ".join(f"{'.'.join(map(str, x['loc']))}: {x['msg']}" for x in e.errors())
+            return _refused(f"preview_link takes `screen` and `as`: {said}")
+        except ApiError as e:
+            return _refused(e.detail or "Refused")
     if name == "propose_import_mapping":
         return _result(await propose_import_mapping(ctx, rest))
     return _result(await tools.call(ctx, owner.owner_id, name, rest, via=VIA))
+
+
+async def preview_link(ctx: ClientContext, a: PreviewLink) -> dict[str, Any]:
+    """The client's console page, or the live preview at one screen (issue 740). No token is in it:
+    the console asks for one once an owner is signed in."""
+    if settings.console_base_url() is None:
+        raise UnprocessableContent(
+            "The console's address isn't set (CONSOLE_BASE_URL); open it yourself"
+        )
+    at = f"/clients/{ctx.client.id}"
+    if a.as_ and parse_persona(a.as_) is None:
+        raise UnprocessableContent(f"`as` is {PERSONA_FORMAT}")
+    if a.screen is None and a.as_ is None:
+        url = client_setup.console_page(at)
+        return {"ok": True, "summary": "Open it, pick Preview as, then Preview", "url": url}
+    async with ctx.db.connect() as conn:
+        doc, _ = await drafts.read(conn)
+    screen = None if a.screen is None else screens.find(doc, a.screen)
+    role, late = a.as_, ""
+    try:
+        release = await preview.draft_release(ctx)
+        if role is None and screen is not None:
+            role = screens.persona_for(release.workflow, screen)
+        known = preview.personas(release.workflow)
+        if role not in {p.key for p in known}:
+            shown = ", ".join(f"{p.key} ({p.label})" for p in known)
+            raise NotFound(f"The draft has nobody who is '{role}'. It has: {shown}")
+        said = next(p.label for p in known if p.key == role)
+    except UnprocessableContent as e:
+        # the address is right all the same: the preview says why until the draft can be drawn
+        said, late = role or "", f". It can't be drawn yet: {e.detail}"
+    asked = {"open": screen.key if screen else None, "as": role}
+    query = urlencode({k: v for k, v in asked.items() if v})
+    what = f"{screen.name if screen else 'The live preview'}{f', as {said}' if said else ''}"
+    url = client_setup.console_page(f"{at}/preview?{query}")
+    return {"ok": True, "summary": f"{what}{late}", "url": url}
 
 
 async def propose_import_mapping(ctx: ClientContext, args: dict[str, Any]) -> dict[str, Any]:

@@ -744,6 +744,10 @@ class PreviewIn(BaseModel):
 
     role: PreviewAs = Field(alias="as")
     """The persona to see the draft as: department levels of the draft and roles it has."""
+    renew: bool = False
+    """For a preview that is open: a draft that can't be drawn just now gets a token all the same,
+    so the last good page stays until the next good edit (issue 740). Every read checks the
+    persona against the draft anyway."""
 
 
 routes = owner_router()
@@ -756,8 +760,13 @@ async def preview_token(
     """A 15-minute read-only token for the client app, showing the client's draft as one persona
     (the default: the studio switches it per read), with all its department levels and roles,
     over mock cases; 422 when the draft can't be published yet or has no such persona."""
-    release = await draft_release(ctx)
-    who = persona(release.workflow, body.role.persona())
+    asked = body.role.persona()
+    try:
+        who = persona((await draft_release(ctx)).workflow, asked)
+    except UnprocessableContent:
+        if not body.renew or not (asked.seats or asked.roles):
+            raise
+        who = replace(asked, label=key(asked))
     return auth.preview_token(owner.owner_id, ctx.client.slug, who)
 
 

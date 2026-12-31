@@ -104,7 +104,7 @@ export function CompareGrid({ clientId, personas, opened, onClose }: { clientId:
   async function show() {
     setFailed(null);
     try {
-      const body = { as: personaAs(first === "initiator" ? (personas[0]?.value ?? "") : first) };
+      const body = { as: personaAs(first === "initiator" ? (personas[0]?.value ?? "") : first), renew: false };
       const { access_token } = await must(api.POST("/owner/clients/{client_id}/preview-token", { ...path, body }));
       setToken(access_token);
     } catch (e) {

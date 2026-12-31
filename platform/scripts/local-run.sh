@@ -167,7 +167,7 @@ trap stop EXIT INT TERM
 uv run --no-build uvicorn zm_api.main:app --host 127.0.0.1 --port "$API_PORT" --no-access-log &
 api_pid=$!
 pids+=("$api_pid")
-VITE_API_BASE_URL="$API_BASE_URL" "${pnpm[@]}" --filter @zm/web exec vite \
+VITE_API_BASE_URL="$API_BASE_URL" VITE_CONSOLE_URL="http://localhost:${CONSOLE_PORT}" "${pnpm[@]}" --filter @zm/web exec vite \
   --port "$WEB_PORT" --strictPort &
 pids+=($!)
 VITE_API_BASE_URL="$API_BASE_URL" VITE_WEB_URL="http://localhost:${WEB_PORT}" \

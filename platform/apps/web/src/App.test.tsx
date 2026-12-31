@@ -1,11 +1,11 @@
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { blocks, type AppUi, type UiPage } from "@zm/blocks";
-import { sampleCase, sampleCases, sampleUi, startableUi, testBlocks } from "@zm/blocks/test";
+import { sampleCase, sampleCases, sampleTask, sampleUi, startableUi, testBlocks } from "@zm/blocks/test";
 import { accentStorageKey, DEFAULT_SCHEME_KEY, PRESETS, schemeStorageKey } from "@zm/ui";
 import { expectNoAxeViolations } from "@zm/ui/test";
 import { MemoryRouter } from "react-router";
-import { afterEach, beforeAll, expect, test, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import { ClientApp } from "./App";
 import { forget, refresh, signedIn, signOut } from "./session";
 
@@ -1469,6 +1469,164 @@ test("S3-42: only the owner console may frame the client app", () => {
   const headers = (JSON.parse(config ?? "{}") as { headers: { source: string; headers: { key: string; value: string }[] }[] }).headers;
   const csp = headers.find((h) => h.source === "/(.*)")?.headers.find((h) => h.key === "Content-Security-Policy")?.value;
   expect(csp).toBe("frame-ancestors https://test-console.retailexpansion.in https://console.retailexpansion.in");
+});
+
+/** A draft served to a preview: `ui()` is its app now, or why it can't be drawn. */
+function drafted(ui: () => AppUi | string, more: Record<string, Handler> = {}) {
+  const read = (body: unknown) => (r: Request) => {
+    if (r.headers.get("authorization") !== `Bearer ${held.token}`) return problem(401, "Sign in again");
+    const now = ui();
+    return typeof now === "string" ? problem(422, now) : json(body === "ui" ? now : body);
+  };
+  const held = { token: "p1" };
+  const calls = api({
+    "GET /app/me": read({ ...ME, email: "", name: "Legal L1", preview: true, preview_as: STUDIO }),
+    "GET /app/ui": read("ui"),
+    "GET /app/tasks": read([]),
+    "GET /app/cases": read(sampleCases),
+    "GET /app/cases/MX-0001": read(sampleCase()),
+    ...more,
+  });
+  return { calls, held };
+}
+const digested = (digest: string, over: Partial<AppUi> = {}): AppUi => ({ ...sampleUi, ...over, release: { ...sampleUi.release, digest } });
+const without = (key: string): AppUi => digested("d2", { pages: sampleUi.pages.filter((p) => p.key !== key), nav: sampleUi.nav.filter((n) => n.page !== key) });
+const lettime = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+/** A message as the console's frame would send it. */
+const told = (data: unknown, origin = "http://localhost:5174", source: Window | null = window.parent) => act(() => void window.dispatchEvent(new MessageEvent("message", { data, origin, source })));
+
+describe("issue 740: a live preview", () => {
+  beforeEach(() => void vi.useFakeTimers({ shouldAdvanceTime: true }));
+  afterEach(() => void vi.useRealTimers());
+
+  test("follows an edit on the same page, and asks for nothing else while the draft is the same", async () => {
+    let now = digested("d1");
+    const { calls } = drafted(() => now);
+    renderAt("/preview?open=page:legal#p1");
+    await screen.findByText("Preview — draft of Matrix Retail as Legal L1");
+    expect(nav().getByText("Legal").closest("[aria-current]")).not.toBeNull();
+    calls.length = 0;
+    await lettime(9000);
+    expect(new Set(calls)).toEqual(new Set(["GET /app/ui"]));
+    now = digested("d2", { nav: sampleUi.nav.map((n) => (n.page === "legal" ? { ...n, label: "Law" } : n)) });
+    await lettime(3500);
+    expect(nav().getByText("Law").closest("[aria-current]")).not.toBeNull();
+    expect(calls).toContain("GET /app/tasks"); // an edit may change those too
+  });
+
+  test("keeps the last good page and says why while the draft can't be drawn", async () => {
+    let now: AppUi | string = digested("d1");
+    drafted(() => now);
+    renderAt("/preview?open=page:legal#p1");
+    await screen.findByText("Preview — draft of Matrix Retail as Legal L1");
+    now = "stage 'empty_one' has no steps: add at least one";
+    await lettime(3500);
+    expect(screen.getByText(/this is how it last was: stage 'empty_one' has no steps/)).toBeDefined();
+    expect(nav().getByText("Legal")).toBeDefined();
+    now = digested("d3");
+    await lettime(3500);
+    expect(screen.queryByText(/how it last was/)).toBeNull();
+  });
+
+  test("opened on a draft that can't be drawn yet, it says why and opens by itself after the next good edit", async () => {
+    let now: AppUi | string = "stage 'empty_one' has no steps: add at least one";
+    const { calls } = drafted(() => now);
+    renderAt("/preview#p1");
+    expect(await screen.findByText(/stage 'empty_one' has no steps/)).toBeDefined();
+    now = digested("d1");
+    await lettime(3500);
+    expect(await screen.findByText("Preview — draft of Matrix Retail as Legal L1")).toBeDefined();
+    expect(calls).not.toContain("POST /auth/refresh");
+  });
+
+  test("goes to the first page and says so when an edit takes its page away", async () => {
+    let now = digested("d1");
+    drafted(() => now);
+    renderAt("/preview?open=page:legal#p1");
+    await screen.findByText("Preview — draft of Matrix Retail as Legal L1");
+    now = without("legal");
+    await lettime(3500);
+    expect(await screen.findByText('"Legal" was taken out of the draft, so this is its first page.')).toBeDefined();
+    expect(screen.queryByText("Page not found")).toBeNull();
+  });
+
+  test("ends with its token, says so, and goes on with the next one from the console alone", async () => {
+    const { calls, held } = drafted(() => digested("d1"));
+    renderAt("/preview?open=page:legal#p1");
+    await screen.findByText("Preview — draft of Matrix Retail as Legal L1");
+    held.token = "p2"; // the old one is refused from here on
+    await lettime(3500);
+    expect(screen.getByRole("heading", { name: "This preview has ended" })).toBeDefined();
+    await expectNoAxeViolations();
+    const next = { type: "zm:preview-token", token: "p2" };
+    told(next, "https://elsewhere.example"); // another address
+    told(next, undefined, null); // another window
+    told({ type: "something", token: "p2" });
+    await lettime(500);
+    expect(screen.getByRole("heading", { name: "This preview has ended" })).toBeDefined();
+    told(next);
+    await lettime(500);
+    expect(await screen.findByText("Preview — draft of Matrix Retail as Legal L1")).toBeDefined();
+    expect(nav().getByText("Legal").closest("[aria-current]")).not.toBeNull();
+    expect(calls).not.toContain("POST /auth/refresh");
+  });
+
+  test("a reload is an ended preview, never the session of whoever is signed in here", async () => {
+    const { calls } = drafted(() => digested("d1"));
+    sessionStorage.setItem("zm:preview", "{}"); // what a reload leaves
+    renderAt("/app/legal");
+    expect(await screen.findByRole("heading", { name: "This preview has ended" })).toBeDefined();
+    expect(calls).toEqual([]);
+  });
+
+  test("shows each block's name and place, and a press copies it and opens nothing", async () => {
+    drafted(() => digested("d1"));
+    const copied = vi.fn(async () => undefined);
+    renderAt("/preview?open=page:legal#p1");
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    vi.spyOn(navigator.clipboard, "writeText").mockImplementation(copied);
+    await user.click(await screen.findByRole("switch", { name: "Show block names" }));
+    const [first] = await screen.findAllByRole("button", { name: /^Copy the name of / });
+    await expectNoAxeViolations();
+    await user.click(first as HTMLElement);
+    expect(copied).toHaveBeenCalledWith(expect.stringMatching(/^Legal page, (top|main|side), 1st: /));
+  });
+});
+
+test("issue 740: a link opens a step's form on a sample case where it is open, and a start form", async () => {
+  const task = { ...sampleTask.task, id: "dd~MX-0001", case_code: "MX-0001" };
+  const seeds: (string | null)[] = [];
+  const { calls } = drafted(() => digested("d1"), {
+    "GET /app/tasks": (r) => {
+      seeds.push(r.headers.get("x-preview-seed"));
+      return json(r.headers.get("x-preview-seed") === "2" ? [task] : []); // not open in the first sample data
+    },
+    "GET /app/tasks/dd~MX-0001": () => json(sampleTask),
+  });
+  renderAt("/preview?as=legal:1&open=step:dd#p1");
+  await waitFor(() => expect(calls).toContain("GET /app/cases/MX-0001"));
+  expect(seeds).toContain("2");
+  cleanup();
+  drafted(() => digested("d1", { flows: startableUi.flows }));
+  renderAt("/preview?open=start:store_launch#p1");
+  expect(await screen.findByRole("dialog", { name: "New Site" })).toBeDefined();
+  cleanup();
+  const { screenPath } = await import("./screens");
+  expect(["page:legal", "case:a", "//evil.example", "page:../x", null].map(screenPath)).toEqual(["/app/legal", "/app/open/case/a", "/app", "/app", "/app"]);
+});
+
+test("issue 740: a live client's page asks no more often than before", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const calls = api({ "POST /auth/refresh": () => json(TOKEN), "GET /app/me": () => json(ME), "GET /app/ui": () => json(sampleUi), "GET /app/tasks": () => json([]), "GET /app/cases": () => json(sampleCases) });
+    renderAt("/app/legal");
+    await screen.findByRole("navigation");
+    calls.length = 0;
+    await lettime(20_000);
+    expect(calls).not.toContain("GET /app/ui");
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test("/preview without a token goes to the landing page", async () => {

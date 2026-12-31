@@ -2,18 +2,20 @@
 // pages, already filtered to this user's departments by the API.
 import { ActionIcon, Alert, Anchor, Box, Button, Center, Group, Indicator, Loader, Menu, Popover, Stack, Switch, Text, Title } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { BlocksApi, PageRenderer, casePageFor, caseQuery, tasksQuery } from "@zm/blocks";
-import { AppFrame, ZmProvider, iconFor, setLocale } from "@zm/ui";
+import { BlocksApi, PageRenderer, PointAtBlocks, casePageFor, caseQuery, tasksQuery } from "@zm/blocks";
+import { AppFrame, ZmProvider, iconFor, notifyInfo, setLocale } from "@zm/ui";
 import { setCaseNouns } from "./nouns";
 import { Archive as ArchiveIcon, Bell, Bot, CalendarOff, CircleAlert, FilePen, Gauge, Layers, ListTree, LogOut, UsersRound, Users, Workflow as FlowIcon } from "lucide-react";
 import { lazy, Suspense, useEffect, useState, type ComponentType } from "react";
 import { Link, Navigate, Route, Routes, useLocation, useNavigate, useParams } from "react-router";
 import { Team } from "./Team";
 
+import { PREVIEW_POLL_MS, sayBlock, useLivePreview } from "./livePreview";
 import { applyPreferences, savePreferences } from "./preferences";
 import { api, askPreview, brandLook, currentUser, forget, loadUi, previewAsked, signOut, type AppUi, type Me, type Workspace } from "./session";
 
 const PreviewBanner = lazy(() => import("./PreviewBanner"));
+const PreviewScreen = lazy(() => import("./PreviewScreen")); // a preview's link to one screen (issue 740)
 const MissingDetailsPage = lazy(() => import("./MissingDetails")); // #424: a request asked of the user
 
 /** One of the client admin's pages: they share a chunk, loaded when one opens, since most people have none of them. */
@@ -82,8 +84,13 @@ function NotFound() {
 }
 
 /** `/app` (the first nav item's page) and `/app/:page`. Case pages only open on a case. */
-function PageRoute({ ui, pageKey }: { ui: AppUi; pageKey: string | undefined }) {
+function PageRoute({ ui, pageKey, preview = false }: { ui: AppUi; pageKey: string | undefined; preview?: boolean }) {
   const page = ui.pages.find((p) => p.key === pageKey && p.layout !== "case");
+  const label = ui.nav.find((n) => n.page === pageKey)?.label ?? pageKey;
+  const [drawn, setDrawn] = useState({ key: pageKey, label, shown: Boolean(page) });
+  if (page && (drawn.key !== pageKey || drawn.label !== label || !drawn.shown)) setDrawn({ key: pageKey, label, shown: true });
+  // an edit took away the page a preview is on (issue 740): the first page, which says so
+  if (preview && !page && drawn.shown && drawn.key === pageKey && ui.nav.length > 0) return <Navigate to="/app" replace state={{ gone: drawn.label }} />;
   return page ? <PageRenderer key={page.key} page={page} ui={ui} /> : <NotFound />;
 }
 
@@ -201,6 +208,30 @@ function NotificationsBell({ me }: { me: Me }) {
   );
 }
 
+/** A preview whose token ended (issue 740). In the console's own frame the next token brings it back by itself. */
+function PreviewEnded() {
+  return (
+    <ZmProvider>
+      <Center mih="100vh" p="md">
+        <Stack align="center" gap="xs" maw={420}>
+          <Title order={1} size="h3">
+            This preview has ended
+          </Title>
+          <Text ta="center">To open it again, press Preview on the client's page in the owner console.</Text>
+        </Stack>
+      </Center>
+    </ZmProvider>
+  );
+}
+
+/** What was pressed goes to the clipboard; where the browser refuses that, it is shown to copy by hand. */
+function copyName(said: string) {
+  navigator.clipboard.writeText(said).then(
+    () => notifyInfo("Copied", said),
+    () => notifyInfo("Copy this", said),
+  );
+}
+
 function Screen({ label }: { label: string }) {
   return (
     <Center mih="100vh">
@@ -226,8 +257,29 @@ export function Shell({ workspace }: { workspace: Workspace | null }) {
   const queries = useQueryClient();
   // the preview studio's look (S3-42): this preview's only, never saved
   const [previewLook, setPreviewLook] = useState(() => previewAsked().look);
-  const me = useQuery({ queryKey: ["me"], queryFn: () => currentUser().then((user) => (user?.preview ? user : applyPreferences(user))) });
-  const ui = useQuery({ queryKey: ["ui"], queryFn: loadUi, enabled: Boolean(me.data) });
+  const live = useLivePreview();
+  const gone = (useLocation().state as { gone?: string } | null)?.gone;
+  const [naming, setNaming] = useState(false); // a preview shows each block's name, to point at one (issue 740)
+  const me = useQuery({
+    queryKey: ["me"],
+    queryFn: () => currentUser().then((user) => (user?.preview ? user : applyPreferences(user))),
+    // a preview opened on a draft that can't be drawn yet waits for the next good edit
+    refetchInterval: (q) => (live && q.state.status === "error" ? PREVIEW_POLL_MS : false),
+  });
+  const ui = useQuery({
+    queryKey: ["ui"],
+    queryFn: async () => {
+      const next = await loadUi();
+      const had = queries.getQueryData<AppUi | null>(["ui"]);
+      const [was, now] = [had?.release.digest, next?.release.digest];
+      if (had && now && was === now) return had; // the same draft: not drawn again, though its links were signed anew
+      // an edit may change what any block reads: the cases, a step's form, who may be previewed
+      if (was && now) void queries.invalidateQueries({ predicate: (q) => q.queryKey[0] !== "ui" });
+      return next;
+    },
+    enabled: Boolean(me.data),
+    refetchInterval: live ? PREVIEW_POLL_MS : false, // only a preview asks by itself, and only while on screen
+  });
   // the nav's count badges (#94); the same request as a `mine` task_inbox, so Home shares it
   const mine = useQuery({ ...tasksQuery(api, "mine"), enabled: Boolean(ui.data) });
   // the admin's count of stuck cases (#245), polled like the bell: nobody else hears of them
@@ -246,7 +298,8 @@ export function Shell({ workspace }: { workspace: Workspace | null }) {
   const brand = brandLook(ui.data?.client.brand) ?? brandLook(workspace?.brand);
   useFavicon(brand?.markUrl);
 
-  if (me.data === null) return <Navigate to="/" replace />;
+  if (live?.status === "ended") return <PreviewEnded />;
+  if (me.data === null && !live) return <Navigate to="/" replace />;
   // a preview (#42) is nobody: it keeps no appearance of its own and saves none
   const userId = me.data?.preview ? undefined : me.data?.id;
   const look = ui.data?.client ?? workspace ?? undefined;
@@ -255,7 +308,12 @@ export function Shell({ workspace }: { workspace: Workspace | null }) {
     body = (
       <Center mih="100vh">
         <Stack align="center">
-          <Text>Can't reach Z-Matrix right now.</Text>
+          <Text>{live ? "This draft can't be shown yet. It opens here once it can." : "Can't reach Z-Matrix right now."}</Text>
+          {live && (
+            <Text size="sm" role="status">
+              {me.error.message}
+            </Text>
+          )}
           <Button onClick={() => void me.refetch()}>Retry</Button>
         </Stack>
       </Center>
@@ -317,6 +375,10 @@ export function Shell({ workspace }: { workspace: Workspace | null }) {
                 studio={me.data.preview_as}
                 clientName={me.data.client.name}
                 look={previewLook}
+                problem={live?.problem ?? null}
+                gone={gone}
+                naming={naming}
+                onNaming={setNaming}
                 onLook={setPreviewLook}
                 onAsk={(change) => {
                   askPreview(change);
@@ -370,8 +432,19 @@ export function Shell({ workspace }: { workspace: Workspace | null }) {
           <Text c="dimmed">Nothing has been published for this workspace yet.</Text>
         ) : (
           <BlocksApi value={api}>
+            <PointAtBlocks value={live && naming ? (at) => copyName(sayBlock(at, release)) : null}>
             <Routes>
               <Route index element={<PageRoute ui={release} pageKey={home} />} />
+              {live && (
+                <Route
+                  path="open/:kind/:key"
+                  element={
+                    <Suspense fallback={null}>
+                      <PreviewScreen ui={release} />
+                    </Suspense>
+                  }
+                />
+              )}
               <Route path="cases/:code" element={<CaseRoute ui={release} />} />
               <Route
                 path="missing-details/:id"
@@ -381,9 +454,10 @@ export function Shell({ workspace }: { workspace: Workspace | null }) {
                   </Suspense>
                 }
               />
-              <Route path=":page" element={<PageRoute ui={release} pageKey={section} />} />
+              <Route path=":page" element={<PageRoute ui={release} pageKey={section} preview={Boolean(live)} />} />
               <Route path="*" element={<NotFound />} />
             </Routes>
+            </PointAtBlocks>
           </BlocksApi>
         )}
       </AppFrame>

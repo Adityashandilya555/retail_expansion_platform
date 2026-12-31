@@ -5,7 +5,8 @@ export { BrandImages, useBrandImage, type BrandImageResolver } from "./brand";
 export { CaseCode } from "./cases";
 export { Reassign } from "../blocks/case_tasks/Block";
 export { PlainInput } from "./PlainInput";
-export { PageRenderer, casePageFor, defaultCasePage } from "./PageRenderer";
+export { PageRenderer, PointAtBlocks, casePageFor, defaultCasePage, type PointedBlock } from "./PageRenderer";
+export { StartCase } from "./StartCase";
 export {
   blocks,
   layouts,

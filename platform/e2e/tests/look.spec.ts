@@ -92,3 +92,42 @@ for (const scheme of SCHEMES) {
     expect(found).toEqual([]);
   });
 }
+
+test("owner console: the live preview follows an edit of the draft without a reload", async ({ browser }) => {
+  const context = await browser.newContext();
+  try {
+    const page = await context.newPage();
+    const me = owner();
+    await page.goto(`${consoleUrl}/login`);
+    await page.getByLabel(/^Email( \*)?$/).fill(me.email);
+    await page.getByLabel(/^Password( \*)?$/).fill(me.password);
+    const [signedIn] = await Promise.all([page.waitForResponse((r) => r.url().endsWith("/owner/auth/login")), page.getByRole("button", { name: /sign in/i }).click()]);
+    const { access_token } = (await signedIn.json()) as { access_token: string };
+    const api = new URL(signedIn.url()).origin;
+    const headers = { Authorization: `Bearer ${access_token}` };
+    const all = (await (await context.request.get(`${api}/owner/clients`, { headers })).json()) as { id: string; workspace_code: string }[];
+    const id = all.find((c) => c.workspace_code === client("pilot").code)?.id;
+    const draft = `${api}/owner/clients/${id}/draft`;
+    const { workflow } = (await (await context.request.get(draft, { headers })).json()) as { workflow: { apps: { theme: string; accent?: string | null } } };
+    const { theme, accent = null } = workflow.apps;
+
+    await page.goto(`${consoleUrl}/clients/${id}/preview?open=page:sites&as=bd:1`);
+    const frame = page.frameLocator('iframe[title="Live preview"]');
+    await expect(frame.getByText(/^Preview — draft of /)).toBeVisible();
+    const root = frame.locator("html");
+    const before = await root.evaluate((el) => {
+      (window as unknown as { kept: boolean }).kept = true; // a reload would lose it
+      return getComputedStyle(el).getPropertyValue("--mantine-primary-color-filled");
+    });
+    try {
+      const other = accent === "copper" ? "plum" : "copper";
+      expect((await context.request.patch(`${draft}/theme`, { headers, data: { theme, accent: other } })).ok()).toBe(true);
+      await expect.poll(() => root.evaluate((el) => getComputedStyle(el).getPropertyValue("--mantine-primary-color-filled")), { timeout: 5000 }).not.toBe(before);
+      expect(await root.evaluate(() => (window as unknown as { kept?: boolean }).kept)).toBe(true);
+    } finally {
+      await context.request.patch(`${draft}/theme`, { headers, data: { theme, accent } });
+    }
+  } finally {
+    await context.close();
+  }
+});

@@ -103,6 +103,28 @@ def test_an_owner_gets_a_15_minute_preview_token_for_a_role(
         assert api.post(url, json={"as": role}, headers=owner).status_code == 422
 
 
+def test_an_open_preview_gets_a_new_token_while_the_draft_cant_be_drawn(
+    api: TestClient, rows: dict[str, Client], state: dict[str, Any]
+) -> None:
+    """Issue 740: it stays open over a half-made edit, and its reads say why."""
+    url = f"/owner/clients/{rows['pilot-local'].id}/preview-token"
+    owner = bearer(token("owner", client=None))
+    body = {"as": {"department": "legal", "level": 1}}
+    state["draft"]["flows"][0]["stages"][-1]["tasks"] = []
+    assert api.post(url, json=body, headers=owner).status_code == 422  # a new preview: say so
+    out = api.post(url, json={**body, "renew": True}, headers=owner)
+    assert out.status_code == 200, out.text
+    held = bearer(out.json()["access_token"])
+    refused = api.get("/app/ui", headers=held)
+    assert refused.status_code == 422 and "no steps" in refused.json()["detail"]
+    state["draft"] = with_field()
+    assert api.get("/app/me", headers=held).json()["preview_as"]["role"] == "Legal L1"
+    # still nobody but an owner, and still somebody
+    client_token = bearer(token("client"))
+    assert api.post(url, json={**body, "renew": True}, headers=client_token).status_code == 403
+    assert api.post(url, json={"as": {}, "renew": True}, headers=owner).status_code == 422
+
+
 def test_a_preview_token_without_a_role_is_401(api: TestClient) -> None:
     assert api.get("/app/me", headers=bearer(token("preview"))).status_code == 401
     expired = preview_token(exp=int(time.time()) - 1)
@@ -719,7 +741,9 @@ def test_the_preview_ui_equals_the_live_ui_once_the_draft_is_published(
     api: TestClient, state: dict[str, Any]
 ) -> None:
     shown = api.get("/app/ui", headers=bearer(preview_token())).json()
-    assert shown["release"] == {"version": 1}
+    # only a preview says which draft it drew, so that it can follow the next edit (issue 740)
+    digest = shown["release"].pop("digest")
+    assert shown["release"] == {"version": 1} and len(digest) == 64
     assert [n["page"] for n in shown["nav"]] == ["home", "sites", "legal"]
 
     # what publish records for the same draft (publish.publish, step 4), read as legal L1 does
@@ -732,10 +756,9 @@ def test_the_preview_ui_equals_the_live_ui_once_the_draft_is_published(
         published_at=datetime(2026, 11, 14, tzinfo=UTC),
         active=True,
     )
-    assert (
-        ui.visible_ui("Pilot-Local", live, {"legal": 1}, slug="pilot-local").model_dump(mode="json")
-        == shown
-    )
+    out = ui.visible_ui("Pilot-Local", live, {"legal": 1}, slug="pilot-local")
+    assert out.release.digest is None  # and a live client's never does
+    assert out.model_dump(mode="json", exclude={"release": {"digest"}}) == shown
 
 
 def test_a_bd_l1_preview_opens_the_start_form_and_starting_is_read_only(

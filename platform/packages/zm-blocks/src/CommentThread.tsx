@@ -25,7 +25,8 @@ export function CommentThread({ code, taskId, title = "Comments", focus }: { cod
   const thread = useQuery({
     queryKey: key,
     queryFn: async () => {
-      const { data, response } = await api.GET("/app/cases/{code}/comments", { params: { path: { code }, query: { task: taskId } } });
+      const { data, error, response } = await api.GET("/app/cases/{code}/comments", { params: { path: { code }, query: { task: taskId } } });
+      if (error?.code === "preview") return []; // a sample case has none
       if (!data) throw new Error(`comments answered ${response.status}`);
       return data;
     },
@@ -33,7 +34,8 @@ export function CommentThread({ code, taskId, title = "Comments", focus }: { cod
   const people = useQuery({
     queryKey: ["app", "case", code, "comment-people"],
     queryFn: async () => {
-      const { data, response } = await api.GET("/app/cases/{code}/comments/people", { params: { path: { code } } });
+      const { data, error, response } = await api.GET("/app/cases/{code}/comments/people", { params: { path: { code } } });
+      if (error?.code === "preview") return [];
       if (!data) throw new Error(`people answered ${response.status}`);
       return data;
     },

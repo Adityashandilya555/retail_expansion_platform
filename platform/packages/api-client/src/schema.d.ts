@@ -9519,6 +9519,11 @@ export interface components {
         /** PreviewIn */
         PreviewIn: {
             as: components["schemas"]["PreviewAs"];
+            /**
+             * Renew
+             * @default false
+             */
+            renew: boolean;
         };
         /** PreviewMembershipIn */
         PreviewMembershipIn: {
@@ -11635,6 +11640,8 @@ export interface components {
         };
         /** UiRelease */
         UiRelease: {
+            /** Digest */
+            digest?: string | null;
             /** Version */
             version: number;
         };

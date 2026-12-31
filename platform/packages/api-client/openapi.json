@@ -11265,6 +11265,11 @@
         "properties": {
           "as": {
             "$ref": "#/components/schemas/PreviewAs"
+          },
+          "renew": {
+            "default": false,
+            "title": "Renew",
+            "type": "boolean"
           }
         },
         "required": [
@@ -16179,6 +16184,17 @@
       },
       "UiRelease": {
         "properties": {
+          "digest": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Digest"
+          },
           "version": {
             "title": "Version",
             "type": "integer"

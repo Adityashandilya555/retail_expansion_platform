@@ -2,7 +2,7 @@
 // a role holder or a person holding several of them, as the API lists them), in a new tab, beside what the draft changes against
 // the live release, and the compare grid (S3-42, PreviewGrid). The API hands out a 15-minute
 // read-only token; it goes to the client app in the URL fragment, which no server sees.
-import { Button, Group, NativeSelect, Stack, Text } from "@mantine/core";
+import { Anchor, Button, Group, NativeSelect, Stack, Text } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
 import { useId, useState } from "react";
 import { CompareGrid } from "./PreviewGrid";
@@ -51,7 +51,7 @@ export function PreviewPanel({ clientId, disabled }: { clientId: string; disable
     setBusy(true);
     setFailed(null);
     try {
-      const body = { as: personaAs(member) };
+      const body = { as: personaAs(member), renew: false };
       const { access_token } = await must(api.POST("/owner/clients/{client_id}/preview-token", { ...path, body }));
       const url = onWeb(`/preview?as=${encodeURIComponent(persona)}#${access_token}`);
       if (tab) {
@@ -76,6 +76,10 @@ export function PreviewPanel({ clientId, disabled }: { clientId: string; disable
         <Button variant="default" disabled={disabled || !persona} onClick={() => setComparing(true)}>
           Compare
         </Button>
+        {/* a window to keep beside the chat: it follows every edit and stays open (issue 740) */}
+        <Anchor href={`/clients/${clientId}/preview${persona ? `?as=${encodeURIComponent(persona)}` : ""}`} target="_blank" rel="noopener" size="sm" pb={8}>
+          Live preview
+        </Anchor>
       </Group>
       {comparing && (
         <CompareGrid clientId={clientId} personas={personas} opened onClose={() => setComparing(false)} />

@@ -22,6 +22,7 @@ Replace each TBD with the real URL when it is created (checklist steps 4.4 and 6
 
 Production runs on subdomains of `retailexpansion.in` (#182), so the client app, the console and the API are one site and the `SameSite=Strict` refresh cookie is sent. `www.retailexpansion.in` is a separate Vercel project and is not touched. DNS: CNAMEs to Vercel (`platform.`, `console.`) and Railway (`api.`); TLS comes from Vercel and Railway. The variables that name these URLs:
 - Vercel (`zm-web`, `zm-console`): `VITE_API_BASE_URL=https://api.retailexpansion.in`, `VITE_WEB_URL=https://platform.retailexpansion.in`.
+- Vercel (`zm-web`): `VITE_CONSOLE_URL=https://console.retailexpansion.in`, the only address the live preview takes its next token from (#740). `HUMAN:` set it, and the test console's address for the test deployment. Unset, a live preview ends after 15 minutes.
 - Railway `api`: `CORS_ALLOWED_ORIGINS=https://platform.retailexpansion.in,https://console.retailexpansion.in`, `CLIENT_APP_BASE_URL=https://platform.retailexpansion.in` (invite links, reminder emails), `CONSOLE_BASE_URL=https://console.retailexpansion.in` (`/mcp`'s `preview_link`).
 
 ## The sandbox engine

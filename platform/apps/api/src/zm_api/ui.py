@@ -53,6 +53,8 @@ class UiClient(BaseModel):
 
 class UiRelease(BaseModel):
     version: int
+    digest: str | None = None
+    """In a preview only: the draft's, which changes with every edit that changes the app."""
 
 
 class UiStage(BaseModel):
@@ -322,7 +324,7 @@ async def app_ui(ctx: ClientCtx, uid: Viewer) -> AppUi:
     if isinstance(uid, Preview):
         view = await preview.open_view(ctx, uid)
         groups = view.person.groups
-        return visible_ui(
+        out = visible_ui(
             ctx.client.name,
             view.release,
             view.levels,
@@ -330,6 +332,8 @@ async def app_ui(ctx: ClientCtx, uid: Viewer) -> AppUi:
             slug=ctx.client.slug,
             roles=view.person.roles,
         )
+        out.release.digest = view.release.sha256
+        return out
     async with ctx.db.connect() as conn:
         me = await tasks.person(conn, uid)
         who = await archives.actor(conn, uid, me)
