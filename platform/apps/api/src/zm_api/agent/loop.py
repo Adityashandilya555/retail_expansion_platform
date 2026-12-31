@@ -18,7 +18,8 @@ blocks too, since Opus 5.5 checks that earlier turns weren't edited. A reply is 
 messages it answers and, when it called tools, with their results, so the stored history always
 replays. A call that stops (refusal, max_tokens, a full context), answers nothing or doesn't
 finish (an unreadable reply asked again, an API error, the console going away, mid-reply or
-while its tools run) keeps only its usage (with why it stopped, if it did), and the rest of its turn is dropped. The turn's
+while its tools run) keeps only its usage (with why it stopped, if it did), and the
+rest of its turn is dropped. The turn's
 message is stored when it starts, so the dock reads it back however the turn ends, but one that
 no stored reply answers isn't sent again (a refused request would be refused again). The console
 lists an owner's conversations and reads one back as its dock shows it (#41), with whether a
