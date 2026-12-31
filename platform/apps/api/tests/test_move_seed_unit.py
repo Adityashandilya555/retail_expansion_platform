@@ -12,6 +12,7 @@ import pytest
 
 from zm_api import migration, reassign, repair, tasks
 from zm_api.errors import Conflict
+from zm_api.operaton import OperatonError
 
 from .conftest import lock_free
 from .test_auto_move_unit import Mappings as Rows
@@ -203,6 +204,15 @@ def test_new_gates_wait_for_the_answers_given_during_the_move(
     monkeypatch.setattr(migration, "open_gates", open_gates)
     asyncio.run(migration._answered_gates(world.ctx, new, new, case, NOW))  # type: ignore[arg-type]
     assert world.log == [("seed", "MX-1", 1, "i-MX-1"), "open"]
+
+    async def refused(*_: Any) -> Any:
+        raise OperatonError("set_variables", 500, "ProcessEngineException")
+
+    world.log = []
+    with monkeypatch.context() as m:
+        m.setattr(repair, "_seed", refused)  # a watch would end its stage on the answer
+        asyncio.run(migration._answered_gates(world.ctx, new, new, case, NOW))  # type: ignore[arg-type]
+    assert world.log == ["open"]
 
     world.log, world.unsaved = [], {case.id}
     monkeypatch.setattr(migration, "_release", release)

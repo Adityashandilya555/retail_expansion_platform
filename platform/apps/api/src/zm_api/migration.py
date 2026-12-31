@@ -1977,7 +1977,14 @@ async def _answered_gates(
         within, main = handovers.on(ctx, held), case.process_instance_id
         if await tasks.unsaved(within, case.id, "", alone=True):
             raise Conflict(tasks.UNSAVED)
-        await repair._seed(within, case, main, since)
+        try:
+            await repair._seed(within, case, main, since)
+        except OperatonError as e:
+            if e.upstream_status is None:
+                raise
+            # a stage's watch may end it on the answer, which the engine refuses in this call; the
+            # gates read the main process, which has it by now
+            log.exception("%s: a stage didn't take the case's last answers", case.code)
         await open_gates(ctx.operaton, old, new, case.flow, case.code, main)
 
 

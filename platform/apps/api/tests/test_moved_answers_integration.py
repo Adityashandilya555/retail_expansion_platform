@@ -282,10 +282,11 @@ def test_a_new_gate_reads_the_answer_submitted_during_the_move(
 
     def doc(rules: bool) -> dict[str, Any]:
         made = workflow(rules, "first")
-        one, two, _ = made["flows"][0]["stages"]
-        one["tasks"] = [step("first"), step("second") | {"form": "first"}, step("hold")]
+        one, two, three = made["flows"][0]["stages"]
+        one["tasks"] = [*(step(k) | {"form": "first"} for k in ("first", "second")), step("hold")]
         if rules:
-            two["after"] = [{"stage": "one", "step": "first", "needs": "ended"}]
+            two["after"] = [{"stage": "one", "step": "first"}]
+            three["after"] = ["one", "two"]
         return made
 
     old = release(world, doc(False))
@@ -307,7 +308,17 @@ def test_an_answer_changed_on_a_release_that_doesnt_read_it(
     code = world.start(parking="yes")
     v2 = release(world, workflow(False, "first"))
     move(world, v1, code)
-    world.submit(code, "First", parking=answer)
+    if answer is None:  # cleared, as a computed field no form shows any more is
+        world.submit(code, "First")
+        vault_sql(
+            "qsr",
+            "insert into app.case_values (case_id, field, value, release_version)"
+            " select id, 'parking', 'null', %s from app.cases where code = %s",
+            v2,
+            code,
+        )
+    else:
+        world.submit(code, "First", parking=answer)
     release(world, workflow(True, "first"))
     move(world, v2, code)
     world.submit(code, "Second")
