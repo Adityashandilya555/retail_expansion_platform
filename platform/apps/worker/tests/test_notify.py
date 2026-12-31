@@ -149,8 +149,8 @@ class Db:
             return R(mappings=lambda: iter(r for r in rows if r["root"] in p["roots"]))
         if "from app.releases where version" in sql:
             return iter([R(version=1, workflow=self.workflow)])
-        if "from app.events where dedupe like" in sql:
-            start = p["d"].removesuffix("%")
+        if "string_to_array(r.to_group" in sql:  # given to several people (issue 712)
+            start = f"task_assigned:{p['t']}:several:"
             hit = [e for e in self.events if e["dedupe"].startswith(start)]
             return R(first=lambda: hit[0] if hit else None)
         if "select count(*) from app.events" in sql:

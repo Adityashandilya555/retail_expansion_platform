@@ -179,6 +179,7 @@ class World:
         mp.setattr(releases, "active_release", gives(None))
         mp.setattr(reassign, "record", record)
         mp.setattr(barred, "_tell", tell)
+        mp.setattr(handovers, "given_to", gives({}))
         mp.setattr(barred, "_apart_keys", gives([]))
         mp.setattr(hooks, "_system_user", gives(uuid.UUID(int=99)))
         mp.setattr(
@@ -490,6 +491,20 @@ def test_an_approval_of_named_people_who_all_did_the_work_is_found_too(
     w.engine.identity_links = _async(links)  # type: ignore[method-assign]
     [found] = asyncio.run(barred.stuck(w.ctx))
     assert found.cause == f"barred:{SAM}"
+
+
+def test_given_to_several_who_are_all_barred_it_is_listed_and_stays(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue 712: Ana of its group could do it, once a supervisor opens it to the group again."""
+    w = World(monkeypatch, {"role": "cfo"}, people=ANA_L2 | CORA, groups=[])
+    links = [{"type": "candidate", "userId": str(SAM)}]
+    w.engine.identity_links = _async(links)  # type: ignore[method-assign]
+    assert asyncio.run(barred.stuck(w.ctx)) == []  # not seen, were it not known to be given
+    monkeypatch.setattr(handovers, "given_to", _async({"t": ["Sam"]}))
+    [found] = asyncio.run(barred.stuck(w.ctx))
+    assert found.cause == f"barred:{SAM}"
+    assert w.pass_() == 0 and w.recorded == []
 
 
 def _async(value: Any) -> Any:

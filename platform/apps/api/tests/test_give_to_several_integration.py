@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from zm_api import unreachable
 from zm_worker import untaken
 
 from .test_publish import vault_sql
@@ -187,31 +188,26 @@ def test_the_lists_name_who_it_was_given_to_and_keep_its_department(world: World
     assert [t["offered_to"] for t in team if t["id"] == step] == [[]]
 
 
-def test_once_everyone_chosen_has_left_the_group_has_it_again(world: World) -> None:
-    code = world.start()
-    step = world.step(code)
+def test_once_everyone_chosen_has_left_needs_attention_lists_it_and_nothing_moves(
+    world: World,
+) -> None:
+    step = world.step(world.start())
     give(world, step, "bina", "chitra")
 
-    def pass_() -> int:
-        async def go() -> int:
+    def listed() -> bool:
+        async def go() -> bool:
             async with Stack() as stack:
-                return (await untaken.put_back(await stack.ctx(world.slug)))["put_back"]
+                return step in (await unreachable._found(await stack.ctx(world.slug)))[1]
 
         return asyncio.run(go())
 
     leave = "update app.users set status = %s where id = %s"
     try:
         vault_sql("pilot", leave, "deactivated", world.ids["bina"])
-        assert pass_() == 0  # Chitra still can
+        assert not listed()  # Chitra still can
         vault_sql("pilot", leave, "deactivated", world.ids["chitra"])
-        assert pass_() >= 1  # other tests' steps too
-        assert pass_() == 0
-        assert step in inbox(world, "dev")
+        assert listed()
+        assert step not in inbox(world, "dev")
     finally:
         for who in ("bina", "chitra"):
             vault_sql("pilot", leave, "active", world.ids[who])
-    page = world.http.get(f"/app/cases/{code}", headers=world.auth("sup")).json()
-    assert [e["to_name"] for e in page["events"] if e["kind"] == "reassigned"] == [
-        "Bina or Chitra",
-        "Legal & Statutory · L1",
-    ]

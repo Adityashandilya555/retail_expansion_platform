@@ -943,14 +943,21 @@ def _stuck(code: str, payload: Mapping[str, Any]) -> str:
     return f"{what}: {code}" + (f" and {more} more" if more > 0 else "")
 
 
+_GIVEN = text(
+    "select 1 from app.task_reassignments r"
+    " where r.case_id = :c and r.operaton_task_id = :t"
+    " and r.kind = 'reassign' and r.to_user is null"
+    # `to_group` holds people, not groups
+    " and exists (select 1 from app.users u"
+    " where u.id::text = any(string_to_array(r.to_group, ','))) limit 1"
+)
+
+
 async def _given_by_hand(ctx: ClientContext, event: Mapping[str, Any]) -> bool:
     """Whether the new step was given to several people before this pass (issue 712): the event of
     that tells them, once."""
-    dedupe = f"task_assigned:{event['task_id']}:several:%"
     async with ctx.db.connect() as conn:
-        found = await conn.execute(
-            text("select 1 from app.events where dedupe like :d limit 1"), {"d": dedupe}
-        )
+        found = await conn.execute(_GIVEN, {"c": event["case_id"], "t": event["task_id"]})
         return found.first() is not None
 
 

@@ -260,6 +260,8 @@ async def _kept_from(ctx: ClientContext, approvals_only: bool) -> list[Stuck]:
         for group in groups:
             holders[group].add(uid)
     out = []
+    # issue 712: given to several, who may all be kept from it while others of its group aren't
+    several = await handovers.given_to(ctx, [i for i, t in by_id.items() if not t.get("assignee")])
     for item, case, _ in rows:
         task, workflow = by_id[item.id], workflows[case.release_version]
         key = task["taskDefinitionKey"]
@@ -277,7 +279,7 @@ async def _kept_from(ctx: ClientContext, approvals_only: bool) -> list[Stuck]:
         offers = (
             [approver(x) for x in step.approval["chain"]] if step else [_performer(workflow, key)]
         )
-        picks = any(PEOPLE & a.keys() for a in offers)
+        picks = item.id in several or any(PEOPLE & a.keys() for a in offers)
         if not picks and holder not in barred and not any(w <= barred for w in holders.values()):
             continue
         links = await ctx.operaton.identity_links(item.id)
@@ -293,7 +295,9 @@ async def _kept_from(ctx: ClientContext, approvals_only: bool) -> list[Stuck]:
             continue
         offered = tuple(sorted({x["groupId"] for x in links if x.get("groupId")}))
         named = tuple(sorted({x["userId"] for x in links if x.get("userId")}))
-        out.append(Stuck(task, item.name, case, offered, named, _fallback(approval), free))
+        # its supervisor opens it to its group again, so no fallback
+        to = None if item.id in several else _fallback(approval)
+        out.append(Stuck(task, item.name, case, offered, named, to, free))
     return out
 
 
