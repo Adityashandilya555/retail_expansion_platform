@@ -2414,10 +2414,13 @@ def test_a_closing_watch_closes_the_case_from_mid_stage(rest, deploy) -> None:
 
     high, main_id = _exit_case(rest, release, bud_total=None)
     _submit(rest, high, "bd_task", bud_total=6_000_000)
-    status = eventually(lambda: main_variable(rest, main_id, "case_status"))
+    status = eventually(  # issue 753: in a job of its own
+        lambda: main_variable(rest, main_id, "case_status"), lambda s: s != ["open"]
+    )
     assert status == ["closed:bd"]
     assert _open_keys(rest, high) == []
-    assert rest.get("/process-instance", params={"businessKey": high}).json() == []
+    running = {"businessKey": high}
+    assert eventually(lambda: rest.get("/process-instance", params=running).json() == [])
 
     at_start, main_id = _exit_case(rest, release, bud_total=6_000_000)
     status = eventually(

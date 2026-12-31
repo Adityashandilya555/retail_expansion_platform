@@ -144,6 +144,9 @@ class TaskDetail(_Model):
     """False when the user may only read the task: someone else's the flow's policy shows them."""
     read_only_reason: str | None = None
     """Why a step the user is a candidate for is read-only to them: separation of duties."""
+    can_release: bool = False
+    """The user holds the step and is kept from doing it (`read_only_reason`): they can still give
+    it back to its group."""
     form: FormOut
     show: dict[str, Any]
     """Read-only values from earlier steps, by field key."""
@@ -536,11 +539,16 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
             )
             for c in await uniques.clashes_for(ctx, uid, view.unique, view.case.id)
         ]
+    kept_from = view.read_only_reason is not None and not saving and paused is None
     return TaskDetail(
         task=_task(view.item),
         case=CaseOut(**view.case.__dict__),
         editable=editable,
         read_only_reason=tasks.UNSAVED if saving else paused or view.read_only_reason,
+        # one assigned from a field has no group to go back to
+        can_release=kept_from
+        and view.task.get("assignee") == str(uid)
+        and bool(await reassign.groups_of(ctx, view.task["id"])),
         form=FormOut(**(uniques.marked(form, view.unique) if editable else form)),
         show=show,
         show_labels=tasks.field_labels(view.release.workflow, fields),

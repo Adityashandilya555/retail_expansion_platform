@@ -40,10 +40,14 @@ export function forget() {
 
 export const signedIn = () => token !== null;
 
+/** What a refused sign-in says when it isn't about the password: too many attempts, or the server is full. */
+const wait = (status: number): string | null =>
+  status === 429 ? "Too many attempts. Wait a few minutes and try again." : status === 503 ? "Z-Matrix is busy. Try again in a moment." : null;
+
 export async function signIn(email: string, password: string): Promise<string | null> {
   try {
-    const { data } = await api.POST("/owner/auth/login", { body: { email, password } });
-    if (!data) return "Wrong email or password.";
+    const { data, response } = await api.POST("/owner/auth/login", { body: { email, password } });
+    if (!data) return wait(response.status) ?? "Wrong email or password.";
     keep(data);
     return null;
   } catch {

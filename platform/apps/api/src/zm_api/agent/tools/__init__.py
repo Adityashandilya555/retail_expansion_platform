@@ -4815,18 +4815,35 @@ def set_page(doc: Doc, a: PageIn) -> Patch:
     return _set(_ptr("apps", "pages", i), page, values)
 
 
+LISTS_FIRST_FLOW = frozenset(
+    {"case_table", "case_search", "kpi_strip", "case_chart", "trend_chart", "welcome_hero"}
+)
+"""Blocks that show the release's first flow when they name none, whatever their page is about."""
+
+
+def _of_its_page(doc: Doc, page: Mapping[str, Any], block: str, props: dict[str, Any]) -> Any:
+    """The props of a block of the page: on the vendors' page a list that names no flow is of
+    vendors, and says so (issue 750)."""
+    named = block not in LISTS_FIRST_FLOW or props.get("flow") is not None
+    if named or not page.get("flow") or len(doc["flows"]) < 2:
+        return props
+    return {**props, "flow": page["flow"]}
+
+
 def place_block(doc: Doc, a: NewBlock) -> Patch:
     i, page = _page(doc, a.page)
     placed = [*page.get("regions", {}).get(a.region, [])]
     at = len(placed) if a.index is None else a.index
     if not 0 <= at <= len(placed):
         raise NotFound(f"No position {a.index} in region '{a.region}' of page '{a.page}'")
-    placed.insert(at, {"block": a.block, "props": a.props})
+    placed.insert(at, {"block": a.block, "props": _of_its_page(doc, page, a.block, a.props)})
     return [{"op": "add", "path": _ptr("apps", "pages", i, "regions", a.region), "value": placed}]
 
 
 def update_block(doc: Doc, a: BlockProps) -> Patch:
-    return [{"op": "add", "path": f"{_block(doc, a)}/props", "value": a.props}]
+    path, (_, page) = _block(doc, a), _page(doc, a.page)
+    props = _of_its_page(doc, page, page["regions"][a.region][a.index]["block"], a.props)
+    return [{"op": "add", "path": f"{path}/props", "value": props}]
 
 
 def remove_block(doc: Doc, a: BlockAt) -> Patch:

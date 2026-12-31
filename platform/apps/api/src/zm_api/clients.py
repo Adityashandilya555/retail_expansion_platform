@@ -44,7 +44,7 @@ from zm_api.errors import (
     ServiceUnavailable,
     UnprocessableContent,
 )
-from zm_api.registry import Client, Stage
+from zm_api.registry import SLUG, Client, Stage
 from zm_schema import validate
 from zm_schema.locale import case_nouns
 from zm_schema.models import Id
@@ -65,7 +65,7 @@ RELEASE_STEP = "release"
 """The worker's step that removes a client; the console's Delete queues it alone."""
 
 SLUG_MAX = 40  # ends up in `zm-<slug>` and `operaton-<slug>.railway.internal`
-Slug = Annotated[str, StringConstraints(pattern=r"^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$")]
+Slug = Annotated[str, StringConstraints(pattern=SLUG)]
 WorkspaceCode = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9-]{2,63}$")]
 ClientStatus = Literal["new", "provisioning", "ready", "failed", "suspended", "revoked", "deleting"]
 """`revoked`: access off, data kept (an unpaid bill); `deleting`: queued for the worker's

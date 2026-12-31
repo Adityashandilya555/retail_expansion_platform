@@ -535,22 +535,32 @@ class Away:
     cover_name: str
 
 
+MAX_AWAY_DAYS = 90
+"""A window's longest length, its first and last day included; set again, it starts anew."""
+
+
 async def _may_edit_away(ctx: ClientContext, by: UUID, person_id: UUID) -> None:
-    """404 for someone who isn't here, 403 unless it is me or I am a client admin."""
+    """401 once the caller is no longer active, 404 for someone who isn't here, 403 unless it is me
+    or I am a client admin."""
     async with ctx.db.connect() as conn:
+        admin = (
+            await conn.execute(
+                text(
+                    "select is_client_admin from app.users"
+                    " where id = :id and status = 'active' and not is_system"
+                ),
+                {"id": by},
+            )
+        ).scalar_one_or_none()
+        if admin is None:
+            raise Unauthorized()
         found = (
             await conn.execute(text("select 1 from app.users where id = :id"), {"id": person_id})
         ).first()
         if found is None:
             raise NotFound("No such person")
-        if by != person_id:
-            admin = (
-                await conn.execute(
-                    text("select is_client_admin from app.users where id = :id"), {"id": by}
-                )
-            ).scalar_one_or_none()
-            if not admin:
-                raise Forbidden("Only the person or a client admin can do this")
+        if by != person_id and not admin:
+            raise Forbidden("Only the person or a client admin can do this")
 
 
 async def get_away(ctx: ClientContext, by: UUID, person_id: UUID) -> Away | None:
@@ -577,15 +587,31 @@ async def put_away(
     ends_on: date,
     cover: UUID,
 ) -> Away:
-    """Set the person's out-of-office window (replacing any); the cover is someone else, active."""
+    """Set the person's out-of-office window (replacing any), of at most `MAX_AWAY_DAYS`; both the
+    person and the cover, who is someone else, are active."""
     await _may_edit_away(ctx, by, person_id)
     if ends_on < starts_on:
         raise _cannot("The window ends before it starts", "/ends_on")
+    if (ends_on - starts_on).days >= MAX_AWAY_DAYS:
+        raise _cannot(
+            f"A window lasts at most {MAX_AWAY_DAYS} days: set it again to stay away longer",
+            "/ends_on",
+        )
     if cover == person_id:
         raise _cannot("Someone else must cover", "/cover")
     async with ctx.db.begin() as conn:
-        covering = await _active(conn, cover)
-        if covering is None:
+        # held until this commits: a deactivation at this moment waits, and then ends the window
+        rows = await conn.execute(
+            text(
+                "select id from app.users where id = any(:ids) and status = 'active'"
+                " and not is_system order by id for share"
+            ),
+            {"ids": [person_id, cover]},
+        )
+        active = {r.id for r in rows}
+        if person_id not in active:
+            raise Conflict("They aren't active")
+        if cover not in active:
             raise _cannot("The cover must be an active person", "/cover")
         await conn.execute(text("delete from app.away where user_id = :id"), {"id": person_id})
         await conn.execute(
@@ -616,8 +642,10 @@ async def sweep_away(ctx: ClientContext) -> Counter[str]:
         windows = (
             await conn.execute(
                 text(
-                    "select user_id, cover, by_user from app.away"
-                    " where current_date between starts_on and ends_on"
+                    "select a.user_id, a.cover, a.by_user from app.away a"
+                    " join app.users p on p.id = a.user_id and p.status = 'active'"
+                    " join app.users c on c.id = a.cover and c.status = 'active'"
+                    " where current_date between a.starts_on and a.ends_on"
                 )
             )
         ).all()
@@ -627,7 +655,10 @@ async def sweep_away(ctx: ClientContext) -> Counter[str]:
                     "select d.id, d.case_id, d.operaton_task_id, d.delegate"
                     " from app.task_delegations d"
                     " where d.kind = 'away' and d.resolved_at is null and not exists ("
-                    " select 1 from app.away a where a.user_id = d.owner and a.cover = d.delegate"
+                    " select 1 from app.away a"
+                    " join app.users p on p.id = a.user_id and p.status = 'active'"
+                    " join app.users c on c.id = a.cover and c.status = 'active'"
+                    " where a.user_id = d.owner and a.cover = d.delegate"
                     " and current_date between a.starts_on and a.ends_on)"
                 )
             )

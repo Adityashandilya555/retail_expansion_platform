@@ -7,9 +7,9 @@ definition key, and the task must belong to the case.
 - Who sees them: whoever may see the case (`cases.visible`, the case scope of #56) sees all of its
   comments, case and task ones; anyone else gets 404, like the case itself.
 - Who writes: the same people. A mention names an active user who can see the case, else 422 at
-  `mentions.<i>`; files are the author's confirmed uploads, from `POST /app/files/upload` with
-  `case` (the comment slot, `files.comment_slot`) or a start form's, claimed for the case the way a
-  start claims its uploads (`tasks._hold`, `tasks._claim`).
+  `mentions.<i>`; files are the author's confirmed uploads for a comment on this case, from
+  `POST /app/files/upload` with `case` (the comment slot, `files.comment_slot`). No other upload
+  attaches: one made for a form is that form's (issue 676).
 - Edit: the author, within 15 minutes (`edited_at` is set), else 409. Nothing is deleted.
 """
 
@@ -61,7 +61,8 @@ class CommentIn(_Model):
     mentions: list[UUID] = Field(default=[], max_length=MAX_LISTED)
     """People who can see the case (at most 20); each gets a notice that opens the comment."""
     file_ids: list[UUID] = Field(default=[], max_length=MAX_LISTED)
-    """Confirmed uploads of yours (at most 20), attached to the comment."""
+    """Confirmed uploads of yours for a comment on this case (`POST /app/files/upload` with
+    `case`; at most 20), attached to the comment."""
 
 
 class CommentEdit(_Model):
@@ -186,6 +187,7 @@ async def _directory(ctx: ClientContext, case: tasks.Case) -> Directory:
                 "select user_id, role, region from app.role_holders union all"
                 " select a.cover, h.role, h.region from app.role_holders h join app.away a"
                 " on a.user_id = h.user_id and current_date between a.starts_on and a.ends_on"
+                " join app.users p on p.id = a.user_id and p.status = 'active'"
             )
         )
         for r in by_role:
@@ -302,6 +304,9 @@ async def _files(ctx: ClientContext, ids: list[UUID]) -> dict[UUID, str]:
 # --- rows ------------------------------------------------------------------------------------
 
 
+NOT_FOR_COMMENT = "Attach this file again: it wasn't uploaded for a comment on this case"
+
+
 async def _insert(
     ctx: ClientContext,
     case: tasks.Case,
@@ -311,31 +316,27 @@ async def _insert(
     mentions: list[UUID],
     file_ids: list[UUID],
 ) -> Row:
-    """The row, with the files claimed for the case in the same transaction."""
+    """The row, with its files held from the storage cleanup in the same transaction."""
+    from zm_api.files import COMMENT  # files imports this module the same way
+
     async with ctx.db.begin() as conn:
         if file_ids:
             rows = await conn.execute(
                 text(
-                    "select id, key, case_id from app.files where id = any(:ids)"
+                    "select id, key from app.files where id = any(:ids)"
                     " and uploaded_by = :u and status = 'confirmed'"
-                    " and (case_id is null or (case_id = :c and task_def_key = 'comment'))"
+                    " and case_id = :c and task_def_key = :k and field = :k and version is null"
                 ),
-                {"ids": file_ids, "u": author, "c": case.id},
+                {"ids": file_ids, "u": author, "c": case.id, "k": COMMENT},
             )
-            found_files = list(rows)
-            keys = {r.id: r.key for r in found_files}
-            loose = [r.key for r in found_files if r.case_id is None]
+            keys = {r.id: r.key for r in rows}
             lost = [i for i, f in enumerate(file_ids) if f not in keys]
             if lost:
                 raise FormInvalid(
-                    [
-                        FieldError(path=f"file_ids.{i}", message="Not an upload of yours")
-                        for i in lost
-                    ]
+                    [FieldError(path=f"file_ids.{i}", message=NOT_FOR_COMMENT) for i in lost]
                 )
             try:
                 await tasks._hold(conn, list(keys.values()))
-                await tasks._claim(conn, case.id, loose, author)  # start uploads change hands
             except tasks.FileTaken as e:
                 raise Conflict("An upload went away: attach it again") from e
         await tasks.hold_unarchived(conn, case.id)  # it may have been archived since it was read

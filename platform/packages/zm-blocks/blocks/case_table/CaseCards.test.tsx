@@ -1,10 +1,10 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expectNoAxeViolations } from "@zm/ui/test";
 import { expect, test } from "vitest";
 import type { AppUi, UiPage } from "../../src";
 import { problem, sampleCases, sampleUi } from "../../src/test";
-import { drawPage, location } from "../../src/test/render";
+import { back, drawPage, location } from "../../src/test/render";
 
 const cardsPage = (props: Record<string, unknown> = {}): UiPage => ({
   key: "sites",
@@ -51,6 +51,17 @@ test("Open goes to the case page", async () => {
   drawPage(cardsPage(), { path: "/app/sites", routes, ui });
   await userEvent.setup().click(await screen.findByRole("button", { name: "Open MX-0003" }));
   expect(location()).toBe("/app/cases/MX-0003");
+});
+
+test.each(["Open", "History of"])("issue 750: words typed right before %s are there again after Back", async (button) => {
+  drawPage(cardsPage(), { path: "/app/sites", routes, ui });
+  const press = await screen.findByRole("button", { name: `${button} MX-0003` });
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "bandra" } });
+  fireEvent.click(press);
+  await waitFor(() => expect(location()).toMatch(/^\/app\/cases\/MX-0003/));
+  back();
+  await waitFor(() => expect(location()).toBe("/app/sites?q=bandra"));
+  expect(screen.getByRole("searchbox")).toHaveProperty("value", "bandra");
 });
 
 test("without short names the strip shows the stage names; empty and failed states", async () => {

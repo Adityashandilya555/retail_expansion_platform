@@ -200,6 +200,8 @@ class Conn:
 
     async def execute(self, stmt: Any, params: Any = None) -> Any:
         sql = str(stmt)
+        if "operaton.act_hi_actinst" in sql:  # when stages ended (issue 710)
+            return []
         self.reads.append(sql)
         if "operaton.act_ru_identitylink" in sql:
             return [
