@@ -1645,10 +1645,12 @@ test("issue 740: an address says which screen a preview shows", async () => {
 
 test("issue 740: a preview in the console's frame says what it shows, once it is drawn", async () => {
   const post = vi.fn();
-  vi.spyOn(window, "parent", "get").mockReturnValue({ postMessage: post } as unknown as Window);
+  const parent = vi.spyOn(window, "parent", "get").mockReturnValue({ postMessage: post } as unknown as Window);
   drafted(() => digested("d1"));
   renderAt("/preview?open=page:legal#p1");
   await waitFor(() => expect(post).toHaveBeenLastCalledWith({ type: "zm:preview-at", screen: "page:legal", as: expect.any(String) as string, draft: "d1" }, "http://localhost:5174"));
+  cleanup();
+  parent.mockRestore();
 });
 
 test("issue 740: a live client's page asks no more often than before", async () => {
