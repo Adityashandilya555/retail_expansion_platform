@@ -3,18 +3,21 @@
 import { ActionIcon, Alert, Anchor, Box, Button, Center, Group, Indicator, Loader, Menu, Popover, Stack, Switch, Text, Title } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { BlocksApi, PageRenderer, PointAtBlocks, casePageFor, caseQuery, tasksQuery } from "@zm/blocks";
-import { AppFrame, ZmProvider, iconFor, notifyInfo, setLocale } from "@zm/ui";
+import { AppFrame, ZmProvider, iconFor, setLocale } from "@zm/ui";
 import { setCaseNouns } from "./nouns";
 import { Archive as ArchiveIcon, Bell, Bot, CalendarOff, CircleAlert, FilePen, Gauge, Layers, ListTree, LogOut, UsersRound, Users, Workflow as FlowIcon } from "lucide-react";
-import { lazy, Suspense, useEffect, useState, type ComponentType } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type ComponentType } from "react";
 import { Link, Navigate, Route, Routes, useLocation, useNavigate, useParams } from "react-router";
 import { Team } from "./Team";
 
-import { PREVIEW_POLL_MS, sayBlock, useLivePreview } from "./livePreview";
+import { PREVIEW_POLL_MS, useLivePreview } from "./livePreview";
 import { applyPreferences, savePreferences } from "./preferences";
 import { api, askPreview, brandLook, currentUser, forget, loadUi, previewAsked, signOut, type AppUi, type Me, type Workspace } from "./session";
 
+type PressBlock = typeof import("./pointed").copyName;
+const LINKS_MS = 30 * 60_000;
 const PreviewBanner = lazy(() => import("./PreviewBanner"));
+const PreviewEnded = lazy(() => import("./PreviewEnded"));
 const PreviewScreen = lazy(() => import("./PreviewScreen")); // a preview's link to one screen (issue 740)
 const MissingDetailsPage = lazy(() => import("./MissingDetails")); // #424: a request asked of the user
 
@@ -208,30 +211,6 @@ function NotificationsBell({ me }: { me: Me }) {
   );
 }
 
-/** A preview whose token ended (issue 740). In the console's own frame the next token brings it back by itself. */
-function PreviewEnded() {
-  return (
-    <ZmProvider>
-      <Center mih="100vh" p="md">
-        <Stack align="center" gap="xs" maw={420}>
-          <Title order={1} size="h3">
-            This preview has ended
-          </Title>
-          <Text ta="center">To open it again, press Preview on the client's page in the owner console.</Text>
-        </Stack>
-      </Center>
-    </ZmProvider>
-  );
-}
-
-/** What was pressed goes to the clipboard; where the browser refuses that, it is shown to copy by hand. */
-function copyName(said: string) {
-  navigator.clipboard.writeText(said).then(
-    () => notifyInfo("Copied", said),
-    () => notifyInfo("Copy this", said),
-  );
-}
-
 function Screen({ label }: { label: string }) {
   return (
     <Center mih="100vh">
@@ -259,22 +238,25 @@ export function Shell({ workspace }: { workspace: Workspace | null }) {
   const [previewLook, setPreviewLook] = useState(() => previewAsked().look);
   const live = useLivePreview();
   const gone = (useLocation().state as { gone?: string } | null)?.gone;
-  const [naming, setNaming] = useState(false); // a preview shows each block's name, to point at one (issue 740)
+  const [naming, setNaming] = useState<{ press: PressBlock } | null>(null); // a preview shows each block's name, to point at one (issue 740)
   const me = useQuery({
     queryKey: ["me"],
     queryFn: () => currentUser().then((user) => (user?.preview ? user : applyPreferences(user))),
     // a preview opened on a draft that can't be drawn yet waits for the next good edit
     refetchInterval: (q) => (live && q.state.status === "error" ? PREVIEW_POLL_MS : false),
   });
+  const signedAt = useRef(0); // when the logo and photo links in use were signed
   const ui = useQuery({
     queryKey: ["ui"],
     queryFn: async () => {
       const next = await loadUi();
       const had = queries.getQueryData<AppUi | null>(["ui"]);
       const [was, now] = [had?.release.digest, next?.release.digest];
-      if (had && now && was === now) return had; // the same draft: not drawn again, though its links were signed anew
+      // the same draft isn't drawn again for links signed anew, until those it has are half an hour old: they last an hour
+      if (had && now && was === now && Date.now() - signedAt.current < LINKS_MS) return had;
+      signedAt.current = Date.now();
       // an edit may change what any block reads: the cases, a step's form, who may be previewed
-      if (was && now) void queries.invalidateQueries({ predicate: (q) => q.queryKey[0] !== "ui" });
+      if (was && now && was !== now) void queries.invalidateQueries({ predicate: (q) => q.queryKey[0] !== "ui" });
       return next;
     },
     enabled: Boolean(me.data),
@@ -298,7 +280,12 @@ export function Shell({ workspace }: { workspace: Workspace | null }) {
   const brand = brandLook(ui.data?.client.brand) ?? brandLook(workspace?.brand);
   useFavicon(brand?.markUrl);
 
-  if (live?.status === "ended") return <PreviewEnded />;
+  if (live?.status === "ended")
+    return (
+      <Suspense fallback={null}>
+        <PreviewEnded />
+      </Suspense>
+    );
   if (me.data === null && !live) return <Navigate to="/" replace />;
   // a preview (#42) is nobody: it keeps no appearance of its own and saves none
   const userId = me.data?.preview ? undefined : me.data?.id;
@@ -377,8 +364,8 @@ export function Shell({ workspace }: { workspace: Workspace | null }) {
                 look={previewLook}
                 problem={live?.problem ?? null}
                 gone={gone}
-                naming={naming}
-                onNaming={setNaming}
+                naming={naming !== null}
+                onNaming={(press) => setNaming(press && { press })}
                 onLook={setPreviewLook}
                 onAsk={(change) => {
                   askPreview(change);
@@ -432,7 +419,7 @@ export function Shell({ workspace }: { workspace: Workspace | null }) {
           <Text c="dimmed">Nothing has been published for this workspace yet.</Text>
         ) : (
           <BlocksApi value={api}>
-            <PointAtBlocks value={live && naming ? (at) => copyName(sayBlock(at, release)) : null}>
+            <PointAtBlocks value={live && naming ? (at) => naming.press(at, release) : null}>
             <Routes>
               <Route index element={<PageRoute ui={release} pageKey={home} />} />
               {live && (

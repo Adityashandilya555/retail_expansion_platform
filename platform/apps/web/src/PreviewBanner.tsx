@@ -7,6 +7,7 @@ import type { components } from "@zm/api-client";
 import { ACCENTS, Notice, PRESETS, accentLabel, type ZmLookOverride } from "@zm/ui";
 import type { PreviewAsk } from "./session";
 import { caseNouns } from "./nouns";
+import { copyName } from "./pointed";
 
 type Studio = components["schemas"]["PreviewStudioOut"];
 
@@ -30,7 +31,8 @@ export default function PreviewBanner({
   gone?: string;
   /** Each block shows its name, and a press copies it. */
   naming: boolean;
-  onNaming: (on: boolean) => void;
+  /** Block names on, with what a press does; null: off. */
+  onNaming: (press: typeof copyName | null) => void;
   onLook: (look: ZmLookOverride) => void;
   onAsk: (change: PreviewAsk) => void;
 }) {
@@ -88,7 +90,7 @@ export default function PreviewBanner({
           <Button size="xs" variant="default" onClick={() => onAsk({ seed: studio.seed + 1 })}>
             Other sample data
           </Button>
-          <Switch size="sm" label="Show block names" description={naming ? "Press a block to copy its name" : undefined} checked={naming} onChange={(e) => onNaming(e.currentTarget.checked)} />
+          <Switch size="sm" label="Show block names" description={naming ? "Press a block to copy its name" : undefined} checked={naming} onChange={(e) => onNaming(e.currentTarget.checked ? copyName : null)} />
         </Group>
         {studio.placeholder_brand && (
           // not dimmed: on the notice's tint, the dimmed grey falls below 4.5:1

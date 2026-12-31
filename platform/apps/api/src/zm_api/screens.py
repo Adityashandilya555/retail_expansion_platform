@@ -94,6 +94,10 @@ def _sees(doc: Doc, screen: Screen, who: Preview) -> bool:
     )
 
 
+def _performer(step: Doc) -> Mapping[str, Any]:
+    return step.get("performer") or {}
+
+
 def persona_for(doc: Doc, screen: Screen) -> str:
     """The key of the persona to look at it as: who fills the form in, or the first who sees the
     page, of its own department when there is one. `doc` compiles (`preview.draft_release`)."""
@@ -102,13 +106,17 @@ def persona_for(doc: Doc, screen: Screen) -> str:
     own = [p for p in people if screen.department in p.levels] if screen.department else []
     if kind == "page":
         found = next((p for p in [*own, *people] if _sees(doc, screen, p)), None)
-    elif kind == "case":
-        found = None
+    elif (
+        kind == "case"
+    ):  # whoever starts it sees some of its cases, also when each sees only theirs
+        flow = next(f for f in _flows(doc) if f["key"] == key)
+        named = [*flow["start"].get("performers", []), *(_performer(t) for _, t in _steps(flow))]
+        found = next((p for e in named for p in people if _meets(p, e)), None)
     else:
         flows = _flows(doc)
         step = next((t for f in flows for _, t in _steps(f) if t["id"] == key), {})
         flow = next((f for f in flows if f["key"] == key), {})
-        named = [step.get("performer") or {}]
+        named = [_performer(step)]
         if kind == "start":
             named = flow["start"].get("performers") or []
         if any(e.get("initiator") for e in named):

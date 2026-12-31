@@ -46,6 +46,17 @@ def test_a_page_opens_as_someone_who_sees_it() -> None:
     assert screens.persona_for(doc, screen).startswith("design:")
 
 
+def test_a_site_page_opens_as_someone_who_has_a_case_of_it() -> None:
+    doc = matrix_retail()
+    doc["flows"].append(second := copy.deepcopy(doc["flows"][0]))
+    second.update(key="upkeep", stages=[])
+    second["start"]["performers"] = [{"department": "design", "level": 1}]
+    assert screens.persona_for(doc, screens.find(doc, "case:upkeep")) == "design:1"
+    assert screens.persona_for(doc, screens.find(doc, "case:store_launch")) == "bd:1"
+    second["start"]["performers"] = [{"initiator": True}]  # nobody by name: anyone
+    assert screens.persona_for(doc, screens.find(doc, "case:upkeep"))
+
+
 def test_an_unknown_screen_is_refused_with_what_there_is() -> None:
     with pytest.raises(NotFound, match="Did you mean 'step:legal_dd_checklist'"):
         screens.find(matrix_retail(), "step:legal_dd_checklst")
