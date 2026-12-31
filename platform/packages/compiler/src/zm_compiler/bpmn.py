@@ -42,6 +42,8 @@ class End:
     terminate: bool = False
     sets: list[tuple[str, str]] = field(default_factory=list)
     """Variables set by a start listener on the end event, in order."""
+    async_before: bool = False
+    """It runs as a job of its own."""
 
 
 def msg_id(message: str) -> str:
@@ -142,6 +144,7 @@ class Proc:
                 error=tgt.error,
                 terminate=tgt.terminate,
                 listeners=on_end,
+                **({"async_before": True} if tgt.async_before else {}),
             )
         fid = f"f{len(self.flows) + 1}"
         if default:
@@ -353,7 +356,7 @@ class Proc:
                 if n.get("terminate")
                 else ""
             )
-            return f'<bpmn:endEvent id="{id_}"{name}>{ext}{inner}</bpmn:endEvent>'
+            return f'<bpmn:endEvent id="{id_}"{name}{wait}>{ext}{inner}</bpmn:endEvent>'
         if k == "task":
             who = (
                 f" operaton:assignee={quoteattr(n['assignee'])}"

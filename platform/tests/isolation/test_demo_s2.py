@@ -10,13 +10,12 @@ from types import ModuleType
 from typing import Any
 from uuid import UUID
 
-import psycopg
 import pytest
 
 from zm_api import auth, drafts
 from zm_api.context import PlatformRegistry, Resolver
 
-from .conftest import PILOT, PLATFORM_URL, QSR, World, vault_sql
+from .conftest import PILOT, QSR, World, platform_sql, vault_sql
 
 pytestmark = pytest.mark.isolation
 
@@ -28,12 +27,6 @@ PASSWORD = "a-long-demo-passphrase-49"
 def demo(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "scripts"))
     return importlib.import_module("demo_s2")
-
-
-def platform_sql(statement: str, *params: Any) -> list[tuple]:
-    with psycopg.connect(PLATFORM_URL.replace("+asyncpg", ""), autocommit=True) as conn:
-        cur = conn.execute(statement, params)
-        return cur.fetchall() if cur.description else []
 
 
 async def add_state_and_district(owner: UUID, request: UUID) -> None:

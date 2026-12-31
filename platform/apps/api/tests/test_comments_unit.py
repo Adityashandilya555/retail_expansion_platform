@@ -4,6 +4,7 @@ real ones."""
 
 import asyncio
 import uuid
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -275,11 +276,11 @@ def test_another_users_upload_is_422(monkeypatch: pytest.MonkeyPatch) -> None:
     """The files query only finds the author's confirmed uploads: a file id it doesn't return
     (someone else's, unconfirmed, another case's) is 422 at `file_ids.<i>`, and nothing is
     stored."""
-    statements: list[str] = []
+    asked: list[tuple[str, Any]] = []
 
     class Conn:
         async def execute(self, statement: Any, params: Any = None) -> list:
-            statements.append(str(statement))
+            asked.append((str(statement), params))
             return []  # none of the ids is the author's
 
     class Db:
@@ -296,11 +297,55 @@ def test_another_users_upload_is_422(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(FormInvalid) as e:
         run(comments._insert(SimpleNamespace(db=Db()), CASE, ANA, "hi", None, [], [theirs]))  # type: ignore[arg-type]
     assert [(x.path, x.message) for x in e.value.errors] == [
-        ("file_ids.0", "Not an upload of yours")
+        ("file_ids.0", comments.NOT_FOR_COMMENT)
     ]
-    assert len(statements) == 1 and statements[0].startswith(
-        "select id, key, case_id from app.files"
-    )
+    # issue 676: only what was uploaded for a comment on this case is looked for
+    ((sql, params),) = asked
+    for part in (
+        "uploaded_by = :u",
+        "status = 'confirmed'",
+        "case_id = :c",
+        "task_def_key = :k",
+        "field = :k",
+        "version is null",
+    ):
+        assert f" and {part}" in sql
+    assert " or " not in sql
+    assert params == {"ids": [theirs], "u": ANA, "c": CASE.id, "k": "comment"}
+
+
+def test_a_comments_file_is_held_and_never_claimed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Issue 676: it stays a comment's file, in no document field and with no version."""
+    mine, statements, held = uuid.uuid4(), [], []
+
+    class Stop(Exception):
+        pass
+
+    class Conn:
+        async def execute(self, statement: Any, params: Any = None) -> list:
+            statements.append(str(statement))
+            if "insert into app.comments" in statements[-1]:
+                assert params["f"] == [mine]
+                raise Stop
+            return [SimpleNamespace(id=mine, key="cases/MX-0001/comment/comment/x.pdf")]
+
+    @asynccontextmanager
+    async def begin() -> Any:
+        yield Conn()
+
+    async def hold(_conn: Any, keys: list[str]) -> None:
+        held.extend(keys)
+
+    async def open_case(*_: Any) -> None:
+        return None
+
+    monkeypatch.setattr(comments.tasks, "_hold", hold)
+    monkeypatch.setattr(comments.tasks, "hold_unarchived", open_case)
+    ctx: Any = SimpleNamespace(db=SimpleNamespace(begin=begin))
+    with pytest.raises(Stop):
+        run(comments._insert(ctx, CASE, ANA, "hi", None, [], [mine]))
+    assert held == ["cases/MX-0001/comment/comment/x.pdf"]
+    assert not any("update app.files" in s for s in statements)
 
 
 def test_edit_after_15_minutes_is_409(world: tuple[Any, Store]) -> None:

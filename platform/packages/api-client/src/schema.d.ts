@@ -5061,11 +5061,13 @@ export interface components {
              * @description `unsaved` (issue 446): the engine took the step but its details weren't saved; `id` is the
              *     submission's. Retry saves them again. `waiting` (issue 546): the stage's trigger, or the
              *     `step`'s own (issue 548), can't be met any more and someone has to start it; `id` is the process
-             *     instance that waits, `start` the stage or step.
+             *     instance that waits, `start` the stage or step. `refused` (issue 756): someone sent the step and
+             *     the engine refused it, not for their answers; `id` is the submission's. No Retry: they send it
+             *     again once the cause is mended.
              * @default incident
              * @enum {string}
              */
-            kind: "incident" | "unsaved" | "waiting";
+            kind: "incident" | "unsaved" | "waiting" | "refused";
             /**
              * Message
              * @description Why. Null for a client admin when the reason is the engine's own, which can carry
@@ -5153,11 +5155,13 @@ export interface components {
             /**
              * Cover
              * Format: uuid
+             * @description Who covers: they get the person's tasks and roles while the window lasts.
              */
             cover: string;
             /**
              * Ends On
              * Format: date
+             * @description The last day away: a window lasts at most 90 days, both days included (issue 674).
              */
             ends_on: string;
             /**
@@ -5171,6 +5175,7 @@ export interface components {
             /**
              * Cover
              * Format: uuid
+             * @description Who covers: they get the person's tasks and roles while the window lasts.
              */
             cover: string;
             /** Cover Name */
@@ -5178,6 +5183,7 @@ export interface components {
             /**
              * Ends On
              * Format: date
+             * @description The last day away: a window lasts at most 90 days, both days included (issue 674).
              */
             ends_on: string;
             /**
@@ -6349,7 +6355,8 @@ export interface components {
             body: string;
             /**
              * File Ids
-             * @description Confirmed uploads of yours (at most 20), attached to the comment.
+             * @description Confirmed uploads of yours for a comment on this case (`POST /app/files/upload` with
+             *     `case`; at most 20), attached to the comment.
              * @default []
              */
             file_ids: string[];
@@ -11126,6 +11133,13 @@ export interface components {
         TaskDetail: {
             /** @description Only on an approval step (#52). */
             approval?: components["schemas"]["ApprovalOut"] | null;
+            /**
+             * Can Release
+             * @description The user holds the step and is kept from doing it (`read_only_reason`): they can still give
+             *     it back to its group.
+             * @default false
+             */
+            can_release: boolean;
             case: components["schemas"]["CaseOut"];
             /**
              * Clashes

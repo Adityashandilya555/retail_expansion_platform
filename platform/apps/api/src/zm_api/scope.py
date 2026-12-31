@@ -174,8 +174,9 @@ async def holdings(conn: AsyncConnection, user_id: UUID) -> dict[str, frozenset[
     rows = await conn.execute(
         text(
             "select role, region from app.role_holders where user_id = :u or user_id in"
-            " (select user_id from app.away where cover = :u"
-            " and current_date between starts_on and ends_on)"
+            " (select a.user_id from app.away a join app.users p on p.id = a.user_id"
+            " and p.status = 'active' where a.cover = :u"
+            " and current_date between a.starts_on and a.ends_on)"
         ),
         {"u": user_id},
     )
