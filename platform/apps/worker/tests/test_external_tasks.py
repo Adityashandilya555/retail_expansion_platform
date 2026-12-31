@@ -3,6 +3,7 @@ engine and the database do for real runs in packages/compiler/tests/test_deploy.
 
 import asyncio
 import copy
+import json
 import os
 import uuid
 from collections import Counter
@@ -18,6 +19,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from zm_api.errors import ApiError, FieldError, FormInvalid, NotFound
 from zm_api.operaton import OperatonError
 from zm_worker import external_tasks as ext
+from zm_worker.logs import JsonFormatter
 
 PARENT = ext.Parent(
     id=uuid.uuid4(),
@@ -508,7 +510,9 @@ def test_a_waiting_case_the_engine_refuses_is_counted_and_the_others_hear(
     [(sql, values)] = [(s, p) for s, p in db.statements if "failures + 1" in s]
     assert values == {"i": 1, "e": "Unknown property used in expression"}
     assert "failing_since = coalesce(failing_since, now())" in sql
-    assert [(r.case, r.step) for r in caplog.records] == [("MX-0007", "open_vendor")]  # type: ignore[attr-defined]
+    (line,) = [json.loads(JsonFormatter().format(r)) for r in caplog.records]  # as it is read
+    assert "MX-0007" in line["msg"] and "open_vendor" in line["msg"]
+    assert "Unknown property" in line["msg"], line["msg"]
     listed, _, _ = _told(wrong, _link(result="completed", failures=3))  # on Needs attention by now
     asyncio.run(listed)
     assert len(caplog.records) == 1

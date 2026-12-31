@@ -512,15 +512,21 @@ async def _note(ctx: ClientContext, link: Mapping[str, Any], what: str, **values
 async def _refused_to_hear(ctx: ClientContext, link: Mapping[str, Any], e: ApiError) -> None:
     """The waiting case can't go on: a rule right after the wait fails, say. Logged until it is on
     Needs attention, not every 5 seconds for as long as it lasts."""
+    why = getattr(e, "upstream_message", None) or reason(e)
     if link["failures"] < tasks.STUCK_AFTER:
-        told = {"client": ctx.client.slug, "case": link["parent"], "step": link["step"]}
-        log.error("a waiting case couldn't go on", exc_info=e, extra=told)
+        log.error(
+            "case %s couldn't go on after its wait at step %s: %s",
+            link["parent"],
+            link["step"],
+            why,
+            extra={"client": ctx.client.slug},
+        )
     await _note(
         ctx,
         link,
         "failures = failures + 1, last_error = :e, failing_since = coalesce(failing_since, now())"
         " where id = :i",
-        e=(getattr(e, "upstream_message", None) or reason(e))[:1000],
+        e=why[:1000],
     )
 
 
