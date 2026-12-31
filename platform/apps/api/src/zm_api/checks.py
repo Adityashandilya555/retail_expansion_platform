@@ -143,6 +143,8 @@ def decide(gaps: Sequence[Gap], kept: Kept, stage: str) -> list[Check]:
         passed = kept.passes.get(gap.id) if RULES[gap.rule].passable else None
         stops, relaxed = stops_at(gap.rule, kept, stage), None
         at, by = stops_at(gap.rule, Kept(), stage), kept.relaxed.get(gap.rule)
+        if gap.advice:
+            stops = at = None
         if stops is None and at and by:
             relaxed = (at, by)
         found.append(Check(gap, stops, passed, relaxed))
