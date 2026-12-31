@@ -4368,7 +4368,8 @@ export interface paths {
          *     worker's loops, and the worker's `release` step queued after its provisioning steps. That
          *     step purges the rehearsal from the engine, the vault and the bucket, then makes it live; a
          *     failed one is retried like any step. Asked again while releasing, it changes nothing: the
-         *     lists to delete (issue 736) are those of the first ask, kept on the step for every retry.
+         *     lists to delete (issue 736) are those of the first ask, kept on the step for every retry, and
+         *     asking for others is a 409. A list the client doesn't have is a 422.
          *     A check that stops the published release refuses it (issue 539, 422 with code `checks`).
          */
         post: operations["release_client_owner_clients__client_id__release_post"];

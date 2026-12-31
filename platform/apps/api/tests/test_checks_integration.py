@@ -185,6 +185,7 @@ def test_a_rehearsal_publishes_unproved_and_release_stops_until_proved_or_passed
     [problem] = s.stopping("release")["paths_proved"]["problems"]
     assert REJECT in problem
     s.pass_("paths_proved", "Seen in the workshop", "release")
+    s.call("POST", "/release", 422, json={"delete_lists": ["no_such_list"]})  # issue 736
     assert s.call("POST", "/release", 202)["stage"] == "releasing"
     [log] = s.log()
     assert set(log) == {

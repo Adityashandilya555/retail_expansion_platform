@@ -135,7 +135,7 @@ async def get_log(client_id: UUID, ctx: OwnedClient, request: Request) -> list[L
                 await conn.execute(
                     text(
                         "select status, updated_at from platform.provisioning_steps"
-                        " where client_id = :id and step = 'release'"
+                        " where client_id = :id and step in ('release_to_client', 'release')"
                     ),
                     {"id": ctx.client.id},
                 )

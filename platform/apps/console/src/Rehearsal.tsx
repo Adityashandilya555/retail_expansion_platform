@@ -484,7 +484,7 @@ export function Release({ clientId, go }: { clientId: string; go: Go }) {
                 ))}
                 <List.Item>{count(p.instances, "running process", "running processes")} in the engine, with their history;</List.Item>
                 <List.Item>
-                  {count(p.imports, "import", "imports")} and {count(p.list_rows, "sample list row", "sample list rows")};
+                  {count(p.imports, "import", "imports")} and {count(p.list_rows, "list row", "list rows")} of samples and undone imports;
                 </List.Item>
                 <List.Item>{count(p.notifications, "notification", "notifications")};</List.Item>
                 <List.Item>
@@ -493,7 +493,7 @@ export function Release({ clientId, go }: { clientId: string; go: Go }) {
               </List>
               {kept.length > 0 && (
                 <>
-                  <Text size="sm">The client&apos;s own list rows stay:</Text>
+                  <Text size="sm">Data lists:</Text>
                   <List size="sm" spacing={4}>
                     {kept.map((l) => {
                       const goes = deleting.includes(l.key);
@@ -515,8 +515,9 @@ export function Release({ clientId, go }: { clientId: string; go: Go }) {
                           )}
                           {l.typed > 0 && (
                             <Text size="sm">
-                              {l.label}: keep {l.typed} typed by hand ({l.typed_rows.join("; ")}
-                              {l.typed > l.typed_rows.length && `; and ${l.typed - l.typed_rows.length} more`})
+                              {l.label}: keep {l.typed} typed by hand
+                              {l.typed_rows.length > 0 &&
+                                ` (${l.typed_rows.join("; ")}${l.typed > l.typed_rows.length ? `; and ${l.typed - l.typed_rows.length} more` : ""})`}
                             </Text>
                           )}
                         </List.Item>

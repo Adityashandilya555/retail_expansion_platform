@@ -20,6 +20,7 @@ children (PvmAtomicOperationDeleteCascade.java:60-66). Runtime deletion keeps hi
 (HistoricProcessInstanceManager.java:85-104), so each gets its own call.
 """
 
+import json
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
 
@@ -77,18 +78,39 @@ SAMPLE = "Sample "
 TYPED_SHOWN = 10
 """The most rows typed by hand the confirmation names in each list, newest first."""
 IS_SAMPLE = f"i.kind = 'cases' and starts_with(i.file_name, '{SAMPLE}')"
-# issue 736: a sample batch's rows, and the sheets' rows of the lists chosen to go (:lists); any
-# other row stays, one whose origin isn't clear too
+# issue 736: a sample batch's rows, and those an undone sheet import left switched off (one a person
+# brought back since is theirs again)
+ALWAYS_GOES = f"(({IS_SAMPLE}) or (i.kind = 'list' and i.status = 'undone' and not active))"
+# and the sheets' rows of the lists chosen to go (:lists); any other row stays, one whose origin
+# isn't clear too
 ROWS_THAT_GO = (
     "app.list_rows where import_id in (select i.id from app.imports i"
-    f" where ({IS_SAMPLE}) or (i.kind = 'list' and list_key = any(cast(:lists as text[]))))"
+    f" where {ALWAYS_GOES} or (i.kind = 'list' and list_key = any(cast(:lists as text[]))))"
 )
+# a kept row's `user` column may name a test person: that value goes, and its id from the label
+FORGET_TEST_USERS = f"""
+update app.list_rows r set
+  "values" = (
+    select coalesce(jsonb_object_agg(e.k, e.v), '{{}}') from jsonb_each(r."values") e(k, v)
+    where lower(e.v #>> '{{}}') not in (select u.id::text from ({TEST_USERS}) u)
+  ),
+  label = btrim(regexp_replace(r.label, t.ids, '', 'gi'))
+from (
+  select '\\m(' || string_agg(u.id::text, '|') || ')\\M ?' as ids from ({TEST_USERS}) u
+) t
+where exists (
+  select 1 from jsonb_each_text(r."values") e(k, v)
+  where lower(e.v) in (select u.id::text from ({TEST_USERS}) u)
+)
+"""
+DELETE_IMPORTS = "delete from app.imports"
 PURGE = (
     # app.away doesn't cascade from its users; the list rows that go do so before their imports,
     # whose delete keeps the rest as the client's own (import_id set null)
     f"delete from app.away where user_id in ({TEST_USERS}) or cover in ({TEST_USERS})",
     f"delete from {ROWS_THAT_GO}",
     f"update app.list_rows set updated_by = null where updated_by in ({TEST_USERS})",
+    FORGET_TEST_USERS,
     # issue 494: a rehearsal admin's limits go too, back to the published ones
     f"delete from app.limit_changes where changed_by in ({TEST_USERS})",
     *(f"delete from app.{table}" for table in CASE_TABLES),
@@ -125,6 +147,7 @@ class ListPreview(BaseModel):
     """Rows typed by hand, always kept."""
     typed_active: int
     typed_rows: list[str]
+    """The newest ones' first column only: the others may hold a bank account."""
     compulsory: bool
     """A compulsory field picks from it: with no active row left its form can't be sent."""
 
@@ -138,7 +161,7 @@ class ReleasePreview(BaseModel):
     imports: int
     notifications: int
     list_rows: int
-    """The sample batches' own."""
+    """Those of the sample batches and of undone imports."""
     lists: list[ListPreview]
     schedule_runs: int
     date_rule_runs: int
@@ -161,6 +184,9 @@ def _compulsory(workflow: dict[str, Any], forms: dict[str, Any]) -> set[str]:
 async def _lists(conn: AsyncConnection) -> list[ListPreview]:
     active = await releases.active_release(conn)
     workflow, forms = (active.workflow, active.forms) if active else ({}, {})
+    # a person's id names nothing
+    columns = {x["key"]: x["columns"][0] for x in workflow.get("lists", [])}
+    first = {k: c["key"] for k, c in columns.items() if c.get("type") != "user"}
     rows = await conn.execute(
         text(
             "select list_key, count(*) filter (where sheet) as imported,"
@@ -168,15 +194,19 @@ async def _lists(conn: AsyncConnection) -> list[ListPreview]:
             " coalesce(array_agg(distinct file_name) filter (where sheet), '{}') as files,"
             " count(*) filter (where not sheet) as typed,"
             " count(*) filter (where not sheet and active) as typed_active,"
-            " coalesce((array_agg(label order by updated_at desc, id)"
-            "  filter (where not sheet))[1:cast(:shown as int)], '{}') as typed_rows"
-            " from (select r.*, i.file_name, coalesce(i.kind = 'list', false) as sheet"
+            " to_jsonb((array_agg(name order by updated_at desc, id)"
+            "  filter (where not sheet and name is not null))[1:cast(:shown as int)]) as typed_rows"
+            ' from (select r.*, r."values" -> (cast(:first as jsonb) ->> r.list_key) as name,'
+            "  i.file_name, coalesce(i.kind = 'list', false) as sheet"
             "  from app.list_rows r left join app.imports i on i.id = r.import_id"
-            f"  where i.id is null or not ({IS_SAMPLE})) kept group by list_key"
+            f"  where i.id is null or not {ALWAYS_GOES}) kept group by list_key"
         ),
-        {"shown": TYPED_SHOWN},
+        {"shown": TYPED_SHOWN, "first": json.dumps(first)},
     )
-    kept = {r["list_key"]: r for r in rows.mappings()}
+    kept = {
+        r["list_key"]: {**r, "typed_rows": [lookups._text(v) for v in r["typed_rows"] or []]}
+        for r in rows.mappings()
+    }
     labels = {x["key"]: x["label"] for x in workflow.get("lists", [])}
     needed = _compulsory(workflow, forms)
     none = {"imported": 0, "imported_active": 0, "files": [], "typed": 0, "typed_active": 0}
@@ -190,6 +220,17 @@ async def _lists(conn: AsyncConnection) -> list[ListPreview]:
         for key in dict.fromkeys([*labels, *sorted(kept)])
         if key in kept or key in needed
     ]
+
+
+async def unknown_lists(db: AsyncEngine, keys: Sequence[str]) -> list[str]:
+    """Those of `keys` that are no list of the release and hold no row."""
+    async with db.connect() as conn:
+        active = await releases.active_release(conn)
+        held = await conn.execute(text("select distinct list_key from app.list_rows"))
+        known = set(held.scalars())
+    if active:
+        known |= {x["key"] for x in active.workflow.get("lists", [])}
+    return sorted(set(keys) - known)
 
 
 async def preview(ctx: ClientContext) -> ReleasePreview:
@@ -253,6 +294,12 @@ async def purge_engine(op: OperatonClient, user_ids: list[str], wait: Wait) -> N
 async def purge_vault(db: AsyncEngine, delete_lists: Sequence[str] = ()) -> None:
     async with db.begin() as conn:
         for statement in PURGE:
+            if statement == DELETE_IMPORTS:  # after it, nothing says where a row came from
+                left = await conn.execute(
+                    text(f"select count(*) from {ROWS_THAT_GO}"), {"lists": list(delete_lists)}
+                )
+                if n := left.scalar_one():
+                    raise RuntimeError(f"Still there before the imports go: list rows {n}")
             params = {"lists": list(delete_lists)} if ":lists" in statement else {}
             await conn.execute(text(statement), params)
 
@@ -265,10 +312,9 @@ async def purge_bucket(storage: Storage | None) -> int:
     return await storage.delete_many(keys) if keys else 0
 
 
-async def leftovers(
-    op: OperatonClient, db: AsyncEngine, delete_lists: Sequence[str] = ()
-) -> dict[str, int]:
-    """What had to go and is still there, by where; empty once the purge is complete."""
+async def leftovers(op: OperatonClient, db: AsyncEngine) -> dict[str, int]:
+    """What is still there, by where; empty once the purge is complete. The list rows that go are
+    counted inside `purge_vault`."""
     found = {resource: await op.count(resource) for resource in ENGINE_COUNTS}
     async with db.connect() as conn:
         for name, sql in (
@@ -276,11 +322,6 @@ async def leftovers(
             ("test users", COUNT_TEST_USERS),
         ):
             found[name] = (await conn.execute(text(sql))).scalar_one()
-        found["list rows"] = (
-            await conn.execute(
-                text(f"select count(*) from {ROWS_THAT_GO}"), {"lists": list(delete_lists)}
-            )
-        ).scalar_one()
     return {name: n for name, n in found.items() if n}
 
 
@@ -298,7 +339,7 @@ async def run(
     beat()
     await purge_bucket(ctx.storage)
     beat()
-    left = await leftovers(ctx.operaton, ctx.db, delete_lists)
+    left = await leftovers(ctx.operaton, ctx.db)
     if left:
         raise RuntimeError(
             "Still there after the purge: " + ", ".join(f"{name} {n}" for name, n in left.items())

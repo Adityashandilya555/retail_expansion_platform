@@ -171,6 +171,7 @@ const PREVIEW = {
     { key: "vendors", label: "Vendors", imported: 40, imported_active: 38, files: ["our-vendors.xlsx"], typed: 0, typed_active: 0, typed_rows: [], compulsory: true },
     { key: "cities", label: "Cities", imported: 0, imported_active: 0, files: [], typed: 12, typed_active: 12, typed_rows: ["Pune", "test"], compulsory: true },
     { key: "zones", label: "Zones", imported: 0, imported_active: 0, files: [], typed: 0, typed_active: 0, typed_rows: [], compulsory: true },
+    { key: "old", label: "old", imported: 0, imported_active: 0, files: [], typed: 2, typed_active: 2, typed_rows: [], compulsory: false },
   ],
   schedule_runs: 2,
   date_rule_runs: 1,
@@ -209,7 +210,7 @@ function drawRelease(checks: CheckOut[] = []) {
       }
       if (call === "POST /release") {
         released.push(await r.json());
-        return json({ id: ID, stage: "releasing", steps: [{ seq: 7, step: "release", status: "pending" }] }, 202);
+        return json({ id: ID, stage: "releasing", steps: [{ seq: 7, step: "release_to_client", status: "pending" }] }, 202);
       }
       return json({}, 404);
     }),
@@ -231,7 +232,7 @@ test("#363: Release confirms with what the rehearsal made, then queues the relea
   for (const line of ["13 test users;", "12 cases on v1;", "8 cases on v2;", "20 running processes in the engine, with their history;"]) {
     expect(await within(dialog).findByText(line)).toBeTruthy();
   }
-  expect(within(dialog).getByText("1 import and 5 sample list rows;")).toBeTruthy();
+  expect(within(dialog).getByText("1 import and 5 list rows of samples and undone imports;")).toBeTruthy();
   await user.click(within(dialog).getByRole("button", { name: "Release" }));
   expect(sent).toEqual(["GET /release/preview", "GET /checks", "POST /release"]);
   expect(queries.getQueryData(["client", ID])).toMatchObject({ stage: "releasing" }); // the client page goes on from it
@@ -247,7 +248,9 @@ test("issue 736: the client's lists stay unless switched to go, and a list left 
   let dialog = await open();
   await dialog.findByText(/Vendors: keep 40 from our-vendors.xlsx \(2 switched off\)/);
   expect(dialog.getByText("Cities: keep 12 typed by hand (Pune; test; and 10 more)")).toBeDefined();
-  expect(dialog.getByText(/1 import and 5 sample list rows/)).toBeDefined();
+  expect(dialog.getByText(/1 import and 5 list rows of samples and undone imports/)).toBeDefined();
+  expect(dialog.getByText("old: keep 2 typed by hand")).toBeDefined(); // not in the release: nothing says which column names a row
+  expect(dialog.getByText("Data lists:")).toBeDefined();
   expect(dialog.getAllByRole("switch")).toHaveLength(1); // rows typed by hand always stay
   expect(dialog.getByText(/^Zones will have no rows to pick/)).toBeDefined();
   expect(dialog.queryByText(/^(Vendors|Cities) will have no rows/)).toBeNull();

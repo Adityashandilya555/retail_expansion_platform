@@ -29205,7 +29205,7 @@
     },
     "/owner/clients/{client_id}/release": {
       "post": {
-        "description": "Release to client (issue 363): stage `releasing` at once, which takes the client out of the\nworker's loops, and the worker's `release` step queued after its provisioning steps. That\nstep purges the rehearsal from the engine, the vault and the bucket, then makes it live; a\nfailed one is retried like any step. Asked again while releasing, it changes nothing: the\nlists to delete (issue 736) are those of the first ask, kept on the step for every retry.\nA check that stops the published release refuses it (issue 539, 422 with code `checks`).",
+        "description": "Release to client (issue 363): stage `releasing` at once, which takes the client out of the\nworker's loops, and the worker's `release` step queued after its provisioning steps. That\nstep purges the rehearsal from the engine, the vault and the bucket, then makes it live; a\nfailed one is retried like any step. Asked again while releasing, it changes nothing: the\nlists to delete (issue 736) are those of the first ask, kept on the step for every retry, and\nasking for others is a 409. A list the client doesn't have is a 422.\nA check that stops the published release refuses it (issue 539, 422 with code `checks`).",
         "operationId": "release_client_owner_clients__client_id__release_post",
         "parameters": [
           {

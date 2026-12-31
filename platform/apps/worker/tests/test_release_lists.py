@@ -92,6 +92,18 @@ def purge(v: Vault, *args: Any) -> None:
     asyncio.run(go())
 
 
+def preview(v: Vault) -> release.ReleasePreview:
+    async def go() -> release.ReleasePreview:
+        db = create_async_engine(v.api.replace("postgresql:", "postgresql+asyncpg:"))
+        ctx: Any = SimpleNamespace(operaton=Engine(), db=db)
+        try:
+            return await release.preview(ctx)
+        finally:
+            await db.dispose()
+
+    return asyncio.run(go())
+
+
 def test_the_clients_own_rows_stay_and_the_samples_go(vault: Vault) -> None:
     purge(vault)
     assert vault.left() == {"own ": 40, "typed ": 1}
@@ -180,19 +192,54 @@ def test_a_release_that_dies_in_the_middle_leaves_the_same_rows_when_run_again(
     assert vault.sql("select count(*) from app.users where rehearsal") == [(0,)]
 
 
-def test_the_check_counts_a_row_that_had_to_go_and_no_kept_one(vault: Vault) -> None:
-    async def go(chosen: list[str]) -> dict[str, int]:
-        db = create_async_engine(vault.api.replace("postgresql:", "postgresql+asyncpg:"))
-        engine: Any = Engine()
-        try:
-            return await release.leftovers(engine, db, chosen)
-        finally:
-            await db.dispose()
+def test_a_row_that_had_to_go_and_is_still_there_stops_the_purge(
+    vault: Vault, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Counted before the imports go, as only they say where a row came from; all or nothing."""
+    without = tuple(s for s in release.PURGE if not s.startswith("delete from app.list_rows"))
+    monkeypatch.setattr(release, "PURGE", without)
+    with pytest.raises(RuntimeError, match="list rows 5"):
+        purge(vault)
+    with pytest.raises(RuntimeError, match="list rows 45"):
+        purge(vault, ["vendors"])
+    assert vault.left() == {"own ": 40, "sample ": 5, "typed ": 1}
+    assert vault.sql("select count(*) from app.imports") == [(2,)]
 
-    assert asyncio.run(go([]))["list rows"] == 5
-    assert asyncio.run(go(["vendors"]))["list rows"] == 45
+
+def test_an_undone_imports_rows_go_but_not_one_brought_back(vault: Vault) -> None:
+    wrong = vault.imported("list", "vendors", "wrong.xlsx")
+    vault.rows("vendors", "wrong ", 40, wrong)
+    vault.sql("update app.imports set status = 'undone' where id = %s", (wrong,))
+    vault.sql("update app.list_rows set active = false where import_id = %s", (wrong,))
+    vault.sql("update app.list_rows set active = true, label = 'back 1' where label = 'wrong 7'")
+    vault.sql("update app.list_rows set active = false where label = 'own 1'")  # only switched off
+    found = preview(vault)
+    assert found.list_rows == 44  # 39 undone, 5 samples
+    [vendors] = found.lists
+    assert (vendors.imported, vendors.imported_active) == (41, 40)
     purge(vault)
-    assert asyncio.run(go([])) == {}
+    assert vault.left() == {"own ": 40, "typed ": 1, "back ": 1}
+
+
+def test_a_kept_row_no_longer_names_a_test_person(vault: Vault) -> None:
+    def add(values: dict[str, Any], label: str) -> None:
+        vault.sql(
+            "insert into app.list_rows (list_key, \"values\", label) values ('centres', %s, %s)",
+            (Jsonb(values), label),
+        )
+
+    t, p = vault.tester, vault.person
+    add({"name": "Pune", "owner": t, "deputy": t.upper(), "code": 7}, f"Pune {t} {t.upper()} 7")
+    add({"name": "Delhi", "owner": p}, f"Delhi {p}")
+    add({"name": f"see {t}"}, f"see {t}")  # words that hold an id aren't a person's value
+    purge(vault)
+    assert vault.sql(
+        "select \"values\", label from app.list_rows where list_key = 'centres' order by label"
+    ) == [
+        ({"name": "Delhi", "owner": p}, f"Delhi {p}"),
+        ({"name": "Pune", "code": 7}, "Pune 7"),
+        ({"name": f"see {t}"}, f"see {t}"),
+    ]
 
 
 def test_the_preview_says_whose_rows_they_are_and_which_list_a_compulsory_field_needs(
@@ -201,16 +248,25 @@ def test_the_preview_says_whose_rows_they_are_and_which_list_a_compulsory_field_
     vault.sql("update app.list_rows set active = false where label in ('own 1', 'own 2')")
     vault.rows("cities", "sample ", 5, vault.imported("cases", "launch", "Sample 5 Store launch"))
     vault.rows("unused", "sample ", 5, vault.imported("cases", "launch", "Sample 6 Store launch"))
-    vault.rows("dropped", "typed ", 12)
+    vault.rows("dropped", "typed ", 2)
+    vault.rows("unused", "typed ", 12)
+    vault.sql(
+        "update app.list_rows set \"values\" = jsonb_build_object('name', label, 'bank', '9876')"
+    )
     workflow = {
         "lists": [
-            {"key": k, "label": k.title(), "columns": [{"key": "name", "label": "Name"}]}
-            for k in ("vendors", "cities", "zones", "brands", "unused")
+            {
+                "key": k,
+                "label": k.title(),
+                "columns": [{"key": c, "label": c} for c in ("name", "bank")],
+            }
+            for k in ("vendors", "cities", "zones", "brands", "areas", "unused")
         ],
         "fields": {
             "vendor": {"type": "lookup", "source": {"list": "vendors"}, "show": ["name"]},
             "city": {"type": "select", "options_from": {"list": "cities", "label": "name"}},
             "zone": {"type": "select", "options_from": {"list": "zones", "label": "name"}},
+            "area": {"type": "select", "options_from": {"list": "areas", "label": "name"}},
             "brand": {"type": "select", "options_from": {"list": "brands", "label": "name"}},
         },
     }
@@ -218,8 +274,12 @@ def test_the_preview_says_whose_rows_they_are_and_which_list_a_compulsory_field_
         "start:launch": {"schema": {"properties": {}, "required": ["vendor", "city"]}},
         "legal": {
             "schema": {
-                "properties": {"zone": {"x-zm-required-if": {}}, "brand": {}},
+                "properties": {"zone": {"x-zm-required-if": {}}, "area": {}, "brand": {}},
                 "required": [],
+                "x-zm-layout": [
+                    {"required_if": {}, "rows": [[{"field": "area"}]]},
+                    {"rows": [[{"field": "brand"}]]},
+                ],
             }
         },
     }
@@ -229,18 +289,10 @@ def test_the_preview_says_whose_rows_they_are_and_which_list_a_compulsory_field_
         (Jsonb(workflow), Jsonb(forms)),
     )
 
-    async def go() -> release.ReleasePreview:
-        db = create_async_engine(vault.api.replace("postgresql:", "postgresql+asyncpg:"))
-        ctx: Any = SimpleNamespace(operaton=Engine(), db=db)
-        try:
-            return await release.preview(ctx)
-        finally:
-            await db.dispose()
-
-    found = asyncio.run(go())
+    found = preview(vault)
     assert found.list_rows == 15  # the samples
     lists = {x.key: x.model_dump(exclude={"key"}) for x in found.lists}
-    typed = lists["dropped"].pop("typed_rows")
+    typed = lists["unused"].pop("typed_rows")
     assert len(typed) == release.TYPED_SHOWN and set(typed) <= {f"typed {n}" for n in range(1, 13)}
     none = {"imported": 0, "imported_active": 0, "files": [], "typed": 0, "typed_active": 0}
     assert lists == {
@@ -256,12 +308,27 @@ def test_the_preview_says_whose_rows_they_are_and_which_list_a_compulsory_field_
         },
         "cities": {"label": "Cities", **none, "typed_rows": [], "compulsory": True},
         "zones": {"label": "Zones", **none, "typed_rows": [], "compulsory": True},
-        # no longer in the release: kept, so shown
+        # only through its section's rule
+        "areas": {"label": "Areas", **none, "typed_rows": [], "compulsory": True},
+        "unused": {"label": "Unused", **none, "typed": 12, "typed_active": 12, "compulsory": False},
+        # no longer in the release: kept, so shown, but nothing says which column is its name
         "dropped": {
             "label": "dropped",
             **none,
-            "typed": 12,
-            "typed_active": 12,
+            "typed": 2,
+            "typed_active": 2,
+            "typed_rows": [],
             "compulsory": False,
         },
     }
+
+
+def test_only_a_list_the_client_has_can_be_chosen(vault: Vault) -> None:
+    async def go() -> list[str]:
+        db = create_async_engine(vault.api.replace("postgresql:", "postgresql+asyncpg:"))
+        try:
+            return await release.unknown_lists(db, ["vendors", "vendorz"])
+        finally:
+            await db.dispose()
+
+    assert asyncio.run(go()) == ["vendorz"]
