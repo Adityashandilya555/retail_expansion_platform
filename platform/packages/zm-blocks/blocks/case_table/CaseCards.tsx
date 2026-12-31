@@ -10,7 +10,7 @@ const casePath = (code: string) => `/app/cases/${encodeURIComponent(code)}`;
 
 /** One case as a card (case_table `view: cards`, S3-40): its code, title, subtitle, where it is,
  * the stage strip, the page's other columns by name (`details`, issue 462), and History and Open. */
-function CaseCard({ c, flow, subtitleFields, details }: { c: CaseRow; flow: Flow; subtitleFields: string[]; details: Column<CaseRow>[] }) {
+function CaseCard({ c, flow, stages, subtitleFields, details }: { c: CaseRow; flow: Flow; stages?: string[]; subtitleFields: string[]; details: Column<CaseRow>[] }) {
   const navigate = useNavigate();
   const subtitle = subtitleFields
     .filter((key) => isHidden(c, key) || (c.fields[key] !== null && c.fields[key] !== undefined && c.fields[key] !== ""))
@@ -20,7 +20,7 @@ function CaseCard({ c, flow, subtitleFields, details }: { c: CaseRow; flow: Flow
   // value, as the API picks it. Another field that happens to read the same (a city) stays
   const titled = flow.start_fields.find((f) => f.type === "text" && c.fields[f.key])?.key;
   const lines = details.filter((d) => d.key !== titled);
-  const at = currentStage(c);
+  const at = currentStage(c, stages);
   const n = flow.stages.findIndex((s) => s.key === at?.key) + 1;
   return (
     <Paper component="article" withBorder p="md" aria-label={`${c.code} ${c.title}`}>
@@ -94,6 +94,7 @@ function CaseCard({ c, flow, subtitleFields, details }: { c: CaseRow; flow: Flow
 export function CaseCards({
   rows,
   flow,
+  stages,
   subtitleFields,
   columns,
   details,
@@ -104,6 +105,8 @@ export function CaseCards({
 }: {
   rows: CaseRow[];
   flow: Flow;
+  /** The table's `stages`: a card says which of these its case is in. */
+  stages?: string[];
   subtitleFields: string[];
   columns: Column<CaseRow>[];
   details: Column<CaseRow>[];
@@ -141,7 +144,7 @@ export function CaseCards({
       </Group>
       <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="sm">
         {sortRows(rows, columns, sort).map((c) => (
-          <CaseCard key={c.code} c={c} flow={flow} subtitleFields={subtitleFields} details={details} />
+          <CaseCard key={c.code} c={c} flow={flow} stages={stages} subtitleFields={subtitleFields} details={details} />
         ))}
       </SimpleGrid>
     </Stack>
