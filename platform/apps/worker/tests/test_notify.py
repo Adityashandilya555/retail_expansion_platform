@@ -826,6 +826,23 @@ def test_a_mention_opens_the_case_at_its_comment() -> None:
     assert f"https://app.x.test/app/cases/{code}?comment=42" in json.loads(sent[0].content)["text"]
 
 
+def test_a_submission_that_failed_later_tells_its_sender_and_opens_the_step() -> None:
+    """Issue 739: whatever the flow's rules, in the bell and by mail."""
+    db = Db()
+    payload = {"user": CFO, "reason": "Dev has no manager set; ask your client admin"}
+    seed(db, "submission_failed", task_id="t1", payload={**payload, "name": "Confirm"})
+    cycle(db, Engine())
+    code = db.cases[0]["code"]
+    assert sorted((n["user"], n["channel"]) for n in db.notifications) == [
+        (CFO, "email"),
+        (CFO, "in_app"),
+    ]
+    assert {n["title"] for n in db.notifications} == {
+        f"Not sent: Confirm ({code}). Dev has no manager set; ask your client admin"
+    }
+    assert {n["link"] for n in db.notifications} == {f"/app/cases/{code}?tab=tasks&task=t1"}
+
+
 def test_other_events_open_the_case() -> None:
     db = Db()
     seed(db, "approved", actor=BEN, payload={"comment": 42})
