@@ -18,6 +18,7 @@ const V1: FileVersion = {
   uploaded_by: "u1",
   uploaded_by_name: "Legal Executive",
   uploaded_at: "2026-11-20T10:00:00Z",
+  current: true,
 };
 const V2: FileVersion = { ...V1, id: "f2", version: 2, name: "site.png", content_type: "image/png" };
 

@@ -74,11 +74,15 @@ def workflow() -> dict[str, Any]:
     doc["fields"] |= {
         "stores": {"type": "multi_select", "label": "Stores", "options": options},
         "licence_scan": {"type": "document", "label": "Licence", "document": scan},
+        "photos": {"type": "document", "label": "Photos", "document": {**scan, "min_files": 2}},
         "visit_note": {"type": "text", "label": "Visit note"},
         "visit_scan": {"type": "document", "label": "Visit report", "document": scan},
         "final_note": {"type": "text", "label": "Final note"},
     }
-    doc["forms"]["qsr_licences"]["sections"][0]["rows"].append([{"field": "licence_scan"}])
+    doc["forms"]["qsr_licences"]["sections"][0]["rows"] += [
+        [{"field": "licence_scan"}],
+        [{"field": "photos"}],
+    ]
     doc["forms"]["start"]["sections"][0]["rows"].append([{"field": "stores"}])
     for form, fields in (("visit", ["visit_note", "visit_scan"]), ("final", ["final_note"])):
         rows = [[{"field": f}] for f in fields]
@@ -239,6 +243,42 @@ def test_a_step_sent_back_opens_with_its_answers_and_its_file(world: World, code
     assert approving["earlier"]["by_name"] == "Asha"
     assert approving["earlier"]["values"] == sent
     ok(world, "sup", approving, {}, outcome="approve")
+
+
+def test_files_of_a_step_done_again_say_which_count(world: World) -> None:
+    """Issue 733. Five photos and a licence; sent back, one photo is changed and the licence taken
+    off: the list's five that count are current, the replaced one and the licence are not."""
+    started = world.http.post(
+        "/app/cases", json={"flow": "store_launch", "values": START}, headers=world.auth("asha")
+    )
+    code = started.json()["code"]
+    first = opened(world, "asha", code, "ppl_l1")
+    photos = [scan(world, "asha", first, "photos", f"{n}.pdf") for n in range(1, 6)]
+    licence = scan(world, "asha", first, "licence_scan", "licence.pdf")
+    ok(world, "asha", first, {**ANSWER, "licence_scan": licence, "photos": photos})
+
+    def current() -> dict[str, bool]:
+        return {f["name"]: f["current"] for f in world.get("sup", f"/app/cases/{code}/files")}
+
+    assert current() == {**{f"{n}.pdf": True for n in range(1, 6)}, "licence.pdf": True}
+    back = opened(world, "sup", code, "ppl_l1__appr_legal_L2")
+    ok(world, "sup", back, {}, outcome="send_back", comment="Photo 3 is blurred")
+    again = opened(world, "asha", code, "ppl_l1")
+    assert len(again["prefill"]["photos"]) == 5
+    sharp = scan(world, "asha", again, "photos", "3-sharp.pdf")
+    ok(world, "asha", again, {**ANSWER, "photos": [*photos[:2], *photos[3:], sharp]})
+    now = current()
+    assert sorted(n for n, held in now.items() if held) == [
+        "1.pdf",
+        "2.pdf",
+        "3-sharp.pdf",
+        "4.pdf",
+        "5.pdf",
+    ]
+    assert (now["3.pdf"], now["licence.pdf"]) == (False, False)
+    # a round that leaves the licence out again changes nothing, nor does the approver's step
+    ok(world, "sup", opened(world, "sup", code, "ppl_l1__appr_legal_L2"), {}, outcome="approve")
+    assert current() == now
 
 
 def test_each_item_gets_its_own_answers_and_files_back(world: World, code: str) -> None:

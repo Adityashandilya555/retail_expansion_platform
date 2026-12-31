@@ -6362,6 +6362,11 @@
             ],
             "title": "Content Type"
           },
+          "current": {
+            "description": "Whether the field's value holds it now (issue 733): not one replaced or taken off since.",
+            "title": "Current",
+            "type": "boolean"
+          },
           "field": {
             "title": "Field",
             "type": "string"
@@ -6414,7 +6419,8 @@
           "content_type",
           "uploaded_by",
           "uploaded_by_name",
-          "uploaded_at"
+          "uploaded_at",
+          "current"
         ],
         "title": "FileOut",
         "type": "object"
@@ -15985,6 +15991,17 @@
             "title": "Label",
             "type": "string"
           },
+          "min_files": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Min Files"
+          },
           "options": {
             "anyOf": [
               {
@@ -20816,7 +20833,7 @@
     },
     "/app/cases/{code}/files": {
       "get": {
-        "description": "The case's confirmed files by field, newest version first; a field whose rule doesn't\nkeep versions lists only its latest. Fields hidden from the user's level are left out.",
+        "description": "The case's confirmed files by field, newest version first; a field whose rule doesn't\nkeep versions lists only its latest and what its value holds now. Fields hidden from the\nuser's level are left out.",
         "operationId": "list_case_files_app_cases__code__files_get",
         "parameters": [
           {

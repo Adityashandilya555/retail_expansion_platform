@@ -124,6 +124,15 @@ def test_client_look_release_version_and_flows() -> None:
     assert flow.start_fields[0].type == "text" and flow.start_fields[0].label
 
 
+def test_a_document_field_says_how_many_files_it_asks_for() -> None:
+    """Issue 733: the document checklist calls a slot uploaded only once it has that many."""
+    rel = release()
+    rel.workflow["fields"]["site_photos"]["document"]["min_files"] = 3
+    (flow,) = ui.visible_ui("M", rel, {"bd": 1}).flows
+    asked = {d.key: d.min_files for d in flow.document_fields}
+    assert (asked["site_photos"], asked["loi_file"]) == (3, None)
+
+
 def test_the_shell_gets_the_client_s_locale_nouns_and_icons() -> None:
     """India, "Sites" and the store icon are the template's choices, not the platform's: another
     client's workflow sends its own."""

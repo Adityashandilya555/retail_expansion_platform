@@ -479,6 +479,8 @@ class FileOut(_Model):
     uploaded_by: UUID
     uploaded_by_name: str | None
     uploaded_at: datetime
+    current: bool
+    """Whether the field's value holds it now (issue 733): not one replaced or taken off since."""
 
 
 @routes.post("/files/upload", status_code=201)
@@ -524,6 +526,7 @@ async def list_case_files(
     code: str, ctx: ClientCtx, uid: UserId, field: str | None = None
 ) -> list[FileOut]:
     """The case's confirmed files by field, newest version first; a field whose rule doesn't
-    keep versions lists only its latest. Fields hidden from the user's level are left out."""
+    keep versions lists only its latest and what its value holds now. Fields hidden from the
+    user's level are left out."""
     storage_of(ctx)
     return [FileOut(**f.__dict__) for f in await cases.case_files(ctx, uid, code, field)]

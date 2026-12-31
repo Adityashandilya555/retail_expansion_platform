@@ -144,7 +144,7 @@ describe("legal_dd_checklist", () => {
   });
 
   test("an approver previews and downloads a document from the case data panel", async () => {
-    const version = { id: "f1", field: "loi_file", version: 1, name: "loi.pdf", size_bytes: 10, content_type: "application/pdf", uploaded_by: "u", uploaded_by_name: "BD", uploaded_at: "2026-11-20T10:00:00Z" };
+    const version = { id: "f1", field: "loi_file", version: 1, name: "loi.pdf", size_bytes: 10, content_type: "application/pdf", uploaded_by: "u", uploaded_by_name: "BD", uploaded_at: "2026-11-20T10:00:00Z", current: true };
     const files = { upload: vi.fn(), confirm: vi.fn(), url: vi.fn(async () => "http://storage.test/f1"), versions: vi.fn(async () => [version]) };
     vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
     const { user } = renderForm({
@@ -927,5 +927,132 @@ describe("unique fields (issue 481)", () => {
     await user.tab();
     await waitFor(() => expect(checkUnique).toHaveBeenLastCalledWith({ ca_code: "ca 1012" }));
     expect(screen.queryByText(taken.message)).toBeNull();
+  });
+});
+
+describe("a slot for many files (issue 733)", () => {
+  const slot = (rule: Record<string, unknown>) =>
+    ({
+      type: "object",
+      properties: { photos: { title: "Site photos", type: rule.max_files === 1 ? "object" : "array", "x-zm-type": "document", "x-zm-document": { accept: ["jpg"], max_mb: 5, ...rule } } },
+      "x-zm-layout": [{ key: "s", title: "S", rows: [[{ field: "photos" }]] }],
+    }) as unknown as FormSchema;
+  const jpg = (name: string, mb = 1) => Object.defineProperty(new File(["x"], name, { type: "image/jpeg" }), "size", { value: mb * 1024 * 1024 });
+  const stored = (name: string) => ({ key: `c/${name}`, sha256: "0".repeat(64), name });
+
+  /** Storage's side of each PUT, by file name; the test says when one goes through or fails. */
+  let puts: Map<string, { progress: (fraction: number) => void; answer: (status: number) => void }>;
+  beforeEach(() => {
+    puts = new Map();
+    class Xhr {
+      upload: { onprogress?: (e: object) => void } = {};
+      onload: (() => void) | null = null;
+      status = 0;
+      open() {}
+      setRequestHeader() {}
+      send(file: File) {
+        puts.set(file.name, {
+          progress: (fraction) => act(() => this.upload.onprogress?.({ lengthComputable: true, loaded: fraction, total: 1 })),
+          answer: (status) => {
+            this.status = status;
+            act(() => this.onload?.());
+          },
+        });
+      }
+    }
+    vi.stubGlobal("XMLHttpRequest", Xhr);
+  });
+  const files = () => ({
+    upload: vi.fn(async (_: string, file: File) => ({ file_id: file.name, upload_url: "http://storage.test/put" })),
+    confirm: vi.fn(async (id: string) => stored(id)),
+    url: vi.fn(),
+  });
+  const input = (c: HTMLElement) => c.querySelector("input[type=file]") as HTMLInputElement;
+  const drop = (c: HTMLElement, dropped: File[]) => fireEvent.drop(c.querySelector("[data-zm-drop]") as HTMLElement, { dataTransfer: { files: dropped } });
+  const going = () => screen.queryAllByRole("progressbar").map((b) => b.getAttribute("aria-label"));
+  const answerAll = async (names: string[]) => {
+    for (const n of names) {
+      await waitFor(() => expect(puts.has(n)).toBe(true));
+      puts.get(n)?.answer(200);
+    }
+  };
+
+  test("ten photos picked, one too large: nine go in, three at a time, and the tenth says why", async () => {
+    const api = files();
+    const { container, onSubmit, user } = renderForm({ schema: slot({ max_files: 20 }), files: api });
+    expect(input(container).multiple).toBe(true);
+    const names = Array.from({ length: 10 }, (_, i) => `p${i}.jpg`);
+    await user.upload(input(container), names.map((n, i) => jpg(n, i === 4 ? 6 : 1)));
+    expect((await screen.findByRole("alert")).textContent).toBe("p4.jpg: The file is larger than 5 MB");
+    await waitFor(() => expect(puts.size).toBe(3));
+    expect(api.upload).toHaveBeenCalledTimes(3);
+    expect(going()).toHaveLength(9); // each with its own bar, those still waiting too
+    puts.get("p1.jpg")?.progress(0.5);
+    expect(screen.getByRole("progressbar", { name: "Uploading p1.jpg" }).getAttribute("aria-valuenow")).toBe("50");
+    expect(screen.getByRole("progressbar", { name: "Uploading p0.jpg" }).getAttribute("aria-valuenow")).toBe("0");
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Submit" }).disabled).toBe(true);
+
+    const nine = names.filter((n) => n !== "p4.jpg");
+    await answerAll(nine);
+    expect(await screen.findByText("9 added: at most 20")).toBeDefined();
+    expect(going()).toEqual([]);
+    expect(screen.getByRole("alert").textContent).toContain("p4.jpg"); // it still says why
+    await user.click(screen.getByRole("button", { name: "Submit" }));
+    const sent = vi.mocked(onSubmit).mock.calls[0]?.[0].photos as { name: string }[];
+    expect(sent.map((f) => f.name).sort()).toEqual(nine);
+  });
+
+  test("three dropped that finish at the same moment, last first, are all kept", async () => {
+    const { container } = renderForm({ schema: slot({ min_files: 2 }), files: files(), values: { photos: [stored("old.jpg")] } });
+    drop(container, [jpg("a.jpg"), jpg("b.jpg"), jpg("c.jpg")]);
+    await waitFor(() => expect(puts.size).toBe(3));
+    await act(async () => ["c.jpg", "a.jpg", "b.jpg"].forEach((n) => puts.get(n)?.answer(200)));
+    expect(await screen.findByText("4 added: at least 2")).toBeDefined();
+    for (const n of ["old.jpg", "a.jpg", "b.jpg", "c.jpg"]) expect(screen.getByRole("button", { name: `Remove ${n}` })).toBeDefined();
+  });
+
+  test("over max_files the first ones are taken, counting those still on their way, and a line says which weren't", async () => {
+    const api = files();
+    const { container } = renderForm({ schema: slot({ max_files: 4 }), files: api, values: { photos: [stored("old.jpg")] } });
+    drop(container, [jpg("a.jpg"), jpg("b.jpg")]);
+    await waitFor(() => expect(puts.size).toBe(2));
+    drop(container, [jpg("c.jpg"), jpg("d.jpg"), jpg("e.jpg")]); // room for one: two are still uploading
+    expect((await screen.findByRole("alert")).textContent).toBe("At most 4 files. Not added: d.jpg, e.jpg");
+    await answerAll(["a.jpg", "b.jpg", "c.jpg"]);
+    expect(await screen.findByText("4 added: at most 4")).toBeDefined();
+    expect(api.upload).toHaveBeenCalledTimes(3);
+    expect(screen.getByRole("alert").textContent).toContain("d.jpg, e.jpg"); // the full slot keeps the line
+    expect(container.querySelector("[data-zm-drop]")).toBeNull();
+  });
+
+  test("one that fails says so by name, and gives its place back", async () => {
+    const { container } = renderForm({ schema: slot({ max_files: 2 }), files: files() });
+    drop(container, [jpg("a.jpg"), jpg("b.jpg")]);
+    await waitFor(() => expect(puts.size).toBe(2));
+    expect(container.querySelector("[data-zm-drop]")).toBeNull(); // both places are taken
+    puts.get("a.jpg")?.answer(500);
+    puts.get("b.jpg")?.answer(200);
+    expect(await screen.findByText("1 added: at most 2")).toBeDefined();
+    expect(screen.getByRole("alert").textContent).toBe("a.jpg: The upload didn't go through; try again");
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Submit" }).disabled).toBe(false);
+    drop(container, [jpg("a2.jpg")]);
+    await answerAll(["a2.jpg"]);
+    expect(await screen.findByText("2 added: at most 2")).toBeDefined();
+  });
+
+  test("a slot for one that gets several takes none and says so", async () => {
+    const api = files();
+    const { container } = renderForm({ schema: slot({ max_files: 1 }), files: api });
+    expect(input(container).multiple).toBe(false);
+    drop(container, [jpg("a.jpg"), jpg("b.jpg"), jpg("c.jpg")]);
+    expect((await screen.findByRole("alert")).textContent).toBe("Only one file goes here");
+    expect(api.upload).not.toHaveBeenCalled();
+  });
+
+  test.each(["light", "dark"] as const)("axe passes with uploads on their way and refused (%s)", async (scheme) => {
+    const { container } = renderForm({ schema: slot({ max_files: 3 }), files: files(), values: { photos: [stored("old.jpg")] } }, scheme);
+    drop(container, [jpg("a.jpg"), jpg("big.jpg", 9), jpg("b.jpg"), jpg("c.jpg")]);
+    await waitFor(() => expect(puts.size).toBe(2));
+    await expectNoAxeViolations(container);
   });
 });

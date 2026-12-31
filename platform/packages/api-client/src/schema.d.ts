@@ -1315,7 +1315,8 @@ export interface paths {
         /**
          * List Case Files
          * @description The case's confirmed files by field, newest version first; a field whose rule doesn't
-         *     keep versions lists only its latest. Fields hidden from the user's level are left out.
+         *     keep versions lists only its latest and what its value holds now. Fields hidden from the
+         *     user's level are left out.
          */
         get: operations["list_case_files_app_cases__code__files_get"];
         put?: never;
@@ -7417,6 +7418,11 @@ export interface components {
         FileOut: {
             /** Content Type */
             content_type: string | null;
+            /**
+             * Current
+             * @description Whether the field's value holds it now (issue 733): not one replaced or taken off since.
+             */
+            current: boolean;
             /** Field */
             field: string;
             /**
@@ -11558,6 +11564,8 @@ export interface components {
             key: string;
             /** Label */
             label: string;
+            /** Min Files */
+            min_files?: number | null;
             /** Options */
             options?: components["schemas"]["UiOption"][] | null;
             /** Type */
