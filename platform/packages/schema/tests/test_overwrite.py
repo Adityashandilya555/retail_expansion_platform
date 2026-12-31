@@ -7,7 +7,7 @@ import pytest
 
 from zm_schema import coverage, validate
 from zm_schema.models import WorkflowV1
-from zm_schema.overwrite import Overwrite, overwrites
+from zm_schema.overwrite import Overwrite, overwrites, rules_reading
 
 from .test_missing_values import A, B, build, step
 
@@ -228,3 +228,8 @@ def test_the_end_of_a_loop_and_a_start_rule_read_too() -> None:
          "who": [{"role": "cfo"}]}
     ]  # fmt: skip
     assert one(doc).silent
+
+
+def test_the_rules_that_read_a_field_are_named_once() -> None:
+    wf = WorkflowV1.model_validate(build([A], [AFTER, AFTER | {"id": "e"}]))
+    assert rules_reading(wf, wf.flows[0]) == {"amount": ["the skip rule of 'C'"]}

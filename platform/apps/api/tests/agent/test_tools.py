@@ -1298,6 +1298,7 @@ READS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         lambda r: (r["ok"], {g["rule"] for g in r["gaps"] if g["severity"] == "error"}),
         (True, {"paths_proved", "brief_example"}),
     ),
+    ("list_overwritten", {}, lambda r: r["data"], []),  # nothing is published
     ("diff_vs_live", {}, lambda r: "site_name" in r["data"]["fields"]["added"], True),
     # #226: the unit tests have no sandbox engine; CI's integration run has one, where both pass
     ("check_publish", {}, lambda r: r["ok"] or r["summary"] == tools.NO_SANDBOX, True),

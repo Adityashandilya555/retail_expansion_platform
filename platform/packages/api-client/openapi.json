@@ -10296,6 +10296,76 @@
         "title": "OverviewOut",
         "type": "object"
       },
+      "Overwritten": {
+        "properties": {
+          "cases": {
+            "title": "Cases",
+            "type": "integer"
+          },
+          "field": {
+            "title": "Field",
+            "type": "string"
+          },
+          "first": {
+            "description": "The step whose answer was replaced; `start`: the case's start form.",
+            "title": "First",
+            "type": "string"
+          },
+          "first_name": {
+            "title": "First Name",
+            "type": "string"
+          },
+          "flow": {
+            "title": "Flow",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "last_at": {
+            "format": "date-time",
+            "title": "Last At",
+            "type": "string"
+          },
+          "rules": {
+            "description": "The rules of the live release that read the field, in words; empty: none does.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Rules",
+            "type": "array"
+          },
+          "then": {
+            "description": "The step that replaced it.",
+            "title": "Then",
+            "type": "string"
+          },
+          "then_name": {
+            "title": "Then Name",
+            "type": "string"
+          },
+          "times": {
+            "title": "Times",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "flow",
+          "field",
+          "label",
+          "first",
+          "first_name",
+          "then",
+          "then_name",
+          "times",
+          "cases",
+          "last_at",
+          "rules"
+        ],
+        "title": "Overwritten",
+        "type": "object"
+      },
       "OwnerLoginIn": {
         "properties": {
           "email": {
@@ -28174,6 +28244,54 @@
           }
         },
         "summary": "Get Moves",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/overwritten": {
+      "get": {
+        "description": "Where one step replaced another's answer in this client's cases, most often first. Names and\ncounts only, never a value.",
+        "operationId": "get_overwritten_owner_clients__client_id__overwritten_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Overwritten"
+                  },
+                  "title": "Response Get Overwritten Owner Clients  Client Id  Overwritten Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Overwritten",
         "tags": [
           "owner"
         ]

@@ -32,6 +32,7 @@ from zm_schema.errors import join
 from zm_schema.models import (
     Broadcast,
     Decision,
+    Flow,
     ForEachBlock,
     IntegrationStep,
     RuleStep,
@@ -319,28 +320,39 @@ class _Finder(_Pairs):
             )  # fmt: skip
 
 
+def _finder(doc: WorkflowV1, flow: Flow, p: str) -> _Finder:
+    """One flow read: what its steps write and its rules read."""
+    form = doc.forms.get(flow.start.form) if flow.start.form else None
+    start = {c.field for s in (form.sections if form else ()) for r in s.rows for c in r}
+    finder = _Finder(doc, start)
+    finder.stages(flow.stages, p, _early(flow), flow.broadcasts)
+    finder.cleanups(flow.stages, p)
+    steps = finder.laid_once[0] if hasattr(finder, "laid_once") else {}
+    for step in {x[1]: x for each in steps.values() for x in each}.values():
+        if step[1].startswith(f"{p}.broadcasts["):
+            finder.clash(step, step)
+    for fields, words in (
+        *((_condition_fields(w.when), f"the watch {_quoted(w.key)}") for w in flow.watch),
+        *((_condition_fields(x.when), f"the start rule {_quoted(x.label)}")
+          for x in flow.start_rules if x.when is not None),
+    ):  # fmt: skip
+        for field in fields:
+            finder.reads.setdefault(field, []).append(words)
+    return finder
+
+
+def rules_reading(doc: WorkflowV1, flow: Flow) -> dict[str, list[str]]:
+    """Field → the rules of `flow` that read it, in words."""
+    found = _finder(doc, flow, join("flows", doc.flows.index(flow)))
+    return {field: list(dict.fromkeys(words)) for field, words in found.reads.items()}
+
+
 def overwrites(doc: WorkflowV1) -> list[Overwrite]:
     """Every value of the draft one step may replace for another, by flow, in the draft's order of
     paths; those of a sub-flow once."""
     found: dict[tuple[str, ...], Overwrite] = {}
     for fi, flow in enumerate(doc.flows):
-        p = join("flows", fi)
-        form = doc.forms.get(flow.start.form) if flow.start.form else None
-        start = {c.field for s in (form.sections if form else ()) for r in s.rows for c in r}
-        finder = _Finder(doc, start)
-        finder.stages(flow.stages, p, _early(flow), flow.broadcasts)
-        finder.cleanups(flow.stages, p)
-        steps = finder.laid_once[0] if hasattr(finder, "laid_once") else {}
-        for step in {x[1]: x for each in steps.values() for x in each}.values():
-            if step[1].startswith(f"{p}.broadcasts["):
-                finder.clash(step, step)
-        for fields, words in (
-            *((_condition_fields(w.when), f"the watch {_quoted(w.key)}") for w in flow.watch),
-            *((_condition_fields(x.when), f"the start rule {_quoted(x.label)}")
-              for x in flow.start_rules if x.when is not None),
-        ):  # fmt: skip
-            for field in fields:
-                finder.reads.setdefault(field, []).append(words)
+        finder = _finder(doc, flow, join("flows", fi))
         finder.at_once()
         for key, one in finder.out.items():
             found.setdefault(key, one)
