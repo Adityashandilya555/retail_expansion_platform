@@ -364,6 +364,8 @@ def test_only_the_people_asked_see_the_request_in_their_inbox(
     assert inbox(["legal__L1"], [str(BOB)]) == ["missing_details MX-1 Fire NOC number"]
     assert inbox(["bd__L1", "legal__L2"], [str(ASHA)]) == []  # not Legal L1, not asked by name
     assert seen[0] == md.LISTED
+    asyncio.run(md.items(ctx, ["legal__L1"], [], "site", "MX-1"))  # one site's: read alone (718)
+    assert seen[-1] == f"{md.LISTED} and d.flow = :flow and c.code = :case"
     row.assignee = BOB  # given to Bob: his alone
     assert inbox(["legal__L1"], [str(ASHA)]) == []
     assert inbox([], [str(BOB)]) == ["missing_details MX-1 Fire NOC number"]

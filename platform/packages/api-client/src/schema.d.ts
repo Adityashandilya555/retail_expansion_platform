@@ -9030,6 +9030,14 @@ export interface components {
              * @description The item the task is for inside a for-each block (a store, a vendor); null outside one.
              */
             item?: string | null;
+            /**
+             * Kind
+             * @description `missing_details`: not a step but a request with its own page,
+             *     `/app/missing-details/{id}` (issue 718).
+             * @default step
+             * @enum {string}
+             */
+            kind: "step" | "missing_details";
             /** Name */
             name: string;
             /** Stage */

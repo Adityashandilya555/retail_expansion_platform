@@ -313,7 +313,12 @@ _OPEN = (
 ASKS = "d.status = 'open' and d.fields <> array[d.step || '_outcome']"
 """Open, and asking for a field: one opened before `places` left out the step's button may ask for
 that alone."""
-LISTED = f"{ASKS} and c.archived_at is null"
+LISTED = (
+    f"{ASKS} and c.archived_at is null and exists"
+    " (select from operaton.act_ru_execution e where e.id_ = c.process_instance_id)"
+)
+"""Those people are asked for: a site that ended (its process no longer runs) needs none, and one
+reopened has them again (issue 718)."""
 
 
 async def _rows(conn: AsyncConnection, where: str, params: Mapping[str, Any]) -> list[Row[Any]]:
@@ -352,9 +357,14 @@ async def items(
     archived: bool = False,
 ) -> list[tasks.TaskItem]:
     """The open requests asked of `users` or of anyone of `groups`, for an inbox; `archived`: those
-    of archived cases too (`tasks.list_tasks`)."""
+    of archived and ended cases too, which make the case theirs to see (`tasks.list_tasks`)."""
+    where, only = ASKS if archived else LISTED, {}
+    if flow:
+        where, only["flow"] = f"{where} and d.flow = :flow", flow
+    if case:
+        where, only["case"] = f"{where} and c.code = :case", case
     async with ctx.db.connect() as conn:
-        rows = await _rows(conn, ASKS if archived else LISTED, {})
+        rows = await _rows(conn, where, only)
         if not rows:
             return []
         live = await releases.active_release(conn)
@@ -368,8 +378,6 @@ async def items(
     groups, users = set(groups), set(users)
     out = []
     for r in rows:
-        if (flow and r.flow != flow) or (case and r.code != case):
-            continue
         who = asked(live.workflow, r.flow, r.step, recs[r.case_id].values, r.created_by, r.assignee)
         if who.groups & groups or who.users & users:
             rated = case_priority.for_step(levels.get(r.case_id), 50, sets_own=False)
