@@ -14,7 +14,17 @@ from typing import Any
 import httpx
 import pytest
 
-from zm_api import attention, cases, missing_details, pauses, reassign, releases, tasks, unreachable
+from zm_api import (
+    attention,
+    cases,
+    missing_details,
+    notifications,
+    pauses,
+    reassign,
+    releases,
+    tasks,
+    unreachable,
+)
 from zm_api.errors import NotFound
 from zm_schema import WorkflowV1
 from zm_worker import notify
@@ -916,6 +926,16 @@ def test_a_withdrawn_question_reaches_only_the_colleague_in_the_bell() -> None:
     cycle(db, Engine())
     assert [(n["user"], n["channel"]) for n in db.notifications] == [(CFO, "in_app")]
     assert all("No longer needed" in n["title"] for n in db.notifications)
+
+
+def test_who_gave_a_step_nobody_took_is_told_and_nobody_else() -> None:
+    """Issue 712: whatever the flow's rules."""
+    db = Db()
+    seed(db, notifications.NOT_TAKEN, payload={"user": CFO, "name": "Costing"})
+    cycle(db, Engine())
+    told = {(n["user"], n["channel"]) for n in db.notifications}
+    assert told == {(CFO, "in_app"), (CFO, "email")}
+    assert all(n["title"].startswith("Nobody has taken Costing (") for n in db.notifications)
 
 
 # --- issue 500: whoever a take, release, reassign or question happened to ------------------------

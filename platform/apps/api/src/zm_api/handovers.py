@@ -24,9 +24,10 @@ A completion is never applied twice. A submission has one row per `Idempotency-K
 submission, and the engine completes a task once. A lost answer is read from the task's history."""
 
 import copy
+import json
 from collections.abc import AsyncIterator, Iterable, Mapping
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 from uuid import UUID
 
@@ -113,6 +114,106 @@ def grant_of(groups: Iterable[str], before: str | None = None) -> str:
     """The grant to `groups`, beside those of `before`."""
     found = {g for g in (before or "").split(",") if g} | set(groups)
     return f",{','.join(sorted(found))},"
+
+
+Links = dict[str, set[str]]
+"""The groups (`groupId`) and people (`userId`) a step is offered to."""
+
+
+async def links_of(ctx: ClientContext, task_id: str) -> Links:
+    links = await ctx.operaton.identity_links(task_id)
+    return {k: {x[k] for x in links if x.get(k)} for k in ("groupId", "userId")}
+
+
+def but(links: Links, without: Links) -> Links:
+    return {k: v - without[k] for k, v in links.items()}
+
+
+async def offer(ctx: ClientContext, task_id: str, links: Links) -> None:
+    for group in sorted(links["groupId"]):
+        await ctx.operaton.add_candidate_group(task_id, group)
+    for user in sorted(links["userId"]):
+        await ctx.operaton.add_candidate_user(task_id, user)
+
+
+async def withdraw(ctx: ClientContext, task_id: str, links: Links) -> None:
+    for group in sorted(links["groupId"]):
+        await ctx.operaton.delete_candidate_group(task_id, group)
+    for user in sorted(links["userId"]):
+        await ctx.operaton.delete_candidate_user(task_id, user)
+
+
+GIVEN = "zm_given"
+"""Issue 712: the task's own variable saying, while a supervisor has given it to several people,
+who it was offered to before and the `GRANT` it had: `{"groupId", "userId", "granted"}` as JSON."""
+
+
+@dataclass(frozen=True)
+class Offer:
+    """Who may take a step, and what is noted of it."""
+
+    links: Links
+    granted: str | None
+    first: tuple[Links, str | None] | None = None
+    """Who it was offered to and granted to before several people were given it (`GIVEN`)."""
+
+    def _first(self) -> tuple[Links, str | None]:
+        """`first`, with whoever a deadline or an escalation has offered it to since."""
+        if self.first is None:
+            return self.links, self.granted
+        links, granted = self.first
+        added = {u for u in self.links["userId"] if f",{u}," not in (self.granted or "")}
+        since = {"groupId": self.links["groupId"], "userId": added}
+        return {k: links[k] | since[k] for k in links}, granted
+
+    def to_several(self, people: Iterable[str]) -> "Offer":
+        """Offered to `people` alone, who keep it past a later deadline."""
+        them = set(people)
+        return Offer({"groupId": set(), "userId": them}, grant_of(them), self._first())
+
+    def back(self) -> "Offer":
+        """Offered as before it was given to several; itself when it wasn't."""
+        return self if self.first is None else Offer(*self._first())
+
+
+async def first_of(ctx: ClientContext, task_id: str) -> tuple[Links, str | None] | None:
+    value = await ctx.operaton.task_variable(task_id, GIVEN)
+    if not value:
+        return None
+    kept = json.loads(value)
+    return {k: set(kept[k]) for k in ("groupId", "userId")}, kept["granted"]
+
+
+async def note_first(
+    ctx: ClientContext, task_id: str, first: tuple[Links, str | None] | None
+) -> None:
+    value = None
+    if first is not None:
+        value = json.dumps({k: sorted(v) for k, v in first[0].items()} | {"granted": first[1]})
+    await ctx.operaton.set_task_local(task_id, {GIVEN: value})
+
+
+async def offer_of(ctx: ClientContext, task_id: str) -> Offer:
+    links = await links_of(ctx, task_id)
+    return Offer(links, await granted(ctx, task_id), await first_of(ctx, task_id))
+
+
+async def change_offer(ctx: ClientContext, task_id: str, now: Offer, want: Offer) -> None:
+    """From `now` to `want`: the notes before the links, so a deadline that fires in between
+    leaves them alone, and offered before withdrawn, so it is never out of everyone's reach."""
+    if want.granted != now.granted:
+        await grant(ctx, task_id, want.granted)
+    if want.first != now.first:
+        await note_first(ctx, task_id, want.first)
+    await offer(ctx, task_id, but(want.links, now.links))
+    await withdraw(ctx, task_id, but(now.links, want.links))
+
+
+async def given_to_one(ctx: ClientContext, task_id: str) -> None:
+    """After one person got the step: nobody else was given it by hand any more, and a release
+    offers it as it was before several were."""
+    now = await offer_of(ctx, task_id)
+    await change_offer(ctx, task_id, now, replace(now.back(), granted=None))
 
 
 @dataclass(frozen=True)

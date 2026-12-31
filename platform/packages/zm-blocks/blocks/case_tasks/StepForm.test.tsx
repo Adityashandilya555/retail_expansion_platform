@@ -218,12 +218,12 @@ test.each([
   });
   const user = userEvent.setup();
   await user.click((await titleClear()).getByRole("radio", { name: "Yes" }));
-  await user.click(screen.getByRole("button", { name: "Reassign Site recce" }));
-  const dialog = within(await screen.findByRole("dialog", { name: "Reassign Site recce" }));
+  await user.click(screen.getByRole("button", { name: "Give to someone: Site recce" }));
+  const dialog = within(await screen.findByRole("dialog", { name: "Give to someone: Site recce" }));
   await user.click(await dialog.findByRole("checkbox", { name: /Fill DD checklist/ }));
   await user.click(dialog.getByRole("combobox", { name: /Who takes it/ }));
   await user.click(await screen.findByRole("option", { name: /Ravi Kumar/ }));
-  await user.click(dialog.getByRole("button", { name: "Reassign" }));
+  await user.click(dialog.getByRole("button", { name: "Give" }));
   expect(await screen.findByText(saves ? "2 steps are now Ravi Kumar's." : "Save your answers, or reload, first.")).toBeDefined();
   // the form also saves by itself 2 seconds after typing, so on a slow machine a failed save is tried more than once
   expect([...new Set(order)]).toEqual(saves ? ["save", "move"] : ["save"]);

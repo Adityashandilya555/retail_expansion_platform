@@ -40,7 +40,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import releases
+from zm_api import handovers, releases
 from zm_api.context import ClientContext, owner_router
 from zm_api.drafts import DRAFT, OwnedClient
 from zm_api.errors import NotFound, UnprocessableContent
@@ -441,6 +441,7 @@ async def _plan(
             continue
         try:
             links = await ctx.operaton.identity_links(task_id)
+            given = await _first(ctx, task_id, links)
         except NotFound:
             continue  # done or deleted since: nothing to move
         except (OperatonError, OSError):
@@ -452,7 +453,7 @@ async def _plan(
         first = due[0][0]
         # an earlier plan not applied yet (its engine call failed) comes first, as `finish` runs it
         groups = pending_groups(
-            _candidates(links),
+            _candidates(links) | (given[0]["groupId"] if given else set()),
             [(a, r) for v, (a, r, done) in sorted(mine.items()) if v < first and not done],
         )
         changed = False
@@ -625,14 +626,33 @@ async def _finish(ctx: ClientContext, counts: Counter[str]) -> None:
 async def move_task(
     ctx: ClientContext, task_id: str, add: Sequence[str], remove: Sequence[str]
 ) -> None:
-    """Add, then remove, a task's candidate groups: the moved people can always reach it."""
-    have = _candidates(await ctx.operaton.identity_links(task_id))
+    """Add, then remove, a task's candidate groups: the moved people can always reach it. Of a step
+    given to several people (issue 712), the groups noted to have had it before change instead: the
+    people keep it until a supervisor opens it to its group."""
+    links = await ctx.operaton.identity_links(task_id)
+    have = _candidates(links)
+    if first := await _first(ctx, task_id, links):
+        kept, granted = first
+        if kept["groupId"] & set(remove):
+            groups = (kept["groupId"] | set(add)) - set(remove)
+            await handovers.note_first(ctx, task_id, ({**kept, "groupId": groups}, granted))
+            if not have & set(remove):
+                return
     for group in add:
         if group not in have:
             await ctx.operaton.add_candidate_group(task_id, group)
     for group in remove:
         if group in have:
             await ctx.operaton.delete_candidate_group(task_id, group)
+
+
+async def _first(
+    ctx: ClientContext, task_id: str, links: Iterable[Doc]
+) -> tuple[handovers.Links, str | None] | None:
+    """`handovers.first_of`, asked only of a step offered to people by name."""
+    if not any(x.get("userId") for x in links):
+        return None
+    return await handovers.first_of(ctx, task_id)
 
 
 async def unplaced(conn: AsyncConnection, workflow: Any) -> list[str]:

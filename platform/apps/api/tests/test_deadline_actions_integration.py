@@ -446,6 +446,22 @@ def test_a_reassignment_after_a_hand_over_replaces_it(world: World) -> None:
         assert [(x["userId"], x["groupId"]) for x in links] == [(None, "role__fixer")]
 
 
+def test_a_deadline_leaves_a_step_with_the_several_people_it_was_given_to(world: World) -> None:
+    """Issue 712: Ravi gave it to Asha and Bina, and Asha took it. The deadline's own person may do
+    it too, and both of them still can."""
+    _, steps = handed_steps(world)
+    task_id = steps["To Boss"]
+    url = f"/app/tasks/{task_id}"
+    body = {"user_ids": [str(world.users[p]) for p in ("asha", "bina")], "reason": "Either"}
+    world.call("ravi", "POST", f"{url}/assignee", json=body)
+    world.call("asha", "POST", f"{url}/claim")
+    fire(task_id)
+    with engine_client("qsr") as op:
+        assert op.get(f"task/{task_id}").json()["assignee"] is None
+    for who in ("asha", "bina", "ravi"):
+        assert world.call(who, "GET", url)["editable"], who
+
+
 def test_two_hand_overs_at_once_the_second_changes_nothing(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

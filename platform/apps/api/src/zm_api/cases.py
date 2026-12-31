@@ -2183,6 +2183,9 @@ async def get_case(
                 text(
                     "select r.task_def_key, r.field, r.at, r.by_user, r.reason, b.name as by_name,"
                     " f.name as from_name, t.name as to_name, r.to_group, r.by_kind,"
+                    # issue 712: several people, whoever takes it first
+                    " (select string_agg(p.name, ' or ' order by p.name) from app.users p"
+                    " where p.id::text = any(string_to_array(r.to_group, ','))) as to_people,"
                     # issue 499: the person field changed with it, in the same transaction
                     " exists (select 1 from app.case_values v where v.case_id = r.case_id"
                     " and v.field = r.field and v.at = r.at) as later"
@@ -2599,7 +2602,9 @@ async def get_case(
                     # #423: offered to a team: the team, in words
                     to_name=None
                     if m.field in hidden
-                    else m.to_name or (m.to_group and escalate.group_label(workflow, m.to_group)),
+                    else m.to_name
+                    or m.to_people
+                    or (m.to_group and escalate.group_label(workflow, m.to_group)),
                 )
                 for m in moves
             ]

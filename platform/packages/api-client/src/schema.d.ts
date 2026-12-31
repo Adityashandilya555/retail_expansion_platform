@@ -2146,7 +2146,8 @@ export interface paths {
         put?: never;
         /**
          * Reassign Task
-         * @description Hand an open step to someone else, or back to its group (`to_group`): it leaves the
+         * @description Hand an open step to someone else, to several people of whom the first to take it has it
+         *     (`user_ids`), or back to its group (`to_group`): it leaves the
          *     current person's inbox and the case's activity records who did it and why. Only this step
          *     moves, and the steps in `task_ids`; `later_steps` also changes the person field it comes from.
          *     Someone who couldn't do it is 422; access as for the candidates. Each step is checked on its
@@ -5380,6 +5381,14 @@ export interface components {
         };
         /** CandidatesOut */
         CandidatesOut: {
+            /**
+             * Away
+             * @description Whoever of `people` is away today, and their last day.
+             * @default {}
+             */
+            away: {
+                [key: string]: string;
+            };
             /**
              * Department
              * @description Whose active members may be picked, by name: a department, or each department and role
@@ -9757,12 +9766,18 @@ export interface components {
              * @description Who takes the step: someone who could do it. Leave out with `to_group`.
              */
             user_id?: string | null;
+            /**
+             * User Ids
+             * @description Instead of `user_id`: several people who could do it, only they may take it, and the first
+             *     to take it has it (issue 712). One alone is as `user_id`.
+             */
+            user_ids?: string[] | null;
         };
         /** ReassignOut */
         ReassignOut: {
             /**
              * Assignee
-             * @description Null: it went back to its group.
+             * @description Null: it went back to its group, or to several people (`offered_to`).
              */
             assignee: string | null;
             /** Assignee Name */
@@ -9777,6 +9792,12 @@ export interface components {
              * @description Steps of other cases that failed after this one had moved, and why.
              */
             not_moved: components["schemas"]["NotMovedOut"][];
+            /**
+             * Offered To
+             * @description The names of the several people who may take it now.
+             * @default []
+             */
+            offered_to: string[];
             /** Task Id */
             task_id: string;
         };

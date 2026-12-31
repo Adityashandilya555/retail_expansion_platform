@@ -865,6 +865,7 @@ def title(
         "escalated": f"Escalated to you: {name} ({code})",
         "mentioned": f"You were mentioned on {code}",
         reassign.HELP_CANCELLED: f"No longer needed: {name} ({code}) changed hands",
+        notifications.NOT_TAKEN: f"Nobody has taken {name} ({code}) yet",
         notifications.NOT_SENT: f"Not sent: {name} ({code})."
         f" {(event['payload'] or {}).get('reason', '')}",
         "follow_up_due": f"Back on your list: {name} ({code})",
@@ -1014,6 +1015,11 @@ async def _wanted(
         pairs = [({"user": payload["user"]}, "in_app"), ({"user": payload["user"]}, "email")]
     elif kind == reassign.HELP_CANCELLED:  # #553: the colleague whose question was withdrawn
         pairs = [({"user": payload["user"]}, "in_app")]
+    elif kind == notifications.NOT_TAKEN:  # issue 712: who gave it, else the client admins
+        to = {"user": payload["user"]}
+        if not await reminders.recipients_for(ctx, to):
+            to = {"client_admins": True}
+        pairs = [(to, "in_app"), (to, "email")]
     elif kind == notifications.STEP_REOPENED:  # issue 550: whoever has the step it touches
         pairs = [("performer", "in_app")]
     elif kind in TO_ADMINS:
@@ -1073,7 +1079,8 @@ def _link(event: Mapping[str, Any], case: Mapping[str, Any]) -> str:
         return ATTENTION
     if event["kind"] == missing_details.OPENED:  # #424: the request's own page
         return f"/app/missing-details/{(event['payload'] or {}).get('id')}"
-    if event["kind"] == notifications.NOT_SENT:  # the step itself, with their answers
+    # the step itself: with their answers, or to give it to someone else
+    if event["kind"] in (notifications.NOT_SENT, notifications.NOT_TAKEN):
         return f"/app/cases/{case['code']}?tab=tasks&task={event['task_id']}"
     comment = (event["payload"] or {}).get("comment") if event["kind"] == "mentioned" else None
     if comment is not None:  # issue 470: the case page opens its comments at this one

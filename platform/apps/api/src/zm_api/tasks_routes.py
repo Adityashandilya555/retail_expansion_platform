@@ -1,12 +1,12 @@
 """`/app/cases` and `/app/tasks` (#26): the HTTP side of `zm_api.tasks`."""
 
 from collections.abc import Mapping
-from datetime import datetime
+from datetime import date, datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import Header, Query, Response
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from zm_api import (
     approvals,
@@ -548,7 +548,7 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
         # one assigned from a field has no group to go back to
         can_release=kept_from
         and view.task.get("assignee") == str(uid)
-        and bool(await reassign.groups_of(ctx, view.task["id"])),
+        and bool(await reassign.goes_back_to(ctx, view.task["id"])),
         form=FormOut(**(uniques.marked(form, view.unique) if editable else form)),
         show=show,
         show_labels=tasks.field_labels(view.release.workflow, fields),
@@ -683,6 +683,9 @@ async def submit_task(
 class ReassignIn(_Model):
     user_id: UUID | None = None
     """Who takes the step: someone who could do it. Leave out with `to_group`."""
+    user_ids: list[UUID] | None = Field(default=None, max_length=20)
+    """Instead of `user_id`: several people who could do it, only they may take it, and the first
+    to take it has it (issue 712). One alone is as `user_id`."""
     to_group: bool | None = None
     """Send the step back to its group (not for a step assigned from a person field)."""
     reason: str | None = None
@@ -693,6 +696,12 @@ class ReassignIn(_Model):
     later_steps: bool | None = None
     """Also change the person field the steps are assigned from, so the later steps it assigns go
     to them too. Off, the field stays as it is."""
+
+    @model_validator(mode="after")
+    def _one_way(self) -> "ReassignIn":
+        if self.user_ids and (self.user_id or self.to_group):
+            raise ValueError("Give the step to `user_ids`, to `user_id` or `to_group`: only one")
+        return self
 
 
 class NotMovedOut(_Model):
@@ -705,8 +714,10 @@ class NotMovedOut(_Model):
 class ReassignOut(_Model):
     task_id: str
     assignee: UUID | None
-    """Null: it went back to its group."""
+    """Null: it went back to its group, or to several people (`offered_to`)."""
     assignee_name: str | None
+    offered_to: list[str] = []
+    """The names of the several people who may take it now."""
     moved: list[str]
     """Every step that moved, this one first."""
     not_moved: list[NotMovedOut]
@@ -722,6 +733,8 @@ class CandidatesOut(PeopleOut):
     """The flow's policy asks for a reason."""
     has_group: bool = False
     """True: the step can go back to its group."""
+    away: dict[UUID, date] = {}
+    """Whoever of `people` is away today, and their last day."""
 
 
 @routes.get("/tasks/{task_id}/assignee/candidates")
@@ -740,12 +753,14 @@ async def reassign_candidates(task_id: str, ctx: ClientCtx, uid: UserId) -> Cand
         reason_required=found.reason_required,
         has_group=found.has_group,
         waits_for=found.pickable.waits_for,
+        away={UUID(k): v for k, v in found.away.items()},
     )
 
 
 @routes.post("/tasks/{task_id}/assignee")
 async def reassign_task(task_id: str, body: ReassignIn, ctx: ClientCtx, uid: UserId) -> ReassignOut:
-    """Hand an open step to someone else, or back to its group (`to_group`): it leaves the
+    """Hand an open step to someone else, to several people of whom the first to take it has it
+    (`user_ids`), or back to its group (`to_group`): it leaves the
     current person's inbox and the case's activity records who did it and why. Only this step
     moves, and the steps in `task_ids`; `later_steps` also changes the person field it comes from.
     Someone who couldn't do it is 422; access as for the candidates. Each step is checked on its
@@ -761,11 +776,13 @@ async def reassign_task(task_id: str, body: ReassignIn, ctx: ClientCtx, uid: Use
         reason=body.reason,
         others=body.task_ids or [],
         later_steps=bool(body.later_steps),
+        several=body.user_ids or [],
     )
     return ReassignOut(
         task_id=done.task_id,
         assignee=UUID(done.assignee) if done.assignee else None,
         assignee_name=done.assignee_name,
+        offered_to=done.offered_to,
         moved=done.moved,
         not_moved=[NotMovedOut(**n.__dict__) for n in done.not_moved],
     )

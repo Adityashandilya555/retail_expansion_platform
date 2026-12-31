@@ -1,6 +1,6 @@
-import { Button, Checkbox, Group, Select, Stack, Text, Textarea } from "@mantine/core";
+import { Button, Checkbox, Group, MultiSelect, Stack, Text, Textarea } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
-import { notifyError, notifyInfo } from "@zm/ui";
+import { dayText, notifyError, notifyInfo } from "@zm/ui";
 import { useState } from "react";
 import { useBlocksApi } from "../../src/api";
 import { Failed } from "../../src/cases";
@@ -8,14 +8,16 @@ import type { StepDialogForm } from "./Block";
 
 /** The most steps one request moves (the API's limit). */
 const MAX = 50;
+/** The most people one step is given to (the API's limit). */
+const MAX_PEOPLE = 20;
 
 /** S3-12, S3-34 and issue 499: hand open steps to someone who could do them (the person their field
  * could pick, or a member of their group), or back to their group, with the reason the policy asks
  * for. The opened step moves, and any other step ticked here, of this case or another; the later
- * steps from its person field only when asked. */
+ * steps from its person field only when asked. Several people (issue 712): whoever takes it first has it. */
 export function ReassignForm({ task, busy, setBusy, done, beforeMove }: StepDialogForm) {
   const api = useBlocksApi();
-  const [picked, setPicked] = useState<string | null>(null);
+  const [picked, setPicked] = useState<string[]>([]);
   const [reason, setReason] = useState("");
   const [picks, setPicks] = useState([task.id]);
   const [later, setLater] = useState(false);
@@ -43,6 +45,11 @@ export function ReassignForm({ task, busy, setBusy, done, beforeMove }: StepDial
   if (people.isError) return <Failed message={people.error.message} onRetry={() => void people.refetch()} />;
   const found = people.data;
   const reasoned = !found?.reason_required || reason.trim() !== "";
+  const label = (p: { id: string; name: string; email: string }) => {
+    const until = found?.away?.[p.id];
+    return [p.name, p.email, until && `away until ${dayText(until)}`].filter(Boolean).join(" · ");
+  };
+  const one = picked.length === 1;
   const send = async (toGroup: boolean) => {
     const more = steps.filter((id) => id !== task.id);
     setBusy(true);
@@ -51,19 +58,20 @@ export function ReassignForm({ task, busy, setBusy, done, beforeMove }: StepDial
       const { data, error } = await api.POST("/app/tasks/{task_id}/assignee", {
         params: { path: { task_id: task.id } },
         body: {
-          ...(toGroup ? { to_group: true } : { user_id: picked, ...(later && { later_steps: true }) }),
+          ...(toGroup ? { to_group: true } : one ? { user_id: picked[0], ...(later && { later_steps: true }) } : { user_ids: picked }),
           ...(reason.trim() && { reason: reason.trim() }),
           ...(more.length > 0 && { task_ids: more }),
         },
       });
       if (!data) {
         // of several, the detail names each step that can't move
-        notifyError((more.length === 0 && error?.errors?.[0]?.message) || (error?.detail ?? "Couldn't reassign this step."));
+        notifyError((more.length === 0 && error?.errors?.[0]?.message) || (error?.detail ?? "Couldn't give this step."));
         await team.refetch(); // a step that is gone leaves the list, so the next try can go through
         return;
       }
       const what = data.moved.length > 1 ? `${data.moved.length} steps are` : `${task.name} is`;
-      notifyInfo("Reassigned", data.assignee_name ? `${what} now ${data.assignee_name}'s.` : `${what} back with ${data.moved.length > 1 ? "their" : "its"} group.`);
+      const several = data.offered_to?.length ? `${what} for ${data.offered_to.join(" or ")}: whoever takes it first has it.` : null;
+      notifyInfo("Given", several ?? (data.assignee_name ? `${what} now ${data.assignee_name}'s.` : `${what} back with ${data.moved.length > 1 ? "their" : "its"} group.`));
       if (data.not_moved.length > 0) notifyError(`Not moved: ${data.not_moved.map((n) => `${n.name} on ${n.case_code} (${n.reason})`).join(", ")}`);
       await done();
     } finally {
@@ -84,18 +92,20 @@ export function ReassignForm({ task, busy, setBusy, done, beforeMove }: StepDial
           </Stack>
         </Checkbox.Group>
       )}
-      <Select
+      <MultiSelect
         label={found?.department ? `Who takes it (${found.department})` : "Who takes it"}
-        placeholder={people.isPending ? "Loading…" : "Pick a person"}
+        placeholder={people.isPending ? "Loading…" : picked.length ? undefined : "Pick one or more people"}
+        description="Pick several and whoever takes it first has it."
         searchable
-        data={(found?.people ?? []).filter((p) => p.id !== task.assignee).map((p) => ({ value: p.id, label: `${p.name} · ${p.email}` }))}
+        data={(found?.people ?? []).filter((p) => p.id !== task.assignee).map((p) => ({ value: p.id, label: label(p) }))}
+        maxValues={MAX_PEOPLE}
         value={picked}
         onChange={setPicked}
         disabled={people.isPending}
       />
       {found?.waits_for && <Text size="xs">The case has no {found.waits_for} yet, so people limited to it aren't listed.</Text>}
       {found?.moves_field ? (
-        <Checkbox label="Also give them the later steps from this person field" checked={later} onChange={(e) => setLater(e.currentTarget.checked)} />
+        <Checkbox label="Also give them the later steps from this person field" description={picked.length > 1 ? "One person only" : undefined} disabled={picked.length > 1} checked={later && picked.length < 2} onChange={(e) => setLater(e.currentTarget.checked)} />
       ) : (
         found && (
           <Text size="xs" c="dimmed">
@@ -110,8 +120,8 @@ export function ReassignForm({ task, busy, setBusy, done, beforeMove }: StepDial
             Back to its group
           </Button>
         )}
-        <Button onClick={() => void send(false)} disabled={!picked || !reasoned} loading={busy}>
-          Reassign
+        <Button onClick={() => void send(false)} disabled={picked.length === 0 || !reasoned} loading={busy}>
+          Give
         </Button>
       </Group>
     </>

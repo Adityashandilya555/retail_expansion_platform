@@ -107,16 +107,17 @@ async def claim(ctx: ClientContext, user_id: UUID, task_id: str) -> Held:
 
 
 async def unclaim(ctx: ClientContext, user_id: UUID, task_id: str) -> Held:
-    """Give the step back to its group: the holder, or someone who may reassign it (403)."""
+    """Give the step back to its group, or the people it is offered to by name (issue 712): the
+    holder, or someone who may reassign it (403)."""
     view = await tasks.open_task(ctx, user_id, task_id)
     holder = view.task.get("assignee")
     if holder is None:
         raise Conflict("Nobody holds this step")
     if holder != str(user_id) and not await reassign.supervises(ctx, view):
         raise Forbidden("Only whoever holds this step, or a supervisor, can release it")
-    group = ",".join(await reassign.groups_of(ctx, task_id)) or None
+    group = await reassign.goes_back_to(ctx, task_id)
     if group is None:  # assigned from a field (#171, #217): released, nobody could take it
-        raise Conflict(reassign.NO_GROUP)
+        raise Conflict(reassign.NOBODY_ELSE)
     async with handovers.handing(ctx, view.case.id, [task_id]) as conn:
         await handovers.refuse_if_moved(ctx, view.task)
         await ctx.operaton.hand(task_id, None)  # #553: no owner or open question stays behind
@@ -193,7 +194,7 @@ async def _approval_link(ctx: ClientContext, view: tasks.TaskView) -> dict[str, 
     if "role" in policy.approver(link):  # issue 509
         return {"role": policy.approver(link)["role"]}
     if {"relative", "rule", "region_from"} & set(policy.approver(link)):  # issue 256: region too
-        for g in await reassign.groups_of(ctx, view.task["id"]):
+        for g in await reassign.own_groups(ctx, view.task["id"]):
             if g.startswith("role__"):  # issue 509: a rule table gave a role's group
                 return {"role": g.removeprefix("role__")}
             base, rsep, region = g.partition(REGION_SEP)
@@ -770,15 +771,15 @@ async def hand_over(
             if only is not None and not only(set(groups)):
                 continue
             if new is None:
-                group = ",".join(groups) or None
+                group = await reassign.goes_back_to(ctx, item.id, but=leaver)
                 if group is None:  # it has none to go back to: Needs attention lists it
                     new = to
         try:
             async with handovers.handing(ctx, case.id, [item.id]) as conn:
                 await handovers.refuse_if_moved(ctx, task)
                 await ctx.operaton.hand(item.id, str(new) if new else None)
-                if new is not None and await handovers.granted(ctx, item.id):
-                    await handovers.grant(ctx, item.id, None)
+                if new is not None:
+                    await handovers.given_to_one(ctx, item.id)
                 async with conn.begin():
                     await reassign.record(
                         conn,

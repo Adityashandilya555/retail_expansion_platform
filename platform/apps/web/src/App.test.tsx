@@ -1528,13 +1528,13 @@ test("S3-34: Team lists open steps with reassign", async () => {
   expect(within(table).getAllByRole("button", { name: /^Release/ })).toHaveLength(1); // only a held step
   expect(nav().getByRole("button", { name: "Team" }).getAttribute("aria-current")).toBe("page");
 
-  await user.click(within(table).getByRole("button", { name: "Reassign Check invoice" }));
-  const dialog = await screen.findByRole("dialog", { name: "Reassign Check invoice" });
+  await user.click(within(table).getByRole("button", { name: "Give to someone: Check invoice" }));
+  const dialog = await screen.findByRole("dialog", { name: "Give to someone: Check invoice" });
   expect(await within(dialog).findByText("Now with Asha Rao.")).toBeDefined();
   await user.click(within(dialog).getByRole("combobox", { name: /Who takes it/ }));
   await user.click(await screen.findByRole("option", { name: /Ravi Kumar/, hidden: true })); // the shell's own regions hide it from the tree
   await user.type(within(dialog).getByRole("textbox", { name: "Why" }), "Asha is out");
-  await user.click(within(dialog).getByRole("button", { name: "Reassign" }));
+  await user.click(within(dialog).getByRole("button", { name: "Give" }));
   await waitFor(() => expect(sent).toEqual([{ user_id: "u-ravi", reason: "Asha is out" }]));
   expect(await within(await screen.findByRole("table", { name: "Team steps" })).findByText("Ravi Kumar")).toBeDefined();
 
