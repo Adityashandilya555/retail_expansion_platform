@@ -1798,6 +1798,7 @@ def held(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 
     monkeypatch.setattr(drafts, "record_check", record_check)
     monkeypatch.setattr(drafts, "proved", proved)
+    monkeypatch.setattr(drafts, "answered", lambda *_: asyncio.sleep(0, False))  # issue 700
     monkeypatch.setattr(sandbox, "unavailable", lambda: asyncio.sleep(0, None))
     return state
 

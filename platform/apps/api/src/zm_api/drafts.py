@@ -570,7 +570,7 @@ async def apply_change(
         doc = await _draft(conn, lock=True)
         if draft_sha256 is not None and (await read(conn))[1] != draft_sha256:
             raise Conflict(STALE)
-        if change_request_id is not None and await _decided(conn, change_request_id):
+        if change_request_id is not None and await answered(conn, change_request_id):
             raise Conflict(ANSWERED)
         return await _change(
             conn,
@@ -830,7 +830,8 @@ ANSWERED = (
 )
 
 
-async def _decided(conn: AsyncConnection, change_request_id: UUID) -> bool:
+async def answered(conn: AsyncConnection, change_request_id: UUID) -> bool:
+    """Whether an owner answered the request (`answer_request`)."""
     found = await conn.execute(
         text("select 1 from app.decided_requests where change_request_id = :cr"),
         {"cr": change_request_id},
