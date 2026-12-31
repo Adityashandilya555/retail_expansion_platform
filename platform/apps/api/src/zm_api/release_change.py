@@ -29,7 +29,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import migration, releases, tasks
+from zm_api import cases, migration, releases, tasks
 from zm_api.context import ClientContext, ClientCtx, OwnerCtx, client_context, owner_router
 from zm_api.drafts import OwnedClient
 from zm_api.errors import Conflict, NotFound, UnprocessableContent
@@ -92,7 +92,8 @@ def sort(
     picked = {changed.get(g, "leave") for g in groups}
     choice = sites.get(r.code) or next(c for c in STRICTEST if c in picked)
     if choice == "leave":
-        return Sorted("stays", f"changed rule: left on v{version}", choice, groups)
+        why = "; ".join(dict.fromkeys(x.why or "changed rule" for x in r.rechecks))
+        return Sorted("stays", f"{why}: left on v{version}", choice, groups)
     if choice == "reopen" and r.keep_only:
         why = r.reopen_why or "its rule now skips it"
         return Sorted("stays", f"its stage can't be redone: {why}", choice, groups)
@@ -476,6 +477,8 @@ def _stages(workflow: Mapping[str, Any], flow: str) -> list[dict[str, Any]]:
 
 
 def _rule_name(workflow: Mapping[str, Any], flow: str, x: Recheck) -> str:
+    if x.kind == "approval":
+        return cases.task_name(workflow, x.rule)
     stages = _stages(workflow, flow)
     for s in stages:
         if x.kind == "run_if" and s["key"] == x.rule:
