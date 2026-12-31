@@ -874,9 +874,9 @@ def test_with_several_flows_a_block_says_which_it_shows(
 def test_a_draft_whose_props_make_no_sense_is_still_read(full: dict[str, Any], bad: Any) -> None:
     """`coverage` reads a draft that isn't valid yet: its problems are named, not a crash."""
     second_flow(full)
-    odd = [{"block": b, "props": {"tiles": bad, "measure": bad, "start": bad, "stages": bad,
-                                  "behind": bad, "by": bad}}
-           for b in ("welcome_hero", "kpi_strip", "case_chart", "trend_chart", "case_search")]  # fmt: skip
+    props = dict.fromkeys(("tiles", "measure", "start", "stages", "behind", "by"), bad)
+    blocks = ("welcome_hero", "kpi_strip", "case_chart", "trend_chart", "case_search")
+    odd: list[Any] = [{"block": b, "props": props} for b in blocks]
     odd += [{"block": "case_chart", "props": bad}, {"block": bad}, bad]
     full["apps"]["pages"].append({"key": "p", "layout": "standard", "regions": {"main": odd}})
     coverage(full)
