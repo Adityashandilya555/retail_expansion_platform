@@ -140,21 +140,10 @@ class Fake:
     request giving one, an exception the stream raises before anything, or a body and the
     exception it is cut by; every request is kept."""
 
-    def __init__(self, *replies: Reply, tokens: int = 2_000) -> None:
-        self.replies, self.tokens = list(replies), tokens
+    def __init__(self, *replies: Reply) -> None:
+        self.replies = list(replies)
         self.requests: list[Doc] = []
-        self.counted: list[Doc] = []
         self.beta = SimpleNamespace(messages=SimpleNamespace(stream=self.stream))
-        self.messages = SimpleNamespace(count_tokens=self.count_tokens)
-
-    async def count_tokens(self, **params: Any) -> SimpleNamespace:
-        self.counted.append(copy.deepcopy(params))
-        blocks = [
-            b for m in params["messages"] if isinstance(m["content"], list) for b in m["content"]
-        ]
-        if any(b["type"] == "fallback" for b in blocks):  # a beta block, and this isn't the beta
-            raise api_error(anthropic.BadRequestError, 400, "invalid_request_error", "fallback")
-        return SimpleNamespace(input_tokens=self.tokens)
 
     def stream(self, **params: Any) -> FakeStream:
         self.requests.append(copy.deepcopy(params))
@@ -266,6 +255,12 @@ def chats(held: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> dict[uuid.U
         log = [{**c, "id": i} for i, c in enumerate(held.log, 1)]
         return [c for c in log if c["conversation_id"] == cid]
 
+    async def spent(_ctx: Any) -> tuple[int, int]:
+        usage = [r["usage"] for c in found.values() for r in c["rows"] if r.get("usage")]
+        return sum(map(loop._fresh, usage)), max((u.get("allowed", 0) for u in usage), default=0)
+
+    monkeypatch.setattr(loop, "_spent", spent)
+
     async def requested(_ctx: Any, cid: uuid.UUID) -> Doc | None:
         return found[cid].get("change_request")
 
@@ -297,12 +292,18 @@ def new(chats: dict[uuid.UUID, Doc], mode: str = "edit", owner: uuid.UUID = OWNE
     return cid
 
 
-def run(client: Any, held: SimpleNamespace, cid: uuid.UUID, said: str) -> list[tuple[str, Doc]]:  # noqa: F811
+def run(
+    client: Any,
+    held: SimpleNamespace,  # noqa: F811
+    cid: uuid.UUID,
+    said: str,
+    go_on: bool = False,
+) -> list[tuple[str, Doc]]:
     """One turn of `cid`, as the route runs it: its events."""
 
     async def go() -> list[tuple[str, Doc]]:
         conversation = await loop.load(held.ctx, cid, OWNER)
-        return [e async for e in loop.turn(client, held.ctx, OWNER, conversation, said)]
+        return [e async for e in loop.turn(client, held.ctx, OWNER, conversation, said, go_on)]
 
     return asyncio.run(go())
 
@@ -354,7 +355,7 @@ def test_a_request_streams_tool_calls_and_changes_and_edits_the_draft(
             },
         ),
         ("text_delta", {"text": "Done: Fire NOC upload with Legal L2 approval."}),
-        ("done", {"usage": events[-1][1]["usage"]}),
+        ("done", {"usage": events[-1][1]["usage"], "budget": {"used": 6000, "limit": 10_000_000}}),
     ]
     assert held.doc["fields"]["fire_noc"]["type"] == "document"
     assert task(held.doc, "legal_licensing")["approval"]["chain"] == [
@@ -407,7 +408,7 @@ def test_each_turn_tells_the_model_whether_a_person_changed_the_draft_since_its_
     held: SimpleNamespace,  # noqa: F811
     chats: dict[uuid.UUID, Doc],
 ) -> None:
-    fake = Fake(*fire_noc(), reply(text("Yes.")), reply(text("Yes.")), tokens=10)
+    fake = Fake(*fire_noc(), reply(text("Yes.")), reply(text("Yes.")))
     cid = new(chats)
     run(fake, held, cid, FIRE_NOC)
     run(fake, held, cid, "Is that all?")
@@ -455,38 +456,33 @@ def test_the_second_turn_reads_the_first_from_the_cache(
         *one["messages"],
         {"role": "assistant", "content": [text("Hello.")]},
     ]
-    # the breakpoints: last tool, the system block, and the history (top-level)
-    assert [t.get("cache_control") for t in one["tools"]] == [None] * (len(one["tools"]) - 1) + [
-        {"type": "ephemeral"}
-    ]
+    # the breakpoints: last core tool, the system block, and the history (top-level)
+    search, *sent = one["tools"]
+    assert search == {"type": "tool_search_tool_regex_20251119", "name": "tool_search_tool_regex"}
+    core = [t for t in sent if not t.get("defer_loading")]
+    assert [t["name"] for t in core] == [
+        "apply_batch", "get_overview", "next_steps", "set_brief", "undo_change"
+    ]  # fmt: skip
+    # the API refuses a deferred tool with a breakpoint
+    assert [t["name"] for t in sent if "cache_control" in t] == ["undo_change"]
     assert one["system"] == [
         {"type": "text", "text": one["system"][0]["text"], "cache_control": {"type": "ephemeral"}}
     ]
     assert one["cache_control"] == {"type": "ephemeral"}
-    assert [t["name"] for t in one["tools"]] == sorted(tools.TOOLS)
-    assert all(t["eager_input_streaming"] for t in one["tools"])
+    assert sorted(t["name"] for t in sent) == sorted(tools.TOOLS)
+    assert all(t["eager_input_streaming"] for t in sent)
     # the loop sends each tool's strictness as the tools module defines it (#143's split)
     strict = {d["name"]: d["strict"] for d in tools.definitions()}
-    assert [t["strict"] for t in one["tools"]] == [strict[t["name"]] for t in one["tools"]]
+    assert {t["name"]: t["strict"] for t in sent} == strict
     assert one["tool_choice"] == {"type": "auto"} and "thinking" not in one
     assert one["output_config"] == {"effort": "high"}  # a configure conversation
     assert (one["model"], one["max_tokens"]) == ("claude-opus-5-5", 64_000)
     assert (one["betas"], one["fallbacks"]) == (["server-side-fallback-2026-07-01"], "default")
-    # count_tokens sized each call before it was made
-    assert [c["messages"] for c in fake.counted] == [one["messages"], two["messages"]]
 
 
-def test_the_reference_says_where_a_block_goes_only_by_layout() -> None:
-    # a manifest's `regions` name no layout; validation checks each layout's `allowed_blocks`
+def test_the_block_catalogue_is_read_when_a_page_is_built_not_sent_with_every_call() -> None:
     ref = json.loads(loop.system()[0]["text"].split("Reference: ", 1)[1])
-    assert ref["layouts"]["case"]["regions"][0]["allowed_blocks"] == ["case_header"]
-    header = ref["blocks"]["case_header"]
-    assert header["props"]["properties"].keys() == {"title_field", "fields"}
-    assert not [m["name"] for m in ref["blocks"].values() if "regions" in m]
-    # each block's newest version alone, the one a page gets
-    assert {n: m["version"] for n, m in ref["blocks"].items()} == {
-        n: max(map(int, versions)) for n, versions in loop.catalogue.load()["blocks"].items()
-    }
+    assert ref.keys() == {"field_types", "units", "templates"}
 
 
 def test_a_tool_that_raises_answers_is_error_and_leaves_the_draft(
@@ -515,29 +511,40 @@ def test_a_tool_that_raises_answers_is_error_and_leaves_the_draft(
     assert held.doc == matrix_retail() and held.log == []
 
 
-def test_past_the_budget_the_turn_stops_without_another_call(
+def test_at_the_clients_limit_the_turn_stops_until_the_owner_goes_on(
     held: SimpleNamespace,  # noqa: F811
     chats: dict[uuid.UUID, Doc],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # room for a whole reply (MAX_TOKENS) and 6000 more
-    monkeypatch.setenv("AGENT_MAX_TOKENS_PER_CONVERSATION", str(loop.MAX_TOKENS + 6000))
+    # room for a whole reply (MAX_TOKENS) and 4000 more
+    limit = loop.MAX_TOKENS + 4000
+    monkeypatch.setenv("AGENT_MAX_TOKENS_PER_CLIENT", str(limit))
+    monkeypatch.setattr(loop, "_size", lambda _request: 2000)
     # fresh tokens: 1000 in + 1000 cache writes + 500 out = 2500 a call; cache reads don't count
     usage = {"input_tokens": 1000, "cache_creation_input_tokens": 1000, "output_tokens": 500}
     usage["cache_read_input_tokens"] = 50_000
     read = reply(tool_use("get_overview", {}), stop="tool_use", usage=usage)
-    fake, cid = Fake(read, read, tokens=2000), new(chats)
+    fake, cid = Fake(read, read, reply(text("Here it is.")), reply(text("More."))), new(chats)
     events = run(fake, held, cid, "Show me the draft")
-    # 0 + 2000, then 2500 + 2000 fit 6000; 5000 + 2000 doesn't: no third call
-    assert len(fake.requests) == 2 and len(fake.counted) == 3
+    # the first call's 2000 fit 4000; so do the 2500 used then, as the cache holds what that call
+    # sent; 5000 don't: no third call
+    assert len(fake.requests) == 2
     assert names(events) == ["tool_call", "tool_call", "error", "done"]
-    assert "token budget" in events[2][1]["message"]
+    assert events[2][1] == {"message": loop.OVER_BUDGET, "go_on": True}
+    assert events[3][1]["budget"] == {"used": 5000, "limit": limit}
+    # it is the client's: another conversation is stopped too
+    other = run(fake, held, new(chats), "Hello?")
     again = run(fake, held, cid, "One more thing")
-    assert len(fake.requests) == 2 and names(again) == ["error", "done"]
+    assert len(fake.requests) == 2 and names(other) == names(again) == ["error", "done"]
     # stored: up to the last tool result, which a later turn replays; of the refused turn only its
     # message, which no reply answers, so no later call sends it
     first = ["user", "system", "assistant", "user", "assistant", "user"]
     assert roles(chats, cid) == [*first, "user", "system"]
+    # the owner goes on: as much again is allowed, and the next message needs no yes
+    went = run(fake, held, cid, "One more thing", go_on=True)
+    assert names(went) == ["text_delta", "done"]
+    assert went[-1][1]["budget"] == {"used": 5300 + 1200, "limit": 5000 + 2000 + 64_000 + limit}
+    assert names(run(fake, held, cid, "And another")) == ["text_delta", "done"]
 
 
 def test_a_refusal_after_the_fallback_reaches_the_dock_and_applies_nothing(
@@ -590,9 +597,9 @@ def test_after_a_fallback_mid_reply_only_the_serving_models_tool_calls_run(
     assert held.log == []
     # sent back: the declined model's text only, then everything after the switch but its marker
     assert fake.requests[1]["messages"][2]["content"] == [text("Let me"), then, served]
-    # and the conversation goes on: count_tokens (no fallback beta) never sees the marker
+    # and the conversation goes on
     assert names(run(fake, held, cid, "Anything else?")) == ["text_delta", "done"]
-    assert len(fake.counted) == len(fake.requests) == 3
+    assert len(fake.requests) == 3
 
 
 def test_a_reply_cut_at_max_tokens_runs_no_tool_and_an_empty_one_isnt_replayed(
@@ -614,7 +621,9 @@ def test_a_reply_cut_at_max_tokens_runs_no_tool_and_an_empty_one_isnt_replayed(
 def test_a_call_that_doesnt_finish_still_counts_and_a_retry_drops_its_text(
     held: SimpleNamespace,  # noqa: F811
     chats: dict[uuid.UUID, Doc],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(loop, "_size", lambda _request: 2000)
     bad_json = ValueError("Unable to parse tool parameter JSON from model")
     down = anthropic.APIConnectionError(request=REQUEST)
     fake, cid = Fake((reply(text("Let me add")), bad_json), reply(text("Hi.")), down), new(chats)
@@ -626,7 +635,7 @@ def test_a_call_that_doesnt_finish_still_counts_and_a_retry_drops_its_text(
     ]
     assert names(run(fake, held, cid, "Hi again")) == ["error", "done"]  # the API is down
     # each call is stored with its usage, in order, content None for one that didn't finish: as
-    # streamed until the reply couldn't be read, or as counted when nothing came back
+    # streamed until the reply couldn't be read, or as sized when nothing came back
     rows = chats[cid]["rows"]
     assert [(r["role"], r["content"] is None) for r in rows] == [
         ("user", False),
@@ -677,8 +686,10 @@ def test_a_reply_the_console_leaves_between_its_tool_runs_still_keeps_its_usage(
     """Gone while a reply's tools run (cancelled or closed), the turn can't store the reply (each
     tool call needs its result to replay), but its usage is: the read-back and the next turn's
     budget count it. The owner's message was stored when the turn started, so it reads back."""
-    # room for a whole reply (MAX_TOKENS) and 3000 more: one call of 2000, but not after 1500 used
-    monkeypatch.setenv("AGENT_MAX_TOKENS_PER_CONVERSATION", str(loop.MAX_TOKENS + 3000))
+    # room for a whole reply (MAX_TOKENS) and 4000 more: a call of 2000 in each conversation
+    # (1500 used after the first), but not after both used 3000
+    monkeypatch.setenv("AGENT_MAX_TOKENS_PER_CLIENT", str(loop.MAX_TOKENS + 4000))
+    monkeypatch.setattr(loop, "_size", lambda _request: 2000)
     reads = reply(tool_use("get_overview", {}), tool_use("get_overview", {}), stop="tool_use")
     fake, cancelled, closed = Fake(reads, reads), new(chats), new(chats)
 
@@ -705,7 +716,10 @@ def test_a_reply_the_console_leaves_between_its_tool_runs_still_keeps_its_usage(
         assert not read.running
         assert (read.usage.input_tokens, read.usage.output_tokens) == (1200, 300)
         again = run(fake, held, cid, "Go on")
-        assert again == [("error", {"message": loop.OVER_BUDGET}), ("done", again[-1][1])]
+        assert again == [
+            ("error", {"message": loop.OVER_BUDGET, "go_on": True}),
+            ("done", again[-1][1]),
+        ]
     assert len(fake.requests) == 2  # no call past the budget
 
 
@@ -810,7 +824,7 @@ def test_a_turn_overlapping_one_on_its_conversation_is_refused_before_any_call(
     assert during.running and not asyncio.run(read()).running
     # stored as it started, and not unanswered while its turn runs
     assert during.entries == [loop.Asked(kind="owner", text=FIRE_NOC, unanswered=False)]
-    assert names(events)[-1] == "done" and len(fake.requests) == len(fake.counted) == 4
+    assert names(events)[-1] == "done" and len(fake.requests) == 4
     assert [c["tool"] for c in held.log] == ["add_document_slot", "set_approval_chain"]
     assert len(after.rows) == len(chats[cid]["rows"]) == 9
 
@@ -1002,7 +1016,7 @@ def test_the_console_gets_the_turn_as_server_sent_events(
         assert missing.status_code == 404 and missing.json()["detail"] == loop.NO_CONVERSATION
     assert empty.status_code == 422 and client.status_code == 403
     assert busy.status_code == 409 and busy.json()["detail"] == loop.BUSY
-    assert len(fake.requests) == len(fake.counted) == 4  # the first turn's; none for the others
+    assert len(fake.requests) == 4  # the first turn's; none for the others
 
 
 def test_the_dock_reads_a_conversation_back_as_it_streamed(
@@ -1246,7 +1260,7 @@ def test_one_turn_at_a_time_per_conversation_and_others_run_meanwhile(
         busy, meanwhile, after = asyncio.run(go(cid, other))
     assert busy.status_code == 409 and busy.json()["detail"] == loop.BUSY
     assert meanwhile.status_code == after.status_code == 200
-    assert len(fake.requests) == len(fake.counted) == 2  # none for the refused turn
+    assert len(fake.requests) == 2  # none for the refused turn
     stored = vault_sql(
         "pilot", "select conversation_id::text, count(*) from app.agent_messages group by 1"
     )
@@ -1437,7 +1451,7 @@ def test_a_turn_says_its_mode_and_whether_the_draft_is_still_an_untouched_templa
     held: SimpleNamespace,  # noqa: F811
     chats: dict[uuid.UUID, Doc],
 ) -> None:
-    fake = Fake(reply(text("Which template?")), *fire_noc(), reply(text("Done.")), tokens=10)
+    fake = Fake(reply(text("Which template?")), *fire_noc(), reply(text("Done.")))
     configure, edit = new(chats, "configure"), new(chats)
     run(fake, held, configure, "Set this client up.")
     first = state(fake.requests[0])
@@ -1463,7 +1477,7 @@ def test_once_a_turn_was_answered_the_template_reads_as_settled_while_the_draft_
 ) -> None:
     """A load (or the owner keeping the template) leaves the draft equal to a template until the
     first edit: the next turn must not read as "settle the template first" again."""
-    fake = Fake(reply(text("Keeping Matrix Retail.")), reply(text("Which levels?")), tokens=10)
+    fake = Fake(reply(text("Keeping Matrix Retail.")), reply(text("Which levels?")))
     cid = new(chats, "configure")
     run(fake, held, cid, "Keep the Matrix Retail template.")
     run(fake, held, cid, "Legal has 3 levels.")

@@ -821,7 +821,8 @@ class Dock:
         async with asyncio.timeout(TIMEOUT):
             conversation = await loop.load(self.ctx, conversation_id, self.owner, self.platform)
             # closed here even when the timeout fires, so its `finally` runs in this task
-            turn = loop.turn(self.client, self.ctx, self.owner, conversation, said)
+            # go_on: the run has its own cost cap, and every run adds up in the vault
+            turn = loop.turn(self.client, self.ctx, self.owner, conversation, said, go_on=True)
             async with aclosing(turn) as events:
                 async for name, data in events:
                     if name == "text_delta":

@@ -7,7 +7,10 @@ export type Usage = components["schemas"]["Usage"];
 export type Entry =
   | components["schemas"]["Transcript"]["entries"][number]
   | { kind: "undo"; change_id: number; summary: string }
-  | { kind: "error"; message: string };
+  | { kind: "error"; message: string; go_on?: boolean };
+
+/** The tokens a client's conversations have used of the limit they share. */
+export type Budget = { used: number; limit: number };
 
 /** One turn's events, typed by hand: server-sent events aren't in the OpenAPI document. */
 export type AgentEvent =
@@ -16,11 +19,11 @@ export type AgentEvent =
   | { event: "tool_call"; data: { name: string } }
   | { event: "change"; data: { change_id: number; summary: string } }
   | { event: "refusal"; data: { category: string | null } }
-  | { event: "error"; data: { message: string } }
-  | { event: "done"; data: { usage: Usage } }; // always the last: the turn's sums
+  | { event: "error"; data: { message: string; go_on?: boolean } } // go_on: the client's limit, which the owner may pass
+  | { event: "done"; data: { usage: Usage; budget?: Budget } }; // always the last: the turn's sums
 
 /** `open`: the last entry is the text the current call is still streaming, which `retry` drops. */
-export type Chat = { entries: Entry[]; open: boolean; usage: Usage; last: Usage | null };
+export type Chat = { entries: Entry[]; open: boolean; usage: Usage; last: Usage | null; budget?: Budget };
 
 export const EMPTY: Chat = {
   entries: [],
@@ -79,7 +82,7 @@ export function step(chat: Chat, e: AgentEvent): Chat {
     case "done": {
       const usage = { ...chat.usage };
       for (const k of Object.keys(usage) as (keyof Usage)[]) usage[k] += e.data.usage[k];
-      return { ...chat, open: false, usage, last: e.data.usage };
+      return { ...chat, open: false, usage, last: e.data.usage, budget: e.data.budget };
     }
     default: // tool_call, and any event a newer API adds
       return { ...chat, open: false };

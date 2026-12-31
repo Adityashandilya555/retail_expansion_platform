@@ -145,7 +145,7 @@ test("text streams into a polite live region, and each chip appears when its edi
   expect(await screen.findByText(/last turn 1,200 in, 3,000 cached, 300 out; this conversation 1,200 in/)).toBeDefined();
   await waitFor(() => expect(screen.queryByText(/Running/)).toBeNull());
 
-  expect(sent).toEqual({ text: "Add a Fire NOC upload" });
+  expect(sent).toEqual({ text: "Add a Fire NOC upload", go_on: false });
   expect(calls.filter((c) => c === `POST ${AGENT}`)).toHaveLength(1); // the conversation, started on the first message
   expect(calls.filter((c) => c === `GET ${CLIENT}/draft/validate`).length).toBeGreaterThan(1); // each change re-validates
 });
@@ -450,7 +450,7 @@ test("an empty draft opens the dock with the template picker; a pick asks the ag
   const picker = await screen.findByRole("group", { name: "Start from a template" });
   await user.click(within(picker).getByRole("button", { name: "QSR" }));
   expect(await log().findByText("Start from the QSR template (qsr).")).toBeDefined();
-  expect(sent).toEqual({ text: "Start from the QSR template (qsr)." });
+  expect(sent).toEqual({ text: "Start from the QSR template (qsr).", go_on: false });
   expect(screen.queryByRole("group", { name: "Start from a template" })).toBeNull();
   stream.send("done", { usage: USAGE });
   stream.end();
@@ -596,7 +596,7 @@ test("an unanswered message offers to send it again, leaving the message box as 
   turn.send("done", { usage: USAGE });
   turn.end();
   expect(await log().findByText("Added.")).toBeDefined();
-  expect(sent).toEqual([{ text: "Add a GST number" }]);
+  expect(sent).toEqual([{ text: "Add a GST number", go_on: false }]);
   expect(screen.getByLabelText<HTMLTextAreaElement>("Message").value).toBe("draft");
 });
 
@@ -671,6 +671,49 @@ test("refusals, errors and a busy conversation show in the conversation; the mes
   expect(log().getByText(/Nothing in it was applied \(cyber\)/)).toBeDefined();
   expect(log().getByText("The model is unavailable (APIConnectionError). Try again.")).toBeDefined();
   expect(screen.getByLabelText<HTMLTextAreaElement>("Message").value).toBe("");
+});
+
+test("the owner sees the client's token limit coming at 80%, and goes on past it in the same conversation", async () => {
+  const LIMIT = "The assistant has used the tokens set aside for this client.";
+  const sent: unknown[] = [];
+  let turn = sse();
+  const calls = dockApi({
+    [`POST ${AGENT}/${CID}/messages`]: async (r) => {
+      sent.push(await r.json());
+      turn = sse();
+      return turn.response();
+    },
+  });
+  const user = renderDock();
+  const done = (used: number) => {
+    turn.send("done", { usage: USAGE, budget: { used, limit: 1000 } });
+    turn.end();
+  };
+  await say(user, "Add a GST number");
+  await waitFor(() => expect(sent).toHaveLength(1));
+  turn.send("text_delta", { text: "Added." });
+  done(799);
+  await waitFor(() => expect(screen.queryByText("The agent is working…")).toBeNull());
+  expect(screen.queryByText(/of the tokens set aside/)).toBeNull();
+
+  await say(user, "And a PAN");
+  await waitFor(() => expect(sent).toHaveLength(2));
+  turn.send("error", { message: LIMIT, go_on: true });
+  done(996);
+  expect(await screen.findByText("The assistant has used 99% of the tokens set aside for this client.")).toBeDefined();
+
+  // stopped before the agent did anything: the same message goes again
+  await user.click(await log().findByRole("button", { name: "Go on" }));
+  await waitFor(() => expect(sent).toHaveLength(3));
+  expect(sent[2]).toEqual({ text: "And a PAN", go_on: true });
+  expect(log().queryByRole("button", { name: "Go on" })).toBeNull();
+  // stopped midway: the agent is told to go on
+  turn.send("change", { change_id: 1, summary: NOC });
+  turn.send("error", { message: LIMIT, go_on: true });
+  done(996);
+  await user.click(await log().findByRole("button", { name: "Go on" }));
+  await waitFor(() => expect(sent[3]).toEqual({ text: "Go on.", go_on: true }));
+  expect(calls.filter((c) => c === `POST ${AGENT}`)).toHaveLength(1);
 });
 
 test("the conversation list opens a stored conversation; the mode toggle starts a new one in that mode", async () => {
@@ -790,7 +833,7 @@ test("a step picked on the canvas is named in the next message, by the keys the 
   await user.click(await screen.findByRole("button", { name: /Approve the rent/ }));
   await user.click(await screen.findByRole("button", { name: "Change this with the assistant" }));
   await say(user, "Let the CFO do this");
-  await waitFor(() => expect(sent).toEqual({ text: "Let the CFO do this\n\nAbout “Approve the rent” (step rent of stage launch.legal)." }));
+  await waitFor(() => expect(sent).toEqual({ text: "Let the CFO do this\n\nAbout “Approve the rent” (step rent of stage launch.legal).", go_on: false }));
   expect(screen.queryByRole("button", { name: "Remove Approve the rent" })).toBeNull(); // sent: the next message starts clean
 });
 

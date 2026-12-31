@@ -1,0 +1,220 @@
+"""A whole setup in one conversation (#689): the loop's own tools and rules, sized as they are sent,
+against a pretend model that reports the usage a request of that size has. test_loop's fake gives
+the same small usage for any request, so it can't notice a chat that no longer fits."""
+
+import hashlib
+import json
+import uuid
+from types import SimpleNamespace
+from typing import Any
+
+import anthropic
+import pytest
+
+from zm_api import settings, uniques
+from zm_api.agent import loop
+
+from .test_loop import (  # noqa: F401 (chats: the conversation store fixture)
+    Fake,
+    FakeStream,
+    api_error,
+    chats,
+    new,
+    reply,
+    run,
+    text,
+    tool_use,
+)
+from .test_tools import held  # noqa: F401 (the draft in memory: the matrix-retail template)
+
+Doc = dict[str, Any]
+CHARS = 3
+"""Characters a token. A low guess (English is nearer 4): what fits here fits in reality."""
+FOUND = "get_task"  # a tool the pretend model finds with tool search
+
+
+def dumped(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False)
+
+
+def loaded(request: Doc) -> list[Doc]:
+    """The tools a request puts before the owner's words: the deferred ones stay out."""
+    return [t for t in request["tools"] if not t.get("defer_loading")]
+
+
+def bound(request: Doc) -> str:
+    """What the API would bind this call's thinking to: the rules, the tools and every message,
+    without their own thinking. Fails, as the API does, when the request sends back thinking that
+    was bound to anything else."""
+    so_far = hashlib.sha256(dumped([request["system"], request["tools"]]).encode())
+    for i, m in enumerate(request["messages"]):
+        blocks = m["content"] if isinstance(m["content"], list) else [text(m["content"])]
+        for b in blocks:
+            assert b["type"] != "thinking" or b["signature"] == so_far.hexdigest(), i
+        kept = [b for b in blocks if b["type"] != "thinking"]
+        so_far.update(dumped([m["role"], kept]).encode())
+    return so_far.hexdigest()
+
+
+class Model(Fake):
+    """Each owner message is answered in three calls: `next_steps`, an answer saved in the brief,
+    then words. The owner takes longer than the cache lives, so each turn's first call writes
+    everything again: the dearest a chat can be."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.cached = 0
+
+    def stream(self, **request: Any) -> FakeStream:
+        self.requests.append(request)
+        messages = request["messages"]
+        searched = f'"tool_name": "{FOUND}"' in dumped(messages)
+        tools = [t for t in request["tools"] if searched and t["name"] == FOUND]
+        size = len(dumped([request["system"], loaded(request), tools, messages])) // CHARS
+        last = messages[-1]["content"]
+        opening = isinstance(last, str)  # the draft state: the owner has just spoken
+        usage = {
+            "input_tokens": 0,
+            "cache_read_input_tokens": 0 if opening else self.cached,
+            "cache_creation_input_tokens": size if opening else size - self.cached,
+            "output_tokens": 2_000,
+        }
+        self.cached = size
+        thinking = {"type": "thinking", "thinking": "", "signature": bound(request)}
+        if opening:
+            search = [
+                {"type": "server_tool_use", "id": "srvtoolu_1", "name": "tool_search_tool_regex",
+                 "input": {"pattern": FOUND}},
+                {"type": "tool_search_tool_result", "tool_use_id": "srvtoolu_1",
+                 "content": {"type": "tool_search_tool_search_result", "tool_references": [
+                     {"type": "tool_reference", "tool_name": FOUND}]}},
+            ]  # fmt: skip
+            content = [thinking, *([] if searched else search), tool_use("next_steps", {})]
+            return self.answer(content, "tool_use", usage)
+        result = json.loads(last[-1]["content"])
+        assert result["ok"], result
+        if "gaps" not in result:  # the edit's answer
+            return self.answer([thinking, text("Saved. Next question?")], "end_turn", usage)
+        n = len(self.requests)
+        item = {"id": f"q{n}", "part": "tasks", "ask": f"What about step {n}?", "people": None}
+        items = [{**item, "state": "answered", "answer": "Legal does it, the CFO approves."}]
+        args = {"draft_sha256": result["draft_sha256"], "items": items}
+        return self.answer([thinking, tool_use("set_brief", args)], "tool_use", usage)
+
+    def answer(self, content: list[Doc], stop: str, usage: Doc) -> FakeStream:
+        self.replies = [reply(*content, stop=stop, usage=usage)]
+        self.requests.append({})  # Fake.stream keeps the request; it is kept already
+        found = super().stream()
+        del self.requests[-2:]
+        return found
+
+
+@pytest.fixture
+def client(
+    held: SimpleNamespace,  # noqa: F811
+    chats: dict[uuid.UUID, Doc],  # noqa: F811 (it gives held.ctx its client)
+    monkeypatch: pytest.MonkeyPatch,
+) -> SimpleNamespace:
+    async def no_cases(_ctx: Any) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(uniques, "listed", no_cases)  # which would read a real vault
+    held.ctx.client.stage = "live"
+    return held
+
+
+def test_a_setup_of_60_messages_reaches_the_end_with_the_default_settings(
+    client: SimpleNamespace,
+    chats: dict[uuid.UUID, Doc],  # noqa: F811
+) -> None:
+    model, cid = Model(), new(chats, "configure")
+    for n in range(60):
+        events = run(model, client, cid, f"Answer {n}: Legal does it, the CFO approves.")
+        assert [d for name, d in events if name == "error"] == [], f"message {n}"
+    assert len(model.requests) == 180 and len(client.log) == 60
+    # nor does the owner hear of the client's limit: that starts at 80%
+    budget = events[-1][1]["budget"]
+    assert budget["used"] < 0.8 * budget["limit"] == 0.8 * settings.agent_max_tokens_per_client()
+    # earlier turns were left out on the way, and the turn that did it told the model
+    notes = [m["content"] for m in model.requests[-1]["messages"] if m["role"] == "system"]
+    assert sum("earlier_turns" in n for n in notes) == 1
+    assert max(loop._prompt(r["usage"]) for r in chats[cid]["rows"] if r.get("usage")) < 200_000
+
+
+def test_a_call_sends_at_most_40000_tokens_before_the_owners_words() -> None:
+    fixed = len(dumped([loop.system(), loaded({"tools": loop.tool_list()})]))
+    assert fixed / 2 <= 40_000  # at 2 characters a token, far under what English takes
+
+
+def turns(*replies: Doc | None, prompt: int = 1000, **sent: int) -> list[Doc]:
+    """Stored turns of one reply each (None: a turn nothing answered)."""
+    usage = {"input_tokens": prompt, "output_tokens": 10, **sent}
+    found: list[Doc] = []
+    for n, r in enumerate(replies):
+        found += [
+            {"role": "user", "content": [text(f"Message {n}")]},
+            {"role": "system", "content": f"State {n}"},
+        ]
+        if r is not None:
+            content = [{"type": "thinking", "thinking": "", "signature": "x"}, r]
+            found.append({"role": "assistant", "content": content, "usage": usage})
+    return found
+
+
+def said(rows: list[Doc], at: tuple[int, int]) -> list[Any]:
+    return [
+        b.get("text", b["type"])
+        for m in loop._messages(rows, *at)
+        if isinstance(m["content"], list)
+        for b in m["content"]
+    ]
+
+
+def test_a_long_chat_goes_on_with_its_latest_turns_whole_but_for_their_thinking() -> None:
+    fits = {"prompt": loop.HISTORY, "since": 0, "cut": 0}
+    small, big = text("ok"), text("x" * loop.KEEP)
+    assert loop._history([]) == (0, 0)
+    assert loop._history(turns(small, small, **fits)) == (0, 0)
+    over = fits | {"prompt": loop.HISTORY + 1}
+    rows = turns(big, small, None, small, **over)
+    since, cut = loop._history(rows)
+    assert (since, cut) == (3, len(rows))
+    assert said(rows, (since, cut)) == ["Message 1", "ok", "Message 3", "ok"]
+    # the last answered turn stays however long it is
+    assert loop._history(turns(small, big, **over)) == (3, 6)
+    # until the next time, every turn sends the same history
+    later = [*rows, *turns(small, prompt=5000, since=since, cut=cut)]
+    assert loop._history(later) == (since, cut)
+    assert said(later, (since, cut))[-3:] == ["Message 0", "thinking", "ok"]
+    # a chat from before #689 was sent other tools, which its thinking is tied to
+    assert loop._history(turns(small, small)) == (0, 6)
+
+
+def test_a_prompts_size_is_its_last_round_not_the_sum_of_a_tool_searchs_rounds() -> None:
+    one = {"type": "message", "input_tokens": 10, "cache_read_input_tokens": 900,
+           "cache_creation_input_tokens": 90, "output_tokens": 5}  # fmt: skip
+    usage = {**one, "input_tokens": 20, "cache_read_input_tokens": 1890, "iterations": [one, one]}
+    assert loop._prompt(usage) == 1000
+
+
+def test_a_paused_tool_search_goes_on_and_one_that_never_ran_isnt_sent_again(
+    client: SimpleNamespace,
+    chats: dict[uuid.UUID, Doc],  # noqa: F811
+) -> None:
+    def search(n: int) -> Doc:
+        return {"type": "server_tool_use", "id": f"srvtoolu_{n}", "name": loop.SEARCH["name"],
+                "input": {"pattern": "add_stage"}}  # fmt: skip
+
+    fake = Fake(
+        reply(search(1), stop="pause_turn"),
+        # called beside one of ours, a search runs with the next call, which here never comes
+        reply(search(2), tool_use("get_overview", {}), stop="tool_use"),
+        api_error(anthropic.BadRequestError, 400, "invalid_request_error", "down"),
+        reply(text("Hello.")),
+    )
+    cid = new(chats)
+    run(fake, client, cid, "Add a stage")
+    kinds = [[b["type"] for b in m["content"]] for m in fake.requests[2]["messages"][2:]]
+    assert kinds == [["server_tool_use"], ["server_tool_use", "tool_use"], ["tool_result"]]
+    run(fake, client, cid, "Hello?")
+    assert "server_tool_use" not in dumped(fake.requests[3]["messages"])

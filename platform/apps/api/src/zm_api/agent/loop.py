@@ -5,9 +5,11 @@ A turn appends the owner's message and a `{"role": "system"}` message with the d
 (a short overview, and whether it changed since the model's last read; never its sha, so an edit
 can only name the one a read or edit of its own returned), then calls the model until it stops
 asking for tools: every `tool_use` of a reply runs through `agent.tools.call`, and all the results
-go back in one user message, a failure as `is_error`. Between calls the request only grows: the
-tools (sorted, `cache_control` on the last) and the system block (rules and catalogues, no ids or
-times) are cached, and so is the history (top-level `cache_control`). Thinking stays adaptive,
+go back in one user message, a failure as `is_error`. Only the CORE tools are sent in full; Claude
+finds the others with Anthropic's tool search, which adds them to the history (#689). Between calls
+the request only grows: the tools (`cache_control` on the last core one) and the system block
+(rules and field types, no ids or times) are cached, and so is the history (top-level
+`cache_control`). Thinking stays adaptive,
 effort is set per conversation (`high` to configure a client, `medium` for edits), tool choice is
 `auto`, and a refused call falls back server-side (`fallbacks: "default"`).
 
@@ -20,11 +22,14 @@ only its usage (with why it stopped, if it did), and the rest of its turn is dro
 message is stored when it starts, so the dock reads it back however the turn ends, but one that
 no stored reply answers isn't sent again (a refused request would be refused again). The console
 lists an owner's conversations and reads one back as its dock shows it (#41), with whether a
-turn is running in it. The budget,
-AGENT_MAX_TOKENS_PER_CONVERSATION, counts what each call read fresh or wrote (input, cache
-writes, output; cache reads, at a twentieth of the price, don't).
-`count_tokens` sizes each call first, and a call that could pass the budget if none of it were
-cached and its reply ran to MAX_TOKENS isn't made. A conversation is its owner's alone (another
+turn is running in it.
+
+A conversation has no limit of its own (#689): once a call's prompt passed HISTORY, the next turn
+sends only the latest turns and goes on from the draft (`_history`). What stops is a guard on
+cost, AGENT_MAX_TOKENS_PER_CLIENT, over all of a client's conversations: what each call read fresh
+or wrote (input, cache writes, output; cache reads, at a twentieth of the price, don't count). A
+call that could pass it if its reply ran to MAX_TOKENS isn't made until the owner says go on,
+which allows as much again. A conversation is its owner's alone (another
 owner gets the same 404 as for a missing one). One turn runs at a time per conversation: the
 route claims it (a session advisory lock in the vault) before reading it and lets go when the
 stream ends, so a turn sent meanwhile is a 409 that calls nothing.
@@ -57,7 +62,6 @@ from zm_api.context import VAULT_POOL, ClientContext, OwnerCtx, PlatformRegistry
 from zm_api.drafts import OwnedClient
 from zm_api.errors import Conflict, NotFound, ServiceUnavailable
 from zm_api.sources import PlatformSources
-from zm_schema import catalogue
 from zm_schema.models import FieldType, Unit
 from zm_schema.versioning import SchemaVersionError, upgrade
 
@@ -78,8 +82,26 @@ CROWDED = (
     " finished."
 )
 OVER_BUDGET = (
-    "This conversation has used its token budget. Start a new conversation to go on;"
-    " the draft keeps every change."
+    "The assistant has used the tokens set aside for this client. The draft keeps every change;"
+    " go on here if you want to allow as many again."
+)
+CORE = {"next_steps", "set_brief", "apply_batch", "get_overview", "undo_change"}
+SEARCH = {"type": "tool_search_tool_regex_20251119", "name": "tool_search_tool_regex"}
+FIND_TOOLS = """## Finding tools
+
+Only the tools used most are loaded. Find every other tool named here with tool search before you
+first use it, by name and several at once: `add_stage|add_field|arrange_form`, with a `limit` when
+you name more than five. Do the same for a tool you put inside `apply_batch`, so that you know its
+arguments."""
+HISTORY = 150_000
+"""Tokens of a prompt past which the next turn leaves the earlier ones out. More than the rules,
+every tool found (about 115,000 together) and KEEP, so what is kept doesn't pass it at once."""
+KEEP = 60_000  # characters of the latest turns that stay then; the last answered one always does
+CHARS = 3  # characters a token, to size a call before it is made: a low guess, so it stops early
+LEFT_OUT = (
+    "to keep the chat short, earlier turns are no longer shown. What was saved is in the draft:"
+    " read next_steps (a setup) or get_overview before you go on. If the owner refers to"
+    " something you can't see, say so and ask."
 )
 CUT_OFF = "The reply was cut off before it finished, so nothing in it was applied. Try again."
 FAILED = "Something went wrong, so the turn stopped; the draft keeps the changes made so far."
@@ -100,34 +122,30 @@ def _starters() -> tuple[templates.Template, ...]:
 @cache
 def system() -> list[Doc]:
     """The system block: the prompt (`prompts/configure.md`, #40; one for both modes, which the
-    turn's draft state names) and what the tools can place. It changes only with a platform
+    turn's draft state names), how to find a tool, and the field types, units and templates; blocks
+    and layouts are read with `list_blocks` when a page is built. It changes only with a platform
     release, so it is cached."""
-    ui = catalogue.load()
     reference = {
         "field_types": {t: {"v1_renders": t in drafts.FILLABLE} for t in get_args(FieldType)},
         "units": list(get_args(Unit)),  # a number or computed field's `unit` (issue 339)
-        "layouts": ui["layouts"],
-        # where a block goes is each layout's `allowed_blocks`; a manifest's regions name no layout
-        # the newest of each: a page names no version, and the shell draws the newest
-        "blocks": {
-            name: {k: v for k, v in tools._newest(versions).items() if k != "regions"}
-            for name, versions in ui["blocks"].items()
-        },
         "templates": {t.key: t.name for t in _starters()},
     }
     prompt = (PROMPTS / "configure.md").read_text().strip()
-    body = f"{prompt}\n\nReference: {json.dumps(reference, sort_keys=True)}"
+    body = f"{prompt}\n\n{FIND_TOOLS}\n\nReference: {json.dumps(reference, sort_keys=True)}"
     return [{"type": "text", "text": body, "cache_control": {"type": "ephemeral"}}]
 
 
 @cache
 def tool_list() -> list[Doc]:
-    """`tools.definitions()` sorted, each streaming its input as it is written (`agent.tools.call`
-    validates every input), the last one cached."""
+    """Tool search, the CORE tools (the last one cached), then the others, which stay out of the
+    prompt until a search finds them. `tools.definitions()` sorted, each streaming its input as it
+    is written (`agent.tools.call` validates every input)."""
     found = [{**d, "eager_input_streaming": True} for d in tools.definitions()]
     found.sort(key=lambda d: d["name"])
-    found[-1] = {**found[-1], "cache_control": {"type": "ephemeral"}}
-    return found
+    core = [d for d in found if d["name"] in CORE]
+    core[-1] = {**core[-1], "cache_control": {"type": "ephemeral"}}
+    rest = [{**d, "defer_loading": True} for d in found if d["name"] not in CORE]
+    return [SEARCH, *core, *rest]
 
 
 def _last_read(rows: list[Doc]) -> str | None:
@@ -175,6 +193,8 @@ def _state(
     mode: str,
     request: Doc | None = None,
     status: str | None = None,
+    since: int = 0,
+    cut: int = 0,
 ) -> Doc:
     """The turn's system message: the conversation's mode, the draft as it is now, in brief
     (configuration only), and whether it changed since the model's last read. `template` names
@@ -184,9 +204,12 @@ def _state(
     with one it didn't get from a read would overwrite a person's edit unseen. A conversation
     applying a change request (#46) gives the request in full until a reply answered that, then
     only its id and summary (its payload can run to hundreds of KB, and every turn's state stays
-    in the history); once the owner decided it (`status` no longer open), it says so instead."""
+    in the history); once the owner decided it (`status` no longer open), it says so instead. What
+    the model read or was told counts from `since` on, where the history it is sent begins
+    (`_history`); the turn that leaves earlier ones out says so."""
     o = tools.overview(doc)
-    read = _last_read(rows)
+    seen = rows[since:]
+    read = _last_read(seen)
     try:  # a draft saved before a schema bump still matches its (upgraded) template
         current = upgrade(doc)
     except SchemaVersionError:
@@ -202,11 +225,13 @@ def _state(
         "fields": len(o["fields"]),
         "forms": len(o["forms"]),
     }
+    if since and cut == len(rows):
+        brief["earlier_turns"] = LEFT_OUT
     said = f"Draft state: {json.dumps(brief)}"
     if request is not None and status not in cr_review.OPEN:
         said += f"\n\n{cr_review.decided(request, status)}"
     elif request is not None:
-        told = cr_review.recall(request) if _told(rows) else cr_review.describe(request)
+        told = cr_review.recall(request) if _told(seen) else cr_review.describe(request)
         said += f"\n\n{told}"
     return {"role": "system", "content": said}
 
@@ -278,6 +303,23 @@ async def _stored(ctx: ClientContext, conversation_id: UUID, owner: UUID) -> tup
             {"c": conversation_id},
         )
         return mode, [dict(r) for r in rows.mappings()]
+
+
+async def _spent(ctx: ClientContext) -> tuple[int, int]:
+    """What the client's conversations have used so far (as `_fresh` counts it), and how much an
+    owner allowed by going on past the limit (0: nobody did)."""
+    async with ctx.db.connect() as conn:
+        row = await conn.execute(
+            text(
+                "select coalesce(sum(coalesce((usage ->> 'input_tokens')::bigint, 0)"
+                " + coalesce((usage ->> 'cache_creation_input_tokens')::bigint, 0)"
+                " + coalesce((usage ->> 'output_tokens')::bigint, 0)), 0)::bigint,"
+                " coalesce(max((usage ->> 'allowed')::bigint), 0)"
+                " from app.agent_messages where usage is not null"
+            )
+        )
+        used, allowed = row.one()
+        return used, allowed
 
 
 async def _changes(ctx: ClientContext, conversation_id: UUID) -> list[Doc]:
@@ -407,6 +449,14 @@ class Conversation:
     request: Doc | None = None
     """The change request the conversation applies (#46) while it is still open: this turn's
     edits are linked to it. None once the owner decided it."""
+    since: int = 0
+    """The row the history sent to the model begins at (`_history`)."""
+    cut: int = 0
+    """Rows before this one are sent without their thinking (`_history`)."""
+    used: int = 0
+    """What all of the client's conversations had used when the turn began."""
+    allowed: int = 0
+    """What an owner allowed by going on past the client's limit."""
 
 
 async def load(
@@ -423,10 +473,11 @@ async def load(
     status = await _status(platform, ctx.client.id, UUID(request["id"])) if request else None
     async with ctx.db.connect() as conn:
         doc, sha = await drafts.read(conn)
-    state = _state(doc, sha, rows, mode, request, status)
-    return Conversation(
-        conversation_id, mode, rows, state, request if status in cr_review.OPEN else None
-    )
+    since, cut = _history(rows)
+    state = _state(doc, sha, rows, mode, request, status, since, cut)
+    applying = request if status in cr_review.OPEN else None
+    used, allowed = await _spent(ctx)
+    return Conversation(conversation_id, mode, rows, state, applying, since, cut, used, allowed)
 
 
 def _opens(row: Doc) -> bool:
@@ -434,10 +485,64 @@ def _opens(row: Doc) -> bool:
     return row["role"] == "user" and any(b["type"] == "text" for b in row["content"])
 
 
-def _messages(rows: list[Doc]) -> list[Doc]:
-    """The stored rows as a call sends them: those with content, less an earlier turn's message
-    and its draft state when no stored reply answered it (the turn stopped first)."""
-    kept = [r for r in rows if r["content"] is not None]
+def _prompt(usage: Doc) -> int:
+    """The size of a call's prompt: that of its last round, since a call that searched for tools
+    sums its rounds, each of which read the history again."""
+    rounds = [
+        i for i in usage.get("iterations") or [] if i["type"] in ("message", "fallback_message")
+    ]
+    last = rounds[-1] if rounds else usage
+    return sum(last.get(k) or 0 for k in USAGE if k != "output_tokens")
+
+
+def _history(rows: list[Doc]) -> tuple[int, int]:
+    """Where a new turn's history begins (`since`) and up to which row its thinking is left out
+    (`cut`). Both stay as the last call had them until its prompt passed HISTORY; then only the
+    latest turns stay, whole but for their thinking, which the API ties to every message before it
+    and would refuse without them. A chat from before #689 was sent other tools, which breaks that
+    tie too, so it is cut the same way."""
+    calls = [r["usage"] for r in rows if r["role"] == "assistant" and r.get("usage")]
+    if not calls:
+        return 0, 0
+    if "since" in calls[-1] and _prompt(calls[-1]) <= HISTORY:
+        return calls[-1]["since"], calls[-1]["cut"]
+    opens = [i for i, r in enumerate(rows) if r["content"] is not None and _opens(r)]
+    since = len(rows)
+    for i, after in reversed(list(zip(opens, [*opens[1:], len(rows)], strict=True))):
+        if not any(r["role"] == "assistant" and r["content"] is not None for r in rows[i:after]):
+            continue  # never answered, so never sent
+        if since < len(rows) and len(json.dumps([r["content"] for r in rows[i:]])) > KEEP:
+            break
+        since = i
+    return since, len(rows)
+
+
+def _sent(content: Any, thinking: bool, found: set[str] | None) -> Any:
+    """A stored reply's content as an earlier turn's: without its `thinking` unless it still
+    counts, and without a tool search that never ran since the turn stopped first (`found`: those
+    that did), which the API refuses."""
+    return [
+        b
+        for b in content
+        if (thinking or b["type"] not in ("thinking", "redacted_thinking"))
+        and (found is None or b["type"] != "server_tool_use" or b["id"] in found)
+    ]
+
+
+def _messages(rows: list[Doc], since: int = 0, cut: int = 0) -> list[Doc]:
+    """The stored rows as a call sends them, from `since` on and without the thinking before `cut`
+    (`_history`): those with content, less an earlier turn's message and its draft state when no
+    stored reply answered it (the turn stopped first)."""
+    now = max((i for i, r in enumerate(rows) if r["content"] is not None and _opens(r)), default=0)
+    replies = [b for r in rows if r["role"] == "assistant" for b in r["content"] or []]
+    found = {b["tool_use_id"] for b in replies if b["type"] == "tool_search_tool_result"}
+    kept = []
+    for i, r in enumerate(rows[since:], since):
+        content = r["content"]
+        if content is not None and r["role"] == "assistant":
+            content = _sent(content, i >= cut, found if i < now else None)
+        if content:
+            kept.append({**r, "content": content})
     opens = [i for i, r in enumerate(kept) if _opens(r)]
     unanswered = {
         j
@@ -488,23 +593,42 @@ async def _run(
         return {"ok": False, "summary": f"{name} failed"}
 
 
+def _size(request: Doc) -> int:
+    """About how many tokens a request's prompt is. Counted here: the API's `count_tokens` refuses
+    a request with tool search. A tool a search found isn't in it."""
+    sent = [t for t in request["tools"] if not t.get("defer_loading")]
+    return len(json.dumps([request["system"], sent, request["messages"]])) // CHARS
+
+
 async def turn(
-    client: Any, ctx: ClientContext, owner: UUID, conversation: Conversation, said: str
+    client: Any,
+    ctx: ClientContext,
+    owner: UUID,
+    conversation: Conversation,
+    said: str,
+    go_on: bool = False,
 ) -> AsyncIterator[Event]:
     """One turn: `said`, then calls and tool runs until the model is done, as events
     `text_delta {text}`, `retry {}` (drop the text this call streamed so far: it is asked again),
-    `tool_call {name}`, `change {change_id, summary}`, `refusal {category}`, `error {message}`,
-    always ending with `done {usage}` (the turn's sums). `client` is an
-    `anthropic.AsyncAnthropic`."""
+    `tool_call {name}`, `change {change_id, summary}`, `refusal {category}`, `error {message}`
+    (with `go_on: true` at the client's limit, which `go_on` passes), always ending with
+    `done {usage, budget}` (the turn's sums, and what the client used of its limit). `client` is
+    an `anthropic.AsyncAnthropic`."""
     opening = [{"role": "user", "content": [{"type": "text", "text": said}]}, conversation.state]
     unsaved: list[Doc] = []
     total = dict.fromkeys(USAGE, 0)
     model = settings.agent_model()
+    used, cached = conversation.used, 0  # an owner's pause may outlive the cache
+    limit = max(settings.agent_max_tokens_per_client(), conversation.allowed)
 
     def tally(usage: Doc) -> Doc:
+        """Counts a call's usage; stored, it also says what history the call was sent."""
+        nonlocal used
         for k in USAGE:
             total[k] += usage.get(k) or 0
-        return usage
+        used += _fresh(usage)
+        kept = {"since": conversation.since, "cut": conversation.cut}
+        return usage | kept | ({"allowed": limit} if go_on else {})
 
     async def save(rows: list[Doc]) -> None:
         await _append(ctx, conversation.id, len(conversation.rows), rows)
@@ -517,14 +641,18 @@ async def turn(
                 "model": model,
                 "system": system(),
                 "tools": tool_list(),
-                "messages": _messages(conversation.rows + unsaved),
+                "messages": _messages(
+                    conversation.rows + unsaved, conversation.since, conversation.cut
+                ),
             }
-            counted = (await client.messages.count_tokens(**request)).input_tokens
-            # every call so far is stored with its usage; this one may write a whole reply
-            spent = sum(_fresh(r["usage"]) for r in conversation.rows if r.get("usage"))
-            if spent + counted + MAX_TOKENS > settings.agent_max_tokens_per_conversation():
-                yield "error", {"message": OVER_BUDGET}
-                break
+            size = _size(request)
+            # what the turn's last call sent is cached; this one may write a whole reply
+            needs = used + size - cached + MAX_TOKENS
+            if needs > limit:
+                if not go_on:
+                    yield "error", {"message": OVER_BUDGET, "go_on": True}
+                    break
+                limit = needs + settings.agent_max_tokens_per_client()
             reply = None
             for attempt in range(1 + JSON_RETRIES):
                 if attempt:
@@ -553,14 +681,14 @@ async def turn(
                         cut = (
                             stream.current_message_snapshot.usage.to_dict(mode="json")
                             if started
-                            else dict.fromkeys(USAGE, 0) | {"input_tokens": counted}
+                            else dict.fromkeys(USAGE, 0) | {"input_tokens": size}
                         )
                         unsaved.append({"role": "assistant", "content": None, "usage": tally(cut)})
             if reply is None:
                 yield "error", {"message": "The model's replies couldn't be read. Try again."}
                 break
 
-            usage = tally(reply.usage.to_dict(mode="json"))
+            usage, cached = tally(reply.usage.to_dict(mode="json")), size
             fallback = any(i.type == "fallback_message" for i in reply.usage.iterations or [])
             noted = {k: usage.get(k) for k in USAGE}
             noted |= {"fallback": fallback, "stop_reason": reply.stop_reason}
@@ -581,6 +709,8 @@ async def turn(
                 break
             unsaved.append({"role": "assistant", "content": content, "usage": usage})
             uses = [b for b in content if b["type"] == "tool_use"]
+            if reply.stop_reason == "pause_turn":  # tool search paused: sent back, it goes on
+                continue
             if not uses:
                 await save(unsaved)
                 unsaved = []
@@ -623,7 +753,7 @@ async def turn(
                     await save(left)
             except Exception:  # the stream still ends with done
                 log.exception("agent usage not stored", extra={"client": ctx.client.slug})
-    yield "done", {"usage": total}
+    yield "done", {"usage": total, "budget": {"used": used, "limit": limit}}
 
 
 def _api_failure(e: anthropic.APIError) -> str:
@@ -659,9 +789,11 @@ class ConversationOut(BaseModel):
 
 
 class MessageIn(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", use_attribute_docstrings=True)
 
     text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=20_000)]
+    go_on: bool = False
+    """Go on past the client's token limit, which allows as many tokens again."""
 
 
 class Said(BaseModel):
@@ -866,9 +998,9 @@ async def send_message(
 ) -> AsyncIterable[ServerSentEvent]:
     """One turn, streamed: `text_delta {text}`, `retry {}` (drop the text this call streamed so
     far), `tool_call {name}`, `change {change_id, summary}`, `refusal {category}` and
-    `error {message}` events, then `done {usage}`."""
+    `error {message, go_on?}` events, then `done {usage, budget}`."""
     # a copy sharing the engines (never closed): the owner's agent may read other clients' releases
     sources = PlatformSources(request.app.state.resolver, request.app.state.platform)
     ctx = replace(ctx, sources=sources)
-    async for name, data in turn(client, ctx, owner.owner_id, conversation, body.text):
+    async for name, data in turn(client, ctx, owner.owner_id, conversation, body.text, body.go_on):
         yield ServerSentEvent(event=name, data=data)
