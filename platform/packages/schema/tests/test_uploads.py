@@ -69,7 +69,19 @@ def test_a_size_is_confirmed_by_an_answer_that_names_the_upload() -> None:
     later = doc(files("loi"), cases)
     assert unsaid(later) == ["fields.photos"]
     [again] = session(later).ask
-    assert again.id == "files_visit" and "(Site photos)" in again.ask
+    assert again.id == "files_visit_2" and "(Site photos)" in again.ask
+    # its answer has an item of its own, so the first one's stands
+    both = doc(files("loi"), files("photos") | {"id": "files_visit_2"}, cases)
+    assert unsaid(both) == [] and session(both).part is None
+
+
+def test_a_live_client_isnt_asked_about_the_uploads_it_lives_with() -> None:
+    assert session(doc(), live=True).part is None
+
+
+def test_a_question_asked_and_not_answered_keeps_its_item() -> None:
+    sizes, _ = session(doc(files("loi", "photos", state="open"))).ask
+    assert sizes.id == "files_visit"
 
 
 @pytest.mark.parametrize("state", ["open", "later", "not_needed", "example"])
@@ -84,12 +96,34 @@ def test_a_draft_without_uploads_is_asked_nothing_about_them() -> None:
 
 
 def test_the_space_is_what_every_file_at_its_largest_takes() -> None:
-    assert uploads.space(doc()) == {"mb_per_case": 125}
+    found = uploads.space(doc()) or {}
+    assert found["mb_per_case"] == 125
+    assert found["counts"] == (
+        "Every file at its largest, one version of each. Each new version of Signed LOI adds to it."
+    )
     said = doc(item("sites_per_month", answer="About 1,200, more in winter"))
-    assert uploads.space(said) == {
-        "mb_per_case": 125, "cases_per_month": 1200, "gb_per_month": 150.0, "gb_per_year": 1800.0,
-    }  # fmt: skip
-    assert uploads.cases_per_month(doc(item("sites_per_month", answer="Not known yet."))) is None
+    found = uploads.space(said) or {}
+    assert (found["cases_per_month"], found["gb_per_month"], found["gb_per_year"]) == (
+        1200, 150.0, 1800.0,
+    )  # fmt: skip
+
+
+def test_a_slot_with_no_most_says_the_total_can_be_more() -> None:
+    d = doc()
+    del d["fields"]["photos"]["document"]["max_files"]
+    found = uploads.space(d) or {}
+    assert found["mb_per_case"] == 55
+    assert "No most is set for Site photos, so it can be more." in found["counts"]
+
+
+@pytest.mark.parametrize(
+    ("answer", "cases"),
+    [("100", 100), ("About 100.", 100), ("1,200 sites", 1200), ("1,00,000", 100000),
+     ("Not known yet.", None), ("1.5k", None), ("50 to 100", None), ("50-100", None),
+     ("2k", None), (None, None)],
+)  # fmt: skip
+def test_only_one_plain_number_is_a_number_of_cases(answer: str | None, cases: int | None) -> None:
+    assert uploads.cases_per_month(doc(item("sites_per_month", answer=answer))) == cases
 
 
 @pytest.mark.parametrize(

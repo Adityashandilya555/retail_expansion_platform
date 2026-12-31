@@ -85,8 +85,10 @@ table with a suggestion in every row, so that "yes" settles it:
 
 and once for the client, "About how many cases start in a month?" (`sites_per_month`, the number in
 the answer). Save the answer as `files_<form>` with `fields.<key>` of each upload in `refs`: that is
-what confirms a size. Then read back what `next_steps` says in `uploads`: "At most 125 MB for each
-site; with 100 sites a month 12.5 GB a month, 150 GB a year". An upload nobody confirmed stops
+what confirms a size; one added later gets an item of its own, under the id `next_steps` gives.
+Then read back what `next_steps` says in `uploads`, with what it `counts`: "About 125 MB for each
+site if every file is as big as it may be; with 100 sites a month 12.5 GB a month, 150 GB a year. Each
+new version of the LOI adds to that". An upload nobody confirmed stops
 Release to client, not trying it.
 
 Fields, forms, documents and buttons of the steps belong to this part. Remove the example stage in
