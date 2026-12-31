@@ -655,7 +655,8 @@ async def deadlines(
     submission: it pressed the task's button, or refused an approval."""
     late: dict[str, str] = {}
     steps = flow_rules(old, flow_key)
-    for task in {r.item["id"] for r in changed if r.added}:
+    came = [r for r in changed if r.added and (r.stage in f.at or f.marks.get(r.stage))]
+    for task in {r.item["id"] for r in came}:
         step = steps[("skip_if", task)].item
         chain = step_ids(task, (step.get("approval") or {}).get("chain", []))
         found = {k: task_sla(old, step, i).get("on_breach") for i, k in enumerate(chain)}
@@ -663,7 +664,10 @@ async def deadlines(
         own = task_sla(old, step).get("on_breach")
         if own and own["do"] == "outcome":
             late[task] = own["outcome"]
+    runs = {flow_key, *(r.stage for r in came)}  # the main process has the side steps (issue 507)
     for run in await operaton.history_instances(code) if late else ():
+        if str(run.get("processDefinitionKey", "")).rsplit("__", 1)[-1] not in runs:
+            continue
         for b in await operaton.history_activities(run["id"], "boundaryTimer"):
             key, breach, _ = str(b.get("activityId")).rpartition("_breach")
             if not breach or key not in late or not b.get("endTime"):

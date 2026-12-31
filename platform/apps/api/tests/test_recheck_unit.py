@@ -780,11 +780,14 @@ class Late(SkippingOperaton):
         self.fired = fired
 
     async def history_instances(self, code: str) -> list[dict[str, Any]]:
-        return [{"id": "s1"}]
+        keys = {"m": MAIN, "s1": f"{MAIN}__legal", "s2": f"{MAIN}__finance"}
+        return [{"id": i, "processDefinitionKey": k} for i, k in keys.items()]
 
     async def history_activities(self, run: str, kind: str = "") -> list[dict[str, Any]]:
-        assert (run, kind) == ("s1", "boundaryTimer")
-        return [{"activityId": f"{x}_breach", "endTime": T1.isoformat()} for x in self.fired]
+        assert run in ("m", "s1"), "another stage's run is read"
+        assert kind == "boundaryTimer"
+        late = self.fired if run == "s1" else ()
+        return [{"activityId": f"{x}_breach", "endTime": T1.isoformat()} for x in late]
 
 
 def test_a_step_or_an_approval_its_deadline_ended_leaves_no_submission() -> None:
@@ -813,6 +816,10 @@ def test_a_step_or_an_approval_its_deadline_ended_leaves_no_submission() -> None
     done, fired = {STEP: [T0]}, Late(appr("legal_L3"))
     for do, misses in (("reject", []), ("approve", [appr("legal_L2")])):  # nobody approved
         assert found(fired, asks(late(do)), asks(l2, late(do)), done=done) == misses
+    # a case that never came to the stage has no history to read
+    old, new = doc(), doc(l2)
+    changed, f = recheck.changed_rules(old, new, FLOW), facts(at={"bd_loi": set()}, marks={})
+    asyncio.run(recheck.deadlines(None, old, FLOW, "A-1", changed, f))  # type: ignore[arg-type]
 
 
 def test_a_stage_is_reached_again_from_the_one_the_case_was_sent_back_to() -> None:
