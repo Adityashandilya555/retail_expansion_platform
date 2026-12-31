@@ -75,6 +75,16 @@ def test_a_size_is_confirmed_by_an_answer_that_names_the_upload() -> None:
     assert unsaid(both) == [] and session(both).part is None
 
 
+def test_two_forms_never_share_a_question() -> None:
+    """A follow-up for `visit` beside a form that is named `visit_2`."""
+    d = doc(files("loi"))
+    d["fields"]["noc"] = slot("NOC", max_mb=5)
+    rows = [[{"field": "noc"}]]
+    d["forms"]["visit_2"] = {"sections": [{"key": "files", "title": "Files", "rows": rows}]}
+    ids = [q.id for q in session(d).ask]
+    assert ids == ["files_visit_3", "files_visit_2", "sites_per_month"]
+
+
 def test_a_live_client_isnt_asked_about_the_uploads_it_lives_with() -> None:
     assert session(doc(), live=True).part is None
 

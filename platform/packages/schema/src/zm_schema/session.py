@@ -303,11 +303,11 @@ def _questions(doc: Doc, items: Mapping[str, Any], part: str, uploads_too: bool)
     return found
 
 
-def _next(items: Mapping[str, Mapping[str, Any]], form: str) -> str:
+def _next(items: Mapping[str, Mapping[str, Any]], form: str, others: Collection[str]) -> str:
     """The item for a form's uploads: one of its own for those that came after the last answer,
-    which keeps what that one confirmed."""
+    which keeps what that one confirmed. Never one of `others`: a form may be named `visit_2`."""
     ids = (_id("files", form if n == 1 else f"{form}_{n}") for n in count(1))
-    return next(i for i in ids if items.get(i, {}).get("state") not in SETTLED)
+    return next(i for i in ids if i not in others and items.get(i, {}).get("state") not in SETTLED)
 
 
 def _uploads(doc: Doc, items: Mapping[str, Mapping[str, Any]]) -> Iterator[Question]:
@@ -319,11 +319,15 @@ def _uploads(doc: Doc, items: Mapping[str, Mapping[str, Any]]) -> Iterator[Quest
         for t in _tasks(flow.get("stages"))
         if isinstance(t.get("form"), str)
     }
+    firsts = {form: _id("files", form) for form in uploads.by_form(doc)}
+    asked: set[str] = set()
     for form, slots in uploads.unconfirmed(doc):
+        others = asked | {i for f, i in firsts.items() if f != form}
+        asked.add(item := _next(items, form, others))
         where = f"in '{used[form]}'" if used.get(form) else "when a case is started"
         labels = ", ".join(s.label for s in slots)
         yield Question(
-            _next(items, form),
+            item,
             "tasks",
             f"What is uploaded {where} ({labels}): for each, how many files, which kinds, how big"
             " may one be, and is every version kept?",
