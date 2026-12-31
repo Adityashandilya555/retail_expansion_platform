@@ -1692,6 +1692,15 @@
             "title": "Moves Field",
             "type": "boolean"
           },
+          "offered_to": {
+            "default": [],
+            "description": "The names of the several people it was given to, while nobody has taken it.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Offered To",
+            "type": "array"
+          },
           "people": {
             "description": "By name.",
             "items": {
@@ -15647,6 +15656,15 @@
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "offered_to": {
+            "default": [],
+            "description": "Nobody holds it: the names of the several people it was given to (issue 712).",
+            "items": {
+              "type": "string"
+            },
+            "title": "Offered To",
+            "type": "array"
           },
           "on_hold": {
             "default": false,

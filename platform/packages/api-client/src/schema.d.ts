@@ -5413,6 +5413,12 @@ export interface components {
              */
             moves_field: boolean;
             /**
+             * Offered To
+             * @description The names of the several people it was given to, while nobody has taken it.
+             * @default []
+             */
+            offered_to: string[];
+            /**
              * People
              * @description By name.
              */
@@ -11435,6 +11441,12 @@ export interface components {
             kind: "step" | "missing_details";
             /** Name */
             name: string;
+            /**
+             * Offered To
+             * @description Nobody holds it: the names of the several people it was given to (issue 712).
+             * @default []
+             */
+            offered_to: string[];
             /**
              * On Hold
              * @description Its case is on hold: the step can't be submitted until it resumes.

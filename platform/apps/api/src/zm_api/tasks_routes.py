@@ -548,9 +548,7 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
         # one assigned from a field has no group to go back to
         can_release=kept_from
         and view.task.get("assignee") == str(uid)
-        and await reassign.goes_back_to(
-            ctx, view.task["id"], await tasks.barred_approvers(ctx, view)
-        )
+        and await reassign.goes_back_to(ctx, view.task["id"], lambda: reassign.kept_from(ctx, view))
         is not None,
         form=FormOut(**(uniques.marked(form, view.unique) if editable else form)),
         show=show,
@@ -738,6 +736,8 @@ class CandidatesOut(PeopleOut):
     """True: the step can go back to its group."""
     away: dict[UUID, date] = {}
     """Whoever of `people` is away today, and their last day."""
+    offered_to: list[str] = []
+    """The names of the several people it was given to, while nobody has taken it."""
 
 
 @routes.get("/tasks/{task_id}/assignee/candidates")
@@ -757,6 +757,7 @@ async def reassign_candidates(task_id: str, ctx: ClientCtx, uid: UserId) -> Cand
         has_group=found.has_group,
         waits_for=found.pickable.waits_for,
         away={UUID(k): v for k, v in found.away.items()},
+        offered_to=found.offered_to,
     )
 
 
@@ -857,6 +858,8 @@ class TeamTaskOut(TaskItem):
     """How long the step has been open."""
     can_take: bool = False
     """Nobody holds it and the flow's policy lets me take it (issue 501)."""
+    offered_to: list[str] = []
+    """Nobody holds it: the names of the several people it was given to (issue 712)."""
 
 
 @routes.get("/team/tasks")
@@ -866,6 +869,11 @@ async def team_tasks(ctx: ClientCtx, uid: UserId) -> list[TeamTaskOut]:
     found = await delegation.team_tasks(ctx, uid)
     items = await business_codes.on_tasks(ctx, uid, [t.item for t in found])
     return [
-        TeamTaskOut(**item.__dict__, age_hours=t.age_hours, can_take=t.can_take)
+        TeamTaskOut(
+            **item.__dict__,
+            age_hours=t.age_hours,
+            can_take=t.can_take,
+            offered_to=list(t.offered_to),
+        )
         for t, item in zip(found, items, strict=True)
     ]

@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { dateFormat, notifyError, notifyInfo } from "@zm/ui";
 import { useState } from "react";
 import { useBlocksApi } from "../../src/api";
-import { Failed } from "../../src/cases";
+import { Failed, heldBy } from "../../src/cases";
 import type { StepDialogForm } from "./Block";
 
 /** The most steps one request moves (the API's limit). */
@@ -67,9 +67,14 @@ export function ReassignForm({ task, busy, setBusy, done, beforeMove }: StepDial
         },
       });
       if (!data) {
-        // of several, the detail names each step that can't move
-        notifyError((more.length === 0 && error?.errors?.[0]?.message) || (error?.detail ?? "Couldn't give this step."));
-        await team.refetch(); // a step that is gone leaves the list, so the next try can go through
+        const first = error?.errors?.[0];
+        const who = found?.people.find((p) => p.id === picked[Number(/^\/user_ids\/(\d+)$/.exec(first?.path ?? "")?.[1])]);
+        // of several steps, the detail names each that can't move
+        const why = (more.length === 0 && first?.message) || (error?.detail ?? "Couldn't give this step.");
+        notifyError(who ? `${who.name}: ${why}` : why);
+        // whoever can't take it any more, or a step that is gone, leaves the lists: the next try can go through
+        const [now] = await Promise.all([people.refetch(), team.refetch()]);
+        if (now.data) setPicked((ids) => ids.filter((id) => now.data.people.some((p) => p.id === id)));
         return;
       }
       const what = data.moved.length > 1 ? `${data.moved.length} steps are` : `${task.name} is`;
@@ -84,13 +89,14 @@ export function ReassignForm({ task, busy, setBusy, done, beforeMove }: StepDial
   return (
     <>
       {found?.holder_name && <Text size="sm">Now with {found.holder_name}.</Text>}
+      {!!found?.offered_to?.length && <Text size="sm">Given to {found.offered_to.join(" or ")}. Nobody has taken it yet.</Text>}
       {team.isError && <Failed message={team.error.message} onRetry={() => void team.refetch()} />}
       {others.length > 0 && (
         <Checkbox.Group label="Steps to move" description={steps.length >= MAX ? `${MAX} at most at once` : undefined} value={steps} onChange={setPicks}>
           <Stack gap="xs" mah={200} style={{ overflowY: "auto" }}>
             <Checkbox value={task.id} label={task.name} disabled />
             {others.map((t) => (
-              <Checkbox key={t.id} value={t.id} disabled={steps.length >= MAX && !steps.includes(t.id)} label={[t.name, t.item, t.case_code, t.assignee_name ?? "Unassigned"].filter(Boolean).join(" · ")} />
+              <Checkbox key={t.id} value={t.id} disabled={steps.length >= MAX && !steps.includes(t.id)} label={[t.name, t.item, t.case_code, heldBy(t)].filter(Boolean).join(" · ")} />
             ))}
           </Stack>
         </Checkbox.Group>

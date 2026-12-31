@@ -28,6 +28,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
+from functools import partial
 from typing import Any
 from uuid import UUID
 
@@ -115,7 +116,7 @@ async def unclaim(ctx: ClientContext, user_id: UUID, task_id: str) -> Held:
         raise Conflict("Nobody holds this step")
     if holder != str(user_id) and not await reassign.supervises(ctx, view):
         raise Forbidden("Only whoever holds this step, or a supervisor, can release it")
-    back = await reassign.goes_back_to(ctx, task_id, await tasks.barred_approvers(ctx, view))
+    back = await reassign.goes_back_to(ctx, task_id, lambda: reassign.kept_from(ctx, view))
     if back is None:  # assigned from a field (#171, #217): released, nobody could take it
         raise Conflict(reassign.NOBODY_ELSE)
     group, as_before = back
@@ -741,6 +742,16 @@ class _Row:
 # --- a leaver's steps --------------------------------------------------------------------------
 
 
+async def _kept(
+    ctx: ClientContext, task: Mapping[str, Any], case: tasks.Case, leaver: UUID
+) -> set[UUID]:
+    """Who can't do the leaver's step: `reassign.kept_from`, and the leaver."""
+    release = await releases.release_for_task(ctx, task["processDefinitionId"])
+    key = task["taskDefinitionKey"]
+    barred = await tasks._barred(ctx, release.workflow, key, case)
+    return {leaver, *barred, *await tasks._deciders(ctx, release.workflow, key, case)}
+
+
 async def hand_over(
     ctx: ClientContext,
     leaver: UUID,
@@ -765,6 +776,7 @@ async def hand_over(
     for item, case, _ in await tasks._items(ctx, held, None):
         task = next(t for t in held if t["id"] == item.id)
         group, new, as_before = None, to, False
+        kept = partial(_kept, ctx, task, case, leaver)
         if to is not None:  # separation of duties (#217, issue 504): not to someone kept from it
             release = await releases.release_for_task(ctx, task["processDefinitionId"])
             if to in await tasks._barred(ctx, release.workflow, task["taskDefinitionKey"], case):
@@ -774,7 +786,7 @@ async def hand_over(
             if only is not None and not only(set(groups)):
                 continue
             if new is None:
-                back = await reassign.goes_back_to(ctx, item.id, but={leaver})
+                back = await reassign.goes_back_to(ctx, item.id, kept)
                 if back is None:  # it has none to go back to: Needs attention lists it
                     new = to
                 else:
@@ -783,10 +795,11 @@ async def hand_over(
             async with handovers.handing(ctx, case.id, [item.id]) as conn:
                 await handovers.refuse_if_moved(ctx, task)
                 if new is not None:
-                    await handovers.given_to_one(ctx, item.id)
-                elif as_before:
-                    await handovers.offer_as_before(ctx, item.id)
-                await ctx.operaton.hand(item.id, str(new) if new else None)
+                    await handovers.hand_to_one(ctx, item.id, str(new))
+                else:
+                    if as_before:
+                        await handovers.offer_as_before(ctx, item.id)
+                    await ctx.operaton.hand(item.id, None)
                 async with conn.begin():
                     await reassign.record(
                         conn,
@@ -821,6 +834,8 @@ class TeamTask:
     age_hours: int
     can_take: bool = False
     """Nobody holds it, and the flow's policy names the user to take it (issue 501)."""
+    offered_to: tuple[str, ...] = ()
+    """Nobody holds it: the names of the several people it was given to (issue 712)."""
 
 
 async def team_tasks(ctx: ClientContext, user_id: UUID) -> list[TeamTask]:
@@ -832,7 +847,13 @@ async def team_tasks(ctx: ClientContext, user_id: UUID) -> list[TeamTask]:
     mine = await team.in_scope(ctx, found.me, [s for s in found.steps if s.may])
     takes = {s.item.id for s in mine if s.takes}
     now = datetime.now().astimezone()
+    given = await handovers.given_to(ctx, [s.item.id for s in mine if s.item.assignee is None])
     return [
-        TeamTask(i, max(0, int((now - i.created).total_seconds() // 3600)), i.id in takes)
+        TeamTask(
+            i,
+            max(0, int((now - i.created).total_seconds() // 3600)),
+            i.id in takes,
+            tuple(given.get(i.id, ())),
+        )
         for i in tasks.by_urgency(s.item for s in mine)
     ]

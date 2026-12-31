@@ -129,10 +129,12 @@ def test_the_picker_still_lists_only_the_steps_own_level_and_who_is_away(world: 
 
 
 def test_who_gave_it_is_told_once_when_nobody_takes_it(world: World) -> None:
-    left, taken, escalated = (world.step(world.start()) for _ in range(3))
-    for step in (left, taken, escalated):
+    left, taken, released, escalated = (world.step(world.start()) for _ in range(4))
+    for step in (left, taken, released, escalated):
         give(world, step, "bina", "chitra")
-    world.ok("bina", taken, "claim")
+    for step in (taken, released):
+        world.ok("bina", step, "claim")
+    world.ok("bina", released, "unclaim")
     up = {"department": "legal", "level": 3}
     world.ok("bina", escalated, "escalate", target=up, reason="Too big for us")
 
@@ -145,18 +147,71 @@ def test_who_gave_it_is_told_once_when_nobody_takes_it(world: World) -> None:
         return vault_sql(
             "pilot",
             "select task_id, payload ->> 'user' from app.events where kind = 'not_taken'"
-            " and task_id in (%s, %s, %s)",
+            " and task_id in (%s, %s, %s, %s) order by task_id",
             left,
             taken,
+            released,
             escalated,
         )
 
     assert told(timedelta(hours=1)) == []
-    assert told(timedelta(days=6)) == [(left, world.ids["sup"])]
-    assert told(timedelta(days=7)) == [(left, world.ids["sup"])]
+    # and who took it and let it go didn't give it
+    once = sorted((step, world.ids["sup"]) for step in (left, released))
+    assert told(timedelta(days=6)) == once
+    assert told(timedelta(days=7)) == once
 
 
 def test_a_save_by_someone_not_chosen_is_refused(world: World) -> None:
     step = world.step(world.start())
     give(world, step, "bina", "chitra")
     assert save(world, "dev", step, 0, **ANSWER).status_code == 404
+
+
+def test_the_lists_name_who_it_was_given_to_and_keep_its_department(world: World) -> None:
+    code = world.start()
+    step = world.step(code)
+    give(world, step, "bina", "chitra")
+    listed = world.http.get("/app/cases", params={"q": code}, headers=world.auth("sup")).json()
+    [holder] = next(c for c in listed if c["code"] == code)["holders"]
+    assert (holder["state"], holder["group"]) == ("not_taken", "Bina or Chitra")
+    assert [d["key"] for d in holder["departments"]] == ["legal"]
+    team = world.http.get("/app/team/tasks", headers=world.auth("sup")).json()
+    assert [t["offered_to"] for t in team if t["id"] == step] == [["Bina", "Chitra"]]
+    path = f"/app/tasks/{step}/assignee/candidates"
+    assert world.http.get(path, headers=world.auth("sup")).json()["offered_to"] == [
+        "Bina",
+        "Chitra",
+    ]
+    world.ok("bina", step, "claim")
+    team = world.http.get("/app/team/tasks", headers=world.auth("sup")).json()
+    assert [t["offered_to"] for t in team if t["id"] == step] == [[]]
+
+
+def test_once_everyone_chosen_has_left_the_group_has_it_again(world: World) -> None:
+    code = world.start()
+    step = world.step(code)
+    give(world, step, "bina", "chitra")
+
+    def pass_() -> int:
+        async def go() -> int:
+            async with Stack() as stack:
+                return (await untaken.put_back(await stack.ctx(world.slug)))["put_back"]
+
+        return asyncio.run(go())
+
+    leave = "update app.users set status = %s where id = %s"
+    try:
+        vault_sql("pilot", leave, "deactivated", world.ids["bina"])
+        assert pass_() == 0  # Chitra still can
+        vault_sql("pilot", leave, "deactivated", world.ids["chitra"])
+        assert pass_() >= 1  # other tests' steps too
+        assert pass_() == 0
+        assert step in inbox(world, "dev")
+    finally:
+        for who in ("bina", "chitra"):
+            vault_sql("pilot", leave, "active", world.ids[who])
+    page = world.http.get(f"/app/cases/{code}", headers=world.auth("sup")).json()
+    assert [e["to_name"] for e in page["events"] if e["kind"] == "reassigned"] == [
+        "Bina or Chitra",
+        "Legal & Statutory · L1",
+    ]

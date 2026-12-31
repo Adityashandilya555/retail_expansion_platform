@@ -4,7 +4,7 @@
 // A fixed route of the shell for whoever leads (`leads`), like People (D19).
 import { Button, Group, Stack } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { CaseCode, Reassign } from "@zm/blocks";
+import { CaseCode, Reassign, heldBy } from "@zm/blocks";
 import type { components } from "@zm/api-client";
 import { DataTable, notifyError, notifyInfo, PageHeader } from "@zm/ui";
 import { useState } from "react";
@@ -71,7 +71,7 @@ export function Team() {
           { key: "case_code", header: "Case", render: (t) => <CaseCode code={t.case_code} business={t.business_code} />, sortValue: (t) => t.case_code },
           { key: "name", header: "Step" },
           { key: "stage", header: "Stage", render: (t) => t.stage ?? "—" },
-          { key: "holder", header: "Held by", render: (t) => t.assignee_name ?? "Unassigned", sortValue: (t) => t.assignee_name ?? "" },
+          { key: "holder", header: "Held by", render: heldBy, sortValue: (t) => t.assignee_name ?? "" },
           { key: "age", header: "Open", render: (t) => age(t.age_hours), sortValue: (t) => t.age_hours },
           {
             key: "actions",

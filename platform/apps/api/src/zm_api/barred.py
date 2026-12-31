@@ -358,7 +358,10 @@ async def _give_back(ctx: ClientContext, s: Stuck) -> bool:
                         from_user=tasks._person_uuid(reassign._holder(s.task)),
                         kind="unclaim",
                         reason=WHY_BACK,
-                        to_group=",".join(s.groups) or None,
+                        to_group=",".join(
+                            s.groups or [p for p in s.people if p != s.task.get("assignee")]
+                        )
+                        or None,
                     )
             except BaseException:  # theirs again, or no later pass would find it to write this
                 try:

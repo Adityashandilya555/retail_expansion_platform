@@ -149,6 +149,10 @@ class Db:
             return R(mappings=lambda: iter(r for r in rows if r["root"] in p["roots"]))
         if "from app.releases where version" in sql:
             return iter([R(version=1, workflow=self.workflow)])
+        if "from app.events where dedupe like" in sql:
+            start = p["d"].removesuffix("%")
+            hit = [e for e in self.events if e["dedupe"].startswith(start)]
+            return R(first=lambda: hit[0] if hit else None)
         if "select count(*) from app.events" in sql:
             who = [
                 (e["task_id"], e["payload"].get("group"), e["payload"].get("user"))
@@ -1368,6 +1372,24 @@ def test_a_notice_counted_from_the_opening_leaves_out_the_time_held(
     monkeypatch.setattr(pauses, "of_cases", of_cases)
     cycle(db, engine)
     assert sum("Deadline" in n["title"] for n in db.notifications) == told
+
+
+@pytest.mark.parametrize("several", [True, False])
+def test_a_new_step_given_to_several_before_the_pass_tells_them_once(several: bool) -> None:
+    """Issue 712: the poll's own event for the step then has nobody left to tell."""
+    db, engine = Db(), Engine()
+    engine.tasks = [hist_task(assignee=None, startTime=stamp(NOW - timedelta(seconds=30)))]
+    engine.open = {"t1": {"id": "t1", "assignee": None}}
+
+    async def links(_: str) -> list[dict[str, Any]]:
+        return [{"type": "candidate", "groupId": "bd__L1"}]
+
+    engine.identity_links = links  # type: ignore[method-assign]
+    if several:
+        seed(db, "task_assigned", payload={"users": [EXEC]}, dedupe="task_assigned:t1:several:1")
+    cycle(db, engine)
+    assert "task_assigned:t1" in {e["dedupe"] for e in db.events}
+    assert [n["user"] for n in db.notifications] == [EXEC]
 
 
 def test_a_missed_notice_of_an_unheld_step_reaches_its_group() -> None:

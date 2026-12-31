@@ -17,6 +17,7 @@ Whoever may see a case may see the rest: its activity already tells them who too
 submitted each step, under the same field rule.
 """
 
+import json
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
@@ -48,6 +49,10 @@ class OpenStep:
     """The id of whoever holds it (never a colleague only asked to help); None: nobody."""
     groups: tuple[str, ...] = ()
     """The groups it is offered to, which it keeps once someone takes it."""
+    given: tuple[str, ...] = ()
+    """The ids of the several people a supervisor gave it to (issue 712)."""
+    before: tuple[str, ...] = ()
+    """The groups that had it before that."""
 
 
 @dataclass(frozen=True)
@@ -67,13 +72,16 @@ class Holder:
     """`taken`: who."""
     name: str | None = None
     group: str | None = None
-    """`not_taken`: whom it is offered to, e.g. "Design · L1" or "Role: Store manager"; None when
-    it is offered to people by name."""
+    """`not_taken`: whom it is offered to, e.g. "Design · L1", "Role: Store manager" or, given to
+    several people, "Meera or Dev"; None when the flow offers it to people by name."""
 
 
 _OFFERED = """
 select t.id_ as task_id, p.business_key_ as code,
-  coalesce(array_agg(distinct l.group_id_) filter (where l.group_id_ is not null), '{}') as groups
+  coalesce(array_agg(distinct l.group_id_) filter (where l.group_id_ is not null), '{}') as groups,
+  coalesce(array_agg(distinct l.user_id_) filter (where l.user_id_ is not null), '{}') as people,
+  (select v.text_ from operaton.act_ru_variable v
+    where v.task_id_ = t.id_ and v.name_ = 'zm_given') as given
 from operaton.act_ru_task t
 join operaton.act_ru_execution p on p.id_ = t.proc_inst_id_
 left join operaton.act_ru_identitylink l on l.task_id_ = t.id_ and l.type_ = 'candidate'
@@ -108,7 +116,12 @@ async def _steps(ctx: ClientContext, found: list[Json]) -> dict[str, OpenStep]:
         offered = {r.task_id: r for r in rows}
     return {
         t["id"]: OpenStep(
-            r.code, t["taskDefinitionKey"], reassign._holder(t), tuple(sorted(r.groups))
+            r.code,
+            t["taskDefinitionKey"],
+            reassign._holder(t),
+            tuple(sorted(r.groups)),
+            tuple(sorted(r.people)) if r.given else (),
+            tuple(json.loads(r.given)["groupId"]) if r.given else (),
         )
         for t in found
         if (r := offered.get(t["id"])) is not None  # None: completed since the first query
@@ -117,7 +130,8 @@ async def _steps(ctx: ClientContext, found: list[Json]) -> dict[str, OpenStep]:
 
 def people(steps: Iterable[OpenStep]) -> set[UUID]:
     """The people whose names `holder_of` needs, for the caller's one names query."""
-    return {u for s in steps if (u := tasks._person_uuid(s.holder)) is not None}
+    ids = (i for s in steps for i in (s.holder, *s.given))
+    return {u for i in ids if (u := tasks._person_uuid(i)) is not None}
 
 
 def named_by(workflow: Mapping[str, Any], flow: Mapping[str, Any], key: str) -> set[str] | None:
@@ -184,7 +198,7 @@ def holder_of(
     if secret:
         return Holder("hidden", at)
     levels = _levels(step.groups)
-    whose = departments(sorted(levels)) or at
+    whose = departments(sorted(levels | _levels(step.before))) or at
     if step.holder is not None:
         name = names.get(step.holder, tasks.UNKNOWN_PERSON)
         # an assignee that isn't one of our people (set in the engine by hand) has no id to give
@@ -195,6 +209,7 @@ def holder_of(
         for d, ns in sorted(levels.items())
     ]
     words += [escalate.group_label(workflow, g) for g in step.groups if g.startswith("role__")]
+    words += sorted(names.get(i, tasks.UNKNOWN_PERSON) for i in step.given)
     return Holder("not_taken", whose, group=" or ".join(words) or None)
 
 

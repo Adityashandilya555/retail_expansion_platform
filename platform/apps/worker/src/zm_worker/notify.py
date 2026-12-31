@@ -943,6 +943,17 @@ def _stuck(code: str, payload: Mapping[str, Any]) -> str:
     return f"{what}: {code}" + (f" and {more} more" if more > 0 else "")
 
 
+async def _given_by_hand(ctx: ClientContext, event: Mapping[str, Any]) -> bool:
+    """Whether the new step was given to several people before this pass (issue 712): the event of
+    that tells them, once."""
+    dedupe = f"task_assigned:{event['task_id']}:several:%"
+    async with ctx.db.connect() as conn:
+        found = await conn.execute(
+            text("select 1 from app.events where dedupe like :d limit 1"), {"d": dedupe}
+        )
+        return found.first() is not None
+
+
 async def _performer(ctx: ClientContext, event: Mapping[str, Any]) -> list[tuple[str, str]]:
     """The task's assignee, else its candidates; for an escalation, whom it escalated to; for a
     step that moved or a question, whom it happened to, and nobody else (issue 500)."""
@@ -968,6 +979,8 @@ async def _performer(ctx: ClientContext, event: Mapping[str, Any]) -> list[tuple
     elif named := payload.get("users") or [payload.get("user") or payload.get("assignee")]:
         for user in filter(None, named):
             await add({"user": user})
+    if not found and event["kind"] == "task_assigned" and await _given_by_hand(ctx, event):
+        return []
     if not found and event["task_id"] and not given and event["kind"] not in MOVES:
         try:  # a task still open: its assignee, else its candidates
             task = await ctx.operaton.get_task(event["task_id"])

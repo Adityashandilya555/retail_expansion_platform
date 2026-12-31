@@ -105,6 +105,15 @@ def held(key: str, who: str | None = None, *groups: str, hidden: tuple[str, ...]
 # --- who holds one step -------------------------------------------------------------------------
 
 
+def test_a_step_given_to_several_names_them_and_stays_with_its_department() -> None:
+    doc = workflow()
+    given = OpenStep("MX-1", "pay", None, (), (BINA, ASHA), ("finance__L1",))
+    assert holders.people([given]) == {uuid.UUID(ASHA), uuid.UUID(BINA)}
+    told = holders.holder_of(doc, doc["flows"][0], given, (), NAMES)
+    assert told.group == "Asha or Bina"
+    assert [d.key for d in told.departments] == ["finance"]
+
+
 def test_a_step_is_held_by_a_person_or_waits_for_its_group() -> None:
     taken = held("draw", ASHA, "design__L1")
     assert taken == Holder("taken", (DESIGN,), user_id=ASHA, name="Asha")
@@ -205,7 +214,7 @@ class Conn:
         self.reads.append(sql)
         if "operaton.act_ru_identitylink" in sql:
             return [
-                SimpleNamespace(task_id=t, code=code, groups=groups)
+                SimpleNamespace(task_id=t, code=code, groups=groups, people=[], given=None)
                 for t, (code, groups) in self.offered.items()
                 if t in params["ids"]
             ]

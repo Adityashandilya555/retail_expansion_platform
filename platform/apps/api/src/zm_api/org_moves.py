@@ -33,7 +33,7 @@ import logging
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from contextlib import nullcontext
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 from uuid import UUID
 
@@ -341,14 +341,25 @@ def _candidates(links: Iterable[Doc]) -> set[str]:
     return {x["groupId"] for x in links if x.get("groupId") and x.get("type") == "candidate"}
 
 
-def pending_groups(
-    groups: Iterable[str], plans: Iterable[tuple[Sequence[str], Sequence[str]]]
-) -> set[str]:
-    """A task's candidate groups once the plans not yet applied to it are, in release order."""
-    out = set(groups)
-    for add, remove in plans:
-        out = (out | set(add)) - set(remove)
-    return out
+NOTED = "given:"
+"""Before a group of a plan that is noted on a step given to several people (issue 712,
+`handovers.GIVEN`), not offered it now."""
+
+
+def after_plan(
+    live: set[str], noted: set[str] | None, add: Iterable[str], remove: Iterable[str]
+) -> tuple[set[str], set[str] | None]:
+    """A task's candidate groups, and those noted to have had it before it was given to several
+    people (None: it wasn't), once the plan is applied: again, it changes nothing."""
+    a, r = ({g for g in x if not g.startswith(NOTED)} for x in (add, remove))
+    na, nr = ({g.removeprefix(NOTED) for g in x if g.startswith(NOTED)} for x in (add, remove))
+    if noted is None:  # opened to its groups again since it was planned
+        return (live - r - nr) | a | na, None
+    if not (na or nr) and noted & r:  # given to several since it was planned
+        na, nr = a, r
+    if live & r or not r:
+        live = (live - r) | a
+    return live, (noted - nr) | na
 
 
 Plan = tuple[int, dict[Place, Place]]
@@ -453,18 +464,20 @@ async def _plan(
             continue
         first = due[0][0]
         # an earlier plan not applied yet (its engine call failed) comes first, as `finish` runs it
-        groups = pending_groups(
-            _candidates(links) | (given[0]["groupId"] if given else set()),
-            [(a, r) for v, (a, r, done) in sorted(mine.items()) if v < first and not done],
-        )
+        live, noted = _candidates(links), given.links["groupId"] if given else None
+        for v, (add, remove, done) in sorted(mine.items()):
+            if v < first and not done:
+                live, noted = after_plan(live, noted, add, remove)
         changed = False
         for version, levels in due:
             if version in mine:
                 add, remove, done = mine[version]
                 if not done:
-                    groups = (groups | set(add)) - set(remove)
+                    live, noted = after_plan(live, noted, add, remove)
                 continue
-            add, remove = plan_task(groups, levels)
+            add, remove = plan_task(live, levels)
+            for plan, more in zip((add, remove), plan_task(noted or (), levels), strict=True):
+                plan += [f"{NOTED}{g}" for g in more]
             await conn.execute(
                 text(
                     "insert into app.task_group_moves (release_version, task_id, add_groups,"
@@ -473,7 +486,7 @@ async def _plan(
                 ),
                 {"v": version, "t": task_id, "a": add, "r": remove, "d": not add and not remove},
             )
-            groups = (groups | set(add)) - set(remove)
+            live, noted = after_plan(live, noted, add, remove)
             changed = changed or bool(add or remove)
         planned += changed
     return planned
@@ -633,28 +646,22 @@ async def move_task(
     ctx: ClientContext, task_id: str, add: Sequence[str], remove: Sequence[str]
 ) -> None:
     """Add, then remove, a task's candidate groups: the moved people can always reach it. Of a step
-    given to several people (issue 712), the groups noted to have had it before change instead: the
-    people keep it until a supervisor opens it to its group."""
+    given to several people (issue 712), those noted to have had it before change apart: the people
+    keep it until a supervisor opens it to its group."""
     links = await ctx.operaton.identity_links(task_id)
-    have = _candidates(links)
-    if first := await _first(ctx, task_id, links):
-        kept, granted = first
-        if kept["groupId"] & set(remove):
-            groups = (kept["groupId"] | set(add)) - set(remove)
-            await handovers.note_first(ctx, task_id, ({**kept, "groupId": groups}, granted))
-        if remove and not have & set(remove):  # noted, now or by a run cut short before
-            return
-    for group in add:
-        if group not in have:
-            await ctx.operaton.add_candidate_group(task_id, group)
-    for group in remove:
-        if group in have:
-            await ctx.operaton.delete_candidate_group(task_id, group)
+    have, first = _candidates(links), await _first(ctx, task_id, links)
+    noted = first.links["groupId"] if first else None
+    want, then = after_plan(have, noted, add, remove)
+    if first is not None and then is not None and then != noted:
+        moved = replace(first, links={**first.links, "groupId": then})
+        await handovers.note_first(ctx, task_id, moved)
+    for group in sorted(want - have):
+        await ctx.operaton.add_candidate_group(task_id, group)
+    for group in sorted(have - want):
+        await ctx.operaton.delete_candidate_group(task_id, group)
 
 
-async def _first(
-    ctx: ClientContext, task_id: str, links: Iterable[Doc]
-) -> tuple[handovers.Links, str | None] | None:
+async def _first(ctx: ClientContext, task_id: str, links: Iterable[Doc]) -> handovers.First | None:
     """`handovers.first_of`, asked only of a step offered to people by name."""
     if not any(x.get("userId") for x in links):
         return None

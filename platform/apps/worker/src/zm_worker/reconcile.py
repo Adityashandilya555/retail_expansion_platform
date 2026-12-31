@@ -88,7 +88,9 @@ async def reconcile_all(older_than: float = 120.0) -> dict[str, Counter[str]]:
                     out[row.slug] += await reminders.send(ctx, mail)
                     # issue 256: a held task's holder's manager, when its escalation is due
                     out[row.slug] += await reminders.escalate_to_managers(ctx)
-                    # issue 712: a step given to several people that none of them has taken
+                    # issue 712: a step given to several people that none of them can do, or has
+                    # taken
+                    out[row.slug] += await untaken.put_back(ctx)
                     out[row.slug] += await untaken.announce(ctx)
                     # issue 503: an approval everyone is barred from goes to its fallback, before
                     # anyone is told of it

@@ -1494,6 +1494,17 @@ const teamRow = (changes: Record<string, unknown>) => ({
   ...changes,
 });
 
+test("issue 712: Team names the several people a step was given to", async () => {
+  signedInApi(sampleUi, {
+    "GET /app/me": () => json(LEAD),
+    "GET /app/team/tasks": () => json([teamRow({ assignee: null, assignee_name: null, offered_to: ["Dev", "Meera"] })]),
+  });
+  renderAt("/app");
+  await screen.findByRole("region", { name: "task_inbox" });
+  await userEvent.setup().click(nav().getByRole("button", { name: "Team" }));
+  expect(await screen.findByText("Dev or Meera (not taken)")).toBeDefined();
+});
+
 test("S3-34: Team lists open steps with reassign", async () => {
   let rows = [teamRow({}), teamRow({ id: "t2", name: "Sign off", assignee: null, assignee_name: null, age_hours: 5 })];
   const sent: unknown[] = [];

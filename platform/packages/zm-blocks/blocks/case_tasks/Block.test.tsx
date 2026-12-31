@@ -899,6 +899,46 @@ test("issue 712: a step goes to several people, who are away or not, and never w
   expect(await screen.findByText("Site recce is for Meera or Dev: whoever takes it first has it.")).toBeDefined();
 });
 
+test("issue 712: someone who can't take it any more is named and no longer picked", async () => {
+  let left = false;
+  const sent: unknown[] = [];
+  drawPage(tasksPage, {
+    path: `${PATH}?tab=tasks`,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase({ tasks: [{ id: "t-r", name: "Site recce", stage: "design", assignee: null, can_act: false, can_reassign: true, can_escalate: false }] }),
+      "GET /app/team/tasks": () => [],
+      "GET /app/tasks/t-r/assignee/candidates": () => ({
+        department: "Design",
+        people: ["Meera", "Dev", "Asha"].filter((name) => !left || name !== "Dev").map((name) => ({ id: name.toLowerCase(), name, email: `${name}@x.demo` })),
+        holder_name: null,
+        offered_to: ["Asha", "Ravi"],
+        moves_field: false,
+      }),
+      "POST /app/tasks/t-r/assignee": async (r) => {
+        sent.push(await r.json());
+        if (left) return { task_id: "t-r", assignee: null, assignee_name: null, offered_to: ["Asha", "Meera"], moved: ["t-r"], not_moved: [] };
+        left = true;
+        return problem(422, [{ path: "/user_ids/1", message: "They can't do this step" }]);
+      },
+    },
+  });
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Give to someone: Site recce" }));
+  const dialog = await screen.findByRole("dialog", { name: "Give to someone: Site recce" });
+  await within(dialog).findByText("Given to Asha or Ravi. Nobody has taken it yet.");
+  const pick = async (name: RegExp) => {
+    await user.click(within(dialog).getByRole("combobox", { name: /Who takes it/ }));
+    await user.click(await screen.findByRole("option", { name }));
+  };
+  await pick(/Meera/);
+  await pick(/Dev/);
+  await user.click(within(dialog).getByRole("button", { name: "Give" }));
+  await screen.findByText("Dev: They can't do this step");
+  await pick(/Asha/);
+  await user.click(within(dialog).getByRole("button", { name: "Give" }));
+  await waitFor(() => expect(sent[1]).toEqual({ user_ids: ["meera", "asha"] }));
+});
+
 test("reassigning needs the reason the flow asks for, and a group step can go back to its group", async () => {
   const step = { id: "t-g", name: "Check invoice", stage: "legal", assignee: "u-asha", can_act: false, can_reassign: true, can_escalate: false };
   const sent: unknown[] = [];

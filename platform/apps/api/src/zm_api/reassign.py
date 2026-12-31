@@ -42,7 +42,15 @@ import asyncio
 import logging
 import time
 from collections import Counter
-from collections.abc import AsyncIterator, Collection, Iterable, Mapping, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Iterable,
+    Mapping,
+    Sequence,
+)
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
@@ -338,7 +346,7 @@ async def own_groups(ctx: ClientContext, task_id: str) -> list[str]:
 
     links = await handovers.links_of(ctx, task_id)
     first = await handovers.first_of(ctx, task_id) if links["userId"] else None
-    return sorted(links["groupId"] | (first[0]["groupId"] if first else set()))
+    return sorted(links["groupId"] | (first.links["groupId"] if first else set()))
 
 
 async def _named_before(ctx: ClientContext, task_id: str) -> list[str]:
@@ -349,14 +357,23 @@ async def _named_before(ctx: ClientContext, task_id: str) -> list[str]:
     first = await handovers.first_of(ctx, task_id)
     if first is None:
         return []
-    return sorted(first[0]["userId"] & {str(uid) for uid in await people(ctx)})
+    return sorted(first.links["userId"] & {str(uid) for uid in await people(ctx)})
+
+
+async def kept_from(ctx: ClientContext, view: tasks.TaskView) -> set[UUID]:
+    """Who may not do the open step: separation of duties, and whoever decided another of its
+    approvals."""
+    key = view.task["taskDefinitionKey"]
+    decided = await tasks._deciders(ctx, view.release.workflow, key, view.case)
+    return await tasks.barred_approvers(ctx, view) | set(decided)
 
 
 async def goes_back_to(
-    ctx: ClientContext, task_id: str, but: Collection[UUID] = ()
+    ctx: ClientContext, task_id: str, but: Callable[[], Awaitable[Collection[UUID]]]
 ) -> tuple[str, bool] | None:
     """Who may take the step once it is released: its groups, else the active people it is offered
-    to by name (issue 712), comma-joined for `record`; None: nobody. `but`: people who can't do it.
+    to by name (issue 712), comma-joined for `record`; None: nobody. `but`: who can't do it,
+    read only for a step offered by name.
     True: none of the several it was given to can, so it is to be offered as before
     (`handovers.offer_as_before`)."""
     from zm_api import handovers  # it reads this module
@@ -365,11 +382,12 @@ async def goes_back_to(
     if links["groupId"] or not links["userId"]:
         found = ",".join(sorted(links["groupId"]))
         return (found, False) if found else None
-    able = {str(uid) for uid in await people(ctx) if uid not in but}
+    kept = await but()
+    able = {str(uid) for uid in await people(ctx) if uid not in kept}
     if named := links["userId"] & able:
         return ",".join(sorted(named)), False
     first = await handovers.first_of(ctx, task_id)
-    before = first and (first[0]["groupId"] or first[0]["userId"] & able)
+    before = first and (first.links["groupId"] or first.links["userId"] & able)
     return (",".join(sorted(before)), True) if before else None
 
 
@@ -882,15 +900,16 @@ async def _reassign(
     # only asked, handed the step, makes it theirs: the question ends (#553)
     held: list[tuple[_Move, dict[str, Any]]] = []
     offers: dict[str, tuple[Offer, Offer]] = {}  # each step's now and as it is to be
+    theirs: set[str] = set()  # held by `new` already: only who else may take it changes
     for m in moves:
         t = open_now[m.view.task["id"]]
         moving_on = t.get("assignee") != new or _asked(t)
-        if new is not None and not moving_on:
-            continue
         now = await handovers.offer_of(ctx, t["id"])
         want = now.to_several(p.id for p in m.several) if m.several else now.back()
-        if new is not None:
+        if new is not None and (moving_on or now.first is not None):
             want = replace(want, granted=None)
+        if new is not None and not moving_on:
+            theirs.add(t["id"])
         if moving_on or want != now:
             held.append((m, t))
             offers[t["id"]] = now, want
@@ -956,7 +975,7 @@ async def _reassign(
             if all(m.field != name for m, _ in held):
                 m = next(m for m in moves if m.field == name)
                 rows.append((m, open_now[m.view.task["id"]], latest[name]))
-        moved = {t["id"] for _, t in held}
+        moved = {t["id"] for _, t in held} - theirs
         for m, t, was in rows:
             await record(
                 conn,
@@ -1150,12 +1169,17 @@ class Candidates:
     """True for a step not assigned from a field: it can go back to its group."""
     away: dict[str, date] = dataclass_field(default_factory=dict)
     """Whoever of them is away today, and their last day (issue 712)."""
+    offered_to: list[str] = dataclass_field(default_factory=list)
+    """Nobody holds it: the names of the several people it was given to (issue 712)."""
 
 
 async def candidates(ctx: ClientContext, user_id: UUID, task_id: str) -> Candidates:
+    from zm_api import handovers  # it reads this module
+
     found = await reassignable(ctx, user_id, task_id)
     view = found.view
     holder = _uuid(view.task.get("assignee"))
+    given = {} if holder else await handovers.given_to(ctx, [task_id])
     async with ctx.db.connect() as conn:
         names = await tasks.names_of(conn, [holder] if holder else [])
         away = await conn.execute(
@@ -1175,4 +1199,5 @@ async def candidates(ctx: ClientContext, user_id: UUID, task_id: str) -> Candida
         reason_required(flow),
         found.field is None,
         until,
+        given.get(task_id, []),
     )

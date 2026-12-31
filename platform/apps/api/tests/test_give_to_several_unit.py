@@ -1,6 +1,7 @@
 """Issue 712: a supervisor gives a step to several people; whoever takes it first has it."""
 
 import asyncio
+import contextlib
 import json
 import uuid
 from collections import Counter
@@ -397,16 +398,154 @@ def test_not_released_to_someone_kept_from_it(monkeypatch: pytest.MonkeyPatch) -
         w.release(MEERA)
 
 
-@pytest.mark.parametrize("fails", ["grant", "add_group", "delete_user"])
-def test_cut_short_as_one_person_gets_it_the_group_it_had_is_still_known(
+def down(w: World, after: int) -> None:
+    """The engine stops after `after` more changes and stays down, so undoing fails too."""
+    left, call = [after], type(w.engine)._call
+
+    def failing(name: str) -> None:
+        if left[0] <= 0:
+            raise RuntimeError(name)
+        left[0] -= 1
+        call(w.engine, name)
+
+    w.engine._call = failing  # type: ignore[method-assign]
+
+
+def up(w: World) -> None:
+    del w.engine._call
+
+
+@pytest.mark.parametrize("after", range(6))
+def test_opened_again_after_a_cut_it_is_as_it_was(
+    monkeypatch: pytest.MonkeyPatch, after: int
+) -> None:
+    """Wherever the engine stopped, and though undoing failed, trying again leaves nobody behind."""
+    w = World(monkeypatch, Engine())
+    w.give(MEERA, DEV)
+    down(w, after)
+    with contextlib.suppress(RuntimeError):
+        w.to_group()
+    up(w)
+    w.to_group()
+    assert w.engine.state == (None, {"finance__L1"}, set(), {})
+
+
+@pytest.mark.parametrize("after", range(8))
+def test_given_to_others_after_a_cut_only_they_have_it(
+    monkeypatch: pytest.MonkeyPatch, after: int
+) -> None:
+    w = World(monkeypatch, Engine())
+    w.give(MEERA, DEV)
+    down(w, after)
+    with contextlib.suppress(RuntimeError):
+        w.give(ASHA, RAVI)
+    up(w)
+    w.give(ASHA, RAVI)
+    assert w.engine.state[:3] == (None, set(), {str(ASHA), str(RAVI)})
+    w.to_group()
+    assert w.engine.state == (None, {"finance__L1"}, set(), {})
+
+
+@pytest.mark.parametrize("after", range(6))
+def test_given_to_one_after_a_cut_it_is_theirs_alone(
+    monkeypatch: pytest.MonkeyPatch, after: int
+) -> None:
+    w = World(monkeypatch, Engine())
+    w.give(MEERA, DEV)
+    down(w, after)
+
+    async def still_down(task: Any) -> None:
+        raise RuntimeError
+
+    with monkeypatch.context() as mp:
+        mp.setattr(w.engine, "restore_holder", still_down)
+        with contextlib.suppress(RuntimeError):
+            w.one(ASHA)
+    up(w)
+    w.one(ASHA)
+    assert w.engine.state == (str(ASHA), {"finance__L1"}, set(), {})
+
+
+def test_given_to_the_one_who_took_it_the_others_are_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    w = World(monkeypatch, Engine())
+    w.give(MEERA, DEV)
+    w.take(MEERA)
+    w.told.clear()
+    w.one(MEERA)
+    assert "step_reassigned" not in [kind for kind, _ in w.told]  # she didn't lose it
+    w.release(MEERA)
+    assert w.engine.state == (None, {"finance__L1"}, set(), {})
+
+
+@pytest.mark.parametrize("fails", ["grant", "add_group", "delete_user", "hand"])
+def test_an_admin_giving_it_that_fails_leaves_it_with_the_chosen(
     monkeypatch: pytest.MonkeyPatch, fails: str
 ) -> None:
     w = World(monkeypatch, Engine())
     w.give(MEERA, DEV)
+    before = w.engine.state
     w.engine.fails = fails
     with pytest.raises(RuntimeError):
-        asyncio.run(handovers.given_to_one(w.ctx, STEP))
-    assert json.loads(w.engine.noted[handovers.GIVEN])["groupId"] == ["finance__L1"]
+        asyncio.run(handovers.hand_to_one(w.ctx, STEP, str(ASHA)))
+    assert w.engine.state == before
+    asyncio.run(handovers.hand_to_one(w.ctx, STEP, str(ASHA)))
+    assert w.engine.state == (str(ASHA), {"finance__L1"}, set(), {})
+
+
+def test_not_released_to_one_who_decided_another_of_its_approvals(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    w = World(monkeypatch, Engine())
+    w.give(MEERA, DEV)
+    w.take(MEERA)
+    w.barred = {MEERA}
+
+    async def decided(*_: Any) -> Any:
+        return Counter({DEV: 1})
+
+    monkeypatch.setattr(tasks, "_deciders", decided)
+    w.release(MEERA)
+    assert w.engine.state == (None, {"finance__L1"}, set(), {})
+
+
+def test_a_group_escalated_to_meanwhile_keeps_it_past_a_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    w = World(monkeypatch, Engine())
+    w.give(MEERA, DEV)
+    w.engine.groups.add("finance__L2")
+    w.engine.local[STEP, GRANT] = handovers.grant_of(["finance__L2"], w.engine.noted[GRANT])
+    w.to_group()
+    assert w.engine.state[1:] == ({"finance__L1", "finance__L2"}, set(), {GRANT: ",finance__L2,"})
+
+
+@pytest.mark.parametrize(
+    ("levels", "live", "noted"),
+    [
+        ({("finance", 1): ("money", 1), ("finance", 2): ("money", 2)}, "money__L2", "money__L1"),
+        ({("finance", 1): ("finance", 2), ("finance", 2): ("finance", 3)}, "finance__L3",
+         "finance__L2"),
+    ],
+)  # fmt: skip
+def test_an_org_change_moves_who_has_it_and_who_had_it_apart(
+    monkeypatch: pytest.MonkeyPatch, levels: Any, live: str, noted: str
+) -> None:
+    """A deadline had added L2 meanwhile: L1, who had it before, doesn't get it back."""
+    add, remove = org_moves.plan_task({"finance__L2"}, levels)
+    for plan, more in zip((add, remove), org_moves.plan_task({"finance__L1"}, levels), strict=True):
+        plan += [org_moves.NOTED + g for g in more]
+    w = World(monkeypatch, Engine())
+    w.give(MEERA, DEV)
+    w.engine.groups.add("finance__L2")
+    for _ in range(2):
+        asyncio.run(org_moves.move_task(w.ctx, STEP, add, remove))
+        assert w.engine.groups == {live}
+        assert json.loads(w.engine.noted[handovers.GIVEN])["groupId"] == [noted]
+    # opened to its group between the plan and the move
+    assert org_moves.after_plan({"finance__L1", "finance__L2"}, None, add, remove) == (
+        {live, noted},
+        None,
+    )
 
 
 @pytest.mark.parametrize("how", ["from_field", "people_from_field"])
