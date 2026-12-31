@@ -720,6 +720,11 @@ test("the owner sees the client's token limit coming at 80%, and goes on past it
   done(996);
   await goOn();
   await waitFor(() => expect(sent[4]).toEqual({ text: "Go on.", go_on: true }));
+  // the limit on one message's calls: going on allows no more of the client's tokens
+  turn.send("error", { message: "Many calls.", go_on: false, answered: true });
+  done(996);
+  await goOn();
+  await waitFor(() => expect(sent[5]).toEqual({ text: "Go on.", go_on: false }));
   expect(calls.filter((c) => c === `POST ${AGENT}`)).toHaveLength(1);
 });
 

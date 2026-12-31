@@ -135,10 +135,30 @@ class FakeStream:
         return self.message
 
 
+def check(request: Doc) -> None:
+    """Fails, as the API does, on a tool search without its result, or a result without its
+    search. The result may come in the next reply (the turn paused at the search, or one of our
+    tools was called beside it), but not after the owner has spoken."""
+    waiting: set[str] = set()
+    for m in request["messages"]:
+        if m["role"] != "assistant":
+            spoken = m["role"] == "system" or any(b["type"] == "text" for b in m["content"])
+            assert not (spoken and waiting), "a tool search without its result"
+            continue
+        before = set(waiting)
+        for b in m["content"]:
+            if b["type"] == "server_tool_use":
+                waiting.add(b["id"])
+            elif b["type"] == "tool_search_tool_result":
+                assert b["tool_use_id"] in waiting, "a tool search result without its search"
+                waiting.remove(b["tool_use_id"])
+        assert not before & waiting, "a tool search without its result"
+
+
 class Fake:
     """`AsyncAnthropic` as the loop calls it. Each reply is a response body, a function of the
     request giving one, an exception the stream raises before anything, or a body and the
-    exception it is cut by; every request is kept."""
+    exception it is cut by; every request is checked (`check`) and kept."""
 
     def __init__(self, *replies: Reply) -> None:
         self.replies = list(replies)
@@ -146,6 +166,7 @@ class Fake:
         self.beta = SimpleNamespace(messages=SimpleNamespace(stream=self.stream))
 
     def stream(self, **params: Any) -> FakeStream:
+        check(params)
         self.requests.append(copy.deepcopy(params))
         found = self.replies.pop(0)
         if isinstance(found, Exception):
@@ -583,20 +604,21 @@ def test_chats_running_together_share_what_is_left_of_the_clients_limit(
     monkeypatch.setenv("AGENT_MAX_TOKENS_PER_CLIENT", str(loop.MAX_TOKENS + 4000))
     monkeypatch.setattr(loop, "_size", lambda _request: 2000)
     down = api_error(anthropic.BadRequestError, 400, "invalid_request_error", "down")
-    fake = Fake(down, reply(text("Hello.")))
+    long = reply(*[text("Hel")] * 20)  # still running when the other turn asks for its call
+    fake = Fake((long, down), reply(text("Hello.")))
 
     async def both() -> list[list[str]]:
         async def one() -> list[str]:
             cid = new(chats)
             conversation = await loop.load(held.ctx, cid, OWNER)
             turn = loop.turn(fake, held.ctx, OWNER, conversation, "Hi")
-            return [(d.get("message", n) if n == "error" else n) async for n, d in turn]
+            return [d["message"] async for n, d in turn if n == "error"]
 
         return list(await asyncio.gather(one(), one()))
 
     first, second = asyncio.run(both())
     assert len(fake.requests) == 1
-    assert loop.OVER_BUDGET in second and loop.OVER_BUDGET not in first
+    assert second == [loop.OVER_BUDGET] and first != second
     # the call that failed holds nothing back
     assert names(run(fake, held, new(chats), "Hello?")) == ["text_delta", "done"]
 
@@ -649,18 +671,69 @@ def test_after_a_fallback_mid_reply_only_the_serving_models_tool_calls_run(
     events = run(fake, held, cid, "What does legal licensing ask for?")
     assert [d for n, d in events if n == "tool_call"] == [{"name": "get_task"}]
     assert held.log == []
-    # sent back: the declined model's text only, then everything after the switch but its marker
-    assert fake.requests[1]["messages"][2]["content"] == [text("Let me"), then, served]
+    # sent back: the declined model's text only, then the switch and everything after it
+    sent = fake.requests[1]["messages"][2]["content"]
+    assert [b["type"] for b in sent] == ["text", "fallback", "thinking", "tool_use"]
+    assert (sent[0], sent[2:]) == (text("Let me"), [then, served])
     # and the conversation goes on
     assert names(run(fake, held, cid, "Anything else?")) == ["text_delta", "done"]
     assert len(fake.requests) == 3
 
 
-def test_a_reply_cut_at_max_tokens_runs_no_tool_and_an_empty_one_isnt_replayed(
+def test_a_tool_searchs_result_survives_a_fallback_later_in_the_reply(
     held: SimpleNamespace,  # noqa: F811
     chats: dict[uuid.UUID, Doc],
 ) -> None:
-    cut = reply(tool_use("add_field", ARGS["add_field"]), stop="max_tokens")
+    def search(n: int) -> Doc:
+        return {"type": "server_tool_use", "id": f"srvtoolu_{n}", "name": loop.SEARCH["name"],
+                "input": {"pattern": "get_task"}}  # fmt: skip
+
+    def found(n: int) -> Doc:
+        return {"type": "tool_search_tool_result", "tool_use_id": f"srvtoolu_{n}",
+                "content": {"type": "tool_search_tool_search_result", "tool_references": [
+                    {"type": "tool_reference", "tool_name": "get_task"}]}}  # fmt: skip
+
+    read = tool_use("get_overview", {})
+    fake = Fake(
+        reply(search(1), read, stop="tool_use"),  # called beside ours, it runs with the next call
+        reply(found(1), search(2), found(2), search(3), FALLBACK, read, stop="tool_use"),
+        reply(text("Done.")),
+    )
+    assert names(run(fake, held, new(chats), "What is there?"))[-1] == "done"
+    [_, sent] = [m["content"] for m in fake.requests[2]["messages"] if m["role"] == "assistant"]
+    # each with its other half; a search the refusal cut off goes
+    assert [b.get("id") or b.get("tool_use_id") or b["type"] for b in sent] == [
+        "srvtoolu_1",
+        "srvtoolu_2",
+        "srvtoolu_2",
+        "fallback",
+        read["id"],
+    ]
+
+
+def test_a_turn_stops_after_so_many_calls_until_the_owner_goes_on(
+    held: SimpleNamespace,  # noqa: F811
+    chats: dict[uuid.UUID, Doc],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(loop, "MAX_CALLS", 3)
+    read = reply(tool_use("get_overview", {}), stop="tool_use")
+    fake, cid = Fake(read, read, read, reply(text("Done."))), new(chats)
+    events = run(fake, held, cid, "Show me the draft")
+    assert len(fake.requests) == 3
+    # `go_on` false: going on needs no more of the client's tokens
+    stopped = {"message": loop.MANY_CALLS, "go_on": False, "answered": True}
+    assert events[3:-1] == [("error", stopped)]
+    assert names(run(fake, held, cid, "Go on.")) == ["text_delta", "done"]
+
+
+@pytest.mark.parametrize("stop", ["max_tokens", "model_context_window_exceeded"])
+def test_a_reply_cut_short_runs_no_tool_and_an_empty_one_isnt_replayed(
+    stop: str,
+    held: SimpleNamespace,  # noqa: F811
+    chats: dict[uuid.UUID, Doc],
+) -> None:
+    cut = reply(tool_use("add_field", ARGS["add_field"]), stop=stop)
     fake, cid = Fake(cut, reply(), reply(text("Hi."))), new(chats)
     events = run(fake, held, cid, "Add a GST number")
     assert names(events) == ["error", "done"] and "cut off" in events[0][1]["message"]
@@ -675,9 +748,7 @@ def test_a_reply_cut_at_max_tokens_runs_no_tool_and_an_empty_one_isnt_replayed(
 def test_a_call_that_doesnt_finish_still_counts_and_a_retry_drops_its_text(
     held: SimpleNamespace,  # noqa: F811
     chats: dict[uuid.UUID, Doc],
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(loop, "_size", lambda _request: 2000)
     bad_json = ValueError("Unable to parse tool parameter JSON from model")
     down = anthropic.APIConnectionError(request=REQUEST)
     fake, cid = Fake((reply(text("Let me add")), bad_json), reply(text("Hi.")), down), new(chats)
@@ -688,8 +759,8 @@ def test_a_call_that_doesnt_finish_still_counts_and_a_retry_drops_its_text(
         ("text_delta", {"text": "Hi."}),
     ]
     assert names(run(fake, held, cid, "Hi again")) == ["error", "done"]  # the API is down
-    # each call is stored with its usage, in order, content None for one that didn't finish: as
-    # streamed until the reply couldn't be read, or as sized when nothing came back
+    # each call is stored with its usage, in order, content None for one that didn't finish; one
+    # that never started used nothing
     rows = chats[cid]["rows"]
     assert [(r["role"], r["content"] is None) for r in rows] == [
         ("user", False),
@@ -698,9 +769,8 @@ def test_a_call_that_doesnt_finish_still_counts_and_a_retry_drops_its_text(
         ("assistant", False),
         ("user", False),
         ("system", False),
-        ("assistant", True),
     ]
-    assert [loop._fresh(r["usage"]) for r in rows if r["content"] is None] == [1500, 2000]
+    assert [loop._fresh(r["usage"]) for r in rows if r["content"] is None] == [1500]
     assert events[-1][1]["usage"]["output_tokens"] == 600  # both calls of the turn
     three = Fake(bad_json, bad_json, bad_json)
     assert names(run(three, held, new(chats), "Hi")) == ["retry", "retry", "error", "done"]

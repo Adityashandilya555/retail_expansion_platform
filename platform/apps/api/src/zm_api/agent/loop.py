@@ -16,9 +16,9 @@ effort is set per conversation (`high` to configure a client, `medium` for edits
 History lives in the client's vault, insert-only (0009): replies go back unchanged, thinking
 blocks too, since Opus 5.5 checks that earlier turns weren't edited. A reply is stored with the
 messages it answers and, when it called tools, with their results, so the stored history always
-replays. A call that stops (refusal, max_tokens), answers nothing or doesn't finish (an unreadable
-reply asked again, an API error, the console going away, mid-reply or while its tools run) keeps
-only its usage (with why it stopped, if it did), and the rest of its turn is dropped. The turn's
+replays. A call that stops (refusal, max_tokens, a full context), answers nothing or doesn't
+finish (an unreadable reply asked again, an API error, the console going away, mid-reply or
+while its tools run) keeps only its usage (with why it stopped, if it did), and the rest of its turn is dropped. The turn's
 message is stored when it starts, so the dock reads it back however the turn ends, but one that
 no stored reply answers isn't sent again (a refused request would be refused again). The console
 lists an owner's conversations and reads one back as its dock shows it (#41), with whether a
@@ -29,7 +29,8 @@ sends only the latest turns and goes on from the draft (`_history`). What stops 
 cost, AGENT_MAX_TOKENS_PER_CLIENT, over all of a client's conversations: what each call read fresh
 or wrote (input, cache writes, output; cache reads, at a twentieth of the price, don't count). A
 call that could pass it if its reply ran to MAX_TOKENS isn't made until the owner says go on,
-which allows as much again, once. Turns running together share what is left (`_Tab`).
+which allows as much again, once. Turns running together share what is left (`_Tab`). A turn
+also stops after MAX_CALLS calls and asks.
 
 A conversation is its owner's alone (another owner gets the same 404 as for a missing one).
 One turn runs at a time per conversation: the
@@ -46,6 +47,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from functools import cache
+from itertools import count
 from pathlib import Path
 from typing import Annotated, Any, Literal, get_args
 from uuid import UUID
@@ -75,6 +77,7 @@ Mode = Literal["configure", "edit"]
 EFFORT: dict[str, str] = {"configure": "high", "edit": "medium"}
 BETAS = ["server-side-fallback-2026-07-01"]
 MAX_TOKENS = 64_000  # per call: the reply and its thinking
+MAX_CALLS = 50  # per turn: a setup part takes a few, so more is likely a model going in circles
 JSON_RETRIES = 2
 USAGE = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
 NO_CONVERSATION = "No such conversation"
@@ -87,19 +90,27 @@ OVER_BUDGET = (
     "The assistant has used the tokens set aside for this client. The draft keeps every change;"
     " go on here if you want to allow as many again."
 )
+MANY_CALLS = (
+    f"The assistant has worked through {MAX_CALLS} steps on this message and stopped to check with"
+    " you. The draft keeps every change; go on if it should continue."
+)
 CORE = {"next_steps", "set_brief", "apply_batch", "get_overview", "undo_change"}
 SEARCH = {"type": "tool_search_tool_regex_20251119", "name": "tool_search_tool_regex"}
 FIND_TOOLS = """## Finding tools
 
 Only the tools used most are loaded. Find every other tool named here with tool search before you
-first use it, by name and several at once: `add_stage|add_field|arrange_form`, with a `limit` when
-you name more than five. Do the same for a tool you put inside `apply_batch`, so that you know its
-arguments."""
+first use it, by name and several at once: `add_stage|add_field|arrange_form`. Always pass a
+`limit` of 20, as the search also matches tools that only mention a name. A pattern can have at most
+200 characters: use several searches for more. Do the same for a tool you put inside `apply_batch`,
+so that you know its arguments. Tools you found earlier may no longer be loaded: search for them
+again before you use them."""
 HISTORY = 150_000
-"""Tokens of a prompt past which the next turn leaves the earlier ones out. More than the rules,
-every tool found (about 115,000 together) and KEEP, so what is kept doesn't pass it at once."""
+"""Tokens of a prompt past which the next turn leaves the earlier ones out. More than twice the
+rules, the CORE tools and KEEP (about 60,000 at CHARS), so what is kept doesn't pass it at once."""
 KEEP = 60_000  # characters of the latest turns that stay then; the last answered one always does
-CHARS = 3  # characters a token, to size a call before it is made: a low guess, so it stops early
+CHARS = 2
+"""Characters a token, to size a call before it is made. A low guess, so it stops early: the model's
+page gives 2.5 for ordinary text, and JSON may take more tokens."""
 LEFT_OUT = (
     "to keep the chat short, earlier turns are no longer shown. What was saved is in the draft:"
     " read next_steps (a setup) or get_overview before you go on. If the owner refers to"
@@ -208,7 +219,7 @@ def _state(
     only its id and summary (its payload can run to hundreds of KB, and every turn's state stays
     in the history); once the owner decided it (`status` no longer open), it says so instead. What
     the model read or was told counts from `since` on, where the history it is sent begins
-    (`_history`); the turn that leaves earlier ones out says so."""
+    (`_history`); when that leaves earlier turns out, each turn says so until a reply is stored."""
     o = tools.overview(doc)
     seen = rows[since:]
     read = _last_read(seen)
@@ -227,7 +238,7 @@ def _state(
         "fields": len(o["fields"]),
         "forms": len(o["forms"]),
     }
-    if since and cut == len(rows):
+    if since and not any(r["role"] == "assistant" and r["content"] for r in rows[cut:]):
         brief["earlier_turns"] = LEFT_OUT
     said = f"Draft state: {json.dumps(brief)}"
     if request is not None and status not in cr_review.OPEN:
@@ -578,13 +589,18 @@ def _fresh(usage: Doc) -> int:
 
 def _echo(content: list[Any]) -> list[Doc]:
     """A reply as the next call sends it back: unchanged, except after a fallback mid-reply, where
-    the declined model's thinking and tool calls before the last `fallback` block go (its text
-    stays), as the API asks. The `fallback` blocks go too: the API ignores them ("keep or drop"),
-    and `count_tokens`, which doesn't take the fallback beta, needn't know them."""
+    the declined model's thinking, our tools' calls and searches without a result before the last
+    `fallback` block go, as the API asks. The rest, `fallback` blocks included, stays in place."""
     blocks = [b.to_dict(mode="json") for b in content]
     cut = max((i for i, b in enumerate(blocks) if b["type"] == "fallback"), default=0)
-    kept = [b for b in blocks[:cut] if b["type"] == "text"] + blocks[cut:]
-    return [b for b in kept if b["type"] != "fallback"]
+    ran = {b["tool_use_id"] for b in blocks if b["type"] == "tool_search_tool_result"}
+    stay = ("text", "fallback", "tool_search_tool_result")
+    before = [
+        b
+        for b in blocks[:cut]
+        if b["type"] in stay or (b["type"] == "server_tool_use" and b["id"] in ran)
+    ]
+    return before + blocks[cut:]
 
 
 async def _run(
@@ -621,8 +637,9 @@ async def turn(
     """One turn: `said`, then calls and tool runs until the model is done, as events
     `text_delta {text}`, `retry {}` (drop the text this call streamed so far: it is asked again),
     `tool_call {name}`, `change {change_id, summary}`, `refusal {category}`, `error {message}`
-    (at the client's limit with `go_on: true`, which `go_on` passes once, and `answered`: whether
-    a reply was stored, without which no later call sends `said`), always ending with
+    (where the owner may go on, also `go_on`: what the next message's `go_on` must be, true at the
+    client's limit, which that passes once, and false after MAX_CALLS calls; and `answered`:
+    whether a reply was stored, without which no later call sends `said`), always ending with
     `done {usage, budget}` (the turn's sums, and what the client used of its limit). `client` is
     an `anthropic.AsyncAnthropic`."""
     opening = [{"role": "user", "content": [{"type": "text", "text": said}]}, conversation.state]
@@ -649,9 +666,18 @@ async def turn(
             tab.held[me] -= sum(_fresh(r["usage"]) for r in rows if r.get("usage"))
         conversation.rows.extend(rows)
 
+    def stop(message: str, go_on: bool) -> Event:
+        """An error the owner may go on from."""
+        turn_rows = conversation.rows[begins:]
+        answered = any(r["role"] == "assistant" and r["content"] is not None for r in turn_rows)
+        return "error", {"message": message, "go_on": go_on, "answered": answered}
+
     try:
         await save(opening)  # the dock reads it back however the turn ends
-        while True:
+        for calls in count():
+            if calls == MAX_CALLS:
+                yield stop(MANY_CALLS, False)
+                break
             request = {
                 "model": model,
                 "system": system(),
@@ -673,11 +699,7 @@ async def turn(
                 if fits := needs <= limit:
                     tab.held[me] += most
             if not fits:
-                answered = any(
-                    r["role"] == "assistant" and r["content"] is not None
-                    for r in conversation.rows[begins:]
-                )
-                yield "error", {"message": OVER_BUDGET, "go_on": True, "answered": answered}
+                yield stop(OVER_BUDGET, True)
                 break
             reply = None
             for attempt in range(1 + JSON_RETRIES):
@@ -703,12 +725,10 @@ async def turn(
                 except ValueError:  # a tool input the SDK couldn't parse at all: ask again
                     log.warning("agent reply unparseable", extra={"client": ctx.client.slug})
                 finally:
-                    if reply is None:  # it read and wrote all the same: its usage is stored
-                        cut = (
-                            stream.current_message_snapshot.usage.to_dict(mode="json")
-                            if started
-                            else dict.fromkeys(USAGE, 0) | {"input_tokens": size}
-                        )
+                    # it read and wrote all the same: its usage is stored. A call that never
+                    # started (no connection, a 429, a 529) used nothing
+                    if reply is None and started:
+                        cut = stream.current_message_snapshot.usage.to_dict(mode="json")
                         unsaved.append({"role": "assistant", "content": None, "usage": tally(cut)})
             if reply is None:
                 yield "error", {"message": "The model's replies couldn't be read. Try again."}
@@ -723,13 +743,15 @@ async def turn(
 
             content = _echo(reply.content)
             # nothing of it is applied; an empty reply can't be sent back either
-            if reply.stop_reason in ("refusal", "max_tokens") or not content:
+            cut_short = reply.stop_reason in ("max_tokens", "model_context_window_exceeded")
+            empty = all(b["type"] == "fallback" for b in content)
+            if reply.stop_reason == "refusal" or cut_short or empty:
                 details = reply.stop_details
                 category = details.category if details else None
                 # why it stopped stays with its usage, so the dock can show a refusal again (#41)
-                stop = {"stop_reason": reply.stop_reason, "category": category}
-                await save([{"role": "assistant", "content": None, "usage": usage | stop}])
-                if reply.stop_reason == "max_tokens":
+                why = {"stop_reason": reply.stop_reason, "category": category}
+                await save([{"role": "assistant", "content": None, "usage": usage | why}])
+                if cut_short:
                     yield "error", {"message": CUT_OFF}
                 elif reply.stop_reason == "refusal":
                     yield "refusal", {"category": category}

@@ -75,8 +75,8 @@ function inWords({ op, path, value }: Op): string {
   return `${DID[String(op)] ?? "Changed"} ${where || "the whole draft"}${typeof what === "string" || typeof what === "number" || typeof what === "boolean" ? `: ${what}${unit}` : ""}`;
 }
 
-/** `onResend` sends an unanswered message again; null while a turn runs. `onGoOn` goes on past the
- * client's limit; null but on the last entry. */
+/** `onResend` sends an unanswered message again; null while a turn runs. `onGoOn` goes on past a
+ * limit; null but on the last entry. */
 function Line({
   entry,
   onOpen,
@@ -135,8 +135,8 @@ function Line({
       );
     case "error":
       return (
-        <Notice tone={entry.go_on ? "warning" : "error"} title={entry.message}>
-          {entry.go_on && onGoOn && (
+        <Notice tone={entry.go_on === undefined ? "error" : "warning"} title={entry.message}>
+          {entry.go_on !== undefined && onGoOn && (
             <Button mt="sm" variant="default" onClick={onGoOn}>
               Go on
             </Button>
@@ -318,11 +318,12 @@ export function Dock({
     }
   }
 
-  /** Past the client's limit: the message again if no reply to it was saved (the agent won't see it), else the rest of its turn. */
+  /** Past a limit: the message again if no reply to it was saved (the agent won't see it), else the rest of its turn. */
   const goOn = () => {
     const stopped = chat.entries.at(-1);
+    if (stopped?.kind !== "error") return;
     const asked = chat.entries.findLast((e) => e.kind === "owner");
-    void send(asked && stopped?.kind === "error" && !stopped.answered ? asked.text : "Go on.", true);
+    void send(asked && !stopped.answered ? asked.text : "Go on.", stopped.go_on);
   };
 
   const undone = new Set((changes.data ?? []).flatMap((c) => (c.undoes === null ? [] : [c.undoes])));

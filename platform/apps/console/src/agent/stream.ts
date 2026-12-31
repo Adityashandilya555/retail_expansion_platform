@@ -19,7 +19,7 @@ export type AgentEvent =
   | { event: "tool_call"; data: { name: string } }
   | { event: "change"; data: { change_id: number; summary: string } }
   | { event: "refusal"; data: { category: string | null } }
-  | { event: "error"; data: { message: string; go_on?: boolean; answered?: boolean } } // go_on: the client's limit, which the owner may pass; answered: a reply was saved, so the agent will see the message
+  | { event: "error"; data: { message: string; go_on?: boolean; answered?: boolean } } // go_on: the owner may go on, and the next message's go_on (true: past the client's limit); answered: a reply was saved, so the agent will see the message
   | { event: "done"; data: { usage: Usage; budget?: Budget } }; // always the last: the turn's sums
 
 /** `open`: the last entry is the text the current call is still streaming, which `retry` drops. */

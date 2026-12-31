@@ -19,17 +19,20 @@ from .test_loop import (  # noqa: F401 (chats: the conversation store fixture)
     FakeStream,
     api_error,
     chats,
+    check,
     new,
     reply,
     run,
+    state,
     text,
     tool_use,
 )
 from .test_tools import held  # noqa: F401 (the draft in memory: the matrix-retail template)
 
 Doc = dict[str, Any]
-CHARS = 3
-"""Characters a token. A low guess (English is nearer 4): what fits here fits in reality."""
+CHARS = 2
+"""Characters a token. A low guess (the model's page gives 2.5 for ordinary text; JSON may take
+more tokens): what fits here should fit in reality."""
 FOUND = "get_task"  # a tool the pretend model finds with tool search
 
 
@@ -67,6 +70,7 @@ class Model(Fake):
 
     def stream(self, **request: Any) -> FakeStream:
         self.requests.append(request)
+        check(request)
         messages = request["messages"]
         searched = f'"tool_name": "{FOUND}"' in dumped(messages)
         tools = [t for t in request["tools"] if searched and t["name"] == FOUND]
@@ -104,7 +108,7 @@ class Model(Fake):
     def answer(self, content: list[Doc], stop: str, usage: Doc) -> FakeStream:
         self.replies = [reply(*content, stop=stop, usage=usage)]
         self.requests.append({})  # Fake.stream keeps the request; it is kept already
-        found = super().stream()
+        found = super().stream(messages=[])
         del self.requests[-2:]
         return found
 
@@ -143,7 +147,7 @@ def test_a_setup_of_60_messages_reaches_the_end_with_the_default_settings(
 
 def test_a_call_sends_at_most_40000_tokens_before_the_owners_words() -> None:
     fixed = len(dumped([loop.system(), loaded({"tools": loop.tool_list()})]))
-    assert fixed / 2 <= 40_000  # at 2 characters a token, far under what English takes
+    assert fixed / CHARS <= 40_000
 
 
 def turns(*replies: Doc | None, prompt: int = 1000, **sent: int) -> list[Doc]:
@@ -190,6 +194,29 @@ def test_a_long_chat_goes_on_with_its_latest_turns_whole_but_for_their_thinking(
     assert loop._history(turns(small, small)) == (0, 6)
 
 
+@pytest.mark.parametrize("started", [True, False])
+def test_the_agent_hears_of_turns_left_out_though_the_turn_that_left_them_failed(
+    client: SimpleNamespace,
+    chats: dict[uuid.UUID, Doc],  # noqa: F811
+    started: bool,
+) -> None:
+    big = {"input_tokens": loop.HISTORY + 1}
+    down = api_error(anthropic.InternalServerError, 529, "overloaded_error", "Overloaded")
+    fake = Fake(
+        reply(text("x" * loop.KEEP), usage=big),
+        reply(text("ok"), usage=big),
+        (reply(text("Let")), down) if started else down,
+        reply(text("Hi.")),
+        reply(text("Yes.")),
+    )
+    cid = new(chats)
+    for n in range(5):
+        run(fake, client, cid, f"Message {n}")
+    noted = ["earlier_turns" in state(r) for r in fake.requests]
+    assert noted == [False, False, True, True, False]  # told until a reply is stored, then once
+    assert ["Message 0" in dumped(r["messages"]) for r in fake.requests[2:]] == [False] * 3
+
+
 def test_a_prompts_size_is_its_last_round_not_the_sum_of_a_tool_searchs_rounds() -> None:
     one = {"type": "message", "input_tokens": 10, "cache_read_input_tokens": 900,
            "cache_creation_input_tokens": 90, "output_tokens": 5}  # fmt: skip
@@ -205,19 +232,25 @@ def test_a_paused_tool_search_goes_on_and_one_that_never_ran_isnt_sent_again(
         return {"type": "server_tool_use", "id": f"srvtoolu_{n}", "name": loop.SEARCH["name"],
                 "input": {"pattern": "add_stage"}}  # fmt: skip
 
+    def none(n: int) -> Doc:
+        nothing = {"type": "tool_search_tool_search_result", "tool_references": []}
+        return {"type": "tool_search_tool_result", "tool_use_id": f"srvtoolu_{n}",
+                "content": nothing}  # fmt: skip
+
     fake = Fake(
         reply(search(1), stop="pause_turn"),
         # called beside one of ours, a search runs with the next call, which here never comes
-        reply(search(2), tool_use("get_overview", {}), stop="tool_use"),
+        reply(none(1), search(2), tool_use("get_overview", {}), stop="tool_use"),
         api_error(anthropic.BadRequestError, 400, "invalid_request_error", "down"),
         reply(text("Hello.")),
     )
     cid = new(chats)
     run(fake, client, cid, "Add a stage")
     kinds = [[b["type"] for b in m["content"]] for m in fake.requests[2]["messages"][2:]]
-    assert kinds == [["server_tool_use"], ["server_tool_use", "tool_use"], ["tool_result"]]
+    beside = ["tool_search_tool_result", "server_tool_use", "tool_use"]
+    assert kinds == [["server_tool_use"], beside, ["tool_result"]]
     run(fake, client, cid, "Hello?")
-    assert "server_tool_use" not in dumped(fake.requests[3]["messages"])
+    assert "srvtoolu_2" not in dumped(fake.requests[3]["messages"])
 
 
 def test_thinking_after_a_search_that_is_left_out_goes_with_it() -> None:
