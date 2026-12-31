@@ -39,14 +39,16 @@ owner always may, through the console.
 """
 
 import logging
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, StringConstraints
 from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from zm_api import (
     cases,
@@ -76,7 +78,9 @@ from zm_compiler.compile import (
 )
 from zm_schema import flat_stages
 from zm_schema.blocks import tasks_in, waiting_steps
+from zm_schema.groups import did_var
 from zm_schema.models import after_keys, gated
+from zm_schema.rules import doers_read, person_inputs, person_var
 
 _log = logging.getLogger(__name__)
 
@@ -1203,16 +1207,70 @@ async def _reopen(ctx: ClientContext, case: tasks.Case, found: Plan) -> str:
     return new
 
 
+async def _unsent(
+    conn: AsyncConnection,
+    case: tasks.Case,
+    workflow: Mapping[str, Any],
+    names: set[str],
+    since: datetime | None,
+) -> set[str]:
+    """Those of the routing variables `names` whose latest answer was saved on a release that didn't
+    read them (#687), so the engine never got it. The groups of a person, and who did a step, only
+    when saved from `since` on: a case keeps those it had then (issues 493, 498)."""
+    counts, fields = tasks.count_names(workflow), workflow.get("fields", {})
+    of = {n: n.rpartition("_")[0] if n in counts else n for n in names}
+    of = {n: k for n, k in of.items() if k in fields}
+    kept = {person_var(k): k for k in person_inputs(workflow)}
+    steps = {did_var(t): t for t in doers_read(workflow)}
+    rows = await conn.execute(
+        text(
+            "(select distinct on (field) 'field' as kind, field as key, release_version, at"
+            " from app.case_values where case_id = :c and field = any(:f)"
+            " order by field, at desc, id desc)"
+            " union all (select distinct on (task_def_key) 'step', task_def_key, release_version,"
+            " created_at from app.submissions where case_id = :c and task_def_key = any(:t)"
+            " and status = 'committed' order by task_def_key, created_at desc, id desc)"
+        ),
+        {"c": case.id, "f": sorted({*of.values(), *kept.values()}), "t": sorted(steps.values())},
+    )
+    last = {(r.kind, r.key): r for r in rows}
+    versions = sorted({r.release_version for r in last.values()})
+    if not versions:
+        return set()
+    workflows = await tasks._workflows(conn, versions)
+    found = await conn.execute(
+        text("select version, routing_vars from app.releases where version = any(:v)"),
+        {"v": versions},
+    )
+    reads = {
+        r.version: tasks.flow_routing_names(r.routing_vars, flow)
+        if (flow := tasks._flow(workflows[r.version], case.flow))
+        else set()
+        for r in found
+    }
+
+    def unread(name: str, kind: str, key: str, since: datetime | None = None) -> bool:
+        r = last.get((kind, key))
+        if r is None or (since is not None and r.at < since):
+            return False
+        return name not in reads[r.release_version]
+
+    out = {n for n, k in of.items() if unread(n, "field", k)}
+    if since is not None:
+        out |= {n for n, k in kept.items() if unread(n, "field", k, since)}
+        out |= {n for n, t in steps.items() if unread(n, "step", t, since)}
+    return out & names
+
+
 async def _seed(
-    ctx: ClientContext, case: tasks.Case, root: str, unsent: Collection[str] = ()
+    ctx: ClientContext, case: tasks.Case, root: str, since: datetime | None = None
 ) -> tuple[set[str], set[str]]:
     """Give the case, reopened or on its way to `case.release_version` (#687), what one started on
     that release has: each routing variable (`tasks.flow_routing_names`), or a rule reading one
     that no form filled fails to resolve. Its main instance first, as a stage starting meanwhile
     copies that one's, then the others running; each only those it lacks: the answer the case has,
-    else empty. `unsent`: those the case's last release didn't read, so an answer saved there never
-    reached the engine: that one replaces what the instance holds. Returns the variables, and the
-    instances that have them all now."""
+    else empty. An answer the engine never got (`_unsent`), a cleared one too, replaces what the
+    instance holds. Returns the variables, and the instances that have them all now."""
     async with ctx.db.connect() as conn:
         workflow = (await tasks._workflows(conn, [case.release_version]))[case.release_version]
         routing = (
@@ -1226,7 +1284,8 @@ async def _seed(
         return set(), set()
     async with ctx.db.connect() as conn:  # issue 218: a for-each's count, from its field
         counts = (await tasks.case_counts(conn, [case.id], workflow))[case.id]
-    names = tasks.flow_routing_names(routing, flow) | set(counts)
+        names = tasks.flow_routing_names(routing, flow) | set(counts)
+        unsent = await _unsent(conn, case, workflow, names, since)
     saved: dict[str, Any] | None = None
     seen: set[str] = set()
 
@@ -1234,15 +1293,13 @@ async def _seed(
         nonlocal saved
         held = await ctx.operaton.values(instance)
         lacks = names - held.keys()
-        if lacks or names & set(unsent):
+        if lacks or unsent:
             if saved is None:
                 answers = names - counts.keys()
                 saved = counts | await one_value.current(
                     ctx, case.id, case.release_version, answers
                 )
-            late = {
-                k for k in names & set(unsent) if saved[k] is not None and held.get(k) != saved[k]
-            }
+            late = {k for k in unsent if held.get(k) != saved[k]}
             if lacks | late:
                 await ctx.operaton.set_variables(instance, {k: saved[k] for k in lacks | late})
         seen.add(instance)

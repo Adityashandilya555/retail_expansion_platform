@@ -3,6 +3,7 @@
 import asyncio
 import uuid
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -595,11 +596,16 @@ def seeds(
         return [{"id": i} for i in held]
 
     monkeypatch.setattr(tasks, "latest_values", saved)
+
+    async def not_sent(*_: Any) -> set[str]:
+        return set(unsent)
+
     monkeypatch.setattr(tasks, "flow_routing_names", lambda *_: {"lic_fssai", "lic_trade"})
+    monkeypatch.setattr(repair, "_unsent", not_sent)
     engine = Engine()
     monkeypatch.setattr(engine, "values", values)
     monkeypatch.setattr(engine, "find_instances", running)
-    names, seen = run(repair._seed(ctx(engine), CASE, "main", unsent))
+    names, seen = run(repair._seed(ctx(engine), CASE, "main"))
     assert names == {"lic_fssai", "lic_trade"} and seen == {i for i in held if held[i] is not None}
     calls = [c for c in engine.calls if c[0] == "vars"]
     assert [c[1] for c in calls] == sorted((c[1] for c in calls), key=list(held).index)
@@ -631,6 +637,52 @@ def test_an_answer_the_old_release_never_sent_replaces_the_empty_one(
     # nothing to send: no write, which would open a watch's step again
     same = {"main": {"lic_fssai": "yes", "lic_trade": None}}
     assert seeds(monkeypatch, same, answers, ("lic_fssai",)) == {}
+    # cleared since: the rules don't go on reading the old one
+    cleared = {"lic_fssai": None, "lic_trade": "no"}
+    assert seeds(monkeypatch, same, cleared, ("lic_fssai",)) == {"main": {"lic_fssai": None}}
+
+
+def test_only_an_answer_saved_on_a_release_that_didnt_read_it_never_reached_the_engine(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#687: v1 and v3 read lic_fssai, v2 only asks for it. A step's outcome is no answer: it is
+    the engine's alone, so nothing saved can replace it."""
+    at = datetime(2026, 12, 31, tzinfo=UTC)
+    names = {"lic_fssai", "bd_review_draft_outcome", "lead_groups"}
+    doc: dict[str, Any] = {"flows": [], "fields": {"lic_fssai": {}, "lead": {}}}
+    saved_on = {"lic_fssai": 2, "lead": 2}
+
+    class Conn:
+        async def execute(self, statement: Any, params: dict[str, Any]) -> Any:
+            if "app.case_values" in str(statement):
+                return [
+                    SimpleNamespace(kind="field", key=k, release_version=v, at=at)
+                    for k, v in saved_on.items()
+                    if k in params["f"]
+                ]
+            every = [
+                SimpleNamespace(version=v, routing_vars={"t": sorted(names) if v != 2 else []})
+                for v in (1, 2, 3)
+            ]
+            return [r for r in every if r.version in params["v"]]
+
+    async def workflows(_conn: Any, versions: list[int]) -> dict[int, Any]:
+        return dict.fromkeys(versions, doc)
+
+    monkeypatch.setattr(tasks, "_workflows", workflows)
+    monkeypatch.setattr(tasks, "_flow", lambda *_: {"key": "f"})
+    monkeypatch.setattr(tasks, "flow_routing_names", lambda routing, _: set(routing["t"]))
+    monkeypatch.setattr(repair, "person_inputs", lambda _: {"lead"})
+
+    def unsent(since: datetime | None = None) -> set[str]:
+        return run(repair._unsent(Conn(), CASE, doc, names, since))  # type: ignore[arg-type]
+
+    assert unsent() == {"lic_fssai"}
+    # a person's groups: those they had when it was filled, unless filled during the move
+    assert unsent(at) == {"lic_fssai", "lead_groups"}
+    assert unsent(at + timedelta(seconds=1)) == {"lic_fssai"}
+    saved_on["lic_fssai"] = 1
+    assert unsent() == set()
 
 
 def test_the_preview_notes_what_a_repair_means_for_the_cleanup(

@@ -202,6 +202,18 @@ def auth(w: World) -> dict[str, str]:
     return bearer(token(client=w.slug, sub=str(w.users["asha"])))
 
 
+def before_the_engine(monkeypatch: pytest.MonkeyPatch, answer: Callable[[], None]) -> None:
+    """`answer` once the move gave the cases what they lack, before the engine moves them."""
+    batch, answered = OperatonClient.migrate_async, []
+
+    async def after_the_answer(self: OperatonClient, *args: Any) -> Any:
+        if not answered:
+            answered.append(await asyncio.to_thread(answer))
+        return await batch(self, *args)
+
+    monkeypatch.setattr(OperatonClient, "migrate_async", after_the_answer)
+
+
 def test_an_optional_question_nobody_answered(world: World) -> None:
     old = release(world, workflow(False, None))
     code = world.start()
@@ -257,18 +269,75 @@ def test_the_answer_submitted_during_the_move(
     if engine_moved:
         move(world, old, code, answer)
     else:
-        batch, answered = OperatonClient.migrate_async, []
-
-        async def after_the_answer(self: OperatonClient, *args: Any) -> Any:
-            if not answered:
-                answered.append(await asyncio.to_thread(answer))
-            return await batch(self, *args)
-
-        monkeypatch.setattr(OperatonClient, "migrate_async", after_the_answer)
+        before_the_engine(monkeypatch, answer)
         move(world, old, code)
-        assert answered
     world.submit(code, "Second")
     opens(world, code, "Plain")  # Two didn't run
+
+
+def test_a_new_gate_reads_the_answer_submitted_during_the_move(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """v2 starts Two once First is done, which it is: its gate is open as soon as the move ends."""
+
+    def doc(rules: bool) -> dict[str, Any]:
+        made = workflow(rules, "first")
+        one, two, _ = made["flows"][0]["stages"]
+        one["tasks"] = [step("first"), step("second") | {"form": "first"}, step("hold")]
+        if rules:
+            two["after"] = [{"stage": "one", "step": "first", "needs": "ended"}]
+        return made
+
+    old = release(world, doc(False))
+    code = world.start()
+    world.submit(code, "First")
+    release(world, doc(True))
+    before_the_engine(monkeypatch, lambda: world.submit(code, "Second", parking="no"))
+    move(world, old, code)
+    world.submit(code, "Hold")
+    opens(world, code, "Plain")  # Two didn't run
+
+
+@pytest.mark.parametrize("answer", ["no", None])
+def test_an_answer_changed_on_a_release_that_doesnt_read_it(
+    world: World, answer: str | None
+) -> None:
+    """v1 and v3 read Parking, v2 only asks for it: v3 goes by v2's answer, a cleared one too."""
+    v1 = release(world, workflow(True, "start"))
+    code = world.start(parking="yes")
+    v2 = release(world, workflow(False, "first"))
+    move(world, v1, code)
+    world.submit(code, "First", parking=answer)
+    release(world, workflow(True, "first"))
+    move(world, v2, code)
+    world.submit(code, "Second")
+    if answer is None:  # Two runs when it's empty
+        opens(world, code, "Third")
+        world.submit(code, "Third")
+    opens(world, code, "Plain")
+
+
+def test_a_worker_down_for_hours_still_sends_the_answer(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old = release(world, workflow(False, "first"))
+    code = world.start()
+    release(world, workflow(True, "first"))
+    before_the_engine(monkeypatch, lambda: world.submit(code, "First", parking="no"))
+
+    async def down(*_: Any, **__: Any) -> Any:
+        raise OSError("down")
+
+    with monkeypatch.context() as m:
+        m.setattr(migration, "catch_up", down)
+        move(world, old, code)
+    vault_sql(
+        "qsr",
+        "update app.case_migrations set finished_at = finished_at - interval '3 hours'",
+    )
+    within(world, lambda ctx, _: migration.catch_up(ctx))
+    world.submit(code, "Second")
+    opens(world, code, "Plain")
 
 
 def test_a_case_already_standing_still_goes_on(
