@@ -340,7 +340,7 @@ def test_only_a_flow_with_waiting_steps_is_woken() -> None:
     assert list(step_gates.waiting(doc(after=[A1]), "store_launch")) == ["b"]
 
 
-def context(engine: OperatonClient, w: SimpleNamespace) -> Any:
+def reader(engine: OperatonClient, w: SimpleNamespace) -> Any:
     slug = w.main_key.removeprefix("zm_").split("__")[0]
     return SimpleNamespace(operaton=engine, client=SimpleNamespace(slug=slug))
 
@@ -354,7 +354,7 @@ def test_the_case_says_what_a_step_still_waits_for(world: Any) -> None:
     def left() -> list[tuple[str, str, bool, list[tuple[str, str | None]]]]:
         found = ask(
             lambda engine: step_gates.still_waiting(
-                context(engine, w), w.old.workflow, flow, w.main, {"bd": 1}
+                reader(engine, w), w.old.workflow, flow, w.main, {"bd": 1}
             )
         )
         return [
@@ -378,4 +378,4 @@ def test_a_step_that_opened_waits_for_nothing(world: Any) -> None:
     complete(w.rest, w.key, "a1", a1_outcome="yes")
     opens(w, "a2", "b1", "b2")
     asked = step_gates.still_waiting
-    assert ask(lambda e: asked(context(e, w), w.old.workflow, flow, w.main, {})) == []
+    assert ask(lambda e: asked(reader(e, w), w.old.workflow, flow, w.main, {})) == []
