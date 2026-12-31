@@ -19,6 +19,7 @@ join downstream per finished predecessor, so a join waits for only the branches 
 (`stage_tokens`). A completed or closed case starts at its end event and ends at once.
 """
 
+import asyncio
 import base64
 import binascii
 import io
@@ -26,6 +27,7 @@ import logging
 import re
 from collections import Counter
 from collections.abc import Collection, Iterable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from typing import Any, Literal
@@ -45,7 +47,14 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from zm_api import endings, limits, lists, people, releases, sheets, step_gates, tasks, uniques
 from zm_api.auth import Membership
 from zm_api.context import ClientContext, ClientCtx, UserId, client_context
-from zm_api.errors import ApiError, Conflict, FormInvalid, NotFound, UnprocessableContent
+from zm_api.errors import (
+    ApiError,
+    Conflict,
+    FormInvalid,
+    NotFound,
+    ServiceUnavailable,
+    UnprocessableContent,
+)
 from zm_api.releases import ReleaseRow
 from zm_compiler.compile import GATE_TURN, UNDOABLE, cleanup_marks, milestone_flag, step_ref
 from zm_schema import picks
@@ -1599,18 +1608,44 @@ async def list_imports(ctx: ClientCtx) -> list[PastImport]:
         return [PastImport(**r) for r in rows.mappings()]
 
 
+_reader = ThreadPoolExecutor(max_workers=1, thread_name_prefix="zm-sheet")
+"""Sheets are read off the event loop, one at a time (issue 675)."""
+MAX_READING = 4
+"""Uploads read or waiting at once: each holds its whole file."""
+_reading = 0
+
+
+async def _read_next(name: str, content: str) -> tuple[list[str], list[dict[str, Any]]]:
+    """`_read` in its turn, or 503 at once when enough wait."""
+    global _reading
+    if _reading >= MAX_READING:
+        raise ServiceUnavailable(
+            "Other sheets are being read: try again in a minute", headers={"Retry-After": "60"}
+        )
+    _reading += 1
+    try:
+        return await asyncio.get_running_loop().run_in_executor(_reader, _read, name, content)
+    finally:
+        _reading -= 1
+
+
+def _read(name: str, content: str) -> tuple[list[str], list[dict[str, Any]]]:
+    """The headers and rows of an uploaded sheet, as they are stored; 422 saying why not."""
+    try:
+        headers, rows = sheets.read_apart(name, base64.b64decode(content, validate=True))
+    except (binascii.Error, sheets.SheetError) as e:
+        message = str(e) if isinstance(e, sheets.SheetError) else "The file didn't arrive whole"
+        raise UnprocessableContent(message) from e
+    if not rows:
+        raise UnprocessableContent("The sheet has a header row but no rows")
+    return headers, rows
+
+
 @routes.post("", status_code=201)
 async def upload(body: SheetIn, ctx: ClientCtx, uid: UserId) -> ImportOut:
     """Read the sheet and keep its rows for the dry run; nothing is imported yet. The mapping
     is the one saved for this kind and target, or one suggested from the headers."""
-    try:
-        data = base64.b64decode(body.content, validate=True)
-        sheet = sheets.read(body.file_name, data)
-    except (binascii.Error, sheets.SheetError) as e:
-        message = str(e) if isinstance(e, sheets.SheetError) else "The file didn't arrive whole"
-        raise UnprocessableContent(message) from e
-    if not sheet.rows:
-        raise UnprocessableContent("The sheet has a header row but no rows")
+    headers, rows = await _read_next(body.file_name, body.content)
     target = None if body.kind == "people" else body.target
     async with ctx.db.begin() as conn:
         release = await _release(conn)
@@ -1622,9 +1657,9 @@ async def upload(body: SheetIn, ctx: ClientCtx, uid: UserId) -> ImportOut:
             )
         ).scalar_one_or_none()
         mapping = (
-            _kept(saved, sheet.headers)
+            _kept(saved, headers)
             if saved
-            else _suggested(release, body.kind, sheet.headers, targets, target)
+            else await asyncio.to_thread(_suggested, release, body.kind, headers, targets, target)
         )
         import_id = (
             await conn.execute(
@@ -1636,9 +1671,9 @@ async def upload(body: SheetIn, ctx: ClientCtx, uid: UserId) -> ImportOut:
                     "k": body.kind,
                     "t": target,
                     "n": body.file_name,
-                    "h": sheet.headers,
-                    "r": [sheets.jsonable(r) for r in sheet.rows],
-                    "total": len(sheet.rows),
+                    "h": headers,
+                    "r": rows,
+                    "total": len(rows),
                     "u": uid,
                 },
             )
@@ -1682,7 +1717,8 @@ async def get_import(import_id: UUID, ctx: ClientCtx) -> ImportOut:
     mapping = (
         ImportMapping(**batch.mapping)
         if batch.mapping
-        else _suggested(
+        else await asyncio.to_thread(
+            _suggested,
             release,
             batch.kind,
             batch.headers,
