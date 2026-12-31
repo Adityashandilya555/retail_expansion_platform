@@ -530,7 +530,7 @@ def test_at_the_clients_limit_the_turn_stops_until_the_owner_goes_on(
     # sent; 5000 don't: no third call
     assert len(fake.requests) == 2
     assert names(events) == ["tool_call", "tool_call", "error", "done"]
-    assert events[2][1] == {"message": loop.OVER_BUDGET, "go_on": True}
+    assert events[2][1] == {"message": loop.OVER_BUDGET, "go_on": True, "answered": True}
     assert events[3][1]["budget"] == {"used": 5000, "limit": limit}
     # it is the client's: another conversation is stopped too
     other = run(fake, held, new(chats), "Hello?")
@@ -545,6 +545,60 @@ def test_at_the_clients_limit_the_turn_stops_until_the_owner_goes_on(
     assert names(went) == ["text_delta", "done"]
     assert went[-1][1]["budget"] == {"used": 5300 + 1200, "limit": 5000 + 2000 + 64_000 + limit}
     assert names(run(fake, held, cid, "And another")) == ["text_delta", "done"]
+
+
+def test_going_on_allows_as_much_again_once_then_asks_again(
+    held: SimpleNamespace,  # noqa: F811
+    chats: dict[uuid.UUID, Doc],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    limit = loop.MAX_TOKENS + 4000
+    monkeypatch.setenv("AGENT_MAX_TOKENS_PER_CLIENT", str(limit))
+    monkeypatch.setattr(loop, "_size", lambda _request: 2000)
+    usage = {"input_tokens": 30_000, "output_tokens": 0}
+    read = reply(tool_use("get_overview", {}), stop="tool_use", usage=usage)
+    fake, cid = Fake(*[read] * 8), new(chats)
+    events = run(fake, held, cid, "Show me the draft", go_on=True)
+    # the second call (30,000 used) passes the limit: it and as much again are allowed, which the
+    # fifth (120,000 used) would pass
+    assert len(fake.requests) == 4
+    assert names(events) == [*["tool_call"] * 4, "error", "done"]
+    assert events[-2][1]["go_on"] is True
+    allowed = 30_000 + loop.MAX_TOKENS + limit
+    assert events[-1][1]["budget"] == {"used": 120_000, "limit": allowed}
+    # a yes the turn didn't need allows nothing later
+    assert [r["usage"].get("allowed") for r in chats[cid]["rows"] if r.get("usage")] == [
+        None,
+        *[allowed] * 3,
+    ]
+    assert names(run(fake, held, cid, "And now?")) == ["error", "done"]
+
+
+def test_chats_running_together_share_what_is_left_of_the_clients_limit(
+    held: SimpleNamespace,  # noqa: F811
+    chats: dict[uuid.UUID, Doc],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # room for one call at a time: 2000 and a whole reply
+    monkeypatch.setenv("AGENT_MAX_TOKENS_PER_CLIENT", str(loop.MAX_TOKENS + 4000))
+    monkeypatch.setattr(loop, "_size", lambda _request: 2000)
+    down = api_error(anthropic.BadRequestError, 400, "invalid_request_error", "down")
+    fake = Fake(down, reply(text("Hello.")))
+
+    async def both() -> list[list[str]]:
+        async def one() -> list[str]:
+            cid = new(chats)
+            conversation = await loop.load(held.ctx, cid, OWNER)
+            turn = loop.turn(fake, held.ctx, OWNER, conversation, "Hi")
+            return [(d.get("message", n) if n == "error" else n) async for n, d in turn]
+
+        return list(await asyncio.gather(one(), one()))
+
+    first, second = asyncio.run(both())
+    assert len(fake.requests) == 1
+    assert loop.OVER_BUDGET in second and loop.OVER_BUDGET not in first
+    # the call that failed holds nothing back
+    assert names(run(fake, held, new(chats), "Hello?")) == ["text_delta", "done"]
 
 
 def test_a_refusal_after_the_fallback_reaches_the_dock_and_applies_nothing(
@@ -717,7 +771,7 @@ def test_a_reply_the_console_leaves_between_its_tool_runs_still_keeps_its_usage(
         assert (read.usage.input_tokens, read.usage.output_tokens) == (1200, 300)
         again = run(fake, held, cid, "Go on")
         assert again == [
-            ("error", {"message": loop.OVER_BUDGET, "go_on": True}),
+            ("error", {"message": loop.OVER_BUDGET, "go_on": True, "answered": False}),
             ("done", again[-1][1]),
         ]
     assert len(fake.requests) == 2  # no call past the budget

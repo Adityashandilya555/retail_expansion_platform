@@ -29,8 +29,10 @@ sends only the latest turns and goes on from the draft (`_history`). What stops 
 cost, AGENT_MAX_TOKENS_PER_CLIENT, over all of a client's conversations: what each call read fresh
 or wrote (input, cache writes, output; cache reads, at a twentieth of the price, don't count). A
 call that could pass it if its reply ran to MAX_TOKENS isn't made until the owner says go on,
-which allows as much again. A conversation is its owner's alone (another
-owner gets the same 404 as for a missing one). One turn runs at a time per conversation: the
+which allows as much again, once. Turns running together share what is left (`_Tab`).
+
+A conversation is its owner's alone (another owner gets the same 404 as for a missing one).
+One turn runs at a time per conversation: the
 route claims it (a session advisory lock in the vault) before reading it and lets go when the
 stream ends, so a turn sent meanwhile is a 409 that calls nothing.
 """
@@ -38,10 +40,10 @@ stream ends, so a turn sent meanwhile is a 409 that calls nothing.
 import json
 import logging
 import os
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import AsyncIterable, AsyncIterator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from functools import cache
 from pathlib import Path
@@ -322,6 +324,21 @@ async def _spent(ctx: ClientContext) -> tuple[int, int]:
         return used, allowed
 
 
+@dataclass
+class _Tab:
+    """What a client's running turns may use beyond what is stored, by conversation: calls made
+    but not stored yet, and the most a call being made can use. The lock keeps a check of the
+    limit apart from another turn's store; no call is made under it."""
+
+    # shortcut: per API process, so a call another process has in flight isn't seen until it is
+    # stored; hold these in the vault once the API runs in several
+    lock: anyio.Lock = field(default_factory=anyio.Lock)
+    held: Counter[UUID] = field(default_factory=Counter)
+
+
+_tabs: defaultdict[UUID, _Tab] = defaultdict(_Tab)  # by client
+
+
 async def _changes(ctx: ClientContext, conversation_id: UUID) -> list[Doc]:
     """The conversation's edits from the change log, oldest first."""
     async with ctx.db.connect() as conn:
@@ -453,10 +470,6 @@ class Conversation:
     """The row the history sent to the model begins at (`_history`)."""
     cut: int = 0
     """Rows before this one are sent without their thinking (`_history`)."""
-    used: int = 0
-    """What all of the client's conversations had used when the turn began."""
-    allowed: int = 0
-    """What an owner allowed by going on past the client's limit."""
 
 
 async def load(
@@ -476,8 +489,7 @@ async def load(
     since, cut = _history(rows)
     state = _state(doc, sha, rows, mode, request, status, since, cut)
     applying = request if status in cr_review.OPEN else None
-    used, allowed = await _spent(ctx)
-    return Conversation(conversation_id, mode, rows, state, applying, since, cut, used, allowed)
+    return Conversation(conversation_id, mode, rows, state, applying, since, cut)
 
 
 def _opens(row: Doc) -> bool:
@@ -517,30 +529,28 @@ def _history(rows: list[Doc]) -> tuple[int, int]:
     return since, len(rows)
 
 
-def _sent(content: Any, thinking: bool, found: set[str] | None) -> Any:
-    """A stored reply's content as an earlier turn's: without its `thinking` unless it still
-    counts, and without a tool search that never ran since the turn stopped first (`found`: those
-    that did), which the API refuses."""
-    return [
-        b
-        for b in content
-        if (thinking or b["type"] not in ("thinking", "redacted_thinking"))
-        and (found is None or b["type"] != "server_tool_use" or b["id"] in found)
-    ]
-
-
 def _messages(rows: list[Doc], since: int = 0, cut: int = 0) -> list[Doc]:
     """The stored rows as a call sends them, from `since` on and without the thinking before `cut`
     (`_history`): those with content, less an earlier turn's message and its draft state when no
-    stored reply answered it (the turn stopped first)."""
+    stored reply answered it (the turn stopped first). A tool search of an earlier turn that never
+    ran, since the turn stopped first, is left out, as the API refuses it, and with it the thinking
+    after it in that turn, which is tied to it; later turns never were sent it."""
     now = max((i for i, r in enumerate(rows) if r["content"] is not None and _opens(r)), default=0)
     replies = [b for r in rows if r["role"] == "assistant" for b in r["content"] or []]
     found = {b["tool_use_id"] for b in replies if b["type"] == "tool_search_tool_result"}
     kept = []
+    untied = False  # a search was left out of this turn
     for i, r in enumerate(rows[since:], since):
         content = r["content"]
-        if content is not None and r["role"] == "assistant":
-            content = _sent(content, i >= cut, found if i < now else None)
+        if r["role"] == "assistant":
+            content = []
+            for b in r["content"] or []:
+                if i < now and b["type"] == "server_tool_use" and b["id"] not in found:
+                    untied = True
+                elif not (b["type"] in ("thinking", "redacted_thinking") and (i < cut or untied)):
+                    content.append(b)
+        elif _opens(r):
+            untied = False
         if content:
             kept.append({**r, "content": content})
     opens = [i for i, r in enumerate(kept) if _opens(r)]
@@ -611,15 +621,17 @@ async def turn(
     """One turn: `said`, then calls and tool runs until the model is done, as events
     `text_delta {text}`, `retry {}` (drop the text this call streamed so far: it is asked again),
     `tool_call {name}`, `change {change_id, summary}`, `refusal {category}`, `error {message}`
-    (with `go_on: true` at the client's limit, which `go_on` passes), always ending with
+    (at the client's limit with `go_on: true`, which `go_on` passes once, and `answered`: whether
+    a reply was stored, without which no later call sends `said`), always ending with
     `done {usage, budget}` (the turn's sums, and what the client used of its limit). `client` is
     an `anthropic.AsyncAnthropic`."""
     opening = [{"role": "user", "content": [{"type": "text", "text": said}]}, conversation.state]
     unsaved: list[Doc] = []
     total = dict.fromkeys(USAGE, 0)
     model = settings.agent_model()
-    used, cached = conversation.used, 0  # an owner's pause may outlive the cache
-    limit = max(settings.agent_max_tokens_per_client(), conversation.allowed)
+    used, cached = 0, 0  # an owner's pause may outlive the cache
+    limit, granted = settings.agent_max_tokens_per_client(), None
+    begins, tab, me = len(conversation.rows), _tabs[ctx.client.id], conversation.id
 
     def tally(usage: Doc) -> Doc:
         """Counts a call's usage; stored, it also says what history the call was sent."""
@@ -627,11 +639,14 @@ async def turn(
         for k in USAGE:
             total[k] += usage.get(k) or 0
         used += _fresh(usage)
+        tab.held[me] += _fresh(usage)
         kept = {"since": conversation.since, "cut": conversation.cut}
-        return usage | kept | ({"allowed": limit} if go_on else {})
+        return usage | kept | ({"allowed": granted} if granted else {})
 
     async def save(rows: list[Doc]) -> None:
-        await _append(ctx, conversation.id, len(conversation.rows), rows)
+        async with tab.lock:
+            await _append(ctx, me, len(conversation.rows), rows)
+            tab.held[me] -= sum(_fresh(r["usage"]) for r in rows if r.get("usage"))
         conversation.rows.extend(rows)
 
     try:
@@ -647,12 +662,23 @@ async def turn(
             }
             size = _size(request)
             # what the turn's last call sent is cached; this one may write a whole reply
-            needs = used + size - cached + MAX_TOKENS
-            if needs > limit:
-                if not go_on:
-                    yield "error", {"message": OVER_BUDGET, "go_on": True}
-                    break
-                limit = needs + settings.agent_max_tokens_per_client()
+            most = size - cached + MAX_TOKENS
+            async with tab.lock:
+                stored, allowed = await _spent(ctx)
+                used, limit = stored + tab.held[me], max(limit, allowed)
+                needs = stored + tab.held.total() + most
+                if needs > limit and go_on:
+                    limit = granted = needs + settings.agent_max_tokens_per_client()
+                    go_on = False  # one yes allows as much again once
+                if fits := needs <= limit:
+                    tab.held[me] += most
+            if not fits:
+                answered = any(
+                    r["role"] == "assistant" and r["content"] is not None
+                    for r in conversation.rows[begins:]
+                )
+                yield "error", {"message": OVER_BUDGET, "go_on": True, "answered": answered}
+                break
             reply = None
             for attempt in range(1 + JSON_RETRIES):
                 if attempt:
@@ -689,6 +715,7 @@ async def turn(
                 break
 
             usage, cached = tally(reply.usage.to_dict(mode="json")), size
+            tab.held[me] -= most  # its usage is held now
             fallback = any(i.type == "fallback_message" for i in reply.usage.iterations or [])
             noted = {k: usage.get(k) for k in USAGE}
             noted |= {"fallback": fallback, "stop_reason": reply.stop_reason}
@@ -747,12 +774,14 @@ async def turn(
     finally:
         # each call the turn didn't store keeps its usage alone (a reply can't replay without its
         # tool results), also when the console going away cancels the turn or closes it
-        if left := [{**r, "content": None} for r in unsaved if r.get("usage")]:
-            try:
+        try:
+            if left := [{**r, "content": None} for r in unsaved if r.get("usage")]:
                 with anyio.CancelScope(shield=True):
                     await save(left)
-            except Exception:  # the stream still ends with done
-                log.exception("agent usage not stored", extra={"client": ctx.client.slug})
+        except Exception:  # the stream still ends with done
+            log.exception("agent usage not stored", extra={"client": ctx.client.slug})
+        finally:
+            del tab.held[me]
     yield "done", {"usage": total, "budget": {"used": used, "limit": limit}}
 
 
@@ -998,7 +1027,7 @@ async def send_message(
 ) -> AsyncIterable[ServerSentEvent]:
     """One turn, streamed: `text_delta {text}`, `retry {}` (drop the text this call streamed so
     far), `tool_call {name}`, `change {change_id, summary}`, `refusal {category}` and
-    `error {message, go_on?}` events, then `done {usage, budget}`."""
+    `error {message, go_on?, answered?}` events, then `done {usage, budget}`."""
     # a copy sharing the engines (never closed): the owner's agent may read other clients' releases
     sources = PlatformSources(request.app.state.resolver, request.app.state.platform)
     ctx = replace(ctx, sources=sources)

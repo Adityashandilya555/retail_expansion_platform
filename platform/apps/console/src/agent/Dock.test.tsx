@@ -698,21 +698,28 @@ test("the owner sees the client's token limit coming at 80%, and goes on past it
 
   await say(user, "And a PAN");
   await waitFor(() => expect(sent).toHaveLength(2));
-  turn.send("error", { message: LIMIT, go_on: true });
+  turn.send("error", { message: LIMIT, go_on: true, answered: false });
   done(996);
   expect(await screen.findByText("The assistant has used 99% of the tokens set aside for this client.")).toBeDefined();
 
-  // stopped before the agent did anything: the same message goes again
-  await user.click(await log().findByRole("button", { name: "Go on" }));
+  // no reply was saved, so the agent won't see the message: it goes again
+  const goOn = async () => user.click(await log().findByRole("button", { name: "Go on" }));
+  await goOn();
   await waitFor(() => expect(sent).toHaveLength(3));
   expect(sent[2]).toEqual({ text: "And a PAN", go_on: true });
   expect(log().queryByRole("button", { name: "Go on" })).toBeNull();
-  // stopped midway: the agent is told to go on
-  turn.send("change", { change_id: 1, summary: NOC });
-  turn.send("error", { message: LIMIT, go_on: true });
+  // nor was this one's, though its text shows
+  turn.send("text_delta", { text: "Let me look." });
+  turn.send("error", { message: LIMIT, go_on: true, answered: false });
   done(996);
-  await user.click(await log().findByRole("button", { name: "Go on" }));
-  await waitFor(() => expect(sent[3]).toEqual({ text: "Go on.", go_on: true }));
+  await goOn();
+  await waitFor(() => expect(sent[3]).toEqual({ text: "And a PAN", go_on: true }));
+  // saved, though the turn showed nothing: the message isn't sent twice
+  turn.send("tool_call", { name: "get_overview" });
+  turn.send("error", { message: LIMIT, go_on: true, answered: true });
+  done(996);
+  await goOn();
+  await waitFor(() => expect(sent[4]).toEqual({ text: "Go on.", go_on: true }));
   expect(calls.filter((c) => c === `POST ${AGENT}`)).toHaveLength(1);
 });
 

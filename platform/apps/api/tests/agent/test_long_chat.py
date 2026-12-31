@@ -218,3 +218,37 @@ def test_a_paused_tool_search_goes_on_and_one_that_never_ran_isnt_sent_again(
     assert kinds == [["server_tool_use"], ["server_tool_use", "tool_use"], ["tool_result"]]
     run(fake, client, cid, "Hello?")
     assert "server_tool_use" not in dumped(fake.requests[3]["messages"])
+
+
+def test_thinking_after_a_search_that_is_left_out_goes_with_it() -> None:
+    def think(signature: str) -> Doc:
+        return {"type": "thinking", "thinking": "", "signature": signature}
+
+    def signed(rows: list[Doc]) -> list[str]:
+        sent = [b for m in loop._messages(rows) if isinstance(m["content"], list)
+                for b in m["content"]]  # fmt: skip
+        assert not any(b["type"] == "server_tool_use" for b in sent)
+        return [b["signature"] for b in sent if b["type"] == "thinking"]
+
+    def owner(said: str) -> list[Doc]:
+        return [
+            {"role": "user", "content": [text(said)]},
+            {"role": "system", "content": "State"},
+        ]
+
+    search = {"type": "server_tool_use", "id": "srvtoolu_1", "name": loop.SEARCH["name"],
+              "input": {"pattern": "add_stage"}}  # fmt: skip
+    use = tool_use("get_overview", {})
+    result = {"type": "tool_result", "tool_use_id": use["id"], "content": "{}"}
+    rows = [
+        *owner("Add a stage"),
+        # the thinking before the search doesn't depend on it; what follows in the turn does
+        {"role": "assistant", "content": [think("before"), search, think("same reply")]},
+        {"role": "assistant", "content": [think("next reply"), use]},
+        {"role": "user", "content": [result]},
+        *owner("Hello?"),
+    ]
+    assert signed(rows) == ["before"]
+    # a later turn was sent the history without the search: its thinking stays
+    later = {"role": "assistant", "content": [think("later"), text("Hello.")]}
+    assert signed([*rows, later, *owner("Go on")]) == ["before", "later"]

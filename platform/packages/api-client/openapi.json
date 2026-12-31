@@ -25145,7 +25145,7 @@
     },
     "/owner/clients/{client_id}/agent/conversations/{conversation_id}/messages": {
       "post": {
-        "description": "One turn, streamed: `text_delta {text}`, `retry {}` (drop the text this call streamed so\nfar), `tool_call {name}`, `change {change_id, summary}`, `refusal {category}` and\n`error {message, go_on?}` events, then `done {usage, budget}`.",
+        "description": "One turn, streamed: `text_delta {text}`, `retry {}` (drop the text this call streamed so\nfar), `tool_call {name}`, `change {change_id, summary}`, `refusal {category}` and\n`error {message, go_on?, answered?}` events, then `done {usage, budget}`.",
         "operationId": "send_message_owner_clients__client_id__agent_conversations__conversation_id__messages_post",
         "parameters": [
           {

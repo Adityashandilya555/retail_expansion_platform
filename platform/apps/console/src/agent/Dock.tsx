@@ -318,10 +318,11 @@ export function Dock({
     }
   }
 
-  /** Past the client's limit: the message it stopped, again, or the rest of a turn it stopped midway. */
+  /** Past the client's limit: the message again if no reply to it was saved (the agent won't see it), else the rest of its turn. */
   const goOn = () => {
-    const stopped = chat.entries.at(-2);
-    void send(stopped?.kind === "owner" ? stopped.text : "Go on.", true);
+    const stopped = chat.entries.at(-1);
+    const asked = chat.entries.findLast((e) => e.kind === "owner");
+    void send(asked && stopped?.kind === "error" && !stopped.answered ? asked.text : "Go on.", true);
   };
 
   const undone = new Set((changes.data ?? []).flatMap((c) => (c.undoes === null ? [] : [c.undoes])));

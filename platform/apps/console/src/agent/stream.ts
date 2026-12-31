@@ -7,7 +7,7 @@ export type Usage = components["schemas"]["Usage"];
 export type Entry =
   | components["schemas"]["Transcript"]["entries"][number]
   | { kind: "undo"; change_id: number; summary: string }
-  | { kind: "error"; message: string; go_on?: boolean };
+  | { kind: "error"; message: string; go_on?: boolean; answered?: boolean };
 
 /** The tokens a client's conversations have used of the limit they share. */
 export type Budget = { used: number; limit: number };
@@ -19,7 +19,7 @@ export type AgentEvent =
   | { event: "tool_call"; data: { name: string } }
   | { event: "change"; data: { change_id: number; summary: string } }
   | { event: "refusal"; data: { category: string | null } }
-  | { event: "error"; data: { message: string; go_on?: boolean } } // go_on: the client's limit, which the owner may pass
+  | { event: "error"; data: { message: string; go_on?: boolean; answered?: boolean } } // go_on: the client's limit, which the owner may pass; answered: a reply was saved, so the agent will see the message
   | { event: "done"; data: { usage: Usage; budget?: Budget } }; // always the last: the turn's sums
 
 /** `open`: the last entry is the text the current call is still streaming, which `retry` drops. */
