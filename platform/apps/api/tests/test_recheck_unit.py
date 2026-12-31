@@ -707,6 +707,65 @@ def test_renumbered_levels_are_not_missing_approvals() -> None:
     assert org_moves.since(plans, 2) == {("legal", 1): ("legal", 2)}
 
 
+def test_an_approval_that_now_needs_more_people_is_missing_too() -> None:
+    def many(k: int, of: int, level: int = 2) -> dict[str, Any]:
+        mode = {"mode": "all", "of": of} if k == of else {"mode": "at_least", "k": k, "of": of}
+        return by("legal", level, **mode)
+
+    one, l2, l3 = by("legal", 2), appr("legal_L2"), appr("legal_L3")
+    why = "finished Fill DD checklist before the Legal L2 approval needed {} people"
+
+    def found(had: Any, now: Any, given: int = 0, at: Any = PAST, **kw: Any) -> Any:
+        done = kw.pop("done", {STEP: [T0], l2: [T1] * given})
+        return missing(asks(*had), asks(*now), done=done, at=at, **kw)
+
+    three, two = [("legal_L2", why.format(3))], [("legal_L2", why.format(2))]
+    assert found([one], [many(3, 3)], 1) == three
+    assert found([one], [many(2, 3)], 1) == two
+    assert found([many(2, 2)], [many(3, 3)], 2) == three
+    assert found([many(2, 3)], [many(3, 3)], 2) == three
+    assert found([many(2, 3)], [many(3, 3)], 3) == []  # the third came in as well
+    assert found([many(3, 3)], [one], 3) == found([many(2, 2)], [many(2, 3)], 2) == []  # not more
+    # it waits at the approval: the engine opens no more places there than it had
+    here = {"legal": {l2}}
+    assert found([many(2, 2)], [many(3, 3)], at=here) == three
+    assert found([many(2, 2)], [many(3, 3)], 1, at=here) == three
+    assert found([one], [many(3, 3)], at=here) == three
+    assert found([many(2, 3)], [many(3, 3)], 1, at=here) == []  # its three places are open
+    # before the approval, or refused: the new flow asks all of them
+    assert found([one], [many(3, 3)], at={"legal": {STEP}}) == []
+    assert found([one], [many(3, 3)], done={STEP: [T0], l2: [T1]}, said={l2: ["reject"]}) == []
+    # a senior's counts as one of them, the added senior's own as ever
+    both = {STEP: [T0], l2: [T1], l3: [T2]}
+    assert found([one, by("legal", 3)], [many(2, 2), by("legal", 3)], done=both) == []
+    # its condition: false, or to come
+    big = {"when": above(1)}
+    was, now = {**one, **big}, {**many(3, 3), **big}
+    assert found([was], [now], 1, values={"ca_amount": 0}) == []
+    [(_, late)] = found([was], [now], 1, values={}, due={"ca_amount"})
+    assert late == f"{why.format(3)}, and whether it is needed can't be told yet"
+    # renumbered on the way
+    up = [(2, {("legal", 2): ("legal", 3)})]
+    [(who, _)] = found([one], [many(3, 3, level=3)], 1, moves=up)
+    assert who == "legal_L3"
+    assert found([one], [by("legal", 3)], 1, moves=up) == []
+
+
+def test_a_bigger_approval_says_how_many_it_had_and_needs() -> None:
+    old, new = asks(by("legal", 2)), asks(by("legal", 2, mode="all", of=3))
+    done = {STEP: [T0], appr("legal_L2"): [T1]}
+    [found] = assess(SkippingOperaton(), old, new, done=done).rechecks
+    assert (found.was, found.now) == ("1 approval", "3 approvals")
+
+
+def test_a_site_at_a_level_whose_number_a_new_senior_took_misses_the_senior() -> None:
+    """The old L3 is L2 now and still holds the step: the new L3 would never be asked."""
+    down, same = [(2, {("legal", 3): ("legal", 2)})], asks(by("legal", 3))
+    here = {"legal": {appr("legal_L3")}}
+    found = missing(same, same, done={STEP: [T0]}, at=here, moves=down)
+    assert found == [("legal_L3", WHY.format("Legal L3"))]
+
+
 def test_an_approval_given_on_an_earlier_release_still_covers_one() -> None:
     """v1 asked L3, who approved; v2 asks L2, v3 L1 too. The case is on v2."""
     old, new = asks(by("legal", 2)), asks(by("legal", 1), by("legal", 2))
@@ -739,6 +798,11 @@ def test_in_a_for_each_every_item_done_needs_the_added_approval() -> None:
     once = {STEP: [T0], appr("legal_L3"): [T1]}
     at = {"legal": {STEP}}
     assert missing(each(by("legal", 3)), new, done=once, said=said, at=at) == []
+    # each item needs all of them
+    pair = each(by("legal", 3, mode="all", of=2))
+    assert missing(each(by("legal", 3)), pair, done=two) != []
+    two[appr("legal_L3")] = [T1, T1, T2, T2]
+    assert missing(each(by("legal", 3)), pair, done=two) == []
     # nor does one whose button leads away
     old = each()
     for doc in (old, new):
