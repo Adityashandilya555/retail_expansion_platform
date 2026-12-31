@@ -5595,9 +5595,9 @@ def _open_items(doc: Doc) -> list[Doc]:
     ]
 
 
-def _session(doc: Doc) -> Doc:
+def _session(doc: Doc, live: bool) -> Doc:
     """Issue 229: where the guided setup is, from the saved brief; and the procedure it follows."""
-    found = session(doc)
+    found = session(doc, live)
     items = doc.get("brief", {}).get("items", []) if isinstance(doc.get("brief"), dict) else []
     later = [
         {k: i.get(k) for k in ("id", "part", "ask", "answer")}
@@ -5660,7 +5660,7 @@ async def next_steps(ctx: ClientContext, _: NoArgs) -> Result:
     if space := uploads.space(doc):
         out["uploads"] = space
     if ctx.working is None:  # a client admin changes a flow, and sets no client up
-        out |= _session(doc)
+        out |= _session(doc, live=ctx.client.stage != "rehearsal")
         if out["session"]["part"] and out["session"]["guided"]:
             out["summary"] = f"{_open_part(out['session'])}. Then: {summary}"
         # no run is recorded on a client admin's copy

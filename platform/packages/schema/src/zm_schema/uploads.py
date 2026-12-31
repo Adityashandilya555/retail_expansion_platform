@@ -25,9 +25,14 @@ class Slot:
     keep_versions: bool
 
     @property
+    def endless(self) -> bool:
+        """It takes as many files as somebody uploads."""
+        return self.least is not None and self.most is None
+
+    @property
     def mb(self) -> int:
-        """What it takes on one case, every file as big as it may be. A slot with no most counts
-        its least."""
+        """What it takes on one case, every file as big as it may be, one version of each. A slot
+        with no most counts its least: `space` says so."""
         return self.max_mb * (self.most or self.least or 1)
 
     def said(self) -> str:
@@ -108,20 +113,31 @@ def unconfirmed(doc: Doc) -> Iterator[tuple[str, list[Slot]]]:
 
 
 def cases_per_month(doc: Doc) -> int | None:
-    """The number in the owner's answer; None when nobody gave one."""
+    """The number in the owner's answer; None when nobody gave one, or their words aren't one
+    plain number ("50 to 100", "1.5k"): a guess would make every total wrong."""
     for item in map(_dict, _list(_dict(doc.get("brief")).get("items"))):
         if item.get("id") == CASES and item.get("state") in ("answered", "default"):
-            found = re.search(r"\d[\d,]*", str(item.get("answer") or ""))
-            return int(found[0].replace(",", "")) if found else None
+            numbers = [
+                w.rstrip(".,") for w in re.findall(r"[\w.,]*\d[\w.,]*", str(item.get("answer")))
+            ]
+            plain = len(numbers) == 1 and re.fullmatch(r"\d+|\d{1,3}(,\d{2,3})+", numbers[0])
+            return int(numbers[0].replace(",", "")) if plain else None
     return None
 
 
 def space(doc: Doc) -> dict[str, Any] | None:
-    """The most the draft's uploads take, to read back to the owner; None without uploads."""
-    each = sum(s.mb for slots in by_form(doc).values() for s in slots)
+    """What the draft's uploads take, to read back to the owner; None without uploads. `counts`
+    says what the figure stands for, and what can make it more."""
+    slots = [s for on_form in by_form(doc).values() for s in on_form]
+    each = sum(s.mb for s in slots)
     if not each:
         return None
-    out: dict[str, Any] = {"mb_per_case": each}
+    counts = "Every file at its largest, one version of each."
+    if endless := [s.label for s in slots if s.endless]:
+        counts += f" No most is set for {', '.join(endless)}, so it can be more."
+    if kept := [s.label for s in slots if s.keep_versions]:
+        counts += f" Each new version of {', '.join(kept)} adds to it."
+    out: dict[str, Any] = {"mb_per_case": each, "counts": counts}
     if cases := cases_per_month(doc):
         month = each * cases / 1000
         out |= {"cases_per_month": cases, "gb_per_month": round(month, 1),

@@ -198,7 +198,10 @@ def test_the_uploads_of_a_form_are_asked_for_in_one_question_and_read_back(
     [sizes, cases] = steps["session"]["ask"]
     assert (sizes["id"], cases["id"]) == ("files_a2", "sites_per_month")
     assert "(Signed LOI, Site photos)" in sizes["ask"] and "at most 10 MB each" in sizes["default"]
-    assert steps["uploads"] == {"mb_per_case": 125}
+    assert steps["uploads"]["mb_per_case"] == 125
+    new.ctx.client.stage = "live"
+    assert part(new)["part"] == "approvals"
+    new.ctx.client.stage = "rehearsal"
     assert {g["path"] for g in steps["gaps"] if g["rule"] == "slot_size"} == {
         "fields.loi", "fields.photos",
     }  # fmt: skip
