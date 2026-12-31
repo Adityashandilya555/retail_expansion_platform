@@ -1,5 +1,6 @@
 """Client registry (S1-04): one row per client in platform.clients."""
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, fields
 from datetime import datetime
@@ -10,6 +11,16 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 Stage = Literal["rehearsal", "releasing", "live"]
+
+SLUG = r"^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$"
+"""What a client's slug looks like, at most `clients.SLUG_MAX` long."""
+_slug = re.compile(SLUG)
+
+
+def is_slug(name: str) -> bool:
+    """Whether a client can have this name; no need to ask the registry about any other."""
+    return _slug.fullmatch(name) is not None
+
 
 # `by` picks one of these fixed queries, so it never reaches the SQL as text.
 # citext's case-insensitive `=` lives in schema `extensions`; when that schema is not on the

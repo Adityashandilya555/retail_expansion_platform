@@ -22,8 +22,9 @@ const KEY = ["app", "admin", "attention"];
 const POLL_MS = 10_000;
 
 // issue 446: a step the engine took whose details failed to save; Retry saves them again
+// issue 756: a step the engine refused when someone sent it: nothing to retry, they send it again
 // issue 546: a stage (issue 548: or a step) waiting for a step or stage that failed
-const what = (i: Item) => (i.kind === "waiting" ? `${i.step ? `${i.step} waits` : "Waits"} for someone to start it` : i.kind === "unsaved" ? `${i.step}: its details weren't saved` : i.step ? `${i.step} didn't finish` : "Couldn't start");
+const what = (i: Item) => (i.kind === "waiting" ? `${i.step ? `${i.step} waits` : "Waits"} for someone to start it` : i.kind === "unsaved" ? `${i.step}: its details weren't saved` : i.kind === "refused" ? `${i.step} couldn't be sent` : i.step ? `${i.step} didn't finish` : "Couldn't start");
 
 function Retry({ item }: { item: Item }) {
   const queries = useQueryClient();
@@ -190,7 +191,7 @@ export function Attention() {
             header: "Action",
             render: (i) => (
               <Group gap="xs" wrap="nowrap">
-                {i.start ? <StartAnyway item={i} /> : <Retry item={i} />}
+                {i.start ? <StartAnyway item={i} /> : i.kind !== "refused" && <Retry item={i} />}
                 {i.by_hand && <ByHand item={i} fields={i.by_hand} />}
               </Group>
             ),

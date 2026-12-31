@@ -159,6 +159,20 @@ test("a wrong password shows a generic error", async () => {
   expect(await screen.findByText("Wrong email or password.")).toBeDefined();
 });
 
+test.each([
+  [429, "Too many attempts. Wait a few minutes and try again."],
+  [503, "Z-Matrix is busy. Try again in a moment."],
+])("a limited sign-in says to wait (%i)", async (status, said) => {
+  api({
+    "POST /owner/auth/login": () => problem(status),
+  });
+  renderAt("/login");
+  const user = userEvent.setup();
+  await user.type(screen.getByLabelText(/Email/), "someone@zm.demo");
+  await user.type(screen.getByLabelText(/Password/), "right{Enter}");
+  expect(await screen.findByText(said)).toBeDefined();
+});
+
 test("a refresh cookie signs the owner in silently", async () => {
   signedInApi({ "GET /owner/clients": () => json([]) });
   renderAt("/");

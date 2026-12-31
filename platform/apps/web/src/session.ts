@@ -176,10 +176,14 @@ export async function findWorkspace(code: string): Promise<Outcome<Workspace>> {
   }
 }
 
+/** What a refused sign-in says when it isn't about the password: too many attempts, or the server is full. */
+const wait = (status: number): string | null =>
+  status === 429 ? "Too many attempts. Wait a few minutes and try again." : status === 503 ? "Z-Matrix is busy. Try again in a moment." : null;
+
 export async function signIn(code: string, email: string, password: string): Promise<Outcome<null>> {
   try {
-    const { data } = await api.POST("/auth/login", { body: { workspace_code: code, email, password } });
-    if (!data) return { ok: false, message: "Wrong email or password." };
+    const { data, response } = await api.POST("/auth/login", { body: { workspace_code: code, email, password } });
+    if (!data) return { ok: false, message: wait(response.status) ?? "Wrong email or password." };
     drop(); // a renewal still on its way was for whoever was here before
     keep(data);
     return { ok: true, value: null };
@@ -194,11 +198,12 @@ export async function acceptInvite(inviteToken: string, password: string): Promi
     const { data, error, response } = await api.POST("/auth/invite/accept", { body: { token: inviteToken, password } });
     if (!data) {
       const message =
-        response.status === 404
+        wait(response.status) ??
+        (response.status === 404
           ? "This invite link is invalid or has expired. Ask your administrator for a new one."
           : error?.errors?.some((e) => e.path === "/password")
             ? "Choose a password of at least 12 characters."
-            : "We couldn't set your password. Try again, or ask your administrator for help.";
+            : "We couldn't set your password. Try again, or ask your administrator for help.");
       return { ok: false, message };
     }
     drop(); // a renewal still on its way was for whoever was here before

@@ -11,6 +11,7 @@ This note decides where that path is cut.
 | Each stage's call activity in the main process (`call_<stage>`) | `asyncBefore`, retry `R3/PT1M` | Finishing a stage commits the user's work. The next stage starts as a job seconds later, so a failure there doesn't undo the submit. |
 | Business rule tasks (#228) | `asyncBefore`, retry `R3/PT1M` | Same reason: work after the user's step. A decision that throws is an incident on the rule step. |
 | The start event of a stage's cleanup process `<flow>__<stage>__cleanup` (#247) | `asyncBefore`, retry `R3/PT1M` | A close commits the reject (or withdraw); a failing cleanup start is then retried, then an incident, never the reject's rollback. Not on the compensation handler `cleanup-<stage>`: the engine starts a handler in the throwing transaction and ignores its `asyncBefore`. |
+| The end of an exit watch (#392, issue 753) | `asyncBefore`, retry `R3/PT1M` | Operaton 2.2.2 fails with a `NullPointerException` when a write of variables (`one_value`, a correction) ends the process it writes to. The write commits; the stage or case ends as a job. |
 | User tasks, gateways, routes and `skip_if` inside a stage | no | A branch is decided in the user's request, so a bad condition fails there, where the person can see it. Except a stage's **first** step: see below. |
 
 The job runs the call activity, and with it the stage process up to its first wait state. So the first step's `skip_if`
@@ -77,6 +78,12 @@ root one is listed. Client admins see the count in the nav, and the owner sees i
   One that fails again is a new incident within seconds.
 - **Who reads the reason.** The engine's message can carry internals, so only the owner reads it. The worker's own
   reasons (an external task's) go to both; `external_tasks.reason` keeps any other error's text out of them.
+- **A refused submission** (kind `refused`). The engine refused what someone sent, not for their answers
+  (`tasks.not_theirs`): a route or rule of the release fails, or the engine has trouble. The person reads that it isn't
+  their answers. The step is listed while it is open and nobody sent it again; there is nothing to retry.
+- **Who is told.** Each worker pass writes one `case_stuck` event per cause a day (`attention.announce`), until it is
+  gone: a bell and a mail for every client admin, whatever the flow's `notify` rules. A cause is one step or stage of a
+  flow, stuck in one way, however many cases it holds up. The notice names it and a case, never the reason.
 - **Finding a stage from a process.** Read `definitionKey`, never the definition id: the engine's ids are at most 64
   characters, and it drops the key from a longer one, as ours nearly always are.
 
