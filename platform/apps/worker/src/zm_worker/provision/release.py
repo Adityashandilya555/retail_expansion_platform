@@ -29,7 +29,7 @@ def release(ctx: Context) -> None:
     async def run() -> None:
         client = context.open_context(row)
         try:
-            await purge.run(client, wait, ctx.heartbeat)
+            await purge.run(client, wait, ctx.heartbeat, ctx.delete_lists())
         finally:
             await client.aclose()
 

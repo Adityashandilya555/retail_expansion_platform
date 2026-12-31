@@ -874,7 +874,7 @@ test("#363: Release from the Rehearsal tab leaves the owner on the Overview, the
     [`GET /owner/clients/${ID}`]: () => json(detail({ status: "ready", stage: "rehearsal", steps: steps(allDone) })),
     [`GET /owner/clients/${ID}/rehearsal/members`]: () => json([]),
     [`GET /owner/clients/${ID}/release/preview`]: () =>
-      json({ users: 2, cases: [], instances: 0, imports: 0, notifications: 0, list_rows: 0, schedule_runs: 0, date_rule_runs: 0 }),
+      json({ users: 2, cases: [], instances: 0, imports: 0, notifications: 0, list_rows: 0, lists: [], schedule_runs: 0, date_rule_runs: 0 }),
     [`POST /owner/clients/${ID}/release`]: () => json(releasing, 202),
   });
   renderAt(`/clients/${ID}`);

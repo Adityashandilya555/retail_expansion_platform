@@ -900,6 +900,11 @@ class DeleteIn(BaseModel):
     """The client's slug, typed by the owner: a delete removes everything and can't be undone."""
 
 
+class ReleaseIn(BaseModel):
+    delete_lists: list[str] = []
+    """The data lists whose imported rows go too (issue 736); the others keep them."""
+
+
 async def _set_status(
     request: Request, client_id: UUID, to: str, only_from: str, refusal: str
 ) -> ClientDetail:
@@ -945,22 +950,27 @@ async def resume_client(client_id: UUID, request: Request) -> ClientDetail:
 
 
 @routes.post("/clients/{client_id}/release", status_code=202)
-async def release_client(client_id: UUID, request: Request) -> ClientDetail:
+async def release_client(
+    client_id: UUID, request: Request, body: ReleaseIn | None = None
+) -> ClientDetail:
     """Release to client (issue 363): stage `releasing` at once, which takes the client out of the
     worker's loops, and the worker's `release` step queued after its provisioning steps. That
     step purges the rehearsal from the engine, the vault and the bucket, then makes it live; a
-    failed one is retried like any step. Asked again while releasing, it changes nothing.
+    failed one is retried like any step. Asked again while releasing, it changes nothing: the
+    lists to delete (issue 736) are those of the first ask, kept on the step for every retry.
     A check that stops the published release refuses it (issue 539, 422 with code `checks`)."""
+    delete_lists = body.delete_lists if body else []
     async with _platform(request).connect() as conn:
         row = await registry.get_client(conn, "id", client_id)
     if row is None:
         raise NotFound("No such client")
     if row.stage != "rehearsal" or row.status != "ready" or not _has_vault(row):
-        return await _release(request, client_id, None)  # refused, nothing to do, or no release
+        # refused, nothing to do, or no release
+        return await _release(request, client_id, None, delete_lists)
     ctx = await request.app.state.resolver.context(row)
     try:
         async with checks.release_gate(ctx) as gate:
-            return await _release(request, client_id, gate)
+            return await _release(request, client_id, gate, delete_lists)
     except (SQLAlchemyError, OSError) as e:
         raise ServiceUnavailable("Couldn't check the release; try again") from e
 
@@ -969,7 +979,9 @@ def _has_vault(row: Client) -> bool:
     return bool(row.operaton_url and row.secrets)
 
 
-async def _release(request: Request, client_id: UUID, gate: checks.Gate | None) -> ClientDetail:
+async def _release(
+    request: Request, client_id: UUID, gate: checks.Gate | None, delete_lists: list[str]
+) -> ClientDetail:
     """`gate`: the checks that let it go on, whose lock its caller holds."""
     async with _platform(request).begin() as conn:
         row = (
@@ -1002,11 +1014,12 @@ async def _release(request: Request, client_id: UUID, gate: checks.Gate | None) 
         )
         await conn.execute(
             text(
-                "insert into platform.provisioning_steps (client_id, step, seq)"
-                " select :id, :step, coalesce(max(seq), 0) + 1 from platform.provisioning_steps"
+                "insert into platform.provisioning_steps (client_id, step, seq, delete_lists)"
+                " select :id, :step, coalesce(max(seq), 0) + 1, :lists"
+                " from platform.provisioning_steps"
                 " where client_id = :id on conflict (client_id, step) do nothing"
             ),
-            {"id": client_id, "step": RELEASE_STEP},
+            {"id": client_id, "step": RELEASE_STEP, "lists": delete_lists},
         )
         if gate is not None and gate.version is not None:
             await checks.log(conn, client_id, gate.version, "release", gate.checks)

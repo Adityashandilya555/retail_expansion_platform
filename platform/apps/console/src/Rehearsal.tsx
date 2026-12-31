@@ -1,7 +1,7 @@
 // The Rehearsal tab (#359) of a client that isn't live yet: one self-contained section per concern, stacked.
 // Members (the cast, the test password of #358, "Open the app as") is the first, then sample sites (#360), the connector answers (#364),
 // the rehearsal outbox (#361), the versions and log (#362), and last Release to client (#363).
-import { ActionIcon, Anchor, Button, Checkbox, Code, CopyButton, Group, List, Modal, NativeSelect, NumberInput, Stack, Text, TextInput, Title } from "@mantine/core";
+import { ActionIcon, Anchor, Button, Checkbox, Code, CopyButton, Group, List, Modal, NativeSelect, NumberInput, Stack, Switch, Text, TextInput, Title } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
 import { DataTable, notifyError } from "@zm/ui";
@@ -415,6 +415,7 @@ export function Release({ clientId, go }: { clientId: string; go: Go }) {
   const path = { params: { path: { client_id: clientId } } };
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [deleting, setDeleting] = useState<string[]>([]); // lists whose imported rows go too (#736)
   const [next, setNext] = useState<Place | null>(null); // opened once the dialog is gone and has given back the focus
   const preview = useQuery({
     queryKey: ["release-preview", clientId],
@@ -431,7 +432,7 @@ export function Release({ clientId, go }: { clientId: string; go: Go }) {
     setBusy(true);
     try {
       // the client page goes on from here: stage releasing, the release step in its provisioning list
-      queries.setQueryData(["client", clientId], await must(api.POST("/owner/clients/{client_id}/release", path)));
+      queries.setQueryData(["client", clientId], await must(api.POST("/owner/clients/{client_id}/release", { ...path, body: { delete_lists: deleting } })));
       setOpen(false);
     } catch (e) {
       notifyError(message(e, "Couldn't release the client."));
@@ -442,6 +443,8 @@ export function Release({ clientId, go }: { clientId: string; go: Go }) {
   }
 
   const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+  const kept = (p?.lists ?? []).filter((l) => l.imported || l.typed);
+  const empty = (p?.lists ?? []).filter((l) => l.compulsory && !l.typed_active && (deleting.includes(l.key) || !l.imported_active));
   return (
     <Stack gap="sm">
       <Title order={2} size="h3">
@@ -452,7 +455,10 @@ export function Release({ clientId, go }: { clientId: string; go: Go }) {
           When the rehearsal is done: everything it made is deleted, from the engine, the database and the files, and the client goes live. Then the people you
           add get real invites.
         </Text>
-        <Button color="red" variant="light" onClick={() => setOpen(true)}>
+        <Button color="red" variant="light" onClick={() => {
+            setDeleting([]); // every opening starts from keeping them all
+            setOpen(true);
+          }}>
           Release…
         </Button>
       </Group>
@@ -478,13 +484,52 @@ export function Release({ clientId, go }: { clientId: string; go: Go }) {
                 ))}
                 <List.Item>{count(p.instances, "running process", "running processes")} in the engine, with their history;</List.Item>
                 <List.Item>
-                  {count(p.imports, "import", "imports")} and {count(p.list_rows, "imported list row", "imported list rows")};
+                  {count(p.imports, "import", "imports")} and {count(p.list_rows, "sample list row", "sample list rows")};
                 </List.Item>
                 <List.Item>{count(p.notifications, "notification", "notifications")};</List.Item>
                 <List.Item>
                   {count(p.schedule_runs, "schedule run", "schedule runs")} and {count(p.date_rule_runs, "date rule run", "date rule runs")}.
                 </List.Item>
               </List>
+              {kept.length > 0 && (
+                <>
+                  <Text size="sm">The client&apos;s own list rows stay:</Text>
+                  <List size="sm" spacing={4}>
+                    {kept.map((l) => {
+                      const goes = deleting.includes(l.key);
+                      const off = l.imported - l.imported_active;
+                      return (
+                        <List.Item key={l.key}>
+                          {l.imported > 0 && (
+                            <>
+                              {l.label}: {goes ? "delete" : "keep"} {l.imported} from {l.files.join(", ")}
+                              {off > 0 && ` (${off} switched off)`}
+                              <Switch
+                                size="sm"
+                                my={4}
+                                label={`Delete the imported rows of ${l.label}`}
+                                checked={goes}
+                                onChange={(e) => setDeleting(e.currentTarget.checked ? [...deleting, l.key] : deleting.filter((k) => k !== l.key))}
+                              />
+                            </>
+                          )}
+                          {l.typed > 0 && (
+                            <Text size="sm">
+                              {l.label}: keep {l.typed} typed by hand ({l.typed_rows.join("; ")}
+                              {l.typed > l.typed_rows.length && `; and ${l.typed - l.typed_rows.length} more`})
+                            </Text>
+                          )}
+                        </List.Item>
+                      );
+                    })}
+                  </List>
+                </>
+              )}
+              {empty.map((l) => (
+                <Text key={l.key} size="sm">
+                  {l.label} will have no rows to pick, and a compulsory field picks from it: that form can&apos;t be sent until the client adds some.
+                </Text>
+              ))}
               <Text size="sm">The releases, the draft and the client's settings stay, and the next Publish carries on from them.</Text>
             </>
           ) : (

@@ -448,13 +448,17 @@ def test_release_sets_releasing_and_queues_the_release_step_after_provisioning(
     ready(client["id"])
 
     cache = cache_overview(api)
-    queued = api.post(f"{url}/release")
+    queued = api.post(f"{url}/release", json={"delete_lists": ["vendors"]})
     assert queued.status_code == 202, queued.text
     body = queued.json()
     assert (body["status"], body["stage"], cache.answer) == ("ready", "releasing", None)
     steps = [(s["seq"], s["step"], s["status"]) for s in body["steps"]]
     assert steps[-1] == (len(clients.STEPS) + 1, "release", "pending")
     assert api.post(f"{url}/release").json()["steps"] == body["steps"]  # again: nothing new
+    # issue 736: the first choice is the step's, whatever is asked while it runs
+    chosen = "select delete_lists from platform.provisioning_steps where client_id = :id"
+    saved = asyncio.run(sql(f"{chosen} and step = 'release'", id=client["id"]))
+    assert saved == [{"delete_lists": ["vendors"]}]
 
     asyncio.run(sql("update platform.clients set stage = 'live' where id = :id", id=client["id"]))
     live = api.post(f"{url}/release")
