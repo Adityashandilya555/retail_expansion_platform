@@ -29,17 +29,32 @@ from xml.sax.saxutils import escape
 import httpx
 from sqlalchemy import text
 
-from zm_api import connections, files, hooks, outbound, preview_mock, reassign, releases, tasks
+from zm_api import (
+    connections,
+    files,
+    handovers,
+    hooks,
+    outbound,
+    preview_mock,
+    reassign,
+    releases,
+    tasks,
+)
 from zm_api.context import ClientContext
 from zm_api.errors import Conflict
 from zm_api.outbound import TRY_AGAIN, Busy, Refused
 from zm_schema.connectors import PLACEHOLDER, input_fields
+from zm_schema.forms import limits_from
 from zm_schema.locale import format_money, format_number, locale_of
 from zm_schema.models import DEFAULT_LOCALE, Locale
 from zm_worker import invites
 
 DATA_REFUSED = {400, 409, 422}
 """The answers that say the data is wrong. 401, 403 or 404 say the connection is."""
+
+
+LOCK_WAIT = 1.0
+"""Seconds a step asks for its case's lock before it is put off: the client's other tasks wait."""
 
 
 class DataRefused(Exception):
@@ -441,7 +456,8 @@ async def saved_values(ctx: ClientContext, case_id: UUID, fields: list[str]) -> 
     if not fields:
         return {}
     try:
-        async with reassign.moving(ctx, case_id) as held:
+        async with reassign.moving(ctx, case_id, LOCK_WAIT) as held:
+            await handovers.landed(ctx, held, case_id)  # issue 506: its values are on their way too
             await tasks.refuse_if_on_the_way(held, case_id, fields)
             return await tasks.latest_values(held, case_id, fields)
     except Conflict as e:  # `reassign.Busy` too
@@ -465,9 +481,11 @@ async def load(ctx: ClientContext, task: Mapping[str, Any]) -> tuple[Step, conne
         if it is None:
             raise Refused(f"The step '{step_id}' is not in the case's release")
         run = await connections.run_of(conn, task["id"])
-    wanted = sorted({f for v in it["inputs"].values() for f in input_fields(v)})
-    values = await saved_values(ctx, case.id, wanted) if run is None else {}
     defs = workflow.get("fields", {})
+    wanted = {f for v in it["inputs"].values() for f in input_fields(v)}
+    for f in it.get("outputs", {}).values():  # what limits an output is checked after the call
+        wanted |= set(limits_from(defs.get(f, {}).get("validate") or {}).values())
+    values = await saved_values(ctx, case.id, sorted(wanted)) if run is None else {}
     async with ctx.db.connect() as conn:
         names = await tasks.names_of(conn, tasks.person_ids(defs, values))
         system = await hooks._system_user(conn)

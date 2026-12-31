@@ -103,7 +103,7 @@ room left for later, behind the worker, and nothing of it is built.
 One run, in order:
 
 1. The worker locks the task for 5 minutes and reads the step from the case's own release. While an answer the step reads
-   is taken by the engine but not saved yet, it gives the task back untried and looks again on the next pass (#694); a
+   is taken by the engine but not saved yet, it puts the task off untried and looks again 30 seconds later (#694); a
    step that opens another case waits the same way for the values it hands over.
 2. It runs the connector.
 3. It saves the outputs as a submission by the client's system user: `form_key = integration:<connector>`,

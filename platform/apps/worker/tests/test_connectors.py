@@ -12,7 +12,7 @@ import httpx
 import pytest
 import respx
 
-from zm_api import connections, hooks, one_value, outbound, reassign
+from zm_api import connections, handovers, hooks, one_value, outbound, reassign
 from zm_schema.models import Locale
 from zm_worker import connectors, external_tasks, invites
 
@@ -583,13 +583,14 @@ def test_a_step_is_read_from_the_release_of_the_tasks_definition(
         return SYSTEM
 
     @asynccontextmanager
-    async def moving(ctx: Any, case_id: Any) -> Any:
+    async def moving(ctx: Any, case_id: Any, up_to: float) -> Any:
         yield None
 
     async def none_on_the_way(conn: Any, case_id: Any, fields: Any) -> None:
         assert case_id == case.id and "rent" in fields  # issue 694
 
     monkeypatch.setattr(reassign, "moving", moving)
+    monkeypatch.setattr(handovers, "landed", nothing)
     monkeypatch.setattr(tasks, "refuse_if_on_the_way", none_on_the_way)
     monkeypatch.setattr(releases, "release_for_task", release_for_task)
     monkeypatch.setattr(tasks, "_cases_by_code", by_code)

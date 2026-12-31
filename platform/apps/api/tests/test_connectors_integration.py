@@ -19,7 +19,7 @@ from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
 
-from zm_api import outbound, tasks
+from zm_api import handovers, outbound, tasks
 from zm_api.context import PlatformRegistry, Resolver
 from zm_api.main import create_app
 from zm_api.publish import publish
@@ -145,11 +145,27 @@ WORKFLOW: dict[str, Any] = {
                 },
             },
         ),
+        answers_then(
+            "capped",
+            "cap",
+            {
+                "id": "ask_erp",
+                "name": "Ask the ERP",
+                "integration": {
+                    "connector": "http_post",
+                    "connection": "erp",
+                    "inputs": {"name": {"field": "name"}},
+                    "outputs": {"units": "units"},
+                },
+            },
+        ),
     ],
     "fields": {
         "name": {"type": "text", "label": "Name", "required": True},
         "gstin": {"type": "text", "label": "GSTIN"},
         "note": {"type": "text", "label": "Note"},
+        "cap": {"type": "number", "label": "Cap"},
+        "units": {"type": "number", "label": "Units", "validate": {"max": {"field": "cap"}}},
         "vendor_code": {"type": "text", "label": "Vendor code"},
         "welcome": {
             "type": "document",
@@ -157,7 +173,12 @@ WORKFLOW: dict[str, Any] = {
             "document": {"accept": ["pdf"], "max_mb": 5},
         },
     },
-    "forms": {"start": form("name"), "gst": form("gstin"), "note": form("note")},
+    "forms": {
+        "start": form("name"),
+        "gst": form("gstin"),
+        "note": form("note"),
+        "cap": form("cap"),
+    },
 }
 with_flow_pages(WORKFLOW)  # #350: Publish needs the flow's pages
 
@@ -172,6 +193,7 @@ def env(monkeypatch: pytest.MonkeyPatch) -> None:
         return IP
 
     monkeypatch.setattr(outbound, "address_of", public)
+    monkeypatch.setattr(external_tasks, "WAIT_MS", 1000)  # a waiting step comes back sooner
 
 
 @pytest.fixture(scope="module")
@@ -474,12 +496,16 @@ def on_the_way(code: str) -> int:
 
 
 def waits_untried(world: World, topic: str) -> None:
-    """Pass after pass the step is given back: free for the next one, with every try it had."""
+    """Time after time the step is put off, with every try it had, and the case's history gets no
+    entry for it."""
     until(world, "waiting")
-    assert work(world) == Counter(waiting=1)
+    until(world, "waiting")
     with engine_client() as op:
         (task,) = op.get("external-task", params={"topicName": topic}).json()
-    assert (task["retries"], task["workerId"], task["errorMessage"]) == (None, None, None)
+        of = {"processInstanceId": task["processInstanceId"], "entityType": "ExternalTask"}
+        assert op.get("history/user-operation", params=of).json() == []
+    assert (task["retries"], task["errorMessage"]) == (None, None)
+    assert task["lockExpirationTime"] is not None
 
 
 def test_a_step_waits_until_the_answer_it_reads_is_saved(world: World, erp: respx.Router) -> None:
@@ -519,6 +545,41 @@ def test_a_case_opens_with_the_answer_once_it_is_saved(world: World) -> None:
         assert vault_sql("pilot", child, code) == []
     until(world, "started")
     assert vault_sql("pilot", child, code) == [("NEW-RIGHT",)]
+
+
+def test_a_step_waits_for_an_answer_the_engine_took_after_its_step_was_handed_on(
+    world: World, erp: respx.Router
+) -> None:
+    """Issue 506: handed on, the submission was cancelled; the engine took it all the same."""
+    code = start(world, "Aster")
+    vendors = erp.post(ERP).respond(200, json={"vendor": {"code": "V-3"}})
+    with unsaved(world, code):
+        world.do("legal1", "gst", code, status=202, values={"gstin": "NEW-RIGHT"})
+        vault_sql(
+            "pilot",
+            "update app.submissions set status = 'failed', last_error = %s where status ="
+            " 'completed' and case_id = (select id from app.cases where code = %s)",
+            handovers.HANDED_ON,
+            code,
+        )
+        until(world, "waiting")
+        assert len(vendors.calls) == 0
+    until(world, "ran")
+    until(world, "ran")  # the letter
+    assert json.loads(vendors.calls.last.request.content)["data"]["gstin"] == "NEW-RIGHT"
+
+
+def test_a_step_waits_for_the_answer_that_limits_what_it_fills(
+    world: World, erp: respx.Router
+) -> None:
+    code = start(world, "Zinnia", "capped")
+    vendors = erp.post(ERP).respond(200, json={"units": 5})
+    with unsaved(world, code):
+        world.do("legal1", "capped_ask", code, status=202, values={"cap": 10})
+        until(world, "waiting")
+        assert len(vendors.calls) == 0
+    until(world, "ran")
+    assert len(vendors.calls) == 1
 
 
 def test_an_unsaved_answer_a_step_does_not_read_does_not_hold_it_up(

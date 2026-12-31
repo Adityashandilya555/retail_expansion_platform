@@ -66,6 +66,8 @@ RETRIES = 3
 RETRY_TIMEOUT_MS = 60_000
 CONNECTOR_WAITS_MS = {2: 60_000, 1: 600_000}
 """#245: a connector's tries left -> how long until the next one: 1 minute, then 10."""
+WAIT_MS = 30_000
+"""How long a step is put off while an answer it reads isn't saved (issue 694)."""
 LINK_KEY = "zm-link:"
 
 
@@ -279,12 +281,12 @@ async def handle_start_case(ctx: ClientContext, task: Mapping[str, Any]) -> str:
 
 
 async def _wait(ctx: ClientContext, task: Mapping[str, Any]) -> str:
-    """Give a step back untried, for the next pass: an answer it reads isn't saved yet (issue 694).
-    One that can't be saved is on Needs attention itself."""
+    """Put a step off untried: an answer it reads isn't saved yet (issue 694). One that can't be
+    saved is on Needs attention itself. By its lock, as each unlock is an entry in the history."""
     try:
-        await ctx.operaton.unlock_external(task["id"])
+        await ctx.operaton.extend_external(task["id"], WORKER_ID, WAIT_MS)
     except Exception:  # the lock runs out and the task comes back, as in `_fail`
-        log.exception("could not give back task %s", task["id"])
+        log.exception("could not put off task %s", task["id"])
     return "waiting"
 
 

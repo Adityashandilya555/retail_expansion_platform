@@ -4,6 +4,7 @@ engine and the database do for real runs in packages/compiler/tests/test_deploy.
 import asyncio
 import copy
 import os
+import time
 import uuid
 from collections import Counter
 from contextlib import asynccontextmanager
@@ -374,48 +375,60 @@ def test_the_start_values_are_the_latest_value_of_each_mapped_field_set_only(
     checked: list[Any] = []
 
     @asynccontextmanager
-    async def moving(ctx: Any, case_id: Any) -> Any:
+    async def moving(ctx: Any, case_id: Any, up_to: float) -> Any:
         assert case_id == PARENT.id
         yield ctx.db
+
+    async def landed(ctx: Any, conn: Any, case_id: Any) -> None:
+        assert checked == []  # issue 506: one the engine took late counts in the check
+        checked.append("landed")
 
     async def none_on_the_way(conn: Any, case_id: Any, fields: Any) -> None:
         assert conn.statements == []  # issue 694: the values are read after this check
         checked.append((case_id, fields))
 
     monkeypatch.setattr(ext.reassign, "moving", moving)
+    monkeypatch.setattr(ext.handovers, "landed", landed)
     monkeypatch.setattr(ext.tasks, "refuse_if_on_the_way", none_on_the_way)
     assert asyncio.run(ext._values(_ctx(Db()), PARENT, {})) == {}
     db = Db([SimpleNamespace(field="site_name", value="Indiranagar")])
     out = asyncio.run(ext._values(_ctx(db), PARENT, {"vendor_name": "site_name", "city": "city"}))
     assert out == {"vendor_name": "Indiranagar"}  # the unset city is left out
     assert db.statements[0][1]["f"] == ["site_name", "city"]
-    assert checked == [(PARENT.id, ["site_name", "city"])]
+    assert checked == ["landed", (PARENT.id, ["site_name", "city"])]
 
 
-def test_a_step_of_a_case_being_changed_is_given_back_untried(
+def test_a_step_of_a_case_being_changed_is_put_off_untried(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Issue 694: the change may be the answer it reads. No try is used, also when the engine
-    doesn't take it back: the lock runs out."""
+    """Issue 694: the change may be the answer it reads. It asks for the case's lock for a moment
+    only, as the client's other tasks wait. No try is used, also when the engine doesn't answer:
+    the lock on the task runs out."""
     values = ext._values
     world = World(monkeypatch)
-    given_back: list[str] = []
+    put_off: list[tuple[str, int]] = []
 
-    @asynccontextmanager
-    async def busy(ctx: Any, case_id: Any) -> Any:
-        raise ext.reassign.Busy
-        yield
+    class Taken(Db):
+        async def execute(self, statement: Any, params: Any = None) -> Any:
+            assert "pg_try_advisory_lock" in str(statement)  # nothing is read
+            return SimpleNamespace(scalar_one=lambda: False)
 
-    async def unlock(task_id: str) -> None:
-        given_back.append(task_id)
-        if len(given_back) == 2:
+        async def commit(self) -> None: ...
+
+    async def extend(task_id: str, worker: str, lock_ms: int) -> None:
+        assert worker == ext.WORKER_ID
+        put_off.append((task_id, lock_ms))
+        if len(put_off) == 2:
             raise httpx.ConnectError("down")
 
+    world.ctx.db = Taken()
     monkeypatch.setattr(ext, "_values", values)
-    monkeypatch.setattr(ext.reassign, "moving", busy)
-    monkeypatch.setattr(world.engine, "unlock_external", unlock, raising=False)
+    monkeypatch.setattr(ext.connectors, "LOCK_WAIT", 0.05)
+    monkeypatch.setattr(world.engine, "extend_external", extend, raising=False)
+    began = time.monotonic()
     assert [world.handle(), world.handle()] == ["waiting", "waiting"]
-    assert given_back == ["t1", "t1"]
+    assert time.monotonic() - began < 5  # not `reassign.LOCK_WAIT` each
+    assert put_off == [("t1", 30_000)] * 2
     assert world.starts == [] and world.engine.failures == [] and world.engine.completed == []
 
 
