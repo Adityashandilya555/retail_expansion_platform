@@ -1,4 +1,4 @@
-// Sample sites in a rehearsal (#360), on qsr-local: the owner sets the test password, creates the cast and adds 5 sample
+// Sample sites in a rehearsal (#360), on qsr-local: the owner sets the test password, creates the cast and adds sample
 // sites in the console's Rehearsal tab; one of them is opened from the inbox of the member its step waits on; then the
 // batch is undone and the case is gone from that inbox. The local clients are registered live, so qsr-local is put in
 // rehearsal for this spec and back to live after it (scripts/e2e_users.py stage); it runs last.
@@ -9,7 +9,8 @@ import { client, myWork, openTask, owner, People, type TaskRow, type User } from
 
 const consoleUrl = `http://localhost:${process.env.E2E_CONSOLE_PORT ?? 5191}`;
 const platform = fileURLToPath(new URL("../..", import.meta.url));
-const COUNT = 5;
+// about a third of them are made already over: of 5, all were once in some 120 runs, and no inbox had a step to open
+const COUNT = 15;
 
 type Member = { email: string; name: string; is_client_admin: boolean };
 type Batch = { id: string; file_name: string; imported: number; failed: number };
@@ -44,7 +45,7 @@ test.describe.configure({ mode: "serial" });
 test.beforeAll(() => stage("rehearsal"));
 test.afterAll(() => stage("live"));
 
-test("5 sample sites: one opens from its step's member's inbox, then Undo takes the batch away", async ({ browser }) => {
+test("sample sites: one opens from its step's member's inbox, then Undo takes the batch away", async ({ browser }) => {
   const qsr = client("qsr");
   const context = await browser.newContext();
   let people: People | null = null;
