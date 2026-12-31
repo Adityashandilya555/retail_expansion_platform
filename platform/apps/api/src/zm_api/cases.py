@@ -2084,6 +2084,38 @@ SHARED_CODE = 5
 """Of the cases that share a business code, how many a link looks at."""
 
 
+def hand_over_event(
+    workflow: Mapping[str, Any], flow: Mapping[str, Any], m: Any, hidden: Collection[str]
+) -> Event:
+    """A step changing hands. Who held it, holds it or may take it is the value of the field that
+    decides it: only for a user who may see that field (the timeline carries no hidden value)."""
+    # a step this release no longer has goes by the field the row names, if it names one
+    gone = holders.named_by(workflow, flow, m.task_def_key) is None
+    secret = bool(hidden) and (
+        m.field in hidden
+        or (not (gone and m.field) and holders.is_secret(workflow, flow, m.task_def_key, hidden))
+    )
+    own = secret and m.own  # taken or released by whoever the field names
+    return Event(
+        "reassigned",
+        m.at,
+        stage=(tasks.stage_of(workflow, m.task_def_key) or {}).get("key"),
+        task=m.task_def_key,
+        task_name=task_name(workflow, m.task_def_key),
+        by=None if own else m.by_user,
+        by_name="Owner" if m.by_kind == "owner" else None if own else m.by_name,
+        reason=m.reason,
+        action="later_steps" if m.later and m.field not in hidden else None,
+        from_name=None if secret else m.from_name,
+        # #423: offered to a team: the team, in words
+        to_name=None
+        if secret
+        else m.to_name
+        or m.to_people
+        or (m.to_group and escalate.group_label(workflow, m.to_group)),
+    )
+
+
 async def get_case(
     ctx: ClientContext, user_id: UUID, code: str, named_by: str | None = None
 ) -> CaseDetail:
@@ -2186,6 +2218,7 @@ async def get_case(
                     # issue 712: several people, whoever takes it first
                     " (select string_agg(p.name, ' or ' order by p.name) from app.users p"
                     " where p.id::text = any(string_to_array(r.to_group, ','))) as to_people,"
+                    " (r.by_user = r.from_user or r.by_user = r.to_user) as own,"
                     # issue 499: the person field changed with it, in the same transaction
                     " exists (select 1 from app.case_values v where v.case_id = r.case_id"
                     " and v.field = r.field and v.at = r.at) as later"
@@ -2585,29 +2618,7 @@ async def get_case(
             + raised
             + trigger_rejection(workflow, case.flow, variables, activities)
             + await step_rejection(ctx, workflow, flow_def, variables, activities)
-            + [
-                # who held the step and who holds it is the person field's value: only for a
-                # user who may see that field (the timeline carries no hidden value)
-                Event(
-                    "reassigned",
-                    m.at,
-                    stage=(tasks.stage_of(workflow, m.task_def_key) or {}).get("key"),
-                    task=m.task_def_key,
-                    task_name=task_name(workflow, m.task_def_key),
-                    by=m.by_user,
-                    by_name="Owner" if m.by_kind == "owner" else m.by_name,
-                    reason=m.reason,
-                    action="later_steps" if m.later and m.field not in hidden else None,
-                    from_name=None if m.field in hidden else m.from_name,
-                    # #423: offered to a team: the team, in words
-                    to_name=None
-                    if m.field in hidden
-                    else m.to_name
-                    or m.to_people
-                    or (m.to_group and escalate.group_label(workflow, m.to_group)),
-                )
-                for m in moves
-            ]
+            + [hand_over_event(workflow, flow_def, m, hidden) for m in moves]
             + [
                 Event(
                     CONTROL_EVENTS[c.action],

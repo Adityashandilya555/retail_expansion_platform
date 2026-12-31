@@ -341,6 +341,17 @@ async def own_groups(ctx: ClientContext, task_id: str) -> list[str]:
     return sorted(links["groupId"] | (first[0]["groupId"] if first else set()))
 
 
+async def _named_before(ctx: ClientContext, task_id: str) -> list[str]:
+    """The active people a step without a group was offered to by name, before a supervisor gave it
+    to several others (issue 712)."""
+    from zm_api import handovers  # it reads this module
+
+    first = await handovers.first_of(ctx, task_id)
+    if first is None:
+        return []
+    return sorted(first[0]["userId"] & {str(uid) for uid in await people(ctx)})
+
+
 async def goes_back_to(
     ctx: ClientContext, task_id: str, but: Collection[UUID] = ()
 ) -> tuple[str, bool] | None:
@@ -693,7 +704,9 @@ async def _check(
     if to_group:
         if name is not None:
             raise Conflict(NO_GROUP)
-        group = ",".join(await own_groups(ctx, task_id)) or None
+        group = (
+            ",".join(await own_groups(ctx, task_id) or await _named_before(ctx, task_id)) or None
+        )
         if group is None:  # an approver from a field (#217) has none either
             raise Conflict(NO_GROUP)
         return _Move(view, None, None, group=group)

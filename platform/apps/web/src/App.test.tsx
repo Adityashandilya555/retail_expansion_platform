@@ -1539,7 +1539,7 @@ test("S3-34: Team lists open steps with reassign", async () => {
   expect(await within(await screen.findByRole("table", { name: "Team steps" })).findByText("Ravi Kumar")).toBeDefined();
 
   await user.click(screen.getByRole("button", { name: "Release Check invoice" }));
-  expect(await screen.findByText("Check invoice is back with its group.")).toBeDefined();
+  expect(await screen.findByText("Check invoice can be taken again.")).toBeDefined();
 });
 
 test("Team: nothing open, and the page is for leads only", async () => {

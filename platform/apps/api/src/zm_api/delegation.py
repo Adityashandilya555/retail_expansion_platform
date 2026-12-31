@@ -100,18 +100,10 @@ async def claim(ctx: ClientContext, user_id: UUID, task_id: str) -> Held:
                 view.task["taskDefinitionKey"],
                 task_id,
                 user_id,
-                field=_field(view),
                 to_user=user_id,
                 kind="claim",
             )
     return Held(task_id, str(user_id), await _name(ctx, user_id))
-
-
-def _field(view: tasks.TaskView) -> str | None:
-    """The person field the step is assigned from: whoever may not see it isn't told who has, or
-    had, the step."""
-    flow = tasks._flow(view.release.workflow, view.case.flow) or {"stages": []}
-    return reassign.assigned_from(flow, view.task["taskDefinitionKey"])
 
 
 async def unclaim(ctx: ClientContext, user_id: UUID, task_id: str) -> Held:
@@ -139,7 +131,6 @@ async def unclaim(ctx: ClientContext, user_id: UUID, task_id: str) -> Held:
                 view.task["taskDefinitionKey"],
                 task_id,
                 user_id,
-                field=_field(view),
                 from_user=tasks._person_uuid(reassign._holder(view.task)),  # the owner while asked
                 kind="unclaim",
                 to_group=group,

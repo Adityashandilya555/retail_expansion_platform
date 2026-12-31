@@ -35,7 +35,7 @@ function Move({ task, take }: { task: TeamTask; take: boolean }) {
             : api.POST("/app/tasks/{task_id}/unclaim", { params }));
           if (!data) return notifyError(error?.detail ?? `Couldn't ${label.toLowerCase()} this step.`);
           if (take) notifyInfo("Taken", `${task.name} is yours, under My work.`);
-          else notifyInfo("Released", `${task.name} is back with its group.`);
+          else notifyInfo("Released", `${task.name} can be taken again.`);
           await Promise.all(["team", "tasks", "case"].map((k) => queries.invalidateQueries({ queryKey: ["app", k] })));
         } finally {
           setBusy(false);

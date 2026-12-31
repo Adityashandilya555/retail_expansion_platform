@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from zm_api import delegation, escalate, handovers, notifications, org_moves, reassign, tasks
+from zm_api import cases, delegation, escalate, handovers, notifications, org_moves, reassign, tasks
 from zm_api.errors import Conflict, UnprocessableContent
 from zm_compiler import GRANT
 
@@ -409,16 +409,43 @@ def test_cut_short_as_one_person_gets_it_the_group_it_had_is_still_known(
     assert json.loads(w.engine.noted[handovers.GIVEN])["groupId"] == ["finance__L1"]
 
 
-def test_a_take_and_a_release_name_the_field_that_decides_who_has_it(
+@pytest.mark.parametrize("how", ["from_field", "people_from_field"])
+def test_the_activity_names_nobody_a_hidden_field_names(how: str) -> None:
+    """Given to several, taken and released, the step says whom the field names: not to someone who
+    may not see it. The supervisor who gave it is still named."""
+    doc, flow = spend()
+    step = next(t for t in tasks._flow_tasks(flow) if t["id"] == "fin_check")
+    step |= {"name": "Check", "performer": {how: "squad"}}
+    row = {
+        "task_def_key": "fin_check",
+        "field": "",
+        "at": None,
+        "by_kind": "client",
+        "later": False,
+    }
+    row |= {"reason": None, "by_user": MEERA, "by_name": "Meera", "from_name": "Meera"}
+    row |= {"to_name": None, "to_people": "Dev or Meera", "to_group": f"{DEV},{MEERA}"}
+
+    def names(own: bool, hidden: set[str]) -> tuple[Any, ...]:
+        e = cases.hand_over_event(doc, flow, SimpleNamespace(**row, own=own), hidden)
+        return e.by_name, e.from_name, e.to_name
+
+    assert names(True, {"other"}) == ("Meera", "Meera", "Dev or Meera")
+    assert names(True, {"squad"}) == (None, None, None)
+    assert names(False, {"squad"}) == ("Meera", None, None)
+    row["task_def_key"] = "gone"  # nobody can say what decided it: only to who may see it all
+    assert names(True, {"other"}) == (None, None, None)
+    assert names(True, set()) == ("Meera", "Meera", "Dev or Meera")
+
+
+def test_a_step_offered_by_name_is_opened_to_the_same_people_again(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The case hides the names on both lines from whoever may not see that field."""
-    w = World(monkeypatch, Engine())
-    monkeypatch.setattr(reassign, "assigned_from", lambda flow, key: "payer")
+    """`people_from_field`: it never had a group."""
+    w = World(monkeypatch, Engine(holder=None, groups=set(), users={str(RAVI), str(ASHA)}))
     w.give(MEERA, DEV)
-    w.take(MEERA)
-    w.release(MEERA)
-    assert [(r["k"], r["f"]) for r in w.rows[1:]] == [("claim", "payer"), ("unclaim", "payer")]
+    w.to_group()
+    assert w.engine.state == (None, set(), {str(RAVI), str(ASHA)}, {})
 
 
 def test_approvals_of_one_step_go_to_as_many_people_at_least(

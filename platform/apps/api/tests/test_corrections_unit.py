@@ -863,6 +863,7 @@ def case_page(
                 to_group=None,
                 by_kind="client",
                 later=later,
+                own=False,
             )
             for field, later in (("owner", True), ("owner", False), ("secret", True))
         ],
