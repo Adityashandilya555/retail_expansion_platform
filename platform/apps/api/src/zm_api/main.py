@@ -80,6 +80,9 @@ def create_app(resolver: Resolver | None = None) -> FastAPI:
     app.state.platform = PlatformRegistry()  # client registry + owner tables
     app.state.resolver = resolver or Resolver(app.state.platform)
     app.state.workspace_limit = auth.RateLimit(10, 60.0)  # POST /auth/workspace: 10/min/IP
+    # sign-ins and accepted invites (issue 673), per address; sign-ins per account
+    app.state.sign_in_address_limit = auth.RateLimit(*auth.SIGN_IN_ADDRESS)
+    app.state.sign_in_limit = auth.RateLimit(*auth.SIGN_IN_ACCOUNT)
     # POST /app/admin/change-requests/draft: 20 Claude calls an hour per client admin
     app.state.draft_limit = auth.RateLimit(20, 3600.0)
     # /app/admin/workflow/ask: one message can take a dozen calls
