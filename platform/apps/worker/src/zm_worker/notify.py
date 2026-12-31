@@ -865,6 +865,8 @@ def title(
         "escalated": f"Escalated to you: {name} ({code})",
         "mentioned": f"You were mentioned on {code}",
         reassign.HELP_CANCELLED: f"No longer needed: {name} ({code}) changed hands",
+        notifications.NOT_SENT: f"Not sent: {name} ({code})."
+        f" {(event['payload'] or {}).get('reason', '')}",
         "follow_up_due": f"Back on your list: {name} ({code})",
         "watch_fired": f"{code}: {_watch_words(workflow, case, event)}",
         unreachable.KIND: _nobody(event["payload"] or {}),
@@ -1007,7 +1009,7 @@ async def _wanted(
     rule drives. Active users only; never the one who did it."""
     kind, payload = event["kind"], event["payload"] or {}
     pairs: list[tuple[Any, str]]
-    if kind in ("mentioned", "follow_up_due"):
+    if kind in ("mentioned", "follow_up_due", notifications.NOT_SENT):
         pairs = [({"user": payload["user"]}, "in_app"), ({"user": payload["user"]}, "email")]
     elif kind == reassign.HELP_CANCELLED:  # #553: the colleague whose question was withdrawn
         pairs = [({"user": payload["user"]}, "in_app")]
@@ -1070,6 +1072,8 @@ def _link(event: Mapping[str, Any], case: Mapping[str, Any]) -> str:
         return ATTENTION
     if event["kind"] == missing_details.OPENED:  # #424: the request's own page
         return f"/app/missing-details/{(event['payload'] or {}).get('id')}"
+    if event["kind"] == notifications.NOT_SENT:  # the step itself, with their answers
+        return f"/app/cases/{case['code']}?tab=tasks&task={event['task_id']}"
     comment = (event["payload"] or {}).get("comment") if event["kind"] == "mentioned" else None
     if comment is not None:  # issue 470: the case page opens its comments at this one
         return f"/app/cases/{case['code']}?comment={int(comment)}"

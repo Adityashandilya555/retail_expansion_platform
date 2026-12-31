@@ -3062,6 +3062,12 @@ async def _kept(
 ALREADY_DECIDED = "You already decided this step; someone else must decide the others"
 
 
+def _by_several(workflow: Mapping[str, Any], key: str) -> bool:
+    """Whether several people decide the step: an N-of-M approval's (issue 218)."""
+    step = approvals.step_of(workflow, key)
+    return step is not None and policy.mode(step.approval["chain"][step.ids.index(key)]) != "one"
+
+
 async def _deciders(
     ctx: ClientContext,
     workflow: Mapping[str, Any],
@@ -3073,7 +3079,7 @@ async def _deciders(
     round (since its task was last submitted): one person may decide one. Empty for any other
     step."""
     step = approvals.step_of(workflow, key)
-    if step is None or policy.mode(step.approval["chain"][step.ids.index(key)]) == "one":
+    if step is None or not _by_several(workflow, key):
         return Counter()
     if seen is None:
         seen = await decisions(ctx, case.id)
@@ -3333,6 +3339,27 @@ async def _still_pending(conn: AsyncConnection, submission_id: UUID) -> bool:
     return status == "pending"
 
 
+async def _tell_engine(
+    ctx: ClientContext,
+    sub: Submission,
+    instance: str,
+    bosses: Mapping[str, Any],
+    *,
+    counted: bool,
+) -> None:
+    """What Operaton hears of a submission before its step is completed, on the first try and the
+    second alike (issue 739). `bosses` (`field_managers`): on the task's `instance`, before the step
+    that reads them is created. `counted`: an N-of-M step's decision, on the task itself for the
+    audit."""
+    if bosses:
+        await ctx.operaton.set_variables(instance, bosses)
+    if counted:
+        await ctx.operaton.set_task_local(
+            sub.operaton_task_id,
+            {"zm_decided_by": str(sub.submitted_by), "zm_outcome": sub.outcome},
+        )
+
+
 async def _send(
     ctx: ClientContext,
     held: AsyncConnection,
@@ -3363,15 +3390,10 @@ async def _send(
         if (await ctx.operaton.get_task(task_id)).get("assignee") != me:
             raise handovers.HandedOn(HANDED_ON)
     try:
-        if bosses:  # on the task's instance, before the step that reads them is created
-            await ctx.operaton.set_variables(view.task["processInstanceId"], bosses)
         if view.task.get("assignee") is None:
             await reassign.take(ctx, view, sub.submitted_by)
             claimed = True
-        if counted:  # an N-of-M step: its decision, on the task itself for the audit
-            await ctx.operaton.set_task_local(
-                task_id, {"zm_decided_by": me, "zm_outcome": sub.outcome}
-            )
+        await _tell_engine(ctx, sub, own, bosses, counted=counted)
         nested = bool(view.release.workflow.get("subflows"))
         root = view.case.process_instance_id
         await one_value.tell_case(ctx.operaton, root, own, shared, told, nested=nested)
@@ -3731,6 +3753,47 @@ async def _fail(ctx: ClientContext, sub: Submission, reason: str) -> str:
     return "failed"
 
 
+async def _give_back(ctx: ClientContext, sub: Submission, why: str) -> str:
+    """A saved submission that can't be sent as things are now (issue 739): it failed, its answers
+    are the open step's draft, and its sender is told `why`."""
+    from zm_api import handovers, notifications  # they read this module
+
+    async with ctx.db.begin() as conn:
+        for step in await handovers.cancel(conn, [sub.operaton_task_id], only=sub.id, why=why):
+            await notifications.emit(
+                conn,
+                notifications.NOT_SENT,
+                sub.case_id,
+                f"{notifications.NOT_SENT}:{sub.id}",
+                task_id=sub.operaton_task_id,
+                task_key=step,
+                payload={"user": str(sub.submitted_by), "reason": why},
+            )
+    # not `why`, which names a person
+    _log.error("submission %s can't be sent now", sub.id, extra={"client": ctx.client.slug})
+    return "failed"
+
+
+async def _of_first_try(
+    ctx: ClientContext, sub: Submission, task_key: str
+) -> tuple[dict[str, str], bool]:
+    """`_tell_engine`'s `bosses` and `counted`, worked out again from the saved answers: 422 when
+    the person has no manager any more."""
+    async with ctx.db.connect() as conn:
+        row = (
+            await conn.execute(
+                text(
+                    "select c.flow_key, r.workflow from app.cases c, app.releases r"
+                    " where c.id = :c and r.version = :v"
+                ),
+                {"c": sub.case_id, "v": sub.release_version},
+            )
+        ).one()
+    flow = _flow(row.workflow, row.flow_key)
+    bosses = await field_managers(ctx, flow, sub.values) if flow else {}
+    return bosses, _by_several(row.workflow, task_key)
+
+
 async def _reconcile_one(ctx: ClientContext, sub: Submission) -> str:
     """Settle one stuck submission: the task's history says whether the engine took it. One whose
     step was handed on since is cancelled, its answers kept as a draft (issue 506). From the look
@@ -3755,10 +3818,13 @@ async def _settle(ctx: ClientContext, held: AsyncConnection, sub: Submission) ->
         # `completed` until the values are written, so the case's other steps wait (issue 446)
         await _set_status(ctx, sub.id, "completed")
         return await _commit_counted(ctx, sub)
-    if done in ("failed", "cancelled"):  # the case may have been told of it before the engine
+    if done in ("failed", "cancelled", "unsendable"):
+        # the case may have been told of it before the engine
         await one_value.as_saved(ctx, sub)
     if done == "failed":
         return await _fail(ctx, sub, why)
+    if done == "unsendable":
+        return await _give_back(ctx, sub, why)
     if done == "cancelled":
         async with ctx.db.begin() as conn:
             await handovers.cancel(conn, [sub.operaton_task_id], only=sub.id)
@@ -3769,8 +3835,8 @@ async def _retry(
     ctx: ClientContext, held: AsyncConnection, sub: Submission, values: Mapping[str, Any]
 ) -> tuple[str, str]:
     """Find out what became of a `pending` submission, or send it once more: `(completed | failed |
-    cancelled | retried | skipped, why it failed)`. Within `reassign.moving`, so nobody hands the
-    step on between the look at whose it is and the completion."""
+    cancelled | unsendable | retried | skipped, why it failed)`. Within `reassign.moving`, so nobody
+    hands the step on between the look at whose it is and the completion."""
     from zm_api import handovers, one_value  # they read this module
 
     task_id, me = sub.operaton_task_id, str(sub.submitted_by)
@@ -3792,6 +3858,10 @@ async def _retry(
         return "cancelled", ""
     if sub.attempts >= 1:
         return "failed", "the task is still open after a retried completion"
+    try:  # before the step is taken: nothing to undo
+        bosses, counted = await _of_first_try(ctx, sub, task["taskDefinitionKey"])
+    except UnprocessableContent as e:
+        return "unsendable", e.detail
     await _bump_attempts(held, sub.id)
     try:
         if holder is None:
@@ -3803,6 +3873,7 @@ async def _retry(
                 raise
         (_, root), shared = await one_value.of_submission(ctx, sub, values)
         own = task["processInstanceId"]
+        await _tell_engine(ctx, sub, own, bosses, counted=counted)
         await one_value.tell_case(ctx.operaton, root, own, shared, one_value.Told(), nested=True)
         await _complete(ctx, sub, values)
     except ApiError as e:

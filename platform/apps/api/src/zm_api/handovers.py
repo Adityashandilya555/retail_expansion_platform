@@ -176,10 +176,16 @@ async def handing(
             raise
 
 
-async def cancel(conn: AsyncConnection, task_ids: Iterable[str], only: UUID | None = None) -> None:
+async def cancel(
+    conn: AsyncConnection,
+    task_ids: Iterable[str],
+    only: UUID | None = None,
+    why: str = HANDED_ON,
+) -> list[str]:
     """Cancel the unsettled submissions of the tasks and keep their answers as drafts, in the
     caller's transaction, once the engine handed the steps on (or did so by itself). `only`: that
-    submission, for one that finds its own step handed on: the new holder may have sent theirs."""
+    submission, for one that finds its own step handed on: the new holder may have sent theirs.
+    `why`: another reason it is never sent (issue 739). Returns the steps' keys."""
     rows = (
         await conn.execute(
             text(
@@ -189,12 +195,13 @@ async def cancel(conn: AsyncConnection, task_ids: Iterable[str], only: UUID | No
                 " returning id, case_id, task_def_key, operaton_task_id, form_key,"
                 ' release_version, "values", comment, submitted_by, created_at'
             ),
-            {"ids": list(task_ids), "why": HANDED_ON, "only": only},
+            {"ids": list(task_ids), "why": why, "only": only},
         )
     ).all()
     for row in rows:
         await uniques.release(conn, row.id)  # what it accepted; its own values while it may land
         await step_drafts.keep(conn, row)
+    return [row.task_def_key for row in rows]
 
 
 async def settled(conn: AsyncConnection, task_id: str, only: UUID | None = None) -> None:
