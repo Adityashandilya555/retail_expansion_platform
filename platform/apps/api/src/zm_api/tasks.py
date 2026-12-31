@@ -3329,7 +3329,7 @@ async def _send(
         encode=encodes_lists(view.release.workflow),
         counts=count_names(view.release.workflow),
     )
-    both = one_value.shared(view.release.routing_vars)
+    both = one_value.shared(view.release.routing_vars, view.release.workflow)
     shared = {k: v for k, v in values.items() if k in both}
     if not await _still_pending(held, sub.id):
         raise handovers.HandedOn(HANDED_ON)
