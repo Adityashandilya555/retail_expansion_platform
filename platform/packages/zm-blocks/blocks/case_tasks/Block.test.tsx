@@ -1055,17 +1055,27 @@ test("issue 549: a step that isn't open yet says what it still waits for", async
   const waiting_steps = [
     { name: "Draft the lease", stage: "legal", department: "Legal", own_department: true, triggers: [trigger("Review title in Legal", "open"), trigger("Finance", "open")] },
     { name: "Pay the broker", stage: "legal", department: "Finance", own_department: false, triggers: [trigger("Name the broker in Legal", "failed")] },
+    { name: "Sign", stage: "legal", department: "Legal", own_department: true, triggers: [{ ...trigger("Review title in Legal", "open"), full: 'Review title in Legal answered "Clear"' }] },
+    {
+      name: "Hand over",
+      stage: "legal",
+      department: "Legal",
+      own_department: true,
+      triggers: [{ ...trigger("x", "open"), full: "at least 2 of 3", any: [{ ...trigger("Finance", "open"), state: "met" as const }, trigger("Design", "open"), trigger("Projects", "failed")] }],
+    },
   ];
   drawSteps({}, { waiting_steps });
   const table = await screen.findByRole("table", { name: "Steps not open yet" });
   expect(rows(table)).toEqual([
-    ["Draft the lease", "Legal", "Review title in Legal and Finance"],
-    ["Pay the broker", "Finance", "Name the broker in Legal (can't happen any more)"],
+    ["Draft the lease", "Legal", "Review title in Legal done and Finance done"],
+    ["Pay the broker", "Finance", "Name the broker in Legal done (can't happen any more)"],
+    ["Sign", "Legal", 'Review title in Legal answered "Clear"'],
+    ["Hand over", "Legal", "at least 2 of 3 (Finance done (done), Design done (waiting), Projects done (can't happen any more))"],
   ]);
   await expectNoAxeViolations();
   cleanup();
   drawSteps({ open_steps: "own_department" }, { waiting_steps });
-  expect(rows(await screen.findByRole("table", { name: "Steps not open yet" }))).toHaveLength(1);
+  expect(rows(await screen.findByRole("table", { name: "Steps not open yet" }))).toHaveLength(3);
   cleanup();
   drawSteps({ open_steps: "mine" }, { waiting_steps });
   await screen.findByRole("button", { name: /Fill DD checklist/ });

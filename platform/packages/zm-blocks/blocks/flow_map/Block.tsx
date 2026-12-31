@@ -3,7 +3,7 @@ import { Background, BaseEdge, EdgeLabelRenderer, MarkerType, Position, ReactFlo
 import "@xyflow/react/dist/style.css";
 import "./Block.css";
 import { useMemo } from "react";
-import { Failed, flowOf, Loading, useCase, useCases, type CaseDetail } from "../../src/cases";
+import { Failed, flowOf, inFull, Loading, useCase, useCases, type CaseDetail } from "../../src/cases";
 import type { BlockProps } from "../../src/registry";
 import { StageIcon, TONE_COLORS, type StageState } from "@zm/ui";
 
@@ -62,12 +62,6 @@ export function arrows(flow: Flow): Arrow[] {
       .map((a, i, all) => ({ ...a, shift: (i - (all.length - 1) / 2) * 36 })),
   );
 }
-
-type Trigger = NonNullable<Flow["stages"][number]["triggers"]>[number];
-const SO_FAR_SAID = { met: " (done)", open: " (waiting)", failed: " (can't happen any more)" };
-/** A trigger as the arrows say it, for a screen reader: where, what it needs and how far the case is. */
-const inFull = (t: Trigger): string =>
-  `${t.full}${t.any?.length ? ` (${t.any.map(inFull).join(", ")})` : ""}${t.state ? SO_FAR_SAID[t.state] : ""}`;
 
 const MET = `var(--mantine-color-${TONE_COLORS.success}-text)`;
 type ArrowEdge = Edge<Arrow & { gap: number }>;

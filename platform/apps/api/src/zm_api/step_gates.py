@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from zm_api import triggers
+from zm_api.context import ClientContext
 from zm_api.errors import NotFound
 from zm_api.operaton import Json, OperatonClient
 from zm_api.triggers import TriggerOut
@@ -18,6 +19,7 @@ from zm_compiler.compile import (
     lanes_read,
     over_flag,
     own_over,
+    process_key,
     stage_tasks,
     step_gate,
     trigger_marks,
@@ -59,10 +61,9 @@ def activities(tree: Mapping[str, Any]) -> list[Json]:
 
 
 async def still_waiting(
-    operaton: OperatonClient,
+    ctx: ClientContext,
     workflow: Mapping[str, Any],
     flow: Mapping[str, Any],
-    main_key: str,
     main: str,
     levels: Mapping[str, int],
 ) -> list[WaitingStep]:
@@ -71,17 +72,18 @@ async def still_waiting(
     found = waiting(workflow, flow["key"])
     if not found:
         return []
+    main_key = process_key(ctx.client.slug, flow["key"])
     version = workflow.get("schema_version")
     names_of = {d["key"]: d["name"] for d in workflow["org"]["departments"]}
     running = {
         str(i.get("definitionKey")): str(i["id"])
-        for i in await operaton.find_instances({"superProcessInstance": main})
+        for i in await ctx.operaton.find_instances({"superProcessInstance": main})
     }
     out = []
     for key, (stage, steps) in found.items():
         if (inner := running.get(f"{main_key}__{key}")) is None:
             continue
-        events = await operaton.history_activities(inner, "intermediateConditional")
+        events = await ctx.operaton.history_activities(inner, "intermediateConditional")
         at = {a["activityId"] for a in events if not a.get("endTime")}
         here = [t for t in steps if step_gate(t["id"]) in at]
         if not here:
@@ -91,7 +93,7 @@ async def still_waiting(
         names = {n for t in here for a in t["after"] for n in trigger_marks(a, version)}
         names |= {over_flag(*x) for x in lanes_read(model)}
         held: dict[str, dict[str, Any]] = {main: {}, inner: {}}
-        for v in await operaton.history_variables([main, inner], sorted(names)):
+        for v in await ctx.operaton.history_variables([main, inner], sorted(names)):
             held.setdefault(str(v["processInstanceId"]), {})[v["name"]] = v.get("value")
         for t in here:
             own = own_over(model, by_id[t["id"]], held[inner])

@@ -340,6 +340,11 @@ def test_only_a_flow_with_waiting_steps_is_woken() -> None:
     assert list(step_gates.waiting(doc(after=[A1]), "store_launch")) == ["b"]
 
 
+def context(engine: OperatonClient, w: SimpleNamespace) -> Any:
+    slug = w.main_key.removeprefix("zm_").split("__")[0]
+    return SimpleNamespace(operaton=engine, client=SimpleNamespace(slug=slug))
+
+
 def test_the_case_says_what_a_step_still_waits_for(world: Any) -> None:
     """Issue 549: b2 of the open stage B waits for a1 and for b1 beside it. What is done goes from
     the list, what can't be any more says so, and an open step isn't in it."""
@@ -349,7 +354,7 @@ def test_the_case_says_what_a_step_still_waits_for(world: Any) -> None:
     def left() -> list[tuple[str, str, bool, list[tuple[str, str | None]]]]:
         found = ask(
             lambda engine: step_gates.still_waiting(
-                engine, w.old.workflow, flow, w.main_key, w.main, {"bd": 1}
+                context(engine, w), w.old.workflow, flow, w.main, {"bd": 1}
             )
         )
         return [
@@ -373,4 +378,4 @@ def test_a_step_that_opened_waits_for_nothing(world: Any) -> None:
     complete(w.rest, w.key, "a1", a1_outcome="yes")
     opens(w, "a2", "b1", "b2")
     asked = step_gates.still_waiting
-    assert ask(lambda e: asked(e, w.old.workflow, flow, w.main_key, w.main, {})) == []
+    assert ask(lambda e: asked(context(e, w), w.old.workflow, flow, w.main, {})) == []

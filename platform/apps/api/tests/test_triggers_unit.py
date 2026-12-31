@@ -168,7 +168,7 @@ def test_a_trigger_in_full_says_where_and_what_it_needs() -> None:
 
 def test_a_flow_without_waiting_steps_costs_the_engine_nothing() -> None:
     doc = workflow(A1)
-    found = step_gates.still_waiting(None, doc, doc["flows"][0], "k", "m", {})  # type: ignore[arg-type]
+    found = step_gates.still_waiting(None, doc, doc["flows"][0], "m", {})  # type: ignore[arg-type]
     assert asyncio.run(found) == []
 
 
