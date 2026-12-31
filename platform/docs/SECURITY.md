@@ -102,6 +102,8 @@ Provisioning turns each client project's Data API off and probes it once (`data_
 | Sign-ins and accepted invites from one address | 60 a minute | 429 until the minute has passed |
 | Sign-ins to one account, client user or owner, right or wrong | 10 in 15 minutes | 429 until the oldest is 15 minutes old |
 | The same, from a browser that signed in to the account before | its own 10 in 15 minutes | the same |
+| Refreshes and sign-outs from one address | 300 a minute | 429; a sign-out still clears the browser's cookie |
+| Webhook deliveries from one address, to any client | 600 a minute | 429 until the minute has passed |
 | Passwords being checked at once | 2, with 40 waiting | 503, try again in 5 seconds |
 
 - **No lockout:** nothing needs clearing, and open sessions go on. Someone on a new browser may have to wait up to 15 minutes while their account's limit is used up; a browser they used before doesn't.

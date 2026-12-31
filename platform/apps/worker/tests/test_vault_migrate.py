@@ -103,6 +103,14 @@ def test_ready_cloud_vaults_are_migrated_and_local_ones_skipped(key, monkeypatch
     ]
 
 
+def test_a_client_the_api_would_no_longer_find_stops_the_deploy(key, monkeypatch, caplog) -> None:
+    """Issue 677: before it is locked out, not after."""
+    monkeypatch.setattr(vault_migrate, "apply", lambda *_: [])
+    with pytest.raises(RuntimeError, match="failed for pilot-$"):
+        vault_migrate.apply_ready([("matrix", cloud("abc")), ("pilot-", cloud("old"))])
+    assert "rename this client first" in caplog.text
+
+
 def test_one_client_failing_doesnt_stop_the_others_but_fails_the_run(key, monkeypatch) -> None:
     tried = []
 

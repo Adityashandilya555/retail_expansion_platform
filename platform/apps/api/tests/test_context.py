@@ -203,6 +203,29 @@ def test_registry_rows_are_cached_for_60_seconds(registry: FakeRegistry) -> None
     assert registry.calls == 2
 
 
+@pytest.mark.parametrize("name", ["", "Pilot", "a b", "-a", "a-", "a" * 41, "pilot-local\n", "é"])
+def test_a_name_that_cant_be_a_clients_is_never_looked_up(
+    registry: FakeRegistry, name: str
+) -> None:
+    """Issue 677."""
+    resolver = Resolver(registry)
+    assert resolve(resolver, name) is None
+    assert registry.calls == 0 and not resolver._rows
+
+
+def test_the_row_cache_stays_within_its_size_and_keeps_a_client_in_use(
+    registry: FakeRegistry,
+) -> None:
+    resolver = Resolver(registry, max_rows=3)
+    first = resolve(resolver, "pilot-local")
+    for n in range(20):
+        assert resolve(resolver, f"nobody-{n}") is None
+        assert resolve(resolver, "pilot-local") is first
+        assert len(resolver._rows) <= 3
+    assert registry.calls == 21  # each unknown name once, the client once
+    assert resolve(resolver, "nobody-19") is None and registry.calls == 21
+
+
 def test_a_changed_row_gets_new_resources(registry: FakeRegistry) -> None:
     now = [1000.0]
     resolver = Resolver(registry, clock=lambda: now[0])
