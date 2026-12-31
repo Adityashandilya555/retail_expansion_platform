@@ -1629,6 +1629,28 @@ test("issue 740: a link opens a step's form on a sample case where it is open, a
   expect(["page:legal", "case:a", "//evil.example", "page:../x", null].map(screenPath)).toEqual(["/app/legal", "/app/open/case/a", "/app", "/app", "/app"]);
 });
 
+test("issue 740: an address says which screen a preview shows", async () => {
+  const { shownAt } = await import("./PreviewAt");
+  const of = (address: string) => {
+    const url = new URL(address, "http://x");
+    return shownAt(url.pathname, url.search, "home");
+  };
+  expect(of("/app")).toEqual({ screen: "page:home" });
+  expect(of("/app/legal")).toEqual({ screen: "page:legal" });
+  expect(of("/app/open/start/store_launch")).toEqual({ screen: "start:store_launch" });
+  expect(of("/app/open/step/dd")).toEqual({ screen: null }); // still looking for a sample
+  expect(of("/app/cases/MX-0001?tab=tasks&task=dd~MX-0001")).toEqual({ screen: "step:dd" });
+  expect(of("/app/cases/MX-0001?tab=overview")).toEqual({ code: "MX-0001" });
+});
+
+test("issue 740: a preview in the console's frame says what it shows, once it is drawn", async () => {
+  const post = vi.fn();
+  vi.spyOn(window, "parent", "get").mockReturnValue({ postMessage: post } as unknown as Window);
+  drafted(() => digested("d1"));
+  renderAt("/preview?open=page:legal#p1");
+  await waitFor(() => expect(post).toHaveBeenLastCalledWith({ type: "zm:preview-at", screen: "page:legal", as: expect.any(String) as string, draft: "d1" }, "http://localhost:5174"));
+});
+
 test("issue 740: a live client's page asks no more often than before", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   try {

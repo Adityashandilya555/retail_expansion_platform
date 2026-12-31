@@ -1,13 +1,13 @@
 // The screen check (issue 740): Looks right passes the screen shown, Change something gives the words for the assistant, and
 // Publish names what is left with a link each.
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expectNoAxeViolations, renderWithZm } from "@zm/ui/test";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, expect, test, vi } from "vitest";
-import { StepChecks } from "./Checks";
-import { REDRAW_MS, ScreenBar, type ScreenOut } from "./Screens";
+import { BuildChecks, StepChecks } from "./Checks";
+import { ScreenBar, type At, type ScreenOut } from "./Screens";
 
 const ID = "0c9f7a52-3b1e-4c8d-9f6a-2e5b7d1c4a90";
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -20,9 +20,11 @@ const one = (key: string, name: string, state: ScreenOut["state"] = "not yet"): 
   roles: ["Legal L1", "Legal L2"],
   state,
   digest: `d-${key}`,
+  draft: "one",
   by: state === "looked at" ? "Asha" : null,
   at: state === "looked at" ? "2026-12-31T09:00:00Z" : null,
 });
+const AT: At = { screen: "page:legal", as: "legal:2", draft: "one" }; // the preview shows it, as the draft is
 const LEGAL = one("page:legal", "Legal page");
 const FORM = one("step:title_check", "Title check form", "changed since");
 const HOME = one("page:home", "Home page", "looked at");
@@ -53,7 +55,7 @@ function draw(props: Partial<Parameters<typeof ScreenBar>[0]> = {}) {
     <MemoryRouter>
       <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
         <Routes>
-          <Route path="/" element={<ScreenBar clientId={ID} open="page:legal" as="legal:2" block={null} onGo={(s) => gone.push(s.screen)} {...props} />} />
+          <Route path="/" element={<ScreenBar clientId={ID} asked={{ screen: "page:legal", as: "legal:2" }} at={AT} block={null} onGo={(s) => gone.push(s.screen)} {...props} />} />
           <Route path="*" element={<Where />} />
         </Routes>
       </QueryClientProvider>
@@ -85,23 +87,31 @@ test("a screen that changed while it was looked at isn't passed", async () => {
   expect(screen.getByRole("status").textContent).toContain("Nobody has looked at it yet");
 });
 
-test("Looks right waits for the preview to draw an edit that just came in", async () => {
-  vi.useFakeTimers({ shouldAdvanceTime: true });
-  try {
-    let digest = "one";
-    vi.stubGlobal("fetch", vi.fn(async () => json([{ ...LEGAL, digest }])));
-    draw();
-    const button = await screen.findByRole("button", { name: "Looks right" });
-    expect(button).toHaveProperty("disabled", false);
-    digest = "two";
-    await act(() => vi.advanceTimersByTimeAsync(3100)); // the next time it asks
-    expect(button).toHaveProperty("disabled", true);
-    expect(screen.getByRole("status").textContent).toContain("It changed just now: look again");
-    await act(() => vi.advanceTimersByTimeAsync(REDRAW_MS));
-    expect(button).toHaveProperty("disabled", false);
-  } finally {
-    vi.useRealTimers();
-  }
+test.each([
+  ["it says what it shows", null, "Legal page, as Legal L1, Legal L2"],
+  ["it has drawn the last edit", { ...AT, draft: "zero" }, "Legal page, as Legal L1, Legal L2"],
+  ["everything on it has come", { ...AT, draft: null }, "Legal page, as Legal L1, Legal L2"],
+])("Looks right waits until %s", async (_, at, title) => {
+  api([LEGAL]);
+  draw({ at });
+  expect(await screen.findByText(title)).toBeDefined();
+  expect(screen.getByRole("button", { name: "Looks right" })).toHaveProperty("disabled", true);
+  expect(screen.getByRole("status").textContent).toContain("Waiting for the preview to draw it");
+});
+
+test("the bar is about the screen in the preview, not the one the link opened", async () => {
+  const looked = api([LEGAL, FORM]);
+  draw({ at: { ...AT, screen: "step:title_check" } }); // the person followed a link inside the preview
+  expect(await screen.findByText("Title check form, as Legal L1, Legal L2")).toBeDefined();
+  await userEvent.setup().click(screen.getByRole("button", { name: "Looks right" }));
+  await waitFor(() => expect(looked).toEqual([{ screen: "step:title_check", digest: "d-step:title_check" }]));
+});
+
+test.each([{ ...AT, screen: null }, { ...AT, as: "design:1" }])("with something else in the preview there is nothing to pass", async (at) => {
+  api([LEGAL]);
+  draw({ at });
+  expect(await screen.findByText("Look at every screen before you publish")).toBeDefined();
+  expect(screen.queryByRole("button", { name: "Looks right" })).toBeNull();
 });
 
 test("Change something gives the screen, the block and the wish, to copy or to send from the chat here", async () => {
@@ -122,7 +132,7 @@ test("Change something gives the screen, the block and the wish, to copy or to s
 
 test("opened without a screen it starts at the first one left; with none left it says so", async () => {
   api([HOME, FORM]);
-  const gone = draw({ open: null, as: null });
+  const gone = draw({ asked: { screen: null, as: null }, at: null });
   await userEvent.setup().click(await screen.findByRole("button", { name: "Start" }));
   expect(gone).toEqual(["step:title_check"]);
 });
@@ -144,4 +154,16 @@ test("Publish names the screens left with their links, and a person may still pa
   expect(list.getByText(/changed since somebody looked/)).toBeDefined();
   expect(screen.getByRole("button", { name: "Pass: Screens nobody looked at" })).toBeDefined();
   await expectNoAxeViolations();
+});
+
+test("Build checks links to them too", async () => {
+  const check = { rule: "screens_seen", title: "Screens nobody looked at", phase: 6, phase_name: "Views", stops: true, passable: true, problems: ["a"], seen: "s", passed: [] };
+  vi.stubGlobal("fetch", vi.fn(async (r: Request) => (r.url.includes("/draft/screens") ? json([HOME, LEGAL]) : json({ checks: [check], settings: [] }))));
+  renderWithZm(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <BuildChecks clientId={ID} />
+    </QueryClientProvider>,
+  );
+  expect((await screen.findByRole("link", { name: "Legal page" })).getAttribute("href")).toContain("/preview?open=page%3Alegal");
+  expect(screen.queryByRole("link", { name: "Home page" })).toBeNull();
 });

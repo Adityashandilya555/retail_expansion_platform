@@ -1296,7 +1296,7 @@ READS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         "next_steps",
         {},
         lambda r: (r["ok"], {g["rule"] for g in r["gaps"] if g["severity"] == "error"}),
-        (True, {"paths_proved", "brief_example"}),
+        (True, {"paths_proved", "brief_example", "screens_seen"}),
     ),
     ("diff_vs_live", {}, lambda r: "site_name" in r["data"]["fields"]["added"], True),
     # #226: the unit tests have no sandbox engine; CI's integration run has one, where both pass
@@ -6988,7 +6988,7 @@ def test_once_only_unseen_screens_are_left_next_steps_gives_one_departments_link
     from zm_api import checks, preview, screens
 
     async def seen(_conn: Any, slug: str, doc: dict[str, Any]) -> list[screens.Seen]:
-        return [screens.Seen(x, "not yet") for x in screens.looks(preview.build(slug, doc))]
+        return [screens.Seen(x, "not yet", "d") for x in screens.looks(preview.build(slug, doc))]
 
     async def gaps(conn: Any, at: Any) -> Any:
         return await screens.gaps(conn, at)

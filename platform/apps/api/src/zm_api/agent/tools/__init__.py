@@ -5667,7 +5667,8 @@ async def next_steps(ctx: ClientContext, _: NoArgs) -> Result:
             async with ctx.db.connect() as conn:
                 seen = await screens.listed(conn, ctx.client.slug, doc)
             base = settings.console_base_url()
-            out["screens"] = screens.to_ask(doc, seen, ctx.client.id, base)
+            if ask := screens.to_ask(doc, seen, ctx.client.id, base):
+                out["screens"] = ask
         # no run is recorded on a client admin's copy
         # #354: a skeleton script per path not proved yet, to fill in and run
         left = {c.gap.name for c in found if c.gap.rule == "paths_proved"}

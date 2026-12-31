@@ -7,16 +7,24 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
 import { onWeb, personaAs } from "./Preview";
 import { DEVICES, type Device } from "./PreviewGrid";
-import { ScreenBar } from "./Screens";
+import { ScreenBar, type At } from "./Screens";
 import { api } from "./session";
 
 const TOKEN_MESSAGE = "zm:preview-token";
 const ENDED_MESSAGE = "zm:preview-ended";
 const BLOCK_MESSAGE = "zm:preview-block";
+const AT_MESSAGE = "zm:preview-at";
 const EARLY_S = 120; // a new token this long before the old one ends
 const AGAIN_MS = 5000; // after one that couldn't be had
 
 type Width = "fit" | Device;
+
+/** The frame's word on what it shows, taken apart: it is another app's message. */
+function atOf(data: unknown): At {
+  const { screen, as, draft } = data as Record<string, unknown>;
+  const text = (v: unknown) => (typeof v === "string" ? v : null);
+  return { screen: text(screen), as: text(as), draft: text(draft) };
+}
 
 /** `/clients/:id/preview?open=<screen>&as=<persona>`: what the assistant's `preview_link` gives. */
 export function LivePreview() {
@@ -24,7 +32,9 @@ export function LivePreview() {
   const [params, setParams] = useSearchParams();
   // the screen of the link, then each the screen check goes on to: the address says which, so a reload keeps it
   const [open, as] = [params.get("open"), params.get("as")];
-  const asked = useMemo(() => ({ open, as }), [open, as]);
+  const [turn, setTurn] = useState(0); // Next screen loads the frame again, also for the screen it was opened on
+  const asked = useMemo(() => ({ open, as, turn }), [open, as, turn]);
+  const [at, setAt] = useState<At | null>(null); // what the frame says it shows now
   const [block, setBlock] = useState<string | null>(null); // the one last pressed under "Show block names"
   const [src, setSrc] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -67,6 +77,7 @@ export function LivePreview() {
         if (started) frame.current?.contentWindow?.postMessage({ type: TOKEN_MESSAGE, token: data.access_token }, new URL(onWeb("/")).origin);
         else {
           started = true;
+          setAt(null); // until the new frame says what it shows
           const q = new URLSearchParams({ as: shows, ...(asked.open ? { open: asked.open } : {}) });
           setSrc(onWeb(`/preview?${q.toString()}#${data.access_token}`));
         }
@@ -98,6 +109,7 @@ export function LivePreview() {
       if (e.origin !== new URL(onWeb("/")).origin || e.source !== frame.current?.contentWindow) return;
       const { type, said } = (e.data ?? {}) as { type?: unknown; said?: unknown };
       if (type === ENDED_MESSAGE) renewNow.current();
+      if (type === AT_MESSAGE) setAt(atOf(e.data));
       if (type === BLOCK_MESSAGE && typeof said === "string") setBlock(said.slice(0, 300));
     }
     window.addEventListener("message", hear);
@@ -135,11 +147,13 @@ export function LivePreview() {
       </Group>
       <ScreenBar
         clientId={id}
-        open={open}
-        as={as}
+        asked={{ screen: open, as }}
+        at={at}
         block={block}
         onGo={(next) => {
           setBlock(null);
+          setAt(null);
+          setTurn((n) => n + 1);
           setParams({ open: next.screen, as: next.as });
         }}
       />
@@ -147,6 +161,7 @@ export function LivePreview() {
         {src ? (
           <Box w={drawn * scale} h={h}>
             <iframe
+              key={src}
               ref={frame}
               title="Live preview"
               src={src}

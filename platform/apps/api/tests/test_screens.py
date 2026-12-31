@@ -84,7 +84,7 @@ def _add_field(doc: dict[str, Any]) -> None:
 
 
 def test_a_new_field_asks_again_only_for_the_screens_that_show_it() -> None:
-    assert asked_again(_add_field) == {"step:legal_dd_checklist"}
+    assert asked_again(_add_field) == {"step:legal_dd_checklist", "case:store_launch"}
 
 
 @pytest.mark.parametrize(
@@ -92,7 +92,10 @@ def test_a_new_field_asks_again_only_for_the_screens_that_show_it() -> None:
     [
         (lambda d: d["kpis"][0].update(label="Opened"), {"page:home"}),
         (lambda d: d["apps"]["nav"][1].update(label="All sites"), {"page:sites"}),
-        (lambda d: d["fields"]["dd_oc_cc"].update(label="OC"), {"step:legal_dd_checklist"}),
+        (
+            lambda d: d["fields"]["dd_oc_cc"].update(label="OC"),
+            {"step:legal_dd_checklist", "case:store_launch"},
+        ),
         # nothing a person sees on a screen
         (lambda d: d["flows"][0]["stages"][0]["tasks"][1].update(sla={"due": "P9D"}), set()),
         (lambda d: d["org"].setdefault("roles", []).append({"key": "cfo", "name": "CFO"}), set()),
@@ -103,8 +106,36 @@ def test_a_change_elsewhere_undoes_no_look(change: Any, again: set[str]) -> None
     assert asked_again(change) == again
 
 
-def test_a_look_holds_whatever_order_and_process_it_is_computed_in() -> None:
-    assert [x.key for x in looked(matrix_retail())] == [x.key for x in looked(matrix_retail())]
+def test_a_look_holds_when_the_same_draft_is_built_again() -> None:
+    first, again = looked(matrix_retail()), looked(matrix_retail())
+    assert [x.key for x in first] == [x.key for x in again]
+
+
+def test_a_site_page_is_asked_again_for_what_its_steps_filled_in_only_where_it_shows_them() -> None:
+    def shows(only: list[str] | None) -> set[str]:
+        """The screens a new label on a step's field asks again for."""
+        doc = matrix_retail()
+        page = next(p for p in doc["apps"]["pages"] if p["layout"] == "case")
+        for refs in page["regions"].values():
+            for ref in refs:
+                if ref["block"] == "case_fields":
+                    ref["props"] = {} if only is None else {"sections": only}
+        before = {x.key for x in looked(doc)}
+        doc["fields"]["dd_oc_cc"]["label"] = "OC"
+        return {x.screen.key for x in looked(doc) if x.key not in before}
+
+    both = {"step:legal_dd_checklist", "case:store_launch"}
+    assert shows(None) == shows(["_steps"]) == both
+    assert shows(["_other"]) == {"step:legal_dd_checklist"}
+
+
+def test_a_flow_without_a_site_page_is_looked_at_as_the_built_in_one() -> None:
+    doc = matrix_retail()
+    doc["apps"]["pages"] = [p for p in doc["apps"]["pages"] if p["layout"] != "case"]
+    before = {x.key for x in looked(doc)}
+    doc["fields"]["dd_oc_cc"]["label"] = "OC"
+    again = {x.screen.key for x in looked(doc) if x.key not in before}
+    assert again == {"step:legal_dd_checklist", "case:store_launch"}
 
 
 def test_a_page_is_looked_at_once_for_each_group_that_sees_the_same() -> None:
@@ -141,7 +172,7 @@ def test_every_screen_of_a_template_is_looked_at_by_somebody(template: Any) -> N
 def test_the_assistant_gets_one_departments_screens_at_a_time() -> None:
     doc = preview.build("t", matrix_retail()).workflow
     seen = [
-        screens.Seen(x, "looked at" if x.screen.department is None else "not yet")
+        screens.Seen(x, "looked at" if x.screen.department is None else "not yet", "d")
         for x in looked(matrix_retail())
     ]
     found = screens.to_ask(doc, seen, "the-client", "https://console.example/")
@@ -150,3 +181,5 @@ def test_the_assistant_gets_one_departments_screens_at_a_time() -> None:
         "https://console.example/clients/the-client/preview?open=page%3Abd&as=bd%3A1"
     )
     assert not any("Legal" in x["name"] for x in found["ask"])
+    done = [screens.Seen(x.look, "looked at", "d") for x in seen]
+    assert screens.to_ask(doc, done, "the-client", None) is None  # the last one, passed just now

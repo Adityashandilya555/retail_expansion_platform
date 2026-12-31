@@ -13570,6 +13570,11 @@
             "title": "Digest",
             "type": "string"
           },
+          "draft": {
+            "description": "The draft that is of, as the preview says which one it has drawn (`release.digest`).",
+            "title": "Draft",
+            "type": "string"
+          },
           "members": {
             "description": "Everyone who sees it just so, as `as`.",
             "items": {
@@ -13616,6 +13621,7 @@
           "roles",
           "state",
           "digest",
+          "draft",
           "by",
           "at"
         ],

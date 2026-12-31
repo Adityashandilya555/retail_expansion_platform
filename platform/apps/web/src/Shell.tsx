@@ -18,6 +18,7 @@ type PressBlock = typeof import("./pointed").copyName;
 const LINKS_MS = 30 * 60_000;
 const PreviewBanner = lazy(() => import("./PreviewBanner"));
 const PreviewEnded = lazy(() => import("./PreviewEnded"));
+const PreviewAt = lazy(() => import("./PreviewAt"));
 const PreviewScreen = lazy(() => import("./PreviewScreen")); // a preview's link to one screen (issue 740)
 const MissingDetailsPage = lazy(() => import("./MissingDetails")); // #424: a request asked of the user
 
@@ -420,6 +421,11 @@ export function Shell({ workspace }: { workspace: Workspace | null }) {
         ) : (
           <BlocksApi value={api}>
             <PointAtBlocks value={live && naming ? (at) => naming.press(at, release) : null}>
+            {live && me.data.preview_as && (
+              <Suspense fallback={null}>
+                <PreviewAt ui={release} as={me.data.preview_as.persona} home={home} />
+              </Suspense>
+            )}
             <Routes>
               <Route index element={<PageRoute ui={release} pageKey={home} />} />
               {live && (

@@ -33,7 +33,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import drafts, preview, releases, tasks, ui
+from zm_api import cases, drafts, preview, releases, tasks, ui
 from zm_api.context import ClientContext, OwnerCtx, Preview, owner_router
 from zm_api.errors import Conflict, NotFound, UnprocessableContent
 from zm_api.releases import ReleaseRow
@@ -139,9 +139,8 @@ def persona_for(doc: Doc, screen: Screen) -> str:
     own = [p for p in people if screen.department in p.levels] if screen.department else []
     if kind == "page":
         found = next((p for p in [*own, *people] if _sees(doc, screen, p)), None)
-    elif (
-        kind == "case"
-    ):  # whoever starts it sees some of its cases, also when each sees only theirs
+    elif kind == "case":
+        # whoever starts it sees some of its cases, also when each sees only theirs
         flow = next(f for f in _flows(doc) if f["key"] == key)
         named = [*flow["start"].get("performers", []), *(_performer(t) for _, t in _steps(flow))]
         found = next((p for e in named for p in people if _meets(p, e)), None)
@@ -206,32 +205,72 @@ def _nouns(flow: Doc) -> list[Any]:
     return [flow.get(k) for k in ("name", "case_label", "case_label_plural", "icon")]
 
 
-SHOWS = ("key", "name", "short", "icon", "after")
-"""What a map or a pipeline draws of a stage."""
+def _stages(flow: Doc) -> list[Any]:
+    """The stages and statuses of a flow: chips, columns, trackers and activity name them."""
+    named = [[x.get(k) for k in ("key", "name", "short", "icon")] for x in flow.get("stages", [])]
+    return [named, flow.get("statuses")]
+
+
+CASE_PAGE: dict[str, Any] = {
+    "header": [{"block": "case_header"}],
+    "overview": [{"block": "case_fields"}],
+    "tasks": [{"block": "case_tasks"}],
+    "activity": [{"block": "case_activity"}, {"block": "case_comments"}],
+}
+"""The page the app draws for a flow whose draft places none (`defaultCasePage`)."""
+
+
+def _sections(
+    doc: Doc, release: ReleaseRow, flow: Doc, who: Preview, hidden: set[str], only: Any
+) -> list[Any]:
+    """What `case_fields` draws: the start form's sections, then each step's, as `cases.sections`
+    makes them; `only`: the ones its `sections` keeps."""
+    out = []
+    if start := release.forms.get(f"start:{flow.get('key')}"):
+        form = tasks.visible_form(start, who.levels)
+        out = [(s["key"], s["title"], s) for s in form["layout"]]
+    for key, name, form in cases.step_forms(doc, flow, release.forms, who.levels, (), ()):
+        out += [("_steps", [key, name], s) for s in form["layout"]]
+    kept = [
+        [title, [_field(doc, c["field"], hidden) for row in s["rows"] for c in row]]
+        for key, title, s in out
+        if only is None or key in only
+    ]
+    return [kept, only is not None and "_other" in only]
+
+
+def _slots(doc: Doc, release: ReleaseRow, flow: Doc, who: Preview, hidden: set[str]) -> list[Any]:
+    """The document fields on a flow's forms: `document_checklist` lists them all."""
+    forms = [release.forms.get(f"start:{flow.get('key')}")]
+    forms += [f for _, _, f in cases.step_forms(doc, flow, release.forms, who.levels, (), ())]
+    keys = [c["field"] for f in forms if f for s in f["layout"] for row in s["rows"] for c in row]
+    files = [k for k in keys if doc["fields"].get(k, {}).get("type") == "document"]
+    return [_field(doc, k, hidden) for k in dict.fromkeys(files)]
 
 
 def _page(doc: Doc, release: ReleaseRow, page: Doc, who: Preview, hidden: set[str]) -> Any:
-    """A page's blocks in their places, each with what the names in its settings stand for."""
-    first = next(iter(_flows(doc)), {}).get("key")
+    """A page's blocks in their places, each with what the names in its settings stand for and
+    what it draws of its flow without naming it."""
+    flows = _by_key(_flows(doc))
+    first = next(iter(flows), None)
     regions = {}
     for region, refs in (page.get("regions") or {}).items():
         out = []
         for ref in refs or []:
             block, props = ref["block"], ref.get("props") or {}
             about = page_names.flow_of(block, props, page.get("flow"), first)
-            flow = _by_key(_flows(doc)).get(about or "", {})
-            names = page_names.names_in(block, props)
-            drawn = [
-                block,
-                props,
-                _nouns(flow),
-                [_named(doc, n, about, who, hidden) for n in names],
-            ]
-            if block in ("flow_map", "stage_pipeline"):  # every stage, though it names none
-                drawn.append([[s.get(k) for k in SHOWS] for s in flow["stages"]])
-            if block == "case_fields" and "sections" not in props:  # the start form's
-                form = release.forms.get(f"start:{about}")
-                drawn.append(form and tasks.visible_form(form, who.levels))
+            flow = flows.get(about or "", {})
+            said = [_named(doc, n, about, who, hidden) for n in page_names.names_in(block, props)]
+            drawn = [block, props, _nouns(flow), _stages(flow), said]
+            if block in ("task_inbox", "activity_feed") and not props.get("flow"):
+                drawn.append([[_nouns(f), _stages(f)] for f in flows.values()])
+            if block == "flow_map":
+                drawn.append([s.get("after") for s in flow.get("stages", [])])
+            if block == "case_fields":
+                only = props.get("sections")
+                drawn.append(_sections(doc, release, flow, who, hidden, only))
+            if block == "document_checklist" and "fields" not in props:
+                drawn.append(_slots(doc, release, flow, who, hidden))
             out.append(drawn)
         regions[region] = out
     return [page.get("layout"), regions, page.get("tabs")]
@@ -257,6 +296,8 @@ def _drawn(doc: Doc, release: ReleaseRow, screen: Screen, who: Preview) -> Any:
         flow = _by_key(_flows(doc))[key]
         found = (p for p in apps.get("pages", []) if p.get("layout") == "case")
         page = next((p for p in found if p.get("flow") == key), {"layout": "case", "flow": key})
+        if not any((page.get("regions") or {}).values()):
+            page = {**page, "regions": CASE_PAGE}
         return [_nouns(flow), _page(doc, release, page, who, hidden)]
     if kind == "start":
         flow = _by_key(_flows(doc))[key]
@@ -353,6 +394,8 @@ State = Literal["looked at", "changed since", "not yet", "as published"]
 class Seen:
     look: Look
     state: State
+    draft: str
+    """The draft it was drawn from, as the preview names it (`UiRelease.digest`)."""
     by: str | None = None
     at: datetime | None = None
 
@@ -378,7 +421,8 @@ async def listed(conn: AsyncConnection, slug: str, doc: dict[str, Any]) -> list[
             return {x.key for x in _looks(live)}
 
     # off the event loop: both are compiled, unless they were lately
-    now = await asyncio.to_thread(lambda: _looks(preview.build(slug, doc, published)))
+    release = await asyncio.to_thread(preview.build, slug, doc, published)
+    now, draft = await asyncio.to_thread(_looks, release), release.sha256
     before = await asyncio.to_thread(was)
     rows = await conn.execute(
         text(
@@ -393,12 +437,12 @@ async def listed(conn: AsyncConnection, slug: str, doc: dict[str, Any]) -> list[
     for x in now:
         if x.key in looked:
             by, at = looked[x.key]
-            out.append(Seen(x, "looked at", by, at))
+            out.append(Seen(x, "looked at", draft, by, at))
         elif x.key in before:
-            out.append(Seen(x, "as published"))
+            out.append(Seen(x, "as published", draft))
         else:
             known = once | {screen for screen, _ in before}
-            out.append(Seen(x, "changed since" if x.screen.key in known else "not yet"))
+            out.append(Seen(x, "changed since" if x.screen.key in known else "not yet", draft))
     return out
 
 
@@ -430,14 +474,18 @@ def _roles(look: Look) -> str:
     return ", ".join(look.roles[:2]) + (f" and {more} more" if more > 0 else "")
 
 
-def to_ask(doc: Doc, seen: Sequence[Seen], client_id: Any, base: str | None) -> dict[str, Any]:
+def to_ask(
+    doc: Doc, seen: Sequence[Seen], client_id: Any, base: str | None
+) -> dict[str, Any] | None:
     """For the assistant (`next_steps`): the screens of the first department that has one left, to
-    ask for in one message, and how many are left in all."""
+    ask for in one message, and how many are left in all; None when none is."""
     names = {d["key"]: d["name"] for d in doc["org"]["departments"]}
     left = [x for x in seen if x.left]
     by: dict[str | None, list[Seen]] = {}
     for x in left:
         by.setdefault(x.look.screen.department, []).append(x)
+    if not by:  # somebody passed the last one just now
+        return None
     department, items = next(iter(by.items()))
     root = (base or "").rstrip("/")
     return {
@@ -483,6 +531,8 @@ class ScreenOut(BaseModel):
     """`as published`: the live release draws the same, so nobody is asked."""
     digest: str
     """What it draws now: sent back with a look."""
+    draft: str
+    """The draft that is of, as the preview says which one it has drawn (`release.digest`)."""
     by: str | None
     """Who looked at it as it is now, and when."""
     at: datetime | None
@@ -508,6 +558,7 @@ async def _screens(ctx: ClientContext) -> list[ScreenOut]:
             roles=list(x.look.roles),
             state=x.state,
             digest=x.look.digest,
+            draft=x.draft,
             by=x.by,
             at=x.at,
         )

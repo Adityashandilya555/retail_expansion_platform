@@ -264,6 +264,7 @@ export function BuildChecks({ clientId }: { clientId: string }) {
               ? `Publish is stopped by: ${stops.map((c) => c.title).join(", ")}.`
               : "Nothing stops Publish."}
       </Text>
+      {stops.some((c) => c.rule === SCREENS) && <ScreensLeft clientId={clientId} />}
       <Passed checks={found} />
       {open && (
         <DataTable<SettingOut>

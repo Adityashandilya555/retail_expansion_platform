@@ -10523,6 +10523,11 @@ export interface components {
              */
             digest: string;
             /**
+             * Draft
+             * @description The draft that is of, as the preview says which one it has drawn (`release.digest`).
+             */
+            draft: string;
+            /**
              * Members
              * @description Everyone who sees it just so, as `as`.
              */
