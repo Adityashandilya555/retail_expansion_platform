@@ -4950,10 +4950,11 @@ def _strong(ref: BlockRef) -> bool:
 
 
 def _moves(ref: BlockRef) -> bool:
-    """Whether the block brings a moving background: the one-line search always has one."""
-    return "behind" in ref.props or (
-        ref.block == "case_search" and ref.props.get("layout") == "one_line"
-    )
+    """Whether the block draws a moving background: of the searches, only the one-line one does, and
+    it always has one."""
+    if ref.block == "case_search":
+        return ref.props.get("layout") == "one_line"
+    return "behind" in ref.props
 
 
 def _together(pi: int, page: Page) -> Iterator[Error]:

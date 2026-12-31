@@ -190,8 +190,29 @@ function Told({ checks, go }: { checks: CheckOut[]; go: Go }) {
   );
 }
 
+/** What was found about the draft that doesn't stop Publish: a page that won't work well (issue 730), a missing status. */
+function Warned({ checks }: { checks: CheckOut[] }) {
+  const left = checks.filter((c) => !c.stops && c.problems.length > 0 && c.phase < REHEARSE && c.rule !== ENGINE);
+  if (left.length === 0) return null;
+  return (
+    <Notice tone="warning" title="Worth a look, but doesn't stop Publish">
+      <Stack gap="sm">
+        {left.map((c) => (
+          <Stack key={c.rule} gap={4} role="group" aria-label={`${c.title} (${c.phase_name})`}>
+            <Text size="sm" fw={600}>
+              {c.title}
+            </Text>
+            <Problems check={c} />
+          </Stack>
+        ))}
+      </Stack>
+    </Notice>
+  );
+}
+
 /** What stops the step, each with its Pass, then what was passed. `checks`: `useChecks`' answer. With `go` (Release), each
- * check links to where it is fixed, and those about going live that only warn are listed too. */
+ * check links to where it is fixed, and those about going live that only warn are listed too; Publish lists the ones about
+ * the draft that only warn. */
 export function StepChecks({ clientId, step, checks, go }: { clientId: string; step: Step; checks: CheckOut[]; go?: Go }) {
   const stopped = checks.filter((c) => c.stops && c.rule !== ENGINE);
   return (
@@ -205,7 +226,7 @@ export function StepChecks({ clientId, step, checks, go }: { clientId: string; s
           </Stack>
         </Notice>
       )}
-      {go && <Told checks={checks} go={go} />}
+      {go ? <Told checks={checks} go={go} /> : <Warned checks={checks} />}
       <Passed checks={checks} />
     </>
   );
@@ -261,6 +282,7 @@ export function BuildChecks({ clientId }: { clientId: string }) {
               ? `Publish is stopped by: ${stops.map((c) => c.title).join(", ")}.`
               : "Nothing stops Publish."}
       </Text>
+      <Warned checks={found} />
       <Passed checks={found} />
       {open && (
         <DataTable<SettingOut>

@@ -677,6 +677,8 @@ def test_what_doesnt_go_together_names_the_page_and_the_block(minimal: dict[str,
     [moving] = said(hero=[greet], main=[line])
     assert "brings a second moving background" in moving
     assert said(hero=[greet], main=[rail]) == [] and said(main=[line]) == []
+    unused = block(rail["block"], **rail["props"], behind="dither")  # a rail draws none
+    assert said(hero=[greet], main=[unused]) == []
     [bar] = said(main=[block("case_chart", design="ranked", by="status")])
     assert "always one bar" in bar
     assert said(main=[block("case_chart", design="ranked", by="status", count="all")]) == []

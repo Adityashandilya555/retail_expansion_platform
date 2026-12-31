@@ -135,10 +135,11 @@ def names_no_flow(block: str, props: Any, page_flow: str | None) -> bool:
     if _get(props, "flow") is not None or (block in OF_PAGE and page_flow is not None):
         return False
     if block in OF_FLOW:
-        return "kpi" not in (_get(props, "measure") or {})
+        return _get(_get(props, "measure"), "kpi") is None
     if block in ("kpi_strip", "welcome_hero"):
-        tiles = _get(props, "tiles") or []
-        return bool(_get(props, "start")) or any(_get(t, "kind") != "kpi" for t in tiles)
+        tiles = _get(props, "tiles")  # of a draft that may not be valid yet
+        kinds = [_get(t, "kind") for t in tiles] if isinstance(tiles, list) else []
+        return bool(_get(props, "start")) or any(kind != "kpi" for kind in kinds)
     return False
 
 

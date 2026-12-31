@@ -870,6 +870,18 @@ def test_with_several_flows_a_block_says_which_it_shows(
     assert not [g for g in gaps(full, "block_flow") if "page 'p'" in g.message]
 
 
+@pytest.mark.parametrize("bad", [3, "x", None, [3], [None], {"kpi": 3}, {}])
+def test_a_draft_whose_props_make_no_sense_is_still_read(full: dict[str, Any], bad: Any) -> None:
+    """`coverage` reads a draft that isn't valid yet: its problems are named, not a crash."""
+    second_flow(full)
+    odd = [{"block": b, "props": {"tiles": bad, "measure": bad, "start": bad, "stages": bad,
+                                  "behind": bad, "by": bad}}
+           for b in ("welcome_hero", "kpi_strip", "case_chart", "trend_chart", "case_search")]  # fmt: skip
+    odd += [{"block": "case_chart", "props": bad}, {"block": bad}, bad]
+    full["apps"]["pages"].append({"key": "p", "layout": "standard", "regions": {"main": odd}})
+    coverage(full)
+
+
 def test_a_block_that_needs_no_flow_or_takes_its_pages_isnt_stopped(full: dict[str, Any]) -> None:
     second_flow(full)
     regions = {

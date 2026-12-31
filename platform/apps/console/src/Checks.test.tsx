@@ -3,7 +3,7 @@ import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expectNoAxeViolations, renderWithZm } from "@zm/ui/test";
 import { afterEach, expect, test, vi } from "vitest";
-import { BuildChecks } from "./Checks";
+import { BuildChecks, StepChecks } from "./Checks";
 
 const CLIENT = "0c9f7a52-3b1e-4c8d-9f6a-2e5b7d1c4a90";
 const json = (body: unknown, status = 200) => new Response(status === 204 ? null : JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -52,4 +52,26 @@ test.each(["light", "dark"] as const)("issue 539: Build checks shows what was pa
   await user.click(screen.getByRole("button", { name: "Only warn, for this reason" }));
   await vi.waitFor(() => expect(select.value).toBe("warn"));
   expect(put).toEqual([{ path: `/owner/clients/${CLIENT}/checks/paths_proved/setting`, body: { mode: "warn", reason: "Tried by hand" } }]);
+});
+
+test("issue 730: Build checks and Publish list what only warns, without stopping", async () => {
+  const base = { phase: 6, phase_name: "Views", stops: false, passable: false, seen: "s", passed: [] };
+  const second = "page 'list', region 'main': block 'case_search' is a second search, and a page has one: remove one of them";
+  const checks = [
+    { ...base, rule: "page_design", title: "Pages that don't work well", problems: [second] },
+    { ...base, rule: "new_role", title: "New roles to assign after Publish", phase: 8, problems: ["a role"] }, // about going live
+  ];
+  vi.stubGlobal("fetch", vi.fn(async () => json({ checks, settings: [] })));
+  renderWithZm(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <BuildChecks clientId={CLIENT} />
+      <StepChecks clientId={CLIENT} step="publish" checks={checks} />
+    </QueryClientProvider>,
+  );
+  expect(await screen.findByText("Nothing stops Publish.")).toBeDefined();
+  expect(screen.getAllByText("Worth a look, but doesn't stop Publish")).toHaveLength(2);
+  for (const list of screen.getAllByRole("list", { name: "Pages that don't work well" })) expect(within(list).getByText(second)).toBeDefined();
+  expect(screen.queryByText("New roles to assign after Publish")).toBeNull();
+  expect(screen.queryByRole("button", { name: /^Pass/ })).toBeNull();
+  await expectNoAxeViolations();
 });
