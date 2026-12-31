@@ -419,7 +419,7 @@ async def of_draft(ctx: ClientContext, doc: Any, sha: str) -> list[Check]:
         found.append(Gap(ENGINE, "warning", "", why, "check_publish"))
     async with ctx.db.connect() as conn:
         live = await releases.active_release(conn)
-        proved = await drafts.proved(conn, sha)
+        proved = await drafts.proved(conn, doc, sha)
         kept = await load(conn)
         found += await _look(conn, ctx, doc, proved, live.workflow if live else None, kept)
         found += await _going_live(conn, ctx, live, doc, strict=False)
@@ -454,7 +454,7 @@ async def _of_release(
         return None, decide(going, kept, ctx.client.stage)
     brief = draft.get("brief") if isinstance(draft, dict) else None
     doc = {**live.workflow, "brief": brief or {}}
-    proved = await drafts.proved_release(conn, live.sha256)
+    proved = await drafts.proved_release(conn, live.workflow, live.sha256)
     gaps = await _look(conn, ctx, doc, proved, live.workflow, kept)
     return live, decide(gaps + going, kept, ctx.client.stage)
 

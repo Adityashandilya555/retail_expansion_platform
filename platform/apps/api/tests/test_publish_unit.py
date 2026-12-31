@@ -25,7 +25,7 @@ from zm_api.main import create_app
 from zm_api.registry import Client
 from zm_api.templates import load_templates
 from zm_compiler import compile
-from zm_schema import migrate
+from zm_schema import migrate, process
 
 from .conftest import bearer, token
 
@@ -472,3 +472,14 @@ def test_brief_items_read_none_from_a_workflow_before_v6() -> None:
     assert publish._brief_items({"brief": {"items": [item]}}) == [item]
     assert publish._brief_items({"schema_version": 5}) == []
     assert publish._brief_items({"brief": None}) == publish._brief_items(None) == []
+
+
+@pytest.mark.parametrize("key", ["blank", "matrix-retail", "qsr"])
+def test_a_release_has_the_process_of_the_draft_it_came_from(key: str) -> None:
+    """Issue 735: so what was proved on the draft counts at Release to client, whatever Publish
+    stamps on the fields."""
+    draft = next(t.workflow for t in load_templates() if t.key == key)
+    wf, release = publish._compile("t", draft, [], {})
+    first = publish.release_values(wf, release, [], 1)["workflow"]
+    second = publish.release_values(wf, release, [first["fields"]], 2)["workflow"]
+    assert process.digest(first) == process.digest(second) == process.digest(draft)

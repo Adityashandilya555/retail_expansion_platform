@@ -19,6 +19,7 @@ from zm_api.errors import ServiceUnavailable
 from zm_api.main import create_app
 from zm_api.releases import cache_clear
 from zm_api.templates import load_templates
+from zm_schema import process
 from zm_schema.paths import paths
 
 from .conftest import bearer, token
@@ -93,7 +94,7 @@ class Site:
                     _, release = publish._compile(self.slug, draft, [], {})
                     await drafts.record_check(
                         conn, sha, "simulate", "store_launch", {}, took, True, None,
-                        release.digest(),
+                        release.digest(), process.digest(draft),
                     )  # fmt: skip
 
         asyncio.run(go())
@@ -158,9 +159,19 @@ def test_one_unproved_reject_path_stops_a_live_client_until_the_owner_says_why(
     s.call("POST", "/publish")  # nothing changed: the same record, once
     assert len(s.log()[0]) == 1
 
-    # the process changed: the path is asked about again
-    s.doc["flows"][0]["stages"][0]["tasks"][0]["name"] = "Another step"
+    # a new name changes nothing about the process: what was proved and passed holds (issue 735)
+    task = s.doc["flows"][0]["stages"][0]["tasks"][0]
+    task["name"] = "Another step"
+    s.doc["kpis"][0]["label"] = "Another figure"
     s.save()
+    s.call("POST", "/publish")
+    assert [entry[1] for entry in s.log()[0]] == ["paths_proved"]
+
+    # the process changed: every path is asked about again
+    task["delegable"] = not task.get("delegable", False)
+    s.save()
+    [error] = s.call("POST", "/publish", 422)["errors"]
+    assert error["path"] == "checks.paths_proved"
     s.prove(but=REJECT)
     s.call("POST", "/publish", 422)
     s.prove()  # and once it is proved, the pass goes

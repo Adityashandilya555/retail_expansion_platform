@@ -809,7 +809,8 @@ def test_an_unproved_path_is_a_new_problem_once_the_process_changes() -> None:
     before = ids(doc)
     looks = copy.deepcopy(doc)
     looks["apps"]["nav"][0]["label"] = "Start here"
+    looks["flows"][0]["stages"][0]["name"] = "Another stage"
     assert before and ids(looks) == before
     moved = copy.deepcopy(doc)
-    moved["flows"][0]["stages"][0]["name"] = "Another stage"
+    moved["flows"][0]["stages"][0]["key"] = "another"
     assert not set(ids(moved)) & set(before)
