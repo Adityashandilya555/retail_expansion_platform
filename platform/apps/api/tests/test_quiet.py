@@ -20,6 +20,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError, NoResultFound
 
 from zm_api import db_tls, logs, quiet, sentry
+from zm_api.secrets import scrub
 from zm_api.storage import Storage
 
 from .test_publish import PLATFORM_URL
@@ -157,6 +158,20 @@ def test_a_log_line_is_json_whatever_was_masked_in_it(caplog: pytest.LogCaptureF
     line = line_of(caplog)
     assert (line["msg"], line["error"]) == ("host=db password=***", "Bearer ***")
     assert line["usage"] == {"in": 3, "k": ["***"]}
+
+
+@pytest.mark.parametrize(
+    ("said", "written"),
+    [
+        ("password=abc host=db", "password=*** host=db"),
+        ("password='a b\\'c' host=db", "password=*** host=db"),
+        ('password="a \\" b" host=db', "password=*** host=db"),
+        ("password=abc\\def host=db", "password=*** host=db"),
+        ("Authorization: Bearer abc.def", "Authorization: Bearer ***"),
+    ],
+)
+def test_a_password_is_masked_however_it_is_quoted(said: str, written: str) -> None:
+    assert scrub(said) == written
 
 
 @respx.mock

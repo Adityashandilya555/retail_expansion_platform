@@ -18,7 +18,10 @@ from cryptography.fernet import Fernet, MultiFernet
 _DSN_PASSWORD = re.compile(r"(://[^:/?#@\s]*:)[^@\s]+@")
 _SEALED = re.compile(r"gAAAAA[A-Za-z0-9_-]{20,}=*")
 # libpq keywords and auth headers; a pattern to mask, not a credential
-_AFTER = re.compile(r"(?i)\b(password=|bearer\s+)[^\s\"'\\]+")  # NOSONAR python:S2068
+_AFTER = re.compile(  # a quoted value with what is escaped in it, else up to a space or quote
+    r"(?i)\b(password=|bearer\s+)"  # NOSONAR python:S2068
+    r"""(?:'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|[^\s"']+)"""
+)
 # JWTs, Supabase / Anthropic / Resend keys
 _KEYS = re.compile(r"eyJ[\w-]+\.[\w-]+\.[\w-]*|\b(?:sbp_|sk-ant-|re_)[\w-]{8,}")
 
