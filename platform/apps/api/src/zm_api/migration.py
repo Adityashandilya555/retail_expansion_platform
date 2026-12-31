@@ -1077,6 +1077,15 @@ async def _skipped(
     return skipped_steps(old.workflow, new.workflow, case.flow, finished, at)
 
 
+async def _mark(operaton: OperatonClient, holders: Iterable[str], stage: str) -> Any:
+    """The stage's `m_<stage>` mark on the first of `holders` that has it: the main process, or a
+    sub-flow's own while that runs."""
+    for holder in holders:
+        if (mark := await operaton.variable(holder, f"m_{stage}")) is not None:
+            return mark
+    return None
+
+
 async def _keep_groups(
     operaton: OperatonClient,
     old: ReleaseRow,
@@ -1125,9 +1134,11 @@ async def _assess(
     gate: asyncio.Semaphore,
     counts: Mapping[str, float | str | None] | None = None,
     rec: recheck.CaseRecords | None = None,
+    moved: Mapping[org_moves.Place, org_moves.Place] | None = None,
 ) -> Running:
     """The case as it runs now (`instance`: its main process in Operaton), and whether it can move
-    from `old` to `new`. `rec`: its values and submissions, for the rules it passed (issue 366)."""
+    from `old` to `new`. `rec`: its values and submissions, for the rules it passed (issue 366);
+    `moved`: where the org moves since `old` took each level."""
     flow = next((f for f in old.workflow.get("flows", []) if f.get("key") == case.flow), {})
     stage_names = {
         s["key"]: s.get("name", s["key"]) for s in tasks.flat_flow(old.workflow, flow)["stages"]
@@ -1231,10 +1242,14 @@ async def _assess(
             operaton, old, new, case.flow, [i for i, _, _ in instances], counts or {}
         )
     out.skipped = await _skipped(operaton, plans, old, new, case, children, subflows, at)
-    changed = recheck.changed_rules(old.workflow, new.workflow, case.flow)
+    rec = rec or recheck.CaseRecords()
+    at_new = missing_details.places(
+        new.workflow, new.forms, case.flow, case.started_version, rec.values
+    )
+    changed = recheck.changed_rules(old.workflow, new.workflow, case.flow, moved)
     if changed or out.skipped:  # issue 366: what the changed rules it passed would decide now
-        rec = rec or recheck.CaseRecords()
         main = case.process_instance_id
+        holders = [main, *(i for i, key in out.instances.items() if key in subflows)]
         read = recheck.reads_initiator(new.workflow, case.flow, changed, out.skipped)
         async with gate:  # its Operaton reads count against _PARALLEL like the ones above
             facts = recheck.Facts(
@@ -1250,10 +1265,9 @@ async def _assess(
                 zone=timezone_of(new.workflow),
                 done=rec.done,
                 at=at,
-                # ponytail: the main process's marks; a sub-flow's stage marks its own process
-                marks={
-                    k: await operaton.variable(main, f"m_{k}") for k in {r.stage for r in changed}
-                },
+                marks={k: await _mark(operaton, holders, k) for k in {r.stage for r in changed}},
+                beside={str(a.get("activityId")) for a in activities(trees[0])},
+                due=set(at_new),
             )
             facts.tables = await recheck.tables(
                 operaton, new, case.flow, case.code, changed, facts.values
@@ -1266,10 +1280,6 @@ async def _assess(
             for x in out.skipped
         ]
     # #424: the fields no step ahead of it places are asked as missing details after the move
-    rec = rec or recheck.CaseRecords()
-    at_new = missing_details.places(
-        new.workflow, new.forms, case.flow, case.started_version, rec.values
-    )
     behind = {s.task for s in out.skipped} | set(rec.done)
     async with gate:
         finished = {
@@ -1401,10 +1411,12 @@ async def impact(
         counts = await tasks.case_counts(conn, [c.id for c in found], new.workflow)
         recs = await recheck.records(conn, [c.id for c in found])
         pending = await _pending_reopens(conn, [c.code for c in found])
+        org = await org_moves._move_releases(conn, new.version)
     gate = asyncio.Semaphore(_PARALLEL)
     out = []
     for version, old in olds.items():
         plans = await Plans.between(ctx.operaton, old, new)
+        moved = org_moves.since(org, version)
         mine = [c for c in found if c.release_version == version]
         assessed = await asyncio.gather(
             *(
@@ -1419,6 +1431,7 @@ async def impact(
                     gate,
                     counts.get(c.id),
                     recs.get(c.id),
+                    moved,
                 )
                 for c in mine
             )

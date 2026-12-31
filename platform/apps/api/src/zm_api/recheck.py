@@ -20,14 +20,21 @@ with what no condition decides (`DEFAULT`): the stage runs, the step isn't skipp
 A rule is only rechecked where our records show the case passed it; without that evidence (a
 branch that leaves no submission, a block never reached) it says nothing rather than guess.
 
+An approval step only the new release has, on a step both have, is a missing approval of a case
+that finished the step (issue 691): Operaton won't go back to ask it. It isn't missing when the new
+flow still asks it (the case isn't past the step, or was sent back to it or before it), wouldn't
+have (its `when`, a rejection or a button before it), or when the same or a higher level of its
+department approved these answers.
+
 What happened comes from our own records (`app.submissions`, the stage marks `m_<stage>` and
 where the case is), except a rule table's outputs, which come from Operaton's decision history
 (history level full) on the stage instance that ran it.
 """
 
 import json
+import re
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any
 from uuid import UUID
@@ -39,8 +46,9 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from zm_api import tasks
 from zm_api.errors import ApiError
 from zm_api.operaton import OperatonClient
+from zm_api.org_moves import Place
 from zm_api.releases import ReleaseRow
-from zm_schema.approvals import step_ids
+from zm_schema.approvals import approver, needed, step_ids, step_name
 from zm_schema.blocks import is_block, is_step, sequences, steps_in, watch_steps
 from zm_schema.conditions import evaluate, limit_var, today_in
 from zm_schema.groups import did_var
@@ -53,6 +61,18 @@ NEXT = "Next step"
 FINISHED = ("done", "skipped")
 DEFAULT = {"run_if": True, "skip_if": False, "approval": True}
 """What a missing condition decides: the stage runs, the step isn't skipped, the link asks."""
+
+
+@dataclass(frozen=True)
+class Added:
+    """What an approval step the case's release doesn't have on its step adds (issue 691)."""
+
+    why: str
+    """Why a site past the step misses it."""
+    covers: tuple[str, ...]
+    """The approval steps that stand for it: its own and those of the same or a higher level."""
+    needed: int
+    """How many approvals of theirs it takes."""
 
 
 @dataclass(frozen=True)
@@ -70,6 +90,12 @@ class Rule:
     """That sequence is inside a block (a branch, a lane, a for-each), not the stage's own."""
     gates: tuple[Any, ...] = field(default=(), compare=False, hash=False)
     """The `when` of each branch holding the item: its sequence runs only while they hold."""
+    before: tuple[str, ...] = field(default=(), compare=False, hash=False)
+    """The ids of the steps that lead to the item; in a for-each, to the block (another item may be
+    at the block's earlier steps)."""
+    looped: bool = field(default=False, compare=False, hash=False)
+    """The item is in a for-each: done once for each of its items."""
+    added: Added | None = field(default=None, compare=False, hash=False)
 
 
 @dataclass(frozen=True)
@@ -79,21 +105,29 @@ class Recheck:
     stage: str
     was: str
     now: str
+    why: str = ""
+    """For a missing approval: the site's reason (issue 691)."""
 
 
-def _placed(items: list[Any], nested: bool = False, gates: tuple[Any, ...] = ()) -> Any:
-    """Each step and block of `items`, with the ids of its sequence's steps, whether that
-    sequence is inside a block, and the branch conditions it runs under."""
+def _placed(items: list[Any], nested: bool = False, **up: Any) -> Any:
+    """Each step and block of `items`, with where it is (`Rule`): the ids of its sequence's steps,
+    whether that sequence is inside a block, the branch conditions it runs under, the steps that
+    lead to it, and whether it is in a for-each."""
     seq = tuple(s["id"] for s in steps_in(items))
+    gates, before, looped = up.get("gates", ()), up.get("before", ()), up.get("looped", False)
     for item in items:
         if not isinstance(item, dict):
             continue
-        yield item, seq, nested, gates
+        where = {"gates": gates, "before": before, "looped": looped}
+        yield item, {"seq": seq, "nested": nested, **where}
         if is_block(item):
             whens = [b.get("when") for b in item.get("branches") or []]
+            where["looped"] = looped or "for_each" in item
             for i, inner in enumerate(sequences(item)):
                 more = (whens[i],) if i < len(whens) and whens[i] else ()
-                yield from _placed(inner, True, gates + more)
+                yield from _placed(inner, True, **where | {"gates": gates + more})
+        if not looped:
+            before += tuple(s["id"] for s in steps_in([item]))
 
 
 def flow_rules(workflow: Mapping[str, Any], flow_key: str) -> dict[tuple[str, str], Rule]:
@@ -113,8 +147,8 @@ def flow_rules(workflow: Mapping[str, Any], flow_key: str) -> dict[tuple[str, st
         cleanup = stage.get("cleanup") if isinstance(stage.get("cleanup"), list) else []
         paths = [_placed(own), *(_placed([w], True) for w in watch_steps(stage))]
         paths.append(_placed(cleanup, True))
-        for item, seq, nested, gates in (x for path in paths for x in path):
-            where = {"stage": k, "item": item, "seq": seq, "nested": nested, "gates": gates}
+        for item, place in (x for path in paths for x in path):
+            where = {"stage": k, "item": item, **place}
             if is_block(item):
                 if "branches" in item:
                     branches = [{"label": x["label"], "when": x["when"]} for x in item["branches"]]
@@ -144,15 +178,55 @@ def _canon(x: Any) -> str:
     return json.dumps(x, sort_keys=True)
 
 
-def changed_rules(old: Mapping[str, Any], new: Mapping[str, Any], flow_key: str) -> list[Rule]:
-    """The new release's rules that the old one has too, changed (a rule table: its DMN, which
-    is compiled from the table alone)."""
-    was = flow_rules(old, flow_key)
-    return [
-        r
-        for key, r in flow_rules(new, flow_key).items()
-        if key in was and _canon(was[key].body) != _canon(r.body)
+def _stands_for(had: Mapping[str, Any], link: Mapping[str, Any], moved: Mapping[Any, Any]) -> bool:
+    """Whether an approval given on chain link `had` does for `link`: the same approver, or the
+    same or a higher level of its department (and of its region, if it names one)."""
+    a, b = approver(had), approver(link)
+    if "department" not in a or "department" not in b:
+        return dict(a) == dict(b)
+    department, level = moved.get(at := (a["department"], a["level"]), at)
+    region = b.get("region_from")
+    same = region is None or region == a.get("region_from")
+    return bool(department == b["department"] and level >= b["level"] and same)
+
+
+def _added(
+    new: Mapping[str, Any], rule: Rule, before: Mapping[str, Any], moved: Mapping[Any, Any]
+) -> Added:
+    """`rule`, an approval step that its step (`before`) didn't have in the old release."""
+    task, name, chain = rule.item["id"], rule.item["name"], rule.item["approval"]["chain"]
+    i = step_ids(task, chain).index(rule.id)
+    link, had = chain[i], (before.get("approval") or {}).get("chain", [])
+    covers = [
+        a for a, x in zip(step_ids(task, had), had, strict=True) if _stands_for(x, link, moved)
     ]
+    same = [x for x in chain[: i + 1] if step_ids(task, [x]) == step_ids(task, [link])]
+    asked = step_name(new, name, link).removeprefix(f"{name}: ")
+    return Added(
+        f"finished {name} before the {asked} was added",
+        (rule.id, *covers),
+        sum(needed(x) for x in same),  # an approver's second step needs an approval of its own
+    )
+
+
+def changed_rules(
+    old: Mapping[str, Any],
+    new: Mapping[str, Any],
+    flow_key: str,
+    moved: Mapping[Place, Place] | None = None,
+) -> list[Rule]:
+    """The new release's rules that the old one has too, changed (a rule table: its DMN, which
+    is compiled from the table alone), and the approval steps it adds to a step the old one has
+    (`Rule.added`). `moved`: where the org moves since the old release took each level."""
+    was = flow_rules(old, flow_key)
+    out = []
+    for key, r in flow_rules(new, flow_key).items():
+        if key in was:
+            if _canon(was[key].body) != _canon(r.body):
+                out.append(r)
+        elif r.kind == "approval" and (step := was.get(("skip_if", r.item["id"]))):
+            out.append(replace(r, added=_added(new, r, step.item, moved or {})))
+    return out
 
 
 @dataclass
@@ -175,6 +249,10 @@ class Facts:
     """Stage key → its `m_<stage>` mark."""
     tables: dict[str, tuple[str, str]] = field(default_factory=dict)
     """Rule step id → (its outputs then, its outputs now)."""
+    beside: set[str] = field(default_factory=set)
+    """The activity ids its main process is at: a step its stage doesn't wait for (issue 507)."""
+    due: set[str] = field(default_factory=set)
+    """The fields the new release still asks of the case."""
 
     def holds(self, cond: Any) -> bool | None:
         """Whether a rule holds on the case's values now; None when it can't be read here: a
@@ -266,6 +344,40 @@ def _asked(yes: bool) -> str:
     return "Asked" if yes else "Not asked"
 
 
+def _turn_passed(rule: Rule, f: Facts, open_: set[str]) -> bool:
+    """Whether the case, its task done, is past approval step `rule`, which it wasn't asked: the
+    flow neither asks it still nor would have gone another way before it. `open_`: the task and
+    those of its approval steps the case is at."""
+    task, k = rule.item["id"], rule.stage
+    if k not in f.at and f.marks.get(k) is None:
+        return False  # an earlier stage runs again, and this one after it
+    here = {tasks.step_id(re.split("#|__appr_", a, maxsplit=1)[0]) for a in f.at.get(k, ())}
+    if here & set(rule.before):
+        return False  # sent back to before the step
+    if rule.looped:
+        return True  # some item is done, whichever the others are at
+    chain = step_ids(task, rule.item["approval"]["chain"])
+    if open_ - set(chain[chain.index(rule.id) + 1 :]):
+        return False  # the task or an earlier link is open
+    if any(f.values.get(f"{a}_outcome", "approve") != "approve" for a in _given(rule, f)):
+        return False  # rejected or sent back
+    outcomes, routes = rule.item.get("outcomes") or [], rule.item.get("route") or []
+    picked = f.values.get(f"{task}_outcome") if outcomes else None
+    away = any(o["id"] == picked and o.get("to") for o in outcomes)
+    return not away and not any(r.get("outcome") == picked and f.holds(r["when"]) for r in routes)
+
+
+def _given(rule: Rule, f: Facts) -> list[str]:
+    """The approval steps of the rule's task decided on the answers as they are now (since the task
+    was last sent; in a for-each, on any item's), one entry for each decision.
+    ponytail: an approval kept over a reopened step (issue 550) reads as not given, so its site is
+    listed; read `kept_flag` if that comes up."""
+    task = rule.item["id"]
+    since = min(f.done[task]) if rule.looped else max(f.done[task])
+    approvals = [a for a in f.done if a.startswith(f"{task}__appr_")]
+    return [a for a in approvals for t in f.done[a] if t > since]
+
+
 def recheck(rule: Rule, f: Facts) -> Recheck | None:
     """What the changed `rule` decided for the case, and what it would decide now; None when the
     case hasn't passed it, it would decide the same, or it can't be read here."""
@@ -278,7 +390,8 @@ def recheck(rule: Rule, f: Facts) -> Recheck | None:
     passed = mark == "done" and (not rule.nested or f.touched(set(rule.seq), k))
 
     def out(was: str, now: str) -> Recheck | None:
-        return None if was == now else Recheck(rule.kind, rule.id, k, was, now)
+        why = rule.added.why if rule.added else ""
+        return None if was == now else Recheck(rule.kind, rule.id, k, was, now, why)
 
     if rule.kind == "run_if":
         if not finished and k not in f.at:
@@ -292,15 +405,24 @@ def recheck(rule: Rule, f: Facts) -> Recheck | None:
         skip = f.decides(rule)
         return None if skip is None else out(_runs(ran), _runs(not skip))
     if rule.kind == "approval":
-        task = rule.item["id"]
-        chain = step_ids(task, rule.item["approval"]["chain"])
+        task, added = rule.item["id"], rule.added
         if task not in f.done:
             return None
-        here = {a.split("#", 1)[0] for a in f.at.get(k, ())}
-        asked = rule.id in f.done or rule.id in here
-        if not asked and ({task} | set(chain[: chain.index(rule.id)])) & here:
-            return None  # its turn hasn't come: the task or an earlier link is open
+        here = {a.split("#", 1)[0] for a in (*f.at.get(k, ()), *f.beside)}
+        open_ = {a for a in here if a == task or a.startswith(f"{task}__appr_")}
+        asked = rule.id in open_ or (rule.id in f.done and added is None)
+        if not asked and not _turn_passed(rule, f, open_):
+            return None
         holds = f.decides(rule)
+        if added is not None:
+            # in a for-each the chain has one link: each time the task was sent takes an approval
+            wanted = len(f.done[task]) if rule.looped else added.needed
+            given = [a for a in _given(rule, f) if a in added.covers]
+            if open_ & set(added.covers) or len(given) >= wanted:
+                return None
+            if holds is None or names(rule.body) & f.due:
+                why = f"{added.why}, and whether it is needed can't be told yet"
+                return Recheck(rule.kind, rule.id, k, _asked(False), "Can't tell yet", why)
         return None if holds is None else out(_asked(asked), _asked(holds))
     if rule.kind == "decision":
         branches = rule.item["branches"]

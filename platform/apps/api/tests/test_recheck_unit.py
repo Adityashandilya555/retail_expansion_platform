@@ -2,11 +2,12 @@
 
 import asyncio
 import copy
+from dataclasses import replace
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
-from zm_api import migration, recheck
+from zm_api import migration, org_moves, recheck
 from zm_schema.rules import ROW
 
 from .test_auto_move_unit import FLOW, SkippingOperaton, stage, task, v1
@@ -67,10 +68,15 @@ def with_decision(amount: int) -> dict[str, Any]:
 
 
 def assess(
-    operaton: Any, old: dict[str, Any], new: dict[str, Any], **rec: Any
+    operaton: Any,
+    old: dict[str, Any],
+    new: dict[str, Any],
+    moved: Any = None,
+    forms: Any = None,
+    **rec: Any,
 ) -> migration.Running:
     async def run() -> migration.Running:
-        a, b = release(1, old), release(2, new)
+        a, b = release(1, old), replace(release(2, new), forms=forms or {})
         plans = await migration.Plans.between(operaton, a, b)
         return await migration._assess(
             operaton,
@@ -83,6 +89,7 @@ def assess(
             asyncio.Semaphore(2),
             None,
             recheck.CaseRecords(**rec),
+            moved,
         )
 
     return asyncio.run(run())
@@ -460,3 +467,250 @@ def test_a_table_that_collects_shows_every_row_that_matched() -> None:
     new = SimpleNamespace(process_keys={FLOW: f"p__{FLOW}"}, deployment_id="dep", workflow={})
     got = asyncio.run(recheck.tables(Tables(), new, FLOW, "MX-1", [rule], {"ca_amount": 1}))  # type: ignore[arg-type]
     assert got == {"t": ("paper: fssai; paper: noc", "No row")}
+
+
+# --- issue 691: an approval added to a step the case already finished ----------------------------
+
+STEP = "legal_dd_checklist"
+"""Legal's first step; `SkippingOperaton`'s case is past it, at `legal_agreement`."""
+PAST = {"legal": {"legal_agreement"}}
+WHY = "finished Fill DD checklist before the {} approval was added"
+
+
+def by(department: str, level: int, **link: Any) -> dict[str, Any]:
+    return {"approver": {"department": department, "level": level}, **link}
+
+
+def asks(*chain: dict[str, Any]) -> dict[str, Any]:
+    """The template with this approval chain on `STEP` (none: no approval), Legal up to L3."""
+    out = v1()
+    [legal] = [d for d in out["org"]["departments"] if d["key"] == "legal"]
+    legal["levels"].append({**legal["levels"][-1], "n": 3, "name": "Head"})
+    if chain:
+        [t] = [t for t in stage(out, "legal")["tasks"] if t["id"] == STEP]
+        t["approval"] = {"chain": list(chain)}
+    return out
+
+
+def appr(who: str) -> str:
+    return f"{STEP}__appr_{who}"
+
+
+def missing(old: dict[str, Any], new: dict[str, Any], **kw: Any) -> list[tuple[str, str]]:
+    """Each approval the case misses, by approver, with the reason."""
+    kw = {"at": PAST, "marks": {"legal": "in progress"}, **kw}
+    moved, f = kw.pop("moved", {}), facts(**kw)
+    f.due, f.beside = kw.get("due", set()), kw.get("beside", set())
+    found = [recheck.recheck(r, f) for r in recheck.changed_rules(old, new, FLOW, moved)]
+    return [(x.rule.removeprefix(appr("")), x.why) for x in found if x is not None]
+
+
+def test_a_first_approval_or_another_approver_on_a_finished_step_is_missing() -> None:
+    done = {STEP: [T0]}
+    expected = [("legal_L2", WHY.format("Legal L2"))]
+    assert missing(asks(), asks(by("legal", 2)), done=done) == expected
+    # its stage finished too
+    marks = {"legal": "done"}
+    assert missing(asks(), asks(by("legal", 2)), done=done, at={}, marks=marks) == expected
+    old, new = asks(by("legal", 1)), asks(by("legal", 1), by("legal", 2))
+    given = {**done, appr("legal_L1"): [T1]}
+    assert missing(old, new, done=given) == expected
+    # one put before the approval the case waits at is passed by as well
+    first = asks(by("pe", 2), by("legal", 1))
+    waits = {"legal": {appr("legal_L1")}}
+    assert missing(old, first, done=done, at=waits) == [
+        ("pe_L2", WHY.format("Project estimation L2"))
+    ]
+    # the step's own name for it
+    named = asks(by("legal", 2, name="CFO approval"))
+    [(_, why)] = missing(asks(), named, done=done)
+    assert why == "finished Fill DD checklist before the CFO approval was added"
+
+
+def test_an_approval_the_new_flow_still_asks_is_not_missing() -> None:
+    old, new = asks(by("legal", 1)), asks(by("legal", 1), by("legal", 2))
+    assert missing(old, new) == []  # the step wasn't done
+    for here in (STEP, appr("legal_L1"), f"{appr('legal_L1')}#multiInstanceBody"):
+        assert missing(old, new, done={STEP: [T0]}, at={"legal": {here}}) == []
+    # sent back: to an earlier step of the stage, in a block or out of it, or to an earlier stage
+    for doc in (old, new):
+        steps = stage(doc, "legal")["tasks"]
+        [own] = [t for t in steps if t["id"] == STEP]
+        lanes = [[own], [task("legal_kyc", "KYC check")]]
+        steps[0:1] = [task("legal_open", "Open file"), {"key": "both", "lanes": lanes}]
+    done = {STEP: [T0], appr("legal_L1"): [T1]}
+    assert missing(old, new, done=done, at={"legal": {"legal_open"}}) == []
+    assert missing(old, new, done=done, at={"bd_loi": {"bd_upload_loi"}}, marks={}) == []
+    # beside it in the other lane, or past both: it doesn't come again
+    assert missing(old, new, done=done, at={"legal": {"legal_kyc"}}) != []
+    assert missing(old, new, done=done) != []
+
+
+def test_a_step_its_stage_does_not_wait_for_is_seen_beside_it() -> None:
+    """Issue 507: it is open in the case's main process, whatever its stage does."""
+    old, new = asks(by("legal", 1)), asks(by("legal", 1), by("legal", 2))
+    done = {STEP: [T0], appr("legal_L1"): [T1]}
+    assert missing(old, new, done={STEP: [T0]}, beside={appr("legal_L1")}) == []
+    for doc in (old, new):  # one before the step, still open, doesn't lead to it again
+        stage(doc, "legal")["tasks"].insert(0, task("legal_side", "Collect papers"))
+    assert missing(old, new, done=done, beside={"legal_side"}) != []
+
+
+def test_an_approval_the_flow_would_not_have_reached_is_not_missing() -> None:
+    old, new = asks(by("legal", 1)), asks(by("legal", 1), by("legal", 2))
+    done = {STEP: [T0], appr("legal_L1"): [T1]}
+    for said in ("reject", "send_back"):
+        values = {f"{appr('legal_L1')}_outcome": said}
+        assert missing(old, new, done=done, values=values) == []
+    # what was said of earlier answers doesn't count
+    again = {STEP: [T0, T2], appr("legal_L1"): [T1]}
+    assert missing(old, new, done=again, values=values) != []
+
+    def verdict(*chain: dict[str, Any]) -> dict[str, Any]:
+        """Two buttons, one of which leads away, and a route."""
+        out = asks(*chain)
+        [t] = [t for t in stage(out, "legal")["tasks"] if t["id"] == STEP]
+        t["outcomes"] = [
+            {"id": "ok", "label": "OK", "to": None},
+            {"id": "ask", "label": "Ask", "to": "legal_change_request"},
+        ]
+        t["route"] = [
+            {"label": "Big", "outcome": "ok", "to": "legal_agreement", "when": above(1_500_000)}
+        ]
+        return out
+
+    old, new = verdict(), verdict(by("legal", 2))
+    for said, amount, count in (("ok", 1, 1), ("ask", 1, 0), ("ok", 2_000_000, 0)):
+        values = {f"{STEP}_outcome": said, "ca_amount": amount}
+        assert len(missing(old, new, done={STEP: [T0]}, values=values)) == count
+
+
+def test_a_condition_decides_whether_an_added_approval_is_missing() -> None:
+    old, done = asks(), {STEP: [T0]}
+    high, low = (asks(by("legal", 2, when=above(n))) for n in (1_500_000, 1_000_000))
+    assert missing(old, high, done=done) == []  # 12 L isn't above 15 L
+    assert missing(old, low, done=done) == [("legal_L2", WHY.format("Legal L2"))]
+    # it can't be read: the amount is still to come, or it asks about a stage's result
+    later = f"{WHY.format('Legal L2')}, and whether it is needed can't be told yet"
+    assert missing(old, high, done=done, values={}, due={"ca_amount"}) == [("legal_L2", later)]
+    assert missing(old, high, done=done, values={}) == []  # an optional field, left empty
+    result = asks(by("legal", 2, when={"stage": "finance", "is": "rejected"}))
+    assert missing(old, result, done=done) == [("legal_L2", later)]
+
+
+def test_the_same_or_a_higher_level_of_the_department_covers_an_added_approval() -> None:
+    def left(had: list[Any], now: list[Any], given: dict[str, Any], **kw: Any) -> list[str]:
+        done = {STEP: [T0], **{appr(k): v for k, v in given.items()}}
+        return [who for who, _ in missing(asks(*had), asks(*now), done=done, **kw)]
+
+    l1, l2, l3 = (by("legal", n) for n in (1, 2, 3))
+    assert left([l3], [l2, l3], {"legal_L3": [T1]}) == []
+    assert left([l3], [l2], {"legal_L3": [T1]}) == []
+    assert left([l1], [l2], {"legal_L1": [T1]}) == ["legal_L2"]  # replaced by a senior
+    assert left([by("pe", 2)], [l1], {"pe_L2": [T1]}) == ["legal_L1"]
+    # the case waits at it: it is given before the case goes on
+    waits = {"legal": {appr("legal_L3")}}
+    assert left([l3], [l2, l3], {}, at=waits) == []
+    # its condition was false then, so nobody approved
+    assert left([{**l3, "when": above(1)}], [l2, {**l3, "when": above(1)}], {}) == ["legal_L2"]
+    # one approval isn't two; the same approver's second step keeps its own when others come first
+    two = {**l2, "mode": "all", "of": 2}
+    assert left([l3], [two, l3], {"legal_L3": [T1]}) == ["legal_L2"]
+    assert left([{**l3, "mode": "all", "of": 2}], [two], {"legal_L3": [T1, T2]}) == []
+    given = {"legal_L1": [T1], "legal_L1_1": [T2]}
+    assert left([l1, l1], [by("pe", 2), l1, l1], given) == ["pe_L2"]
+    assert left([l1], [l1, l1], {"legal_L1": [T1]}) == ["legal_L1_1"]
+    # a region's approver stands for the level, not for another region's
+    west = {"approver": {"department": "legal", "level": 2, "region_from": "city"}}
+    assert left([west], [l1], {"legal_L2_r_city": [T1]}) == []
+    assert left([l2], [west], {"legal_L2": [T1]}) == ["legal_L2_r_city"]
+    # an approver who is no level of a department stands for themselves only
+    lead = {"approver": {"role": "lead"}}
+    old, new = asks(lead), asks(lead, lead)
+    for doc in (old, new):
+        doc["org"]["roles"] = [{"key": "lead", "name": "Project lead"}]
+    [(who, _)] = missing(old, new, done={STEP: [T0], appr("role_lead"): [T1]})
+    assert who == "role_lead_1"
+
+
+def test_only_an_approval_of_the_answers_as_they_are_now_covers_one() -> None:
+    old, new = asks(by("legal", 3)), asks(by("legal", 2))
+    stale = {STEP: [T0, T2], appr("legal_L3"): [T1]}
+    assert missing(old, new, done=stale) == [("legal_L2", WHY.format("Legal L2"))]
+
+
+def test_renumbered_levels_are_not_missing_approvals() -> None:
+    old, new = asks(by("legal", 2)), asks(by("legal", 3))
+    done = {STEP: [T0], appr("legal_L2"): [T1]}
+    assert missing(old, new, done=done) != []
+    assert missing(old, new, done=done, moved={("legal", 2): ("legal", 3)}) == []
+    plans = [(2, {("bd", 2): ("legal", 1)}), (3, {("legal", 1): ("legal", 2)}), (4, {})]
+    assert org_moves.since(plans, 1) == {("bd", 2): ("legal", 2), ("legal", 1): ("legal", 2)}
+    assert org_moves.since(plans, 2) == {("legal", 1): ("legal", 2)}
+
+
+def test_in_a_for_each_every_item_done_needs_the_added_approval() -> None:
+    def each(*chain: dict[str, Any]) -> dict[str, Any]:
+        out = asks(*chain)
+        steps = stage(out, "legal")["tasks"]
+        steps[0:1] = [{"key": "each", "for_each": "shops", "steps": [steps[0]]}]
+        return out
+
+    new = each(by("legal", 2))
+    done = {STEP: [T0]}
+    assert missing(each(), new, done=done) != []
+    assert missing(each(), new, done=done, at={"legal": {STEP}}) != []  # another item is at it
+    assert missing(each(), new, at={"legal": {STEP}}) == []  # none is done
+    two = {STEP: [T0, T1], appr("legal_L3"): [T1]}
+    assert missing(each(by("legal", 3)), new, done=two) != []  # approved for one of two items
+    two[appr("legal_L3")] = [T1, T2]
+    assert missing(each(by("legal", 3)), new, done=two) == []
+
+
+def test_the_impact_lists_a_missing_approval_with_its_reason() -> None:
+    operaton = SkippingOperaton()
+    new = asks(by("legal", 2))
+    found = assess(operaton, asks(), new, done={STEP: [AT]})
+    assert found.moves and [(x.rule, x.was, x.now, x.why) for x in found.rechecks] == [
+        (appr("legal_L2"), "Not asked", "Asked", WHY.format("Legal L2"))
+    ]
+    out = migration._impact_out(migration.Impact(2, [migration.FromRelease(1, [found])]))
+    assert out.releases[0].cases[0].rechecks[0].rule == appr("legal_L2")
+    entry = migration.settled(new, [found], {"MX-1": "reopen"})["MX-1"]  # as stored
+    assert (entry["stage"], migration.SettledOut(**entry).rechecks[0].now) == ("legal", "Asked")
+    # a site not finished with the step moves
+    assert assess(SkippingOperaton(), asks(), new).rechecks == []
+    # approved by the same level before the levels were renumbered
+    senior = {STEP: [AT], appr("legal_L2"): [T0]}
+    renumbered = {("legal", 2): ("legal", 3)}
+    old, new = asks(by("legal", 2)), asks(by("legal", 3))
+    assert assess(SkippingOperaton(), old, new, moved=renumbered, done=senior).rechecks == []
+
+
+def test_a_condition_on_a_detail_the_case_will_be_asked_for_cant_be_told_yet() -> None:
+    old, new = asks(), asks(by("legal", 2, when=above(1_000_000)))
+    schema = {"properties": {"ca_amount": {"type": "number"}}, "required": ["ca_amount"]}
+
+    def found(**values: Any) -> list[str]:
+        rec = {
+            "done": {STEP: [AT]},
+            "values": values,
+            "forms": {"fin_ca_entry": {"schema": schema}},
+        }
+        return [x.now for x in assess(SkippingOperaton(), old, new, **rec).rechecks]
+
+    assert found() == ["Can't tell yet"]
+    assert found(ca_amount=900_000) == []
+    assert found(ca_amount=1_200_000) == ["Asked"]
+
+
+def test_a_sub_flow_stage_is_judged_by_its_own_process() -> None:
+    """Its mark is on the sub-flow's process while that runs."""
+
+    class InSubflow(SkippingOperaton):
+        async def variable(self, instance: str, name: str) -> Any:
+            return "done" if (instance, name) == ("sub1", "m_legal") else None
+
+    held = asyncio.run(migration._mark(InSubflow(), ["p1", "sub1"], "legal"))  # type: ignore[arg-type]
+    assert held == "done"
+    assert asyncio.run(migration._mark(InSubflow(), ["p1"], "legal")) is None  # type: ignore[arg-type]
