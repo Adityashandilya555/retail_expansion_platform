@@ -1425,6 +1425,7 @@ class OpenTask:
     can_escalate: bool = False
     """The flow lets its steps be escalated by hand and the case is open (issue 248); where that
     hands the step on (issue 506), only for who may do it or may reassign it."""
+    kind: Literal["step", "missing_details"] = "step"
 
 
 @dataclass
@@ -2415,6 +2416,8 @@ async def get_case(
     paused_too = bool(archives.control(close_rules, case.flow, "archive").get("open"))
     # nothing of an archived case can be done but restore it (issue 555)
     live = put_away is None
+    if ended:  # nobody is asked for its missing details any more (issue 718)
+        mine = [t for t in mine if t.kind == "step"]
     seen = {t.id: t for t in mine}
     # the others' steps the flow's policy lets them see (issue 501); None: nobody's team
     led = await team.find(ctx, user_id, case=code)
@@ -2457,7 +2460,9 @@ async def get_case(
             and not row.on_hold
             and bool(flow_def.get("escalate_to"))
             and (note or t.id in mine_ids | takes | movable)
-            and (t.form_key or "") != f"zm:{ESCALATION_TASK}",
+            and (t.form_key or "") != f"zm:{ESCALATION_TASK}"
+            and t.kind == "step",
+            t.kind,
         )
         for t in seen.values()
     ]

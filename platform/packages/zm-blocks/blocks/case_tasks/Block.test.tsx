@@ -1111,3 +1111,79 @@ test("issue 481: an approver sees the clash and must say why both may have the v
   await user.click(approve);
   await waitFor(() => expect(sent).toEqual([{ draft_version: 0, seen: {}, values: { qsr_licences__appr_legal_L3_outcome: "approve" }, clash_reason: "Same landlord" }]));
 });
+
+const request = { id: "md-1", name: "Fire NOC number", stage: "legal", assignee: null, can_act: true, can_reassign: false, can_escalate: false, kind: "missing_details" as const };
+
+test("issue 718: a step and a request for missing details on one site each open", async () => {
+  drawPage(tasksPage, {
+    path: `${PATH}?tab=tasks`,
+    routes: { "GET /app/cases/MX-0001": () => sampleCase({ tasks: [...sampleCase().tasks, request] }), "GET /app/tasks/t-dd": () => sampleTask },
+  });
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: /Fill DD checklist/ }));
+  expect(await screen.findByRole("group", { name: "Fill DD checklist" })).toBeDefined();
+  expect(screen.getByText("Details are missing")).toBeDefined();
+  await user.click(screen.getByRole("link", { name: "Fire NOC number" }));
+  await waitFor(() => expect(location()).toBe("/app/missing-details/md-1"));
+});
+
+test("issue 718: an old ?task= link to a request goes to its own page", async () => {
+  drawPage(tasksPage, { path: `${PATH}?tab=tasks&task=md-1`, routes: { "GET /app/cases/MX-0001": () => sampleCase({ tasks: [request] }) } });
+  await waitFor(() => expect(location()).toBe("/app/missing-details/md-1"));
+});
+
+test("issue 718: a request asked of someone else is only named", async () => {
+  drawPage(tasksPage, {
+    path: `${PATH}?tab=tasks&task=md-1`,
+    routes: { "GET /app/cases/MX-0001": () => sampleCase({ tasks: [{ ...request, can_act: false }] }) },
+  });
+  expect(await screen.findByText("Fire NOC number")).toBeDefined();
+  expect(screen.queryByRole("link", { name: "Fire NOC number" })).toBeNull();
+  expect(location()).toBe(`${PATH}?tab=tasks&task=md-1`);
+});
+
+const GONE = "This step is done or was given to someone else.";
+
+test("issue 718: a link to a step the site no longer has says so, above its current steps", async () => {
+  drawPage(tasksPage, { path: `${PATH}?tab=tasks&task=t-old`, routes: { "GET /app/cases/MX-0001": () => sampleCase() } });
+  expect(await screen.findByText(GONE)).toBeDefined();
+  expect(screen.getByRole("button", { name: /Fill DD checklist/ })).toBeDefined();
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+});
+
+test("issue 718: a step somebody finished since the page loaded says so, and the site's steps are read again", async () => {
+  let state = sampleCase();
+  drawPage(tasksPage, {
+    path: `${PATH}?tab=tasks`,
+    routes: {
+      "GET /app/cases/MX-0001": () => state,
+      "GET /app/tasks/t-dd": () => {
+        state = sampleCase({ tasks: [] });
+        return problem(404);
+      },
+    },
+  });
+  await userEvent.setup().click(await screen.findByRole("button", { name: /Fill DD checklist/ }));
+  expect(await screen.findByText(GONE)).toBeDefined();
+  await waitFor(() => expect(screen.queryByRole("button", { name: /Fill DD checklist/ })).toBeNull());
+  expect(screen.getAllByText(GONE)).toHaveLength(1);
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+});
+
+test("issue 718: an unreachable server and an error of its own read apart, both with Retry", async () => {
+  let answer = (): unknown => {
+    throw new TypeError("Failed to fetch");
+  };
+  drawPage(tasksPage, {
+    path: `${PATH}?tab=tasks&task=t-dd`,
+    routes: { "GET /app/cases/MX-0001": () => sampleCase(), "GET /app/tasks/t-dd": () => answer() },
+  });
+  expect(await screen.findByText("Couldn't reach the server.")).toBeDefined();
+  const user = userEvent.setup();
+  answer = () => problem(500);
+  await user.click(screen.getByRole("button", { name: "Retry" }));
+  expect(await screen.findByText("Couldn't load this task.")).toBeDefined();
+  answer = () => sampleTask;
+  await user.click(screen.getByRole("button", { name: "Retry" }));
+  expect(await screen.findByRole("group", { name: "Fill DD checklist" })).toBeDefined();
+});

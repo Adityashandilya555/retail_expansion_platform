@@ -10071,6 +10071,16 @@
             "description": "The item the task is for inside a for-each block (a store, a vendor); null outside one.",
             "title": "Item"
           },
+          "kind": {
+            "default": "step",
+            "description": "`missing_details`: not a step but a request with its own page,\n`/app/missing-details/{id}` (issue 718).",
+            "enum": [
+              "step",
+              "missing_details"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
           "name": {
             "title": "Name",
             "type": "string"

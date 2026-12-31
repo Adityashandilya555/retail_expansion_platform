@@ -389,3 +389,54 @@ def test_a_moved_site_is_asked_for_what_its_start_form_now_requires(moving: Site
     assert found.json()["value"] == "TL-42", found.text
     assert asked_of("bd1") == []
     assert submit_step().status_code != 409  # its own form's checks now
+
+
+def test_only_a_site_that_runs_asks_for_its_missing_details(moving: Site) -> None:
+    """Issue 718: one that ended asks nobody, in no list or count; one that reopened or is on hold
+    does. The site page says it is a request, and offers no step's buttons on it."""
+    s = moving
+    doc = json.loads(draft("Carpet area"))
+    who = {"who": [{"initiator": True}]}
+    doc["flows"][0]["controls"] = {"withdraw": who, "hold": who}
+    doc["flows"][0]["escalate_to"] = [{"department": "bd", "level": 2}]
+    vault_sql("pilot", "update app.drafts set workflow = %s::jsonb", json.dumps(doc))
+    s.publish()
+    code = s.start()["code"]
+    sql = (
+        "insert into app.missing_details (case_id, flow, step, fields, release_version)"
+        " select id, flow_key, 'start', array['city'], 1 from app.cases where code = %s"
+        " returning id"
+    )
+    [(md_id,)] = vault_sql("pilot", sql, code)
+
+    def call(user: str, method: str, path: str, **body: Any) -> Any:
+        headers = s.as_user(user, **{"Idempotency-Key": str(uuid.uuid4())})
+        found = s.http.request(method, f"/app{path}", json=body or None, headers=headers)
+        assert found.status_code == 200, found.text
+        return found.json()
+
+    def asks() -> bool:
+        """Whether bd1 is asked: the inbox, the site page and both counts of it agree."""
+        inbox = [t["id"] for t in call("bd1", "GET", f"/tasks?case={code}")]
+        page = call("bd1", "GET", f"/cases/{code}")
+        [row] = [c for c in call("bd1", "GET", "/cases") if c["code"] == code]
+        gaps = [t for t in page["tasks"] if t["kind"] == "missing_details"]
+        assert [t["id"] for t in gaps] == inbox and len(inbox) == page["my_tasks"]
+        assert row["my_tasks"] == page["my_tasks"]
+        assert not any(t["can_escalate"] or t["can_reassign"] for t in gaps)
+        assert all(t["can_act"] for t in gaps) and inbox in ([], [str(md_id)])
+        return bool(inbox)
+
+    assert asks()
+    task = s.task("bd2", "bd_review_draft", code)
+    said = {"bd_review_draft_comment": "Too small"}
+    call("bd2", "POST", f"/tasks/{task['id']}/submit", outcome="reject", values=said)
+    assert not asks()
+    again = {"action": "reopen", "stage": "bd_qualification", "reason": "He is back"}
+    reopened = owner(s, "POST", f"/cases/{code}/repair", json=again)
+    assert reopened.status_code == 200, reopened.text
+    assert asks()
+    call("bd1", "POST", f"/cases/{code}/hold", reason="Waiting")
+    assert asks()
+    call("bd1", "POST", f"/cases/{code}/withdraw", reason="Landlord backed out")
+    assert not asks()
