@@ -3754,12 +3754,13 @@ async def _fail(ctx: ClientContext, sub: Submission, reason: str) -> str:
 
 
 async def _give_back(ctx: ClientContext, sub: Submission, why: str) -> str:
-    """A saved submission that can't be sent as things are now (issue 739): it failed, its answers
-    are the open step's draft, and its sender is told `why`."""
+    """A saved submission that can't be sent as things are now (issue 739): its answers are the open
+    step's draft, and its sender is told `why`. Cancelled as for a hand-over: the first try may
+    still land, and is saved then."""
     from zm_api import handovers, notifications  # they read this module
 
     async with ctx.db.begin() as conn:
-        for step in await handovers.cancel(conn, [sub.operaton_task_id], only=sub.id, why=why):
+        for step in await handovers.cancel(conn, [sub.operaton_task_id], only=sub.id):
             await notifications.emit(
                 conn,
                 notifications.NOT_SENT,
@@ -3862,7 +3863,6 @@ async def _retry(
         bosses, counted = await _of_first_try(ctx, sub, task["taskDefinitionKey"])
     except UnprocessableContent as e:
         return "unsendable", e.detail
-    await _bump_attempts(held, sub.id)
     try:
         if holder is None:
             try:
@@ -3875,6 +3875,7 @@ async def _retry(
         own = task["processInstanceId"]
         await _tell_engine(ctx, sub, own, bosses, counted=counted)
         await one_value.tell_case(ctx.operaton, root, own, shared, one_value.Told(), nested=True)
+        await _bump_attempts(held, sub.id)  # only now: all before it can be told again
         await _complete(ctx, sub, values)
     except ApiError as e:
         if not refused(e):

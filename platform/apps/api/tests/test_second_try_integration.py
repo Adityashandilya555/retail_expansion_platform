@@ -201,3 +201,31 @@ def test_a_first_try_that_landed_is_left_as_it_is(
     reports_to(world, "dev", None)
     assert second_try(world) == Counter(committed=1)
     assert eventually(lambda: open_for(world, code) == {"ravi"})
+
+
+def test_a_first_try_that_lands_after_the_step_was_given_back_is_saved(
+    world: World,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Greptile on #840: Operaton was still at it when Dev turned out to have no manager."""
+    code = start(world, "priya")
+    step, real = world.step("sam", code), OperatonClient.complete
+    late: list[Any] = []
+
+    async def slow(self: OperatonClient, *args: Any) -> None:
+        late.extend(args)
+        raise OperatonError("complete", None, None)
+
+    async def land() -> None:
+        async with Stack() as stack:
+            await real((await stack.ctx(world.slug)).operaton, *late)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(OperatonClient, "complete", slow)
+        assert send(world, "sam", step, values={"owner": world.ids["dev"]}) == 503
+    reports_to(world, "dev", None)
+    assert second_try(world) == Counter(failed=1)
+    asyncio.run(land())
+    assert second_try(world) == Counter(committed=1)
+    assert eventually(lambda: open_for(world, code) == {"ravi"})
+    assert world.get("sam", f"/app/cases/{code}")["fields"]["owner"]["name"] == "Dev"

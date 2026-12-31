@@ -522,10 +522,8 @@ def ledger(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]]:
     async def pending(conn: Any, sid: uuid.UUID) -> bool:
         return True
 
-    async def cancel(
-        conn: Any, task_ids: list[str], only: Any = None, why: str = tasks.HANDED_ON
-    ) -> list[str]:
-        out.append(("cancelled", *task_ids) if why == tasks.HANDED_ON else ("given back", why))
+    async def cancel(conn: Any, task_ids: list[str], only: Any = None) -> list[str]:
+        out.append(("cancelled", *task_ids))
         return ["fin_supervisor"]
 
     async def emit(conn: Any, kind: str, case_id: uuid.UUID, dedupe: str, **more: Any) -> bool:
@@ -712,7 +710,7 @@ def test_the_second_try_of_someone_without_a_manager_now_gives_the_step_back(
     assert engine.calls == ["get_task"] and engine.told == {}
     why = "Person dev has no manager set; ask your client admin"
     assert ledger == [
-        ("given back", why),
+        ("cancelled", "t1"),  # looked at until the step ends: the first try may land yet
         (
             "submission_failed",
             "t1",
@@ -721,6 +719,21 @@ def test_the_second_try_of_someone_without_a_manager_now_gives_the_step_back(
         ),
     ]
     assert "Person dev" not in caplog.text
+
+
+def test_a_second_try_cut_off_before_the_completion_isnt_used_up(ledger: list) -> None:
+    """Greptile on #840: what comes before it can be told again."""
+    engine, sub = FakeEngine({"assignee": None}, []), submission(values={"owner": "dev"})
+    chain, real = [{"approver": {"manager_of": "owner"}}], engine.set_variables
+
+    async def silent(*_: Any) -> None:
+        raise OperatonError("set_variables", None, None)
+
+    engine.set_variables = silent  # type: ignore[method-assign]
+    assert settle(engine, sub, chain, {"dev": "ravi"}) == "retried"
+    assert "complete" not in engine.calls and ledger == []
+    engine.set_variables = real  # type: ignore[method-assign]
+    assert settle(engine, sub, chain, {"dev": "ravi"}) == "committed"
 
 
 def test_the_second_try_notes_who_decided_a_step_of_several(ledger: list) -> None:

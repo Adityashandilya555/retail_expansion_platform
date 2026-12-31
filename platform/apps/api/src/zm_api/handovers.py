@@ -177,15 +177,12 @@ async def handing(
 
 
 async def cancel(
-    conn: AsyncConnection,
-    task_ids: Iterable[str],
-    only: UUID | None = None,
-    why: str = HANDED_ON,
+    conn: AsyncConnection, task_ids: Iterable[str], only: UUID | None = None
 ) -> list[str]:
     """Cancel the unsettled submissions of the tasks and keep their answers as drafts, in the
     caller's transaction, once the engine handed the steps on (or did so by itself). `only`: that
     submission, for one that finds its own step handed on: the new holder may have sent theirs.
-    `why`: another reason it is never sent (issue 739). Returns the steps' keys."""
+    Returns the steps' keys."""
     rows = (
         await conn.execute(
             text(
@@ -195,7 +192,7 @@ async def cancel(
                 " returning id, case_id, task_def_key, operaton_task_id, form_key,"
                 ' release_version, "values", comment, submitted_by, created_at'
             ),
-            {"ids": list(task_ids), "why": why, "only": only},
+            {"ids": list(task_ids), "why": HANDED_ON, "only": only},
         )
     ).all()
     for row in rows:
