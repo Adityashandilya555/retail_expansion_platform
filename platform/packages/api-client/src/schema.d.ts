@@ -6355,7 +6355,8 @@ export interface components {
             body: string;
             /**
              * File Ids
-             * @description Confirmed uploads of yours (at most 20), attached to the comment.
+             * @description Confirmed uploads of yours for a comment on this case (`POST /app/files/upload` with
+             *     `case`; at most 20), attached to the comment.
              * @default []
              */
             file_ids: string[];
