@@ -38,7 +38,7 @@ import re
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple
 from uuid import UUID
 
 from pydantic import TypeAdapter, ValidationError
@@ -89,6 +89,36 @@ class Sent(NamedTuple):
     outcome: str | None
     on: int
     """The release it was sent on."""
+    id: UUID | None = None
+    item: str | None = None
+    """In a for-each, the item it was for (`tasks.item_key`); None: not known."""
+    values: Mapping[str, Any] | None = None
+    """An item's answers: the case's own latest value of such a field may be another item's."""
+
+
+class Run(NamedTuple):
+    """One time a step was done that lacks an approval: the only one, or one item's."""
+
+    id: UUID | None
+    """Its submission; None: its stage was done before the case was imported."""
+    item: str | None
+    need: int
+    """How many approvals it lacks."""
+    sure: bool
+    """False: whether it is needed can't be told yet."""
+
+
+State = Literal["before", "asked", "away", "no", "covered", "missing"]
+
+
+@dataclass(frozen=True)
+class Verdict:
+    """Whether a case misses an approval of the new release (issue 844). `before`: the flow comes
+    to it by itself; `asked`: it is open; `away`: the flow went another way, or refused it; `no`:
+    its rule says no; `covered`: it was given; `missing`: `runs` lack it."""
+
+    state: State
+    runs: tuple[Run, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -123,6 +153,13 @@ class Recheck:
     now: str
     why: str = ""
     """For a missing approval: the site's reason (issue 691)."""
+    imported: bool = False
+    """Its step was done before the site was imported."""
+
+    @property
+    def missing(self) -> bool:
+        """An approval the site lacks, so it can be asked for (issue 844)."""
+        return self.kind == "approval" and self.now != _asked(False)
 
 
 def _placed(items: list[Any], nested: bool = False, **up: Any) -> Any:
@@ -206,15 +243,27 @@ def _renumbered(link: Mapping[str, Any], moved: Mapping[Place, Place]) -> Mappin
     return {**link, "approver": {**a, "department": department, "level": level}}
 
 
-def _stands_for(had: Mapping[str, Any], link: Mapping[str, Any]) -> bool:
+def _stands_for(had: Mapping[str, Any], link: Mapping[str, Any], own: bool = False) -> bool:
     """Whether an approval given on chain link `had` does for `link`: the same approver, or the
-    same or a higher level of its department (and of its region, if it names one)."""
+    same or a higher level of its department (and of its region, if it names one). `own`: that
+    very level only."""
     a, b = approver(had), approver(link)
     if "department" not in a or "department" not in b:
         return dict(a) == dict(b)
     region = b.get("region_from")
     same = region is None or region == a.get("region_from")
-    return bool(a["department"] == b["department"] and a["level"] >= b["level"] and same)
+    enough = a["level"] == b["level"] if own else a["level"] >= b["level"]
+    return bool(a["department"] == b["department"] and enough and same)
+
+
+def link_of(rule: Rule) -> tuple[Mapping[str, Any], int]:
+    """Approval step `rule`'s chain link, and how many approvals it takes, those of the same
+    approver's earlier steps included."""
+    task, chain = rule.item["id"], rule.item["approval"]["chain"]
+    i = step_ids(task, chain).index(rule.id)
+    link = chain[i]
+    same = [x for x in chain[: i + 1] if step_ids(task, [x]) == step_ids(task, [link])]
+    return link, sum(needed(x) for x in same)
 
 
 def _added(
@@ -225,16 +274,14 @@ def _added(
 ) -> Added:
     """`rule`, an approval step that its step, with the chain `chain_then`, didn't have or had for
     fewer people (as `then`)."""
-    task, name, chain = rule.item["id"], rule.item["name"], rule.item["approval"]["chain"]
-    i = step_ids(task, chain).index(rule.id)
-    link = chain[i]
-    same = [x for x in chain[: i + 1] if step_ids(task, [x]) == step_ids(task, [link])]
+    task, name = rule.item["id"], rule.item["name"]
+    link, wanted = link_of(rule)
     how = f"needed {needed(link)} people" if then else "was added"
     asked = step_name(new, name, {**link, "mode": "one"} if then else link)
     return Added(
         f"finished {name} before the {asked.removeprefix(f'{name}: ')} {how}",
         link,
-        sum(needed(x) for x in same),
+        wanted,
         dict(zip(step_ids(task, chain_then), chain_then, strict=True)),
         then,
     )
@@ -308,6 +355,10 @@ class Facts:
     """The release it runs on."""
     moves: Sequence[Plan] = ()
     """The releases with org moves (`org_moves.since`)."""
+    imported: set[str] = field(default_factory=set)
+    """The stages done before the case was imported: their steps left no submission."""
+    busy: dict[str, set[str]] = field(default_factory=dict)
+    """A for-each's step → the items that are at it or at its approval."""
 
     def holds(self, cond: Any) -> bool | None:
         """Whether a rule holds on the case's values now; None when it can't be read here: a
@@ -412,12 +463,17 @@ def _step(activity: str) -> str:
     return tasks.step_id(re.split("#|__appr_|(?:__after$)", activity, maxsplit=1)[0])
 
 
+def _open(activity: str) -> str:
+    """The user task an activity instance is of, also for one of several people's."""
+    return activity.split("#", 1)[0]
+
+
 def _decided(rule: Rule, f: Facts) -> list[tuple[str, Sent]]:
     """The decisions of the rule's task's approval steps on the answers as they are now: since the
-    task was last sent; in a for-each, on any item's.
-    ponytail: an approval kept over a reopened step (issue 550) reads as not given, so its site is
-    listed; read `kept_flag` if that comes up."""
+    task was last sent; in a for-each, on any item's."""
     task = rule.item["id"]
+    if task not in f.done:  # done before the case was imported
+        return []
     since = min(f.done[task]) if rule.looped else max(f.done[task])
     keys = [k for k in f.sent if k.startswith(f"{task}__appr_")]
     return [(k, x) for k in keys for x in f.sent[k] if x.at > since]
@@ -432,55 +488,111 @@ def _buttons_away(step: Mapping[str, Any]) -> set[str]:
     return {o["id"] for o in step.get("outcomes") or [] if o.get("to")}
 
 
-def _turn_passed(rule: Rule, f: Facts, open_: set[str]) -> bool | None:
-    """Whether the case, its task done, is past approval step `rule`, which it wasn't asked: the
-    flow neither asks it still nor would have gone another way before it; None when a route that
-    may have led away can't be read. `open_`: the task's activities the case is at."""
+def _turn(rule: Rule, f: Facts, open_: set[str]) -> Literal["before", "away", "passed"] | None:
+    """Where the case, its task done, is as to approval step `rule`, which it wasn't asked:
+    `before` it, so the flow still asks it; gone another way before it (`away`); or past it. None
+    when a route that may have led away can't be read. `open_`: the task's activities the case is
+    at."""
     task, k = rule.item["id"], rule.stage
     if k in f.again or (k not in f.at and f.marks.get(k) is None):
-        return False  # an earlier stage runs again, and this one after it
+        return "before"  # an earlier stage runs again, and this one after it
     if {_step(a) for a in f.at.get(k, ())} & set(rule.before):
-        return False  # sent back to before the step
+        return "before"  # sent back to before the step
     if rule.looped:
-        return True  # some item is done, whichever the others are at
+        return "passed"  # some item is done, whichever the others are at
     chain = step_ids(task, rule.item["approval"]["chain"])
     past = {rule.id} if rule.added and rule.id in rule.added.had else set()  # as it opened then
     if open_ - set(chain[chain.index(rule.id) + 1 :]) - past:
-        return False  # the task or an earlier link is open
+        return "before"  # the task or an earlier link is open
     if any(_refused(x) for _, x in _decided(rule, f)):
-        return False
+        return "away"
     button = f.sent[task][-1].outcome if f.sent.get(task) else None
     routes = [r for r in rule.item.get("route") or [] if r.get("outcome") in (None, button)]
     away = [button in _buttons_away(rule.item), *(f.holds(r["when"]) for r in routes)]
-    return False if True in away else None if None in away else True
+    return "away" if True in away else None if None in away else "passed"
 
 
-def _covered(rule: Rule, added: Added, f: Facts, open_: set[str]) -> bool:
-    """Whether the approvals the case has, or waits for, do for the `added` one."""
+def _lacking(rule: Rule, f: Facts, open_: set[str]) -> list[tuple[Sent | None, int]]:
+    """Each time the rule's step was done that has too few approvals, with how many it lacks: the
+    last time it was sent, or in a for-each each item's last."""
     task, decided = rule.item["id"], _decided(rule, f)
+    link, wanted = link_of(rule)
+    had = rule.added.had if rule.added else {}
 
     def stands(key: str, on: int) -> bool:
-        had = added.had.get(key)
-        if had is None:  # an earlier release's: its id names the level
+        then = had.get(key)
+        if then is None:  # an earlier release's: its id names the level
             m = re.fullmatch(r"(.+)_L(\d+)(?:_\d+)?", key.removeprefix(f"{task}__appr_"))
             if m is None:
-                return False
-            had = {"department": m[1], "level": int(m[2])}
-        return _stands_for(_renumbered(had, org_moves.since(f.moves, on)), added.link)
+                return key == rule.id
+            then = {"department": m[1], "level": int(m[2])}
+        # a decision taken since the approval was added is for its own step only
+        return _stands_for(_renumbered(then, org_moves.since(f.moves, on)), link, on > f.on)
 
     # at the step itself the new count holds, of the places it opened with
     waits = [
         int(x.get("of") or 1) if k == rule.id else needed(x)
-        for k, x in added.had.items()
+        for k, x in had.items()
         if k in open_ and stands(k, f.on)
     ]
-    given = [k for k, x in decided if k not in open_ and not _refused(x) and stands(k, x.on)]
-    wanted = added.needed
-    if rule.looped:  # its chain has one link: each time an item went on to it counts
-        away = _buttons_away(rule.item)
-        went_on = [x for x in f.sent.get(task, ()) if x.outcome not in away]
-        wanted *= len(went_on) - len([x for _, x in decided if _refused(x)])
-    return sum(waits) + len(given) >= wanted
+    sent = f.sent.get(task, [])
+    if not rule.looped:
+        given = [k for k, x in decided if k not in open_ and not _refused(x) and stands(k, x.on)]
+        lacks = wanted - sum(waits) - len(given)
+        return [(sent[-1] if sent else None, lacks)] if lacks > 0 else []
+
+    away = _buttons_away(rule.item)
+    last = {x.item: x for x in sent if x.item is not None}  # oldest first: each item's last
+    out: list[tuple[Sent | None, int]] = []
+    for x in last.values():
+        mine = [(k, d) for k, d in decided if d.item == x.item and d.at > x.at]
+        if x.outcome in away or any(_refused(d) for _, d in mine):
+            continue
+        if x.item in f.busy.get(task, ()):
+            continue  # the flow is at this item's approval, or at the item again
+        if (lacks := wanted - len([k for k, d in mine if stands(k, d.on)])) > 0:
+            out.append((x, lacks))
+    # those whose item isn't known are told apart by their number only
+    rest = [x for x in sent if x.item is None and x.outcome not in away]
+    loose = [(k, d) for k, d in decided if d.item is None]
+    rest = rest[len([d for _, d in loose if _refused(d)]) :]
+    spare = sum(waits)
+    spare += len([k for k, d in loose if k not in open_ and not _refused(d) and stands(k, d.on)])
+    for x in rest:
+        took = min(wanted, spare)
+        spare -= took
+        if took < wanted:
+            out.append((x, wanted - took))
+    return out
+
+
+def verdict(rule: Rule, f: Facts) -> Verdict:
+    """Whether the case lacks approval step `rule`, which the new release added, asks of more
+    people, or asks by another condition: one reading for the list of sites a release change shows
+    and for what is asked for after the move (issue 844)."""
+    task = rule.item["id"]
+    if task not in f.done and rule.stage not in f.imported:
+        return Verdict("before")
+    here = (*f.at.get(rule.stage, ()), *f.beside)
+    open_ = {_open(a) for a in here if _step(a) == task}
+    turn = _turn(rule, f, open_)
+    at_it = rule.id in open_ and not rule.looped
+    if turn == "before" or turn == "away":
+        return Verdict("asked" if at_it else turn)
+    lacking = _lacking(rule, f, open_)
+    runs = []
+    for x, lacks in lacking:
+        g = replace(f, values={**f.values, **x.values}) if x and x.values else f
+        holds = g.decides(rule)
+        if holds is None or names(rule.body) & f.due:
+            holds = g.sure(rule.body)
+        if holds is not False:
+            sure = holds is True and turn is not None
+            runs.append(Run(x.id if x else None, x.item if x else None, lacks, sure))
+    if at_it:
+        return Verdict("asked", tuple(runs))
+    state: State = "missing" if runs else "no" if lacking else "covered"
+    return Verdict(state, tuple(runs))
 
 
 def recheck(rule: Rule, f: Facts) -> Recheck | None:
@@ -511,33 +623,30 @@ def recheck(rule: Rule, f: Facts) -> Recheck | None:
         return None if skip is None else out(_runs(ran), _runs(not skip))
     if rule.kind == "approval":
         task, added = rule.item["id"], rule.added
-        if task not in f.done:
+        imported = task not in f.done
+        if imported and k not in f.imported:
             return None
         if added and added.then == rule.id:  # its `when` may have changed as well
             when = added.had[rule.id].get("when")
             if _canon(when) != _canon(rule.body) and (x := recheck(replace(rule, added=None), f)):
                 return x
-        here = (*f.at.get(k, ()), *f.beside)
-        open_ = {a.split("#", 1)[0] for a in here if _step(a) == task}
-        asked = added is None and (rule.id in open_ or rule.id in f.done)
-        passed = asked or _turn_passed(rule, f, open_)
-        if passed is False:
+        here = {_open(a) for a in (*f.at.get(k, ()), *f.beside)}
+        if added is None and (rule.id in here or rule.id in f.done):
+            holds = f.decides(rule)
+            if not (holds and rule.looped):  # else an item may not have been asked
+                return None if holds is None else out(_asked(True), _asked(holds))
+        runs = verdict(rule, f).runs
+        told = any(r.sure for r in runs)
+        if not runs or added is None and not told:
             return None
-        holds = f.decides(rule)
-        if added is None:
-            return None if holds is None else out(_asked(asked), _asked(holds))
-        if _covered(rule, added, f, open_):
-            return None
-        was, now = _asked(False), _asked(True)
-        if added.then in open_ or added.then in f.done:
+        was, now, why = _asked(False), _asked(True), added.why if added else ""
+        if added and (added.then in here or added.then in f.done):
             had = needed(added.had[added.then])
             was, now = f"{had} approval{'s' * (had > 1)}", f"{needed(added.link)} approvals"
-        if holds is None or names(rule.body) & f.due:
-            holds = f.sure(rule.body)
-        if holds is None or holds and passed is None:
-            why = f"{added.why}, and whether it is needed can't be told yet"
-            return Recheck(rule.kind, rule.id, k, was, "Can't tell yet", why)
-        return out(was, now) if holds else None
+        if not told:
+            now = "Can't tell yet"
+            why += ", and whether it is needed can't be told yet"
+        return Recheck(rule.kind, rule.id, k, was, now, why, imported)
     if rule.kind == "decision":
         branches = rule.item["branches"]
         hit = [b["label"] for b in branches if f.touched(_ids(b["steps"]), k)]
@@ -649,7 +758,8 @@ async def records(conn: AsyncConnection, case_ids: list[UUID]) -> dict[UUID, Cas
         out[r.case_id].values[r.field] = r.value
     done = await conn.execute(
         text(
-            "select case_id, task_def_key, outcome, created_at, release_version"
+            "select id, case_id, task_def_key, outcome, created_at, release_version, item,"
+            " case when item is not null then values end as values"
             " from app.submissions where case_id = any(:ids) and status <> 'failed'"
             " order by created_at"
         ),
@@ -657,7 +767,7 @@ async def records(conn: AsyncConnection, case_ids: list[UUID]) -> dict[UUID, Cas
     )
     for r in done:
         out[r.case_id].done.setdefault(r.task_def_key, []).append(r.created_at)
-        sent = Sent(r.created_at, r.outcome, r.release_version)
+        sent = Sent(r.created_at, r.outcome, r.release_version, r.id, r.item, r._mapping["values"])
         out[r.case_id].sent.setdefault(r.task_def_key, []).append(sent)
         if r.outcome is not None:  # the latest: rows come oldest first
             out[r.case_id].values[f"{r.task_def_key}_outcome"] = r.outcome
