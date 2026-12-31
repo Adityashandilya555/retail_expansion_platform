@@ -41,7 +41,8 @@ and the first to take it has it. Who it was offered to before is noted on the ta
 import asyncio
 import logging
 import time
-from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
+from collections import Counter
+from collections.abc import AsyncIterator, Collection, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
@@ -340,16 +341,25 @@ async def own_groups(ctx: ClientContext, task_id: str) -> list[str]:
     return sorted(links["groupId"] | (first[0]["groupId"] if first else set()))
 
 
-async def goes_back_to(ctx: ClientContext, task_id: str, but: UUID | None = None) -> str | None:
+async def goes_back_to(
+    ctx: ClientContext, task_id: str, but: Collection[UUID] = ()
+) -> tuple[str, bool] | None:
     """Who may take the step once it is released: its groups, else the active people it is offered
-    to by name (issue 712), comma-joined for `record`; None: nobody. `but`: someone leaving."""
+    to by name (issue 712), comma-joined for `record`; None: nobody. `but`: people who can't do it.
+    True: none of the several it was given to can, so it is to be offered as before
+    (`handovers.offer_as_before`)."""
     from zm_api import handovers  # it reads this module
 
     links = await handovers.links_of(ctx, task_id)
     if links["groupId"] or not links["userId"]:
-        return ",".join(sorted(links["groupId"])) or None
-    active = {str(uid) for uid in await people(ctx) if uid != but}
-    return ",".join(sorted(links["userId"] & active)) or None
+        found = ",".join(sorted(links["groupId"]))
+        return (found, False) if found else None
+    able = {str(uid) for uid in await people(ctx) if uid not in but}
+    if named := links["userId"] & able:
+        return ",".join(sorted(named)), False
+    first = await handovers.first_of(ctx, task_id)
+    before = first and (first[0]["groupId"] or first[0]["userId"] & able)
+    return (",".join(sorted(before)), True) if before else None
 
 
 Everyone = dict[UUID, tuple[tasks.Candidate, dict[str, int], set[str], dict[str, str]]]
@@ -648,6 +658,14 @@ async def _checked(
         raise UnprocessableContent(
             "Nothing was moved. " + ". ".join(r.message for r in refused) + ".", errors=refused
         )
+    counted = Counter(
+        (m.view.case.id, key)
+        for m in moves
+        for key in [m.view.task["taskDefinitionKey"]]
+        if m.several and _counted(m.view.release.workflow, key)
+    )
+    if any(n > len(several) for n in counted.values()):  # one of them would be nobody's
+        raise _invalid("/user_ids", ONE_EACH)
     if later_steps and all(m.field is None for m in moves):
         raise _invalid("/later_steps", "No picked step is assigned from a person field")
     return moves
@@ -869,6 +887,7 @@ async def _reassign(
         and any(
             o["taskDefinitionKey"] == t["taskDefinitionKey"]
             and o["id"] != t["id"]
+            and not (m.several and o["id"] in offers)  # let go with this one
             and them & {_holder(o), o.get("assignee")}
             for o in open_now.values()
         )

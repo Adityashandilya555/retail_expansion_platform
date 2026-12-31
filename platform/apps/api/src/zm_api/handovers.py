@@ -199,19 +199,28 @@ async def offer_of(ctx: ClientContext, task_id: str) -> Offer:
 
 
 async def change_offer(ctx: ClientContext, task_id: str, now: Offer, want: Offer) -> None:
-    """From `now` to `want`: the notes before the links, so a deadline that fires in between
-    leaves them alone, and offered before withdrawn, so it is never out of everyone's reach."""
+    """From `now` to `want`: `GRANT` before the links, so a deadline that fires in between leaves
+    them alone, and offered before withdrawn, so it is never out of everyone's reach. Who had it
+    before is noted first and forgotten last: cut short, it is still known."""
+    if want.first is not None and want.first != now.first:
+        await note_first(ctx, task_id, want.first)
     if want.granted != now.granted:
         await grant(ctx, task_id, want.granted)
-    if want.first != now.first:
-        await note_first(ctx, task_id, want.first)
     await offer(ctx, task_id, but(want.links, now.links))
     await withdraw(ctx, task_id, but(now.links, want.links))
+    if want.first is None and now.first is not None:
+        await note_first(ctx, task_id, None)
+
+
+async def offer_as_before(ctx: ClientContext, task_id: str) -> None:
+    """Undo that it was given to several people, before it is let go."""
+    now = await offer_of(ctx, task_id)
+    await change_offer(ctx, task_id, now, now.back())
 
 
 async def given_to_one(ctx: ClientContext, task_id: str) -> None:
-    """After one person got the step: nobody else was given it by hand any more, and a release
-    offers it as it was before several were."""
+    """Before one person gets the step, within `handing`: nobody else was given it by hand any
+    more, and a release offers it as it was before several were."""
     now = await offer_of(ctx, task_id)
     await change_offer(ctx, task_id, now, replace(now.back(), granted=None))
 

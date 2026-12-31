@@ -17,8 +17,9 @@ from zm_api.workdays import add
 from zm_worker import working_days
 
 AFTER = "P1D"
-LOOKBACK = timedelta(days=30)
-"""One given longer ago isn't looked at: most ended with their case, which no row here says."""
+LOOKBACK = timedelta(days=365)
+"""One given longer ago isn't looked at: the few that ended with their case would be asked for on
+every pass. Long, as a case may stand still for months."""
 _GIVEN = text(
     "select r.id, r.case_id, r.task_def_key, r.operaton_task_id, r.by_user, r.at"
     " from app.task_reassignments r"

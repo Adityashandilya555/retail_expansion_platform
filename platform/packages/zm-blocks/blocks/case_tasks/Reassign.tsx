@@ -1,6 +1,6 @@
 import { Button, Checkbox, Group, MultiSelect, Stack, Text, Textarea } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
-import { dayText, notifyError, notifyInfo } from "@zm/ui";
+import { dateFormat, notifyError, notifyInfo } from "@zm/ui";
 import { useState } from "react";
 import { useBlocksApi } from "../../src/api";
 import { Failed } from "../../src/cases";
@@ -10,6 +10,9 @@ import type { StepDialogForm } from "./Block";
 const MAX = 50;
 /** The most people one step is given to (the API's limit). */
 const MAX_PEOPLE = 20;
+
+/** A day without a time: in UTC, so no timezone moves it to the day before. */
+const lastDay = (day: string) => dateFormat({ day: "numeric", month: "short", timeZone: "UTC" }).format(new Date(day));
 
 /** S3-12, S3-34 and issue 499: hand open steps to someone who could do them (the person their field
  * could pick, or a member of their group), or back to their group, with the reason the policy asks
@@ -47,7 +50,7 @@ export function ReassignForm({ task, busy, setBusy, done, beforeMove }: StepDial
   const reasoned = !found?.reason_required || reason.trim() !== "";
   const label = (p: { id: string; name: string; email: string }) => {
     const until = found?.away?.[p.id];
-    return [p.name, p.email, until && `away until ${dayText(until)}`].filter(Boolean).join(" · ");
+    return [p.name, p.email, until && `away until ${lastDay(until)}`].filter(Boolean).join(" · ");
   };
   const one = picked.length === 1;
   const send = async (toGroup: boolean) => {

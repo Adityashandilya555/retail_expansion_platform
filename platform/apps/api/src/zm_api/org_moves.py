@@ -32,6 +32,7 @@ import json
 import logging
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID
@@ -40,7 +41,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import handovers, releases
+from zm_api import handovers, reassign, releases
 from zm_api.context import ClientContext, owner_router
 from zm_api.drafts import DRAFT, OwnedClient
 from zm_api.errors import NotFound, UnprocessableContent
@@ -593,21 +594,26 @@ async def _finish(ctx: ClientContext, counts: Counter[str]) -> None:
         rows = (
             await conn.execute(
                 text(
-                    "select release_version, task_id, add_groups, remove_groups"
-                    " from app.task_group_moves where done_at is null"
-                    " order by release_version, task_id"
+                    "select m.release_version, m.task_id, m.add_groups, m.remove_groups, c.id"
+                    " from app.task_group_moves m"
+                    " left join operaton.act_ru_task t on t.id_ = m.task_id"
+                    " left join operaton.act_ru_execution e on e.id_ = t.proc_inst_id_"
+                    " left join app.cases c on c.process_instance_id = e.root_proc_inst_id_"
+                    " where m.done_at is null order by m.release_version, m.task_id"
                 )
             )
         ).all()
     stuck: set[str] = set()  # a task whose earlier plan failed waits with its later ones
-    for version, task_id, add, remove in rows:
+    for version, task_id, add, remove, case_id in rows:
         if task_id in stuck:
             continue
         try:
-            await move_task(ctx, task_id, add, remove)
+            # not while someone gives the step to others, or opens it to its group (issue 712)
+            async with reassign.moving(ctx, case_id) if case_id else nullcontext():
+                await move_task(ctx, task_id, add, remove)
         except NotFound:
             pass  # completed or deleted meanwhile: nothing to move
-        except (OperatonError, OSError):
+        except (OperatonError, OSError, reassign.Busy):
             _log.exception("moving task %s failed", task_id, extra={"client": ctx.client.slug})
             counts["task_move_failed"] += 1
             stuck.add(task_id)
@@ -636,8 +642,8 @@ async def move_task(
         if kept["groupId"] & set(remove):
             groups = (kept["groupId"] | set(add)) - set(remove)
             await handovers.note_first(ctx, task_id, ({**kept, "groupId": groups}, granted))
-            if not have & set(remove):
-                return
+        if remove and not have & set(remove):  # noted, now or by a run cut short before
+            return
     for group in add:
         if group not in have:
             await ctx.operaton.add_candidate_group(task_id, group)

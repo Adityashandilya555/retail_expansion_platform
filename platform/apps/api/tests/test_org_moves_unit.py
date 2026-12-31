@@ -187,8 +187,8 @@ class FakeConn:
             return Result((*g[:4], done(g)) for g in self.groups if g[1] in params["ids"])
         if sql.startswith("select version, workflow -> 'org' from app.releases"):
             return Result(r for r in self.releases if r[0] <= params["v"])
-        if "from app.task_group_moves where done_at is null" in sql:
-            return Result(g[:4] for g in self.groups if not done(g))
+        if "from app.task_group_moves m" in sql:  # with the case of each task, if it is found
+            return Result((*g[:4], None) for g in self.groups if not done(g))
         return Result()
 
     def ran(self, start: str) -> list[dict[str, Any]]:

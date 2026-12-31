@@ -201,8 +201,7 @@ async def _step(
 async def _up(ctx: ClientContext, view: tasks.TaskView, task_id: str) -> tuple[str, int] | None:
     """The level above the step's: from its candidate groups; for a step assigned to one person
     (no level group), the level above its holder's in the stage's department (L1 if none)."""
-    links = await ctx.operaton.identity_links(task_id)
-    groups = [link["groupId"] for link in links if link.get("groupId")]
+    groups = await reassign.own_groups(ctx, task_id)
     fallback = None
     if not any(LEVEL_GROUP.fullmatch(g) for g in groups):
         stage = tasks.stage_of(view.release.workflow, view.task["taskDefinitionKey"])

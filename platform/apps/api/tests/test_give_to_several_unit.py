@@ -3,18 +3,19 @@
 import asyncio
 import json
 import uuid
+from collections import Counter
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from zm_api import delegation, handovers, notifications, org_moves, reassign, tasks
+from zm_api import delegation, escalate, handovers, notifications, org_moves, reassign, tasks
 from zm_api.errors import Conflict, UnprocessableContent
 from zm_compiler import GRANT
 
 from .test_bulk_escalate_unit import HandEngine
-from .test_reassign_unit import spend
+from .test_reassign_unit import Site, spend
 
 RAVI, MEERA, DEV, ASHA, PRIYA = (uuid.uuid4() for _ in range(5))
 NAMES = {RAVI: "Ravi", MEERA: "Meera", DEV: "Dev", ASHA: "Asha", PRIYA: "Priya"}
@@ -330,3 +331,127 @@ def test_a_renumbered_level_moves_the_group_it_goes_back_to(
     assert json.loads(w.engine.noted[handovers.GIVEN])["groupId"] == ["finance__L2"]
     w.to_group()
     assert w.engine.state == (None, {"finance__L2"}, set(), {})
+
+
+def test_the_same_org_move_again_doesnt_open_it_to_the_level(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The first run wrote the note and its answer was lost."""
+    w = World(monkeypatch, Engine())
+    w.give(MEERA, DEV)
+    for _ in range(2):
+        asyncio.run(org_moves.move_task(w.ctx, STEP, ["finance__L2"], ["finance__L1"]))
+    assert w.engine.state[:3] == (None, set(), BOTH)
+
+
+def test_an_org_move_waits_for_whoever_changes_the_case(monkeypatch: pytest.MonkeyPatch) -> None:
+    held: list[Any] = []
+
+    @asynccontextmanager
+    async def moving(ctx: Any, case_id: Any) -> Any:
+        held.append(case_id)
+        raise reassign.Busy
+        yield
+
+    class Db:
+        @asynccontextmanager
+        async def connect(self) -> Any:
+            yield self
+
+        async def execute(self, *_: Any) -> Any:
+            return SimpleNamespace(all=lambda: [(2, STEP, ["a__L2"], ["a__L1"], "case")])
+
+    w = World(monkeypatch, Engine())
+    monkeypatch.setattr(reassign, "moving", moving)
+    w.ctx.db, w.ctx.client = Db(), SimpleNamespace(slug="x")
+    counts: Counter[str] = Counter()
+    asyncio.run(org_moves._finish(w.ctx, counts))
+    assert held == ["case"] and counts == {"task_move_failed": 1}  # the next pass tries again
+    assert w.engine.calls == []
+
+
+def test_the_level_above_is_counted_from_the_group_it_had(monkeypatch: pytest.MonkeyPatch) -> None:
+    w = World(monkeypatch, Engine(groups={"finance__L2"}))
+    w.give(MEERA, DEV)
+    view = asyncio.run(tasks.open_task(w.ctx, MEERA, STEP))
+    assert asyncio.run(escalate._up(w.ctx, view, STEP)) == ("finance", 3)
+
+
+def test_released_with_none_of_them_left_it_goes_to_the_group_it_had(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    w = World(monkeypatch, Engine())
+    w.give(MEERA, DEV)
+    w.take(MEERA)
+    w.active -= {DEV}
+    w.barred = {MEERA}
+    w.release(MEERA)
+    assert w.engine.state == (None, {"finance__L1"}, set(), {})
+    assert w.rows[-1]["g"] == "finance__L1"
+
+
+def test_not_released_to_someone_kept_from_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    w = World(monkeypatch, Engine(holder=MEERA, groups=set(), users={str(MEERA)}))
+    w.barred = {MEERA}
+    with pytest.raises(Conflict, match="Nobody else is offered"):
+        w.release(MEERA)
+
+
+@pytest.mark.parametrize("fails", ["grant", "add_group", "delete_user"])
+def test_cut_short_as_one_person_gets_it_the_group_it_had_is_still_known(
+    monkeypatch: pytest.MonkeyPatch, fails: str
+) -> None:
+    w = World(monkeypatch, Engine())
+    w.give(MEERA, DEV)
+    w.engine.fails = fails
+    with pytest.raises(RuntimeError):
+        asyncio.run(handovers.given_to_one(w.ctx, STEP))
+    assert json.loads(w.engine.noted[handovers.GIVEN])["groupId"] == ["finance__L1"]
+
+
+def test_a_take_and_a_release_name_the_field_that_decides_who_has_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The case hides the names on both lines from whoever may not see that field."""
+    w = World(monkeypatch, Engine())
+    monkeypatch.setattr(reassign, "assigned_from", lambda flow, key: "payer")
+    w.give(MEERA, DEV)
+    w.take(MEERA)
+    w.release(MEERA)
+    assert [(r["k"], r["f"]) for r in w.rows[1:]] == [("claim", "payer"), ("unclaim", "payer")]
+
+
+def test_approvals_of_one_step_go_to_as_many_people_at_least(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each may decide one: a third approval given to two would be nobody's. Those two who hold
+    two of them now may be given both, for either to take either."""
+    monkeypatch.setattr(reassign, "_counted", lambda *_: True)
+    three = {f"A:fin_check#{i}": h for i, h in enumerate((str(MEERA), str(DEV), None))}
+    site = Site(monkeypatch, three)
+    site.people = [tasks.Candidate(str(u), NAMES[u], "x") for u in (MEERA, DEV)]
+    offered: list[str] = []
+
+    async def change_offer(ctx: Any, task_id: str, now: Any, want: Any) -> None:
+        offered.append(task_id)
+
+    async def decided(*_: Any) -> dict:
+        return {}
+
+    monkeypatch.setattr(handovers, "change_offer", change_offer)
+    monkeypatch.setattr(tasks, "_deciders", decided)
+
+    def give(*ids: str) -> Any:
+        both = reassign.reassign(
+            site.ctx, PRIYA, ids[0], None, reason="x", others=ids[1:], several=[MEERA, DEV]
+        )
+        return asyncio.run(both)
+
+    with pytest.raises(UnprocessableContent, match="only one of this step's approvals"):
+        give(*three)
+    with pytest.raises(UnprocessableContent, match="only one of this step's approvals"):
+        give("A:fin_check#2")  # each holds another, which stays theirs
+    assert offered == []
+    give("A:fin_check#0", "A:fin_check#1")
+    assert offered == ["A:fin_check#0", "A:fin_check#1"]
+    assert set(site.steps.values()) == {None}

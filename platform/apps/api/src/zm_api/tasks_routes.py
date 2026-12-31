@@ -548,7 +548,10 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
         # one assigned from a field has no group to go back to
         can_release=kept_from
         and view.task.get("assignee") == str(uid)
-        and bool(await reassign.goes_back_to(ctx, view.task["id"])),
+        and await reassign.goes_back_to(
+            ctx, view.task["id"], await tasks.barred_approvers(ctx, view)
+        )
+        is not None,
         form=FormOut(**(uniques.marked(form, view.unique) if editable else form)),
         show=show,
         show_labels=tasks.field_labels(view.release.workflow, fields),

@@ -100,10 +100,18 @@ async def claim(ctx: ClientContext, user_id: UUID, task_id: str) -> Held:
                 view.task["taskDefinitionKey"],
                 task_id,
                 user_id,
+                field=_field(view),
                 to_user=user_id,
                 kind="claim",
             )
     return Held(task_id, str(user_id), await _name(ctx, user_id))
+
+
+def _field(view: tasks.TaskView) -> str | None:
+    """The person field the step is assigned from: whoever may not see it isn't told who has, or
+    had, the step."""
+    flow = tasks._flow(view.release.workflow, view.case.flow) or {"stages": []}
+    return reassign.assigned_from(flow, view.task["taskDefinitionKey"])
 
 
 async def unclaim(ctx: ClientContext, user_id: UUID, task_id: str) -> Held:
@@ -115,11 +123,14 @@ async def unclaim(ctx: ClientContext, user_id: UUID, task_id: str) -> Held:
         raise Conflict("Nobody holds this step")
     if holder != str(user_id) and not await reassign.supervises(ctx, view):
         raise Forbidden("Only whoever holds this step, or a supervisor, can release it")
-    group = await reassign.goes_back_to(ctx, task_id)
-    if group is None:  # assigned from a field (#171, #217): released, nobody could take it
+    back = await reassign.goes_back_to(ctx, task_id, await tasks.barred_approvers(ctx, view))
+    if back is None:  # assigned from a field (#171, #217): released, nobody could take it
         raise Conflict(reassign.NOBODY_ELSE)
+    group, as_before = back
     async with handovers.handing(ctx, view.case.id, [task_id]) as conn:
         await handovers.refuse_if_moved(ctx, view.task)
+        if as_before:
+            await handovers.offer_as_before(ctx, task_id)
         await ctx.operaton.hand(task_id, None)  # #553: no owner or open question stays behind
         async with conn.begin():
             await reassign.record(
@@ -128,6 +139,7 @@ async def unclaim(ctx: ClientContext, user_id: UUID, task_id: str) -> Held:
                 view.task["taskDefinitionKey"],
                 task_id,
                 user_id,
+                field=_field(view),
                 from_user=tasks._person_uuid(reassign._holder(view.task)),  # the owner while asked
                 kind="unclaim",
                 to_group=group,
@@ -761,25 +773,29 @@ async def hand_over(
     moved, busy = 0, None
     for item, case, _ in await tasks._items(ctx, held, None):
         task = next(t for t in held if t["id"] == item.id)
-        group, new = None, to
+        group, new, as_before = None, to, False
         if to is not None:  # separation of duties (#217, issue 504): not to someone kept from it
             release = await releases.release_for_task(ctx, task["processDefinitionId"])
             if to in await tasks._barred(ctx, release.workflow, task["taskDefinitionKey"], case):
                 new = None
         if new is None or only is not None:
-            groups = await reassign.groups_of(ctx, item.id)
+            groups = await reassign.own_groups(ctx, item.id)
             if only is not None and not only(set(groups)):
                 continue
             if new is None:
-                group = await reassign.goes_back_to(ctx, item.id, but=leaver)
-                if group is None:  # it has none to go back to: Needs attention lists it
+                back = await reassign.goes_back_to(ctx, item.id, but={leaver})
+                if back is None:  # it has none to go back to: Needs attention lists it
                     new = to
+                else:
+                    group, as_before = back
         try:
             async with handovers.handing(ctx, case.id, [item.id]) as conn:
                 await handovers.refuse_if_moved(ctx, task)
-                await ctx.operaton.hand(item.id, str(new) if new else None)
                 if new is not None:
                     await handovers.given_to_one(ctx, item.id)
+                elif as_before:
+                    await handovers.offer_as_before(ctx, item.id)
+                await ctx.operaton.hand(item.id, str(new) if new else None)
                 async with conn.begin():
                     await reassign.record(
                         conn,
