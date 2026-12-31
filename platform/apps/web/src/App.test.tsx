@@ -1663,31 +1663,153 @@ test("a row opens to edit, and deactivated rows can be shown and brought back", 
   await vi.waitFor(async () => expect((await bodies(seen, "POST")).at(-1)).toEqual({ ids: ["row-4"], active: true }));
 });
 
-test("issue 248: Bulk actions holds every Bengaluru case in Legal with a reason, and sends a broadcast step to them", async () => {
-  const seen = adminApi({
-    "GET /app/admin/broadcasts": () => json([{ flow: "store_launch", key: "fssai", label: "Re-check FSSAI", stages: ["legal"] }]),
-    "POST /app/admin/bulk/select": () => json({ cases: ["MX-0001", "MX-0002"] }),
-    "POST /app/admin/bulk/hold": () => json({ action: "hold", cases: ["MX-0001", "MX-0002"], skipped: [] }),
-    "POST /app/admin/broadcasts/fssai": () => json({ broadcast: "fssai", cases: ["MX-0001"] }),
-  });
+// issue 698: Bulk actions show what they will touch before they do it
+const site = (n: number, stage = "Legal") => ({ code: `MX-${String(n).padStart(4, "0")}`, title: `Site ${n}`, stages: [stage] });
+const sites = (n: number, from = 1) => Array.from({ length: n }, (_, i) => site(from + i));
+const codesOf = (found: { code: string }[]) => found.map((c) => c.code);
+const listed = (cases: ReturnType<typeof sites>, total = cases.length, more = false) => () => json({ cases, total, more });
+const RECHECK = { flow: "store_launch", key: "fssai", label: "Re-check FSSAI", stages: ["legal"] };
+
+/** The page with its list shown, by the stage Legal or with no filter. */
+async function bulkPage(routes: Record<string, Handler>, legal = true) {
+  const seen = adminApi({ "GET /app/admin/broadcasts": () => json([RECHECK]), ...routes });
   renderAt("/app/admin/bulk");
   const user = userEvent.setup();
   expect(await screen.findByRole("heading", { name: "Bulk actions" })).toBeDefined();
-  await user.click(screen.getByRole("combobox", { name: "Stage (optional)" }));
-  await user.click(await screen.findByRole("option", { name: "Legal", hidden: true }));
-  await user.type(screen.getByRole("textbox", { name: "City (optional)" }), "Bengaluru");
-  await user.click(screen.getByRole("button", { name: "Show matching cases" }));
-  expect(await screen.findByText(/2 cases match/)).toBeDefined();
+  if (legal) {
+    await user.click(screen.getByRole("combobox", { name: "Stage (optional)" }));
+    await user.click(await screen.findByRole("option", { name: "Legal", hidden: true }));
+  }
+  const show = async () => {
+    await user.click(screen.getByRole("button", { name: "Show matching sites" }));
+    await screen.findByRole("table", { name: "Matching sites" });
+  };
+  return { seen, user, show };
+}
+
+test("issue 698: nothing can be done before the matching sites are shown, nor after the filter changes", async () => {
+  const { seen, user, show } = await bulkPage({ "POST /app/admin/bulk/select": listed(sites(2)) });
+  const acts = () => screen.queryAllByRole("button", { name: /on hold|Resume|Send/ });
+  expect(acts()).toEqual([]);
+  await show();
+  expect(codesOf(acts().map((b) => ({ code: b.textContent })))).toEqual(["Put 2 sites on hold", "Resume 2 sites", "Send to 2 sites"]);
+  await user.type(screen.getByRole("textbox", { name: "City (optional)" }), "P");
+  expect(acts()).toEqual([]);
+  expect((await bodies(seen, "POST")).length).toBe(1);
+});
+
+test("issue 698: the ticked sites are held, by code; what was done stays on the page, and can be taken back", { timeout: 20_000 }, async () => {
+  const all = sites(14);
+  const held = codesOf(all).filter((c) => c !== "MX-0004" && c !== "MX-0009");
+  const { seen, user, show } = await bulkPage({
+    "POST /app/admin/bulk/select": listed([...all, site(15)]),
+    "POST /app/admin/bulk/hold": () =>
+      json({ action: "hold", cases: held, skipped: ["MX-0004", "MX-0009"].map((code) => ({ code, why: "Not in Legal any more" })) }),
+    "POST /app/admin/bulk/resume": () => json({ action: "resume", cases: held, skipped: [] }),
+  });
+  await show();
+  const table = screen.getByRole("table", { name: "Matching sites" });
+  expect(within(table).getByRole("row", { name: "Select MX-0001 MX-0001 Site 1 Legal" })).toBeDefined();
+  expect(within(table).getAllByRole<HTMLInputElement>("checkbox").every((c) => c.checked)).toBe(true);
+  await user.click(within(table).getByRole("checkbox", { name: "Select MX-0015" }));
   await user.type(screen.getByRole("textbox", { name: /Why/ }), "City launch freeze");
-  await user.click(screen.getByRole("button", { name: "Put on hold" }));
-  expect(await screen.findByText("2 cases put on hold")).toBeDefined();
+  await user.click(screen.getByRole("button", { name: "Put 14 sites on hold" }));
+  const result = await screen.findByRole("region", { name: "Result" });
+  expect(within(result).getByText("12 sites put on hold")).toBeDefined();
+  expect(within(result).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["MX-0004: Not in Legal any more", "MX-0009: Not in Legal any more"]);
+  await vi.waitFor(() => expect(document.activeElement).toBe(result));
+  // the same sites aren't held again by a second press
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Put 0 sites on hold" }).disabled).toBe(true);
+
+  await user.click(within(result).getByRole("button", { name: "Resume these 12" }));
+  const dialog = await screen.findByRole("dialog", { name: "Resume 12 sites" });
+  const go = within(dialog).getByRole<HTMLButtonElement>("button", { name: "Resume 12 sites" });
+  expect(go.disabled).toBe(true); // it needs a reason of its own
+  await user.type(within(dialog).getByRole("textbox", { name: /Why/ }), "Wrong city");
+  await user.click(go);
+  expect(await screen.findByText("12 sites resumed")).toBeDefined();
+  const [, hold, resume] = await bodies(seen, "POST");
+  expect(hold).toEqual({ flow: "store_launch", stage: "legal", codes: codesOf(all), reason: "City launch freeze" });
+  expect(resume).toEqual({ flow: "store_launch", stage: null, codes: held, reason: "Wrong city" });
+});
+
+test("issue 698: a step is sent to the ticked sites, and the skipped ones are named", async () => {
+  const { seen, user, show } = await bulkPage({
+    "POST /app/admin/bulk/select": listed(sites(2)),
+    "POST /app/admin/broadcasts/fssai": () => json({ broadcast: "fssai", cases: ["MX-0001"], skipped: [{ code: "MX-0002", why: "The case is on hold" }] }),
+  });
+  await show();
   await user.click(screen.getByRole("combobox", { name: "Step" }));
   await user.click(await screen.findByRole("option", { name: "Re-check FSSAI", hidden: true }));
-  await user.click(screen.getByRole("button", { name: "Send to the matching cases" }));
-  expect(await screen.findByText("The step opened in MX-0001.")).toBeDefined();
-  const filter = { flow: "store_launch", stage: "legal", fields: { city: "Bengaluru" } };
-  const posts = await bodies(seen, "POST");
-  expect(posts).toEqual([filter, { filter, reason: "City launch freeze" }, filter]);
+  await user.click(screen.getByRole("button", { name: "Send to 2 sites" }));
+  expect(await screen.findByText("The step opened in 1 site")).toBeDefined();
+  expect(screen.getByText("Done: MX-0001")).toBeDefined();
+  expect(screen.getByText("MX-0002: The case is on hold")).toBeDefined();
+  expect((await bodies(seen, "POST")).at(-1)).toEqual({ flow: "store_launch", stage: "legal", codes: ["MX-0001", "MX-0002"] });
+});
+
+test.each([
+  ["without a filter", false, 3, "This is every open site of Store launch: 3."],
+  ["for more than 50", true, 51, "This is every site that matches: 51."],
+])("issue 698: %s the number has to be typed first", { timeout: 20_000 }, async (_, legal, n, says) => {
+  const { seen, user, show } = await bulkPage(
+    { "POST /app/admin/bulk/select": listed(sites(n)), "POST /app/admin/bulk/hold": () => json({ action: "hold", cases: codesOf(sites(n)), skipped: [] }) },
+    legal,
+  );
+  await show();
+  await user.type(screen.getByRole("textbox", { name: /Why/ }), "x");
+  const hold = screen.getByRole("button", { name: `Put ${n} sites on hold` });
+  await user.click(hold);
+  await screen.findByRole("dialog");
+  await user.keyboard("{Escape}"); // closed, it gives the keyboard back
+  await vi.waitFor(() => expect(document.activeElement).toBe(hold));
+  await user.keyboard("{Enter}");
+  const dialog = await screen.findByRole("dialog", { name: `Put ${n} sites on hold` });
+  expect(within(dialog).getByText(says)).toBeDefined();
+  const go = within(dialog).getByRole<HTMLButtonElement>("button", { name: `Put ${n} sites on hold` });
+  await user.type(within(dialog).getByRole("textbox", { name: `Type ${n} to confirm` }), "9");
+  expect(go.disabled).toBe(true);
+  expect((await bodies(seen, "POST")).length).toBe(1); // only the list so far
+  await user.clear(within(dialog).getByRole("textbox"));
+  await user.type(within(dialog).getByRole("textbox"), String(n));
+  await user.click(go);
+  expect(await screen.findByText(`${n} sites put on hold`)).toBeDefined();
+});
+
+test("issue 698: with 600 matching the page says so, and gives them in batches of 500", { timeout: 60_000 }, async () => {
+  const { seen, user, show } = await bulkPage({
+    "POST /app/admin/bulk/select": async (r) => ((await r.json()).after ? listed(sites(100, 501), 600)() : listed(sites(500), 600, true)()),
+  });
+  await show();
+  expect(screen.getByText("600 sites match. Act on them in batches of 500: these are 1 to 500.")).toBeDefined();
+  expect(screen.getByText("Put 500 sites on hold")).toBeDefined();
+  await user.click(screen.getByText("Show the next batch"));
+  expect(await screen.findByText("600 sites match. Act on them in batches of 500: these are 501 to 600.")).toBeDefined();
+  expect(screen.getByText("Put 100 sites on hold")).toBeDefined();
+  expect(screen.queryByText("Show the next batch")).toBeNull();
+  expect((await bodies(seen, "POST")).at(-1)).toEqual({ flow: "store_launch", stage: "legal", fields: {}, after: "MX-0500" });
+});
+
+test("issue 698: a choice, a list's rows and yes/no are picked, and sent as they are stored", async () => {
+  const start_fields = [
+    { key: "format", label: "Format", type: "select", options: [{ id: "cafe", label: "Café" }] },
+    { key: "city", label: "City", type: "select" },
+    { key: "franchise", label: "Franchise", type: "yes_no" },
+  ];
+  const { seen, user, show } = await bulkPage(
+    {
+      "GET /app/ui": () => json({ ...sampleUi, flows: sampleUi.flows.map((f) => ({ ...f, start_fields })) }),
+      "GET /app/admin/bulk/options/store_launch": () => json({ city: ["Bengaluru", "Pune"] }),
+      "POST /app/admin/bulk/select": listed(sites(1)),
+    },
+    false,
+  );
+  for (const [field, option] of [["Format", "Café"], ["City", "Pune"], ["Franchise", "No"]] as const) {
+    await user.click(screen.getByRole("combobox", { name: `${field} (optional)` }));
+    await user.click(await screen.findByRole("option", { name: option, hidden: true }));
+  }
+  await show();
+  expect(await bodies(seen, "POST")).toEqual([{ flow: "store_launch", stage: null, fields: { format: "cafe", city: "Pune", franchise: "false" } }]);
 });
 
 // S3-59: the client admin's Import wizard
