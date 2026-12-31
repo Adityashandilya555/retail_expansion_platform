@@ -486,6 +486,21 @@ def test_my_tasks_count_in_the_list(world: World) -> None:
     assert rows(world, "bd1")[world.codes["B"]]["my_tasks"] == 1
 
 
+def test_a_finished_stage_ends_at_the_same_moment_in_the_list_and_on_the_case(world: World) -> None:
+    """Issue 710: the charts of sites through a stage per month count the list's `ended_at`. The
+    preview's rows, which such a chart is judged by before Publish, fill it for the same stages."""
+    listed = rows(world, "mgr")
+    finished = 0
+    for code in world.codes.values():
+        case = world.get("mgr", f"/app/cases/{code}")
+        there = {s["key"]: s["ended_at"] for s in case["stages"] if s["state"] == "done"}
+        here = {s["key"]: s for s in listed[code]["stages"]}
+        assert {k: here[k]["ended_at"] for k in there} == there and all(there.values())
+        assert all(s["ended_at"] is None for s in here.values() if s["state"] in ("open", "queued"))
+        finished += len(there)
+    assert finished
+
+
 def test_the_closed_case_detail_has_its_ends(world: World) -> None:
     c = world.get("legal1", f"/app/cases/{world.codes['C']}")
     st = {s["key"]: s for s in c["stages"]}

@@ -148,6 +148,7 @@ def stage_states(
     started: Mapping[str, Any] | None = None,
     repaired: Mapping[str, StageState] | None = None,
     imported: Mapping[str, tuple[datetime | None, datetime | None]] | None = None,
+    ends: Mapping[str, datetime] | None = None,
 ) -> list[Stage]:
     """Each stage's state from the main process's history.
 
@@ -166,7 +167,11 @@ def stage_states(
     state instead of `closed`: `skipped` for a skip, `queued` for a move or reopen.
 
     `imported` (S3-59): the stages a site imported from a sheet had finished before it came in,
-    with the sheet's start and end dates: done, though the engine never ran them."""
+    with the sheet's start and end dates: done, though the engine never ran them.
+
+    `ends` (issue 710): when each stage last ended, for a list, which reads no activities of an open
+    or completed case, nor those inside a finished sub-flow (`list_activities`). Only a finished
+    stage has it: one that runs again, or was moved out of, has an earlier run's."""
     status = str(variables.get("case_status") or "")
     # issue 247: while its cleanup runs, a closing case's stages read as once it closed. One its
     # trigger rejected (issue 546) reads `rejected` though it never ran
@@ -210,6 +215,10 @@ def stage_states(
         since = None if state == "queued" else (started or {}).get(f"m_{k}")
         began = mine[0] if mine else time_or_none(a.get("startTime") if a else since)
         ended = mine[1] if mine else time_or_none(a.get("endTime") if a else None)
+        if mine is None and state in ("done", "rejected") and (a is None or a.get("whole")):
+            # a run's own end stays: a stage that rejects the case was cut short, and `ends` has
+            # only its earlier runs
+            ended = (ends or {}).get(k) or ended
         out.append(
             Stage(
                 key=k,
@@ -641,6 +650,33 @@ async def stage_imports(
     return out
 
 
+_STAGE_ENDS = """
+select r.case_id, substr(a.act_id_, 6) as stage, max(a.end_time_ at time zone 'UTC') as ended_at
+from (
+  select id as case_id, process_instance_id as instance_id from app.cases where id = any(:ids)
+  union
+  select case_id, instance_id from app.case_instances where case_id = any(:ids)
+) r
+join operaton.act_hi_actinst a on a.root_proc_inst_id_ = r.instance_id
+where a.act_type_ = 'callActivity' and a.act_id_ like 'call\\_%' and a.end_time_ is not null
+  and a.act_inst_state_ is distinct from 2
+group by r.case_id, stage
+"""
+
+
+async def stage_ends(
+    conn: AsyncConnection, case_ids: Iterable[UUID]
+) -> dict[UUID, dict[str, datetime]]:
+    """When each stage of these cases last ended by itself (not cut short), a sub-flow's and a
+    reopened case's earlier instances' too (issue 710): one query for a whole list. Read straight
+    from the engine's history by the cases' instances, as `activity` does: `app.wh_v2_stages`, the
+    KPIs' facts, builds every run of every case first."""
+    out: dict[UUID, dict[str, datetime]] = {}
+    for r in await conn.execute(text(_STAGE_ENDS), {"ids": list(case_ids)}):
+        out.setdefault(r.case_id, {})[r.stage] = r.ended_at
+    return out
+
+
 HISTORY_CHUNK = MAX_CASES + 1  # instances per history request: a listing's 500 + 1 in one call
 
 
@@ -802,6 +838,7 @@ async def list_cases(
         asked |= {targets.region} if targets.region else set()  # only shown if `may_see` has it
         values = await _latest_values(conn, [c.id for c in picked], asked)
         imported = await stage_imports(conn, [c.id for c in picked])
+        ends = await stage_ends(conn, [c.id for c in picked])
         still = await pauses.of_cases(conn, [c.id for c in picked])
         levels = await case_priority.levels(conn, picked, workflows)
         given = await department_statuses(
@@ -872,6 +909,7 @@ async def list_cases(
                             activities.get(c.process_instance_id),
                             created.get(c.process_instance_id),
                             imported=imported.get(c.id),
+                            ends=ends.get(c.id),
                         ),
                         still.get(c.id, ()),
                     ),
@@ -1260,6 +1298,7 @@ async def list_activities(
                     "activityId": f"call_{k}",
                     "startTime": a.get("startTime"),
                     "endTime": a["endTime"],
+                    "whole": True,  # the times of the sub-flow, not the stage's own
                 }
                 for k in inside[use]
             ]
