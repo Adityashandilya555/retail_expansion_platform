@@ -368,12 +368,55 @@ def test_the_initiator_falls_back_to_who_started_the_parent(
     assert asyncio.run(ext._initiator(_ctx(Db()), PARENT)) == latest[0]
 
 
-def test_the_start_values_are_the_latest_value_of_each_mapped_field_set_only() -> None:
+def test_the_start_values_are_the_latest_value_of_each_mapped_field_set_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    checked: list[Any] = []
+
+    @asynccontextmanager
+    async def moving(ctx: Any, case_id: Any) -> Any:
+        assert case_id == PARENT.id
+        yield ctx.db
+
+    async def none_on_the_way(conn: Any, case_id: Any, fields: Any) -> None:
+        assert conn.statements == []  # issue 694: the values are read after this check
+        checked.append((case_id, fields))
+
+    monkeypatch.setattr(ext.reassign, "moving", moving)
+    monkeypatch.setattr(ext.tasks, "refuse_if_on_the_way", none_on_the_way)
     assert asyncio.run(ext._values(_ctx(Db()), PARENT, {})) == {}
     db = Db([SimpleNamespace(field="site_name", value="Indiranagar")])
     out = asyncio.run(ext._values(_ctx(db), PARENT, {"vendor_name": "site_name", "city": "city"}))
     assert out == {"vendor_name": "Indiranagar"}  # the unset city is left out
     assert db.statements[0][1]["f"] == ["site_name", "city"]
+    assert checked == [(PARENT.id, ["site_name", "city"])]
+
+
+def test_a_step_of_a_case_being_changed_is_given_back_untried(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue 694: the change may be the answer it reads. No try is used, also when the engine
+    doesn't take it back: the lock runs out."""
+    values = ext._values
+    world = World(monkeypatch)
+    given_back: list[str] = []
+
+    @asynccontextmanager
+    async def busy(ctx: Any, case_id: Any) -> Any:
+        raise ext.reassign.Busy
+        yield
+
+    async def unlock(task_id: str) -> None:
+        given_back.append(task_id)
+        if len(given_back) == 2:
+            raise httpx.ConnectError("down")
+
+    monkeypatch.setattr(ext, "_values", values)
+    monkeypatch.setattr(ext.reassign, "moving", busy)
+    monkeypatch.setattr(world.engine, "unlock_external", unlock, raising=False)
+    assert [world.handle(), world.handle()] == ["waiting", "waiting"]
+    assert given_back == ["t1", "t1"]
+    assert world.starts == [] and world.engine.failures == [] and world.engine.completed == []
 
 
 def test_a_link_is_recorded_once_per_external_task() -> None:

@@ -29,8 +29,9 @@ from xml.sax.saxutils import escape
 import httpx
 from sqlalchemy import text
 
-from zm_api import connections, files, hooks, outbound, preview_mock, releases, tasks
+from zm_api import connections, files, hooks, outbound, preview_mock, reassign, releases, tasks
 from zm_api.context import ClientContext
+from zm_api.errors import Conflict
 from zm_api.outbound import TRY_AGAIN, Busy, Refused
 from zm_schema.connectors import PLACEHOLDER, input_fields
 from zm_schema.locale import format_money, format_number, locale_of
@@ -43,6 +44,10 @@ DATA_REFUSED = {400, 409, 422}
 
 class DataRefused(Exception):
     """The other side refused the data: `on_error` takes the case to a person."""
+
+
+class Unsaved(Exception):
+    """An answer the step reads isn't saved yet: the step waits, untried (issue 694)."""
 
 
 # --- inputs -----------------------------------------------------------------------------------
@@ -430,12 +435,26 @@ async def stand_in(step: Step) -> tuple[dict[str, Any], str]:
 # --- a step -----------------------------------------------------------------------------------
 
 
+async def saved_values(ctx: ClientContext, case_id: UUID, fields: list[str]) -> dict[str, Any]:
+    """The case's latest value of each of `fields`, for a step that runs by itself; `Unsaved`
+    while a submission that isn't saved yet writes one of them, or someone is changing the case."""
+    if not fields:
+        return {}
+    try:
+        async with reassign.moving(ctx, case_id) as held:
+            await tasks.refuse_if_on_the_way(held, case_id, fields)
+            return await tasks.latest_values(held, case_id, fields)
+    except Conflict as e:  # `reassign.Busy` too
+        raise Unsaved from e
+
+
 async def load(ctx: ClientContext, task: Mapping[str, Any]) -> tuple[Step, connections.Run | None]:
     """The step the task belongs to, and what an earlier try of it already saved. The step is read
     from the release the task's own process definition belongs to, not the case's
     `release_version`: after a move that column lags the engine, and an `on_error` the running
     definition has no boundary for would end the branch silently (#364). A definition that isn't
-    a known release is an incident."""
+    a known release is an incident. `Unsaved` while an answer it reads isn't saved; a run saved
+    already reads none."""
     code, step_id = str(task.get("businessKey") or ""), str(task["activityId"])
     workflow = (await releases.release_for_task(ctx, str(task["processDefinitionId"]))).workflow
     async with ctx.db.connect() as conn:
@@ -446,9 +465,10 @@ async def load(ctx: ClientContext, task: Mapping[str, Any]) -> tuple[Step, conne
         if it is None:
             raise Refused(f"The step '{step_id}' is not in the case's release")
         run = await connections.run_of(conn, task["id"])
-        wanted = sorted({f for v in it["inputs"].values() for f in input_fields(v)})
-        values = await tasks.latest_values(conn, case.id, wanted)
-        defs = workflow.get("fields", {})
+    wanted = sorted({f for v in it["inputs"].values() for f in input_fields(v)})
+    values = await saved_values(ctx, case.id, wanted) if run is None else {}
+    defs = workflow.get("fields", {})
+    async with ctx.db.connect() as conn:
         names = await tasks.names_of(conn, tasks.person_ids(defs, values))
         system = await hooks._system_user(conn)
     return Step(ctx, case, workflow, step_id, it, task["id"], values, names, system), run

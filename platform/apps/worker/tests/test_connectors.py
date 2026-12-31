@@ -582,6 +582,15 @@ def test_a_step_is_read_from_the_release_of_the_tasks_definition(
     async def system(conn: Any) -> Any:
         return SYSTEM
 
+    @asynccontextmanager
+    async def moving(ctx: Any, case_id: Any) -> Any:
+        yield None
+
+    async def none_on_the_way(conn: Any, case_id: Any, fields: Any) -> None:
+        assert case_id == case.id and "rent" in fields  # issue 694
+
+    monkeypatch.setattr(reassign, "moving", moving)
+    monkeypatch.setattr(tasks, "refuse_if_on_the_way", none_on_the_way)
     monkeypatch.setattr(releases, "release_for_task", release_for_task)
     monkeypatch.setattr(tasks, "_cases_by_code", by_code)
     monkeypatch.setattr(tasks, "_workflows", workflows)

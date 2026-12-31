@@ -133,7 +133,7 @@ class World:
         assert response.status_code == 200, response.text
         return response.json()
 
-    def do(self, user: str, task: str, case: str, **body: Any) -> None:
+    def do(self, user: str, task: str, case: str, status: int = 200, **body: Any) -> None:
         found = eventually(  # a stage starts as a job, seconds after the step before it (#261)
             lambda: [
                 t
@@ -148,7 +148,7 @@ class World:
         response = self.http.post(
             f"/app/tasks/{found[0]['id']}/submit", json={"values": values, **body}, headers=headers
         )
-        assert response.status_code == 200, response.text
+        assert response.status_code == status, response.text
 
 
 def fill(schema: dict[str, Any]) -> dict[str, Any]:

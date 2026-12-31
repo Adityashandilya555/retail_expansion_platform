@@ -7,7 +7,9 @@ import asyncio
 import json
 import uuid
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
+from functools import partial
 from typing import Any
 
 import httpx
@@ -17,7 +19,7 @@ from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
 
-from zm_api import outbound
+from zm_api import outbound, tasks
 from zm_api.context import PlatformRegistry, Resolver
 from zm_api.main import create_app
 from zm_api.publish import publish
@@ -50,6 +52,21 @@ ANY = {"department": "legal", "level": 1}
 
 def form(*fields: str) -> dict[str, Any]:
     return {"sections": [{"key": "s", "title": "S", "rows": [[{"field": f}] for f in fields]}]}
+
+
+def answers_then(flow: str, answered: str, step: dict[str, Any]) -> dict[str, Any]:
+    """A flow where a person fills the form `answered`, then `step` runs by itself (issue 694)."""
+    asks = {"id": f"{flow}_ask", "name": "Answer", "performer": ANY, "form": answered}
+    last = {"id": f"{flow}_end", "name": "End", "performer": ANY}
+    stage = {"key": flow, "name": flow, "department": "legal", "tasks": [asks, step, last]}
+    return {
+        "key": flow,
+        "name": flow,
+        "case_label": flow,
+        "case_code": {"pattern": f"{flow.upper()}-{{seq:4}}"},
+        "start": {"performers": [ANY], "form": "start"},
+        "stages": [stage],
+    }
 
 
 WORKFLOW: dict[str, Any] = {
@@ -105,11 +122,34 @@ WORKFLOW: dict[str, Any] = {
                     ],
                 }
             ],
-        }
+        },
+        answers_then(
+            "opener",
+            "gst",
+            {
+                "id": "open_vendor",
+                "name": "Open the vendor",
+                "start_case": {"flow": "vendor", "map": {"name": "gstin"}},
+            },
+        ),
+        answers_then(
+            "noted",
+            "note",
+            {
+                "id": "tell_erp",
+                "name": "Tell the ERP",
+                "integration": {
+                    "connector": "http_post",
+                    "connection": "erp",
+                    "inputs": {"name": {"field": "name"}},
+                },
+            },
+        ),
     ],
     "fields": {
         "name": {"type": "text", "label": "Name", "required": True},
         "gstin": {"type": "text", "label": "GSTIN"},
+        "note": {"type": "text", "label": "Note"},
         "vendor_code": {"type": "text", "label": "Vendor code"},
         "welcome": {
             "type": "document",
@@ -117,7 +157,7 @@ WORKFLOW: dict[str, Any] = {
             "document": {"accept": ["pdf"], "max_mb": 5},
         },
     },
-    "forms": {"start": form("name"), "gst": form("gstin")},
+    "forms": {"start": form("name"), "gst": form("gstin"), "note": form("note")},
 }
 with_flow_pages(WORKFLOW)  # #350: Publish needs the flow's pages
 
@@ -209,15 +249,17 @@ def erp() -> Iterator[respx.Router]:
         yield router
 
 
-def work(world: World) -> Counter[str]:
-    """One pass of the worker over the client's external tasks."""
+def work(
+    world: World, does: Callable[..., Awaitable[Counter[str]]] = external_tasks.run_client
+) -> Counter[str]:
+    """One pass of the worker over the client's external tasks, or of what else it `does`."""
 
     async def go() -> Counter[str]:
         resolver = Resolver(PlatformRegistry())
         try:
             ctx = await resolver.resolve(world.slug)
             assert ctx is not None
-            return await external_tasks.run_client(ctx)
+            return await does(ctx)
         finally:
             await resolver.aclose()
 
@@ -230,10 +272,10 @@ def until(world: World, outcome: str) -> None:
     assert seen == Counter({outcome: 1})
 
 
-def start(world: World, name: str) -> str:
+def start(world: World, name: str, flow: str = "vendor") -> str:
     response = world.http.post(
         "/app/cases",
-        json={"flow": "vendor", "values": {"name": name}},
+        json={"flow": flow, "values": {"name": name}},
         headers={**world.auth("legal1"), "Idempotency-Key": uuid.uuid4().hex},
     )
     assert response.status_code == 201, response.text
@@ -404,6 +446,91 @@ def test_an_outage_needs_attention_and_a_person_can_do_the_step(
     assert world.get("legal1", f"/app/tasks/{row['id']}")["show"]["vendor_code"] == "V-77"
     gone = world.http.post(at, json={"values": {"vendor_code": "X"}}, headers=world.auth("legal1"))
     assert gone.status_code == 404
+
+
+@contextmanager
+def unsaved(world: World, code: str) -> Iterator[None]:
+    """What is submitted within reaches the engine, but its first save fails (issue 694); the
+    worker's next look at it, on leaving, saves it."""
+
+    async def fails(*_: Any) -> Any:
+        raise OSError("the database went away")
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(tasks, "commit", fails)
+        yield
+    assert on_the_way(code) == 1
+    assert work(world, partial(tasks.reconcile, older_than=0)) == Counter(committed=1)
+
+
+def on_the_way(code: str) -> int:
+    ((n,),) = vault_sql(
+        "pilot",
+        "select count(*) from app.submissions s join app.cases c on c.id = s.case_id"
+        " where c.code = %s and s.status = 'completed'",
+        code,
+    )
+    return int(n)
+
+
+def waits_untried(world: World, topic: str) -> None:
+    """Pass after pass the step is given back: free for the next one, with every try it had."""
+    until(world, "waiting")
+    assert work(world) == Counter(waiting=1)
+    with engine_client() as op:
+        (task,) = op.get("external-task", params={"topicName": topic}).json()
+    assert (task["retries"], task["workerId"], task["errorMessage"]) == (None, None, None)
+
+
+def test_a_step_waits_until_the_answer_it_reads_is_saved(world: World, erp: respx.Router) -> None:
+    """Issue 694: the first answer, then a corrected one; neither leaves empty or old."""
+    code = start(world, "Lotus")
+    vendors = erp.post(ERP).respond(422, json={"message": "GSTIN isn't valid"})
+    sent = lambda: [json.loads(c.request.content)["data"]["gstin"] for c in vendors.calls]  # noqa: E731
+
+    with unsaved(world, code):
+        world.do("legal1", "gst", code, status=202, values={"gstin": "OLD-WRONG"})
+        waits_untried(world, "zm.http_post")
+        assert sent() == []
+    until(world, "sent_back")
+    assert sent() == ["OLD-WRONG"]
+
+    vendors.respond(200, json={"vendor": {"code": "V-1"}})
+    with unsaved(world, code):
+        world.do("legal1", "gst", code, status=202, values={"gstin": "NEW-RIGHT"})
+        waits_untried(world, "zm.http_post")
+        assert sent() == ["OLD-WRONG"]
+    until(world, "ran")
+    until(world, "ran")  # the letter
+    assert sent() == ["OLD-WRONG", "NEW-RIGHT"]
+    assert world.get("legal1", "/app/admin/attention") == []
+
+
+def test_a_case_opens_with_the_answer_once_it_is_saved(world: World) -> None:
+    code = start(world, "Tulip", "opener")
+    child = (
+        "select v.value from app.case_links l join app.cases p on p.id = l.parent_case_id"
+        " left join app.case_values v on v.case_id = l.child_case_id and v.field = 'name'"
+        " where p.code = %s"
+    )
+    with unsaved(world, code):
+        world.do("legal1", "opener_ask", code, status=202, values={"gstin": "NEW-RIGHT"})
+        waits_untried(world, "zm-start-case")
+        assert vault_sql("pilot", child, code) == []
+    until(world, "started")
+    assert vault_sql("pilot", child, code) == [("NEW-RIGHT",)]
+
+
+def test_an_unsaved_answer_a_step_does_not_read_does_not_hold_it_up(
+    world: World, erp: respx.Router
+) -> None:
+    code = start(world, "Iris", "noted")
+    vendors = erp.post(ERP).respond(200, json={})
+    with unsaved(world, code):
+        world.do("legal1", "noted_ask", code, status=202, values={"note": "Call first"})
+        until(world, "ran")
+        assert on_the_way(code) == 1
+    assert [json.loads(c.request.content)["data"] for c in vendors.calls] == [{"name": "Iris"}]
 
 
 def test_the_owner_can_fix_a_connection_only_older_cases_use(world: World) -> None:
