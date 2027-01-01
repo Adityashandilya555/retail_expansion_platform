@@ -484,7 +484,7 @@ export function Release({ clientId, go }: { clientId: string; go: Go }) {
                 ))}
                 <List.Item>{count(p.instances, "running process", "running processes")} in the engine, with their history;</List.Item>
                 <List.Item>
-                  {count(p.imports, "import", "imports")} and {count(p.list_rows, "list row", "list rows")} of samples and undone imports;
+                  {count(p.imports, "import", "imports")} and {count(p.list_rows, "list row", "list rows")} of samples, undone imports and test people;
                 </List.Item>
                 <List.Item>{count(p.notifications, "notification", "notifications")};</List.Item>
                 <List.Item>

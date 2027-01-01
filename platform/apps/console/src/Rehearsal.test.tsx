@@ -232,7 +232,7 @@ test("#363: Release confirms with what the rehearsal made, then queues the relea
   for (const line of ["13 test users;", "12 cases on v1;", "8 cases on v2;", "20 running processes in the engine, with their history;"]) {
     expect(await within(dialog).findByText(line)).toBeTruthy();
   }
-  expect(within(dialog).getByText("1 import and 5 list rows of samples and undone imports;")).toBeTruthy();
+  expect(within(dialog).getByText("1 import and 5 list rows of samples, undone imports and test people;")).toBeTruthy();
   await user.click(within(dialog).getByRole("button", { name: "Release" }));
   expect(sent).toEqual(["GET /release/preview", "GET /checks", "POST /release"]);
   expect(queries.getQueryData(["client", ID])).toMatchObject({ stage: "releasing" }); // the client page goes on from it
@@ -248,7 +248,7 @@ test("issue 736: the client's lists stay unless switched to go, and a list left 
   let dialog = await open();
   await dialog.findByText(/Vendors: keep 40 from our-vendors.xlsx \(2 switched off\)/);
   expect(dialog.getByText("Cities: keep 12 typed by hand (Pune; test; and 10 more)")).toBeDefined();
-  expect(dialog.getByText(/1 import and 5 list rows of samples and undone imports/)).toBeDefined();
+  expect(dialog.getByText(/1 import and 5 list rows of samples, undone imports and test people/)).toBeDefined();
   expect(dialog.getByText("old: keep 2 typed by hand")).toBeDefined(); // not in the release: nothing says which column names a row
   expect(dialog.getByText("Data lists:")).toBeDefined();
   expect(dialog.getAllByRole("switch")).toHaveLength(1); // rows typed by hand always stay
