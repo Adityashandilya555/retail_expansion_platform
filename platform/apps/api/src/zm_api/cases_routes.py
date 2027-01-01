@@ -18,11 +18,13 @@ from zm_api import (
     field_history,
     holders,
     hooks,
+    overwrite_reviews,
     preview,
     repair,
     start_rules,
 )
 from zm_api.context import ClientCtx, Preview, UserId, Viewer, client_router
+from zm_api.errors import NotFound
 from zm_api.triggers import TriggerOut
 from zm_schema.models import PriorityLevel
 
@@ -374,6 +376,10 @@ class CaseDetail(CaseRow):
     open_steps: list[OpenStepOut] = []
     """Every open step of the case, oldest first, with who holds it and its deadline: for anyone
     who may see the case, under the same field rule as `holders`."""
+    overwrites: list[overwrite_reviews.OverwriteOut] = []
+    """Answers one person replaced for another although both steps were open, and a rule reads them
+    (issue 644): for a client admin and whoever may correct the field, to accept (`POST
+    /app/cases/{code}/overwrites/{id}/accept`) or correct. Gone once either is done."""
     history: list[DecisionOut]
     """Committed submissions, oldest first."""
     events: list[EventOut]
@@ -481,6 +487,7 @@ async def get_case(code: str, ctx: ClientCtx, uid: Viewer) -> CaseDetail:
         sections=[s.__dict__ for s in detail.sections],
         tasks=[t.__dict__ for t in detail.open_tasks],
         open_steps=_steps(detail),
+        overwrites=detail.overwrites,
         history=[d.__dict__ for d in detail.history],
         events=[e.__dict__ for e in detail.events],
         starting=[s.__dict__ for s in detail.starting],
@@ -612,6 +619,18 @@ async def preview_correction(
     return await corrections.preview(
         ctx, uid, "client", code, field, corrections.parse_value(value)
     )
+
+
+@routes.post("/cases/{code}/overwrites/{review}/accept", status_code=204)
+async def accept_overwrite(code: str, review: int, ctx: ClientCtx, uid: UserId) -> None:
+    """The answer that replaced another person's may stand (issue 644). 404 for a case out of the
+    user's scope, a review that isn't theirs to close, or one that is closed."""
+    detail = await cases.get_case(ctx, uid, code)
+    if all(o.id != review for o in detail.overwrites):
+        raise NotFound("Nobody has to look at this any more")
+    async with ctx.db.connect() as conn:
+        case = (await cases.tasks._cases_by_code(conn, [detail.row.code]))[detail.row.code]
+    await overwrite_reviews.accept(ctx, uid, case.id, review)
 
 
 @routes.post("/cases/{code}/fields/{field}/correct")

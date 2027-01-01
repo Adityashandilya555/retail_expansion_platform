@@ -163,6 +163,8 @@ class Db:
         if "select count(*) from app.notifications" in sql:
             n = sum(1 for x in self.notifications if x["user"] == p["u"] and not x["read"])
             return SimpleNamespace(scalar_one=lambda: n)
+        if "from app.overwrite_reviews" in sql:  # issue 644: nobody's answer was replaced
+            return SimpleNamespace(all=lambda: [])
         if "update app.step_drafts set ended_at" in sql:  # issue 478: nothing was saved
             return SimpleNamespace()
         if "update app.notifications set read_at" in sql:

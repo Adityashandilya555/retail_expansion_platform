@@ -213,6 +213,11 @@ class SubmitIn(_Model):
     values in `changed`, when this would replace a value saved since; sent again with each one's
     `seen`, it replaces it. A field hidden from the user is never in `changed`: when only such a one
     was saved since, a plain 409. Left out: not compared."""
+    replace_reason: Annotated[
+        str | None, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)
+    ] = None
+    """Why this replaces an answer another person gave while this step was open, needed where
+    `changed` says `needs_reason` (issue 644)."""
 
 
 class DelegationOut(_Model):
@@ -667,6 +672,7 @@ async def submit_task(
         idempotency_key=idempotency_key,
         draft_version=body.draft_version,
         seen=body.seen,
+        replace_reason=body.replace_reason,
     )
     taken = sub.status == "completed"
     if taken:

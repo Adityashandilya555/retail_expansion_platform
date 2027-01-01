@@ -35,6 +35,7 @@ from zm_api import (
     escalate,
     holders,
     hooks,
+    overwrite_reviews,
     pauses,
     reassign,
     releases,
@@ -1849,6 +1850,8 @@ class CaseDetail:
     open_tasks: list[OpenTask] = field(default_factory=list)
     open_steps: list[holders.Line] = field(default_factory=list)
     """Every open step, whoever may act on it (issue 463)."""
+    overwrites: list[overwrite_reviews.OverwriteOut] = field(default_factory=list)
+    """Answers one person replaced for another (issue 644), for who may accept or correct them."""
     history: list[Decision] = field(default_factory=list)
     events: list[Event] = field(default_factory=list)
     starting: list[Starting] = field(default_factory=list)
@@ -2475,6 +2478,15 @@ async def get_case(
         t.assignee = held_by.get(t.id, t.assignee)
     row.holders = list(dict.fromkeys(s.holder for s in steps))
     row.open_tasks = len(steps)  # as in the list: all of them
+    may_correct = corrections.correctable(workflow, case.flow, me.levels, me.roles, bool(admin))
+    overwritten: list[tuple[Any, overwrite_reviews.OverwriteOut]] = []
+    if live and row.status == "open" and (admin or may_correct):
+        overwritten = await overwrite_reviews.shown(
+            ctx,
+            await overwrite_reviews.still_open(ctx, case.id),
+            me.levels,
+            None if admin else may_correct,
+        )
     row.my_tasks = len(mine_ids)
 
     return CaseDetail(
@@ -2519,17 +2531,14 @@ async def get_case(
             steps=step_forms(
                 workflow, flow_def, forms, me.levels, newly, {d.task_def_key for d in decisions}
             ),
-            correctable=corrections.correctable(
-                workflow, case.flow, me.levels, me.roles, bool(admin)
-            )
-            if live
-            else (),
+            correctable=may_correct if live else (),
             named_only=loose,
         )
         if start
         else [],
         open_tasks=open_tasks,
         open_steps=steps,
+        overwrites=[o for _, o in overwritten],
         history=[
             Decision(
                 task=d.task_def_key,

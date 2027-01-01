@@ -16,6 +16,7 @@ const StartMenu = lazy(() => import("../../src/onDemand").then((m) => ({ default
 const CloseCase = lazy(() => import("../../src/onDemand").then((m) => ({ default: m.CloseCase })));
 const ArchiveCase = lazy(() => import("../../src/onDemand").then((m) => ({ default: m.ArchiveCase })));
 const SetPriority = lazy(() => import("../../src/onDemand").then((m) => ({ default: m.SetPriority })));
+const Overwritten = lazy(() => import("../../src/onDemand").then((m) => ({ default: m.Overwritten }))); // issue 644
 const Archived = lazy(() => import("../../src/onDemand").then((m) => ({ default: m.Archived })));
 
 /** `props` as manifest.json allows them (the renderer has already validated them). */
@@ -417,6 +418,11 @@ export function CaseHeader({ props, ui, page }: BlockProps) {
               <Text size="sm" c="dimmed">
                 Started automatically: {c.started_automatically.label}
               </Text>
+            )}
+            {c.overwrites?.length > 0 && ( // an API deployed before this app sends none
+              <Suspense fallback={null}>
+                <Overwritten c={c} ui={ui} />
+              </Suspense>
             )}
             <Linked c={c} />
             {c.starting.map((s) => (

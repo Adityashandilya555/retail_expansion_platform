@@ -20,3 +20,4 @@ export {
   type LayoutProps,
   type UiPage,
 } from "./registry";
+export { Replaced, type Overwrite } from "./Replaced";

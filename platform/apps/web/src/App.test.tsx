@@ -2168,6 +2168,28 @@ test("a step the engine refused is listed without Retry (issue 756)", async () =
   expect(screen.queryByRole("button", { name: "Retry MX-0007" })).toBeNull();
 });
 
+test("issue 644: Needs attention lists an answer that replaced another's, with both, to accept", async () => {
+  const overwrite = { id: 7, field: "area", label: "Area", hidden: false, had: 1, value: 5, had_by_name: "Asha", by_name: "Finn", reason: "Measured again", at: "2026-12-13T08:00:00Z", rules: [], property: null, type: "number", unit: null };
+  let left = [{ id: "7", kind: "replaced", case_code: "MX-0007", flow: "f", stage: "Legal", step: "Survey", since: "2026-12-13T08:00:00Z", message: "Measured again", by_hand: null, start: null, overwrite }];
+  const calls = signedInApi(sampleUi, {
+    "GET /app/me": () => json({ ...ME, is_client_admin: true }),
+    "GET /app/admin/attention": () => json(left),
+    "POST /app/cases/MX-0007/overwrites/7/accept": () => {
+      left = [];
+      return new Response(null, { status: 204 });
+    },
+  });
+  renderAt("/app/admin/attention");
+  const row = within(await screen.findByRole("group", { name: "Area: one answer replaced another" }));
+  expect(screen.getByText("Area: one answer replaced another")).toBeDefined();
+  expect(row.getByText(/^Asha: 1$/)).toBeDefined();
+  expect(screen.queryByRole("button", { name: /^Retry MX-0007/ })).toBeNull(); // nothing is stuck
+  await expectNoAxeViolations();
+  await userEvent.setup().click(row.getByRole("button", { name: "Accept Area" }));
+  expect(await screen.findByText("Nothing is stuck")).toBeDefined();
+  expect(calls).toContain("POST /app/cases/MX-0007/overwrites/7/accept");
+});
+
 test("a case that can't go on after the one it waited for is listed without Retry (issue 724)", async () => {
   adminApi({
     "GET /app/admin/attention": () => json([{ id: "7", kind: "unheard", case_code: "MX-0007", flow: "f", stage: "Legal", step: "Contract", since: "2026-12-13T08:00:00Z", message: "It keeps trying.", by_hand: null, start: null }]),
