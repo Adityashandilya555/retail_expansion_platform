@@ -167,8 +167,10 @@ NUMBER_TYPES = {"number", "currency", "percent", "computed"}
 AMOUNTS = ("sum", "average")
 """The KPI types that read a number field (issue 457)."""
 ENDINGS = ("rejected", "closed")
-"""The KPI types that count cases ended early (issue 458)."""
+"""The KPI types that count cases a decision ended, maybe with a reason (issue 458)."""
 """What a computed field's formula may read as a number (#53)."""
+OVER_CASES = (*AMOUNTS, *ENDINGS, "withdrawn", "in_cleanup", "count", "open", "overdue")
+"""The KPI types that are a figure over a set of cases."""
 CHOICE_TYPES = {"yes_no", "select", "multi_select", "checklist"}
 """Field types a `must_be` can hold to certain answers (issue 479)."""
 # Operaton group ids, widened by our image (S1-02, platform/infra/operaton/default.yml).
@@ -4126,9 +4128,9 @@ def semantic_errors(
     def check_cases(k: Kpi, flows: list[Flow], kp: str) -> None:
         """Issues 457 and 458: a sum or an average reads a number the KPI's flows fill, and a
         figure over cases is narrowed and split by something those cases have."""
-        lone = {"field": AMOUNTS, "reason": ENDINGS}
-        for name in ("field", "by", "where", "reason"):
-            takes = k.type in lone.get(name, (*AMOUNTS, *ENDINGS, "count", "open", "overdue"))
+        lone = {"field": AMOUNTS, "reason": ENDINGS, "with_withdrawn": ("closed",)}
+        for name in ("field", "by", "where", "reason", "with_withdrawn"):
+            takes = k.type in lone.get(name, OVER_CASES)
             if getattr(k, name) is not None and not takes:
                 err(join(kp, name), f"a {k.type} KPI takes no '{name}'")
                 return

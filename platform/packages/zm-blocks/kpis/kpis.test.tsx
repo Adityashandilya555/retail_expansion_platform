@@ -77,7 +77,7 @@ describe("templatesFor: the choice at compile time", () => {
     expect(keys({ type: "nonsense" })).toEqual([]);
   });
   test("every KPI type has a template, even with nothing but a value", () => {
-    for (const type of ["duration", "count", "open", "rejected", "closed", "stage_duration", "average"]) expect(keys({ type }).length, type).toBeGreaterThan(0);
+    for (const type of ["duration", "count", "open", "rejected", "closed", "withdrawn", "in_cleanup", "stage_duration", "average"]) expect(keys({ type }).length, type).toBeGreaterThan(0);
   });
   test("the retail template's own KPIs each find one", () => {
     for (const kpi of [{ type: "count", per: "month" }, { type: "duration", per: "month" }, { type: "open", per: "month" }, { type: "overdue", of: "open" }, { type: "stage_duration" }])

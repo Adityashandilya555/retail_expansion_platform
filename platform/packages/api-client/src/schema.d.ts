@@ -5503,6 +5503,12 @@ export interface components {
              * @default false
              */
             can_withdraw: boolean;
+            /**
+             * Closing To
+             * @description What a `closing` case ends as once its clean-up is done: it is that already for every
+             *     figure (issue 709).
+             */
+            closing_to?: ("rejected" | "closed" | "withdrawn") | null;
             /** Code */
             code: string;
             /**
@@ -5736,6 +5742,12 @@ export interface components {
              *     is filled, or when the user may not see it.
              */
             business_code?: string | null;
+            /**
+             * Closing To
+             * @description What a `closing` case ends as once its clean-up is done: it is that already for every
+             *     figure (issue 709).
+             */
+            closing_to?: ("rejected" | "closed" | "withdrawn") | null;
             /** Code */
             code: string;
             /**
@@ -8237,7 +8249,7 @@ export interface components {
              * Type
              * @enum {string}
              */
-            type: "duration" | "count" | "open" | "overdue" | "rejected" | "closed" | "stage_duration" | "sum" | "average";
+            type: "duration" | "count" | "open" | "overdue" | "rejected" | "closed" | "withdrawn" | "in_cleanup" | "stage_duration" | "sum" | "average";
             /**
              * Unit
              * @description `sum` and `average`: what their field holds.
@@ -8246,9 +8258,10 @@ export interface components {
             unit: "count" | "days" | "number" | "currency" | "percent";
             /**
              * Value
-             * @description Over the range (the KPI's own `range` if it has one): cases (`count`; `rejected` and
-             *     `closed`, those that ended so), or days (`duration`, `stage_duration`, rounded to 0.1); for
-             *     `open` and `overdue`, how many are now; `sum` and `average`, of the field over the open
+             * @description Over the range (the KPI's own `range` if it has one): cases (`count`; `rejected`,
+             *     `closed` and `withdrawn`, those that ended so, from the day it was decided), or days
+             *     (`duration`, `stage_duration`, rounded to 0.1); for `open`, `overdue` and `in_cleanup` (ended,
+             *     their clean-up still open), how many are now; `sum` and `average`, of the field over the open
              *     cases, or over those that reached the KPI's `to` in the range. Null: an `average` with nothing
              *     to average (a `sum` of nothing is 0).
              */
@@ -11670,6 +11683,11 @@ export interface components {
              * @default []
              */
             unique_fields: components["schemas"]["UiField"][];
+            /**
+             * Withdraw
+             * @default false
+             */
+            withdraw: boolean;
         };
         /**
          * UiLocale

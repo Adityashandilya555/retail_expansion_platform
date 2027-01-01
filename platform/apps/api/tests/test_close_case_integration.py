@@ -420,6 +420,154 @@ def test_a_kpi_counts_the_cases_rejected_for_a_reason_and_names_them(world: Worl
     assert [(g["label"], g["value"]) for g in found["shut"]["groups"]] == [("No reason", 1)]
 
 
+def figures(world: World) -> dict[str, Any]:
+    kpis._CACHE.clear()
+    return {k["key"]: k for k in world.call("asha", "GET", "/app/kpis?cases=true")}
+
+
+def ending_early(**closed: Any) -> dict[str, Any]:
+    """`workflow()`, whose Sign rejects a site, whoever started one may withdraw it, and figures."""
+    doc = workflow()
+    launch = doc["flows"][0]
+    launch["stages"][1]["tasks"][0]["outcomes"] = [
+        {"id": "ok", "label": "Go on"},
+        {"id": "no", "label": "Reject", "to": "@reject"},
+    ]
+    launch["controls"] = {"withdraw": {"who": [{"initiator": True}]}}
+    base = {"flow": "launch", "per": "month"}
+    doc["kpis"] = [
+        {**base, "key": "running", "label": "Open", "type": "open"},
+        {"flow": "launch", "key": "money", "label": "Money", "type": "sum", "field": "token"},
+        {**base, "key": "rejected", "label": "Rejected", "type": "rejected"},
+        {**base, "key": "closed", "label": "Closed", "type": "closed", **closed},
+    ]
+    return doc
+
+
+def put_live(world: World, doc: dict[str, Any]) -> None:
+    vault_sql("qsr", "update app.drafts set workflow = %s::jsonb", json.dumps(doc))
+    world.call("owner", "POST", "/publish", json={})
+
+
+def reject(world: World, code: str) -> None:
+    [task] = [
+        t
+        for t in world.call("asha", "GET", f"/app/tasks?scope=mine&case={code}")
+        if t["name"] == "Sign"
+    ]
+    key = {"Idempotency-Key": str(uuid.uuid4())}
+    body = {"values": {}, "outcome": "no", "comment": "No"}
+    world.call("asha", "POST", f"/app/tasks/{task['id']}/submit", json=body, headers=key)
+
+
+def happened_last_month(code: str) -> None:
+    """The case's history so far, moved to four days before this month."""
+    vault_sql(
+        "qsr",
+        "update operaton.act_hi_detail d set time_ = d.time_ - (now() - date_trunc('month', now())"
+        " + interval '4 days') from app.cases c where c.code = %s"
+        " and d.proc_inst_id_ = c.process_instance_id",
+        code,
+    )
+    vault_sql(
+        "qsr", "update app.cases set created_at = now() - interval '60 days' where code = %s", code
+    )
+
+
+@pytest.mark.parametrize("how", ["rejected", "closed"])
+def test_a_figure_takes_a_case_as_ended_from_the_decision(world: World, how: str) -> None:
+    """Issue 709: with its clean-up still open a site is out of Open and its money, and in Rejected
+    or Closed; decided last month and cleaned up this one, it counts in last month."""
+    put_live(world, ending_early())
+    stays, goes = in_legal(world, token=5), in_legal(world, token=100)
+    if how == "rejected":
+        reject(world, goes)
+    else:
+        world.close(goes)
+    assert eventually(lambda: world.names(goes)) == ["Refund"]
+    found = figures(world)
+    assert (found["running"]["cases"], found["money"]["value"]) == ([stays], 5)
+    assert found[how]["cases"] == [goes]
+    happened_last_month(goes)
+    world.submit(goes, "Refund")
+    assert world.detail(goes)["status"] == how
+    found = figures(world)
+    assert [p["value"] for p in found[how]["series"]][-2:] == [1, 0]
+    assert found["running"]["series"][-2]["value"] == 0  # at that month's end
+
+
+def test_withdrawn_sites_and_open_cleanups_have_figures_of_their_own(world: World) -> None:
+    """Issue 709: and a `closed` figure published before counts withdrawn sites as it did."""
+    doc = ending_early(with_withdrawn=False)
+    base = {"flow": "launch"}
+    doc["kpis"] += [
+        {**base, "key": "before", "label": "Closed", "type": "closed"},
+        {**base, "key": "withdrawn", "label": "Withdrawn", "type": "withdrawn"},
+        {**base, "key": "cleaning", "label": "In clean-up", "type": "in_cleanup"},
+    ]
+    put_live(world, doc)
+    assert world.call("asha", "GET", "/app/ui")["flows"][0]["withdraw"] is True
+    no, shut, back = in_legal(world), in_legal(world), in_legal(world)
+    reject(world, no)
+    world.close(shut)
+    world.call("asha", "POST", f"/app/cases/{back}/withdraw", json={})
+    assert eventually(lambda: all(world.names(c) == ["Refund"] for c in (no, shut, back)))
+
+    def counted() -> dict[str, list[str]]:
+        return {k: v["cases"] for k, v in figures(world).items() if k != "money"}
+
+    ended = {
+        "running": [],
+        "rejected": [no],
+        "closed": [shut],
+        "withdrawn": [back],
+        "before": [shut, back],
+    }
+    assert counted() == {**ended, "cleaning": [no, shut, back]}
+    listed = {c["code"]: c for c in world.call("asha", "GET", "/app/cases")}
+    assert {c: (r["status"], r["closing_to"]) for c, r in listed.items()} == {
+        no: ("closing", "rejected"),
+        shut: ("closing", "closed"),
+        back: ("closing", "withdrawn"),
+    }
+    assert [world.detail(c)["closing_to"] for c in (no, shut, back)] == [
+        "rejected",
+        "closed",
+        "withdrawn",
+    ]
+    for code in (no, shut, back):
+        world.submit(code, "Refund")
+    assert counted() == {**ended, "cleaning": []}
+    assert figures(world)["before"]["definition"].startswith("Sites closed or withdrawn in")
+    # the warehouse's own fact stays as it was
+    facts = vault_sql("qsr", "select end_state from app.wh_v1_cases('-infinity')")
+    assert sorted(facts) == [("closed",), ("closed",), ("rejected",)]
+
+
+def test_a_site_rejected_reopened_and_rejected_again_counts_once_on_the_later_day(
+    world: World,
+) -> None:
+    """Issue 709: reopened, it leaves the month of its first rejection."""
+    put_live(world, ending_early())
+    code = in_legal(world)
+    reject(world, code)
+    world.submit(code, "Refund")
+    assert eventually(lambda: world.detail(code)["status"] == "rejected")
+    happened_last_month(code)
+    found = figures(world)["rejected"]
+    assert [p["value"] for p in found["series"]][-2:] == [1, 0]
+    body = {"action": "reopen", "stage": "legal", "reason": "A new offer"}
+    world.call("owner", "POST", f"/cases/{code}/repair", json=body)
+    assert eventually(lambda: "Sign" in world.names(code))
+    found = figures(world)
+    assert (found["rejected"]["cases"], found["running"]["cases"]) == ([], [code])
+    reject(world, code)
+    assert eventually(lambda: world.detail(code)["status"] in ("closing", "rejected"))
+    found = figures(world)
+    assert (found["rejected"]["cases"], found["running"]["cases"]) == ([code], [])
+    assert [p["value"] for p in found["rejected"]["series"]][-2:] == [0, 1]
+
+
 def test_a_close_runs_the_finished_stages_cleanup_then_ends(world: World) -> None:
     code = in_legal(world)
     found = world.call("owner", "GET", f"/cases/{code}/close/preview")

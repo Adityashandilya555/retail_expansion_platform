@@ -4215,7 +4215,7 @@
     },
     "Kpi": {
       "additionalProperties": false,
-      "description": "A number the client app shows (blueprint \u00a712), computed in the client's database from\nstage milestones and field values: never SQL. `count`: cases reaching `to` (its first\ncompleted run) in the period; `duration`: days from `from` starting to `to` completing, per\ncase reaching `to`; `open`: cases still running at the period's end; `overdue`: of those,\ncases longer in an open stage than its `sla_days`; `rejected`, `closed` (issue 458): cases that\nended that way in the period, a withdrawn one being closed; `stage_duration`: days a stage run\ntakes, overall and per stage; `sum`, `average` (issue 457): `field` added up or averaged over\nthe cases open at the period's end, or with `to` over those reaching it in the period.",
+      "description": "A number the client app shows (blueprint \u00a712), computed in the client's database from\nstage milestones and field values: never SQL. `count`: cases reaching `to` (its first\ncompleted run) in the period; `duration`: days from `from` starting to `to` completing, per\ncase reaching `to`; `open`: cases still running at the period's end; `overdue`: of those,\ncases longer in an open stage than its `sla_days`; `rejected`, `closed` (issue 458),\n`withdrawn`: cases that ended that way in the period, on the day it was decided (issue 709);\n`in_cleanup`: of those, cases whose clean-up is open at its end; `stage_duration`: days a\nstage run takes, overall and per stage; `sum`, `average` (issue 457): `field` added up or\naveraged over the cases open at the period's end, or with `to` over those reaching it in the\nperiod.",
       "properties": {
         "key": {
           "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
@@ -4234,6 +4234,8 @@
             "overdue",
             "rejected",
             "closed",
+            "withdrawn",
+            "in_cleanup",
             "stage_duration",
             "sum",
             "average"
@@ -4294,7 +4296,7 @@
             }
           ],
           "default": null,
-          "description": "Every type but the durations: also a figure per department the case is in now (a case in two\ncounts in both; for `rejected` and `closed`, the one that decided it), per business status, per\noption of a select field, or per reason picked (`rejected` and `closed`)."
+          "description": "Every type but the durations: also a figure per department the case is in now (a case in two\ncounts in both; for one that ended early, the one that decided it), per business status, per\noption of a select field, or per reason picked (`rejected` and `closed`)."
         },
         "where": {
           "anyOf": [
@@ -4319,6 +4321,18 @@
           ],
           "default": null,
           "description": "`rejected`, `closed`: only the cases ended with this reason, the id of one of the\n`reject_reasons` of the flow."
+        },
+        "with_withdrawn": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "`closed` only: false leaves withdrawn cases to a `withdrawn` KPI. Absent or true: it counts\nthem too, as a figure made before that type does (issue 709)."
         },
         "plan": {
           "anyOf": [

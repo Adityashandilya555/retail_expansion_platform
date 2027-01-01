@@ -397,6 +397,26 @@ test("issue 552: a rejected case has its own tab and status; a page without that
   expect(codes(old)).toEqual(["MX-0006", "MX-0010"]);
 });
 
+test("issue 709: a closing case is under the tab of how it ends; withdrawn ones have a tab where people may withdraw, else Closed's", async () => {
+  const closing = (code: string, closing_to: "rejected" | "closed" | "withdrawn") => ({ ...as(MX1, "closing", "done", "closed"), code, title: code, closing_to });
+  const rows = [...sampleCases, closing("MX-0011", "rejected"), closing("MX-0012", "closed"), closing("MX-0013", "withdrawn"), { ...as(MX1, "withdrawn", "done", "closed"), code: "MX-0014", title: "MX-0014" }];
+  const page = sitesPage({ ...SITES, tabs: [{ kind: "open_cases" }, { kind: "rejected" }, { kind: "closed" }] }); // from before the tab
+  const ui = { ...sampleUi, flows: sampleUi.flows.map((f) => ({ ...f, withdraw: true })) };
+  drawPage(page, { ui, path: "/app/sites?tab=withdrawn", routes: { "GET /app/cases": () => rows } });
+  const table = await screen.findByRole("table", { name: "Sites" });
+  await within(table).findByText("MX-0014");
+  expect(codes(table)).toEqual(["MX-0013", "MX-0014"]);
+  expect(cells(table).map((row) => row.at(-1))).toEqual(["Closing (cleanup)", "Withdrawn"]);
+  expect(tabs().map(([name]) => name)).toEqual(["Active 3", "Rejected 1", "Closed 1", "Withdrawn 2"]);
+  cleanup();
+
+  drawPage(page, { path: "/app/sites?tab=closed", routes: { "GET /app/cases": () => rows } });
+  const old = await screen.findByRole("table", { name: "Sites" });
+  await within(old).findByText("MX-0012");
+  expect(codes(old)).toEqual(["MX-0012", "MX-0013", "MX-0014"]);
+  expect(screen.queryByRole("tab", { name: /Withdrawn/ })).toBeNull();
+});
+
 test("S3-36: a case open in two parallel stages counts and filters under both chips", async () => {
   const parallel = { ...as(MX1, "open", "done", "open", "open"), code: "MX-0009", title: "Yelahanka" };
   drawPage(sitesPage(SITES), { path: "/app/sites", routes: { "GET /app/cases": () => [...sampleCases, parallel] } });

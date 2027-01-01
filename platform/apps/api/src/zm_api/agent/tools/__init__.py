@@ -417,6 +417,8 @@ class NewKpi(_Edit):
         "overdue",
         "rejected",
         "closed",
+        "withdrawn",
+        "in_cleanup",
         "stage_duration",
         "sum",
         "average",
@@ -424,7 +426,9 @@ class NewKpi(_Edit):
     """count: cases reaching `to` (its first completed run) per period. duration: days from
     `from` starting to `to` completing, per case reaching `to`. open: cases running at the
     period's end. overdue: of those, cases longer in an open stage than its sla_days. rejected:
-    cases rejected in the period. closed: cases closed early or withdrawn in it.
+    cases rejected in the period. closed: cases closed early in it. withdrawn: cases withdrawn in
+    it. Each counts on the day it was decided, and a reopened one no more. in_cleanup: cases that
+    ended so whose clean-up steps are still open now.
     stage_duration: days a stage run takes, overall and per stage. sum, average: `field` added up
     or averaged, e.g. "Token outstanding", over the open cases, or with `to` over those reaching
     it per period."""
@@ -449,6 +453,10 @@ class NewKpi(_Edit):
     reason: str | None = None
     """rejected and closed: only those with this reason, an id of an approval's or a button's
     `reject_reasons`, e.g. "Rejected for Legal"; null: any reason."""
+    with_withdrawn: bool | None = None
+    """closed needs it: false counts closed cases only, for a new one; true withdrawn cases too.
+    A closed KPI that has none in the document counts both: give true when you change something
+    else about it. Null for every other type."""
     range: str | None = None
     """The period of the number: `1m` this month, `3m` this month and the 2 before, `4w` this week
     and the 3 before; null: the last 12 months. Say it in the label ("… this month")."""
@@ -480,9 +488,11 @@ class NewKpi(_Edit):
             "count": (("to",), ()),
             "sum": (("field",), ("to",)),
             "average": (("field",), ("to",)),
+            "closed": (("with_withdrawn",), ()),
         }.get(self.type, ((), ()))
         # `by`, `where` and `reason` are the draft's own check to refuse, with the value's
         given_ = {"from": self.from_, "to": self.to, "field": self.field}
+        given_ |= {"with_withdrawn": self.with_withdrawn}
         for name, given in given_.items():
             if name not in may and (given is None) == (name in takes):
                 need = "needs" if name in takes else "takes no"

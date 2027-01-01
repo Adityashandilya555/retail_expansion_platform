@@ -67,6 +67,7 @@ CaseStatus = Literal["open", "closing", "completed", "rejected", "closed", "with
 """`rejected`: a step or an approval rejected the case (issue 552); `closed` is a neutral stop.
 `closing`: the case closed (or was rejected or withdrawn) and its finished stages' cleanup steps
 run; it ends `closed` (`rejected`, `withdrawn`) once they are done (issue 247)."""
+Ending = Literal["rejected", "closed", "withdrawn"]
 ON_HOLD = "case_on_hold"
 """The main instance's variable while the case is held (issue 220, `case_controls.ON_HOLD`)."""
 STAGE_MARKS = (("m_", ""), ("", "_result"))
@@ -107,6 +108,15 @@ def case_status(variables: Mapping[str, Any]) -> CaseStatus:
     if status.startswith("rejected"):
         return "rejected"
     return "closed" if status.startswith("closed") else "open"
+
+
+def closing_to(variables: Mapping[str, Any]) -> Ending:
+    """What a `closing` case ends as (issue 709): `closing:<stage>` closed it, and so did the bare
+    `closed` of a person's close (`_cleaning`); a bare `closing` is a withdraw."""
+    status = str(variables.get("case_status") or "")
+    if status.startswith("reject"):
+        return "rejected"
+    return "withdrawn" if status == "closing" else "closed"
 
 
 async def status_of(ctx: ClientContext, case: tasks.Case) -> CaseStatus:
@@ -613,6 +623,8 @@ class CaseRow:
     """How urgent it is now (issue 558); None: its flow has no `priority`."""
     business_code: str | None = None
     """Its business code (issue 482), if the viewer may see that field; None until it is filled."""
+    closing_to: Ending | None = None
+    """What a `closing` case ends as once its clean-up is done (issue 709)."""
 
 
 async def _latest_values(
@@ -951,6 +963,7 @@ async def list_cases(
                 business_code=None
                 if active is None
                 else business_codes.shown(active.workflow, c.flow, shown),
+                closing_to=closing_to(variables) if now == "closing" else None,
             )
         )
     return out, truncated
@@ -2481,6 +2494,8 @@ async def get_case(
         if active is None
         else business_codes.shown(active.workflow, case.flow, shown),
     )
+    if row.status == "closing":
+        row.closing_to = closing_to(variables)
     if row.status == "open":
         row.stages = with_triggers(row.stages, variables, workflow, stored)
         running = {str(a["calledProcessInstanceId"]) for a in activities

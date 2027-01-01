@@ -2583,10 +2583,12 @@ class Kpi(_Model):
     stage milestones and field values: never SQL. `count`: cases reaching `to` (its first
     completed run) in the period; `duration`: days from `from` starting to `to` completing, per
     case reaching `to`; `open`: cases still running at the period's end; `overdue`: of those,
-    cases longer in an open stage than its `sla_days`; `rejected`, `closed` (issue 458): cases that
-    ended that way in the period, a withdrawn one being closed; `stage_duration`: days a stage run
-    takes, overall and per stage; `sum`, `average` (issue 457): `field` added up or averaged over
-    the cases open at the period's end, or with `to` over those reaching it in the period."""
+    cases longer in an open stage than its `sla_days`; `rejected`, `closed` (issue 458),
+    `withdrawn`: cases that ended that way in the period, on the day it was decided (issue 709);
+    `in_cleanup`: of those, cases whose clean-up is open at its end; `stage_duration`: days a
+    stage run takes, overall and per stage; `sum`, `average` (issue 457): `field` added up or
+    averaged over the cases open at the period's end, or with `to` over those reaching it in the
+    period."""
 
     key: Id
     label: Text
@@ -2597,6 +2599,8 @@ class Kpi(_Model):
         "overdue",
         "rejected",
         "closed",
+        "withdrawn",
+        "in_cleanup",
         "stage_duration",
         "sum",
         "average",
@@ -2610,7 +2614,7 @@ class Kpi(_Model):
     neither). Only people whose level sees the field get the KPI, as for `by`'s."""
     by: Literal["department", "status", "reason"] | ByField | None = None
     """Every type but the durations: also a figure per department the case is in now (a case in two
-    counts in both; for `rejected` and `closed`, the one that decided it), per business status, per
+    counts in both; for one that ended early, the one that decided it), per business status, per
     option of a select field, or per reason picked (`rejected` and `closed`)."""
     where: KpiWhere | None = None
     """Every type but the durations: only the cases holding this option (issue 458). As for
@@ -2618,6 +2622,9 @@ class Kpi(_Model):
     reason: str | None = None
     """`rejected`, `closed`: only the cases ended with this reason, the id of one of the
     `reject_reasons` of the flow."""
+    with_withdrawn: bool | None = Field(default=None, exclude_if=lambda v: v is None)
+    """`closed` only: false leaves withdrawn cases to a `withdrawn` KPI. Absent or true: it counts
+    them too, as a figure made before that type does (issue 709)."""
     plan: str | None = Field(default=None, exclude_if=lambda v: v is None)
     """`count` only: the date field that says when a case is planned to reach `to`. The KPI then
     also gives how many were planned by now in its period (openings against plan). As for `field`,

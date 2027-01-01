@@ -861,6 +861,7 @@ def _facts(workflow: Mapping[str, Any], found: list[MockCase]) -> kpis.Facts:
                 status_label=label,
                 end_state=how,
                 ended_in=next((s.key for s in c.stages if s.state == "closed"), None),
+                cleaned_at=ended,
             )
         )
         for s in c.stages:

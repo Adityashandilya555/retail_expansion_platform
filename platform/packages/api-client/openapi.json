@@ -1822,6 +1822,23 @@
             "title": "Can Withdraw",
             "type": "boolean"
           },
+          "closing_to": {
+            "anyOf": [
+              {
+                "enum": [
+                  "rejected",
+                  "closed",
+                  "withdrawn"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What a `closing` case ends as once its clean-up is done: it is that already for every\nfigure (issue 709).",
+            "title": "Closing To"
+          },
           "code": {
             "title": "Code",
             "type": "string"
@@ -2226,6 +2243,23 @@
             ],
             "description": "Its business code (issue 482), e.g. its CA code, to show beside `code`; null until that field\nis filled, or when the user may not see it.",
             "title": "Business Code"
+          },
+          "closing_to": {
+            "anyOf": [
+              {
+                "enum": [
+                  "rejected",
+                  "closed",
+                  "withdrawn"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What a `closing` case ends as once its clean-up is done: it is that already for every\nfigure (issue 709).",
+            "title": "Closing To"
           },
           "code": {
             "title": "Code",
@@ -8169,6 +8203,8 @@
               "overdue",
               "rejected",
               "closed",
+              "withdrawn",
+              "in_cleanup",
               "stage_duration",
               "sum",
               "average"
@@ -8197,7 +8233,7 @@
                 "type": "null"
               }
             ],
-            "description": "Over the range (the KPI's own `range` if it has one): cases (`count`; `rejected` and\n`closed`, those that ended so), or days (`duration`, `stage_duration`, rounded to 0.1); for\n`open` and `overdue`, how many are now; `sum` and `average`, of the field over the open\ncases, or over those that reached the KPI's `to` in the range. Null: an `average` with nothing\nto average (a `sum` of nothing is 0).",
+            "description": "Over the range (the KPI's own `range` if it has one): cases (`count`; `rejected`,\n`closed` and `withdrawn`, those that ended so, from the day it was decided), or days\n(`duration`, `stage_duration`, rounded to 0.1); for `open`, `overdue` and `in_cleanup` (ended,\ntheir clean-up still open), how many are now; `sum` and `average`, of the field over the open\ncases, or over those that reached the KPI's `to` in the range. Null: an `average` with nothing\nto average (a `sum` of nothing is 0).",
             "title": "Value"
           }
         },
@@ -16222,6 +16258,11 @@
             },
             "title": "Unique Fields",
             "type": "array"
+          },
+          "withdraw": {
+            "default": false,
+            "title": "Withdraw",
+            "type": "boolean"
           }
         },
         "required": [
