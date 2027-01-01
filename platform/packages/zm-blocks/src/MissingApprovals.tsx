@@ -42,7 +42,7 @@ export function CaseApprovals({ code, label }: { code: string; label: string }) 
       {found.map((a) => {
         if (!held(a))
           return (
-            <Text key={a.id} size="sm" c="dimmed">
+            <Text key={a.id} size="sm" c="dimmed" style={{ overflowWrap: "anywhere" }}>
               {a.name}: waived by {a.by_name ?? "a client admin"}. {a.text}
             </Text>
           );
@@ -54,7 +54,9 @@ export function CaseApprovals({ code, label }: { code: string; label: string }) 
             <Text size="sm" fw={600}>
               {a.name}
             </Text>
-            <Text size="sm">{whoHas(a)}</Text>
+            <Text size="sm" style={{ overflowWrap: "anywhere" }}>
+              {whoHas(a)}
+            </Text>
             {a.waiting.length === 0 && <Text size="sm">{stages.length > 0 ? `${list(stages)} can't start without it.` : `The ${noun} goes on, and can't finish without it.`}</Text>}
           </Notice>
         );
@@ -92,7 +94,7 @@ export function MissedApproval({ id }: { id: string }) {
   if (!found) return null;
   const several = found.entries.length > 1;
   return (
-    <Stack gap="xs">
+    <Stack gap="xs" style={{ overflowWrap: "anywhere" }}>
       <Text size="sm">
         {found.why}. Release v{found.release_version} asks for it.
       </Text>
@@ -154,7 +156,7 @@ export function WaitingSteps({ flow, ui }: { flow?: string; ui: AppUi }) {
           <Paper key={`${w.case_code}:${w.stage}`} component="li" withBorder p="sm" bg="var(--mantine-color-default-hover)">
             <Group gap="sm" wrap="nowrap" align="flex-start">
               <Lock size={16} aria-hidden style={{ flexShrink: 0, marginTop: 3 }} />
-              <Stack gap={2}>
+              <Stack gap={2} miw={0}>
                 <Group gap="xs">
                   <Text size="sm" fw={600}>
                     {w.step}

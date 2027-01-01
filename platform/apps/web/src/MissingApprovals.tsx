@@ -218,7 +218,7 @@ function Approval({ sites }: { sites: Listed[] }) {
           {sites.map((s) => (
             <Group key={s.request.id} gap="xs" wrap="nowrap" align="flex-start">
               <Checkbox value={s.request.id} aria-label={s.request.case_code} mt={2} />
-              <Stack gap={0}>
+              <Stack gap={0} miw={0} style={{ overflowWrap: "anywhere" }}>
                 <Group gap="xs">
                   <Anchor component={Link} to={`/app/cases/${encodeURIComponent(s.request.case_code)}`} size="sm" fw={600}>
                     {s.request.case_code}
