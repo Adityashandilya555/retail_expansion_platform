@@ -60,6 +60,24 @@
   outline-color: var(--zm-menu-ink);
 }
 
+/* "Skip to the page": seen only once a keyboard reaches it. */
+.zm-skip {
+  position: fixed;
+  top: -100px;
+  left: var(--mantine-spacing-md);
+  z-index: 300;
+  padding: var(--mantine-spacing-xs) var(--mantine-spacing-md);
+  border-radius: var(--mantine-radius-default);
+  background: var(--mantine-primary-color-filled);
+  color: var(--mantine-primary-color-contrast);
+}
+.zm-skip:focus {
+  top: var(--mantine-spacing-sm);
+}
+#zm-main:focus {
+  outline: none;
+}
+
 /* A pill keeps its words: the text beside it never squeezes it, and it is cut only when it is wider
    than its whole box. In a table cell or a tab, which take their width from what they hold, it is
    always as wide as its words. */

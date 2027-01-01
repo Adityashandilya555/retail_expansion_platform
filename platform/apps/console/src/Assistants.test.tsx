@@ -158,9 +158,9 @@ test("the nav opens the page and marks it current", async () => {
   api({ "GET /owner/tokens": () => json([]), "GET /owner/clients": () => json([]), "GET /owner/clients/overview": () => json([]) });
   renderAt("/");
   const user = userEvent.setup();
-  await user.click(await screen.findByRole("button", { name: "AI assistants" }));
+  await user.click(await screen.findByRole("link", { name: "AI assistants" }));
   expect(await screen.findByRole("heading", { name: "AI assistants" })).toBeDefined();
-  expect(screen.getByRole("button", { name: "AI assistants" }).getAttribute("aria-current")).toBe("page");
+  expect(screen.getByRole("link", { name: "AI assistants" }).getAttribute("aria-current")).toBe("page");
   expect(await screen.findByText("No tokens yet.")).toBeDefined();
 });
 

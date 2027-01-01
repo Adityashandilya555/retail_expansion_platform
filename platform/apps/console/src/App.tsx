@@ -68,7 +68,7 @@ function SignedIn({ framed = true }: { framed?: boolean }) {
   return (
     <AppFrame
       clientName="Z-Matrix owner console"
-      nav={NAV.map(({ key, label, icon }) => ({ key, label, icon, badge: key === "change-requests" ? waiting.data?.length : undefined }))}
+      nav={NAV.map(({ key, label, icon, to }) => ({ key, label, icon, href: to, badge: key === "change-requests" ? waiting.data?.length : undefined }))}
       activeKey={NAV.find((n) => n.to !== "/" && pathname.startsWith(n.to))?.key ?? "clients"}
       onNavigate={(key) => navigate(NAV.find((n) => n.key === key)?.to ?? "/")}
       user={{ name: owner.data.name, email: owner.data.email }}

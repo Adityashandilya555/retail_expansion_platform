@@ -242,14 +242,14 @@ test("Legal L1 opens /app/legal: the nav comes from the release, the layout and 
   renderAt("/app/legal");
   expect(await screen.findByRole("region", { name: "task_inbox" })).toBeDefined();
   expect(blockNames()).toEqual(["task_inbox", "case_table"]);
-  expect(nav().getAllByRole("button").map((b) => b.textContent)).toEqual(["Home", "Legal"]);
-  expect(nav().getByRole("button", { name: "Legal" }).getAttribute("aria-current")).toBe("page");
+  expect(nav().getAllByRole("link").map((b) => b.textContent)).toEqual(["Home", "Legal"]);
+  expect(nav().getByRole("link", { name: "Legal" }).getAttribute("aria-current")).toBe("page");
   // the user's tasks, once, for the nav's count badges
   await waitFor(() => expect(calls).toEqual(["POST /auth/refresh", "GET /app/me", "GET /app/ui", "GET /app/notifications/count", "GET /app/tasks"]));
 
-  await userEvent.setup().click(nav().getByRole("button", { name: "Home" }));
+  await userEvent.setup().click(nav().getByRole("link", { name: "Home" }));
   expect(screen.getByRole("region", { name: "task_inbox" }).textContent).toContain('"scope":"mine"');
-  expect(nav().getByRole("button", { name: "Home" }).getAttribute("aria-current")).toBe("page");
+  expect(nav().getByRole("link", { name: "Home" }).getAttribute("aria-current")).toBe("page");
 });
 
 test("v2 published with another block order: a reload draws the new order, with no frontend deploy", async () => {
@@ -283,9 +283,9 @@ test("2 open Legal tasks: the Legal nav item shows 2, or a dot when the sidebar 
     "GET /app/tasks": () => json([task("t1", "legal"), task("t2", "legal"), task("t3", "bd_qualification")]),
   });
   renderAt("/app/legal");
-  await waitFor(() => expect(nav().getByRole("button", { name: /Legal/ }).textContent).toBe("Legal2"));
-  expect(nav().getByRole("button", { name: "Home" }).textContent).toBe("Home"); // not a department page
-  const dot = (name: string) => nav().getByRole("button", { name }).querySelector(".mantine-Indicator-indicator");
+  await waitFor(() => expect(nav().getByRole("link", { name: /Legal/ }).textContent).toBe("Legal2"));
+  expect(nav().getByRole("link", { name: "Home" }).textContent).toBe("Home"); // not a department page
+  const dot = (name: string) => nav().getByRole("link", { name }).querySelector(".mantine-Indicator-indicator");
   await userEvent.setup().click(screen.getByRole("button", { name: "Collapse sidebar" }));
   expect(dot("Legal, 2 open")).not.toBeNull();
   expect(dot("Home")).toBeNull();
@@ -342,7 +342,7 @@ test("a BD-only user has no Legal nav item, and /app/legal is not found (the API
   });
   renderAt("/app/legal");
   expect(await screen.findByRole("heading", { name: "Page not found" })).toBeDefined();
-  expect(nav().getAllByRole("button").map((b) => b.textContent)).toEqual(["Home", "Business development"]);
+  expect(nav().getAllByRole("link").map((b) => b.textContent)).toEqual(["Home", "Business development"]);
 });
 
 test("an unknown block or invalid props show a placeholder; the rest of the page works", async () => {
@@ -369,7 +369,7 @@ test("an unknown block or invalid props show a placeholder; the rest of the page
     expect.stringContaining("sales_chart: unknown block"),
     expect.stringContaining("props/scope must be equal to one of the allowed values"),
   ]);
-  await userEvent.setup().click(nav().getByRole("button", { name: "Legal" })); // the shell still works
+  await userEvent.setup().click(nav().getByRole("link", { name: "Legal" })); // the shell still works
   expect(await screen.findByRole("heading", { name: "Page not found" })).toBeDefined();
   vi.mocked(console.error).mockRestore();
 });
@@ -384,14 +384,14 @@ test("#56: a page for BD L2 and above is in BD L2's nav; BD L1's /app/ui leaves 
   signedInApi(forL2);
   renderAt("/app/bd_review");
   expect(await screen.findByRole("region", { name: "case_table" })).toBeDefined();
-  expect(nav().getAllByRole("button").map((b) => b.textContent)).toContain("BD review");
+  expect(nav().getAllByRole("link").map((b) => b.textContent)).toContain("BD review");
 
   cleanup();
   forget();
   signedInApi(sampleUi); // BD L1: neither the item nor its page
   renderAt("/app/bd_review");
   expect(await screen.findByRole("heading", { name: "Page not found" })).toBeDefined();
-  expect(nav().getAllByRole("button").map((b) => b.textContent)).not.toContain("BD review");
+  expect(nav().getAllByRole("link").map((b) => b.textContent)).not.toContain("BD review");
 });
 
 test("/app/cases/MX-0001 draws the flow's case page on the tab from ?tab=", async () => {
@@ -400,6 +400,7 @@ test("/app/cases/MX-0001 draws the flow's case page on the tab from ?tab=", asyn
   expect(await screen.findByRole("region", { name: "case_tasks" })).toBeDefined();
   expect(screen.getByRole("region", { name: "case_header" }).textContent).toContain('"title_field":"site_name"');
   expect(screen.getByRole("tab", { name: "Tasks" }).getAttribute("aria-selected")).toBe("true");
+  expect(document.title).toBe("MX-0001 · Matrix Retail");
 });
 
 test("a link by the business code goes to the case's own link, and an unknown one to no page", async () => {
@@ -622,17 +623,18 @@ test("a client admin's People nav item opens /app/admin/people; other users have
   adminApi();
   renderAt("/app");
   await screen.findByRole("region", { name: "task_inbox" });
-  await userEvent.setup().click(nav().getByRole("button", { name: "People" }));
+  await userEvent.setup().click(nav().getByRole("button", { name: "Manage" }));
+  await userEvent.setup().click(await nav().findByRole("link", { name: "People" }));
   const people = await screen.findByRole("table", { name: "People" });
   expect(await within(people).findByText("Legal L1")).toBeDefined();
-  expect(nav().getByRole("button", { name: "People" }).getAttribute("aria-current")).toBe("page");
+  expect(nav().getByRole("link", { name: "People" }).getAttribute("aria-current")).toBe("page");
 
   cleanup();
   forget();
   signedInApi(sampleUi);
   renderAt("/app/admin/people");
   expect(await screen.findByRole("heading", { name: "Page not found" })).toBeDefined();
-  expect(nav().queryByRole("button", { name: "People" })).toBeNull();
+  expect(nav().queryByRole("link", { name: "People" })).toBeNull();
 });
 
 test("the status filter asks the API for that status", async () => {
@@ -1048,7 +1050,8 @@ test("a client admin's Change requests page lists each request with its status a
   changesApi();
   renderAt("/app");
   await screen.findByRole("region", { name: "task_inbox" });
-  await userEvent.setup().click(nav().getByRole("button", { name: "Change requests" }));
+  await userEvent.setup().click(nav().getByRole("button", { name: "Manage" }));
+  await userEvent.setup().click(await nav().findByRole("link", { name: "Change requests" }));
   const table = await screen.findByRole("table", { name: "Change requests" });
   expect(await within(table).findByText("Site: add State (text), District (text)")).toBeDefined();
   expect(within(table).getByText("Rename City to Town")).toBeDefined();
@@ -1062,7 +1065,7 @@ test("a client admin's Change requests page lists each request with its status a
   signedInApi(sampleUi);
   renderAt("/app/admin/change-requests");
   expect(await screen.findByRole("heading", { name: "Page not found" })).toBeDefined();
-  expect(nav().queryByRole("button", { name: "Change requests" })).toBeNull();
+  expect(nav().queryByRole("link", { name: "Change requests" })).toBeNull();
 });
 
 test("older change requests load a page at a time", async () => {
@@ -1519,14 +1522,14 @@ test("S3-34: Team lists open steps with reassign", async () => {
   renderAt("/app");
   await screen.findByRole("region", { name: "task_inbox" });
   const user = userEvent.setup();
-  await user.click(nav().getByRole("button", { name: "Team" }));
+  await user.click(nav().getByRole("link", { name: "Team" }));
   const table = await screen.findByRole("table", { name: "Team steps" });
   expect(within(table).getByText("Asha Rao")).toBeDefined();
   expect(within(table).getByText("Unassigned")).toBeDefined();
   expect(within(table).getByText("3d")).toBeDefined(); // 80 hours
   expect(within(table).getByText("5h")).toBeDefined();
   expect(within(table).getAllByRole("button", { name: /^Release/ })).toHaveLength(1); // only a held step
-  expect(nav().getByRole("button", { name: "Team" }).getAttribute("aria-current")).toBe("page");
+  expect(nav().getByRole("link", { name: "Team" }).getAttribute("aria-current")).toBe("page");
 
   await user.click(within(table).getByRole("button", { name: "Reassign Check invoice" }));
   const dialog = await screen.findByRole("dialog", { name: "Reassign Check invoice" });
@@ -1552,7 +1555,7 @@ test("Team: nothing open, and the page is for leads only", async () => {
   signedInApi(sampleUi);
   renderAt("/app/team");
   expect(await screen.findByRole("heading", { name: "Page not found" })).toBeDefined();
-  expect(nav().queryByRole("button", { name: "Team" })).toBeNull();
+  expect(nav().queryByRole("link", { name: "Team" })).toBeNull();
 });
 
 test("#501: someone a policy names has the Team page, and takes a free step there", async () => {
@@ -2144,7 +2147,7 @@ test("#245: an admin's nav counts the stuck cases; the page says where each stop
   renderAt("/app");
   const user = userEvent.setup();
   await screen.findByRole("navigation", { name: "Main" });
-  await user.click(await nav().findByRole("button", { name: /Needs attention.*2/ }));
+  await user.click(await nav().findByRole("link", { name: /Needs attention.*2/ }));
   const table = await screen.findByRole("table", { name: "Stuck cases" });
   expect(await within(table).findByText("Couldn't start")).toBeDefined();
   expect(within(table).getByText("Open the vendor didn't finish")).toBeDefined();
@@ -2245,8 +2248,10 @@ test("#245: every admin page is the current one in the nav", async () => {
   adminApi({ "GET /app/admin/holidays": () => json({ holidays: [], regions: [], timezone: "Asia/Kolkata" }), "GET /app/admin/attention": () => json([]) });
   renderAt("/app/admin/holidays");
   await screen.findByRole("table", { name: "Holidays" });
-  expect(nav().getByRole("button", { name: "Holidays" }).getAttribute("aria-current")).toBe("page");
-  expect(nav().getByRole("button", { name: "Needs attention" })).toBeDefined(); // nothing stuck: no count
+  expect(nav().getByRole("link", { name: "Holidays" }).getAttribute("aria-current")).toBe("page");
+  expect(nav().getByRole("link", { name: "Needs attention" })).toBeDefined(); // nothing stuck: no count
+  expect(nav().getByRole("button", { name: "Manage" }).getAttribute("aria-expanded")).toBe("true"); // its page is open
+  expect(document.title).toBe("Holidays · Matrix Retail");
 });
 
 // --- steps no one can take (issue 423) ----------------------------------------------------------------
@@ -2448,7 +2453,7 @@ test("a client admin asks for a change, sees it drawn, and sends it for review",
   renderAt("/app/admin/workflow");
   const user = userEvent.setup();
   expect(await screen.findByText(/Version 3, live since/)).toBeDefined();
-  expect(nav().getByRole("button", { name: "Workflow" }).getAttribute("aria-current")).toBe("page");
+  expect(nav().getByRole("link", { name: "Workflow" }).getAttribute("aria-current")).toBe("page");
   expect(screen.queryByRole("button", { name: "Send for review" })).toBeNull(); // nothing to send yet
 
   await user.type(screen.getByRole("textbox", { name: "What should change?" }), "Add an environment check after Legal{Enter}");
@@ -2534,7 +2539,7 @@ test("issue 555: whoever may archive finds the Archive page, with who, when and 
   });
   renderAt("/app");
   const user = userEvent.setup();
-  await user.click(await screen.findByRole("button", { name: "Archive" }));
+  await user.click(await screen.findByRole("link", { name: "Archive" }));
   const table = await screen.findByRole("table", { name: "Archived cases" });
   const row = (await within(table).findByRole("link", { name: "MX-0009" })).closest("tr");
   expect(row?.textContent).toMatch(/Whitefield.*Completed.*Priya.*2026.*Opened twice/);
@@ -2568,7 +2573,7 @@ test("issue 555: nobody else sees the Archive page", async () => {
   signedInApi(sampleUi);
   renderAt("/app/admin/archive");
   expect(await screen.findByRole("heading", { name: "Page not found" })).toBeDefined();
-  expect(screen.queryByRole("button", { name: "Archive" })).toBeNull();
+  expect(screen.queryByRole("link", { name: "Archive" })).toBeNull();
 });
 
 // issue 556: Junk, and deleting for good

@@ -1,7 +1,7 @@
-import { ActionIcon, AppShell, Avatar, Box, Group, Indicator, Menu, NavLink, Text, Tooltip, UnstyledButton, useMantineTheme, VisuallyHidden } from "@mantine/core";
+import { ActionIcon, AppShell, Avatar, Box, Divider, Group, Indicator, Menu, NavLink, Text, Tooltip, UnstyledButton, useMantineTheme, VisuallyHidden } from "@mantine/core";
 import { useLocalStorage } from "@mantine/hooks";
 import { PanelLeftClose, PanelLeftOpen, type LucideIcon } from "lucide-react";
-import { lazy, Suspense, type CSSProperties, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from "react";
 import { AppearanceMenu } from "./AppearanceMenu";
 import { useAppBackdrop } from "./backdrop";
 import { BrandMark, type BrandLook } from "./Monogram";
@@ -14,7 +14,19 @@ const AppBackdrop = lazy(() => import("./AppBackdrop"));
 /** Over one, quiet text is a step stronger: it sits on the background's own colour. */
 const OVER_BACKDROP = { isolation: "isolate", "--mantine-color-dimmed": "light-dark(var(--mantine-color-gray-7), var(--mantine-color-dark-1))" } as CSSProperties;
 
-export type NavItem = { key: string; label: string; icon?: LucideIcon; badge?: number };
+export type NavItem = {
+  key: string;
+  label: string;
+  icon?: LucideIcon;
+  badge?: number;
+  /** The page's address: the item is a link then, so it opens in a new tab too. */
+  href?: string;
+  /** A group: these are its pages, shown once it opens. It has no page of its own. */
+  items?: NavItem[];
+};
+
+/** Where the frame gets narrow: the open menu takes most of the page. */
+const PHONE = "(max-width: 48em)";
 
 const initial = (name: string) => name.trim().charAt(0).toUpperCase() || "?";
 
@@ -49,17 +61,33 @@ export function AppFrame({
   const [collapsed, setCollapsed] = useLocalStorage({
     key: "zm:sidebar-collapsed",
     // a phone's first visit starts on the 72 px rail: the 232 px sidebar pushes a 375 px page sideways
-    defaultValue: window.matchMedia("(max-width: 48em)").matches,
+    defaultValue: window.matchMedia(PHONE).matches,
     getInitialValueInEffect: false,
   });
   const transition = useViewTransition();
   const theme = useMantineTheme();
   const { primaryColor } = theme;
   const backdrop = useAppBackdrop();
+  const main = useRef<HTMLElement>(null);
+  const go = (key: string) => {
+    if (window.matchMedia(PHONE).matches) setCollapsed(true); // the page picked gets the room
+    transition(() => onNavigate?.(key)); // the old page cross-fades into the new one (S3-37)
+  };
 
   return (
     // ponytail: breakpoint 0 keeps the rail on phones too; add an overlay drawer if 72 px proves too wide at 375 px.
     <AppShell header={{ height: 64 }} navbar={{ width: collapsed ? 72 : 232, breakpoint: 0 }} padding="lg">
+      {/* the first stop for a keyboard: past the menu, which can be twenty stops */}
+      <a
+        className="zm-skip"
+        href="#zm-main"
+        onClick={(e) => {
+          e.preventDefault(); // the address stays the page's own
+          main.current?.focus();
+        }}
+      >
+        Skip to the page
+      </a>
       <AppShell.Header>
         <Group h="100%" px="md" justify="space-between" wrap="nowrap">
           <Group gap="sm" wrap="nowrap">
@@ -115,21 +143,18 @@ export function AppFrame({
       </AppShell.Header>
 
       {/* a look with its own menu colour draws the menu in it (looks.css) */}
-      <AppShell.Navbar id="zm-sidebar" aria-label="Main" p="xs" data-zm-menu={lookHasMenu(theme) || undefined}>
-        {nav.map((item) => (
-          <SidebarItem
-            key={item.key}
-            item={item}
-            active={item.key === activeKey}
-            collapsed={collapsed}
-            // the old page cross-fades into the new one (S3-37)
-            onClick={() => transition(() => onNavigate?.(item.key))}
-          />
-        ))}
+      <AppShell.Navbar id="zm-sidebar" aria-label="Main" p="xs" style={{ overflowY: "auto" }} data-zm-menu={lookHasMenu(theme) || undefined}>
+        {nav.map((item) =>
+          item.items ? (
+            <SidebarGroup key={item.key} group={item} items={item.items} activeKey={activeKey} collapsed={collapsed} onGo={go} />
+          ) : (
+            <SidebarItem key={item.key} item={item} active={item.key === activeKey} collapsed={collapsed} onGo={go} />
+          ),
+        )}
       </AppShell.Navbar>
 
       {/* the look's page canvas: its colour and pattern (looks.css, S3-38) */}
-      <AppShell.Main className="zm-canvas" style={backdrop ? OVER_BACKDROP : undefined}>
+      <AppShell.Main ref={main} id="zm-main" tabIndex={-1} className="zm-canvas" style={backdrop ? OVER_BACKDROP : undefined}>
         {backdrop && (
           <Suspense fallback={null}>
             <AppBackdrop {...backdrop} />
@@ -141,41 +166,117 @@ export function AppFrame({
   );
 }
 
-function SidebarItem({ item, active, collapsed, onClick }: { item: NavItem; active: boolean; collapsed: boolean; onClick: () => void }) {
+type Go = (key: string) => void;
+
+/** The item as a link, or a button when it has no address. A new tab or window is the browser's to open. */
+function target({ key, href }: NavItem, onGo: Go) {
+  if (!href) return { component: "button" as const, type: "button" as const, onClick: () => onGo(key) };
+  return {
+    component: "a" as const,
+    href,
+    onClick: (e: MouseEvent) => {
+      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      e.preventDefault();
+      onGo(key);
+    },
+  };
+}
+
+function ItemIcon({ item }: { item: NavItem }) {
   const Icon = item.icon;
+  return Icon ? <Icon size={18} strokeWidth={1.5} aria-hidden /> : null;
+}
+
+/** On the rail an item is its icon alone, in the middle of a row as high as a labelled one. */
+const RAIL = { root: { justifyContent: "center", minHeight: 42 }, section: { margin: 0 }, body: { display: "none" } };
+
+/** On the rail: the icon, or the label's first letter, with a dot when something is open there. */
+function RailIcon({ item }: { item: NavItem }) {
+  return (
+    <Indicator disabled={!item.badge} size={8} offset={2} display="flex">
+      {item.icon ? <ItemIcon item={item} /> : <Text size="sm">{initial(item.label)}</Text>}
+    </Indicator>
+  );
+}
+
+function SidebarItem({ item, active, collapsed, onGo }: { item: NavItem; active: boolean; collapsed: boolean; onGo: Go }) {
   const count = item.badge ?? 0;
-  const icon = Icon ? <Icon size={18} strokeWidth={1.5} aria-hidden /> : null;
+  const ref = useRef<HTMLElement>(null);
+  // in a menu longer than the screen, the page that is open is in view
+  useEffect(() => {
+    if (active) ref.current?.scrollIntoView?.({ block: "nearest" });
+  }, [active, collapsed]);
+  const link = { ...target(item, onGo), ref: ref as never, active, "aria-current": active ? ("page" as const) : undefined };
 
   if (!collapsed) {
-    return (
-      <NavLink
-        component="button"
-        type="button"
-        label={item.label}
-        leftSection={icon}
-        rightSection={count > 0 ? <CountPill>{count}</CountPill> : null}
-        active={active}
-        aria-current={active ? "page" : undefined}
-        onClick={onClick}
-      />
-    );
+    return <NavLink {...link} label={item.label} leftSection={<ItemIcon item={item} />} rightSection={count > 0 ? <CountPill>{count}</CountPill> : null} />;
   }
-
   return (
     <Tooltip label={item.label} position="right" withArrow>
       <NavLink
-        component="button"
-        type="button"
+        {...link}
         aria-label={count > 0 ? `${item.label}, ${count} open` : item.label}
-        leftSection={
-          <Indicator disabled={count === 0} size={8} offset={2}>
-            {icon ?? <Text size="sm">{initial(item.label)}</Text>}
-          </Indicator>
-        }
-        active={active}
-        aria-current={active ? "page" : undefined}
-        onClick={onClick}
+        leftSection={<RailIcon item={item} />}
+        styles={RAIL}
       />
     </Tooltip>
+  );
+}
+
+/** Pages kept out of the way until they are needed: opened in place, or beside the 72 px rail. */
+function SidebarGroup({ group, items, activeKey, collapsed, onGo }: { group: NavItem; items: NavItem[]; activeKey?: string; collapsed: boolean; onGo: Go }) {
+  const inside = items.some((i) => i.key === activeKey);
+  const [opened, setOpened] = useState(inside);
+  const [was, setWas] = useState(inside);
+  // coming to one of its pages opens it, by whatever link; leaving them doesn't close it
+  if (was !== inside) {
+    setWas(inside);
+    if (inside) setOpened(true);
+  }
+  const [beside, setBeside] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  // opened near the bottom, its pages would be below the edge with nothing to say so
+  const show = () => box.current?.scrollIntoView?.({ block: "nearest" });
+  useEffect(() => {
+    if (opened && !collapsed) show(); // no animation: they are there at once
+  }, [opened, collapsed]);
+
+  return (
+    <Box ref={box} onTransitionEnd={(e) => e.propertyName === "height" && opened && show()}>
+      <Divider my="xs" />
+      {collapsed ? (
+        <Menu position="right-start" shadow="md" width={232} opened={beside} onChange={setBeside}>
+          <Menu.Target>
+            <Tooltip label={group.label} position="right" withArrow disabled={beside}>
+              <NavLink component="button" type="button" aria-label={group.label} active={inside} leftSection={<RailIcon item={group} />} styles={RAIL} />
+            </Tooltip>
+          </Menu.Target>
+          <Menu.Dropdown mah="calc(100dvh - 5rem)" style={{ overflowY: "auto" }}>
+            <Menu.Label>{group.label}</Menu.Label>
+            {items.map((item) => (
+              <Menu.Item key={item.key} mih={42} {...target(item, onGo)} leftSection={<ItemIcon item={item} />} aria-current={item.key === activeKey ? "page" : undefined} bg={item.key === activeKey ? "var(--mantine-primary-color-light)" : undefined}>
+                {item.label}
+              </Menu.Item>
+            ))}
+          </Menu.Dropdown>
+        </Menu>
+      ) : (
+        <NavLink
+          component="button"
+          type="button"
+          label={group.label}
+          leftSection={<ItemIcon item={group} />}
+          aria-expanded={opened}
+          active={inside && !opened} // closed over the page that is open, it stands for it
+          opened={opened}
+          onChange={setOpened}
+          childrenOffset="md"
+        >
+          {items.map((item) => (
+            <SidebarItem key={item.key} item={item} active={item.key === activeKey} collapsed={false} onGo={onGo} />
+          ))}
+        </NavLink>
+      )}
+    </Box>
   );
 }

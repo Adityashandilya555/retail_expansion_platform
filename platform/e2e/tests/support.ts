@@ -258,9 +258,9 @@ export async function expectNoAccess(page: Page, code: string, caseLabel: string
 export async function expectMenu(page: Page, has: string[], hasNot: string[]): Promise<void> {
   await page.goto("/app");
   const menu = page.getByRole("navigation", { name: "Main" });
-  // an entry is a button; with open tasks its name ends in the badge's count (expanded) or reads
+  // an entry is a link; with open tasks its name ends in the badge's count (expanded) or reads
   // "<label>, <n> open" (collapsed)
-  const entry = (label: string) => menu.getByRole("button", { name: new RegExp(`^${escape(label)}(,? \\d+( open)?)?$`) });
+  const entry = (label: string) => menu.getByRole("link", { name: new RegExp(`^${escape(label)}(,? \\d+( open)?)?$`) });
   for (const label of has) await expect(entry(label), `${label} in the menu`).toHaveCount(1);
   for (const label of hasNot) await expect(entry(label), `${label} not in the menu`).toHaveCount(0);
 }
