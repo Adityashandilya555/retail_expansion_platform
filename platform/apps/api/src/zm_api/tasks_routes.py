@@ -83,6 +83,8 @@ class TaskItem(_Model):
     """It is a decision: an approval, or a step with two buttons or more to pick from."""
     on_hold: bool = False
     """Its case is on hold: the step can't be submitted until it resumes."""
+    held: bool = False
+    """Someone has it whom I may not know (issue 712): no `assignee` then."""
 
 
 class FormOut(_Model):
@@ -252,8 +254,9 @@ class ReturnedOut(_Model):
 
 
 class SavedFieldOut(_Model):
-    by: UUID
-    by_name: str
+    by: UUID | None
+    """Null, as every name here, when I may not know who has the step (issue 712)."""
+    by_name: str | None
     at: datetime
 
 
@@ -262,7 +265,7 @@ class DraftFileOut(_Model):
     """For `GET /app/files/{id}/download`."""
     field: str
     name: str
-    uploaded_by_name: str
+    uploaded_by_name: str | None
 
 
 class StepDraftOut(_Model):
@@ -863,8 +866,6 @@ class TeamTaskOut(TaskItem):
     """Nobody holds it and the flow's policy lets me take it (issue 501)."""
     offered_to: list[str] = []
     """Nobody holds it: the names of the several people it was given to (issue 712)."""
-    held: bool = False
-    """Someone has it: without `assignee`, I may not see who."""
 
 
 @routes.get("/team/tasks")
@@ -879,7 +880,6 @@ async def team_tasks(ctx: ClientCtx, uid: UserId) -> list[TeamTaskOut]:
             age_hours=t.age_hours,
             can_take=t.can_take,
             offered_to=list(t.offered_to),
-            held=t.held,
         )
         for t, item in zip(found, items, strict=True)
     ]

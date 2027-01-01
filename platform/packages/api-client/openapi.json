@@ -4911,8 +4911,15 @@
             "type": "string"
           },
           "uploaded_by_name": {
-            "title": "Uploaded By Name",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uploaded By Name"
           }
         },
         "required": [
@@ -13545,13 +13552,28 @@
             "type": "string"
           },
           "by": {
-            "format": "uuid",
-            "title": "By",
-            "type": "string"
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null, as every name here, when I may not know who has the step (issue 712).",
+            "title": "By"
           },
           "by_name": {
-            "title": "By Name",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "By Name"
           }
         },
         "required": [
@@ -15448,6 +15470,12 @@
             "description": "Operaton's form key, `zm:<task id>`.",
             "title": "Form Key"
           },
+          "held": {
+            "default": false,
+            "description": "Someone has it whom I may not know (issue 712): no `assignee` then.",
+            "title": "Held",
+            "type": "boolean"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -15635,7 +15663,7 @@
           },
           "held": {
             "default": false,
-            "description": "Someone has it: without `assignee`, I may not see who.",
+            "description": "Someone has it whom I may not know (issue 712): no `assignee` then.",
             "title": "Held",
             "type": "boolean"
           },

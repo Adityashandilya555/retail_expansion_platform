@@ -30,6 +30,7 @@ const task = (over: Partial<TaskItem> = {}): TaskItem => ({
   kind: "step",
   decision: false,
   on_hold: false,
+  held: false,
   ...over,
 });
 
@@ -158,7 +159,11 @@ test("while loading it says so; with no tasks it says Nothing waiting for you", 
 
 test("group_by none is one table with the columns asked for, and flow filters the query", async () => {
   const queries = tasksApi(() =>
-    json([task(), task({ id: "t2", name: "Legal approval", case_code: "MX-0002", assignee: "legal-l2" })]),
+    json([
+      task(),
+      task({ id: "t2", name: "Legal approval", case_code: "MX-0002", assignee: "legal-l2" }),
+      task({ id: "t3", name: "Site survey", case_code: "MX-0003", held: true }), // by someone I may not know
+    ]),
   );
   draw({ group_by: "none", columns: ["case", "task", "assignee"], flow: "store_launch" });
   const table = await screen.findByRole("table", { name: "My work" });
@@ -167,6 +172,7 @@ test("group_by none is one table with the columns asked for, and flow filters th
   expect(cells(table)).toEqual([
     ["MX-0001", "DD checklist", "Unassigned"],
     ["MX-0002", "Legal approval", "Assigned"],
+    ["MX-0003", "Site survey", "Assigned"],
   ]);
   expect(queries).toEqual(["scope=mine&flow=store_launch"]);
 });

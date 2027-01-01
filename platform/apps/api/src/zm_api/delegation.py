@@ -840,8 +840,6 @@ class TeamTask:
     """Nobody holds it, and the flow's policy names the user to take it (issue 501)."""
     offered_to: tuple[str, ...] = ()
     """Nobody holds it: the names of the several people it was given to (issue 712)."""
-    held: bool = False
-    """Someone has it, named in `item` unless a field hidden from the user decides who."""
 
 
 async def team_tasks(ctx: ClientContext, user_id: UUID) -> list[TeamTask]:
@@ -853,8 +851,7 @@ async def team_tasks(ctx: ClientContext, user_id: UUID) -> list[TeamTask]:
     mine = await team.in_scope(ctx, found.me, [s for s in found.steps if s.may])
     takes = {s.item.id for s in mine if s.takes}
     now = datetime.now().astimezone()
-    held = {s.item.id for s in mine if s.held}
-    free = [s.item.id for s in mine if not s.held and not s.offer_hidden]
+    free = [s.item.id for s in mine if s.item.assignee is None and not s.offer_hidden]
     given = await handovers.given_to(ctx, free)
     return [
         TeamTask(
@@ -862,7 +859,6 @@ async def team_tasks(ctx: ClientContext, user_id: UUID) -> list[TeamTask]:
             max(0, int((now - i.created).total_seconds() // 3600)),
             i.id in takes,
             tuple(given.get(i.id, ())),
-            i.id in held,
         )
         for i in tasks.by_urgency(s.item for s in mine)
     ]

@@ -6867,7 +6867,7 @@ export interface components {
             /** Name */
             name: string;
             /** Uploaded By Name */
-            uploaded_by_name: string;
+            uploaded_by_name: string | null;
         };
         /** DraftOut */
         DraftOut: {
@@ -10496,11 +10496,11 @@ export interface components {
             at: string;
             /**
              * By
-             * Format: uuid
+             * @description Null, as every name here, when I may not know who has the step (issue 712).
              */
-            by: string;
+            by: string | null;
             /** By Name */
-            by_name: string;
+            by_name: string | null;
         };
         /** SearchOut */
         SearchOut: {
@@ -11334,6 +11334,12 @@ export interface components {
              * @description Operaton's form key, `zm:<task id>`.
              */
             form_key: string | null;
+            /**
+             * Held
+             * @description Someone has it whom I may not know (issue 712): no `assignee` then.
+             * @default false
+             */
+            held: boolean;
             /** Id */
             id: string;
             /**
@@ -11432,7 +11438,7 @@ export interface components {
             form_key: string | null;
             /**
              * Held
-             * @description Someone has it: without `assignee`, I may not see who.
+             * @description Someone has it whom I may not know (issue 712): no `assignee` then.
              * @default false
              */
             held: boolean;

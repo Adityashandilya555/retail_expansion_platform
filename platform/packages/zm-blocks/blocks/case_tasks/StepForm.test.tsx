@@ -42,6 +42,17 @@ test("Save sends what changed with the version read, and says who saved last", a
   await expectNoAxeViolations(document.body);
 });
 
+test("issue 712: a draft saved by someone I may not know says only when", async () => {
+  drawPage(page, {
+    path,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase(),
+      "GET /app/tasks/t-dd": () => held({ draft: draft({ saved_by_name: null }) }),
+    },
+  });
+  expect((await screen.findByText(/^Last saved/)).textContent).not.toMatch(/ by |null/);
+});
+
 test("issue 477: a form opened again after a save still says which value its answers were given over", async () => {
   let task: () => unknown = () => held({ seen: { dd_title_doc: 3, note: 4, "*": 5 } });
   const calls = drawPage(page, {

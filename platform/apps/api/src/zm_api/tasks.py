@@ -1894,6 +1894,12 @@ class TaskItem:
     """An approval step, or one with buttons to pick from (`approvals.decides`)."""
     on_hold: bool = False
     """Its case is on hold: nothing can be submitted until it resumes."""
+    held: bool = False
+    """Someone has it whom the viewer may not know (issue 712): no `assignee` then."""
+
+    def unnamed(self) -> "TaskItem":
+        """Without who has it, only that someone does."""
+        return replace(self, assignee=None, assignee_name=None, held=self.assignee is not None)
 
 
 def priority_label(priority: int) -> str:
@@ -2283,7 +2289,7 @@ async def open_task(ctx: ClientContext, user_id: UUID, task_id: str) -> TaskView
         from zm_api import holders  # it reads this module
 
         if holders.decided_by(release.workflow, flow, task["taskDefinitionKey"], hidden):
-            item = replace(item, assignee=None, assignee_name=None)
+            item = item.unnamed()
     return TaskView(
         item,
         task,

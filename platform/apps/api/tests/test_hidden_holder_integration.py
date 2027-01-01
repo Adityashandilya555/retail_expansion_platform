@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from .test_step_holder_integration import START, World, built
+from .test_step_holder_integration import ANSWER, START, World, built, saved
 from .test_step_holder_integration import workflow as holder_workflow
 from .test_tasks import env_vars
 
@@ -47,7 +47,10 @@ def world() -> Iterator[World]:
         }
     )
     flow["start"]["performers"] = [{"department": "bd", "level": 1, "or_above": True}]
-    flow["stages"][0]["tasks"][0]["performer"] = {"people_from_field": "reviewers"}
+    flow["stages"][0]["tasks"][0] |= {
+        "performer": {"people_from_field": "reviewers"},
+        "draft_visible_to": "holder_and_supervisors",
+    }
     flow["reassign"] = {"by": [{"department": "legal", "level": 3}]}
     with built(doc, PEOPLE) as w:
         yield w
@@ -77,8 +80,9 @@ def test_nobody_is_named_before_or_after_it_is_taken(world: World) -> None:
         (team,) = [t for t in get(who, "/app/team/tasks") if t["id"] == step]
         answers = [
             team,
-            get(who, f"/app/tasks/{step}")["task"],
-            [t for t in get(who, f"/app/cases/{code}")["tasks"] if t["id"] == step],
+            get(who, f"/app/tasks/{step}"),
+            get(who, f"/app/cases/{code}"),
+            [t for t in get(who, "/app/cases", q=code) if t["code"] == code],
             [t for t in get(who, "/app/tasks", scope="team") if t["id"] == step],
             {**get(who, f"/app/tasks/{step}/assignee/candidates"), "people": None},
         ]
@@ -92,6 +96,8 @@ def test_nobody_is_named_before_or_after_it_is_taken(world: World) -> None:
     assert named("sup") == [] and named("zoya")
     assert not held("sup")
     world.ok("bina", step, "claim")
+    saved(world, "bina", step, 0, **ANSWER)
+    assert get("sup", f"/app/tasks/{step}")["draft"]["saved_at"]
     assert named("sup") == [] and named("zoya")
     assert held("sup")  # so it can still be released
     world.ok("sup", step, "unclaim")

@@ -34,7 +34,6 @@ class Step:
     """A list of the policy names the person for it, whatever their department."""
     offer_hidden: bool = False
     """A field hidden from the person decides who it is offered to: nobody is named (issue 712)."""
-    held: bool = False
 
 
 @dataclass(frozen=True)
@@ -225,13 +224,12 @@ async def _judged(
         )
         out.append(
             Step(
-                replace(item, assignee=None, assignee_name=None) if unnamed else item,
+                item.unnamed() if unnamed else item,
                 stage["department"] if stage else None,
                 not secret and reassign.may_reassign(*rule),
                 takes,
                 standing == "takes",
-                flow is None or offer_is_secret(workflow, flow, rule[2], hidden),
-                item.assignee is not None,
+                unnamed or flow is None or offer_is_secret(workflow, flow, rule[2], hidden),
             )
         )
     return out
