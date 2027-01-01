@@ -30,7 +30,8 @@
             "properties": {
               "key": { "$ref": "#/$defs/name" },
               "description": { "$ref": "#/$defs/description" },
-              "max": { "description": "At most this many blocks.", "type": "integer", "minimum": 1 }
+              "max": { "description": "At most this many blocks.", "type": "integer", "minimum": 1 },
+              "takes": { "type": "string", "description": "The region whose blocks it takes, so that no block has to list it." }
             }
           }
         }

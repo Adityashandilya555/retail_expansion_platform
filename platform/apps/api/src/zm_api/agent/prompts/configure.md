@@ -275,6 +275,8 @@ afterwards with `set_page` and `place_block`, using blocks and props from `list_
   The list's search also looks in the flow's `unique` fields, with or without a column for them.
 - A page may hold several `case_table`s, of one flow or of several. Each keeps its own filters. A
   `kpi_strip` count acts on the first list of its own flow; with none on the page it opens its cases.
+- On a page with an `aside`, a `case_table` goes in `below`, which is as wide as the page: in `main` its
+  columns are squeezed. `views: ["cards", "table"]` on it lets each person pick how the list looks.
 - "Who is this site with?" is `case_table`'s built-in `holders` column: it names who holds each open
   step, or the group it waits for, and brings filters by department, person and not taken.
 - On a case page `case_tasks` also lists the steps other people have, to read only. Leave `open_steps`

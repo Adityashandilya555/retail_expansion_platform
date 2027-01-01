@@ -53,7 +53,7 @@ export function TrendChart({ props, ui }: BlockProps) {
     body = (
       <Stack gap="xs">
         {empty ? (
-          <Text c="dimmed" size="sm" py="xl" ta="center">
+          <Text c="dimmed" size="sm">
             {`Nothing in the last ${months} months yet`}
           </Text>
         ) : (
