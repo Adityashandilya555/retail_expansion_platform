@@ -30,7 +30,7 @@ export function Replaced({ o, accept, more }: { o: Overwrite; accept: () => Prom
         {o.by_name ?? "Someone"}, {timeText(o.at)}: {value(o.value)}
       </Text>
       {o.reason && <Text size="sm">{`Why: ${o.reason}`}</Text>}
-      {o.rules.length > 0 && <Text size="sm" c="dimmed">{`Read by ${o.rules.join(", ")}`}</Text>}
+      {o.rules.length > 0 && <Text size="sm">{`Read by ${o.rules.join(", ")}`}</Text>}
       <Group gap="xs">
         <Button variant="default" size="compact-sm" loading={busy} onClick={() => void send()} aria-label={`Accept ${o.label}`}>
           Accept
