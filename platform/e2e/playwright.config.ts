@@ -37,6 +37,8 @@ export default defineConfig({
   projects: [
     { name: "pilot", testMatch: "pilot.spec.ts" },
     { name: "qsr", testMatch: "qsr.spec.ts" },
+    // a forgotten password (#711), as a user no other spec signs in as
+    { name: "password", testMatch: "password.spec.ts" },
     // the design pass on live pages, light and dark (#59): the client app and the owner console
     { name: "look", testMatch: "look.spec.ts" },
     // the client admin's Import wizard (#356, #357), light and dark: last, as it adds sites

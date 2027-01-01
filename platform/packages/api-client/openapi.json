@@ -6538,6 +6538,41 @@
         "title": "FollowUpIn",
         "type": "object"
       },
+      "ForgotIn": {
+        "properties": {
+          "client": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Client",
+            "type": "string"
+          },
+          "email": {
+            "maxLength": 320,
+            "minLength": 3,
+            "title": "Email",
+            "type": "string"
+          }
+        },
+        "required": [
+          "client",
+          "email"
+        ],
+        "title": "ForgotIn",
+        "type": "object"
+      },
+      "ForgotOut": {
+        "properties": {
+          "message": {
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message"
+        ],
+        "title": "ForgotOut",
+        "type": "object"
+      },
       "FormOut": {
         "properties": {
           "layout": {
@@ -7583,7 +7618,7 @@
         "type": "object"
       },
       "InviteOut": {
-        "description": "The invited person and their new link, answered once, to the inviter only.",
+        "description": "The person and their new link (an invite, or a password link), answered once, to whoever made\nit only.",
         "properties": {
           "created_at": {
             "format": "date-time",
@@ -7632,7 +7667,7 @@
                 "type": "null"
               }
             ],
-            "description": "`/invite/<token>` on the client app. It works once; inviting again kills it. Null for a\nrehearsal user (issue 358), who signs in with the client's test password at once.",
+            "description": "`/invite/<token>` on the client app, or `/password/<token>` for someone active (issue 711).\nIt works once; a new one kills it. Null for a rehearsal user (issue 358), who signs in with the\nclient's test password at once.",
             "title": "Invite Path"
           },
           "is_client_admin": {
@@ -7661,6 +7696,17 @@
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "password_set": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PasswordSet"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Issue 711: the last time they chose a new password through a link, or null."
           },
           "rehearsal": {
             "default": false,
@@ -10686,6 +10732,33 @@
           "at"
         ],
         "title": "PassedOut",
+        "type": "object"
+      },
+      "PasswordSet": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "link_from": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who made the link, a client admin's name or `Z-Matrix`; null: they asked for it.",
+            "title": "Link From"
+          }
+        },
+        "required": [
+          "at",
+          "link_from"
+        ],
+        "title": "PasswordSet",
         "type": "object"
       },
       "PastImport": {
@@ -17011,6 +17084,17 @@
             "title": "Name",
             "type": "string"
           },
+          "password_set": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PasswordSet"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Issue 711: the last time they chose a new password through a link, or null."
+          },
           "rehearsal": {
             "default": false,
             "description": "issue 358: added while the client was a rehearsal: signs in with its test password.",
@@ -19870,6 +19954,55 @@
           }
         },
         "summary": "Update User",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/admin/users/{user_id}/password-link": {
+      "post": {
+        "description": "A link for someone who forgot their password to choose a new one (issue 711). A client\nadmin's is the owner's to make: 403.",
+        "operationId": "user_password_link_app_admin_users__user_id__password_link_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "User Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InviteOut"
+                }
+              }
+            },
+            "description": "Successful Response",
+            "headers": {
+              "Cache-Control": {
+                "description": "`no-store`: the body holds the link."
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "User Password Link",
         "tags": [
           "app"
         ]
@@ -23963,7 +24096,7 @@
     },
     "/auth/invite/accept": {
       "post": {
-        "description": "An invited person (S2-23) sets their password and is signed in. The token\n(`<slug>.<random>`, `zm_api.people`) works once, for 7 days. The Operaton mirror runs inside\nthe transaction, so if it fails the invite still works. Until the client is live (issue 358) no\ninvite is accepted (403), not even one made before it.",
+        "description": "An invited person (S2-23), or an active one with a password link (issue 711), sets their\npassword and is signed in. The token (`<slug>.<random>`, `zm_api.people`) works once, until it\nexpires. The Operaton mirror of someone invited runs inside the transaction, so if it fails the\ninvite still works. An active person's other sessions end, and whose link it was is kept. Until\nthe client is live (issue 358) no invite is accepted (403), not even one made before it.",
         "operationId": "accept_invite_auth_invite_accept_post",
         "requestBody": {
           "content": {
@@ -24063,6 +24196,48 @@
           }
         },
         "summary": "Logout",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/auth/password/forgot": {
+      "post": {
+        "description": "Emails the person a link to choose a new password (issue 711), counted as a sign-in. Who it\nis gets looked up only after the answer, so neither its words nor its time tell whether the\nemail has an account.",
+        "operationId": "forgot_password_auth_password_forgot_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ForgotIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForgotOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Forgot Password",
         "tags": [
           "auth"
         ]
@@ -26535,6 +26710,54 @@
           }
         },
         "summary": "Invite Client Admin",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/client-admins": {
+      "get": {
+        "description": "The client's active admins: who the owner can make a password link for (issue 711).",
+        "operationId": "list_client_admins_owner_clients__client_id__client_admins_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/UserOut"
+                  },
+                  "title": "Response List Client Admins Owner Clients  Client Id  Client Admins Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "List Client Admins",
         "tags": [
           "owner"
         ]
@@ -29691,6 +29914,65 @@
           }
         },
         "summary": "Save Template",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/users/{user_id}/password-link": {
+      "post": {
+        "description": "A link for a client admin to choose a new password (issue 711).",
+        "operationId": "client_admin_password_link_owner_clients__client_id__users__user_id__password_link_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "User Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InviteOut"
+                }
+              }
+            },
+            "description": "Successful Response",
+            "headers": {
+              "Cache-Control": {
+                "description": "`no-store`: the body holds the link."
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Client Admin Password Link",
         "tags": [
           "owner"
         ]

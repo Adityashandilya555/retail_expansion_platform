@@ -15,15 +15,20 @@ sets their department levels and deactivates them. They can't change the flow, f
   Every change is mirrored into the client's Operaton at once (`users.sync_user`), and retried by
   the reconciler if that fails; requests read memberships from the database, so a new level
   applies on the person's next request.
-- Deactivating revokes the person's refresh tokens and drops their Operaton groups. The client's
-  last active client admin can't be deactivated.
+- Someone active who forgot their password (issue 711) gets a link the same way, one per person:
+  `/password/<token>`, accepted by the same route. They ask for it themselves (1 hour), or a client
+  admin makes it (24 hours; the owner does for a client admin). They choose the password: nobody
+  else can, and `password_set` says when they last did, and through whose link.
+- Deactivating revokes the person's refresh tokens, deletes their link and drops their Operaton
+  groups. The client's last active client admin can't be deactivated.
 - A membership whose department or level the live release lacks is `retired` (a release dropped
   it without an org move, issue 332); someone with no live membership is `unassigned` ("Needs a
   department"), and `moved_in` names the last release whose org moves moved them.
 """
 
+import logging
 import secrets as token_bytes
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
@@ -33,10 +38,12 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from zm_api import approvals, delegation, org_moves, outbox, releases, secrets
-from zm_api.auth import Membership, _sha, hash_password
+from zm_api.auth import Membership, _revoke_all, _sha, hash_password
 from zm_api.context import (
     ClientContext,
     ClientCtx,
+    OwnerCtx,
+    Resolver,
     UserId,
     client_context,
     client_router,
@@ -54,6 +61,8 @@ from zm_api.registry import Client, get_client
 from zm_api.users import sync_user
 from zm_schema import approvals as policy
 from zm_schema.models import Department, Region, Role, SeesRegion
+
+_log = logging.getLogger("zm_api.people")
 
 Status = Literal["invited", "active", "deactivated"]
 TEST_PASSWORD = "rehearsal_password"
@@ -100,6 +109,14 @@ class MembershipOut(Membership):
     but it needs replacing."""
 
 
+class PasswordSet(BaseModel):
+    model_config = ConfigDict(use_attribute_docstrings=True)
+
+    at: datetime
+    link_from: str | None
+    """Who made the link, a client admin's name or `Z-Matrix`; null: they asked for it."""
+
+
 class UserOut(BaseModel):
     model_config = ConfigDict(use_attribute_docstrings=True)
 
@@ -122,19 +139,23 @@ class UserOut(BaseModel):
     department")."""
     moved_in: int | None = None
     """Issue 332: the last release whose org moves moved them ("Moved by release vN"), or null."""
+    password_set: PasswordSet | None = None
+    """Issue 711: the last time they chose a new password through a link, or null."""
     returned_steps: int = 0
     """Issue 504: in the answer to a deactivation that names who gets their open steps: how many
     went back to their group instead, because separation of duties keeps that person from them."""
 
 
 class InviteOut(UserOut):
-    """The invited person and their new link, answered once, to the inviter only."""
+    """The person and their new link (an invite, or a password link), answered once, to whoever made
+    it only."""
 
     model_config = ConfigDict(use_attribute_docstrings=True)
 
     invite_path: str | None
-    """`/invite/<token>` on the client app. It works once; inviting again kills it. Null for a
-    rehearsal user (issue 358), who signs in with the client's test password at once."""
+    """`/invite/<token>` on the client app, or `/password/<token>` for someone active (issue 711).
+    It works once; a new one kills it. Null for a rehearsal user (issue 358), who signs in with the
+    client's test password at once."""
     invite_expires_at: datetime | None
     emailed: bool | None
     """The worker emails them the link too (issue 472). False while email isn't set up: the
@@ -147,6 +168,9 @@ NO_STORE: dict[int | str, dict[str, Any]] = {
 }
 
 
+US = "Z-Matrix"
+"""Who made a link, when a platform owner did: they aren't in `app.users`."""
+
 _USERS = (
     "select u.id, u.email, u.name, u.status, u.is_client_admin, u.created_at, u.reports_to,"
     " u.rehearsal,"
@@ -156,7 +180,11 @@ _USERS = (
     " as memberships, coalesce((select array_agg(h.role order by h.role) from app.role_holders h"
     " where h.user_id = u.id), '{}') as roles,"
     " coalesce((select jsonb_object_agg(h.role, h.region) from app.role_holders h"
-    " where h.user_id = u.id and h.region is not null), '{}') as role_regions"
+    " where h.user_id = u.id and h.region is not null), '{}') as role_regions,"
+    " (select jsonb_build_object('at', c.at, 'link_from', case when c.link_by is not null"
+    f" then coalesce(b.name, '{US}') end)"
+    " from app.password_changes c left join app.users b on b.id = c.link_by"
+    " where c.user_id = u.id order by c.at desc limit 1) as password_set"
     " from app.users u left join app.memberships m on m.user_id = u.id"
 )
 
@@ -437,8 +465,6 @@ async def invite(
         raise Conflict("The client is being released: add people once it is live")
     if ctx.client.stage == "rehearsal":
         return await _rehearsal_user(ctx, body, roles, new_id)
-    raw = token_bytes.token_urlsafe(32)
-    token = f"{ctx.client.slug}.{raw}"
     async with ctx.db.begin() as conn:
         user_id = (
             await conn.execute(
@@ -474,24 +500,105 @@ async def invite(
             from zm_api import junk  # which imports this module
 
             await junk.granted(ctx, conn, user_id, by)
-        await conn.execute(text("delete from app.invites where user_id = :id"), {"id": user_id})
-        expires_at = (
+        answer = await _with_link(ctx, conn, user_id, "invite", timedelta(days=7))
+    return answer
+
+
+async def _with_link(
+    ctx: ClientContext,
+    conn: AsyncConnection,
+    user_id: UUID,
+    page: Literal["invite", "password"],
+    valid: timedelta,
+    made_by: UUID | None = None,
+) -> InviteOut:
+    """The person and a new link in place of any they had. The caller holds their row."""
+    raw = token_bytes.token_urlsafe(32)
+    token = f"{ctx.client.slug}.{raw}"
+    await conn.execute(text("delete from app.invites where user_id = :id"), {"id": user_id})
+    expires_at = (
+        await conn.execute(
+            text(
+                "insert into app.invites (user_id, token_hash, sealed, expires_at, made_by)"
+                " values (:id, :h, :sealed, now() + :valid, :by) returning expires_at"
+            ),
+            {
+                "id": user_id,
+                "h": _sha(raw),
+                "sealed": secrets.seal({"token": token}),
+                "valid": valid,
+                "by": made_by,
+            },
+        )
+    ).scalar_one()
+    person = (await _users(conn, "u.id = :id", id=user_id))[0]
+    missing = await outbox.missing_settings(conn)
+    return InviteOut(
+        **person.model_dump(),
+        invite_path=f"/{page}/{token}",
+        invite_expires_at=expires_at,
+        emailed=None if missing is None else not missing,
+    )
+
+
+async def forgot_password(resolver: Resolver, code: str, email: str) -> None:
+    """`POST /auth/password/forgot`, after its answer: a 1-hour link for the worker to email, for an
+    active person of a live client who got none in the last 5 minutes. Nobody hears how it went."""
+    try:
+        row = await resolver.find_code(code)
+        if row is None or row.status != "ready" or row.stage != "live":
+            return
+        ctx = await resolver.context(row)
+        async with ctx.db.begin() as conn:
+            user_id = (
+                await conn.execute(
+                    text(
+                        "select id from app.users where email = :e and status = 'active'"
+                        " and not is_system and not rehearsal for update"
+                    ),
+                    {"e": email},
+                )
+            ).scalar_one_or_none()
+            if user_id is None:
+                return
+            recent = await conn.execute(
+                text(
+                    "select 1 from app.invites where user_id = :id"
+                    " and created_at > now() - interval '5 minutes'"
+                ),
+                {"id": user_id},
+            )
+            if recent.first() is None:
+                await _with_link(ctx, conn, user_id, "password", timedelta(hours=1))
+    except Exception as e:  # noqa: BLE001 - its text may hold the email: only the kind is logged
+        _log.error("a password link wasn't made (%s)", type(e).__name__)
+
+
+async def password_link(ctx: ClientContext, user_id: UUID, by: UUID, *, admin: bool) -> InviteOut:
+    """A 24-hour link for someone active to choose a new password, answered once. `admin` is the
+    owner's route: it is for client admins, and the client admin's route for everyone else (403), so
+    that no client admin holds a link to sign in as another."""
+    if ctx.client.stage != "live":
+        raise Conflict("Release the client first")
+    async with ctx.db.begin() as conn:
+        person = (
             await conn.execute(
                 text(
-                    "insert into app.invites (user_id, token_hash, sealed, expires_at)"
-                    " values (:id, :h, :sealed, now() + interval '7 days') returning expires_at"
+                    "select is_client_admin, status = 'active' and not rehearsal as active"
+                    " from app.users where id = :id and not is_system for update"
                 ),
-                {"id": user_id, "h": _sha(raw), "sealed": secrets.seal({"token": token})},
+                {"id": user_id},
             )
-        ).scalar_one()
-        person = (await _users(conn, "u.id = :id", id=user_id))[0]
-        missing = await outbox.missing_settings(conn)
-        answer = InviteOut(
-            **person.model_dump(),
-            invite_path=f"/invite/{token}",
-            invite_expires_at=expires_at,
-            emailed=None if missing is None else not missing,
-        )
+        ).one_or_none()
+        if person is None:
+            raise NotFound("No such person")
+        if person.is_client_admin and not admin:
+            raise Forbidden("Only the platform owner can make a password link for a client admin")
+        if admin and not person.is_client_admin:
+            raise Forbidden("Their client admin makes this person's password link")
+        if not person.active:
+            raise Conflict("Only someone active can get a password link")
+        answer = await _with_link(ctx, conn, user_id, "password", timedelta(hours=24), by)
     return answer
 
 
@@ -546,15 +653,39 @@ async def invite_client_admin(
     client_id: UUID, body: InviteIn, request: Request, response: Response
 ) -> InviteOut:
     """The client's admin (they manage people, never the flow, forms or UI), with their link."""
+    ctx = await _live_client(client_id, request)
+    response.headers["Cache-Control"] = "no-store"
+    return await invite(ctx, UserIn(**body.model_dump()), admin=True)
+
+
+async def _live_client(client_id: UUID, request: Request) -> ClientContext:
     async with request.app.state.platform.engine().connect() as conn:
         row = await get_client(conn, "id", client_id)
     if row is None:
         raise NotFound("No such client")
     if row.stage != "live":
         raise Conflict("Release the client first")
-    ctx = await request.app.state.resolver.context(row)  # 503 until it's provisioned
+    return await request.app.state.resolver.context(row)  # 503 until it's provisioned
+
+
+@owner_routes.get("/clients/{client_id}/client-admins")
+async def list_client_admins(client_id: UUID, request: Request) -> list[UserOut]:
+    """The client's active admins: who the owner can make a password link for (issue 711)."""
+    ctx = await _live_client(client_id, request)
+    async with ctx.db.connect() as conn:
+        return await _users(conn, "u.is_client_admin and u.status = 'active' and not u.rehearsal")
+
+
+@owner_routes.post(
+    "/clients/{client_id}/users/{user_id}/password-link", status_code=201, responses=NO_STORE
+)
+async def client_admin_password_link(
+    client_id: UUID, user_id: UUID, request: Request, response: Response, owner: OwnerCtx
+) -> InviteOut:
+    """A link for a client admin to choose a new password (issue 711)."""
+    ctx = await _live_client(client_id, request)
     response.headers["Cache-Control"] = "no-store"
-    return await invite(ctx, UserIn(**body.model_dump()), admin=True)
+    return await password_link(ctx, user_id, owner.owner_id, admin=True)
 
 
 class RehearsalPasswordOut(BaseModel):
@@ -667,19 +798,25 @@ async def invite_user(
     return await invite(ctx, body, by=me)
 
 
+@routes.post("/users/{user_id}/password-link", status_code=201, responses=NO_STORE)
+async def user_password_link(
+    user_id: UUID, ctx: ClientCtx, response: Response, me: Annotated[UUID, Depends(client_admin)]
+) -> InviteOut:
+    """A link for someone who forgot their password to choose a new one (issue 711). A client
+    admin's is the owner's to make: 403."""
+    response.headers["Cache-Control"] = "no-store"
+    return await password_link(ctx, user_id, me, admin=False)
+
+
 async def deactivate(conn: AsyncConnection, user_id: UUID) -> None:
     """The person can't sign in any more and is offered nowhere. The caller then hands over their
     steps (`delegation.hand_over`) and mirrors them (`sync_user`)."""
     await conn.execute(
         text("update app.users set status = 'deactivated' where id = :id"), {"id": user_id}
     )
-    await conn.execute(
-        text(
-            "update app.refresh_tokens set revoked_at = now()"
-            " where user_id = :id and revoked_at is null"
-        ),
-        {"id": user_id},
-    )
+    await _revoke_all(conn, user_id)
+    # a link made before would work again once they are active again
+    await conn.execute(text("delete from app.invites where user_id = :id"), {"id": user_id})
     # nobody covers for them any more, nor they for anyone (issue 674); the worker's sweep then
     # takes back what a cover still holds
     await conn.execute(

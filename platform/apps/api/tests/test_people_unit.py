@@ -73,7 +73,7 @@ def test_an_invite_token_for_no_client_is_404() -> None:
         body = {"token": value, "password": "a-long-enough-password"}
         response = api.post("/auth/invite/accept", json=body)
         assert response.status_code == 404, value
-        assert response.json()["detail"] == "This invite link is invalid or has expired"
+        assert response.json()["detail"] == "This link is invalid or has expired"
 
 
 def test_only_the_invite_posts_answer_an_invite_link() -> None:
@@ -87,9 +87,11 @@ def test_only_the_invite_posts_answer_an_invite_link() -> None:
     ]
     assert sorted(answering) == [
         ("POST", "/app/admin/users"),
+        ("POST", "/app/admin/users/{user_id}/password-link"),  # issue 711
         ("POST", "/owner/clients/{client_id}/client-admin"),
         # #559: an owner adds someone an assistant proposed
         ("POST", "/owner/clients/{client_id}/people-proposals/{proposal_id}/confirm"),
+        ("POST", "/owner/clients/{client_id}/users/{user_id}/password-link"),
     ]
     schemas = doc["components"]["schemas"]
     embedding = [n for n, s in schemas.items() if "InviteOut" in json.dumps(s)]
@@ -98,6 +100,19 @@ def test_only_the_invite_posts_answer_an_invite_link() -> None:
     for _, path in answering:
         created = doc["paths"][path]["post"]["responses"]["201"]
         assert "Cache-Control" in created["headers"], path
+
+
+def test_a_password_is_only_ever_typed_by_its_owner() -> None:
+    """Issue 711: signing in and the one-time link are the only requests that carry a password."""
+    doc = create_app().openapi()
+    shapes = {
+        name
+        for name, s in doc["components"]["schemas"].items()
+        if name.endswith("In") and any("password" in p for p in s.get("properties", {}))
+    }
+    assert shapes == {"LoginIn", "OwnerLoginIn", "InviteAcceptIn"}
+    for path in (p for p in doc["paths"] if p.endswith("/password-link")):
+        assert "requestBody" not in doc["paths"][path]["post"]
 
 
 def test_invite_responses_carry_the_link_and_no_store(
@@ -251,6 +266,8 @@ def test_deactivate_sends_open_steps_back_to_the_group(monkeypatch: pytest.Monke
     handed: list[tuple[uuid.UUID, uuid.UUID | None, uuid.UUID]] = []
 
     class Rows(list):  # type: ignore[type-arg]
+        rowcount = 0  # no session left to end
+
         def first(self) -> Any:
             return (1,)
 
@@ -538,6 +555,8 @@ def test_deactivating_locks_the_admins_and_the_person_in_one_id_order(
     sent: list[tuple[str, Any]] = []
 
     class Rows(list):  # type: ignore[type-arg]
+        rowcount = 0  # no session left to end
+
         def first(self) -> Any:
             return (1,)
 

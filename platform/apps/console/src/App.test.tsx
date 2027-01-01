@@ -58,6 +58,7 @@ const signedInApi = (routes: Record<string, Handler>) =>
     [`GET /owner/clients/${ID}/events`]: () => json([]),
     [`GET /owner/clients/${ID}/mail`]: () => json({ missing: [], unsent: [] }),
     [`GET /owner/clients/${ID}/events/deliveries`]: () => json([]),
+    [`GET /owner/clients/${ID}/client-admins`]: () => json([]),
     ...routes,
   });
 
@@ -984,6 +985,24 @@ test("the owner invites Ana as client admin and copies her one-time link; a take
   const again = within(await screen.findByRole("dialog", { name: "Invite client admin" }));
   expect(again.getByLabelText<HTMLInputElement>(/^Email/).value).toBe("");
   expect(again.queryByRole("textbox", { name: "Invite link" })).toBeNull();
+});
+
+test("issue 711: the owner makes a password link for a client admin", async () => {
+  const ana = { id: "a", email: "ana@matrix.test", name: "Ana", status: "active", is_client_admin: true, memberships: [], created_at: AT, password_set: { at: AT, link_from: "Z-Matrix" } };
+  signedInApi({
+    [`GET /owner/clients/${ID}`]: ready,
+    [`GET /owner/clients/${ID}/client-admins`]: () => json([ana]),
+    [`POST /owner/clients/${ID}/users/a/password-link`]: () =>
+      json({ ...ana, invite_path: "/password/matrix-retail.abc", invite_expires_at: "2026-10-29T08:00:00Z", emailed: true }, 201),
+  });
+  renderAt(`/clients/${ID}`);
+  const user = userEvent.setup();
+  const table = within(await screen.findByRole("table", { name: "Client admins" }));
+  expect(await table.findByText(/link from Z-Matrix$/)).toBeDefined();
+  await user.click(table.getByRole("button", { name: "Make a password link for Ana" }));
+  const dialog = within(await screen.findByRole("dialog", { name: "Password link for Ana" }));
+  expect(dialog.getByRole<HTMLInputElement>("textbox", { name: "Password link" }).value).toBe("http://localhost:5173/password/matrix-retail.abc");
+  await expectNoAxeViolations();
 });
 
 test("a VITE_WEB_URL ending in / doesn't double the slash in links to the client app", async () => {
