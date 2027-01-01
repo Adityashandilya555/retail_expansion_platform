@@ -38,6 +38,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from zm_api import (
     approvals,
+    attention,
     cases,
     holders,
     missing_details,
@@ -80,7 +81,10 @@ SOURCES = (
 )
 BATCH = 500
 ATTENTION = "/app/admin/attention"
-"""Where a `nobody_can_take` notification opens (#423): the client admin's Needs attention."""
+"""The client admin's Needs attention, where the notices of `TO_ADMINS` open."""
+TO_ADMINS = (unreachable.KIND, attention.STUCK)
+"""For the client admins, whatever the flow's rules: steps no one can take (#423), and cases a
+failure holds up (issue 756)."""
 WATCH_START = "conditionalStartEvent"
 """The history activity type of a watch's start event (Operaton's `ActivityTypes`)."""
 
@@ -861,9 +865,12 @@ def title(
         "escalated": f"Escalated to you: {name} ({code})",
         "mentioned": f"You were mentioned on {code}",
         reassign.HELP_CANCELLED: f"No longer needed: {name} ({code}) changed hands",
+        notifications.NOT_SENT: f"Not sent: {name} ({code})."
+        f" {(event['payload'] or {}).get('reason', '')}",
         "follow_up_due": f"Back on your list: {name} ({code})",
         "watch_fired": f"{code}: {_watch_words(workflow, case, event)}",
         unreachable.KIND: _nobody(event["payload"] or {}),
+        attention.STUCK: _stuck(code, event["payload"] or {}),
         missing_details.OPENED: "Missing details: "
         + ", ".join((event["payload"] or {}).get("fields") or [])
         + f" ({code})",
@@ -920,6 +927,19 @@ def _nobody(payload: Mapping[str, Any]) -> str:
     """#423: "No one can take 3 steps: Audit · L1"."""
     n = payload.get("steps", 1)
     return f"No one can take {n} step{'' if n == 1 else 's'}: {payload.get('label', '')}"
+
+
+def _stuck(code: str, payload: Mapping[str, Any]) -> str:
+    """Issue 756: "Create vendor didn't finish: MX-0002 and 2 more", in Needs attention's words."""
+    step, stage = payload.get("step"), payload.get("stage")
+    what = {
+        "waiting": f"{step or stage} waits for someone to start it",
+        "unsaved": f"{step}: its details weren't saved",
+        "refused": f"{step} couldn't be sent",
+        "unheard": f"{step}: its case ended, but this one can't go on",
+    }.get(payload.get("kind", ""), f"{step} didn't finish" if step else f"{stage} couldn't start")
+    more = payload.get("cases", 1) - 1
+    return f"{what}: {code}" + (f" and {more} more" if more > 0 else "")
 
 
 async def _performer(ctx: ClientContext, event: Mapping[str, Any]) -> list[tuple[str, str]]:
@@ -990,13 +1010,13 @@ async def _wanted(
     rule drives. Active users only; never the one who did it."""
     kind, payload = event["kind"], event["payload"] or {}
     pairs: list[tuple[Any, str]]
-    if kind in ("mentioned", "follow_up_due"):
+    if kind in ("mentioned", "follow_up_due", notifications.NOT_SENT):
         pairs = [({"user": payload["user"]}, "in_app"), ({"user": payload["user"]}, "email")]
     elif kind == reassign.HELP_CANCELLED:  # #553: the colleague whose question was withdrawn
         pairs = [({"user": payload["user"]}, "in_app")]
     elif kind == notifications.STEP_REOPENED:  # issue 550: whoever has the step it touches
         pairs = [("performer", "in_app")]
-    elif kind == unreachable.KIND:  # #423: the client admins, whatever the flow's rules
+    elif kind in TO_ADMINS:
         pairs = [({"client_admins": True}, "in_app"), ({"client_admins": True}, "email")]
     elif kind == missing_details.OPENED:  # #424: the people it is asked of
         targets = [{"user": u} for u in payload.get("users") or []] + [
@@ -1049,10 +1069,12 @@ async def _has_it(ctx: ClientContext, payload: Mapping[str, Any]) -> list[tuple[
 
 
 def _link(event: Mapping[str, Any], case: Mapping[str, Any]) -> str:
-    if event["kind"] == unreachable.KIND:
+    if event["kind"] in TO_ADMINS:
         return ATTENTION
     if event["kind"] == missing_details.OPENED:  # #424: the request's own page
         return f"/app/missing-details/{(event['payload'] or {}).get('id')}"
+    if event["kind"] == notifications.NOT_SENT:  # the step itself, with their answers
+        return f"/app/cases/{case['code']}?tab=tasks&task={event['task_id']}"
     comment = (event["payload"] or {}).get("comment") if event["kind"] == "mentioned" else None
     if comment is not None:  # issue 470: the case page opens its comments at this one
         return f"/app/cases/{case['code']}?comment={int(comment)}"

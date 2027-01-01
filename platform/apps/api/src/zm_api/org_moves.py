@@ -368,6 +368,15 @@ async def _move_releases(conn: AsyncConnection, upto: int = 2**31 - 1) -> list[P
     return [(v, levels) for v, levels in found if levels]
 
 
+def since(plans: Sequence[Plan], version: int) -> dict[Place, Place]:
+    """Where the org moves of the releases after `version` took each level, one after the other."""
+    later = [levels for v, levels in plans if v > version]
+    out = {place: place for levels in later for place in levels}
+    for levels in later:
+        out = {place: levels.get(now, now) for place, now in out.items()}
+    return out
+
+
 async def _origins(ctx: ClientContext, tasks: Sequence[Doc]) -> dict[str, int | None]:
     """Each task's release: the one whose org named its candidate groups. That is the release of
     the definition that created it (`ORIGIN`, which a migration keeps) or, for a task created

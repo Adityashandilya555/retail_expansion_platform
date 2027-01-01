@@ -36,7 +36,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel
 from sqlalchemy import text
 
-from zm_api import settings
+from zm_api import settings, visitor
 from zm_api.auth import RateLimit
 from zm_api.context import OwnerCtx, PlatformRegistry, owner_router
 from zm_api.errors import BadRequest, NotFound, ServiceUnavailable, TooManyRequests, Unauthorized
@@ -439,7 +439,7 @@ def _oauth_error(error: str, description: str, status: int = 400) -> JSONRespons
 
 
 def _limited(request: Request) -> bool:
-    return not request.app.state.oauth_limit.allow(request.client.host if request.client else "-")
+    return not request.app.state.oauth_limit.allow(visitor.address(request))
 
 
 def redirect_ok(uri: Any) -> bool:

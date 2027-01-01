@@ -14,7 +14,7 @@ from typing import Any
 import httpx
 import pytest
 
-from zm_api import cases, missing_details, pauses, reassign, releases, tasks, unreachable
+from zm_api import attention, cases, missing_details, pauses, reassign, releases, tasks, unreachable
 from zm_api.errors import NotFound
 from zm_schema import WorkflowV1
 from zm_worker import notify
@@ -826,6 +826,23 @@ def test_a_mention_opens_the_case_at_its_comment() -> None:
     assert f"https://app.x.test/app/cases/{code}?comment=42" in json.loads(sent[0].content)["text"]
 
 
+def test_a_submission_that_failed_later_tells_its_sender_and_opens_the_step() -> None:
+    """Issue 739: whatever the flow's rules, in the bell and by mail."""
+    db = Db()
+    payload = {"user": CFO, "reason": "Dev has no manager set; ask your client admin"}
+    seed(db, "submission_failed", task_id="t1", payload={**payload, "name": "Confirm"})
+    cycle(db, Engine())
+    code = db.cases[0]["code"]
+    assert sorted((n["user"], n["channel"]) for n in db.notifications) == [
+        (CFO, "email"),
+        (CFO, "in_app"),
+    ]
+    assert {n["title"] for n in db.notifications} == {
+        f"Not sent: Confirm ({code}). Dev has no manager set; ask your client admin"
+    }
+    assert {n["link"] for n in db.notifications} == {f"/app/cases/{code}?tab=tasks&task=t1"}
+
+
 def test_other_events_open_the_case() -> None:
     db = Db()
     seed(db, "approved", actor=BEN, payload={"comment": 42})
@@ -843,6 +860,36 @@ def test_steps_no_one_can_take_reach_the_client_admins_in_the_bell_and_by_mail()
         (BEN, "in_app"),
     ]
     assert {n["title"] for n in db.notifications} == {"No one can take 3 steps: Audit · L1"}
+    assert {n["link"] for n in db.notifications} == {notify.ATTENTION}
+
+
+@pytest.mark.parametrize(
+    ("payload", "title"),
+    [
+        ({"kind": "incident", "step": "Create vendor", "cases": 3}, "Create vendor didn't finish"),
+        ({"kind": "incident", "stage": "Legal", "cases": 1}, "Legal couldn't start"),
+        ({"kind": "unsaved", "step": "Sign", "cases": 1}, "Sign: its details weren't saved"),
+        ({"kind": "refused", "step": "Sign", "cases": 1}, "Sign couldn't be sent"),
+        (
+            {"kind": "unheard", "step": "Contract", "cases": 1},
+            "Contract: its case ended, but this one can't go on",
+        ),
+        ({"kind": "waiting", "stage": "Fit-out"}, "Fit-out waits for someone to start it"),
+    ],
+)
+def test_a_stuck_case_reaches_the_client_admins_in_the_bell_and_by_mail(
+    payload: dict[str, Any], title: str
+) -> None:
+    """Issue 756: what is stuck and where, opening Needs attention."""
+    db = Db()
+    seed(db, attention.STUCK, payload=payload)
+    cycle(db, Engine())
+    assert sorted((n["user"], n["channel"]) for n in db.notifications) == [
+        (BEN, "email"),
+        (BEN, "in_app"),
+    ]
+    more = " and 2 more" if payload.get("cases") == 3 else ""
+    assert {n["title"] for n in db.notifications} == {f"{title}: {db.cases[0]['code']}{more}"}
     assert {n["link"] for n in db.notifications} == {notify.ATTENTION}
 
 

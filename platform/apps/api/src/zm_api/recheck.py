@@ -20,29 +20,39 @@ with what no condition decides (`DEFAULT`): the stage runs, the step isn't skipp
 A rule is only rechecked where our records show the case passed it; without that evidence (a
 branch that leaves no submission, a block never reached) it says nothing rather than guess.
 
+An approval step only the new release has, on a step both have, is a missing approval of a case
+that finished the step (issue 691): Operaton won't go back to ask it. It isn't missing when the new
+flow still asks it (the case isn't past the step, or was sent back to it or before it), wouldn't
+have (its `when`, a rejection or a button before it), or when the same or a higher level of its
+department approved these answers (a deadline that approved is nobody's approval). An approval step
+that needs more people now is missing the same way until that many approved: the engine gives a
+case that waits at it no more places than it opened with.
+
 What happened comes from our own records (`app.submissions`, the stage marks `m_<stage>` and
 where the case is), except a rule table's outputs, which come from Operaton's decision history
 (history level full) on the stage instance that ran it.
 """
 
 import json
-from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+import re
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from datetime import datetime
-from typing import Any
+from typing import Any, NamedTuple
 from uuid import UUID
 
 from pydantic import TypeAdapter, ValidationError
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import tasks
+from zm_api import org_moves, tasks
 from zm_api.errors import ApiError
-from zm_api.operaton import OperatonClient
+from zm_api.operaton import OperatonClient, time_of
+from zm_api.org_moves import Place, Plan
 from zm_api.releases import ReleaseRow
-from zm_schema.approvals import step_ids
-from zm_schema.blocks import is_block, is_step, sequences, steps_in, watch_steps
-from zm_schema.conditions import evaluate, limit_var, today_in
+from zm_schema.approvals import approver, needed, step_ids, step_name
+from zm_schema.blocks import blocks_in, is_block, is_step, sequences, steps_in, watch_steps
+from zm_schema.conditions import certain, evaluate, limit_var, today_in
 from zm_schema.groups import did_var
 from zm_schema.models import DEFAULT_TIMEZONE, Condition
 from zm_schema.rules import INITIATOR, ROW, person_var
@@ -53,6 +63,32 @@ NEXT = "Next step"
 FINISHED = ("done", "skipped")
 DEFAULT = {"run_if": True, "skip_if": False, "approval": True}
 """What a missing condition decides: the stage runs, the step isn't skipped, the link asks."""
+
+
+@dataclass(frozen=True)
+class Added:
+    """What an approval step adds that the case's release doesn't have on its step, or has for
+    fewer people (issue 691)."""
+
+    why: str
+    """Why a site past the step misses it."""
+    link: Mapping[str, Any]
+    """Its chain link."""
+    needed: int
+    """How many approvals it takes, those of the same approver's earlier steps included."""
+    had: Mapping[str, Mapping[str, Any]]
+    """The approval steps the old release has there, each with its chain link."""
+    then: str = ""
+    """Its id in `had` when it was there for fewer people; "": it is new."""
+
+
+class Sent(NamedTuple):
+    """One submission of a step."""
+
+    at: datetime
+    outcome: str | None
+    on: int
+    """The release it was sent on."""
 
 
 @dataclass(frozen=True)
@@ -70,6 +106,12 @@ class Rule:
     """That sequence is inside a block (a branch, a lane, a for-each), not the stage's own."""
     gates: tuple[Any, ...] = field(default=(), compare=False, hash=False)
     """The `when` of each branch holding the item: its sequence runs only while they hold."""
+    before: tuple[str, ...] = field(default=(), compare=False, hash=False)
+    """The ids of the steps and blocks that lead to the item; in a for-each, to that block (another
+    item may be at the block's earlier steps)."""
+    looped: bool = field(default=False, compare=False, hash=False)
+    """The item is in a for-each: done once for each of its items."""
+    added: Added | None = field(default=None, compare=False, hash=False)
 
 
 @dataclass(frozen=True)
@@ -79,21 +121,32 @@ class Recheck:
     stage: str
     was: str
     now: str
+    why: str = ""
+    """For a missing approval: the site's reason (issue 691)."""
 
 
-def _placed(items: list[Any], nested: bool = False, gates: tuple[Any, ...] = ()) -> Any:
-    """Each step and block of `items`, with the ids of its sequence's steps, whether that
-    sequence is inside a block, and the branch conditions it runs under."""
+def _placed(items: list[Any], nested: bool = False, **up: Any) -> Any:
+    """Each step and block of `items`, with where it is (`Rule`): the ids of its sequence's steps,
+    whether that sequence is inside a block, the branch conditions it runs under, the steps that
+    lead to it, and whether it is in a for-each."""
     seq = tuple(s["id"] for s in steps_in(items))
+    gates, before, looped = up.get("gates", ()), up.get("before", ()), up.get("looped", False)
     for item in items:
         if not isinstance(item, dict):
             continue
-        yield item, seq, nested, gates
+        where = {"gates": gates, "before": before, "looped": looped}
+        yield item, {"seq": seq, "nested": nested, **where}
         if is_block(item):
             whens = [b.get("when") for b in item.get("branches") or []]
+            where["looped"] = looped or "for_each" in item
+            if "branches" in item and not looped:  # what it asks first (issue 492)
+                where["before"] = (*before, item["key"])
             for i, inner in enumerate(sequences(item)):
                 more = (whens[i],) if i < len(whens) and whens[i] else ()
-                yield from _placed(inner, True, gates + more)
+                yield from _placed(inner, True, **where | {"gates": gates + more})
+        if not looped:
+            before += tuple(s["id"] for s in steps_in([item]))
+            before += tuple(b["key"] for b in blocks_in([item]) if b.get("key"))
 
 
 def flow_rules(workflow: Mapping[str, Any], flow_key: str) -> dict[tuple[str, str], Rule]:
@@ -113,8 +166,8 @@ def flow_rules(workflow: Mapping[str, Any], flow_key: str) -> dict[tuple[str, st
         cleanup = stage.get("cleanup") if isinstance(stage.get("cleanup"), list) else []
         paths = [_placed(own), *(_placed([w], True) for w in watch_steps(stage))]
         paths.append(_placed(cleanup, True))
-        for item, seq, nested, gates in (x for path in paths for x in path):
-            where = {"stage": k, "item": item, "seq": seq, "nested": nested, "gates": gates}
+        for item, place in (x for path in paths for x in path):
+            where = {"stage": k, "item": item, **place}
             if is_block(item):
                 if "branches" in item:
                     branches = [{"label": x["label"], "when": x["when"]} for x in item["branches"]]
@@ -144,15 +197,83 @@ def _canon(x: Any) -> str:
     return json.dumps(x, sort_keys=True)
 
 
-def changed_rules(old: Mapping[str, Any], new: Mapping[str, Any], flow_key: str) -> list[Rule]:
+def _renumbered(link: Mapping[str, Any], moved: Mapping[Place, Place]) -> Mapping[str, Any]:
+    """A chain link with its level where the org moves `moved` took it."""
+    a = approver(link)
+    if "department" not in a or (at := (a["department"], a["level"])) not in moved:
+        return link
+    department, level = moved[at]
+    return {**link, "approver": {**a, "department": department, "level": level}}
+
+
+def _stands_for(had: Mapping[str, Any], link: Mapping[str, Any]) -> bool:
+    """Whether an approval given on chain link `had` does for `link`: the same approver, or the
+    same or a higher level of its department (and of its region, if it names one)."""
+    a, b = approver(had), approver(link)
+    if "department" not in a or "department" not in b:
+        return dict(a) == dict(b)
+    region = b.get("region_from")
+    same = region is None or region == a.get("region_from")
+    return bool(a["department"] == b["department"] and a["level"] >= b["level"] and same)
+
+
+def _added(
+    new: Mapping[str, Any],
+    rule: Rule,
+    chain_then: Sequence[Mapping[str, Any]],
+    then: str,
+) -> Added:
+    """`rule`, an approval step that its step, with the chain `chain_then`, didn't have or had for
+    fewer people (as `then`)."""
+    task, name, chain = rule.item["id"], rule.item["name"], rule.item["approval"]["chain"]
+    i = step_ids(task, chain).index(rule.id)
+    link = chain[i]
+    same = [x for x in chain[: i + 1] if step_ids(task, [x]) == step_ids(task, [link])]
+    how = f"needed {needed(link)} people" if then else "was added"
+    asked = step_name(new, name, {**link, "mode": "one"} if then else link)
+    return Added(
+        f"finished {name} before the {asked.removeprefix(f'{name}: ')} {how}",
+        link,
+        sum(needed(x) for x in same),
+        dict(zip(step_ids(task, chain_then), chain_then, strict=True)),
+        then,
+    )
+
+
+def changed_rules(
+    old: Mapping[str, Any],
+    new: Mapping[str, Any],
+    flow_key: str,
+    moved: Mapping[Place, Place] | None = None,
+) -> list[Rule]:
     """The new release's rules that the old one has too, changed (a rule table: its DMN, which
-    is compiled from the table alone)."""
+    is compiled from the table alone), and the approval steps it adds to a step the old one has or
+    asks of more people there (`Rule.added`). `moved`: where the org moves since the old release
+    took each level: a step's id names its level, so a renumbered one has another, and an added one
+    may take an old one's."""
     was = flow_rules(old, flow_key)
-    return [
-        r
-        for key, r in flow_rules(new, flow_key).items()
-        if key in was and _canon(was[key].body) != _canon(r.body)
-    ]
+    out = []
+    for key, r in flow_rules(new, flow_key).items():
+        then, before, fewer = was.get(key), None, ""
+        if r.kind == "approval" and (step := was.get(("skip_if", r.item["id"]))):
+            before = (step.item.get("approval") or {}).get("chain", [])
+            ids = step_ids(step.id, [_renumbered(x, moved or {}) for x in before])
+            links = dict(zip(ids, zip(step_ids(step.id, before), before, strict=True), strict=True))
+            id_then, link_then = links.get(r.id, ("", None))
+            then = was.get(("approval", id_then))
+            chain = r.item["approval"]["chain"]
+            link = chain[step_ids(step.id, chain).index(r.id)]
+            if link_then is not None and needed(link) > needed(link_then):
+                fewer = id_then
+        if then is not None and not fewer:
+            if _canon(then.body) == _canon(r.body):
+                continue
+            if then.id == r.id:
+                out.append(r)
+                continue
+        if before is not None:
+            out.append(replace(r, added=_added(new, r, before, fewer)))
+    return out
 
 
 @dataclass
@@ -175,6 +296,18 @@ class Facts:
     """Stage key → its `m_<stage>` mark."""
     tables: dict[str, tuple[str, str]] = field(default_factory=dict)
     """Rule step id → (its outputs then, its outputs now)."""
+    sent: dict[str, list[Sent]] = field(default_factory=dict)
+    """Task id → its submissions, oldest first: those `done` times."""
+    beside: set[str] = field(default_factory=set)
+    """The activity ids its main process is at: a step its stage doesn't wait for (issue 507)."""
+    again: set[str] = field(default_factory=set)
+    """The stages it comes to again: it was sent back to one that leads to them."""
+    due: set[str] = field(default_factory=set)
+    """The fields the new release still asks of the case."""
+    on: int = 0
+    """The release it runs on."""
+    moves: Sequence[Plan] = ()
+    """The releases with org moves (`org_moves.since`)."""
 
     def holds(self, cond: Any) -> bool | None:
         """Whether a rule holds on the case's values now; None when it can't be read here: a
@@ -190,6 +323,13 @@ class Facts:
                 self.levels,
                 today_in(self.zone, self.now),
             )
+        except (ValidationError, ValueError, TypeError):
+            return None
+
+    def sure(self, cond: Any) -> bool | None:
+        """`holds`, but None too when a field with no value yet can turn it."""
+        try:
+            return certain(_CONDITION.validate_python(cond), self.values, self.types)
         except (ValidationError, ValueError, TypeError):
             return None
 
@@ -266,6 +406,83 @@ def _asked(yes: bool) -> str:
     return "Asked" if yes else "Not asked"
 
 
+def _step(activity: str) -> str:
+    """The step (or the decision, for what it asks first) an activity of a stage belongs to: the
+    step's own, its trigger's gate, what it asks first, and its approval steps."""
+    return tasks.step_id(re.split("#|__appr_|(?:__after$)", activity, maxsplit=1)[0])
+
+
+def _decided(rule: Rule, f: Facts) -> list[tuple[str, Sent]]:
+    """The decisions of the rule's task's approval steps on the answers as they are now: since the
+    task was last sent; in a for-each, on any item's.
+    ponytail: an approval kept over a reopened step (issue 550) reads as not given, so its site is
+    listed; read `kept_flag` if that comes up."""
+    task = rule.item["id"]
+    since = min(f.done[task]) if rule.looped else max(f.done[task])
+    keys = [k for k in f.sent if k.startswith(f"{task}__appr_")]
+    return [(k, x) for k in keys for x in f.sent[k] if x.at > since]
+
+
+def _refused(x: Sent) -> bool:
+    return x.outcome not in (None, "approve")
+
+
+def _buttons_away(step: Mapping[str, Any]) -> set[str]:
+    """The buttons of a step that lead past its approvals."""
+    return {o["id"] for o in step.get("outcomes") or [] if o.get("to")}
+
+
+def _turn_passed(rule: Rule, f: Facts, open_: set[str]) -> bool | None:
+    """Whether the case, its task done, is past approval step `rule`, which it wasn't asked: the
+    flow neither asks it still nor would have gone another way before it; None when a route that
+    may have led away can't be read. `open_`: the task's activities the case is at."""
+    task, k = rule.item["id"], rule.stage
+    if k in f.again or (k not in f.at and f.marks.get(k) is None):
+        return False  # an earlier stage runs again, and this one after it
+    if {_step(a) for a in f.at.get(k, ())} & set(rule.before):
+        return False  # sent back to before the step
+    if rule.looped:
+        return True  # some item is done, whichever the others are at
+    chain = step_ids(task, rule.item["approval"]["chain"])
+    past = {rule.id} if rule.added and rule.id in rule.added.had else set()  # as it opened then
+    if open_ - set(chain[chain.index(rule.id) + 1 :]) - past:
+        return False  # the task or an earlier link is open
+    if any(_refused(x) for _, x in _decided(rule, f)):
+        return False
+    button = f.sent[task][-1].outcome if f.sent.get(task) else None
+    routes = [r for r in rule.item.get("route") or [] if r.get("outcome") in (None, button)]
+    away = [button in _buttons_away(rule.item), *(f.holds(r["when"]) for r in routes)]
+    return False if True in away else None if None in away else True
+
+
+def _covered(rule: Rule, added: Added, f: Facts, open_: set[str]) -> bool:
+    """Whether the approvals the case has, or waits for, do for the `added` one."""
+    task, decided = rule.item["id"], _decided(rule, f)
+
+    def stands(key: str, on: int) -> bool:
+        had = added.had.get(key)
+        if had is None:  # an earlier release's: its id names the level
+            m = re.fullmatch(r"(.+)_L(\d+)(?:_\d+)?", key.removeprefix(f"{task}__appr_"))
+            if m is None:
+                return False
+            had = {"department": m[1], "level": int(m[2])}
+        return _stands_for(_renumbered(had, org_moves.since(f.moves, on)), added.link)
+
+    # at the step itself the new count holds, of the places it opened with
+    waits = [
+        int(x.get("of") or 1) if k == rule.id else needed(x)
+        for k, x in added.had.items()
+        if k in open_ and stands(k, f.on)
+    ]
+    given = [k for k, x in decided if k not in open_ and not _refused(x) and stands(k, x.on)]
+    wanted = added.needed
+    if rule.looped:  # its chain has one link: each time an item went on to it counts
+        away = _buttons_away(rule.item)
+        went_on = [x for x in f.sent.get(task, ()) if x.outcome not in away]
+        wanted *= len(went_on) - len([x for _, x in decided if _refused(x)])
+    return sum(waits) + len(given) >= wanted
+
+
 def recheck(rule: Rule, f: Facts) -> Recheck | None:
     """What the changed `rule` decided for the case, and what it would decide now; None when the
     case hasn't passed it, it would decide the same, or it can't be read here."""
@@ -278,7 +495,8 @@ def recheck(rule: Rule, f: Facts) -> Recheck | None:
     passed = mark == "done" and (not rule.nested or f.touched(set(rule.seq), k))
 
     def out(was: str, now: str) -> Recheck | None:
-        return None if was == now else Recheck(rule.kind, rule.id, k, was, now)
+        why = rule.added.why if rule.added else ""
+        return None if was == now else Recheck(rule.kind, rule.id, k, was, now, why)
 
     if rule.kind == "run_if":
         if not finished and k not in f.at:
@@ -292,16 +510,34 @@ def recheck(rule: Rule, f: Facts) -> Recheck | None:
         skip = f.decides(rule)
         return None if skip is None else out(_runs(ran), _runs(not skip))
     if rule.kind == "approval":
-        task = rule.item["id"]
-        chain = step_ids(task, rule.item["approval"]["chain"])
+        task, added = rule.item["id"], rule.added
         if task not in f.done:
             return None
-        here = {a.split("#", 1)[0] for a in f.at.get(k, ())}
-        asked = rule.id in f.done or rule.id in here
-        if not asked and ({task} | set(chain[: chain.index(rule.id)])) & here:
-            return None  # its turn hasn't come: the task or an earlier link is open
+        if added and added.then == rule.id:  # its `when` may have changed as well
+            when = added.had[rule.id].get("when")
+            if _canon(when) != _canon(rule.body) and (x := recheck(replace(rule, added=None), f)):
+                return x
+        here = (*f.at.get(k, ()), *f.beside)
+        open_ = {a.split("#", 1)[0] for a in here if _step(a) == task}
+        asked = added is None and (rule.id in open_ or rule.id in f.done)
+        passed = asked or _turn_passed(rule, f, open_)
+        if passed is False:
+            return None
         holds = f.decides(rule)
-        return None if holds is None else out(_asked(asked), _asked(holds))
+        if added is None:
+            return None if holds is None else out(_asked(asked), _asked(holds))
+        if _covered(rule, added, f, open_):
+            return None
+        was, now = _asked(False), _asked(True)
+        if added.then in open_ or added.then in f.done:
+            had = needed(added.had[added.then])
+            was, now = f"{had} approval{'s' * (had > 1)}", f"{needed(added.link)} approvals"
+        if holds is None or names(rule.body) & f.due:
+            holds = f.sure(rule.body)
+        if holds is None or holds and passed is None:
+            why = f"{added.why}, and whether it is needed can't be told yet"
+            return Recheck(rule.kind, rule.id, k, was, "Can't tell yet", why)
+        return out(was, now) if holds else None
     if rule.kind == "decision":
         branches = rule.item["branches"]
         hit = [b["label"] for b in branches if f.touched(_ids(b["steps"]), k)]
@@ -396,6 +632,7 @@ def reads_initiator(
 class CaseRecords:
     values: dict[str, Any] = field(default_factory=dict)
     done: dict[str, list[datetime]] = field(default_factory=dict)
+    sent: dict[str, list[Sent]] = field(default_factory=dict)
 
 
 async def records(conn: AsyncConnection, case_ids: list[UUID]) -> dict[UUID, CaseRecords]:
@@ -412,13 +649,16 @@ async def records(conn: AsyncConnection, case_ids: list[UUID]) -> dict[UUID, Cas
         out[r.case_id].values[r.field] = r.value
     done = await conn.execute(
         text(
-            "select case_id, task_def_key, outcome, created_at from app.submissions"
-            " where case_id = any(:ids) and status <> 'failed' order by created_at"
+            "select case_id, task_def_key, outcome, created_at, release_version"
+            " from app.submissions where case_id = any(:ids) and status <> 'failed'"
+            " order by created_at"
         ),
         {"ids": case_ids},
     )
     for r in done:
         out[r.case_id].done.setdefault(r.task_def_key, []).append(r.created_at)
+        sent = Sent(r.created_at, r.outcome, r.release_version)
+        out[r.case_id].sent.setdefault(r.task_def_key, []).append(sent)
         if r.outcome is not None:  # the latest: rows come oldest first
             out[r.case_id].values[f"{r.task_def_key}_outcome"] = r.outcome
     return out
@@ -440,6 +680,55 @@ def _outputs(rows: Iterable[Mapping[str, Any]]) -> str:
         for row in sorted(rows, key=lambda r: r.get(ROW) or 0)
     ]
     return "; ".join(given) or "No row"
+
+
+async def deadlines(
+    operaton: OperatonClient,
+    old: ReleaseRow,
+    known: Collection[str],
+    fired_on: Callable[[str], Awaitable[ReleaseRow]] | None,
+    flow_key: str,
+    code: str,
+    changed: list[Rule],
+    f: Facts,
+) -> None:
+    """Adds to `f` what a deadline did (#219) at the steps that get an approval, which leaves no
+    submission: it pressed the task's button, or refused an approval. What it did is what the
+    release it fired on says: `old`, whose process definitions are `known`, or for a case that
+    moved before, the one `fired_on` finds by the definition."""
+    from zm_api.case_controls import task_slas  # it reads modules that import this one
+
+    came = {
+        r.item["id"]: r.stage
+        for r in changed
+        if r.added and (r.stage in f.at or f.marks.get(r.stage))
+    }
+
+    def late(release: ReleaseRow) -> dict[str, Any]:
+        slas = {k: x.get("on_breach") for k, x in task_slas(release.workflow).items()}
+        return {k: x for k, x in slas.items() if x and k.split("__appr_")[0] in came}
+
+    if not came or not (fired_on or late(old)):
+        return
+    runs = {flow_key, *came.values()}  # the main process has the side steps (issue 507)
+    for run in await operaton.history_instances(code):
+        if str(run.get("processDefinitionKey", "")).rsplit("__", 1)[-1] not in runs:
+            continue
+        for b in await operaton.history_activities(run["id"], "boundaryTimer"):
+            key, breach, _ = str(b.get("activityId")).rpartition("_breach")
+            if not breach or key.split("__appr_")[0] not in came or not b.get("endTime"):
+                continue
+            definition = str(b.get("processDefinitionId"))
+            release = old if fired_on is None or definition in known else await fired_on(definition)
+            did = late(release).get(key) or {}
+            outcome = did.get("outcome") if key in came else did.get("do")
+            if outcome is None or (key not in came and outcome == "approve"):
+                continue
+            at = time_of(b["endTime"])
+            f.done[key] = sorted([*f.done.get(key, ()), at])
+            f.sent[key] = sorted(
+                [*f.sent.get(key, ()), Sent(at, outcome, release.version)], key=lambda x: x.at
+            )
 
 
 async def tables(

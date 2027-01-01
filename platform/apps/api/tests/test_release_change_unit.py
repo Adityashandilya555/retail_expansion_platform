@@ -43,6 +43,35 @@ def test_a_clean_site_moves_and_a_changed_one_stays_by_default() -> None:
     assert outcome(site("MX-2", FINANCE)) == ("stays", "changed rule: left on v3")
 
 
+def test_a_site_missing_an_approval_stays_with_the_reason() -> None:
+    """Issue 691: ten sites, four of them past the step that got an approval."""
+    why = "finished Payment details before the CFO approval was added"
+    missing = Recheck("approval", "fin_pay__appr_cfo", "finance", "Not asked", "Asked", why)
+    sites = [site(f"MX-{i}", *[missing] * (i > 6)) for i in range(1, 11)]
+    assert Counter(outcome(r)[0] for r in sites) == {"moves": 6, "stays": 4}
+    assert outcome(sites[-1]) == ("stays", f"{why}: left on v3")
+    assert outcome(site("MX-2", missing, FINANCE, ROUTE))[1] == f"{why}; changed rule: left on v3"
+    # the choices are the same: its key, or the site's own
+    key = release_change.group_key(missing)
+    assert outcome(sites[-1], {key: "keep"})[0] == "moves_keeping"
+    assert outcome(sites[-1], {}, {"MX-10": "reopen"})[0] == "moves_reopening"
+
+
+def test_an_approvals_group_is_named_as_its_step() -> None:
+    doc = v1()
+    [entry] = [
+        t
+        for f in doc["flows"]
+        for s in f["stages"]
+        for t in s.get("tasks", [])
+        if t.get("id") == "fin_ca_entry"
+    ]
+    entry["approval"] = {"chain": [{"approver": {"department": "legal", "level": 2}}]}
+    x = Recheck("approval", "fin_ca_entry__appr_legal_L2", "finance", "Not asked", "Asked")
+    named = release_change._rule_name(doc, FLOW, x)
+    assert named == "Enter CA code, KYC and amount: Legal L2 approval"
+
+
 def test_each_choice_of_its_rule_gives_its_outcome() -> None:
     key = release_change.group_key(FINANCE)
     assert key == "approval:finance:fin_ok"

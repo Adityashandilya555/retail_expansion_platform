@@ -328,6 +328,8 @@ def test_a_closing_watch_interrupts_and_ends_as_a_close_case_reject() -> None:
     assert "zm_watch_bud_high_fired" in body  # once per case
     # the same error end a reject with close_case throws: the call activity's boundary catches it
     assert 'errorRef="Error_CLOSED"' in body
+    end = '<bpmn:endEvent id="watch__bud_high-start_end" name="Closed" operaton:asyncBefore="true">'
+    assert end in body  # issue 753: on a write of variables the engine fails without it
     assert "watch__bud_high-end" not in xml and "cfo_ok" not in xml
 
 
@@ -341,6 +343,7 @@ def test_an_ending_watch_ends_the_stage_rejected() -> None:
     assert 'isInterrupting="true"' in body[0]
     assert "<bpmn:terminateEventDefinition" in body[0]
     assert "bd_result" in body[0] and "rejected" in body[0]
+    assert 'name="Rejected" operaton:asyncBefore="true"' in body[0]  # issue 753, as above
     # the stage now sets a result at all (#216's gate): a normal end reads `completed`
     assert "setVariable('bd_result', 'completed')" in xml
     assert "bd_result" not in compile(doc(watched()), "t").bpmn[BD].decode()
