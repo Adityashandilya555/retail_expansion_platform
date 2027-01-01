@@ -17,6 +17,7 @@ activity (S2-29, which carries no values); field values hide what the user's lev
 
 import asyncio
 import logging
+from collections import Counter
 from collections.abc import Collection, Container, Iterable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
@@ -737,7 +738,8 @@ async def list_cases(
     from zm_api import case_priority  # it reads this module
 
     latest = "junked_at desc, " if junked else "archived_at desc, " if archived else ""
-    inbox = await tasks.list_tasks(ctx, user_id, "mine", archived=archived)
+    # with the requests of ended sites: they make a site theirs, though they ask nothing (issue 718)
+    inbox = await tasks.list_tasks(ctx, user_id, "mine", archived=True)
     async with ctx.db.connect() as conn:
         me = await tasks.person(conn, user_id)
     # without `?status=` the list shows the newest MAX_CASES + 1: no more are looked up
@@ -878,9 +880,8 @@ async def list_cases(
             and uses_of(flow_def)
         )
     )
-    mine: dict[str, int] = {}
-    for t in inbox:
-        mine[t.case_code] = mine.get(t.case_code, 0) + 1
+    mine = Counter(t.case_code for t in inbox)
+    steps_only = Counter(t.case_code for t in inbox if t.kind == "step")
 
     out = []
     for c in picked:
@@ -895,12 +896,13 @@ async def list_cases(
             {k: v for k, v in values.get(c.id, {}).items() if k in may_see},
             names,
         )
+        now = status_now(c)
         out.append(
             CaseRow(
                 code=c.code,
                 flow=c.flow,
                 title=title(workflow, flow_def, shown) or c.code,
-                status=status_now(c),
+                status=now,
                 stages=targets.on(
                     with_pauses(
                         stage_states(
@@ -919,7 +921,7 @@ async def list_cases(
                 ),
                 fields=shown,
                 open_tasks=len(steps.get(c.code, [])),
-                my_tasks=mine.get(c.code, 0),
+                my_tasks=(mine if now in ("open", "closing") else steps_only)[c.code],
                 created_at=c.created_at,
                 release_version=c.release_version,
                 status_key=c.status_key,
@@ -1425,6 +1427,7 @@ class OpenTask:
     can_escalate: bool = False
     """The flow lets its steps be escalated by hand and the case is open (issue 248); where that
     hands the step on (issue 506), only for who may do it or may reassign it."""
+    kind: Literal["step", "missing_details"] = "step"
 
 
 @dataclass
@@ -2415,6 +2418,8 @@ async def get_case(
     paused_too = bool(archives.control(close_rules, case.flow, "archive").get("open"))
     # nothing of an archived case can be done but restore it (issue 555)
     live = put_away is None
+    if ended:  # nobody is asked for its missing details any more (issue 718)
+        mine = [t for t in mine if t.kind == "step"]
     seen = {t.id: t for t in mine}
     # the others' steps the flow's policy lets them see (issue 501); None: nobody's team
     led = await team.find(ctx, user_id, case=code)
@@ -2457,7 +2462,9 @@ async def get_case(
             and not row.on_hold
             and bool(flow_def.get("escalate_to"))
             and (note or t.id in mine_ids | takes | movable)
-            and (t.form_key or "") != f"zm:{ESCALATION_TASK}",
+            and (t.form_key or "") != f"zm:{ESCALATION_TASK}"
+            and t.kind == "step",
+            t.kind,
         )
         for t in seen.values()
     ]

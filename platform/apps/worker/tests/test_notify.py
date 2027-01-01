@@ -826,6 +826,23 @@ def test_a_mention_opens_the_case_at_its_comment() -> None:
     assert f"https://app.x.test/app/cases/{code}?comment=42" in json.loads(sent[0].content)["text"]
 
 
+def test_a_submission_that_failed_later_tells_its_sender_and_opens_the_step() -> None:
+    """Issue 739: whatever the flow's rules, in the bell and by mail."""
+    db = Db()
+    payload = {"user": CFO, "reason": "Dev has no manager set; ask your client admin"}
+    seed(db, "submission_failed", task_id="t1", payload={**payload, "name": "Confirm"})
+    cycle(db, Engine())
+    code = db.cases[0]["code"]
+    assert sorted((n["user"], n["channel"]) for n in db.notifications) == [
+        (CFO, "email"),
+        (CFO, "in_app"),
+    ]
+    assert {n["title"] for n in db.notifications} == {
+        f"Not sent: Confirm ({code}). Dev has no manager set; ask your client admin"
+    }
+    assert {n["link"] for n in db.notifications} == {f"/app/cases/{code}?tab=tasks&task=t1"}
+
+
 def test_other_events_open_the_case() -> None:
     db = Db()
     seed(db, "approved", actor=BEN, payload={"comment": 42})
@@ -853,6 +870,10 @@ def test_steps_no_one_can_take_reach_the_client_admins_in_the_bell_and_by_mail()
         ({"kind": "incident", "stage": "Legal", "cases": 1}, "Legal couldn't start"),
         ({"kind": "unsaved", "step": "Sign", "cases": 1}, "Sign: its details weren't saved"),
         ({"kind": "refused", "step": "Sign", "cases": 1}, "Sign couldn't be sent"),
+        (
+            {"kind": "unheard", "step": "Contract", "cases": 1},
+            "Contract: its case ended, but this one can't go on",
+        ),
         ({"kind": "waiting", "stage": "Fit-out"}, "Fit-out waits for someone to start it"),
     ],
 )

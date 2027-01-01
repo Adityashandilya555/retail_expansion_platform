@@ -34,6 +34,9 @@ it now."""
 STEP_REOPENED = "step_reopened"
 """A repair reopened what a step's stage started on (issue 550): `payload.of` names it, `how` is
 what became of the stage (`rework.How`), `reason` why; `user` held the step (null: nobody)."""
+NOT_SENT = "submission_failed"
+"""A saved submission turned out later not to be sendable (issue 739): `payload.user` sent it,
+`payload.reason` says why, in words for them. Their answers are the open step's draft."""
 HELP = ("help_asked", "help_answered")
 """A colleague was asked, or answered (issue 500): `payload.user` is the one to tell."""
 

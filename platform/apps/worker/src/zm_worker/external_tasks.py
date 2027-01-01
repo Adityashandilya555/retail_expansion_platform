@@ -14,7 +14,9 @@ A waiting step's child is polled, not listened for: its `case_status` is already
 events (`completed`, `closed:*`, `rejected:*`); an instance ended from outside is
 `withdrawn`. The result goes to the stage as a message; one the engine refuses (the stage
 hasn't reached its catch event yet) stays unsent in `app.case_links.notified_at`, so the table is
-the outbox. Needs PLATFORM_DATABASE_URL and SECRETS_ENCRYPTION_KEY, like the reconciler.
+the outbox. `notified_at` is also set when there is nobody to tell any more (issue 724): the stage
+is over, or its step ran again and opened a newer case. Needs PLATFORM_DATABASE_URL and
+SECRETS_ENCRYPTION_KEY, like the reconciler.
 """
 
 import asyncio
@@ -209,7 +211,15 @@ async def _record(
     task: Mapping[str, Any],
     wait: bool,
 ) -> None:
-    """`child` None: the step was at its limit; what waits for a case hears `withdrawn`."""
+    """`child` None: the step was at its limit; what waits for a case hears `withdrawn`. The step
+    run again waits for this case only: what it opened before can't end this wait (issue 724)."""
+    await conn.execute(
+        text(
+            "update app.case_links set notified_at = now() where parent_instance_id = :i"
+            " and step = :s and external_task_id <> :t and wait and notified_at is null"
+        ),
+        {"i": task["processInstanceId"], "s": step, "t": task["id"]},
+    )
     await conn.execute(
         text(
             "insert into app.case_links (parent_case_id, child_case_id, step,"
@@ -412,17 +422,24 @@ TOPICS: dict[str, Callable[[ClientContext, Mapping[str, Any]], Awaitable[str]]] 
 
 async def notify_waiting(ctx: ClientContext) -> Counter[str]:
     """Record how each linked child ended (waiting or not: the header shows it), then message
-    the stage waiting for it, for the links that wait."""
+    the stage waiting for it, for the links that wait. One Operaton refuses is counted
+    (`Needs attention` from `tasks.STUCK_AFTER`) and the others go on; with no answer the pass
+    ends, as each of them would wait for the same timeout.
+
+    shortcut: a stage whose own work outlasts the timeout holds up those after it; when that
+    happens, take the longest untried first."""
     out: Counter[str] = Counter()
     async with ctx.db.connect() as conn:
         pending = (
             (
                 await conn.execute(
                     text(
-                        "select l.id, l.step, l.wait, l.parent_instance_id, l.result,"
-                        " c.process_instance_id"
+                        "select l.id, l.step, l.wait and l.notified_at is null as wait,"
+                        " l.parent_instance_id, l.result, l.failures, c.process_instance_id,"
+                        " p.code as parent"
                         # a child deleted for good (issue 556) left its result
                         " from app.case_links l left join app.cases c on c.id = l.child_case_id"
+                        " join app.cases p on p.id = l.parent_case_id"
                         " where (l.result is null and c.deleting_at is null and c.id is not null)"
                         " or (l.result is not null and l.wait and l.notified_at is null)"
                         " order by l.id"
@@ -432,43 +449,85 @@ async def notify_waiting(ctx: ClientContext) -> Counter[str]:
             .mappings()
             .all()
         )
+    results = await _results(ctx, [k["process_instance_id"] for k in pending if not k["result"]])
+    unreceived = []
     for link in pending:
         result = link["result"]
         if result is None:
-            state = (await ctx.operaton.history_instance(link["process_instance_id"])).get("state")
-            status = None
-            if state not in (None, "ACTIVE"):
-                found = await ctx.operaton.history_variables(
-                    [link["process_instance_id"]], ["case_status"], max_results=2
-                )
-                status = next(
-                    (v.get("value") for v in found if v.get("name") == "case_status"), None
-                )
-            result = child_result(state, status)
+            result = results.get(link["process_instance_id"])
             if result is None:
                 continue
-            async with ctx.db.begin() as conn:
-                await conn.execute(
-                    text("update app.case_links set result = :r where id = :i and result is null"),
-                    {"r": result, "i": link["id"]},
-                )
+            await _note(ctx, link, "result = :r where id = :i and result is null", r=result)
             out["resulted"] += 1
         if not link["wait"]:  # nothing waits for it: the result is all there is to do
             continue
         step = link["step"]
-        sent = await ctx.operaton.correlate(
-            child_done_message(step), link["parent_instance_id"], {f"{step}_result": result}
-        )
-        if not sent:  # no receiver yet: the next pass tries again
-            out["unreceived"] += 1
-            continue
-        async with ctx.db.begin() as conn:
-            await conn.execute(
-                text("update app.case_links set notified_at = now() where id = :i"),
-                {"i": link["id"]},
+        try:
+            sent = await ctx.operaton.correlate(
+                child_done_message(step), link["parent_instance_id"], {f"{step}_result": result}
             )
-        out["notified"] += 1
+        except ApiError as e:  # `NotFound` too: a failing step can say something doesn't exist
+            if not tasks.refused(e):
+                raise
+            await _refused_to_hear(ctx, link, e)
+            out["error"] += 1
+            continue
+        if sent:
+            await _note(ctx, link, "notified_at = now() where id = :i")
+            out["notified"] += 1
+        else:
+            unreceived.append(link)
+    if not unreceived:
+        return out
+    stages = await ctx.operaton.histories([k["parent_instance_id"] for k in unreceived])
+    for link in unreceived:
+        stage = stages.get(link["parent_instance_id"])
+        if stage is None or stage.get("endTime"):  # over (issue 724): there is nobody to tell
+            await _note(ctx, link, "notified_at = now() where id = :i")
+            out["over"] += 1
+            continue
+        out["unreceived"] += 1  # no receiver yet, or on hold: the next pass tries again
+        if link["failures"]:
+            reset = "failures = 0, last_error = null, failing_since = null where id = :i"
+            await _note(ctx, link, reset)
     return out
+
+
+async def _results(ctx: ClientContext, children: list[str]) -> dict[str, str | None]:
+    """How each of these child cases ended, by its process instance (`child_result`)."""
+    states = await ctx.operaton.histories(children)
+    ended = [i for i, found in states.items() if found.get("state") not in (None, "ACTIVE")]
+    status: dict[str, str | None] = {}
+    for n in range(0, len(ended), 100):
+        for v in await ctx.operaton.history_variables(ended[n : n + 100], ["case_status"]):
+            status.setdefault(v["processInstanceId"], v.get("value"))
+    return {i: child_result(states[i].get("state"), status.get(i)) for i in ended}
+
+
+async def _note(ctx: ClientContext, link: Mapping[str, Any], what: str, **values: Any) -> None:
+    async with ctx.db.begin() as conn:
+        await conn.execute(text(f"update app.case_links set {what}"), {"i": link["id"], **values})
+
+
+async def _refused_to_hear(ctx: ClientContext, link: Mapping[str, Any], e: ApiError) -> None:
+    """The waiting case can't go on: a rule right after the wait fails, say. Logged until it is on
+    Needs attention, not every 5 seconds for as long as it lasts."""
+    why = getattr(e, "upstream_message", None) or reason(e)
+    if link["failures"] < tasks.STUCK_AFTER:
+        log.error(
+            "case %s couldn't go on after its wait at step %s: %s",
+            link["parent"],
+            link["step"],
+            why,
+            extra={"client": ctx.client.slug},
+        )
+    await _note(
+        ctx,
+        link,
+        "failures = failures + 1, last_error = :e, failing_since = coalesce(failing_since, now())"
+        " where id = :i",
+        e=why[:1000],
+    )
 
 
 # --- the pass ----------------------------------------------------------------------------------
@@ -493,8 +552,8 @@ async def run_client(ctx: ClientContext) -> Counter[str]:
 
 async def run_all() -> dict[str, Counter[str]]:
     """Client slug → counts (`started`, `ran`, `filled`, `resumed`, `sent_back`, `refused`, `retry`,
-    `resulted`, `notified`, `unreceived`, or `error`). Clients run side by side; one failing is
-    logged and doesn't stop the others."""
+    `resulted`, `notified`, `unreceived`, `over`, or `error`). Clients run side by side; one
+    failing is logged and doesn't stop the others."""
     registry = PlatformRegistry()
     resolver = Resolver(registry)
     out: dict[str, Counter[str]] = {}
