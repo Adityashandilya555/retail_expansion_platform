@@ -40,26 +40,33 @@ log = logging.getLogger("zm_worker.reminders")
 
 _CLAIM = text(
     "insert into app.sla_notices as s"
-    " (operaton_task_id, kind, user_ids, subject, tried_at, claimed_at)"
-    " values (:t, :k, cast(:who as uuid[]), :subject, :now, now())"
+    " (operaton_task_id, kind, user_ids, subject, tried_at, claimed_at, first_claimed_at)"
+    " values (:t, :k, cast(:who as uuid[]), :subject, :now, now(), now())"
     " on conflict (operaton_task_id, kind) do update set user_ids = excluded.user_ids,"
     " subject = excluded.subject, send_error = null, tried_at = excluded.tried_at,"
-    " claimed_at = excluded.claimed_at"
-    f" where s.user_ids is not null and s.claimed_at is null or s.claimed_at {invites.LAPSED}"
-    " returning 1"
+    " claimed_at = excluded.claimed_at,"
+    " first_claimed_at = coalesce(s.first_claimed_at, excluded.first_claimed_at)"
+    f" where (s.user_ids is not null and s.claimed_at is null or s.claimed_at {invites.LAPSED})"
+    f" and (s.first_claimed_at {invites.EXPIRED}) is not true returning claimed_at"
 )
+# only the claim this worker made: another may have claimed the same reminder of a moved date since
+_MINE = " where operaton_task_id = :t and kind = :k and claimed_at = :claimed"
 _SENT = text(
     "update app.sla_notices set user_ids = null, subject = null, tried_at = null,"
-    " claimed_at = null where operaton_task_id = :t and kind = :k"
+    " claimed_at = null, first_claimed_at = null" + _MINE
 )
-# `mine`: this pass claimed it; else one that was sent stays so
-_UNSENT = text(
+_BACK = text(
+    "update app.sla_notices set user_ids = cast(:who as uuid[]), send_error = :why,"
+    f" {invites.GIVE_BACK}{_MINE}"
+)
+# email isn't set up; one that was sent stays so
+_WAITS = text(
     "insert into app.sla_notices as s"
-    " (operaton_task_id, kind, user_ids, subject, send_error, tried_at)"
-    " values (:t, :k, cast(:who as uuid[]), :subject, :why, :now)"
+    " (operaton_task_id, kind, user_ids, subject, tried_at)"
+    " values (:t, :k, cast(:who as uuid[]), :subject, :now)"
     " on conflict (operaton_task_id, kind) do update set user_ids = excluded.user_ids,"
-    " subject = excluded.subject, send_error = excluded.send_error, tried_at = excluded.tried_at,"
-    " claimed_at = null where :mine or s.user_ids is not null and s.claimed_at is null"
+    " subject = excluded.subject, send_error = null, tried_at = excluded.tried_at"
+    " where s.user_ids is not null and s.claimed_at is null"
 )
 _ACTIVE = "select u.id::text, u.email from app.users u {} and u.status = 'active'"
 
@@ -337,20 +344,21 @@ async def send(
                     )
             subject = f"{head}: {task['name']}"
             left = [uid for uid, _ in who]
-            unsent = {"t": task["id"], "k": kind, "subject": subject, "now": now, "who": left}
+            notice = {"t": task["id"], "k": kind}
+            unsent = notice | {"subject": subject, "now": now, "who": left}
             if mail is None:  # nothing claimed: the email goes out once mail is configured
                 if who and invites.mails_people(ctx.client):
-                    waits = unsent | {"why": None, "mine": False}
                     async with ctx.db.begin() as conn:
-                        await conn.execute(_UNSENT, waits)
+                        await conn.execute(_WAITS, unsent)
                 continue
             async with ctx.db.begin() as conn:
                 claimed = (await conn.execute(_CLAIM, unsent)).first()
             if claimed is None:
                 continue
+            notice["claimed"] = claimed[0]
             if not invites.mails_people(ctx.client):  # issue 361: settled, so counted once
                 async with ctx.db.begin() as conn:
-                    await conn.execute(_SENT, {"t": task["id"], "k": kind})
+                    await conn.execute(_SENT, notice)
                 out["remind_suppressed"] += 1
                 continue
             # the mail service drops a key it saw within a day: a moved date is another mail
@@ -359,8 +367,9 @@ async def send(
             try:
                 for _, to in who:
                     if stopping.is_set():  # issue 707: the next worker's to send
+                        back = {"who": left, "why": None, "untaken": len(left) == len(who)}
                         async with ctx.db.begin() as conn:
-                            await conn.execute(_UNSENT, unsent | {"why": None, "mine": True})
+                            await conn.execute(_BACK, notice | back)
                         return out
                     await invites.email(
                         mail,
@@ -377,13 +386,15 @@ async def send(
                     status or type(e).__name__,
                     extra={"client": ctx.client.slug},
                 )
-                failed = unsent | {"why": invites.why(e), "mine": True}
+                # the row is everyone's: someone who got it mustn't again once the key is gone
+                untaken = invites.untaken(e) and len(left) == len(who)
+                back = {"who": left, "why": invites.why(e), "untaken": untaken}
                 async with ctx.db.begin() as conn:
-                    await conn.execute(_UNSENT, failed)
+                    await conn.execute(_BACK, notice | back)
                 out["remind_failed"] += 1
                 continue
             async with ctx.db.begin() as conn:
-                await conn.execute(_SENT, {"t": task["id"], "k": kind})
+                await conn.execute(_SENT, notice)
             out["reminded"] += 1
     await _overdue(ctx, late, out)
     async with ctx.db.begin() as conn:  # done, too late or on hold: no longer tried
@@ -391,6 +402,7 @@ async def send(
             text(
                 "delete from app.sla_notices"
                 " where user_ids is not null and claimed_at is null"
+                f" and (first_claimed_at {invites.EXPIRED}) is not true"
                 " and tried_at is distinct from :now"
             ),
             {"now": now},
@@ -398,7 +410,7 @@ async def send(
         await conn.execute(
             text(
                 "update app.sla_notices set send_error = :why"
-                f" where claimed_at {invites.EXPIRED} and send_error is distinct from :why"
+                f" where first_claimed_at {invites.EXPIRED} and send_error is distinct from :why"
             ),
             {"why": invites.GIVEN_UP},
         )

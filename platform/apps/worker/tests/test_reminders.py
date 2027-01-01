@@ -58,6 +58,7 @@ class Db:
 
     def __init__(self) -> None:
         self.claims: set[tuple[str, str]] = set()
+        self.claimed: dict[tuple[str, str], dict[str, Any]] = {}  # what each claim wrote
         self.unsent: dict[tuple[str, str], dict[str, Any]] = {}
         self.members = {"bd__L1": ["ana@x.test", "ben@x.test"]}
         self.active_user = {"u1": "ana@x.test"}
@@ -79,15 +80,19 @@ class Db:
         if "insert into app.sla_notices" in sql:
             key = (p["t"], p["k"])
             new = key not in self.claims
-            if "mine" in p:  # an unsent mail, no claim
-                if new or p["mine"]:
-                    self.claims.discard(key)
-                    self.unsent[key] = p
+            if "returning" not in sql:  # email isn't set up: no claim
+                if new:
+                    self.unsent[key] = p | {"why": None}
                 return None
             self.claims.add(key)
+            self.claimed[key] = p
             self.unsent.pop(key, None)
             return SimpleNamespace(first=lambda: (1,) if new else None)
-        if "update app.sla_notices" in sql:  # sent, or given up (test_mail_restart_integration.py)
+        if "update app.sla_notices" in sql:  # its rules: test_mail_restart_integration.py
+            if "who" in p:  # given back
+                key = (p["t"], p["k"])
+                self.claims.discard(key)
+                self.unsent[key] = self.claimed[key] | p
             return None
         if "tried_at is distinct from" in sql:
             self.unsent = {k: m for k, m in self.unsent.items() if m["now"] == p["now"]}

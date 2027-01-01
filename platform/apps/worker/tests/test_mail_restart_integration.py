@@ -96,9 +96,10 @@ class World:
             ("notifications set {} where user_id::text", self.user),
             ("sla_notices set {} where operaton_task_id", self.tag),
         ):
-            past = "claimed_at = claimed_at - make_interval(hours => %s, mins => %s)"
-            hours, minutes = by.get("hours", 0), by.get("minutes", 0)
-            self.sql(f"update app.{whose.format(past)} = %s", hours, minutes, id_)
+            by_ = "make_interval(hours => %s, mins => %s)"
+            past = f"claimed_at = claimed_at - {by_}, first_claimed_at = first_claimed_at - {by_}"
+            ago = (by.get("hours", 0), by.get("minutes", 0))
+            self.sql(f"update app.{whose.format(past)} = %s", *ago, *ago, id_)
 
     def run(self, *passes: Callable[[Any, httpx.AsyncClient], Any]) -> list[Any]:
         """Each of `passes` in a worker of its own, all at the same time."""
@@ -272,3 +273,115 @@ def test_a_reminder_claimed_23_hours_ago_is_the_owners_to_know(w: World) -> None
     for _ in range(2):
         assert w.remind() == {} and len(w.resend.posts) == 1
         assert w.unsent() == [("Due soon: Check", notify.invites.GIVEN_UP)]
+
+
+def unanswered() -> None:
+    raise httpx.ReadTimeout("no answer")  # Resend may have taken it
+
+
+@pytest.fixture(params=["mail", "remind"])
+def one(request: pytest.FixtureRequest, w: World) -> Callable[[], Counter[str]]:
+    """A pass with one mail due: a notification's, or a reminder's."""
+    if request.param == "mail":
+        w.due(1)
+    return getattr(w, request.param)
+
+
+def test_the_23_hours_count_from_the_first_try(w: World, one: Callable[[], Counter[str]]) -> None:
+    w.resend.at = {1: killed, 2: killed}
+    for _ in range(2):  # tried again 22 hours later, by a worker that dies too
+        with pytest.raises(Killed):
+            one()
+        w.later(hours=22)
+    for _ in range(2):  # 44 hours after the first try: Resend would send it again
+        assert one() == {} and len(w.resend.posts) == 2
+        assert [why for _, why in w.unsent()] == [notify.invites.GIVEN_UP]
+
+
+def test_a_mail_without_an_answer_is_tried_for_23_hours(
+    w: World, one: Callable[[], Counter[str]]
+) -> None:
+    w.resend.at = {1: unanswered, 2: refused}  # a later refusal doesn't undo the first try
+    for _ in range(2):
+        assert sum(one().values()) == 1
+        w.later(hours=12)
+    for _ in range(2):
+        assert one() == {} and len(w.resend.posts) == 2
+        assert [why for _, why in w.unsent()] == [notify.invites.GIVEN_UP]
+
+
+def test_a_refused_mail_is_tried_for_days(w: World, one: Callable[[], Counter[str]]) -> None:
+    w.resend.at = {1: refused, 2: refused}
+    for _ in range(2):
+        one()
+        w.later(hours=25)
+    assert sum(one().values()) == 1 and len(w.resend.posts) == 3 and w.unsent() == []
+
+
+def test_a_mail_given_back_untried_goes_days_later(w: World) -> None:
+    w.due(2)
+    w.resend.at[1] = zm_worker.stopping.set
+    w.mail()
+    zm_worker.stopping.clear()
+    w.later(hours=25)
+    assert w.mail() == {"emailed": 1}
+
+
+def test_a_reminder_one_person_got_is_not_sent_them_again_a_day_later(
+    w: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def two(*_: Any) -> list[tuple[str, str]]:
+        return [(w.user, w.to), (w.user, f"2{w.to}")]
+
+    monkeypatch.setattr(reminders, "people", two)
+    w.resend.at[2] = refused
+    assert w.remind() == {"remind_failed": 1}
+    w.later(hours=24)
+    assert w.remind() == {} and len(w.resend.posts) == 2
+
+
+@pytest.mark.parametrize("answer", [None, refused, zm_worker.stopping.set])
+def test_an_old_reminders_end_leaves_the_moved_dates_claim_alone(
+    w: World, monkeypatch: pytest.MonkeyPatch, answer: Callable[[], Any] | None
+) -> None:
+    async def two(*_: Any) -> list[tuple[str, str]]:
+        return [(w.user, w.to), (w.user, f"2{w.to}")]
+
+    monkeypatch.setattr(reminders, "people", two)
+    row = "select user_ids, claimed_at from app.sla_notices where operaton_task_id = %s"
+    theirs: list[tuple] = []
+
+    def moved() -> httpx.Response | None:
+        """Another worker forgets the old date's claim and claims the new date's."""
+        w.sql("delete from app.sla_notices where operaton_task_id = %s", w.tag)
+        w.sql(
+            "insert into app.sla_notices"
+            " (operaton_task_id, kind, user_ids, claimed_at, first_claimed_at)"
+            " values (%s, 'remind:14400', array[%s::uuid], now(), now())",
+            w.tag,
+            w.user,
+        )
+        theirs.extend(w.sql(row, w.tag))
+        return answer() if answer else None
+
+    w.resend.at[1] = moved
+    w.remind()
+    zm_worker.stopping.clear()
+    assert w.sql(row, w.tag) == theirs
+    w.later(minutes=11)  # that worker died
+    assert w.remind() == {"reminded": 1}
+
+
+def test_a_late_failure_leaves_another_workers_claim_alone(w: World) -> None:
+    w.due(1)
+    row = "select claimed_at, send_error from app.notifications where user_id = %s"
+
+    def reclaimed() -> httpx.Response:
+        w.sql("update app.notifications set claimed_at = now() where user_id = %s", w.user)
+        theirs.extend(w.sql(row, w.user))
+        return refused()
+
+    theirs: list[tuple] = []
+    w.resend.at[1] = reclaimed
+    w.mail()
+    assert w.sql(row, w.user) == theirs

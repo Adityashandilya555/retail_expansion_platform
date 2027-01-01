@@ -1174,13 +1174,17 @@ async def _claim(ctx: ClientContext, after: int, rehearsal: bool) -> list[dict[s
                 " from app.notifications n join app.users u on u.id = n.user_id"
                 " where n.channel = 'email' and n.sent_at is null and n.id > :after"
                 f" and (n.claimed_at is null or n.claimed_at {invites.LAPSED})"
+                f" and (n.first_claimed_at {invites.EXPIRED}) is not true"
                 " order by n.id limit :n for update of n skip locked)"
                 " update app.notifications n set"
                 " sent_at = case when held or pref = 'off' then now() end,"
                 " claimed_at = case when held or pref = 'off' then null else now() end,"
+                " first_claimed_at = case when held or pref = 'off' then n.first_claimed_at"
+                " else coalesce(n.first_claimed_at, now()) end,"
                 " suppressed_at = case when held and pref is distinct from 'off' then now() end"
                 " from due where n.id = due.id"
-                " returning n.id, n.title, n.link, due.email, due.pref, n.suppressed_at"
+                " returning n.id, n.title, n.link, due.email, due.pref, n.suppressed_at,"
+                " now() as claimed"
             ),
             {"n": CLAIM, "after": after, "rehearsal": rehearsal},
         )
@@ -1203,7 +1207,7 @@ async def mail_out(ctx: ClientContext, mail: httpx.AsyncClient | None, out: Coun
     await _write(
         ctx,
         "update app.notifications set send_error = :why where channel = 'email'"
-        f" and sent_at is null and claimed_at {invites.EXPIRED}"
+        f" and sent_at is null and first_claimed_at {invites.EXPIRED}"
         " and send_error is distinct from :why",
         why=invites.GIVEN_UP,
     )
@@ -1217,8 +1221,11 @@ async def mail_out(ctx: ClientContext, mail: httpx.AsyncClient | None, out: Coun
             if stopping.is_set():
                 await _write(
                     ctx,
-                    "update app.notifications set claimed_at = null where id = any(:ids)",
+                    f"update app.notifications set {invites.GIVE_BACK}"
+                    " where id = any(:ids) and claimed_at = :claimed",
                     ids=[r["id"] for r in rows[i:]],
+                    claimed=row["claimed"],
+                    untaken=True,
                 )
                 return
             if row["pref"] == "off":
@@ -1249,12 +1256,15 @@ async def _mail_one(ctx: ClientContext, mail: httpx.AsyncClient, row: dict[str, 
         )
         await _write(
             ctx,
-            "update app.notifications set claimed_at = null, send_error = :why where id = :id",
+            f"update app.notifications set {invites.GIVE_BACK}, send_error = :why"
+            " where id = :id and claimed_at = :claimed",
             id=row["id"],
+            claimed=row["claimed"],
             why=invites.why(e),
+            untaken=invites.untaken(e),
         )
         return False
-    await _write(  # it went, even if its case was archived meanwhile
+    await _write(  # it went, whoever claims it now and even if its case was archived meanwhile
         ctx,
         "update app.notifications set sent_at = now(), claimed_at = null, suppressed_at = null"
         " where id = :id",

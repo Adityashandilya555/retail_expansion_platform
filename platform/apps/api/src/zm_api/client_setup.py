@@ -285,7 +285,7 @@ async def _mail(conn: AsyncConnection, _page: str | None) -> dict[str, Any]:
                 " + (select count(*) from app.notifications where channel = 'email'"
                 " and sent_at is null and created_at < now() - make_interval(mins => :m)"
                 # one the worker gave up on (issue 707) doesn't say that sending fails
-                " and (claimed_at is null or claimed_at > now() - interval '23 hours'))"
+                " and (first_claimed_at < now() - interval '23 hours') is not true)"
                 " as stuck"
             ),
             {"m": EMAIL_WAIT_MIN},

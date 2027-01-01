@@ -244,7 +244,9 @@ class Db:
                     held = p["rehearsal"] or away
                     n["sent_at"] = NOW if held or off else None
                     n["suppressed_at"] = NOW if held and not off else None
-                    rows.append({**n, "email": user["email"], "pref": user["prefs"]})
+                    rows.append(
+                        {**n, "email": user["email"], "pref": user["prefs"], "claimed": NOW}
+                    )
             return R(mappings=lambda: iter(rows))
         if "update app.notifications set" in sql:
             if "id" in p:  # sent, or given back with why it wasn't
