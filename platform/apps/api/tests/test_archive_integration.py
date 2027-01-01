@@ -19,7 +19,8 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
-from sqlalchemy import text
+from sqlalchemy import event, text
+from sqlalchemy.engine import Engine
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from zm_api import (
@@ -58,6 +59,7 @@ PDF = {"accept": ["pdf"], "max_mb": 5}
 def workflow(**controls: Any) -> dict[str, Any]:
     unique, scope = controls.pop("unique", None), controls.pop("scope", "all")
     sla, beside = controls.pop("sla", None), controls.pop("beside", [])
+    others = controls.pop("others", {})  # more flows, by key, each with its `controls`
     visit = {
         "id": "visit",
         "name": "Visit",
@@ -82,12 +84,17 @@ def workflow(**controls: Any) -> dict[str, Any]:
         launch["controls"] = controls
     if unique is not None:
         launch["unique"] = [{"key": "site", "fields": ["site_name"], **unique}]
+    flows = [launch]
+    for key, own in others.items():
+        check = {"id": f"{key}_check", "name": "Check", "performer": EXEC}
+        stages = [{"key": f"{key}_checks", "tasks": [check]}]
+        flows.append({**flow(key, stages, f"{key.upper()}-{{seq:4}}"), "controls": own})
     levels = [{"n": 1, "name": "Exec"}, {"n": 2, "name": "Head", "scope": scope}]
     return with_flow_pages(
         {
             "schema_version": 9,
             "org": {"departments": [{"key": "bd", "name": "BD", "levels": levels}]},
-            "flows": [launch],
+            "flows": flows,
             "fields": {
                 "site_name": {"type": "text", "label": "Site name", "required": True},
                 "lease_start": {"type": "date", "label": "Lease start"},
@@ -863,3 +870,109 @@ def test_two_archives_at_once_do_it_once(world: World) -> None:
 
     found = asyncio.run(in_vault(world, both))
     assert {type(x) for x in found} == {type(None), Conflict}
+
+
+def lease(code: str, *saved: str) -> None:
+    """The case's saved lease starts, as JSON, oldest first; none: it was never filled."""
+    of = "case_id = (select id from app.cases where code = %s)"
+    vault_sql("qsr", f"delete from app.case_values where field = 'lease_start' and {of}", code)
+    for value in saved:
+        vault_sql(
+            "qsr",
+            "insert into app.case_values (case_id, field, value, release_version, at)"
+            " select id, 'lease_start', %s::jsonb, release_version, clock_timestamp()"
+            " from app.cases where code = %s",
+            value,
+            code,
+        )
+
+
+def test_each_archived_case_is_restored_by_its_own_rule_and_values(world: World) -> None:
+    """Issue 801: cases of several flows and releases on one page, each answered as it is alone."""
+    late = {"when": {"field": "lease_start", "op": "after", "value": "2026-06-01"}}
+    unset = {"when": {"field": "lease_start", "op": "is_empty"}}
+    named = {"when": {"field": "site_name", "op": "eq", "value": "Keep"}}
+    audit = {**OPEN, "restore": unset}
+    wanted: dict[str, bool] = {}
+
+    def put(flow_key: str, expected: bool, *saved: str, name: str = "") -> str:
+        code = world.start(flow_key, name=name or uuid.uuid4().hex)
+        lease(code, *saved)
+        wanted[code] = expected
+        return code
+
+    on, before, null, empty = '"2026-12-01"', '"2026-01-01"', "null", '""'
+    live(world, **OPEN, restore=unset, others={"audit": audit, "old": {**OPEN, "restore": named}})
+    older = put("launch", True, on)  # by the live release's rule, not the one it began with
+    put("old", True, on, name="Keep")  # its flow is dropped below: by its own release's
+    put("old", False, on)
+    bare = put("old", False)
+    for code in list(wanted)[1:]:  # a flow is dropped once none of its cases runs
+        world.submit(code, "Check")
+        assert eventually(lambda c=code: world.detail(c)["status"] == "completed")
+    live(world, **OPEN, restore=late, others={"audit": audit})
+    put("launch", True, on)
+    put("launch", False, before)
+    put("launch", False)
+    put("launch", False, null)
+    put("launch", False, empty)
+    put("launch", False, on, empty)  # cleared
+    put("launch", True, empty, on)
+    put("audit", False, on)
+    put("audit", True)
+    put("audit", True, null)
+    put("audit", True, empty)
+    put("audit", True, on, null)
+    nothing = put("audit", True)
+    for code in (bare, nothing):  # no saved value at all
+        of = "case_id = (select id from app.cases where code = %s)"
+        vault_sql("qsr", f"delete from app.case_values where {of}", code)
+    for code in wanted:
+        archive(world, code)
+    versions = dict(vault_sql("qsr", "select code, release_version from app.cases"))
+    assert versions[older] < max(versions.values())
+
+    async def alone(ctx: Any) -> dict[str, bool]:
+        """Each case's values read by themselves, as before."""
+        async with ctx.db.connect() as conn:
+            who = await archives.actor(conn, world.users["boss"])
+            theirs = await archives.reach(conn, None, lambda *_: True)
+            return {
+                code: archives.may(
+                    rules,
+                    c.flow_key,
+                    "restore",
+                    who,
+                    c.created_by,
+                    await uniques._current(conn, c.id),
+                )
+                for code, (c, rules) in theirs.items()
+            }
+
+    page = {c["code"]: c["can_restore"] for c in world.call("boss", "GET", "/app/archive")}
+    assert page == wanted
+    assert asyncio.run(in_vault(world, alone)) == wanted
+
+
+def test_the_archive_page_asks_as_often_for_many_cases_as_for_one(world: World) -> None:
+    live(world, **OPEN, restore={"when": {"field": "lease_start", "op": "is_empty"}})
+    asked: list[str] = []
+
+    def count(*args: Any) -> None:
+        asked.append(args[2])
+
+    def page(cases_: int) -> int:
+        world.call("boss", "GET", "/app/archive")  # what is read once is read
+        asked.clear()
+        assert len(world.call("boss", "GET", "/app/archive")) == cases_
+        return len(asked)
+
+    event.listen(Engine, "before_cursor_execute", count)
+    try:
+        archive(world, world.start())
+        one = page(1)
+        for _ in range(5):
+            archive(world, world.start())
+        assert one > 0 and page(6) == one
+    finally:
+        event.remove(Engine, "before_cursor_execute", count)

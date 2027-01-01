@@ -39,6 +39,7 @@ from zm_api import (
     endings,
     hooks,
     releases,
+    scope,
     start_rules,
     tasks,
     uniques,
@@ -63,7 +64,9 @@ DORMANT = timedelta(days=3000)
 out (`zm_worker.working_days`)."""
 PARKED = timedelta(hours=1)
 SWEEP = 200
-"""Cases one automatic pass archives at most."""
+"""Cases of a flow one automatic pass archives at most."""
+GIVE_UP = 3
+"""Engine errors in a row after which an automatic pass stops: the engine is away (issue 801)."""
 
 
 # --- who may (pure) ------------------------------------------------------------------------------
@@ -544,9 +547,10 @@ async def _set_job(ctx: ClientContext, job: str, due: datetime) -> None:
 
 async def sweep(ctx: ClientContext, now: datetime | None = None) -> int:
     """Archive the cases of each flow with `after_days` that ended that long ago (the worker's
-    pass); counted again from a restore, so a case brought back stays that long."""
+    pass); counted again from a restore, so a case brought back stays that long. One that fails is
+    tried again next pass and the others go on, until `GIVE_UP` fail with none archived between."""
     now = now or datetime.now(UTC)
-    done = 0
+    done = failed = 0
     async with ctx.db.connect() as conn:
         live = await releases.active_release(conn)
     if live is None:
@@ -561,12 +565,17 @@ async def sweep(ctx: ClientContext, now: datetime | None = None) -> int:
         for code in ripe[:SWEEP]:
             try:
                 await archive_case(ctx, code, f"Ended more than {days} days ago", by=None)
-                done += 1
+                done, failed = done + 1, 0
             except (Conflict, Forbidden, NotFound):
                 continue  # reopened, corrected, archived or deleted meanwhile
             except ApiError:
-                _log.exception("archive: couldn't archive a case by itself; tried again next pass")
-                return done
+                _log.exception(
+                    "archive: couldn't archive %s by itself; tried again next pass", code
+                )
+                failed += 1
+                # shortcut: GIVE_UP old cases that always fail hold up the rest, skip them if seen
+                if failed == GIVE_UP:
+                    return done
     return done
 
 
@@ -693,12 +702,21 @@ async def listed(
     out = []
     async with ctx.db.connect() as conn:
         found = await records(conn, [r.code for r in rows])
+        whens = {
+            case.id: when
+            for case, rules in (theirs[r.code] for r in rows)
+            if (when := control(rules, case.flow_key, "restore").get("when"))
+        }
+        latest = (
+            await cases._latest_values(conn, whens, scope._reads(list(whens.values())))
+            if whens
+            else {}
+        )
         for r in rows:
             (case, rules), record = theirs[r.code], found.get(r.code)
             if record is None:  # restored meanwhile
                 continue
-            rule = control(rules, r.flow, "restore")
-            values = await uniques._current(conn, case.id) if rule.get("when") else {}
+            values = latest.get(case.id, {})
             out.append(
                 ArchivedOut(
                     code=r.code,
