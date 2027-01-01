@@ -226,6 +226,7 @@ LABELS: dict[str, str] = {
     "hidden_below_level": "hidden below",
     "hit": "which rows count",
     "hold": "hold",
+    "holder": "whoever holds a step may give it away",
     "holds_stage": "its stage waits for it",
     "icon": "icon",
     "id": "key",

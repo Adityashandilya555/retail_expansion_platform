@@ -410,8 +410,8 @@ async def may_see(ctx: ClientContext, user_id: UUID, view: tasks.TaskView) -> bo
 
 @dataclass(frozen=True)
 class SavedField:
-    by: UUID
-    by_name: str
+    by: UUID | None
+    by_name: str | None
     at: datetime
     seen: int | None = None
     """What `tasks.known` said of the case's value as the form was opened, null without one
@@ -430,7 +430,7 @@ class DraftFile:
     id: UUID
     field: str
     name: str
-    uploaded_by_name: str
+    uploaded_by_name: str | None
 
 
 @dataclass(frozen=True)
@@ -471,6 +471,20 @@ def _theirs(view: tasks.TaskView, row: Row, user_id: UUID, field: str) -> bool:
 
 
 async def _shown(ctx: ClientContext, user_id: UUID, view: tasks.TaskView, row: Row) -> Shown:
+    from zm_api import holders  # it reads `reassign`, which reads this module
+
+    key, workflow = view.task["taskDefinitionKey"], view.release.workflow
+    flow = tasks._flow(workflow, view.case.flow)
+    # whoever saved it has the step, or had it: told to whoever may reassign it
+    unnamed = (
+        flow is not None
+        and holders.decided_by(workflow, flow, key, view.hidden)
+        and not await reassign.supervises(ctx, view)
+    )
+
+    def known(who: UUID | str | None) -> bool:
+        return not unnamed or str(who) == str(user_id)
+
     def theirs(field: str) -> bool:
         return _theirs(view, row, user_id, field)
 
@@ -486,7 +500,8 @@ async def _shown(ctx: ClientContext, user_id: UUID, view: tasks.TaskView, row: R
             (
                 await conn.execute(
                     text(
-                        "select f.id, f.field, f.name, u.name as by_name from app.files f"
+                        "select f.id, f.field, f.name, f.uploaded_by, u.name as by_name"
+                        " from app.files f"
                         " left join app.users u on u.id = f.uploaded_by"
                         " where f.key = any(:k) and f.version is null order by f.field, f.name"
                     ),
@@ -504,11 +519,11 @@ async def _shown(ctx: ClientContext, user_id: UUID, view: tasks.TaskView, row: R
         visible=True,
         values=values,
         saved_at=row.updated_at,
-        saved_by_name=names.get(str(row.updated_by), unknown),
+        saved_by_name=names.get(str(row.updated_by), unknown) if known(row.updated_by) else None,
         fields={
             k: SavedField(
-                UUID(s["by"]),
-                names.get(s["by"], unknown),
+                UUID(s["by"]) if known(s["by"]) else None,
+                names.get(s["by"], unknown) if known(s["by"]) else None,
                 datetime.fromisoformat(s["at"]),
                 s.get("seen"),
                 "seen" in s,
@@ -516,7 +531,14 @@ async def _shown(ctx: ClientContext, user_id: UUID, view: tasks.TaskView, row: R
             for k, s in saved.items()
         },
         files=tuple(
-            DraftFile(f.id, f.field, f.name, f.by_name or unknown) for f in files if theirs(f.field)
+            DraftFile(
+                f.id,
+                f.field,
+                f.name,
+                (f.by_name or unknown) if known(f.uploaded_by) else None,
+            )
+            for f in files
+            if theirs(f.field)
         ),
     )
 

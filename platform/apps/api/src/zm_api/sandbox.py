@@ -1431,6 +1431,8 @@ def _step_policy(
 
     stage_names = {s["key"]: s["name"] for s in stages}
     out = [f"A step that isn't one's own is {who(policy.get('by', 'level_above'))}."]
+    if policy.get("holder"):
+        out.append("Whoever holds a step may give it to others who could do it.")
     for x in policy.get("exceptions") or []:
         what = {"approvals": "approvals", "work": "work"}.get(x.get("only") or "", "steps")
         if x.get("step"):

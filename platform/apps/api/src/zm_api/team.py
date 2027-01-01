@@ -166,10 +166,12 @@ async def _judged(
     newly: set[str],
 ) -> list[Step]:
     """The steps of `found` the person may see, each with what they may do to it. A step assigned
-    from a field hidden from them (`newly`: by the active release) doesn't say who holds it, and
-    isn't theirs to reassign, as on the case page. One read of
+    from a field hidden from them (`newly`: by the active release) isn't theirs to reassign, as
+    on the case page; only whom the policy lets reassign the step is told who has it. One read of
     the releases, the holders' levels, their regions and the values the policies read, whatever
     the count."""
+    from zm_api.holders import decided_by  # `holders` there is a local name
+
     if not found:
         return []
     holders = {u for i, _, _ in found if (u := tasks._person_uuid(i.assignee)) is not None}
@@ -207,18 +209,26 @@ async def _judged(
         )
         if standing == "refused" or (standing is None and not led):
             continue
-        secret = source in newly | tasks.hidden_fields(workflow, me.levels)
+        hidden = newly | tasks.hidden_fields(workflow, me.levels)
+        secret = source in hidden
         takes = not secret and standing == "takes" and item.assignee is None
         # never offered where the claim would be refused: separation of duties
         if takes and ("__appr_" in rule[2] or approvals.kept_apart(workflow, rule[2])):
             # shortcut: one read of the case's decisions per free such step the policy gives them
             takes = me.id not in await tasks._barred(ctx, workflow, rule[2], case)
             takes = takes and me.id not in await tasks._deciders(ctx, workflow, rule[2], case)
+        supervises = reassign.may_reassign(*rule)
+        unnamed = not supervises and (
+            secret
+            or (
+                flow is not None and holder != me.id and decided_by(workflow, flow, rule[2], hidden)
+            )
+        )
         out.append(
             Step(
-                replace(item, assignee=None, assignee_name=None) if secret else item,
+                item.unnamed() if unnamed else item,
                 stage["department"] if stage else None,
-                not secret and reassign.may_reassign(*rule),
+                not secret and supervises,
                 takes,
                 standing == "takes",
             )

@@ -865,6 +865,7 @@ def title(
         "escalated": f"Escalated to you: {name} ({code})",
         "mentioned": f"You were mentioned on {code}",
         reassign.HELP_CANCELLED: f"No longer needed: {name} ({code}) changed hands",
+        notifications.NOT_TAKEN: f"Nobody has taken {name} ({code}) yet",
         notifications.NOT_SENT: f"Not sent: {name} ({code})."
         f" {(event['payload'] or {}).get('reason', '')}",
         "follow_up_due": f"Back on your list: {name} ({code})",
@@ -942,11 +943,36 @@ def _stuck(code: str, payload: Mapping[str, Any]) -> str:
     return f"{what}: {code}" + (f" and {more} more" if more > 0 else "")
 
 
+_GIVEN = text(
+    "select 1 from (select r.kind, r.to_user, exists (select 1 from app.users u"
+    # `to_group` holds people, not groups
+    " where u.id::text = any(string_to_array(r.to_group, ','))) as people,"
+    " row_number() over (order by r.at desc, r.id desc) as latest"
+    " from app.task_reassignments r"
+    " where r.case_id = :c and r.operaton_task_id = :t and r.kind <> 'claim') g"
+    " having bool_or(g.kind = 'reassign' and g.to_user is null and g.people)"
+    # not opened to its group since
+    " and bool_or(g.latest = 1 and (g.to_user is not null or g.people))"
+)
+
+
+async def _given_by_hand(ctx: ClientContext, event: Mapping[str, Any]) -> bool:
+    """Whether the new step was given to several people before this pass (issue 712), and not
+    opened to its group since: the event of that tells them, once."""
+    async with ctx.db.connect() as conn:
+        found = await conn.execute(_GIVEN, {"c": event["case_id"], "t": event["task_id"]})
+        return found.first() is not None
+
+
 async def _performer(ctx: ClientContext, event: Mapping[str, Any]) -> list[tuple[str, str]]:
     """The task's assignee, else its candidates; for an escalation, whom it escalated to; for a
     step that moved or a question, whom it happened to, and nobody else (issue 500)."""
     payload = event["payload"] or {}
     found: dict[str, str] = {}
+    # only the poll's own event has `assignee`: whoever took it meanwhile was told by hand too
+    if event["kind"] == "task_assigned" and "assignee" in payload:
+        if await _given_by_hand(ctx, event):
+            return []
 
     async def add(target: Mapping[str, Any]) -> None:
         for uid, email in await reminders.recipients_for(ctx, target):
@@ -1014,6 +1040,11 @@ async def _wanted(
         pairs = [({"user": payload["user"]}, "in_app"), ({"user": payload["user"]}, "email")]
     elif kind == reassign.HELP_CANCELLED:  # #553: the colleague whose question was withdrawn
         pairs = [({"user": payload["user"]}, "in_app")]
+    elif kind == notifications.NOT_TAKEN:  # issue 712: who gave it, else the client admins
+        to = {"user": payload["user"]}
+        if not await reminders.recipients_for(ctx, to):
+            to = {"client_admins": True}
+        pairs = [(to, "in_app"), (to, "email")]
     elif kind == notifications.STEP_REOPENED:  # issue 550: whoever has the step it touches
         pairs = [("performer", "in_app")]
     elif kind in TO_ADMINS:
@@ -1073,7 +1104,8 @@ def _link(event: Mapping[str, Any], case: Mapping[str, Any]) -> str:
         return ATTENTION
     if event["kind"] == missing_details.OPENED:  # #424: the request's own page
         return f"/app/missing-details/{(event['payload'] or {}).get('id')}"
-    if event["kind"] == notifications.NOT_SENT:  # the step itself, with their answers
+    # the step itself: with their answers, or to give it to someone else
+    if event["kind"] in (notifications.NOT_SENT, notifications.NOT_TAKEN):
         return f"/app/cases/{case['code']}?tab=tasks&task={event['task_id']}"
     comment = (event["payload"] or {}).get("comment") if event["kind"] == "mentioned" else None
     if comment is not None:  # issue 470: the case page opens its comments at this one

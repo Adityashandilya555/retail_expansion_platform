@@ -187,8 +187,8 @@ class FakeConn:
             return Result((*g[:4], done(g)) for g in self.groups if g[1] in params["ids"])
         if sql.startswith("select version, workflow -> 'org' from app.releases"):
             return Result(r for r in self.releases if r[0] <= params["v"])
-        if "from app.task_group_moves where done_at is null" in sql:
-            return Result(g[:4] for g in self.groups if not done(g))
+        if "from app.task_group_moves m" in sql:  # with the case of each task, if it is found
+            return Result((*g[:4], None) for g in self.groups if not done(g))
         return Result()
 
     def ran(self, start: str) -> list[dict[str, Any]]:
@@ -335,9 +335,10 @@ def test_a_task_an_earlier_release_has_yet_to_move_follows_the_next_move_too() -
     asyncio.run(org_moves.apply(ctx_of(engine), conn, 3, draft, live))
     planned = {p["t"]: (p["a"], p["r"]) for p in conn.ran("insert into app.task_group_moves")}
     assert planned == {"t9": (["legal__L1"], ["compliance__L1"])}
-    assert org_moves.pending_groups(["audit__L1"], [(["compliance__L1"], ["audit__L1"])]) == {
-        "compliance__L1"
-    }
+    assert org_moves.after_plan({"audit__L1"}, None, ["compliance__L1"], ["audit__L1"]) == (
+        {"compliance__L1"},
+        None,
+    )
 
 
 def test_apply_with_nowhere_to_go_is_422_and_writes_nothing() -> None:

@@ -121,7 +121,7 @@ function TaskList({ props, ui }: BlockProps) {
         ),
       sortValue: (t) => (t.due ? Date.parse(t.due) : Infinity),
     },
-    assignee: { key: "assignee", header: "Assignee", render: (t) => (t.assignee ? "Assigned" : "Unassigned") },
+    assignee: { key: "assignee", header: "Assignee", render: (t) => (t.assignee || t.held ? "Assigned" : "Unassigned") },
     priority: {
       key: "priority",
       header: "Priority",
