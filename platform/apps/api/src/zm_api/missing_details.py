@@ -243,8 +243,9 @@ async def to_open(
 async def open_requests(conn: AsyncConnection, release: ReleaseRow, found: Sequence[_New]) -> int:
     """Records `found` in the transaction that records the move, each with a
     `missing_details_opened` event for the people asked. A case's open request for a step stays as
-    it is; one that asks for the step's button alone (`ASKS`) becomes the new one, under a new id.
-    Returns how many it opened."""
+    it is, and isn't locked: whoever fills it in holds the case, which the move waits for. One that
+    asks for the step's button alone (`ASKS`) becomes the new one, under a new id. Returns how many
+    it opened."""
     if not found:
         return 0
     labels = release.workflow.get("fields", {})
@@ -263,7 +264,9 @@ async def open_requests(conn: AsyncConnection, release: ReleaseRow, found: Seque
             await conn.execute(
                 text(
                     "insert into app.missing_details (case_id, flow, step, fields, release_version)"
-                    " values (:c, :f, :s, :fields, :v)"
+                    " select :c, :f, :s, :fields, :v where not exists (select"
+                    " from app.missing_details d where d.case_id = :c and d.step = :s"
+                    " and d.status = 'open' and d.fields <> array[:s || '_outcome'])"
                     " on conflict (case_id, step) where status = 'open' do update"
                     " set id = excluded.id, fields = excluded.fields, assignee = null,"
                     " release_version = excluded.release_version, created_at = excluded.created_at"

@@ -1480,6 +1480,9 @@ async def _valued(conn: AsyncConnection, case_ids: list[UUID]) -> dict[UUID, set
     return out
 
 
+FINISHING = ("Someone is finishing a step in it", "moves in a few minutes")
+
+
 async def impact(
     ctx: ClientContext, *, from_version: int | None = None, codes: Iterable[str] | None = None
 ) -> Impact:
@@ -1504,6 +1507,8 @@ async def impact(
         counts = await tasks.case_counts(conn, [c.id for c in found], new.workflow)
         recs = await recheck.records(conn, [c.id for c in found])
         pending = await _pending_reopens(conn, [c.code for c in found])
+        finishing = await _unsaved(conn, [c.id for c in found])
+        ending = {c.code for c in found if c.id in finishing}
         org = await org_moves._move_releases(conn, new.version)
         rows = await conn.execute(
             text(
@@ -1541,12 +1546,14 @@ async def impact(
                 )
             except NotFound:  # a stage of it ended between two reads: the others still move
                 r = Running(c.code, c.flow, can_ask=new.waits)
-                r.block("later", "Someone is finishing a step in it", "moves in a few minutes")
+                r.block("later", *FINISHING)
                 return r
 
         mine = [c for c in found if c.release_version == version]
         assessed = await asyncio.gather(*map(one, mine))
         for r in assessed:
+            if r.code in ending:
+                r.block("later", *FINISHING)
             if r.code in pending:  # a later move first, and the old reopen would restart its work
                 r.block(
                     "later",
@@ -1809,17 +1816,16 @@ async def start(
 
         async def give(r: Running) -> None:
             """What the rules the move brings read: the steps it reaches resolve them."""
+            if await _unsaved(lock, [ids_of[r.code]]):
+                raise reassign.Busy  # the engine has newer values than are saved
             fresh = _new_names(old, new, r.flow)
             late = await _since(lock, new, ids_of[r.code], fresh | r.counts.keys(), begun)
-            # a step the engine took may not be saved yet: what `old` sends too is newer there
-            unsaved = await tasks.unsaved_in(lock, ids_of[r.code], "")
             for instance in r.instances:
                 # kept as it was, but for an answer that came since
                 kept = r.saved.get(instance, set()) - (fresh & late.keys())
                 sets = r.ups | {k: v for k, v in (r.counts | late).items() if k not in kept}
-                lacking = sets.keys() - fresh - r.ups.keys() if unsaved else set[str]()
                 if sets:
-                    await one_value.seed(ctx.operaton, instance, sets, lacking)
+                    await one_value.seed(ctx.operaton, instance, sets)
 
         at = ""
         try:
@@ -1834,6 +1840,8 @@ async def start(
             # wouldn't know that the engine has its case on `new` (`on_the_way`)
             at = ""
             await reassign.hold(lock, list(ids_of.values()))
+            if await _unsaved(lock, list(ids_of.values())):
+                raise reassign.Busy
             came = await _came(lock, list(ids_of.values()), begun)
             for r in running.values():
                 if ids_of[r.code] in came:
@@ -1943,16 +1951,15 @@ async def _since(
     conn: AsyncConnection, new: ReleaseRow, case_id: UUID, names: Collection[str], begun: datetime
 ) -> dict[str, Any]:
     """Those of the engine's `names` that an answer saved since `begun` gives, as `new` sends them.
-    Never a limit: a case keeps the one it started with (`_keep_groups`). Nor a field that a step
-    the engine has taken fills anew, until that is saved."""
+    Never a limit: a case keeps the one it started with (`_keep_groups`). Nor what a step gives
+    anew that the engine may have taken, until that is settled. Within the case's lock."""
     if not names:
         return {}
     rows = await conn.execute(
         text(
             "select distinct on (field) field, value from app.case_values"
             " where case_id = :c and at >= :at and field not in (select jsonb_object_keys(values)"
-            " from app.submissions where case_id = :c and (status = 'completed'"
-            " or (status = 'pending' and last_error is not null)))"
+            " from app.submissions where case_id = :c and status in ('pending', 'completed'))"
             " order by field, at desc, id desc"
         ),
         {"c": case_id, "at": begun},
@@ -1969,7 +1976,9 @@ async def _since(
             text(
                 "select distinct on (task_def_key) task_def_key, submitted_by from app.submissions"
                 " where case_id = :c and task_def_key = any(:t) and status = 'committed'"
-                " and updated_at >= :at order by task_def_key, created_at desc, id desc"
+                " and updated_at >= :at and task_def_key not in (select task_def_key"
+                " from app.submissions where case_id = :c and status in ('pending', 'completed'))"
+                " order by task_def_key, created_at desc, id desc"
             ),
             {"c": case_id, "t": steps, "at": begun},
         )
@@ -1978,6 +1987,19 @@ async def _since(
                 conn, new.workflow, {}, (r.task_def_key, r.submitted_by)
             )
     return sent
+
+
+async def _unsaved(conn: AsyncConnection, case_ids: list[UUID]) -> set[UUID]:
+    """The cases with a step the engine may have taken, its values not saved yet: none that is
+    moved, as nobody could say which of its values count. The reconciler settles it."""
+    rows = await conn.execute(
+        text(
+            "select distinct case_id from app.submissions"
+            " where case_id = any(:c) and status in ('pending', 'completed')"
+        ),
+        {"c": case_ids},
+    )
+    return set(rows.scalars())
 
 
 async def _came(conn: AsyncConnection, case_ids: list[UUID], since: datetime) -> set[UUID]:

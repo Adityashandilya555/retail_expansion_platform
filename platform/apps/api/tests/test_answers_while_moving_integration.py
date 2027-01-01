@@ -394,7 +394,7 @@ def test_a_step_whose_answer_was_unclear_reaches_the_new_rules_once_it_is_settle
     launch: Site,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The engine took it, we never heard, and the site moved before the worker looked."""
+    """Opened before the site moved, and the engine took it, but we never heard."""
     s, doc = launch, old_doc()
     doc["forms"]["check"] = form("clean", "area")
     doc["forms"]["draw"] = form("fees")
@@ -410,12 +410,14 @@ def test_a_step_whose_answer_was_unclear_reaches_the_new_rules_once_it_is_settle
             raise OperatonError("complete", None, None)
 
     monkeypatch.setattr(tasks, "_complete", complete)
+    rule = {"field": "area", "op": "gt", "value": 10}
+    once_before(monkeypatch, reassign, "moving", lambda: moved_by_the_engine(s, doc, rule))
     [task] = eventually(lambda: [v for k, v in mine(s, "lena", code).items() if k == "check"])
     submit(s, "lena", task, values={"clean": True, "area": 50})
     assert vault_sql("pilot", "select count(*) from app.case_values where field = 'area'") == [(0,)]
-    moved_by_the_engine(s, doc, {"field": "area", "op": "gt", "value": 10})
     recorded(s)
     assert as_app(s, lambda ctx: tasks.reconcile(ctx, older_than=0))["committed"] == 1
+    assert engine_has(code, "area") == {50}  # Design's stage beside it too
     do(s, "paul", "draw", code)
     builds(s, code)
 
@@ -665,3 +667,100 @@ def test_a_slow_read_of_a_move_doesnt_set_its_sites_back(launch: Site) -> None: 
     vault_sql("pilot", "update app.cases set release_version = 1")  # as if on a later one
     assert as_app(s, lambda ctx: migration.refresh(ctx, slow)).status == "done"
     assert vault_sql("pilot", "select release_version from app.cases") == [(1,)]
+
+
+UNSAVED = (
+    "insert into app.submissions (case_id, task_def_key, operaton_task_id, form_key,"
+    " release_version, values, status, submitted_by, idempotency_key) select id, 'check', 'x',"
+    " 'check', 1, '{}', %s, %s, 'x' from app.cases where code = %s"
+)
+
+
+def test_a_site_with_a_step_that_isnt_saved_moves_later_and_the_others_now(
+    launch: Site,  # noqa: F811
+) -> None:
+    """The engine has newer values than we do: nobody could say which count."""
+    s = launch
+    s.publish()
+    busy, free = checked(s), checked(s)
+    vault_sql("pilot", UNSAVED, "completed", s.users["lena"], busy)
+    dearer(s)
+    assert worker_pass(s)["release_change_moving"] == 1
+    recorded(s)
+    on = "select code, release_version from app.cases"
+    assert dict(vault_sql("pilot", on)) == {busy: 1, free: 2}
+    vault_sql("pilot", "update app.submissions set status = 'committed' where idempotency_key='x'")
+    vault_sql("pilot", "update app.release_changes set next_check_at = now()")
+    assert worker_pass(s)["release_change_moving"] == 1
+    recorded(s)
+    assert dict(vault_sql("pilot", on)) == {busy: 2, free: 2}
+
+
+@pytest.mark.parametrize("when", ["moving", "hold"])
+def test_a_step_cut_off_as_the_move_starts_holds_it_back(
+    launch: Site,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    when: str,
+) -> None:
+    s = launch
+    s.publish()
+    code = checked(s)
+    dearer(s)
+    cut_off = lambda: vault_sql("pilot", UNSAVED, "pending", s.users["lena"], code)  # noqa: E731
+    once_before(monkeypatch, reassign, when, cut_off)
+    assert worker_pass(s) == {"release_change_waiting": 1}
+    assert vault_sql("pilot", "select count(*) from app.case_migrations") == [(0,)]
+
+
+def test_details_asked_for_before_can_be_filled_in_while_another_move_is_recorded(
+    launch: Site,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    s = launch
+    s.publish()
+    code = checked(s)
+    asks = flow_doc()
+    asks["forms"]["check"] = form("clean", "permit")
+    release(s, asks)
+    [[detail]] = vault_sql("pilot", "select id from app.missing_details")
+    moved_by_the_engine(s, asks, DEAR)
+    filled: list[int] = []
+
+    def fill() -> None:
+        body = {"values": {"permit": "P-1"}}
+        path = f"/app/missing-details/{detail}"
+        filled.append(s.http.post(path, json=body, headers=s.as_user("lena")).status_code)
+
+    filling = threading.Thread(target=fill)
+
+    def meanwhile() -> None:
+        filling.start()
+        filling.join(3)
+        filled.append(0)
+
+    once_before(monkeypatch, reassign, "hold", meanwhile)
+    recorded(s)
+    filling.join()
+    assert filled == [204, 0]
+    assert code
+
+
+def test_who_did_a_step_isnt_the_one_before_while_it_is_being_saved(
+    launch: Site,  # noqa: F811
+) -> None:
+    s = launch
+    s.publish()
+    code = checked(s)
+    doc = flow_doc()
+    stage(doc, "fitout")["run_if"] = {"person": {"did": "check"}, "is": {"department": "legal"}}
+    vault_sql("pilot", UNSAVED, "completed", s.users["lena"], code)
+
+    async def since(ctx: ClientContext) -> dict[str, Any]:
+        async with ctx.db.connect() as conn:
+            [case] = (await tasks._cases_by_code(conn, [code])).values()
+            now = (await conn.execute(text("select clock_timestamp()"))).scalar_one()
+            new = SimpleNamespace(workflow=doc)
+            at = now - timedelta(hours=1)
+            return await migration._since(conn, new, case.id, {did_var("check")}, at)  # type: ignore[arg-type]
+
+    assert as_app(s, since) == {}
