@@ -1248,9 +1248,11 @@ async def _assess(
                     )
                 continue
             if a.get("activityId") not in plan.mapped:
-                point = re.sub("^hold(rule)?_", "", str(a.get("activityId")))
+                # a release from before there were waits has none to compare with
+                held = re.match("hold(?:rule)?_(.+)", str(a.get("activityId")))
+                point = held[1] if held and new.waits else ""
                 ends = point == policy.END  # all its stages are done: it finishes instead of moving
-                if ends or point != a.get("activityId") and f"call_{point}" in plan.mapped:
+                if ends or f"call_{point}" in plan.mapped:
                     out.held_at.append((instance_id, point, plan.source_id))
                     out.block(
                         "later",

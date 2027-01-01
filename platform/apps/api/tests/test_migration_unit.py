@@ -515,6 +515,27 @@ def test_a_case_at_an_unmapped_join_is_told_to_wait_for_its_other_lane() -> None
     assert assess(AtJoin(), old_doc=old_doc).problems == []  # renamed: it moves
 
 
+@pytest.mark.parametrize("point, then", [("_end", "finishes"), ("nso", "moves")])
+def test_only_a_release_that_waits_itself_lets_a_case_past_an_approval(
+    point: str, then: str
+) -> None:
+    """Issue 844: one published before there were waits has none either, and may well ask for it."""
+
+    class AtHold(LanesOperaton):
+        async def find_instances(self, query: dict[str, Any]) -> list[dict[str, Any]]:
+            return []
+
+        async def activity_instances(self, instance: str) -> dict[str, Any]:
+            return tree(act(f"hold_{point}", "intermediateConditionalCatch", "Approval"))
+
+    found = assess(AtHold(), replace(release(2), waits=True))
+    assert found.held_at == [("p1", point, f"{MAIN}:1")]
+    [(kind, says)] = found.blocks
+    assert kind == "later" and says.startswith(f"{then} once it is let on")
+    older = assess(AtHold(), replace(release(2), waits=False))
+    assert older.held_at == [] and older.problems == ["Approval isn't in v2"]
+
+
 def test_a_rule_approver_falls_back_to_its_tables_default_row() -> None:
     """#228: what a moved case's approval goes to when no rule step looked the table up."""
     import json
