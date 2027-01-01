@@ -13998,6 +13998,17 @@
             "title": "First Lines",
             "type": "array"
           },
+          "header_problem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Header Problem"
+          },
           "header_row": {
             "title": "Header Row",
             "type": "integer"
@@ -14119,7 +14130,8 @@
           "header_row",
           "first_lines",
           "tabs",
-          "tab"
+          "tab",
+          "header_problem"
         ],
         "title": "SheetOut",
         "type": "object"

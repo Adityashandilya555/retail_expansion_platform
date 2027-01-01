@@ -754,6 +754,11 @@ export function Import({ ui }: { ui: AppUi | null }) {
         <Stack gap="md">
           <Text size="sm" c="dimmed">{`${found.file_name}: ${found.total} rows.`}</Text>
           <ReadAs found={found} busy={busy} onChange={(as) => void readAs(as)} />
+          {found.header_problem && (
+            <Alert color="yellow">
+              {`The row that looked most like the headers can't be them (${found.header_problem}), so row ${found.header_row} was read. Pick the right row, or correct the sheet and upload it again.`}
+            </Alert>
+          )}
           <Columns found={found} mapping={mapping} onChange={change} />
           {missing.map((m) => (
             <Alert key={m} color="yellow">

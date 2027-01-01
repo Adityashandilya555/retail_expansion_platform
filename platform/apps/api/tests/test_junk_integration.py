@@ -1103,7 +1103,8 @@ def test_a_case_that_changed_flow_leaves_the_sheet_it_came_from(
     remove(world, code)
     assert carry_on(world, bucket) == {"deleted": 1}
     left = dict(vault_sql("qsr", "select target, sheet_rows from app.imports"))
-    assert left == {"audit": [{}], "launch": [{"ID": "S-2", "Site": "Another's"}]}
+    # nothing of the case is left but which row of the sheet it was (issue 744)
+    assert left == {"audit": [{" row": 2}], "launch": [{"ID": "S-2", "Site": "Another's"}]}
 
 
 def test_an_upload_begun_before_is_waited_for(world: World, bucket: Bucket) -> None:

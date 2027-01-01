@@ -463,6 +463,18 @@ def test_list_rows_load_once_and_undo_deactivates_them(world: World) -> None:
     assert active == 0
 
 
+def test_a_title_named_as_a_column_still_lets_the_person_pick_the_headers(world: World) -> None:
+    """PR 838 review: the first guess is the title, which a wider row below rules out."""
+    body = b"City\nTown,Grade\nPune,2\n"
+    found = upload(world, "list", "cities", "cities.csv", body)
+    assert (found["header_row"], found["headers"]) == (2, ["Town", "Grade"])
+    assert found["header_problem"] == "Row 2 has more cells than the header row"
+    assert [x["row"] for x in found["first_lines"]] == [1, 2, 3]
+    picked = upload(world, "list", "cities", "cities.csv", body, header_row=2)
+    assert (picked["header_row"], picked["header_problem"]) == (2, None)
+    upload(world, "list", "cities", "cities.csv", body, 422, header_row=1)
+
+
 def test_a_sheets_values_are_checked_as_its_form_checks_them(world: World) -> None:
     """Issue 744: a list's choices and people, percents, bounds and the sheet's own row numbers."""
     cities = b"City,Tier,Head\nPune,2,Admin\nGoa,1,nobody\n"

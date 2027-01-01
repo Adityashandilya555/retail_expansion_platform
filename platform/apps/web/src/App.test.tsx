@@ -1718,6 +1718,7 @@ const SHEET = {
   },
   created_at: "2026-12-01T00:00:00Z",
   header_row: 1,
+  header_problem: null,
   first_lines: [
     { row: 1, text: "Site ID · Site · Status" },
     { row: 2, text: "S-01 · Indiranagar · LOI signed" },
@@ -1819,6 +1820,23 @@ test("#744: the row of headers and the tab are shown, and picking another reads 
     ["x", "Sites", 3],
     ["x", "Old", undefined],
   ]);
+});
+
+test("PR 838 review: when the row like the headers can't be them, the page says why and which row was read", async () => {
+  const lines = [{ row: 1, text: "City" }, { row: 2, text: "Town · Grade" }];
+  adminApi({
+    "GET /app/admin/lists": () => json([CITIES]),
+    "GET /app/admin/imports": () => json([]),
+    "POST /app/admin/imports": () =>
+      json({ ...SHEET, first_lines: lines, header_row: 2, tabs: [], tab: null, header_problem: "Row 2 has more cells than the header row" }, 201),
+  });
+  renderAt("/app/admin/import");
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("combobox", { name: "What to import" }));
+  await user.click(await screen.findByRole("option", { name: "Sites (Store launch)", hidden: true }));
+  await user.upload(document.querySelector("input[type=file]") as HTMLInputElement, new File(["x"], "sites.csv"));
+  expect(await screen.findByRole("combobox", { name: "Row with the headers" })).toHaveProperty("value", "Row 2: Town · Grade");
+  expect(screen.getByText(/Row 2 has more cells than the header row/)).toBeDefined();
 });
 
 test("PR 379 review: while the first batch is on its way the steps stay put, so its progress and Undo show", { timeout: 20_000 }, async () => {

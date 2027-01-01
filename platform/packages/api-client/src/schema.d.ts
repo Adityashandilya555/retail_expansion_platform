@@ -10666,6 +10666,8 @@ export interface components {
             file_name: string;
             /** First Lines */
             first_lines: components["schemas"]["SheetLine"][];
+            /** Header Problem */
+            header_problem: string | null;
             /** Header Row */
             header_row: number;
             /** Headers */

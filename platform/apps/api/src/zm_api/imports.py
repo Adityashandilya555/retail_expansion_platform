@@ -70,7 +70,6 @@ from zm_api.releases import ReleaseRow
 from zm_compiler.compile import GATE_TURN, UNDOABLE, cleanup_marks, milestone_flag, step_ref
 from zm_schema import picks
 from zm_schema.conditions import rows_vars
-from zm_schema.forms import hidden_fields
 from zm_schema.missing import Placed
 from zm_schema.models import WorkflowV1, after_keys, after_step, after_triggers, gated
 from zm_schema.uniques import Rule, fingerprint, rules_for
@@ -227,6 +226,9 @@ class SheetOut(ImportOut):
     """The workbook's tabs; none for a .csv."""
     tab: str | None
     """The one read."""
+    header_problem: str | None
+    """Why the row that looked most like the headers couldn't be them, when `header_row` is
+    another one: for the person to pick one, or to correct the sheet."""
 
 
 class ImportSummary(BaseModel):
@@ -750,24 +752,24 @@ def refuse_unfit(
     """Refuse each row with a value its field's form would refuse, in the form's words (issue
     744): a bound, a length, a pattern, an answer it doesn't take. A bound that another field gives
     holds once that field has a value. Nothing is said of a field left empty, nor of one no form
-    would show with the row's values."""
-    whole = tasks.as_one_form(forms.values())
+    would show with the row's values. Each form is asked by itself: its rules read its own fields,
+    a section's too."""
     columns = {key: header for header, key in mapping.columns.items()}
+    asking = [f for f in forms.values() if columns.keys() & f["schema"].get("properties", {})]
     for p in planned:
         if p.plan.action == "skip":
             continue
-        try:
-            tasks._validate(whole, p.values, only=columns)
-        except FormInvalid as e:
-            for x in e.errors or []:
-                key = tasks._field_of({"path": x.path})
-                on = [
-                    f["schema"] for f in forms.values() if key in f["schema"].get("properties", {})
-                ]
-                if all(key in hidden_fields(schema, p.values) for schema in on):
-                    continue  # by its section's rule, which `whole` doesn't have
-                p.refuse("not_accepted", f"{columns[key]}: {x.message}")
-                p.plan.action = "refuse"
+        said: dict[str, str] = {}
+        for form in asking:
+            own = {k: v for k, v in p.values.items() if k in form["schema"]["properties"]}
+            try:
+                tasks._validate(form, own, only=columns, given=p.values)
+            except FormInvalid as e:
+                for x in e.errors or []:
+                    said.setdefault(tasks._field_of({"path": x.path}), x.message)
+        for key, message in sorted(said.items()):
+            p.refuse("not_accepted", f"{columns[key]}: {message}")
+            p.plan.action = "refuse"
 
 
 def percent_warnings(
@@ -1784,15 +1786,21 @@ def _read(name: str, content: str, tab: str | None = None) -> sheets.Lines:
     return found
 
 
-def _headed(lines: list[sheets.Line], names: Iterable[str], row: int | None) -> sheets.Sheet:
-    """`sheets.headed`; 422 saying why not."""
+def _headed(
+    lines: list[sheets.Line], names: Iterable[str], row: int | None
+) -> tuple[sheets.Sheet, str | None]:
+    """`sheets.headed`; 422 saying why not. When the row it finds can't have the headers, the first
+    that can, and why not the other: the person picks from there (PR 838 review)."""
     try:
-        sheet = sheets.headed(lines, names, row)
+        sheet, problem = sheets.headed(lines, names, row), None
     except sheets.SheetError as e:
-        raise UnprocessableContent(str(e)) from e
+        other = sheets.first_headed(lines) if row is None else None
+        if other is None:
+            raise UnprocessableContent(str(e)) from e
+        sheet, problem = other, str(e)
     if not sheet.rows:
         raise UnprocessableContent(NO_ROWS)
-    return sheet
+    return sheet, problem
 
 
 def _header_names(
@@ -1830,7 +1838,7 @@ async def upload(body: SheetIn, ctx: ClientCtx, uid: UserId) -> SheetOut:
             )
         ).scalar_one_or_none()
         names = _header_names(release, body.kind, target, targets, saved)
-        sheet = await asyncio.to_thread(_headed, found.lines, names, body.header_row)
+        sheet, problem = await asyncio.to_thread(_headed, found.lines, names, body.header_row)
         headers, rows = sheet.headers, sheet.stored()
         mapping = (
             _kept(saved, headers)
@@ -1866,6 +1874,7 @@ async def upload(body: SheetIn, ctx: ClientCtx, uid: UserId) -> SheetOut:
         ],
         tabs=found.tabs,
         tab=found.tab,
+        header_problem=problem,
     )
 
 

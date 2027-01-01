@@ -19,6 +19,7 @@ the work is openpyxl's, between two looks at the clock.
 """
 
 import codecs
+import contextlib
 import csv
 import io
 import json
@@ -210,6 +211,14 @@ def headed(lines: list[Line], names: Iterable[str] = (), row: int | None = None)
         raise SheetError(f"Row {wide} has more cells than the header row")
     rows = [dict(zip_longest(headers, cells)) for _, cells in below]
     return Sheet(headers, rows, [n for n, _ in below], header_row)
+
+
+def first_headed(lines: list[Line]) -> Sheet | None:
+    """The lines read by the first of them that can have the headers, with rows below it."""
+    for n, _ in lines[: min(HEADER_LINES, len(lines) - 1)]:
+        with contextlib.suppress(SheetError):
+            return headed(lines, row=n)
+    return None
 
 
 def _text(data: bytes) -> str:

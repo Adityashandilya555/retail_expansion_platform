@@ -878,8 +878,8 @@ MORE = {
 CHECKED = MAPPING.model_copy(update={"columns": {**MAPPING.columns, **MORE}})
 
 
-def checked(*rows: dict[str, Any]) -> list[imports.Planned]:
-    release = ui_release(workflow=checked_workflow())
+def checked(*rows: dict[str, Any], wf: dict[str, Any] | None = None) -> list[imports.Planned]:
+    release = ui_release(workflow=wf or checked_workflow())
     planned = imports.plan_cases(
         release.workflow, "store_launch", CHECKED, [*HEADERS, *MORE], list(rows), set()
     )
@@ -925,6 +925,28 @@ def test_a_value_the_form_takes_or_wouldnt_ask_for_comes_in() -> None:
     assert rows[1].values["rev_share"] == 18
 
 
+def test_a_sections_rule_says_what_the_rules_after_it_read() -> None:
+    """PR 838 review: `deposit`, hidden with its section, reads as empty, so the form asks for
+    `pan`."""
+    wf = checked_workflow()
+    wf["fields"]["pan"]["visible_if"] = {"field": "deposit", "op": "is_empty"}
+    rows = checked(
+        site(1, "Legal", Owned="yes", Deposit=500, PAN="abc"),
+        site(2, "Legal", Owned="no", Deposit=500, PAN="abc"),  # hidden: nobody is asked for it
+        wf=wf,
+    )
+    assert [p.plan.errors for p in rows] == [["PAN: Enter a PAN"], []]
+
+
+def test_a_field_on_two_forms_is_checked_by_the_one_that_shows_it_and_refused_once() -> None:
+    wf = checked_workflow()
+    first = wf["flows"][0]["start"]["form"]
+    other = next(f for k, f in wf["forms"].items() if k != first)
+    other["sections"][0]["rows"] += [[{"field": "deposit"}], [{"field": "pan"}]]
+    rows = checked(site(1, "Legal", Owned="yes", Deposit=0, PAN="abc"), wf=wf)
+    assert rows[0].plan.errors == ["Deposit: At least 1", "PAN: Enter a PAN"]
+
+
 def test_a_row_imported_before_is_skipped_whatever_the_form_says_now() -> None:
     release = ui_release(workflow=checked_workflow())
     planned = imports.plan_cases(
@@ -945,6 +967,36 @@ def test_a_whole_percent_column_under_1_is_warned_about() -> None:
     assert said.startswith("Share: every value is under 1, so 0.18 comes in as 0.18 %")
     assert said.endswith("18%")
     assert warned(0.18, 12) == warned("0.5%", "0.1 %") == warned(0, None) == warned("x") == []
+
+
+@pytest.mark.parametrize(
+    ("body", "row", "headers", "why"),
+    [
+        # a title that is a column's name, over headers the client doesn't know
+        (b"City\nTown,Grade\nPune,2\n", 2, ["Town", "Grade"], "Row 2 has more cells"),
+        # a title over as many rows as a sheet may have
+        (b"City\nTown\n" + b"Pune\n" * sheets.MAX_ROWS, 2, ["Town"], "The sheet has more than"),
+        # the headers are right and a row below is too wide: said, as it was when that was refused
+        (b"City,Tier\nPune,2\nGoa,1,x\nAgra,2\n", 3, ["Goa", "1", "x"], "Row 3 has more cells"),
+        (b"City,Tier\nPune,2\n", 1, ["City", "Tier"], None),
+    ],
+    ids=["title", "full", "wide", "fits"],
+)
+def test_a_first_guess_that_cant_be_the_headers_still_reaches_the_picker(
+    body: bytes, row: int, headers: list[str], why: str | None
+) -> None:
+    """PR 838 review."""
+    lines = sheets.lines("x.csv", body).lines
+    sheet, problem = imports._headed(lines, ["City", "Tier"], None)
+    assert (sheet.header_row, sheet.headers) == (row, headers)
+    assert problem is None if why is None else str(problem).startswith(why)
+
+
+def test_headers_no_row_can_be_or_the_person_picked_are_refused() -> None:
+    lines = sheets.lines("x.csv", b"City,Tier\nPune,2\nGoa,1,x\n").lines  # the last is too wide
+    for row in (None, 1):
+        with pytest.raises(UnprocessableContent, match="Row 3 has more cells"):
+            imports._headed(lines, ["City", "Tier"], row)
 
 
 def test_messages_and_the_problems_sheet_use_the_sheets_row_numbers() -> None:
