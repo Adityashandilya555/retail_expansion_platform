@@ -102,11 +102,12 @@ function stoppedIn(stages: StageOut[]): StageOut[] {
   const cut = begun.filter((s) => s.state === "closed");
   return cut.length > 0 ? cut : begun.sort((a, b) => Date.parse(a.started_at ?? "0") - Date.parse(b.started_at ?? "0")).slice(-1);
 }
-const endedEarly = (status: Placed["status"]) => status === "closed" || status === "withdrawn";
+/** `closing`: ended, with its clean-up still to do. */
+const endedEarly = (status: Placed["status"]) => ["closed", "closing", "withdrawn"].includes(status);
 
 /** "At Legal", of a case that ended before its end "Stopped at Legal". */
 export const placeText = (flow: NonNullable<FlowOf>, status: CaseRow["status"], at: StageOut | undefined) =>
-  !at ? "Not started" : `${["closed", "withdrawn", "rejected"].includes(status) ? "Stopped at" : "At"} ${shortName(flow, at.key)}`;
+  !at ? "Not started" : `${endedEarly(status) || status === "rejected" ? "Stopped at" : "At"} ${shortName(flow, at.key)}`;
 
 /** The stage a case is in: its open one, else the one that rejected the case (issue 552: the stages beside it closed
  * with it), else, of a case closed or withdrawn, where it stopped (`stoppedIn`), else the last one that ran (a skipped

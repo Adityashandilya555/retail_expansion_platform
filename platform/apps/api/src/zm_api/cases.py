@@ -212,12 +212,15 @@ def stage_states(
             state = "rejected" if ending.startswith("reject") else "closed"
         elif k in later:
             state = "queued"
+        # never reached, or a repair took it back (issue 731): no start of its own, also once closed
+        waits = state == "queued"
         # issue 220, or closed by a person (#526, no stage named): it won't run now
         if status in ("withdrawn", "closing", "closed") and state == "queued":
             state = "closed"
-        since = None if state == "queued" else (started or {}).get(f"m_{k}")
-        began = mine[0] if mine else time_or_none(a.get("startTime") if a else since)
-        ended = mine[1] if mine else time_or_none(a.get("endTime") if a else None)
+        since = None if waits else (started or {}).get(f"m_{k}")
+        run = None if waits else a
+        began = mine[0] if mine else time_or_none(run.get("startTime") if run else since)
+        ended = mine[1] if mine else time_or_none(run.get("endTime") if run else None)
         if mine is None and state in ("done", "rejected") and (a is None or a.get("whole")):
             # a run's own end stays: a stage that rejects the case was cut short, and `ends` has
             # only its earlier runs
@@ -864,6 +867,7 @@ async def list_cases(
     # stages come from `m_<stage>`, which the restart carries over. Only the detail merges every
     # instance's activities.
     activities = await _closed_activities(ctx, closed)
+    repaired = await _repaired(ctx, closed)
     limit = asyncio.Semaphore(CLOSED_READS)
 
     async def expand(c: tasks.Case, flow_def: Mapping[str, Any]) -> None:
@@ -913,6 +917,7 @@ async def list_cases(
                             variables,
                             activities.get(c.process_instance_id),
                             created.get(c.process_instance_id),
+                            repaired=repaired.get(c.id),
                             imported=imported.get(c.id),
                             ends=ends.get(c.id),
                         ),
@@ -1326,6 +1331,29 @@ async def _closed_activities(ctx: ClientContext, closed: list[tasks.Case]) -> di
             )
 
     return dict(await asyncio.gather(*(read(c) for c in closed)))
+
+
+async def _repaired(
+    ctx: ClientContext, closed: list[tasks.Case]
+) -> dict[UUID, dict[str, StageState]]:
+    """Each closed case's stage runs a repair took back or skipped (`repair.repaired_states`), so
+    that they don't read as cut short by the close (issue 731)."""
+    from zm_api import repair  # it reads this module
+
+    if not closed:
+        return {}
+    async with ctx.db.connect() as conn:
+        rows = await conn.execute(
+            text(
+                "select case_id, action, cancelled from app.case_repairs"
+                " where case_id = any(:ids) order by at, id"
+            ),
+            {"ids": [c.id for c in closed]},
+        )
+        found: dict[UUID, list[Any]] = {}
+        for r in rows.all():
+            found.setdefault(r.case_id, []).append(r)
+    return {case: {**repair.repaired_states(each)} for case, each in found.items()}
 
 
 @dataclass(frozen=True)

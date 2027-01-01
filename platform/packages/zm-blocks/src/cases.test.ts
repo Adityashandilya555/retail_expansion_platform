@@ -9,7 +9,7 @@ const at = (...stages: [state: string, started: string | null][]) =>
   first.stages.map((s, i) => ({ ...s, state: stages[i]?.[0], started_at: stages[i]?.[1] ?? null })) as typeof first.stages;
 const NOV = (day: number) => `2026-11-${String(day).padStart(2, "0")}T00:00:00Z`;
 
-test.each(["withdrawn", "closed"] as const)("issue 731: a %s case is where it stopped; the stages it never reached are closed too", (status) => {
+test.each(["withdrawn", "closed", "closing"] as const)("issue 731: a %s case is where it stopped; the stages it never reached are closed too", (status) => {
   const c = { status, stages: at(["done", NOV(1)], ["closed", NOV(9)], ["closed", null]) };
   expect(currentStage(c)?.key).toBe("legal");
   expect(stagesOf(c)).toEqual(["legal"]);

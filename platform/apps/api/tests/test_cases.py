@@ -423,6 +423,19 @@ def test_a_stage_a_repair_cancelled_is_not_also_closed() -> None:
     ]
 
 
+@pytest.mark.parametrize("how", ["closed", "withdrawn"])
+def test_a_stage_a_move_took_back_is_not_where_the_case_stopped(how: str) -> None:
+    """Issue 731: moved from Legal back to BD, then ended by a person: Legal wasn't running."""
+    t = "2026-10-26T10:00:00.000+0000"
+    runs = [
+        {**call("legal", t, t, canceled=True), "id": "a1"},
+        {**call("bd_loi", t, t, canceled=True), "id": "a2"},
+    ]
+    found = cases.stage_states(STAGES, {"case_status": how}, runs, repaired={"a1": "queued"})
+    assert {s.state for s in found} == {"closed"}
+    assert [s.key for s in found if s.started_at] == ["bd_loi"]
+
+
 def test_case_status() -> None:
     assert cases.case_status({}) == "open"
     assert cases.case_status({"case_status": "open"}) == "open"
