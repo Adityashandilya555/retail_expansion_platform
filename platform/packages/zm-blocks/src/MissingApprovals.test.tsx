@@ -126,7 +126,7 @@ test("the approver sees why they are asked, every entry with its answers, and wh
     "GET /app/missing-approvals/a1": () =>
       ({
         id: "a1", case_code: "MX-0001", business_code: null, flow: "store_launch", stage: "legal", step: "check_ok", name: "Agreement check: Legal L3 approval",
-        why: "The approval is new", release_version: 5, status: "open", asked: ["Legal · L3"], waits_before: ["Design"], since: AT,
+        why: "The approval is new", release_version: 5, status: "open", asked: ["Legal · L3"], chosen: false, waits_before: ["Design"], since: AT,
         entries: [entry("Ground floor", 100), entry("First floor", 90)], labels: { rent: "Rent" }, types: { rent: "number" }, units: {},
         log: [{ status: "open", at: AT, by_name: "Asha Rao", text: "Please look again" }],
         owed: "Fill in the missing details first: Permit number (asked of Legal · L1)",
@@ -139,4 +139,16 @@ test("the approver sees why they are asked, every entry with its answers, and wh
   expect(screen.getByRole("alert", { name: "Details are missing too" }).textContent).toContain("Permit number (asked of Legal · L1)");
   expect(screen.getByText(/Please look again/)).toBeDefined();
   await expectNoAxeViolations();
+});
+
+test("one entry of a list shows its own answers, which the form leaves out", async () => {
+  draw(<MissedApproval id="missing:a1" />, {
+    "GET /app/missing-approvals/a1": () =>
+      ({
+        id: "a1", case_code: "MX-0001", business_code: null, flow: "store_launch", stage: "legal", step: "check_ok", name: "Check: Legal L3 approval",
+        why: "The approval is new", release_version: 5, status: "open", asked: ["Legal · L3"], chosen: false, waits_before: [], since: AT,
+        entries: [{ label: "North shop", need: 1, by_name: "Ravi", at: AT, values: { rent: 100 } }], labels: { rent: "Rent" }, types: { rent: "number" }, units: {}, log: [], owed: null,
+      }) as never,
+  });
+  expect((await screen.findByRole("region", { name: "North shop" })).textContent).toContain("Rent: 100");
 });

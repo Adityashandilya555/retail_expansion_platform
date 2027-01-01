@@ -9615,6 +9615,11 @@
             "title": "Case Code",
             "type": "string"
           },
+          "chosen": {
+            "description": "A client admin chose them, instead of those the release names.",
+            "title": "Chosen",
+            "type": "boolean"
+          },
           "entries": {
             "items": {
               "$ref": "#/components/schemas/MissedOut"
@@ -9726,6 +9731,7 @@
           "release_version",
           "status",
           "asked",
+          "chosen",
           "waits_before",
           "since",
           "entries",

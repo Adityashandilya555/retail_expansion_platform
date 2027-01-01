@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from zm_api import migration, release_change
+from zm_api import migration, missing_approvals, release_change
 from zm_api.errors import Conflict, UnprocessableContent
 from zm_api.recheck import Recheck
 from zm_api.release_change import Change, ChangeIn, ChangePatch, sort
@@ -390,6 +390,31 @@ def test_the_acceptance_mix_moves_some_leaves_some_and_waits_for_the_rest(
     assert started[-1]["choices"] == {"MX-8": "keep", "MX-9": "keep"}
     assert run(vault) == Counter(release_change_done=1)
     assert vault.change.status == "done"  # type: ignore[union-attr]
+
+
+def test_only_a_site_that_is_to_move_is_let_past_an_approval_the_release_dropped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue 844: it waits on v1 for what v3 doesn't ask for; let on, the next pass moves it."""
+    let: list[list[str]] = []
+
+    async def let_past(ctx: Any, held: Any) -> int:
+        let.append(sorted(held))
+        return len(held)
+
+    def waiting(code: str, *rechecks: Recheck) -> migration.Running:
+        r = site(code, *rechecks, held_at=[("p1", "fitout", "d1")])
+        r.block("later", "It waits for an approval v3 doesn't ask for there")
+        return r
+
+    monkeypatch.setattr(missing_approvals, "let_past", let_past)
+    busy = waiting("MX-3")
+    busy.block("later", "KYC isn't in v3")
+    sites = {1: [waiting("MX-1"), waiting("MX-2", FINANCE), busy, later("MX-4")]}
+    impacts(monkeypatch, sites)
+    vault = Vault(change())
+    assert run(vault) == Counter(release_change_let_on=1)
+    assert let == [["MX-1"]] and not vault.backed_off  # MX-2 stays on v1, so it waits there
 
 
 def test_an_owners_redo_moves_by_the_owner_so_the_stage_is_redone(

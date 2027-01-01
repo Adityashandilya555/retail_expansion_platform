@@ -344,12 +344,12 @@ def users_of(asked: Iterable[Mapping[str, Any]]) -> set[str]:
 def placed(asked: Iterable[Entry], org: Sequence[org_moves.Plan], on: int) -> list[Entry]:
     """`asked`, each level where the org moves since took it: since release `on`, or since the one
     that was the newest when a client admin chose it (`on` of the entry)."""
-    out = []
-    for a in asked:
-        moved = org_moves.since(org, a.get("on", on))
-        place = moved.get((a.get("department"), a.get("level")))
-        out.append({**a, "department": place[0], "level": place[1]} if place else dict(a))
-    return out
+    return [_at(a, org_moves.since(org, a.get("on", on))) for a in asked]
+
+
+def _at(a: Entry, moved: Mapping[Any, Any]) -> Entry:
+    place = moved.get((a.get("department"), a.get("level")))
+    return {**a, "department": place[0], "level": place[1]} if place else dict(a)
 
 
 async def approver_now(
@@ -505,7 +505,7 @@ async def _ask(
     `again`: it was asked before, so wherever the case is now; `chosen`: of whom a client admin
     chose then, as the newest release numbers them."""
     asked = list(chosen) or await _asks(ctx, release, case.flow, r, created_by)
-    moved = {} if chosen else moved
+    later, moved = moved, {} if chosen else moved
     groups, active = held
     reach = groups_of(asked, moved) & groups or users_of(asked) & active
     home = _department(release.workflow, r.rule.stage)
@@ -518,7 +518,8 @@ async def _ask(
     if able(everyone, groups_of(asked, moved), users_of(asked)) <= out:
         to = r.rule.item["approval"].get("if_all_barred")
         if isinstance(to, Mapping):
-            asked = [*asked, {k: v for k, v in to.items() if v is not None}]
+            to = {k: v for k, v in to.items() if v is not None}
+            asked = [*asked, _at(to, later) if chosen else to]
             if able(everyone, groups_of(asked, moved), users_of(asked)) <= out:
                 return "to_choose", asked
         elif to != ALLOW:
@@ -757,7 +758,8 @@ async def to_open(
                 ahead = status == "paused" and r is not None and not r.verdict.runs
                 if r is not None and (status is None or ahead and not half):
                     continue
-                choice = _choice(rule, choices.get(case.code), changed)
+                imported = rule.item["id"] not in k.rec.done and rule.stage in k.imported
+                choice = _choice(Passed(rule, imported), choices.get(case.code), changed)
                 runs = _runs(r.verdict) if r is not None else []
                 if r is None or ahead:
                     if choice != "keep":
@@ -778,15 +780,17 @@ async def to_open(
 
 
 def _choice(
-    rule: Rule, chosen: Mapping[str, Any] | None, changed: Mapping[str, Mapping[str, Any]]
+    passed: Passed, chosen: Mapping[str, Any] | None, changed: Mapping[str, Mapping[str, Any]]
 ) -> str:
     """`ask`, `keep` or `reopen` for one approval of one case."""
-    mine = [x for x in (chosen or {}).get("rechecks", ()) if x["rule"] == rule.id]
+    rule = passed.rule.id
+    mine = [x for x in (chosen or {}).get("rechecks", ()) if x["rule"] == rule]
     if chosen is None or not mine:  # it finished the step after the choice was made
-        group = changed.get(f"approval:{rule.stage}:{rule.id}", {}).get("choice")
+        default = "keep" if passed.imported else "ask"  # as `release_change.default_choice`
+        group = changed.get(passed.key, {}).get("choice", default)
         return "keep" if group == "keep" else "ask"
     if chosen["choice"] == "ask":
-        return "ask" if rule.id in chosen.get("asks", ()) else "keep"
+        return "ask" if rule in chosen.get("asks", ()) else "keep"
     return str(chosen["choice"])
 
 
@@ -855,7 +859,8 @@ async def _put(
     said: str = "",
     **sets: Any,
 ) -> bool:
-    """Moves a request to `status` with what else changed of it; False when someone was first."""
+    """Moves a request to `status` with what else changed of it; False when someone was first. Its
+    log says what happened to it, so nothing when only its `runs` were read anew."""
     entry = {"status": status, "text": said} | ({"by": str(by)} if by else {})
     names = {"step", "release_version", "chosen"} & sets.keys()
     also = "".join(f", {k} = :{k}" for k in sorted(names))
@@ -864,8 +869,8 @@ async def _put(
     done = await conn.execute(
         text(
             f"update app.missing_approvals set status = :status, checked_at = now(){also},"
-            " log = log || jsonb_build_array(cast(:log as jsonb)"
-            " || jsonb_build_object('at', now())),"
+            " log = case when :happened then log || jsonb_build_array(cast(:log as jsonb)"
+            " || jsonb_build_object('at', now())) else log end,"
             " closed_at = case when :closed then now() end"
             " where id = :id and status = :was and closed_at is null"
         ),
@@ -874,6 +879,7 @@ async def _put(
             "was": row.status,
             "status": status,
             "log": json.dumps(entry),
+            "happened": status != row.status or by is not None,
             "closed": status in ("approved", "waived", "not_needed"),
             **params,
         },
@@ -948,6 +954,9 @@ async def settle(
                 ask = partial(_ask, ctx, release, case, reading, now, known.created_by, held, later)
                 chosen = placed(r.asked, org, r.release_version) if r.chosen else []
                 if chosen and (found := await ask(again=True, chosen=chosen))[0] == "open":
+                    # with whom it falls back to, if they may not; numbered as the newest release
+                    newest = max([release.version, *(v for v, _ in org)])
+                    sets["asked"] = [{**e, "on": newest} for e in found[1]]
                     tell[r.id] = (found[1], {})
                 else:
                     status, asked = await ask(again=any(x["status"] == "open" for x in r.log))
@@ -1035,6 +1044,30 @@ async def go_on(ctx: ClientContext, case: tasks.Case) -> int:
                 raise
             _log.error("%s can't be let on at %s: %s", case.code, p.point, e.upstream_message)
     return opened
+
+
+async def let_past(ctx: ClientContext, held: Mapping[str, Sequence[tuple[str, str, str]]]) -> int:
+    """Opens the points each case (by code) waits at, of those the release it is to move to doesn't
+    have: (process instance, point, definition). How many cases it let on. What it lacks there stays
+    asked for until it moved, so it can't finish without it."""
+    if not held:
+        return 0
+    async with ctx.db.connect() as conn:
+        found = await tasks._cases_by_code(conn, held)
+    done = 0
+    for code, points_ in held.items():
+        try:
+            async with reassign.moving(ctx, found[code].id):
+                for instance, point, definition in points_:
+                    await ctx.operaton.set_variable(instance, pass_var(point), definition)
+            done += 1
+        except (reassign.Busy, NotFound):  # someone is changing it, or it went on: the next pass
+            continue
+        except OperatonError as e:
+            if e.upstream_status is None:
+                raise
+            _log.error("%s can't be let on to move: %s", code, e.upstream_message)
+    return done
 
 
 async def after(ctx: ClientContext, case: tasks.Case, held: AsyncConnection | None = None) -> None:
@@ -1130,39 +1163,15 @@ async def finished_without(ctx: ClientContext) -> Counter[str]:
         known = {v: await _release(conn, v) for v in versions}
         cases = await tasks._cases_by_code(conn, {r.code for r in rows})
     for r in rows:
-        case, new = cases[r.code], known[r.on_version]
-        flow = next((f for f in new.workflow["flows"] if f["key"] == case.flow), None)
-        if flow is None:
-            continue
-        # ponytail: what a sub-flow's own stages lack isn't read: its marks are in its process
-        marks = {f"m_{s['key']}": s["key"] for s in flat_stages(new.workflow, flow)}
-        left = await ctx.operaton.history_variables([case.process_instance_id], list(marks))
-        now = Standing(marks={marks[v["name"]]: v["value"] for v in left}, alone=True)
-        async with ctx.db.connect() as conn:
-            mine = (await records(conn, [case.id], new.workflow))[case.id]
-            settled = await conn.execute(
-                text(
-                    "select step from app.missing_approvals where case_id = :c and closed_at"
-                    " is not null"
-                ),
-                {"c": case.id},
-            )
-            closed = set(settled.scalars())
-        lacks: set[str] = set()
-        for v in r.came_from:
-            old = known[v]
-            moved = org_moves.since([p for p in org if p[0] <= new.version], v)
-            rules = [
-                x
-                for x in _approvals(old.workflow, new.workflow, case.flow, moved)
-                if x.id not in closed
-            ]
-            found = await read(ctx, case, old, new, rules, mine, now, org)
-            lacks |= {
-                k
-                for k, x in found.items()
-                if x.verdict.state == "missing" and any(run.sure for run in x.verdict.runs)
-            }
+        case, olds = cases[r.code], {v: known[v] for v in r.came_from}
+        try:
+            lacks = await _lacked(ctx, case, olds, known[r.on_version], org)
+        except Exception as e:
+            if isinstance(e, OperatonError) and e.upstream_status is None:
+                raise  # unreachable: the next pass reads it
+            # said once: it must not keep the others from being read
+            _log.exception("%s has finished, and what it lacks can't be read", case.code)
+            lacks = set()
         if lacks:
             out["finished_without_approval"] += 1
             _log.error("%s finished without %s", case.code, ", ".join(sorted(lacks)))
@@ -1172,3 +1181,42 @@ async def finished_without(ctx: ClientContext) -> Counter[str]:
                 {"c": case.id},
             )
     return out
+
+
+async def _lacked(
+    ctx: ClientContext,
+    case: tasks.Case,
+    olds: Mapping[int, ReleaseRow],
+    new: ReleaseRow,
+    org: Sequence[org_moves.Plan],
+) -> set[str]:
+    """The approval steps of `new` that a case which came there from `olds` has ended without."""
+    flow = next((f for f in new.workflow["flows"] if f["key"] == case.flow), None)
+    if flow is None:
+        return set()
+    # ponytail: what a sub-flow's own stages lack isn't read: its marks are in its process
+    marks = {f"m_{s['key']}": s["key"] for s in flat_stages(new.workflow, flow)}
+    left = await ctx.operaton.history_variables([case.process_instance_id], list(marks))
+    now = Standing(marks={marks[v["name"]]: v["value"] for v in left}, alone=True)
+    async with ctx.db.connect() as conn:
+        mine = (await records(conn, [case.id], new.workflow))[case.id]
+        settled = await conn.execute(
+            text(
+                "select step from app.missing_approvals"
+                " where case_id = :c and closed_at is not null"
+            ),
+            {"c": case.id},
+        )
+        closed = set(settled.scalars())
+    lacks: set[str] = set()
+    for v, old in olds.items():
+        moved = org_moves.since([p for p in org if p[0] <= new.version], v)
+        every = _approvals(old.workflow, new.workflow, case.flow, moved)
+        rules = [x for x in every if x.id not in closed]
+        found = await read(ctx, case, old, new, rules, mine, now, org)
+        lacks |= {
+            k
+            for k, x in found.items()
+            if x.verdict.state == "missing" and any(run.sure for run in x.verdict.runs)
+        }
+    return lacks

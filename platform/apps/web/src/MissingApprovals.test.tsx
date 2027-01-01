@@ -16,7 +16,7 @@ const listed = (n: number, over: Record<string, unknown> = {}, request: Record<s
   ...over,
   request: {
     id: `a${n}`, case_code: `MX-000${n}`, business_code: null, flow: "launch", stage: "legal", step: "check_ok", name: NAME, why: "The approval is new", release_version: 5,
-    status: "to_choose", asked: ["Legal · L3"], waits_before: ["Fit-out"], since: "2026-12-30T09:00:00Z", entries: [], labels: {}, types: {}, units: {}, log: [], owed: null, ...request,
+    status: "to_choose", asked: ["Legal · L3"], chosen: false, waits_before: ["Fit-out"], since: "2026-12-30T09:00:00Z", entries: [], labels: {}, types: {}, units: {}, log: [], owed: null, ...request,
   },
 });
 
@@ -124,4 +124,19 @@ test("nothing to do says so, and nothing ticked can't be sent", async () => {
   await user.click(await screen.findByRole("button", { name: /Agreement check/ }));
   await user.click(screen.getByRole("checkbox", { name: "MX-0001" }));
   for (const name of ["Ask Legal · L3", `Ask another level or person: ${NAME}`, `Go on without it: ${NAME}`]) expect((screen.getByRole("button", { name }) as HTMLButtonElement).disabled).toBe(true);
+});
+
+test("the button doesn't name someone a client admin chose: it asks whom the release names", async () => {
+  const { user } = draw([listed(1, { cause: "refused" }, { status: "refused", asked: ["Priya"], chosen: true })]);
+  await user.click(await screen.findByRole("button", { name: /Agreement check/ }));
+  expect(screen.queryByRole("button", { name: "Ask Priya" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Ask whom the release names" })).toBeDefined();
+});
+
+test("more sites than the API takes at once go in several calls", async () => {
+  const { sent, user } = draw(Array.from({ length: 150 }, (_, i) => listed(i)));
+  await user.click(await screen.findByRole("button", { name: /Agreement check/ }));
+  await user.click(screen.getByRole("button", { name: "Ask Legal · L3" }));
+  await waitFor(() => expect(sent.map((s) => (s.body as { ids: string[] }).ids.length)).toEqual([100, 50]));
+  expect(screen.queryByRole("alert", { name: "Not done" })).toBeNull();
 });

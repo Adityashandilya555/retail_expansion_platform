@@ -685,6 +685,8 @@ class MissingApprovalOut(_Model):
     `not_needed`."""
     asked: list[str]
     """Whom it is asked of, in words; those the release names while nobody was chosen."""
+    chosen: bool
+    """A client admin chose them, instead of those the release names."""
     waits_before: list[str]
     """The stages the site can't start without it; it can't end without it either."""
     since: datetime
@@ -760,13 +762,32 @@ def _stages(found: Found) -> list[dict[str, Any]]:
     return list(flow["stages"]) if flow else []
 
 
+def _places(found: Found) -> dict[str, tuple[str, list[str], list[dict[str, Any]]]]:
+    """What a waiting point can be before, by its key: the name, the stages that lead to it, and the
+    stages it opens. It is a stage, or a use of a sub-flow, which opens with its first stages."""
+    stages = _stages(found)
+    flow = next((f for f in found.release.workflow["flows"] if f["key"] == found.row.flow), None)
+
+    def leads(entry: Mapping[str, Any]) -> list[str]:
+        keys = after_keys(entry.get("after", []))
+        return [x for k in keys for x in [s["key"] for s in stages if s["via"] == k] or [k]]
+
+    out = {s["key"]: (s["name"], leads(s), [s]) for s in stages}
+    for use in flow["stages"] if flow else []:
+        inner = [s for s in stages if s["via"] == use["key"]]
+        if inner:
+            first = [s for s in inner if not s.get("after")]
+            out[use["key"]] = (inner[0]["via_name"], leads(use), first)
+    return out
+
+
 def _waits_before(found: Found) -> list[StageWaitsOut]:
     """The stages that wait for it, by the release the case runs on."""
     need = {p for p, steps in _points(found).items() if found.step in steps}
     return [
-        StageWaitsOut(stage=s["key"], name=s["name"], after=after_keys(s.get("after", [])))
-        for s in _stages(found)
-        if s["key"] in need
+        StageWaitsOut(stage=k, name=name, after=after)
+        for k, (name, after, _) in _places(found).items()
+        if k in need
     ]
 
 
@@ -808,6 +829,10 @@ async def _out(
     for f in found:
         defs = f.release.workflow.get("fields", {})
         shows = f.release.forms[f.step]["schema"].get("x-zm-show", [])
+        if tasks.for_each_field(f.release.workflow, f.step):
+            # its form leaves the entry's own answers out: it can't tell whose they are
+            own = f.release.forms.get(f.rule.item["id"], {}).get("schema", {}).get("properties", {})
+            shows = [*shows, *(k for k in own if not defs.get(k, {}).get("hidden"))]
         for run in f.row.runs:
             values = sent[run["submission"]].values if run["submission"] in sent else {}
             kept = {
@@ -849,6 +874,7 @@ async def _out(
                 release_version=r.release_version,
                 status=r.status,
                 asked=_asked_words(f, names),
+                chosen=r.chosen,
                 waits_before=[b.name for b in _waits_before(f)],
                 since=r.opened_at,
                 entries=entries,
@@ -933,7 +959,7 @@ async def of_case(ctx: ClientContext, user_id: UUID, code: str) -> list[CaseAppr
     out = []
     for f in sorted(found, key=lambda f: f.row.closed_at is not None):
         need = {p for p, steps in _points(f).items() if f.step in steps}
-        stages = {s["key"]: s["name"] for s in _stages(f)}
+        places = _places(f)
         last = f.row.log[-1]
         out.append(
             CaseApprovalOut(
@@ -943,7 +969,7 @@ async def of_case(ctx: ClientContext, user_id: UUID, code: str) -> list[CaseAppr
                 asked=_asked_words(f, names),
                 since=last["at"],
                 waits_before=_waits_before(f),
-                waiting=[stages.get(p, FINISH) for p in sorted(stands & need)]
+                waiting=[places[p][0] if p in places else FINISH for p in sorted(stands & need)]
                 if f.row.status in HOLDS
                 else [],
                 by_name=names.get(last["by"], tasks.UNKNOWN_PERSON) if last.get("by") else None,
@@ -997,24 +1023,25 @@ async def waiting(ctx: ClientContext, user_id: UUID) -> list[WaitingStepOut]:
     for f in found:
         need = {p for p, steps in _points(f).items() if f.step in steps}
         mine = known[f.row.case_id]
-        for s in _stages(f):
-            if s["key"] not in need & stands[f.row.code]:
+        for key, (place, _, opens) in _places(f).items():
+            if key not in need & stands[f.row.code]:
                 continue
             said = [] if f.row.status == "to_choose" else _asked_words(f, names)
-            if card := out.get((f.row.code, s["key"])):
+            if card := out.get((f.row.code, key)):
                 card.needs.append(missing_approvals.title(f.release.workflow, f.rule))
                 card.asked.extend(x for x in said if x not in card.asked)
                 continue
-            for step in _first_steps(tasks.stage_steps(s)):
+            first = {t: s for s in opens for t in _first_steps(tasks.stage_steps(s))}
+            for step, s in first.items():
                 who = missing_details.asked(
                     f.release.workflow, f.row.flow, step, mine.rec.values, mine.created_by, None
                 )
                 if not (who.groups & me.groups or str(user_id) in who.users):
                     continue
-                out[f.row.code, s["key"]] = WaitingStepOut(
+                out[f.row.code, key] = WaitingStepOut(
                     case_code=f.row.code,
                     flow=f.row.flow,
-                    stage=s["name"],
+                    stage=place,
                     step=next(t["name"] for t in tasks_in(s["tasks"]) if t["id"] == step),
                     needs=[missing_approvals.title(f.release.workflow, f.rule)],
                     asked=said,

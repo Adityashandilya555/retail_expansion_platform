@@ -20,7 +20,7 @@ moved nothing; once none is left the change is `done`. A publish of another rele
 import json
 from collections import Counter
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
@@ -31,7 +31,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import cases, migration, releases, tasks
+from zm_api import cases, migration, missing_approvals, releases, tasks
 from zm_api.context import ClientContext, ClientCtx, OwnerCtx, client_context, owner_router
 from zm_api.drafts import OwnedClient
 from zm_api.errors import Conflict, NotFound, UnprocessableContent
@@ -301,6 +301,7 @@ async def carry_out(ctx: ClientContext) -> Counter[str]:
         return Counter()
     counts: Counter[str] = Counter()
     batch: tuple[int, list[tuple[Running, Sorted]]] | None = None
+    held: list[Running] = []
     for group in found.releases:  # oldest first
         here = [
             (r, sort(r, group.version, change.group_choices, change.site_choices))
@@ -308,6 +309,12 @@ async def carry_out(ctx: ClientContext) -> Counter[str]:
         ]
         counts.update(s.outcome for _, s in here)
         movers = [(r, s) for r, s in here if s.outcome.startswith("moves")]
+        for r, _ in here:
+            # only the waiting keeps it, and it is to move: it goes on, and the next pass moves it
+            free = replace(r, problems=[], blocks=[])
+            goes = sort(free, group.version, change.group_choices, change.site_choices)
+            if r.held_at and len(r.blocks) == 1 and goes.outcome.startswith("moves"):
+                held.append(r)
         if movers and batch is None:
             batch = (group.version, movers)
     async with ctx.db.begin() as conn:
@@ -318,6 +325,7 @@ async def carry_out(ctx: ClientContext) -> Counter[str]:
             ),
             {"c": json.dumps(dict(counts)), "id": change.id},
         )
+    let_on = await missing_approvals.let_past(ctx, {r.code: r.held_at for r in held})
     if batch is not None:
         version, movers = batch
         choices: dict[str, migration.Choice] = {
@@ -337,6 +345,8 @@ async def carry_out(ctx: ClientContext) -> Counter[str]:
         except Conflict:  # a site changed, or a move started, in between: the next pass sorts again
             return Counter(release_change_waiting=1)
         return Counter(release_change_moving=move.cases)
+    if let_on:  # the next pass moves them
+        return Counter(release_change_let_on=let_on)
     if counts["later"]:
         async with ctx.db.begin() as conn:
             await conn.execute(

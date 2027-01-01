@@ -360,14 +360,16 @@ def test_each_entry_of_a_list_is_shown_and_approved_at_once(launch: Site) -> Non
     draft(doc)
     s.publish()
     code = started(s, "north", "south")
-    for _ in range(2):
-        do(s, "lena", "check", code, values={"clean": True})
+    for clean in (True, False):
+        do(s, "lena", "check", code, values={"clean": clean})
     assert eventually(lambda: "check" not in mine(s, "lena", code))
     release(s, approved(doc, NEEDED))
     assert [len(r["runs"]) for r in requests()] == [2]  # one request, with both
     post(s, "ask", ids=[id_of(code)])
     page = s.http.get(f"/app/missing-approvals/{id_of(code)}", headers=s.as_user("lara"))
-    assert sorted(e["label"] for e in page.json()["entries"]) == ["North shop", "South shop"]
+    entries = page.json()["entries"]
+    assert sorted(e["label"] for e in entries) == ["North shop", "South shop"]
+    assert sorted(e["values"]["clean"] for e in entries) == [False, True]  # each its own answers
     do(s, "lara", "?", code, outcome="approve")
     assert [r["status"] for r in requests()] == ["approved"]
     sql = "select count(*) from app.submissions where task_def_key = %s"
@@ -614,3 +616,170 @@ def test_a_deadline_or_a_repair_brings_the_site_to_the_same_wait(launch: Site) -
         do(s, "lara", "?", code, outcome="approve")
         do(s, "paul", "build", code)
         assert eventually(lambda c=code: status(c) == "completed"), code
+
+
+def asked_again(s: Site, code: str, **row: Any) -> None:
+    """The site's request, as a step back to its work and the work done again leaves it."""
+    sets = ", ".join(f"{k} = %s" for k in row)
+    values = [json.dumps(v) if isinstance(v, list) else v for v in row.values()]
+    vault_sql(
+        "pilot", f"update app.missing_approvals set {sets} where id = %s", *values, id_of(code)
+    )
+    vault_sql("pilot", "update app.missing_approvals set checked_at = now() - interval '1 day'")
+    sweep(s)
+
+
+def test_two_people_complete_it_for_a_step_done_before_the_import(launch: Site) -> None:
+    s = launch
+    s.publish()
+    code = checked(s)
+    case = "(select id from app.cases where code = %s)"
+    vault_sql(
+        "pilot",
+        f"insert into app.case_stage_imports (case_id, stage) values ({case}, 'legal')",
+        code,
+    )
+    vault_sql(
+        "pilot",
+        f"delete from app.submissions where task_def_key = 'check' and case_id = {case}",
+        code,
+    )
+    release(
+        s,
+        approved(flow_doc(), NEEDED | {"mode": "all", "of": 2}),
+        changed={f"approval:legal:{CHECK}:imported": "ask"},
+    )
+    post(s, "ask", ids=[id_of(code)])
+    do(s, "lara", "?", code, outcome="approve")
+    assert [r["status"] for r in requests()] == ["open"]
+    do(s, "lars", "?", code, outcome="approve")
+    assert [r["status"] for r in requests()] == ["approved"]
+
+
+def test_a_newer_release_that_doesnt_ask_for_it_takes_a_waiting_site_on(launch: Site) -> None:
+    s = launch
+    s.publish()
+    code = checked(s)
+    other = checked(s)
+    release(s, approved(flow_doc(), NEEDED))
+    do(s, "paul", "draw", code)
+    assert eventually(lambda: "hold_fitout" in stands_at(code))
+    later = flow_doc()
+    later["fields"]["rent"]["label"] = "Monthly rent"
+    release(s, later)
+    assert vault_sql("pilot", "select distinct release_version from app.cases") == [(3,)]
+    sweep(s)
+    assert {r["status"] for r in requests()} == {"not_needed"}
+    do(s, "paul", "build", code)
+    assert eventually(lambda: status(code) == "completed")
+    do(s, "paul", "draw", other)
+    do(s, "paul", "build", other)
+
+
+def test_a_site_waits_before_a_sub_flow_and_says_so(launch: Site) -> None:
+    s = launch
+    doc = flow_doc()
+    doc["subflows"] = {
+        "permits": {
+            "name": "Permits",
+            "stages": [
+                {
+                    "key": "apply",
+                    "name": "Apply",
+                    "department": "projects",
+                    "tasks": [step("file", who("projects"))],
+                }
+            ],
+        }
+    }
+    stage(doc, "fitout")["after"] = ["papers"]
+    flow = doc["flows"][0]
+    flow["stages"].insert(3, {"use": "permits", "key": "papers", "after": ["legal", "design"]})
+    draft(doc)
+    s.publish()
+    code = checked(s)
+    release(s, approved(doc, {"needed_by": ["papers"]}))
+    do(s, "paul", "draw", code)
+    assert eventually(lambda: "hold_papers" in stands_at(code))
+    [mark] = shown(s, "paul", code)
+    assert mark["waiting"] == ["Permits"]
+    assert mark["waits_before"] == [
+        {"stage": "papers", "name": "Permits", "after": ["legal", "design"]}
+    ]
+    [card] = locked(s, "paul")
+    assert (card["stage"], card["step"]) == ("Permits", "File")
+    post(s, "ask", ids=[id_of(code)])
+    do(s, "lara", "?", code, outcome="approve")
+    do(s, "paul", "file", code)
+    do(s, "paul", "build", code)
+    assert eventually(lambda: status(code) == "completed")
+
+
+def test_a_refusal_keeps_its_reason_when_only_the_entries_change(launch: Site) -> None:
+    s = launch
+    s.publish()
+    code = checked(s)
+    release(s, approved(flow_doc(), NEEDED))
+    post(s, "ask", ids=[id_of(code)])
+    do(s, "lara", "?", code, outcome="refuse", comment="Rent is wrong")
+    asked_again(s, code, runs=[])
+    [mark] = shown(s, "paul", code)
+    assert (mark["status"], mark["text"], mark["by_name"]) == ("refused", "Rent is wrong", "lara")
+    assert vault_sql("pilot", "select jsonb_array_length(runs) from app.missing_approvals") == [
+        (1,)
+    ]
+
+
+def test_whom_it_falls_back_to_finds_it_when_the_one_chosen_did_the_work(launch: Site) -> None:
+    s = launch
+    s.publish()
+    code = checked(s)
+    release(s, approved(flow_doc(), NEEDED, if_all_barred=who("legal", 3)))
+    # the admin chose Lena, who then did the step again
+    asked_again(
+        s, code, status="paused", chosen=True, asked=[{"user": str(s.users["lena"]), "on": 2}]
+    )
+    assert [r["status"] for r in requests()] == ["open"]
+    do(s, "lara", "?", code, outcome="approve")
+    assert [r["status"] for r in requests()] == ["approved"]
+
+
+def test_a_missing_approval_is_no_step_to_hand_on(launch: Site) -> None:
+    s = launch
+    doc = flow_doc()
+    doc["flows"][0]["reassign"] = {"by": "same_or_above"}
+    draft(doc)
+    s.publish()
+    code = checked(s)
+    release(s, approved(doc, NEEDED))
+    post(s, "ask", ids=[id_of(code)])
+    page = s.http.get(f"/app/cases/{code}", headers=s.as_user("lara")).json()
+    [task] = [t for t in page["tasks"] if t["kind"] == "missing_approval"]
+    assert task["can_reassign"] is False
+
+
+def test_a_finished_site_that_cant_be_read_keeps_no_other_from_it(
+    launch: Site, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    s = launch
+    s.publish()
+    codes = [checked(s), checked(s)]
+    release(s, approved(flow_doc(), NEEDED))
+    for code in codes:
+        post(s, "waive", ids=[id_of(code)], reason="Old")
+        do(s, "paul", "draw", code)
+        do(s, "paul", "build", code)
+        assert eventually(lambda code=code: status(code) == "completed")
+    read: list[str] = []
+
+    async def fails(ctx: Any, case: Any, *_: Any) -> set[str]:
+        read.append(case.code)
+        if case.code == codes[0]:
+            raise LookupError("no such definition")
+        return set()
+
+    monkeypatch.setattr(missing_approvals, "_lacked", fails)
+    sweep(s)
+    sweep(s)
+    assert sorted(read) == sorted(codes)  # each once
+    assert f"{codes[0]} has finished, and what it lacks can't be read" in caplog.text

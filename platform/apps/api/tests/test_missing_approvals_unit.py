@@ -136,14 +136,20 @@ def test_a_renumbered_level_keeps_the_same_people() -> None:
 
 def test_what_was_chosen_holds_per_approval_also_for_a_site_that_finished_meanwhile() -> None:
     doc = asks(by("legal", 2), by("legal", 3))
-    two, three = (rule_of(doc, appr(f"legal_L{n}")) for n in (2, 3))
-    entry = {"rechecks": [{"rule": two.id}, {"rule": three.id}], "asks": [three.id]}
+    two, three = (ma.Passed(rule_of(doc, appr(f"legal_L{n}")), False) for n in (2, 3))
+    entry = {"rechecks": [{"rule": appr("legal_L2")}, {"rule": appr("legal_L3")}]}
+    entry["asks"] = [appr("legal_L3")]
     assert ma._choice(three, entry | {"choice": "ask"}, {}) == "ask"
     assert ma._choice(two, entry | {"choice": "ask"}, {}) == "keep"
     assert ma._choice(two, entry | {"choice": "reopen"}, {}) == "reopen"
     assert ma._choice(two, None, {}) == "ask"
-    group = {f"approval:legal:{two.id}": {"choice": "keep"}}
+    group = {two.key: {"choice": "keep"}}
     assert ma._choice(two, None, group) == "keep"
+    # a site that did the step before it was imported has a choice of its own, and is left alone
+    before = ma.Passed(two.rule, True)
+    assert ma._choice(before, None, {}) == ma._choice(before, {"choice": "keep"}, {}) == "keep"
+    assert ma._choice(before, None, {before.key: {"choice": "ask"}}) == "ask"
+    assert ma._choice(before, None, {two.key: {"choice": "ask"}}) == "keep"
 
 
 def test_two_items_that_name_different_people_are_for_an_admin_to_give() -> None:

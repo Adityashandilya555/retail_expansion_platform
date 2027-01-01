@@ -445,6 +445,7 @@ test("#367: a finished move says how each site's changed decisions were settled"
           rechecks: {
             "MX-0011": { choice: "reopen", stage: "legal", stage_name: "Legal", rechecks: [finance], outcome: "Reopened" },
             "MX-0014": { choice: "keep", stage: "legal", stage_name: "Legal", rechecks: [finance], outcome: null },
+            "MX-0015": { choice: "ask", stage: "legal", stage_name: "Legal", rechecks: [finance], outcome: null },
           },
         },
       ]),
@@ -452,6 +453,7 @@ test("#367: a finished move says how each site's changed decisions were settled"
   const list = await screen.findByRole("list", { name: "Changed decisions settled" });
   expect(within(list).getByText("MX-0011: Reopened")).toBeDefined();
   expect(within(list).getByText("MX-0014: kept (Decision changed: was Finance L3, now Otherwise)")).toBeDefined();
+  expect(within(list).getByText("MX-0015: moved, and what it missed is asked for")).toBeDefined();
   await expectNoAxeViolations(document.body);
 });
 

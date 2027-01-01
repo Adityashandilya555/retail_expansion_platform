@@ -103,7 +103,7 @@ export function MissedApproval({ id }: { id: string }) {
       )}
       {found.entries.map((e, i) => (
         <Paper key={i} withBorder p="sm" component="section" aria-label={e.label ?? "What was sent"}>
-          {several && (
+          {(several || e.label) && (
             <Text size="sm" fw={600}>
               {e.label ?? `Entry ${i + 1}`}
             </Text>
@@ -113,7 +113,7 @@ export function MissedApproval({ id }: { id: string }) {
               Sent by {e.by_name ?? "someone"}, {timeText(e.at)}
             </Text>
           )}
-          {several &&
+          {(several || e.label) &&  // the form shows a single one's answers, but not an item's
             Object.entries(e.values).map(([key, value]) => (
               <Text key={key} size="sm" component="div">
                 {found.labels[key] ?? key}: <FieldValue flow={undefined} field={key} value={value} type={found.types[key]} unit={found.units[key]} caseCode={found.case_code} />

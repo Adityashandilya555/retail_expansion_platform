@@ -806,6 +806,9 @@ class Running:
     """#424: the labels of the fields asked as missing details once it moved."""
     can_ask: bool = False
     """The new release's processes wait where an approval is missing (issue 844)."""
+    held_at: list[tuple[str, str, str]] = field(default_factory=list)
+    """Where it waits for an approval the new release doesn't ask for before that stage: (process
+    instance, waiting point, definition). `release_change` lets it on there, then moves it."""
 
     @property
     def moves(self) -> bool:
@@ -1216,7 +1219,7 @@ async def _assess(
         out.instances[child["id"]] = key
         instances.append((child["id"], key, tree))
     at: dict[str, set[str]] = {}  # issue 333: stage key → where in it the case is
-    for _, key, tree in instances:
+    for instance_id, key, tree in instances:
         plan = await plans.of(key) if key else None
         callers = key == main_key or key in subflows
         if key and not callers:
@@ -1245,7 +1248,16 @@ async def _assess(
                     )
                 continue
             if a.get("activityId") not in plan.mapped:
-                if kind == "parallelGateway":  # its id means nothing to the owner
+                point = re.sub("^hold(rule)?_", "", str(a.get("activityId")))
+                if point != a.get("activityId") and f"call_{point}" in plan.mapped:
+                    out.held_at.append((instance_id, point, plan.source_id))
+                    out.block(
+                        "later",
+                        f"It waits for an approval v{new.version} doesn't ask for there",
+                        "moves once it is let on: it waits for an approval"
+                        f" v{new.version} doesn't ask for there",
+                    )
+                elif kind == "parallelGateway":  # its id means nothing to the owner
                     out.block(
                         "later",
                         "A step is waiting for its other lane; move it once that lane finishes",
@@ -1978,6 +1990,15 @@ async def refresh(ctx: ClientContext, move: Move) -> Move:
         if row is not None:  # opened once: by the read that records the move
             await missing_details.open_requests(conn, new, opening)
             await missing_approvals.open_requests(conn, old, new, asking)
+            # those the cases had already, which the new release may not ask for: read again now
+            await conn.execute(
+                text(
+                    "update app.missing_approvals a set checked_at = '-infinity' from app.cases c"
+                    " where c.id = a.case_id and a.closed_at is null and c.code = any(:codes)"
+                    " and a.release_version < :v"
+                ),
+                {"codes": sorted(codes), "v": new.version},
+            )
     if row is None:  # another read finished it first
         return await _get(ctx, move.id)
     if codes:

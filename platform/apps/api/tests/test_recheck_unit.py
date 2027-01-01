@@ -953,6 +953,11 @@ def test_an_approval_added_to_a_stage_done_before_the_import_is_its_own_question
     past = {"at": {}, "marks": {"legal": "done"}}
     assert lacking(old, new, facts=past)[0] == "before"
     assert lacking(old, new, facts=past, imported={"legal"}) == ("missing", [(None, 1, True)])
+    # those given since count, or two people could never complete it
+    both = asks(by("legal", 2, mode="all", of=2))
+    given = [(appr("legal_L2"), None, t, "approve", 2) for t in (T0, T1)]
+    for n, lacks in ((1, ("missing", [(None, 1, True)])), (2, ("covered", []))):
+        assert lacking(old, both, *given[:n], facts=past, imported={"legal"}) == lacks
     f = facts(**past)
     f.imported = {"legal"}
     [rule] = [r for r in recheck.changed_rules(old, new, FLOW) if r.kind == "approval"]

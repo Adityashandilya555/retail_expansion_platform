@@ -8978,6 +8978,11 @@ export interface components {
             business_code?: string | null;
             /** Case Code */
             case_code: string;
+            /**
+             * Chosen
+             * @description A client admin chose them, instead of those the release names.
+             */
+            chosen: boolean;
             /** Entries */
             entries: components["schemas"]["MissedOut"][];
             /** Flow */

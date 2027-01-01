@@ -312,7 +312,7 @@ class FinishingVault:
             return Mappings(self.cases)
         if "pg_advisory_xact_lock" in sql or sql.startswith("select status = 'running'"):
             return Mappings(True)  # #410: one reader finishes the move, and it still runs
-        if sql.startswith("update app.cases set release_version"):
+        if sql.startswith(("update app.cases set release_version", "update app.missing_approvals")):
             return Mappings(None)
         if sql.startswith("update app.case_migrations set status"):
             self.written = dict(params or {})

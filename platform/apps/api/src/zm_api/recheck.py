@@ -472,10 +472,10 @@ def _decided(rule: Rule, f: Facts) -> list[tuple[str, Sent]]:
     """The decisions of the rule's task's approval steps on the answers as they are now: since the
     task was last sent; in a for-each, on any item's."""
     task = rule.item["id"]
-    if task not in f.done:  # done before the case was imported
-        return []
-    since = min(f.done[task]) if rule.looped else max(f.done[task])
     keys = [k for k in f.sent if k.startswith(f"{task}__appr_")]
+    if task not in f.done:  # done before the case was imported: each of them came after it
+        return [(k, x) for k in keys for x in f.sent[k]]
+    since = min(f.done[task]) if rule.looped else max(f.done[task])
     return [(k, x) for k in keys for x in f.sent[k] if x.at > since]
 
 

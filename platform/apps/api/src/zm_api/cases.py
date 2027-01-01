@@ -2551,7 +2551,10 @@ async def get_case(
     movable = {
         t.id
         for t in seen.values()
-        if reassign.may_reassign(workflow, flow_def, _step_key(t), me.levels, me.roles, facts=known)
+        if t.kind == "step"  # the others are no tasks of the engine
+        and reassign.may_reassign(
+            workflow, flow_def, _step_key(t), me.levels, me.roles, facts=known
+        )
     }
     if (flow_def.get("reassign") or {}).get("holder"):  # issue 712: and the steps they hold
         held = [

@@ -33,32 +33,39 @@ function why({ cause, request, working_days }: Listed): string {
 
 const holdsUp = (names: string[]) => (names.length > 0 ? `before ${names.join(" and ")}` : "before the site finishes");
 
-/** Sends one call for the ticked sites: true when all went; else `refused` holds the ones it didn't do, with why. */
-function useSend(codeOf: Map<string, string>) {
+/** The most sites the API takes at once (`MANY` in approval_requests.py). */
+const AT_ONCE = 100;
+
+/** Sends the ticked sites, in as many calls as it takes: true when all went; else `refused` holds the ones not done, with why. */
+function useSend(ids: string[], codeOf: Map<string, string>) {
   const queries = useQueryClient();
   const [busy, setBusy] = useState(false);
   const [refused, setRefused] = useState<string[]>([]);
-  const send = async (call: () => Promise<{ data?: Answered; error?: { detail: string | null } }>, said: string): Promise<boolean> => {
+  const send = async (call: (ids: string[]) => Promise<{ data?: Answered; error?: { detail: string | null } }>, said: string): Promise<boolean> => {
     setBusy(true);
     setRefused([]);
+    const not: string[] = [];
+    let went = 0;
     try {
-      const { data, error } = await call();
-      if (!data) {
-        setRefused([error?.detail ?? "Couldn't do it."]);
-        return false;
+      for (let i = 0; i < ids.length; i += AT_ONCE) {
+        const { data, error } = await call(ids.slice(i, i + AT_ONCE));
+        if (!data) {
+          not.push(error?.detail ?? "Couldn't do it.");
+          break;
+        }
+        went += data.filter((a) => !a.problem).length;
+        not.push(...data.flatMap((a) => (a.problem ? [`${a.case_code ?? codeOf.get(a.id) ?? "A site"}: ${a.problem}`] : [])));
       }
-      await queries.invalidateQueries({ queryKey: MISSING_APPROVALS });
-      const went = data.filter((a) => !a.problem);
-      if (went.length > 0) notifyInfo(said, count(went.length, "site"));
-      const not = data.flatMap((a) => (a.problem ? [`${a.case_code ?? codeOf.get(a.id) ?? "A site"}: ${a.problem}`] : []));
-      setRefused(not);
-      return not.length === 0;
     } catch {
-      setRefused(["Couldn't do it."]); // the network
-      return false;
-    } finally {
-      setBusy(false);
+      not.push("Couldn't do it."); // the network
     }
+    if (went > 0) {
+      notifyInfo(said, count(went, "site"));
+      await queries.invalidateQueries({ queryKey: MISSING_APPROVALS });
+    }
+    setRefused(not);
+    setBusy(false);
+    return not.length === 0;
   };
   return { busy, refused, send, clear: () => setRefused([]) };
 }
@@ -99,15 +106,17 @@ type Acting = { name: string; ids: string[]; codeOf: Map<string, string> };
 function AskAnother({ name, ids, codeOf }: Acting) {
   const [opened, setOpened] = useState(false);
   const [to, setTo] = useState<string | null>(null);
-  const sending = useSend(codeOf);
+  const sending = useSend(ids, codeOf);
   const close = () => {
     setOpened(false);
     setTo(null);
     sending.clear();
   };
+  // of more sites, whom the first may ask: a site whose own people can't be asked says so when it is sent
+  const first = ids.slice(0, AT_ONCE);
   const found = useQuery({
-    queryKey: [...MISSING_APPROVALS, "choices", ids],
-    queryFn: () => must(api.POST("/app/admin/missing-approvals/choices", { body: { ids } })),
+    queryKey: [...MISSING_APPROVALS, "choices", first],
+    queryFn: () => must(api.POST("/app/admin/missing-approvals/choices", { body: { ids: first } })),
     enabled: opened,
   });
   const people = found.data?.people ?? [];
@@ -119,7 +128,7 @@ function AskAnother({ name, ids, codeOf }: Acting) {
   const item = (value: string, disabled = false) => ({ value, label: options.get(value)?.label ?? value, disabled });
   const picked = to ? options.get(to) : undefined;
   const ask = async () => {
-    if (picked && (await sending.send(() => api.POST("/app/admin/missing-approvals/ask", { body: { ids, to: picked.to } }), `Asked ${picked.label}`))) close();
+    if (picked && (await sending.send((some) => api.POST("/app/admin/missing-approvals/ask", { body: { ids: some, to: picked.to } }), `Asked ${picked.label}`))) close();
   };
   return (
     <>
@@ -161,14 +170,14 @@ function AskAnother({ name, ids, codeOf }: Acting) {
 function Waive({ name, ids, codeOf }: Acting) {
   const [opened, setOpened] = useState(false);
   const [reason, setReason] = useState("");
-  const sending = useSend(codeOf);
+  const sending = useSend(ids, codeOf);
   const close = () => {
     setOpened(false);
     setReason("");
     sending.clear();
   };
   const waive = async () => {
-    if (await sending.send(() => api.POST("/app/admin/missing-approvals/waive", { body: { ids, reason: reason.trim() } }), "Goes on without the approval")) close();
+    if (await sending.send((some) => api.POST("/app/admin/missing-approvals/waive", { body: { ids: some, reason: reason.trim() } }), "Goes on without the approval")) close();
   };
   return (
     <>
@@ -197,11 +206,11 @@ function Approval({ sites }: { sites: Listed[] }) {
   const first = sites[0]?.request;
   const codeOf = new Map(sites.map((s) => [s.request.id, s.request.case_code]));
   const ids = [...codeOf.keys()].filter((id) => !unticked.includes(id));
-  const sending = useSend(codeOf);
+  const sending = useSend(ids, codeOf);
   if (!first) return null;
   const asked = first.asked.join(", ");
   // one button for all only when the release names the same people for all: it is worked out for each site
-  const same = sites.every((s) => s.request.asked.join(", ") === asked);
+  const same = sites.every((s) => !s.request.chosen && s.request.asked.join(", ") === asked);
   return (
     <Stack gap="sm">
       <Checkbox.Group label="Sites" value={ids} onChange={(now) => setUnticked([...codeOf.keys()].filter((id) => !now.includes(id)))}>
@@ -230,7 +239,7 @@ function Approval({ sites }: { sites: Listed[] }) {
         </Stack>
       </Checkbox.Group>
       <Group gap="xs">
-        <Button size="compact-sm" disabled={ids.length === 0} loading={sending.busy} onClick={() => void sending.send(() => api.POST("/app/admin/missing-approvals/ask", { body: { ids } }), "Asked")}>
+        <Button size="compact-sm" disabled={ids.length === 0} loading={sending.busy} onClick={() => void sending.send((some) => api.POST("/app/admin/missing-approvals/ask", { body: { ids: some } }), "Asked")}>
           {same && asked ? `Ask ${asked}` : "Ask whom the release names"}
         </Button>
         <AskAnother name={first.name} ids={ids} codeOf={codeOf} />
