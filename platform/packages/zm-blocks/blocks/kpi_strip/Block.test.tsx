@@ -487,6 +487,7 @@ test("issue 731: a card says one open site, and draws no hourglass for days with
   const [one] = sampleCases;
   const days = { ...kpiValues[1], key: "to_open", label: "Days to open", value: 101 };
   drawPage(legalPage([{ kind: "in_stage", stage: "legal", card: "cases_qualified" }, { kind: "kpi", kpi: "to_open", card: "days_in_stage" }]), { path: "/app/legal", routes: { ...routes, "GET /app/cases": () => [one], "GET /app/kpis": () => [days] } });
+  await waitFor(() => expect(document.querySelectorAll(".zm-kpi")).toHaveLength(2), { timeout: 10_000 }); // loaded on first use
   await shows("Of 1 open site", /^In Legal/);
   await waitFor(() => expect(document.body.textContent).not.toContain("1 open sites"));
   const card = [...document.querySelectorAll(".zm-kpi")].find((k) => k.textContent?.includes("Days to open"));

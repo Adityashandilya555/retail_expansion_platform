@@ -56,6 +56,9 @@ class StageOut(_Model):
     triggers: list[TriggerOut] | None = None
     """What the stage waits for, each `met`, `open` or `failed` (issue 549): only on the page of an
     open case; null in a list."""
+    ended_case: bool | None = None
+    """True: the case was closed or rejected by this stage (issue 731). No stage has it when a
+    person closed or withdrew the case: it stopped in each `closed` stage that had started."""
 
 
 class FieldOption(_Model):

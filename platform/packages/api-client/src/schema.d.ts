@@ -10787,6 +10787,12 @@ export interface components {
             due_at?: string | null;
             /** Ended At */
             ended_at: string | null;
+            /**
+             * Ended Case
+             * @description True: the case was closed or rejected by this stage (issue 731). No stage has it when a
+             *     person closed or withdrew the case: it stopped in each `closed` stage that had started.
+             */
+            ended_case?: boolean | null;
             /** Key */
             key: string;
             /** Name */

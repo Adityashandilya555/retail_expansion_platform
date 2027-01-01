@@ -14,8 +14,23 @@ test.each(["withdrawn", "closed"] as const)("issue 731: a %s case is where it st
   expect(currentStage(c)?.key).toBe("legal");
   expect(stagesOf(c)).toEqual(["legal"]);
   expect(placeText(flow, status, currentStage(c))).toBe("Stopped at Legal");
-  // sent back: the stage it was in last, not the furthest
-  expect(currentStage({ status, stages: at(["closed", NOV(12)], ["closed", NOV(9)], ["closed", null]) })?.key).toBe("bd_qualification");
+  // between two stages: none was running
+  expect(currentStage({ status, stages: at(["done", NOV(1)], ["done", NOV(9)], ["closed", null]) })?.key).toBe("legal");
+});
+
+test("of stages side by side, the one that closed the case is where it stopped, whichever began last", () => {
+  for (const design of [["closed", NOV(9)], ["closed", NOV(12)], ["done", NOV(12)]] as [string, string][]) {
+    const stages = at(["done", NOV(1)], ["closed", NOV(9)], design).map((s) => ({ ...s, ended_case: s.key === "legal" }));
+    expect(currentStage({ status: "closed", stages })?.key).toBe("legal");
+    expect(stagesOf({ status: "closed", stages })).toEqual(["legal"]);
+  }
+});
+
+test("a person closed it with two stages running: it is in both, as it was while open, and a list names its own", () => {
+  const c = { status: "closed" as const, stages: at(["done", NOV(1)], ["closed", NOV(9)], ["closed", NOV(9)]) };
+  expect(stagesOf(c)).toEqual(["legal", "design"]);
+  expect(currentStage(c)?.key).toBe("legal");
+  expect(currentStage(c, ["design"])?.key).toBe("design");
 });
 
 test("a case that runs or completed is where it was before", () => {

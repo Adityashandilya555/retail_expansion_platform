@@ -215,6 +215,20 @@ def test_a_closing_case_reads_as_closed_while_its_cleanup_runs() -> None:
     assert cases.case_status(variables) == "closing"
 
 
+@pytest.mark.parametrize("how", ["closed", "closing", "rejected", "rejecting"])
+def test_the_stage_that_ended_the_case_says_so(how: str) -> None:
+    """Issue 731: a stage cut short beside it is closed too, so the state alone doesn't tell."""
+    variables = {"case_status": f"{how}:legal", "m_bd_qualification": "done", "m_legal": "done"}
+    ended = [s.key for s in cases.stage_states(STAGES, variables) if s.ended_case]
+    assert ended == ["legal"]
+
+
+@pytest.mark.parametrize("status", ["open", "withdrawn", "closed", "closing", "completed"])
+def test_no_stage_ended_a_case_that_runs_or_that_a_person_ended(status: str) -> None:
+    variables = {"case_status": status, "m_bd_qualification": "done", "m_legal": "in progress"}
+    assert not [s for s in cases.stage_states(STAGES, variables) if s.ended_case]
+
+
 def test_a_skipped_and_a_rejected_stage_from_variables() -> None:
     """Issue 216: a stage whose run_if didn't hold reads skipped (its gateway's marker); one an
     approval ended with `on_reject: end_stage` reads rejected, and the case stays open."""

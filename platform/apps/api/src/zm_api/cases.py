@@ -92,6 +92,8 @@ class Stage:
     """When an open stage is overdue (`Targets`); None without a target."""
     triggers: list[TriggerOut] | None = None
     """What it waits for and what of that is met (issue 549); only an open case's own page."""
+    ended_case: bool | None = None
+    """Its own step or rejection ended the case (issue 731); the stages beside it were cut short."""
 
 
 # --- derivation (pure) -----------------------------------------------------------------------
@@ -230,6 +232,7 @@ def stage_states(
                 ended_at=ended,
                 via=s.get("via"),
                 via_name=s.get("via_name"),
+                ended_case=True if k == closing else None,
             )
         )
     return out
