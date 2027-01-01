@@ -32,6 +32,8 @@ class Step:
     """Nobody holds it and the policy lets the person take it."""
     named: bool
     """A list of the policy names the person for it, whatever their department."""
+    offer_hidden: bool = False
+    """A field hidden from the person decides who it is offered to: nobody is named (issue 712)."""
 
 
 @dataclass(frozen=True)
@@ -170,6 +172,8 @@ async def _judged(
     isn't theirs to reassign, as on the case page. One read of
     the releases, the holders' levels, their regions and the values the policies read, whatever
     the count."""
+    from zm_api.holders import offer_is_secret  # `holders` there is a local name
+
     if not found:
         return []
     holders = {u for i, _, _ in found if (u := tasks._person_uuid(i.assignee)) is not None}
@@ -207,7 +211,8 @@ async def _judged(
         )
         if standing == "refused" or (standing is None and not led):
             continue
-        secret = source in newly | tasks.hidden_fields(workflow, me.levels)
+        hidden = newly | tasks.hidden_fields(workflow, me.levels)
+        secret = source in hidden
         takes = not secret and standing == "takes" and item.assignee is None
         # never offered where the claim would be refused: separation of duties
         if takes and ("__appr_" in rule[2] or approvals.kept_apart(workflow, rule[2])):
@@ -221,6 +226,7 @@ async def _judged(
                 not secret and reassign.may_reassign(*rule),
                 takes,
                 standing == "takes",
+                flow is None or offer_is_secret(workflow, flow, rule[2], hidden),
             )
         )
     return out

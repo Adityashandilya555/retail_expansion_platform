@@ -1374,12 +1374,16 @@ def test_a_notice_counted_from_the_opening_leaves_out_the_time_held(
     assert sum("Deadline" in n["title"] for n in db.notifications) == told
 
 
+@pytest.mark.parametrize("taken_by", [None, EXEC], ids=["free", "taken"])
 @pytest.mark.parametrize("several", [True, False])
-def test_a_new_step_given_to_several_before_the_pass_tells_them_once(several: bool) -> None:
-    """Issue 712: the poll's own event for the step then has nobody left to tell."""
+def test_a_new_step_given_to_several_before_the_pass_tells_them_once(
+    several: bool, taken_by: str | None
+) -> None:
+    """Issue 712: the poll's own event for the step then has nobody left to tell, also when one of
+    them has taken it already."""
     db, engine = Db(), Engine()
-    engine.tasks = [hist_task(assignee=None, startTime=stamp(NOW - timedelta(seconds=30)))]
-    engine.open = {"t1": {"id": "t1", "assignee": None}}
+    engine.tasks = [hist_task(assignee=taken_by, startTime=stamp(NOW - timedelta(seconds=30)))]
+    engine.open = {"t1": {"id": "t1", "assignee": taken_by}}
 
     async def links(_: str) -> list[dict[str, Any]]:
         return [{"type": "candidate", "groupId": "bd__L1"}]

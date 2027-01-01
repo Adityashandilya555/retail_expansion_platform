@@ -966,6 +966,10 @@ async def _performer(ctx: ClientContext, event: Mapping[str, Any]) -> list[tuple
     step that moved or a question, whom it happened to, and nobody else (issue 500)."""
     payload = event["payload"] or {}
     found: dict[str, str] = {}
+    # only the poll's own event has `assignee`: whoever took it meanwhile was told by hand too
+    if event["kind"] == "task_assigned" and "assignee" in payload:
+        if await _given_by_hand(ctx, event):
+            return []
 
     async def add(target: Mapping[str, Any]) -> None:
         for uid, email in await reminders.recipients_for(ctx, target):
@@ -986,8 +990,6 @@ async def _performer(ctx: ClientContext, event: Mapping[str, Any]) -> list[tuple
     elif named := payload.get("users") or [payload.get("user") or payload.get("assignee")]:
         for user in filter(None, named):
             await add({"user": user})
-    if not found and event["kind"] == "task_assigned" and await _given_by_hand(ctx, event):
-        return []
     if not found and event["task_id"] and not given and event["kind"] not in MOVES:
         try:  # a task still open: its assignee, else its candidates
             task = await ctx.operaton.get_task(event["task_id"])

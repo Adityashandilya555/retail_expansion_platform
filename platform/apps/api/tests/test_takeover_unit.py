@@ -9,7 +9,19 @@ from typing import Any
 
 import pytest
 
-from zm_api import cases, delegation, reassign, releases, sandbox, scope, takeover, tasks, team
+from zm_api import (
+    approvals,
+    cases,
+    delegation,
+    handovers,
+    reassign,
+    releases,
+    sandbox,
+    scope,
+    takeover,
+    tasks,
+    team,
+)
 from zm_api.errors import Conflict, Forbidden, NotFound
 from zm_api.takeover import Facts
 
@@ -532,6 +544,54 @@ def test_a_holder_the_viewer_may_not_know_is_not_named(monkeypatch: pytest.Monke
     (step,) = found.steps
     assert (step.item.assignee, step.item.assignee_name, step.may) == (None, None, False)
     assert w.team() == []
+
+
+@pytest.mark.parametrize("hidden", [True, False])
+@pytest.mark.parametrize("decides", ["people_from_field", "manager_of"])
+def test_the_chosen_people_arent_named_to_who_may_not_see_the_field(
+    monkeypatch: pytest.MonkeyPatch, decides: str, hidden: bool
+) -> None:
+    """Issue 712: on Team and in the dialog, as in the case list. The step is still theirs to
+    give."""
+    wf = doc(by=[{"role": "business_admin"}])
+    w = World(monkeypatch, wf, ADMIN)
+    stage = wf["flows"][0]["stages"][0]
+    if decides == "people_from_field":
+        stage["tasks"][0]["performer"] = {"people_from_field": "payer"}
+        key = stage["tasks"][0]["id"]
+        w.task |= {"taskDefinitionKey": key, "formKey": f"zm:{key}"}
+    else:
+        approver = {"manager_of": "payer"}
+        next(t for t in stage["tasks"] if t["id"] == "capex")["approval"]["chain"] = [
+            {"approver": approver}
+        ]
+        key = approvals.step_ids(next(t for t in stage["tasks"] if t["id"] == "capex"))[0]
+        w.task |= {"taskDefinitionKey": key, "formKey": f"zm:{key}"}
+
+    async def all_tasks(query: dict[str, Any]) -> list[dict]:
+        return [w.task]
+
+    async def given_to(ctx: Any, ids: Any) -> dict[str, list[str]]:
+        return {i: ["Bina", "Chitra"] for i in ids}
+
+    async def reassignable(*_: Any) -> Any:
+        view: Any = SimpleNamespace(
+            task=w.task,
+            case=w.case,
+            release=SimpleNamespace(workflow=wf),
+            hidden=frozenset({"payer"} if hidden else ()),
+        )
+        return reassign.Reassignable(view, None, tasks.Pickable("Finance", []))
+
+    w.engine.all_tasks = all_tasks  # type: ignore[method-assign]
+    monkeypatch.setattr(team, "_reach", lambda *_: {key})
+    monkeypatch.setattr(handovers, "given_to", given_to)
+    monkeypatch.setattr(reassign, "reassignable", reassignable)
+    monkeypatch.setattr(tasks, "hidden_fields", lambda *_: {"payer"} if hidden else set())
+    names = [] if hidden else ["Bina", "Chitra"]
+    (listed,) = asyncio.run(delegation.team_tasks(w.ctx, ME))
+    assert list(listed.offered_to) == names
+    assert asyncio.run(reassign.candidates(w.ctx, ME, "t1")).offered_to == names
 
 
 # --- who has a team list -------------------------------------------------------------------------

@@ -153,6 +153,15 @@ def named_by(workflow: Mapping[str, Any], flow: Mapping[str, Any], key: str) -> 
     return {performer[k] for k in ("from_field", "people_from_field") if k in performer}
 
 
+def offer_is_secret(
+    workflow: Mapping[str, Any], flow: Mapping[str, Any], key: str, hidden: Collection[str]
+) -> bool:
+    """Whether naming whom the free step `key` is offered to would tell the value of one of the
+    fields `hidden`."""
+    deciding = named_by(workflow, flow, key)
+    return deciding is None or not deciding.isdisjoint(hidden)
+
+
 def is_secret(
     workflow: Mapping[str, Any], flow: Mapping[str, Any], key: str, hidden: Collection[str]
 ) -> bool:
@@ -193,8 +202,7 @@ def holder_of(
     if step.holder is not None:
         secret = is_secret(workflow, flow, step.key, hidden)
     else:
-        deciding = named_by(workflow, flow, step.key)
-        secret = deciding is None or bool(deciding & set(hidden))
+        secret = offer_is_secret(workflow, flow, step.key, hidden)
     if secret:
         return Holder("hidden", at)
     levels = _levels(step.groups)

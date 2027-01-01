@@ -1210,12 +1210,15 @@ class Candidates:
 
 
 async def candidates(ctx: ClientContext, user_id: UUID, task_id: str) -> Candidates:
-    from zm_api import handovers  # it reads this module
+    from zm_api import handovers, holders  # they read this module
 
     found = await reassignable(ctx, user_id, task_id)
     view = found.view
+    workflow, key = view.release.workflow, view.task["taskDefinitionKey"]
+    flow = tasks._flow(workflow, view.case.flow) or {"stages": []}
     holder = _uuid(view.task.get("assignee"))
-    given = {} if holder else await handovers.given_to(ctx, [task_id])
+    unnamed = holder or holders.offer_is_secret(workflow, flow, key, view.hidden)
+    given = {} if unnamed else await handovers.given_to(ctx, [task_id])
     async with ctx.db.connect() as conn:
         names = await tasks.names_of(conn, [holder] if holder else [])
         away = await conn.execute(
@@ -1226,8 +1229,6 @@ async def candidates(ctx: ClientContext, user_id: UUID, task_id: str) -> Candida
             {"ids": [p.id for p in found.pickable.people]},
         )
         until = {uid: last for uid, last in away.all()}
-    workflow = view.release.workflow
-    flow = tasks._flow(workflow, view.case.flow) or {"stages": []}
     return Candidates(
         found.pickable,
         names.get(str(holder), tasks.UNKNOWN_PERSON) if holder else None,

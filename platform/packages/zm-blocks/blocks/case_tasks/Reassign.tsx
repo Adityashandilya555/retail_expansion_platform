@@ -54,6 +54,7 @@ export function ReassignForm({ task, busy, setBusy, done, beforeMove }: StepDial
     return [p.name, p.email, until && `away until ${lastDay(until)}`].filter(Boolean).join(" · ");
   };
   const one = picked.length === 1;
+  const unchanged = one && picked[0] === task.assignee;
   const send = async (toGroup: boolean) => {
     const more = steps.filter((id) => id !== task.id);
     setBusy(true);
@@ -107,10 +108,11 @@ export function ReassignForm({ task, busy, setBusy, done, beforeMove }: StepDial
         placeholder={people.isPending ? "Loading…" : picked.length ? undefined : "Pick one or more people"}
         description="Pick several and whoever takes it first has it."
         searchable
-        data={(found?.people ?? []).filter((p) => p.id !== task.assignee).map((p) => ({ value: p.id, label: label(p) }))}
+        data={(found?.people ?? []).map((p) => ({ value: p.id, label: label(p) }))}
         maxValues={MAX_PEOPLE}
         value={picked}
         onChange={setPicked}
+        error={unchanged && "It is with them already. Pick someone else too."}
         disabled={people.isPending}
       />
       {found?.waits_for && <Text size="xs">The case has no {found.waits_for} yet, so people limited to it aren't listed.</Text>}
@@ -130,7 +132,7 @@ export function ReassignForm({ task, busy, setBusy, done, beforeMove }: StepDial
             Back to its group
           </Button>
         )}
-        <Button onClick={() => void send(false)} disabled={picked.length === 0 || !reasoned} loading={busy}>
+        <Button onClick={() => void send(false)} disabled={picked.length === 0 || unchanged || !reasoned} loading={busy}>
           Give
         </Button>
       </Group>
