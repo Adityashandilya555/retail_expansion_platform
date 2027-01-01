@@ -78,7 +78,7 @@ test("a task opens from the list and its id goes into the URL", async () => {
   // the form's document slot then lists the case's versions of its field
   await waitFor(() =>
     expect(calls.map((c) => new URL(c.url).pathname).sort()).toEqual(
-      ["/app/cases/MX-0001", "/app/cases/MX-0001/comments", "/app/cases/MX-0001/comments/people", "/app/cases/MX-0001/files", "/app/tasks/t-dd", "/app/tasks/taken"].sort(),
+      ["/app/cases/MX-0001", "/app/cases/MX-0001/comments", "/app/cases/MX-0001/comments/people", "/app/cases/MX-0001/files", "/app/cases/MX-0001/missing-approvals", "/app/tasks/t-dd", "/app/tasks/taken"].sort(),
     ),
   );
 });
@@ -1387,4 +1387,47 @@ test("issue 718: a step newer than the kept site isn't called done while the sit
   expect(screen.queryByText(GONE)).toBeNull();
   arrive();
   expect(await screen.findByRole("group", { name: "Fill DD checklist" })).toBeDefined();
+});
+
+test("issue 844: a missing approval opens as a step, saying why, with nothing to take and no thread of its own", async () => {
+  const id = "missing:5d1f";
+  const name = "Agreement check: Legal L3 approval";
+  const asked = { id, name, stage: "legal", assignee: null, can_act: true, can_reassign: false, can_escalate: false, kind: "missing_approval" as const };
+  let sent: unknown;
+  let tasks = [asked];
+  drawPage(tasksPage, {
+    path: `${PATH}?tab=tasks&task=${id}`,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase({ tasks }),
+      [`GET /app/tasks/${encodeURIComponent(id)}`]: () => ({ ...sampleTask, task: { ...sampleTask.task, id, name, assignee: null, kind: "missing_approval" }, form: { schema: sampleApproval, layout: [] }, show: {}, show_labels: {} }),
+      "GET /app/missing-approvals/5d1f": () => ({
+        id: "5d1f", case_code: "MX-0001", name, step: "check", status: "open", why: "The approval is new", release_version: 5,
+        entries: [], log: [], labels: {}, types: {}, units: {}, waits_before: [], owed: null,
+      }),
+      [`POST /app/tasks/${encodeURIComponent(id)}/submit`]: async (r) => {
+        sent = await r.json();
+        tasks = [];
+        return committed;
+      },
+    },
+  });
+  expect(await screen.findByText("The approval is new. Release v5 asks for it.")).toBeDefined();
+  expect(screen.queryByRole("button", { name: "Take" })).toBeNull();
+  expect(screen.queryByText("Task comments")).toBeNull();
+  expect(screen.queryByText(/^Take this step/)).toBeNull();
+  await userEvent.setup().click(await screen.findByRole("button", { name: "Approve" }));
+  await waitFor(() => expect(sent).toMatchObject({ values: { qsr_licences__appr_legal_L3_outcome: "approve" } }));
+  expect(await screen.findByText("Nothing for you to do on this site")).toBeDefined();
+});
+
+test("issue 844: before sending the step ahead of a stage that waits, its person reads whom it waits for", async () => {
+  const waits = {
+    id: "5d1f", name: "Agreement check: Legal L3 approval", status: "open", asked: ["Legal · L3"], since: "2026-12-30T10:00:00Z",
+    waits_before: [{ stage: "fitout", name: "Fit-out", after: ["legal"] }], waiting: [],
+  };
+  drawPage(tasksPage, {
+    path: open,
+    routes: { "GET /app/cases/MX-0001": () => sampleCase(), "GET /app/tasks/t-dd": () => sampleTask, "GET /app/cases/MX-0001/missing-approvals": () => [waits] },
+  });
+  expect(await screen.findByText(/It needs Agreement check: Legal L3 approval\. .*You can send your step\./)).toBeDefined();
 });

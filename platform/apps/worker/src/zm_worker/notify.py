@@ -37,10 +37,12 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from zm_api import (
+    approval_requests,
     approvals,
     attention,
     cases,
     holders,
+    missing_approvals,
     missing_details,
     notifications,
     reassign,
@@ -85,6 +87,8 @@ ATTENTION = "/app/admin/attention"
 TO_ADMINS = (unreachable.KIND, attention.STUCK)
 """For the client admins, whatever the flow's rules: steps no one can take (#423), and cases a
 failure holds up (issue 756)."""
+ASKED = (missing_details.OPENED, missing_approvals.OPENED)
+"""For the people a request names, whatever the flow's rules (#424, issue 844)."""
 WATCH_START = "conditionalStartEvent"
 """The history activity type of a watch's start event (Operaton's `ActivityTypes`)."""
 
@@ -875,6 +879,8 @@ def title(
         missing_details.OPENED: "Missing details: "
         + ", ".join((event["payload"] or {}).get("fields") or [])
         + f" ({code})",
+        missing_approvals.OPENED: f"Approval missing: {(event['payload'] or {}).get('name')}"
+        f" ({code})",
     }.get(kind, f"{code}: {kind}")
 
 
@@ -932,15 +938,28 @@ def _nobody(payload: Mapping[str, Any]) -> str:
 
 def _stuck(code: str, payload: Mapping[str, Any]) -> str:
     """Issue 756: "Create vendor didn't finish: MX-0002 and 2 more", in Needs attention's words."""
+    step = payload.get("step")
+    if payload.get("kind") == "approval":  # issue 844
+        what = {
+            "to_choose": f"Choose whom to ask: {step}",
+            "refused": f"{step} was refused",
+            "nobody": f"Nobody asked can decide it: {step}",
+            "late": f"Still waiting: {step}",
+        }.get(payload.get("cause", ""), f"{step} can't be asked")
+    else:
+        what = _held_up(payload)
+    more = payload.get("cases", 1) - 1
+    return f"{what}: {code}" + (f" and {more} more" if more > 0 else "")
+
+
+def _held_up(payload: Mapping[str, Any]) -> str:
     step, stage = payload.get("step"), payload.get("stage")
-    what = {
+    return {
         "waiting": f"{step or stage} waits for someone to start it",
         "unsaved": f"{step}: its details weren't saved",
         "refused": f"{step} couldn't be sent",
         "unheard": f"{step}: its case ended, but this one can't go on",
     }.get(payload.get("kind", ""), f"{step} didn't finish" if step else f"{stage} couldn't start")
-    more = payload.get("cases", 1) - 1
-    return f"{what}: {code}" + (f" and {more} more" if more > 0 else "")
 
 
 _GIVEN = text(
@@ -1049,7 +1068,7 @@ async def _wanted(
         pairs = [("performer", "in_app")]
     elif kind in TO_ADMINS:
         pairs = [({"client_admins": True}, "in_app"), ({"client_admins": True}, "email")]
-    elif kind == missing_details.OPENED:  # #424: the people it is asked of
+    elif kind in ASKED:  # the people it is asked of
         targets = [{"user": u} for u in payload.get("users") or []] + [
             t for g in payload.get("groups") or [] if (t := reminders.group_target(g))
         ]
@@ -1104,6 +1123,9 @@ def _link(event: Mapping[str, Any], case: Mapping[str, Any]) -> str:
         return ATTENTION
     if event["kind"] == missing_details.OPENED:  # #424: the request's own page
         return f"/app/missing-details/{(event['payload'] or {}).get('id')}"
+    if event["kind"] == missing_approvals.OPENED:  # issue 844: it opens as a step does
+        request = approval_requests.PREFIX + str((event["payload"] or {}).get("id"))
+        return f"/app/cases/{case['code']}?tab=tasks&task={request}"
     # the step itself: with their answers, or to give it to someone else
     if event["kind"] in (notifications.NOT_SENT, notifications.NOT_TAKEN):
         return f"/app/cases/{case['code']}?tab=tasks&task={event['task_id']}"

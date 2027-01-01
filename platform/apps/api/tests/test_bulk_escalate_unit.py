@@ -165,6 +165,7 @@ def esc_world(
         case=c,
         release=SimpleNamespace(workflow=wf),
         form_key=form_key,
+        hidden=frozenset(),
     )
 
     async def open_task(ctx: Any, uid: Any, task_id: str) -> Any:

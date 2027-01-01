@@ -3,3 +3,4 @@
 export { ArchiveCase, Archived, CloseCase, SetPriority, StartMenu } from "../blocks/case_header/actions";
 export { EscalateForm, EscalationNote } from "../blocks/case_tasks/Escalate";
 export { ReassignForm } from "../blocks/case_tasks/Reassign";
+export { CaseApprovals, MissedApproval, WaitingSteps, WaitsAfter } from "./MissingApprovals";

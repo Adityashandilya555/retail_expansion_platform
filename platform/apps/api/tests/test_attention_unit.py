@@ -14,7 +14,16 @@ from typing import Any
 import httpx
 import pytest
 
-from zm_api import attention, connections, hooks, notifications, one_value, reassign, tasks
+from zm_api import (
+    approval_requests,
+    attention,
+    connections,
+    hooks,
+    notifications,
+    one_value,
+    reassign,
+    tasks,
+)
 from zm_api.errors import Conflict, FormInvalid, NotFound
 from zm_api.operaton import OperatonClient, OperatonError
 
@@ -214,6 +223,17 @@ def test_a_process_with_no_case_shows_to_the_owner_only(monkeypatch: pytest.Monk
     assert listed(c, owner=False) == []
 
 
+@pytest.fixture
+def no_requests(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No approval is missing (issue 844): `test_missing_approvals_integration.py`."""
+
+    async def none(_ctx: Any) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(approval_requests, "attention", none)
+
+
+@pytest.mark.usefixtures("no_requests")
 def test_the_client_admins_hear_of_each_cause_once_a_day(monkeypatch: pytest.MonkeyPatch) -> None:
     """Issue 756: two cases stuck at one step are one notice; the engine's reason is in none."""
     engine = Engine(
@@ -249,6 +269,7 @@ def test_the_client_admins_hear_of_each_cause_once_a_day(monkeypatch: pytest.Mon
     assert asyncio.run(attention.announce(c)) == Counter()
 
 
+@pytest.mark.usefixtures("no_requests")
 @pytest.mark.parametrize(
     ("instance", "activity", "stage", "step"),
     [("legal-2", "join_x", "Legal", "A step of Legal"), ("main-1", "join_x", None, "A step")],

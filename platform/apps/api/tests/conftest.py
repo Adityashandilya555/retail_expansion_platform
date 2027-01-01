@@ -33,7 +33,11 @@ def lock_free(monkeypatch: pytest.MonkeyPatch) -> None:
     async def moving(*_: Any) -> AsyncIterator[None]:
         yield None
 
+    async def hold(*_: Any) -> None:
+        return None
+
     monkeypatch.setattr(reassign, "moving", moving)
+    monkeypatch.setattr(reassign, "hold", hold)
     monkeypatch.setattr(uniques, "reserving", moving)
     monkeypatch.setattr(handovers, "on", lambda ctx, held: ctx)
 
@@ -84,6 +88,20 @@ def no_reworks(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) 
 
     monkeypatch.setattr(rework, "paused", none)
     monkeypatch.setattr(step_drafts, "unsent", none)
+
+
+@pytest.fixture(autouse=True)
+def no_moves(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """No case of the fake databases is on its way to another release (issue 844)."""
+    if request.node.get_closest_marker("integration"):
+        return
+    from zm_api import migration
+
+    async def nothing(*_: object) -> dict[str, object]:
+        return {}
+
+    for name in ("on_the_way", "read_ahead", "as_it_is"):
+        monkeypatch.setattr(migration, name, nothing)
 
 
 @pytest.fixture

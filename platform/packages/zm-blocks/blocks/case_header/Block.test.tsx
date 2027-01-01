@@ -69,7 +69,7 @@ test("every case block on the page shares one GET /app/cases/{code}", async () =
   );
   await screen.findByRole("heading", { level: 1 });
   await screen.findByText("Site name");
-  expect(calls.map((c) => `${c.method} ${new URL(c.url).pathname}`)).toEqual(["GET /app/cases/MX-0001"]);
+  expect(calls.map((c) => `${c.method} ${new URL(c.url).pathname}`).filter((c) => !c.endsWith("/missing-approvals"))).toEqual(["GET /app/cases/MX-0001"]); // issue 844: those have a request of their own
 });
 
 test("an error shows Retry, and Retry loads the case", async () => {

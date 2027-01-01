@@ -15,8 +15,10 @@ import httpx
 import pytest
 
 from zm_api import (
+    approval_requests,
     attention,
     cases,
+    missing_approvals,
     missing_details,
     notifications,
     pauses,
@@ -889,6 +891,16 @@ def test_steps_no_one_can_take_reach_the_client_admins_in_the_bell_and_by_mail()
             "Contract: its case ended, but this one can't go on",
         ),
         ({"kind": "waiting", "stage": "Fit-out"}, "Fit-out waits for someone to start it"),
+        *(
+            ({"kind": "approval", "cause": cause, "step": "Check: L3 approval"}, title)
+            for cause, title in {
+                "to_choose": "Choose whom to ask: Check: L3 approval",
+                "refused": "Check: L3 approval was refused",
+                "nobody": "Nobody asked can decide it: Check: L3 approval",
+                "late": "Still waiting: Check: L3 approval",
+                "stuck": "Check: L3 approval can't be asked",
+            }.items()
+        ),
     ],
 )
 def test_a_stuck_case_reaches_the_client_admins_in_the_bell_and_by_mail(
@@ -920,6 +932,23 @@ def test_missing_details_reach_the_people_asked_and_open_the_request() -> None:
     code = db.cases[0]["code"]
     assert {n["title"] for n in db.notifications} == {f"Missing details: Fire NOC number ({code})"}
     assert {n["link"] for n in db.notifications} == {"/app/missing-details/r1"}
+
+
+def test_a_missing_approval_reaches_the_people_asked_and_opens_it() -> None:
+    """Issue 844: as missing details, and the request opens as a step does."""
+    db = Db()
+    payload = {"id": "r1", "name": "Check: L3 approval", "groups": ["bd__L1"], "users": [CFO]}
+    seed(db, missing_approvals.OPENED, payload=payload)
+    cycle(db, Engine())
+    assert sorted((n["user"], n["channel"]) for n in db.notifications) == sorted(
+        [(EXEC, "email"), (EXEC, "in_app"), (CFO, "email"), (CFO, "in_app")]
+    )
+    code = db.cases[0]["code"]
+    assert {n["title"] for n in db.notifications} == {
+        f"Approval missing: Check: L3 approval ({code})"
+    }
+    link = f"/app/cases/{code}?tab=tasks&task={approval_requests.PREFIX}r1"
+    assert {n["link"] for n in db.notifications} == {link}
 
 
 def test_a_withdrawn_question_reaches_only_the_colleague_in_the_bell() -> None:
