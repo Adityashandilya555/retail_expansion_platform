@@ -899,6 +899,37 @@ test("issue 712: a step goes to several people, who are away or not, and never w
   expect(await screen.findByText("Site recce is for Meera or Dev: whoever takes it first has it.")).toBeDefined();
 });
 
+test("issue 712: a holder gives only the step they hold, and never to its group", async () => {
+  let asked = 0;
+  drawPage(tasksPage, {
+    path: `${PATH}?tab=tasks`,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase({ tasks: [{ id: "t-r", name: "Site recce", stage: "design", assignee: "u-ravi", can_act: false, can_reassign: true, can_escalate: false }] }),
+      "GET /app/team/tasks": () => {
+        asked += 1; // 403 for someone who leads nobody
+        return problem(403);
+      },
+      "GET /app/tasks/t-r/assignee/candidates": () => ({
+        department: "Design",
+        people: [{ id: "dev", name: "Dev", email: "dev@x.demo" }],
+        holder_name: "Ravi Kumar",
+        moves_field: false,
+        has_group: false,
+        holding: true,
+      }),
+    },
+  });
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Give to someone: Site recce" }));
+  const dialog = await screen.findByRole("dialog", { name: "Give to someone: Site recce" });
+  await within(dialog).findByText("Now with Ravi Kumar.");
+  await user.click(within(dialog).getByRole("combobox", { name: /Who takes it/ }));
+  await user.click(await screen.findByRole("option", { name: /Dev/ }));
+  expect(within(dialog).queryByText("Couldn't load your other steps.")).toBeNull();
+  expect(within(dialog).queryByRole("button", { name: "Back to its group" })).toBeNull();
+  expect(asked).toBe(0);
+});
+
 test("issue 712: someone who can't take it any more is named and no longer picked", async () => {
   let left = false;
   const sent: unknown[] = [];

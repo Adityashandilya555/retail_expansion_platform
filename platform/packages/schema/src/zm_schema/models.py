@@ -789,6 +789,8 @@ class ReassignPolicy(_Model):
 
     by: PolicyBy = "level_above"
     reason_required: bool = True
+    holder: bool = False
+    """Whoever holds a step may give it to others who could do it (issue 712), and nothing else."""
     exceptions: list[PolicyException] = []
 
 

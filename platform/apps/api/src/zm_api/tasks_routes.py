@@ -738,6 +738,8 @@ class CandidatesOut(PeopleOut):
     """Whoever of `people` is away today, and their last day."""
     offered_to: list[str] = []
     """The names of the several people it was given to, while nobody has taken it."""
+    holding: bool = False
+    """True: I may give it away only because I hold it, so no other step moves with it."""
 
 
 @routes.get("/tasks/{task_id}/assignee/candidates")
@@ -758,6 +760,7 @@ async def reassign_candidates(task_id: str, ctx: ClientCtx, uid: UserId) -> Cand
         waits_for=found.pickable.waits_for,
         away={UUID(k): v for k, v in found.away.items()},
         offered_to=found.offered_to,
+        holding=found.holding,
     )
 
 

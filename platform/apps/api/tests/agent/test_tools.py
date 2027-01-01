@@ -4134,6 +4134,12 @@ def test_set_flow_policy_sets_and_clears_keys(held: SimpleNamespace) -> None:
     assert first["summary"] == "Set flow store_launch's policy: correct_by, reassign, repair_by"
     assert flow()["reassign"]["by"] == [lead, cfo] and flow()["repair_by"] == [lead]
     assert flow()["correct_by"] == [cfo]
+    assert "holder" not in flow()["reassign"]
+    # issue 712: and whoever holds a step
+    policy = {"by": [lead], "reason_required": True, "holder": True}
+    given = sent("set_flow_policy", {"flow": "store_launch", "reassign": policy})
+    assert call(held, "set_flow_policy", given)["ok"]
+    assert flow()["reassign"] == policy
     # issue 476: only the fields of a form, and a name no form of the flow has is refused
     scoped = {**lead, "only": {"forms": ["legal_licensing"]}}
     only = call(

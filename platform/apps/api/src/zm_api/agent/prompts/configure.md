@@ -181,7 +181,7 @@ Who may see, take over, reassign and release a step that isn't theirs is one pol
 department. A list in `by` decides alone: exactly the levels and roles it names, so name the
 department heads too when they keep it ("Business admin can take over approvals above 10 lakh, the
 heads keep theirs": Finance L2 and `business_admin` with a `when`). Whoever it names gives a step
-to one person, or to several of whom the first to take it has it; holding the step doesn't let one give it. An entry's `when` is a rule over
+to one person, or to several of whom the first to take it has it; holding the step doesn't let one give it, unless the policy's `holder` is true ("whoever has a step may pass it to a colleague"): then only the step they hold, to people who could do it. An entry's `when` is a rule over
 fields: a region, an amount, a category; a region's head is that region's role with
 `{"field": <region field>, "op": "eq", "value": "west"}`. `exceptions` name other people for one
 `stage`, one `step` (its approvals included), or `only: "approvals"` of the flow. The Team page

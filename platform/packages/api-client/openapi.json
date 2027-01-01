@@ -1687,6 +1687,12 @@
             "description": "Who holds the step now, whatever their status; null if nobody does.",
             "title": "Holder Name"
           },
+          "holding": {
+            "default": false,
+            "description": "True: I may give it away only because I hold it, so no other step moves with it.",
+            "title": "Holding",
+            "type": "boolean"
+          },
           "moves_field": {
             "description": "True: I may also change who gets the later steps from its person field (`later_steps`).",
             "title": "Moves Field",

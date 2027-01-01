@@ -32,8 +32,9 @@ export function ReassignForm({ task, busy, setBusy, done, beforeMove }: StepDial
       return data;
     },
   });
-  // the Team page's own list: every open step this person may move
+  // the Team page's own list: every open step this person may move; a holder gives only the one they hold
   const team = useQuery({
+    enabled: people.data !== undefined && !people.data.holding,
     queryKey: ["app", "team"],
     queryFn: async () => {
       const { data } = await api.GET("/app/team/tasks");
@@ -73,7 +74,7 @@ export function ReassignForm({ task, busy, setBusy, done, beforeMove }: StepDial
         const why = (more.length === 0 && first?.message) || (error?.detail ?? "Couldn't give this step.");
         notifyError(who ? `${who.name}: ${why}` : why);
         // whoever can't take it any more, or a step that is gone, leaves the lists: the next try can go through
-        const [now] = await Promise.all([people.refetch(), team.refetch()]);
+        const [now] = await Promise.all([people.refetch(), found?.holding ? null : team.refetch()]);
         if (now.data) setPicked((ids) => ids.filter((id) => now.data.people.some((p) => p.id === id)));
         return;
       }

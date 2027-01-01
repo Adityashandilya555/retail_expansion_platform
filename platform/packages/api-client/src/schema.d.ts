@@ -5408,6 +5408,12 @@ export interface components {
              */
             holder_name: string | null;
             /**
+             * Holding
+             * @description True: I may give it away only because I hold it, so no other step moves with it.
+             * @default false
+             */
+            holding: boolean;
+            /**
              * Moves Field
              * @description True: I may also change who gets the later steps from its person field (`later_steps`).
              */

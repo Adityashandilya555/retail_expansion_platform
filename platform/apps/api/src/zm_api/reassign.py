@@ -209,6 +209,15 @@ def reason_required(flow: Mapping[str, Any] | None) -> bool:
     return policy_of(flow)[1]
 
 
+def holder_gives(
+    workflow: Mapping[str, Any], flow: Mapping[str, Any] | None, task_def_key: str
+) -> bool:
+    """Whether the flow lets whoever holds the step give it away (issue 712). A step outside every
+    stage (an escalation) has no policy."""
+    policy = (flow or {}).get("reassign") or {}
+    return bool(policy.get("holder")) and tasks.stage_of(workflow, task_def_key) is not None
+
+
 def may_reassign(
     workflow: Mapping[str, Any],
     flow: Mapping[str, Any] | None,
@@ -451,6 +460,8 @@ class Reassignable:
     taking: str | None = None
     """The viewer's own id, when they may be picked only because the policy names them (issue
     501): the step alone becomes theirs, never the field's value."""
+    holding: bool = False
+    """They may give it away only because they hold it (issue 712): to people, and it alone."""
 
 
 async def _with_me(
@@ -479,15 +490,18 @@ async def reassignable(
     ctx: ClientContext, user_id: UUID, task_id: str, to: UUID | None = None
 ) -> Reassignable:
     """The open step and who it may go to. 404 if the user can't see it (as opening it would
-    be), 403 unless the flow's policy lets them reassign it. `to` is who it is being handed to:
-    a step the engine already moved there (a retry of a cut-short reassignment) needs no check
-    of the new holder's level."""
+    be), 403 unless the flow's policy lets them reassign it, or give away what they hold. `to` is
+    who it is being handed to: a step the engine already moved there (a retry of a cut-short
+    reassignment) needs no check of the new holder's level."""
     view = await tasks.open_task(ctx, user_id, task_id)
     workflow = view.release.workflow
     flow = tasks._flow(workflow, view.case.flow)
     key = view.task["taskDefinitionKey"]
     already = to is not None and view.task.get("assignee") == str(to)
-    if flow is None or not (already or await supervises(ctx, view)):
+    supervising = already or await supervises(ctx, view)
+    # not a colleague only asked to help
+    holding = not supervising and _holder(view.task) == str(user_id)
+    if flow is None or not (supervising or (holding and holder_gives(workflow, flow, key))):
         raise Forbidden("You can't reassign this step")
     field = assigned_from(flow, key)
     stage = tasks.stage_of(workflow, key) or {}
@@ -507,7 +521,11 @@ async def reassignable(
         able = [p for p in await eligible(ctx, task_id, department) if p.id not in barred]
         able, taking = await _with_me(ctx, view, able, barred)
         return Reassignable(
-            view, None, tasks.Pickable(names.get(department or "", department), able), taking
+            view,
+            None,
+            tasks.Pickable(names.get(department or "", department), able),
+            taking,
+            holding,
         )
     # by the field's own limit (issue 508): the step goes to whom the field could have named
     limit = workflow.get("fields", {}).get(field, {}).get("pick_from")
@@ -517,7 +535,7 @@ async def reassignable(
     able, taking = await _with_me(
         ctx, view, [p for p in listed.people if p.id not in barred], barred
     )
-    return Reassignable(view, field, replace(listed, people=able), taking)
+    return Reassignable(view, field, replace(listed, people=able), taking, holding)
 
 
 @dataclass(frozen=True)
@@ -719,6 +737,8 @@ async def _check(
     could do it."""
     found = await reassignable(ctx, by, task_id, None if to_group else to)
     view, name = found.view, found.field
+    if to_group and found.holding:
+        raise Forbidden("Only a supervisor can send this step to its group. You can release it")
     if to_group:
         if name is not None:
             raise Conflict(NO_GROUP)
@@ -750,7 +770,9 @@ async def _check(
         return _Move(view, name, None, tuple(chosen))
     # someone picked only because the policy names them (issue 501) is no value of the field
     later = later_steps and name is not None
-    if later and (found.taking == str(to) or not await _may_change(ctx, view, name or "")):
+    if later and (
+        found.holding or found.taking == str(to) or not await _may_change(ctx, view, name or "")
+    ):
         raise Forbidden(NOT_LATER)
     return _Move(view, name, chosen[0], later=later)
 
@@ -1171,6 +1193,8 @@ class Candidates:
     """Whoever of them is away today, and their last day (issue 712)."""
     offered_to: list[str] = dataclass_field(default_factory=list)
     """Nobody holds it: the names of the several people it was given to (issue 712)."""
+    holding: bool = False
+    """The viewer may give it away only because they hold it."""
 
 
 async def candidates(ctx: ClientContext, user_id: UUID, task_id: str) -> Candidates:
@@ -1195,9 +1219,10 @@ async def candidates(ctx: ClientContext, user_id: UUID, task_id: str) -> Candida
     return Candidates(
         found.pickable,
         names.get(str(holder), tasks.UNKNOWN_PERSON) if holder else None,
-        found.field is not None and await _may_change(ctx, view, found.field),
+        found.field is not None and not found.holding and await _may_change(ctx, view, found.field),
         reason_required(flow),
-        found.field is None,
+        found.field is None and not found.holding,
         until,
         given.get(task_id, []),
+        found.holding,
     )
