@@ -8963,6 +8963,11 @@ export interface components {
              * @enum {string}
              */
             cause: "to_choose" | "refused" | "nobody" | "late" | "stuck";
+            /**
+             * Now
+             * @description The stages the case is in, by name; empty: it only waits.
+             */
+            now: string[];
             request: components["schemas"]["MissingApprovalOut"];
             /** Working Days */
             working_days: number;

@@ -1,5 +1,5 @@
 // The question before Publish (issue 844): running sites have already done a step the draft adds an approval to. Ask them for
-// just that approval, move them without it, or leave them on their release. Nothing to ask, nothing shown.
+// just that approval, move them without it, leave them on their release, or have the stage redone. Nothing to ask, nothing shown.
 import { Paper, Radio, Stack, Text } from "@mantine/core";
 import type { components } from "@zm/api-client";
 import type { CaseNouns } from "./nouns";
@@ -24,6 +24,7 @@ export function MissedApprovals({ asks, chosen, choose, nouns }: { asks: Ask[]; 
             <Radio value="ask" label="Ask them" description="Only the stages that need the approval wait for it" />
             <Radio value="keep" label="Only from now on" description={`These ${nouns.many} move and never need it`} />
             <Radio value="leave" label="Leave them on the old release" />
+            <Radio value="reopen" label="Redo the stage" description={`These ${nouns.many} move, and do its steps again`} />
           </Stack>
         </Radio.Group>
       </Paper>

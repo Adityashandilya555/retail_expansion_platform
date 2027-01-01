@@ -13,13 +13,14 @@ from typing import Any
 
 import pytest
 
-from zm_api import missing_approvals, tasks
+from zm_api import migration, missing_approvals, tasks
 from zm_api.errors import ApiError
 
 from .conftest import eventually, with_flow_pages
 from .test_migration import moving, passes_until_done, publish_with, worker_pass  # noqa: F401
 from .test_missing_approvals_integration import (
     as_app,
+    closed,
     id_of,
     post,
     repaired,
@@ -783,3 +784,130 @@ def test_a_finished_site_that_cant_be_read_keeps_no_other_from_it(
     sweep(s)
     assert sorted(read) == sorted(codes)  # each once
     assert f"{codes[0]} has finished, and what it lacks can't be read" in caplog.text
+
+
+def test_a_site_that_ended_is_asked_for_nothing_and_left_alone(
+    launch: Site, caplog: pytest.LogCaptureFixture
+) -> None:
+    s = launch
+    s.publish()
+    done, shut = checked(s), checked(s)
+    doc = approved(flow_doc(), {"when": {"field": "permit", "op": "eq", "value": "none"}})
+    doc["forms"]["check"] = form("clean", "permit")
+    release(s, doc)
+    assert {r["status"] for r in requests()} == {"watching"}  # not known yet
+    [[owed]] = vault_sql(
+        "pilot",
+        "select m.id from app.missing_details m join app.cases c on c.id = m.case_id"
+        " where c.code = %s",
+        done,
+    )
+    permit = {"values": {"permit": "P-1"}}  # so it never needed it
+    filled = s.http.post(f"/app/missing-details/{owed}", json=permit, headers=s.as_user("lena"))
+    assert filled.status_code == 204, filled.text
+    do(s, "paul", "draw", done)
+    do(s, "paul", "build", done)
+    assert eventually(lambda: status(done) == "completed")
+    asked_again(s, shut, status="open", asked=[who("legal", 3)])
+    link = f"/app/missing-approvals/{id_of(shut)}"
+    assert s.http.get(link, headers=s.as_user("lara")).status_code == 200
+    closed(s, shut)
+    vault_sql("pilot", "update app.missing_approvals set checked_at = '-infinity'")
+    caplog.clear()
+    assert sweep(s) == {}
+    assert [r.getMessage() for r in caplog.records if r.levelname == "ERROR"] == []
+    assert shown(s, "paul", shut) == shown(s, "paul", done) == []
+    assert s.http.get(link, headers=s.as_user("lara")).status_code == 404
+    [late] = post(s, "ask", ids=[id_of(shut)]).json()
+    assert late["problem"] == "No such request"
+
+
+def test_someone_who_cant_see_the_site_yet_can_be_asked(launch: Site) -> None:
+    """Being asked shows it to them, as any step does."""
+    s = launch
+    s.publish()
+    code = checked(s)
+    doc = approved(flow_doc(), NEEDED)
+    [legal] = [d for d in doc["org"]["departments"] if d["key"] == "legal"]
+    legal["levels"][2]["scope"] = "own"
+    release(s, doc)
+    page = f"/app/cases/{code}"
+    assert s.http.get(page, headers=s.as_user("lara")).status_code == 404
+    people = post(s, "choices", ids=[id_of(code)]).json()["people"]
+    assert {p["name"]: p["why_not"] for p in people}["lara"] is None
+    [asked] = post(s, "ask", ids=[id_of(code)], to={"user": str(s.users["lara"])}).json()
+    assert asked["problem"] is None
+    assert s.http.get(page, headers=s.as_user("lara")).status_code == 200
+    do(s, "lara", "?", code, outcome="approve")
+
+
+def test_the_list_says_where_each_site_is_and_reads_them_at_once(
+    launch: Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    s = launch
+    s.publish()
+    codes = [checked(s) for _ in range(3)]
+    release(s, approved(flow_doc(), NEEDED))
+    do(s, "paul", "draw", codes[0])
+    assert eventually(lambda: waits(codes[0]))
+    url = "/app/admin/attention/missing-approvals"
+    found = s.http.get(url, headers=s.as_user("boss")).json()
+    now = {a["request"]["case_code"]: a["now"] for a in found}
+    assert now == {codes[0]: [], codes[1]: ["Design"], codes[2]: ["Design"]}
+    # open ones are read for who may decide them: in one read, however many
+    post(s, "ask", ids=[id_of(c) for c in codes])
+    reads = []
+    real = tasks.decisions_of
+
+    async def counted(conn: Any, cases: Any) -> Any:
+        reads.append(len(list(cases)))
+        return await real(conn, cases)
+
+    monkeypatch.setattr(tasks, "decisions_of", counted)
+    assert s.http.get(url, headers=s.as_user("boss")).json() == []
+    assert reads == [3]
+    post(s, "choices", ids=[id_of(c) for c in codes])
+    assert reads == [3, 3]
+
+
+def test_a_connector_that_ends_the_step_before_it_brings_the_site_to_the_same_wait(
+    launch: Site,
+) -> None:
+    s = launch
+    doc = flow_doc()
+    send = {"connector": "http_post", "connection": "erp", "inputs": {"kind": "site"}}
+    stage(doc, "design")["tasks"].append({"id": "tell", "name": "Tell", "integration": send})
+    draft(doc)
+    s.publish()
+    code = checked(s)
+    release(s, approved(doc, NEEDED))
+    do(s, "paul", "draw", code)
+    with engine_client("pilot") as op:
+
+        def job() -> Any:
+            found = op.get("external-task", params={"activityId": "tell"}).json()
+            return next((t for t in found if t["businessKey"] == code), None)
+
+        task = f"external-task/{eventually(job)['id']}"
+        lock = {"workerId": "erp", "lockDuration": 60_000}
+        assert op.post(f"{task}/lock", json=lock).status_code == 204
+        assert op.post(f"{task}/complete", json={"workerId": "erp"}).status_code == 204
+    assert eventually(lambda: "hold_fitout" in stands_at(code))
+    post(s, "waive", ids=[id_of(code)], reason="Old")
+    do(s, "paul", "build", code)
+    assert eventually(lambda: status(code) == "completed")
+
+
+def test_publish_may_redo_the_stage_instead(launch: Site) -> None:
+    s = launch
+    s.publish()
+    code = checked(s)
+    release(s, approved(flow_doc(), NEEDED), changed={f"approval:legal:{CHECK}": "reopen"})
+    assert as_app(s, migration.finish_reopens) == {"reopened": 1}
+    do(s, "lena", "check", code, values={"clean": True})
+    sweep(s)
+    do(s, "lara", CHECK, code, outcome="approve")  # the flow's own step, and no request
+    assert "?" not in mine(s, "lars", code)
+    do(s, "paul", "draw", code)
+    do(s, "paul", "build", code)
+    assert eventually(lambda: status(code) == "completed")

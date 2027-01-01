@@ -147,8 +147,10 @@ test("one entry of a list shows its own answers, which the form leaves out", asy
       ({
         id: "a1", case_code: "MX-0001", business_code: null, flow: "store_launch", stage: "legal", step: "check_ok", name: "Check: Legal L3 approval",
         why: "The approval is new", release_version: 5, status: "open", asked: ["Legal · L3"], chosen: false, waits_before: [], since: AT,
-        entries: [{ label: "North shop", need: 1, by_name: "Ravi", at: AT, values: { rent: 100 } }], labels: { rent: "Rent" }, types: { rent: "number" }, units: {}, log: [], owed: null,
+        entries: [{ label: "North shop", need: 2, by_name: "Ravi", at: AT, values: { rent: 100 } }], labels: { rent: "Rent" }, types: { rent: "number" }, units: {}, log: [], owed: null,
       }) as never,
   });
-  expect((await screen.findByRole("region", { name: "North shop" })).textContent).toContain("Rent: 100");
+  const shop = await screen.findByRole("region", { name: "North shop" });
+  expect(shop.textContent).toContain("Rent: 100");
+  expect(shop.textContent).toContain("It lacks 2 approvals, each by another person.");
 });

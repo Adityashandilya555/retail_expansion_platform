@@ -71,9 +71,9 @@ const ANSWERS: Record<string, unknown> = {
   ],
   "GET /app/missing-approvals/waiting": [{ case_code: CODE, business_code: null, flow: "launch", stage: "Fit-out", step: "Start the fit-out", needs: [NAME], asked: ["Legal · L3"], since: AT }],
   "GET /app/admin/attention/missing-approvals": [
-    { cause: "to_choose", working_days: 0, request: request(1) },
-    { cause: "refused", working_days: 1, request: request(2, { status: "refused", log: [{ status: "refused", at: AT, by_name: "Dev Shah", text: "The rent on the first floor is wrong" }] }) },
-    { cause: "late", working_days: 6, request: request(3, { status: "open", waits_before: [] }) },
+    { cause: "to_choose", working_days: 0, now: ["Design", "Legal"], request: request(1) },
+    { cause: "refused", working_days: 1, now: ["Design"], request: request(2, { status: "refused", log: [{ status: "refused", at: AT, by_name: "Dev Shah", text: "The rent on the first floor is wrong" }] }) },
+    { cause: "late", working_days: 6, now: [], request: request(3, { status: "open", waits_before: [] }) },
   ],
   "GET /app/admin/release-change": { to_version: 5, older: [], change: null, moves: [] },
   "POST /app/admin/missing-approvals/choices": {

@@ -37,7 +37,6 @@ from zm_api import (
     business_codes,
     case_priority,
     cases,
-    comments,
     corrections,
     escalate,
     handovers,
@@ -59,7 +58,7 @@ from zm_api.errors import (
     NotFound,
     UnprocessableContent,
 )
-from zm_api.missing_approvals import HOLDS, Entry, groups_of, placed, users_of
+from zm_api.missing_approvals import HOLDS, RUNS, Entry, groups_of, placed, users_of
 from zm_api.people import client_admin
 from zm_api.recheck import Rule
 from zm_api.releases import ReleaseRow
@@ -123,6 +122,10 @@ def _rule(workflow: Mapping[str, Any], flow: str, step: str) -> Rule | None:
     return Rule("approval", step, stage["key"], None, found.task)
 
 
+ASKED = f"(a.closed_at is not null or {RUNS})"
+"""Decided, or still asked for: an ended case's live request is there for nobody."""
+
+
 async def find(conn: AsyncConnection, where: str, params: Mapping[str, Any]) -> list[Found]:
     """The requests of cases not archived that `where` names, the oldest first; without those
     whose step the case's release no longer has (`missing_approvals.settle` closes them)."""
@@ -146,7 +149,7 @@ async def find(conn: AsyncConnection, where: str, params: Mapping[str, Any]) -> 
 
 async def _one(conn: AsyncConnection, request: UUID | str) -> Found:
     try:
-        found = await find(conn, "a.id = :id", {"id": UUID(str(request))})
+        found = await find(conn, f"a.id = :id and {ASKED}", {"id": UUID(str(request))})
     except ValueError:
         found = []
     if not found:
@@ -208,12 +211,6 @@ async def _as_items(conn: AsyncConnection, found: list[Found]) -> list[tasks.Tas
         for f in found
     ]
 
-
-RUNS = (
-    "exists (select from operaton.act_ru_execution e, app.cases x"
-    " where x.id = a.case_id and e.id_ = x.process_instance_id)"
-)
-"""A site that ended is asked for nothing; one reopened is again."""
 
 STUCK = (
     "(a.log -> -1 ->> 'at')::timestamptz < now() - interval '1 hour' and exists"
@@ -710,6 +707,8 @@ class MissingApprovalAttention(_Model):
     """`nobody`: no active person may decide it; `late`: open more than five working days; `stuck`:
     the case waits for it, and what it lacks can't be read."""
     working_days: int
+    now: list[str]
+    """The stages the case is in, by name; empty: it only waits."""
 
 
 class ApproverOut(_Model):
@@ -791,17 +790,21 @@ def _waits_before(found: Found) -> list[StageWaitsOut]:
     ]
 
 
-async def _stands_at(conn: AsyncConnection, codes: Collection[str]) -> dict[str, set[str]]:
-    """Case code → the points it waits at now: a stage's key, or `END`."""
+async def _stands_at(
+    conn: AsyncConnection, codes: Collection[str], node: Literal["hold", "call"] = "hold"
+) -> dict[str, set[str]]:
+    """Case code → the points it waits at now (a stage's key, or `END`); `call`: the stages it is
+    in."""
+    at = "^hold(rule)?_" if node == "hold" else "^call_"
     rows = await conn.execute(
         text(
             "select distinct p.business_key_ as code,"
-            " regexp_replace(e.act_id_, '^hold(rule)?_', '') as point"
+            " regexp_replace(e.act_id_, :at, '') as point"
             " from operaton.act_ru_execution p"
             " join operaton.act_ru_execution e on e.proc_inst_id_ = p.id_"
-            " where p.business_key_ = any(:codes) and e.act_id_ ~ '^hold(rule)?_'"
+            " where p.business_key_ = any(:codes) and e.act_id_ ~ :at"
         ),
-        {"codes": list(codes)},
+        {"codes": list(codes), "at": at},
     )
     out: dict[str, set[str]] = {}
     for r in rows:
@@ -948,10 +951,8 @@ async def of_case(ctx: ClientContext, user_id: UUID, code: str) -> list[CaseAppr
     if case is None or not await cases.visible(ctx, user_id, case, me.levels):
         raise NotFound("No such case")
     async with ctx.db.connect() as conn:
-        found = await find(
-            conn, "a.case_id = :c and a.status not in ('watching', 'not_needed')", {"c": case.id}
-        )
-        found = [f for f in found if f.row.status != "approved"]  # its steps show that
+        told = f"a.status = 'waived' or a.status <> 'watching' and a.closed_at is null and {RUNS}"
+        found = await find(conn, f"a.case_id = :c and ({told})", {"c": case.id})
         stands = (await _stands_at(conn, [code])).get(code, set()) if found else set()
         ids = {UUID(u) for f in found for u in f.users}
         ids |= {UUID(f.row.log[-1]["by"]) for f in found if f.row.log[-1].get("by")}
@@ -1082,6 +1083,8 @@ async def attention(
         # whose answers they are is for the request's own page: none are listed
         every = {f.release.version: set(f.release.workflow.get("fields", {})) for f in found}
         said = await _out(conn, found, every)
+        runs = await _stands_at(conn, set(cases), "call")
+    past = await missing_approvals.pasts(ctx, {f.row.case_id for f in found})
     workflow = live.workflow if live is not None else found[0].release.workflow
     cal = Calendar.model_validate(workflow.get("org", {}).get("calendar") or {})
     zone = ZoneInfo(cal.timezone)
@@ -1097,13 +1100,17 @@ async def attention(
             cause = "stuck"
         elif f.row.status != "open":
             cause = f.row.status
-        elif not await _someone(ctx, f, cases[f.row.code], everyone):
+        elif not await _someone(ctx, f, cases[f.row.code], everyone, past[f.row.case_id]):
             cause = "nobody"
         elif days > missing_details.LATE_AFTER:
             cause = "late"
         else:
             continue
-        out.append(MissingApprovalAttention(request=request, cause=cause, working_days=days))
+        here = runs.get(f.row.code, set())
+        now_in = [s["name"] for s in _stages(f) if s["key"] in here]
+        out.append(
+            MissingApprovalAttention(request=request, cause=cause, working_days=days, now=now_in)
+        )
     return out
 
 
@@ -1133,14 +1140,18 @@ async def announce(ctx: ClientContext) -> Counter[str]:
 
 
 async def _someone(
-    ctx: ClientContext, found: Found, case: tasks.Case, everyone: reassign.Everyone
+    ctx: ClientContext,
+    found: Found,
+    case: tasks.Case,
+    everyone: reassign.Everyone,
+    past: missing_approvals.Past,
 ) -> bool:
     """Whether an active person it is asked of may decide it."""
     could = missing_approvals.able(everyone, found.groups, found.users)
     if not could:
         return False
     kept, decided = await missing_approvals.kept_from(
-        ctx, case, found.release.workflow, found.step, found.row.runs
+        ctx, case, found.release.workflow, found.step, found.row.runs, past
     )
     done = set.intersection(*decided) if decided else set()
     allowed = found.rule.item["approval"].get("if_all_barred") == barred.ALLOW
@@ -1149,21 +1160,24 @@ async def _someone(
 
 async def _each(ctx: ClientContext, ids: Collection[UUID]) -> list[tuple[Found, tasks.Case]]:
     async with ctx.db.connect() as conn:
-        found = await find(conn, "a.id = any(:ids)", {"ids": list(ids)})
+        found = await find(conn, f"a.id = any(:ids) and {ASKED}", {"ids": list(ids)})
         cases = await tasks._cases_by_code(conn, {f.row.code for f in found})
     return [(f, cases[f.row.code]) for f in found]
 
 
 async def _why_not(
-    ctx: ClientContext, found: Found, case: tasks.Case, everyone: reassign.Everyone
+    ctx: ClientContext,
+    found: Found,
+    case: tasks.Case,
+    everyone: reassign.Everyone,
+    past: missing_approvals.Past | None = None,
 ) -> dict[UUID, str]:
     """Why each active person can't be asked about this site; none for who can."""
     workflow = found.release.workflow
     kept, decided = await missing_approvals.kept_from(
-        ctx, case, workflow, found.step, found.row.runs
+        ctx, case, workflow, found.step, found.row.runs, past
     )
     done = set.intersection(*decided) if decided else set()
-    sees = await comments._mentionable_ids(ctx, case)
     shows = set(found.release.forms[found.step]["schema"].get("x-zm-show", []))
     allowed = found.rule.item["approval"].get("if_all_barred") == barred.ALLOW
     out = {}
@@ -1172,8 +1186,6 @@ async def _why_not(
             out[uid] = "They approved it already"
         elif uid in kept and not allowed:
             out[uid] = "They did this work, or approved another step of it"
-        elif uid not in sees:
-            out[uid] = f"They can't see {case.code}"
         elif secret := shows & tasks.hidden_fields(workflow, levels):
             labels = ", ".join(tasks.field_labels(workflow, sorted(secret)).values())
             out[uid] = f"They can't see {labels}, which it is about"
@@ -1187,9 +1199,10 @@ async def choices(ctx: ClientContext, ids: Collection[UUID]) -> ApproverChoicesO
     found = await _each(ctx, ids)
     if not found:
         raise NotFound("No such request")
+    past = await missing_approvals.pasts(ctx, {case.id for _, case in found})
     why: dict[UUID, str] = {}
     for f, case in found:
-        why = await _why_not(ctx, f, case, everyone) | why
+        why = await _why_not(ctx, f, case, everyone, past[case.id]) | why
     groups: dict[str, set[UUID]] = {}
     for uid, (_, levels, roles, regions) in everyone.items():
         for g in tasks.Person(uid, levels, frozenset(roles), regions).groups:

@@ -9574,6 +9574,14 @@
             "title": "Cause",
             "type": "string"
           },
+          "now": {
+            "description": "The stages the case is in, by name; empty: it only waits.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Now",
+            "type": "array"
+          },
           "request": {
             "$ref": "#/components/schemas/MissingApprovalOut"
           },
@@ -9585,7 +9593,8 @@
         "required": [
           "request",
           "cause",
-          "working_days"
+          "working_days",
+          "now"
         ],
         "title": "MissingApprovalAttention",
         "type": "object"

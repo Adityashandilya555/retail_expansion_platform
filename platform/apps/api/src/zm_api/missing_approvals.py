@@ -444,31 +444,52 @@ def able(everyone: reassign.Everyone, groups: set[str], users: set[str]) -> set[
     }
 
 
+@dataclass(frozen=True)
+class Past:
+    """Who did what of a case so far."""
+
+    seen: list[dict[str, Any]]
+    """Its submissions (`tasks.decisions_of`)."""
+    filled: Mapping[str, set[UUID]]
+    """Step → who filled in a missing detail of it."""
+
+
+async def pasts(ctx: ClientContext, cases: Collection[UUID]) -> dict[UUID, Past]:
+    """Of several cases in one read, for a list of their requests."""
+    async with ctx.db.connect() as conn:
+        seen = await tasks.decisions_of(conn, cases)
+        rows = await conn.execute(
+            text(
+                "select case_id, step, done_by from app.missing_details"
+                " where case_id = any(:c) and status = 'done' and done_by is not null"
+            ),
+            {"c": list(cases)},
+        )
+    filled: dict[UUID, dict[str, set[UUID]]] = {c: defaultdict(set) for c in cases}
+    for r in rows:
+        filled[r.case_id][r.step].add(r.done_by)
+    return {c: Past(seen[c], filled[c]) for c in cases}
+
+
 async def kept_from(
     ctx: ClientContext,
     case: tasks.Case,
     workflow: Mapping[str, Any],
     step: str,
     runs: Sequence[Mapping[str, Any]],
+    past: Past | None = None,
 ) -> tuple[set[UUID], list[set[UUID]]]:
     """Who may not decide approval `step` of the case: whoever did the work or another step of its
     approval (`tasks._kept`), and whoever filled in a missing detail of it; and, for each of
-    `runs`, who approved that one already."""
+    `runs`, who approved that one already. `past`: the case's, if it is read already."""
     task = step.partition("__appr_")[0]
-    seen = await tasks.decisions(ctx, case.id)
+    past = past or (await pasts(ctx, [case.id]))[case.id]
+    seen = past.seen
     kept = await tasks._kept(ctx, workflow, step, case, seen)
     found = approvals.step_of(workflow, step)
     apart = found is not None and not allows_self(found.approval, workflow.get("schema_version"))
     if apart:
-        async with ctx.db.connect() as conn:
-            filled = await conn.execute(
-                text(
-                    "select done_by from app.missing_details where case_id = :c and step = :s"
-                    " and status = 'done' and done_by is not null"
-                ),
-                {"c": case.id, "s": task},
-            )
-            kept |= set(filled.scalars())
+        kept |= past.filled.get(task, set())
     places = {str(d["id"]): i for i, d in enumerate(seen)}
 
     def is_of(key: str) -> bool:
@@ -533,6 +554,13 @@ _ROWS = (
     "select a.*, c.code, c.created_by, c.release_version as runs_on, c.started_version"
     " from app.missing_approvals a join app.cases c on c.id = a.case_id"
 )
+
+
+RUNS = (
+    "exists (select from operaton.act_ru_execution e, app.cases x"
+    " where x.id = a.case_id and e.id_ = x.process_instance_id)"
+)
+"""A site that ended is asked for nothing, and isn't read; one reopened is again."""
 
 
 async def _rows(conn: AsyncConnection, where: str, params: Mapping[str, Any]) -> list[Row[Any]]:
@@ -1007,7 +1035,8 @@ async def go_on(ctx: ClientContext, case: tasks.Case) -> int:
         release = await _release(conn, case.release_version)
         if not release.waits or case.archived_at is not None or await _unready(conn, case):
             return 0
-        waiting = await _rows(conn, "a.closed_at is null and a.case_id = :c", {"c": case.id})
+        mine = f"a.closed_at is null and a.case_id = :c and {RUNS}"
+        waiting = await _rows(conn, mine, {"c": case.id})
     nodes = _nodes(release.workflow)
     here = {"businessKey": case.code, "activityIdIn": sorted(nodes)}
     if not waiting and not (nodes and await ctx.operaton.find_instances(here)):
@@ -1028,10 +1057,10 @@ async def go_on(ctx: ClientContext, case: tasks.Case) -> int:
     }
     flow = next(f for f in release.workflow["flows"] if f["key"] == case.flow)
     waits = points(release.workflow, flow)
-    mine = {d["id"] for d in await ctx.operaton.definitions_in(release.deployment_id)}
+    known = {d["id"] for d in await ctx.operaton.definitions_in(release.deployment_id)}
     opened = 0
     for p in now.points:
-        if p.suspended or p.definition not in mine or holding & set(waits.get(p.point, ())):
+        if p.suspended or p.definition not in known or holding & set(waits.get(p.point, ())):
             continue
         try:
             # one variable by itself: letting the last branch on may end the instance
@@ -1105,7 +1134,7 @@ async def sweep(ctx: ClientContext) -> Counter[str]:
             .all()
         )
         nodes = sorted(set().union(*(map(_nodes, workflows))))
-        live = await _rows(conn, "a.closed_at is null and c.archived_at is null", {})
+        live = await _rows(conn, f"a.closed_at is null and c.archived_at is null and {RUNS}", {})
         old = await conn.execute(
             text(
                 "select id from app.missing_approvals where closed_at is null"

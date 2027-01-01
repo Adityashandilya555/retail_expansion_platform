@@ -223,6 +223,7 @@ test("issue 844: Publish asks what happens to sites that miss an added approval,
   expect(within(dialog).getByText("Agreement check: Legal L3 approval: MX-0001, MX-0002")).toBeDefined();
   expect(within(first).getByRole("radio", { name: "Ask them" })).toHaveProperty("checked", true);
   expect(within(second).getByRole("radio", { name: "Only from now on" })).toHaveProperty("checked", true);
+  expect(within(first).getAllByRole("radio").map((r) => (r as HTMLInputElement).value)).toEqual(["ask", "keep", "leave", "reopen"]);
   await expectNoAxeViolations();
   const user = userEvent.setup();
   await user.click(within(first).getByRole("radio", { name: "Leave them on the old release" }));

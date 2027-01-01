@@ -231,7 +231,7 @@ function Approval({ sites }: { sites: Listed[] }) {
                 </Group>
                 <Text size="sm">{why(s)}.</Text>
                 <Text size="xs" c="dimmed">
-                  Needed {holdsUp(s.request.waits_before)}, since {dayText(s.request.since)}
+                  {s.now.length > 0 ? `Now in ${s.now.join(" and ")}` : "Waiting"}. Needed {holdsUp(s.request.waits_before)}, since {dayText(s.request.since)}
                 </Text>
               </Stack>
             </Group>

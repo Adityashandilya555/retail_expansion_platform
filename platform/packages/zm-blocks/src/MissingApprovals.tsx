@@ -115,6 +115,7 @@ export function MissedApproval({ id }: { id: string }) {
               Sent by {e.by_name ?? "someone"}, {timeText(e.at)}
             </Text>
           )}
+          {e.need > 1 && <Text size="sm">It lacks {e.need} approvals, each by another person.</Text>}
           {(several || e.label) &&  // the form shows a single one's answers, but not an item's
             Object.entries(e.values).map(([key, value]) => (
               <Text key={key} size="sm" component="div">

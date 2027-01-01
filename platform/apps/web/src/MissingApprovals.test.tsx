@@ -13,6 +13,7 @@ const NAME = "Agreement check: Legal L3 approval";
 const listed = (n: number, over: Record<string, unknown> = {}, request: Record<string, unknown> = {}) => ({
   cause: "to_choose",
   working_days: 0,
+  now: [],
   ...over,
   request: {
     id: `a${n}`, case_code: `MX-000${n}`, business_code: null, flow: "launch", stage: "legal", step: "check_ok", name: NAME, why: "The approval is new", release_version: 5,
@@ -49,7 +50,7 @@ afterEach(() => {
 
 test("one entry per approval and release, its sites ticked, with why each is listed", async () => {
   const { user } = draw([
-    listed(1),
+    listed(1, { now: ["Design", "Legal"] }),
     listed(2, { cause: "refused" }, { status: "refused", log: [{ status: "refused", at: "2026-12-30T09:00:00Z", by_name: "Dev Shah", text: "Rent is wrong" }] }),
     listed(3, { cause: "late", working_days: 6 }, { status: "open", waits_before: [] }),
     listed(4, {}, { step: "site_ok", name: "Site visit: BD L2 approval" }),
@@ -57,9 +58,9 @@ test("one entry per approval and release, its sites ticked, with why each is lis
   await user.click(await screen.findByRole("button", { name: /Agreement check: Legal L3 approval.*3 sites/ }));
   const sites = screen.getByRole("group", { name: "Sites" });
   expect(within(sites).getAllByRole("checkbox").map((c) => (c as HTMLInputElement).checked)).toEqual([true, true, true]);
-  expect(sites.textContent).toContain("Nobody has been asked. The release names Legal · L3.Needed before Fit-out");
+  expect(sites.textContent).toContain("Nobody has been asked. The release names Legal · L3.Now in Design and Legal. Needed before Fit-out");
   expect(sites.textContent).toContain("Refused by Dev Shah: “Rent is wrong”");
-  expect(sites.textContent).toContain("Asked of Legal · L3, waiting 6 working days.Needed before the site finishes");
+  expect(sites.textContent).toContain("Asked of Legal · L3, waiting 6 working days.Waiting. Needed before the site finishes");
   expect(screen.getByRole("button", { name: /Site visit: BD L2 approval.*1 site/ })).toBeDefined();
   await expectNoAxeViolations();
 });
