@@ -505,6 +505,7 @@ def test_given_to_several_who_are_all_barred_it_is_listed_and_stays(
     [found] = asyncio.run(barred.stuck(w.ctx))
     assert found.cause == f"barred:{SAM}"
     assert w.pass_() == 0 and w.recorded == []
+    assert "client admin" in (w.view(SAM).read_only_reason or "")  # and is promised to nobody
 
 
 def _async(value: Any) -> Any:

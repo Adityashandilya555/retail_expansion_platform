@@ -129,7 +129,10 @@ async def refusal(
         return f"{WHY_STEP}. {ASK_ADMIN}", False
     if step is not None and could and could <= out:
         if step.approval.get("if_all_barred") != ALLOW or not (could & kept) - decided:
-            to = _fallback(step.approval)
+            # given to several people, it stays with them (`_kept_from`)
+            free = not task.get("assignee")
+            given = free and await handovers.given_to(ctx, [task["id"]])
+            to = None if given else _fallback(step.approval)
             if to is None or any(x.get("groupId") == to for x in links):
                 then = ASK_ADMIN
             else:
