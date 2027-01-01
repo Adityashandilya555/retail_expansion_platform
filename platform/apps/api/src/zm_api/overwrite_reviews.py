@@ -154,6 +154,9 @@ _OPEN = (
     " where r.accepted_at is null and c.archived_at is null and s.status = 'committed'"
     " and not exists (select 1 from app.value_corrections x where x.case_id = r.case_id"
     " and x.field = r.field and x.at > r.at)"
+    # a reopened case is another run: what its earlier one left open ended with that
+    " and not exists (select 1 from app.case_instances x where x.case_id = r.case_id"
+    " and x.ended_at > r.at)"
 )
 
 
@@ -181,7 +184,7 @@ async def shown(
 ) -> list[tuple[Any, OverwriteOut]]:
     """`rows` as a user with these `levels` may read them, each beside its row. `only`: of these
     fields."""
-    from zm_api import cases, tasks
+    from zm_api import cases, field_history, tasks
 
     rows = [r for r in rows if only is None or r.field in only]
     if not rows:
@@ -192,7 +195,13 @@ async def shown(
             {"v": sorted({r.version for r in rows})},
         )
         releases = {x.version: x for x in found}
-        hidden = {v: await tasks.hidden_now(conn, x.workflow, levels) for v, x in releases.items()}
+        starts = await cases._start_forms(conn, sorted(releases))
+        hidden = {
+            (v, flow): await field_history.hidden_for(
+                conn, releases[v].workflow, starts.get((v, flow)), levels
+            )
+            for v, flow in {(r.version, r.flow) for r in rows}
+        }
         people = {
             p
             for r in rows
@@ -206,7 +215,7 @@ async def shown(
         release = releases[r.version]
         defs = release.workflow["fields"]
         about = defs.get(r.field, {})
-        secret = r.field in hidden[r.version]
+        secret = r.field in hidden[r.version, r.flow]
 
         def said(value: Any, field: str = r.field, defs: Any = defs) -> Any:
             return tasks.named(defs, {field: value}, names)[field]

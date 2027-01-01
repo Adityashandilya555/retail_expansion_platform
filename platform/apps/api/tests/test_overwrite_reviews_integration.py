@@ -74,11 +74,17 @@ def world(make: Callable[..., Site]) -> Iterator[Callable[..., World]]:  # noqa:
             uid, department, level,
         )  # fmt: skip
 
-    def go(reads: bool = True, **area: Any) -> World:
+    def go(reads: bool = True, start: str | None = None, **area: Any) -> World:
+        """`start`: the area is on the start form too, for Legal alone."""
         s = make("rehearsal")
         flow = s.doc["flows"][0]
         s.doc["fields"]["area_2"] = {"type": "number", "label": "Area", **area}
         row = [[{"field": "area_2"}]]
+        if start:
+            s.doc["forms"][flow["start"]["form"]]["sections"].append(
+                {"key": "own", "title": "Legal's", "rows": row,
+                 "hidden_below_level": {"department": start, "level": 1}}
+            )  # fmt: skip
         s.doc["forms"]["area"] = {"sections": [{"key": "a", "title": "Area", "rows": row}]}
 
         def step(key: str, department: str, **more: Any) -> dict[str, Any]:
@@ -204,3 +210,43 @@ def test_nothing_is_asked_where_no_rule_reads_it_or_the_last_one_wins(
         finn["seen"]["area_2"] = changed["seen"]
         w.submit("finn", finn, 5)
     assert w.attention() == []
+
+
+def reviewed(w: World) -> str:
+    """A case where Finn replaced Asha's answer, which nobody has looked at."""
+    code = w.start()
+    asha, finn = w.both(code)
+    w.submit("asha", asha, 1)
+    [changed] = w.submit("finn", finn, 5, 409)["changed"]
+    finn["seen"]["area_2"] = changed["seen"]
+    w.submit("finn", finn, 5, replace_reason="Five, as measured")
+    assert eventually(w.attention)
+    return code
+
+
+def test_an_answer_the_start_form_hides_is_told_to_no_admin_below_it(
+    world: Callable[..., World],
+) -> None:
+    """As the case's page hides it, though the step's own form shows it to everybody."""
+    w = world(start="legal")
+    code = reviewed(w)
+    on_case = w.call("boss", "GET", f"/app/cases/{code}")["overwrites"]
+    for seen in [w.attention()[0]["overwrite"], *on_case]:
+        assert seen["hidden"] is True
+        assert (seen["had"], seen["value"], seen["reason"]) == (None, None, "")
+    assert w.attention()[0]["message"] is None
+    w.call("boss", "POST", f"/app/cases/{code}/overwrites/{on_case[0]['id']}/accept", 204)
+
+
+def test_a_case_that_ended_and_is_opened_again_doesnt_bring_it_back(
+    world: Callable[..., World],
+) -> None:
+    w = world()
+    code = reviewed(w)
+    w.s.call("POST", f"/cases/{code}/close", json={"reason": "The landlord left"})
+    assert eventually(lambda: w.attention() == [])
+    body = {"action": "reopen", "stage": "survey", "reason": "The landlord is back"}
+    w.s.call("POST", f"/cases/{code}/repair", json=body)
+    assert eventually(lambda: w.call("boss", "GET", f"/app/cases/{code}")["status"] == "open")
+    assert w.attention() == []
+    assert w.call("boss", "GET", f"/app/cases/{code}")["overwrites"] == []
