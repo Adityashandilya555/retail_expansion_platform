@@ -109,6 +109,9 @@ export function CorrectValue({ code, field, flow }: { code: string; field: Field
         </Menu.Dropdown>
       </Menu>
       <Modal opened={opened} onClose={close} title={`Correct value: ${field.label}`}>
+        <Text size="sm" mb="md">
+          If you correct this value, someone else may have to approve the step it came from.
+        </Text>
         {warning && (
           <Alert color={TONE_COLORS.warning} title="Check before you confirm" mb="md">
             {warning}

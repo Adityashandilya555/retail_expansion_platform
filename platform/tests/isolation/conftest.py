@@ -142,6 +142,12 @@ def env(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv(k, v)
 
 
+def platform_sql(statement: str, *params: Any) -> list[tuple]:
+    with psycopg.connect(PLATFORM_URL.replace("+asyncpg", ""), autocommit=True) as conn:
+        cur = conn.execute(statement, params)
+        return cur.fetchall() if cur.description else []
+
+
 def vault_sql(side: Side, statement: str, *params: Any) -> list[tuple]:
     with psycopg.connect(side.superuser(), autocommit=True) as conn:
         cur = conn.execute(statement, params)

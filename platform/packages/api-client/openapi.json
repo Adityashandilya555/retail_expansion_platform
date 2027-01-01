@@ -865,11 +865,13 @@
           },
           "kind": {
             "default": "incident",
-            "description": "`unsaved` (issue 446): the engine took the step but its details weren't saved; `id` is the\nsubmission's. Retry saves them again. `waiting` (issue 546): the stage's trigger, or the\n`step`'s own (issue 548), can't be met any more and someone has to start it; `id` is the process\ninstance that waits, `start` the stage or step.",
+            "description": "`unsaved` (issue 446): the engine took the step but its details weren't saved; `id` is the\nsubmission's. Retry saves them again. `waiting` (issue 546): the stage's trigger, or the\n`step`'s own (issue 548), can't be met any more and someone has to start it; `id` is the process\ninstance that waits, `start` the stage or step. `refused` (issue 756): someone sent the step and\nthe engine refused it, not for their answers; `id` is the submission's. No Retry: they send it\nagain once the cause is mended. `unheard` (issue 724): the case the step opened has ended, but\nthe engine can't go on with this one; no Retry, as it is tried again all the time.",
             "enum": [
               "incident",
               "unsaved",
-              "waiting"
+              "waiting",
+              "refused",
+              "unheard"
             ],
             "title": "Kind",
             "type": "string"
@@ -1099,11 +1101,13 @@
       "AwayIn": {
         "properties": {
           "cover": {
+            "description": "Who covers: they get the person's tasks and roles while the window lasts.",
             "format": "uuid",
             "title": "Cover",
             "type": "string"
           },
           "ends_on": {
+            "description": "The last day away: a window lasts at most 90 days, both days included (issue 674).",
             "format": "date",
             "title": "Ends On",
             "type": "string"
@@ -1125,6 +1129,7 @@
       "AwayOut": {
         "properties": {
           "cover": {
+            "description": "Who covers: they get the person's tasks and roles while the window lasts.",
             "format": "uuid",
             "title": "Cover",
             "type": "string"
@@ -1134,6 +1139,7 @@
             "type": "string"
           },
           "ends_on": {
+            "description": "The last day away: a window lasts at most 90 days, both days included (issue 674).",
             "format": "date",
             "title": "Ends On",
             "type": "string"
@@ -3672,7 +3678,7 @@
           },
           "file_ids": {
             "default": [],
-            "description": "Confirmed uploads of yours (at most 20), attached to the comment.",
+            "description": "Confirmed uploads of yours for a comment on this case (`POST /app/files/upload` with\n`case`; at most 20), attached to the comment.",
             "items": {
               "format": "uuid",
               "type": "string"
@@ -10066,6 +10072,16 @@
             "description": "The item the task is for inside a for-each block (a store, a vendor); null outside one.",
             "title": "Item"
           },
+          "kind": {
+            "default": "step",
+            "description": "`missing_details`: not a step but a request with its own page,\n`/app/missing-details/{id}` (issue 718).",
+            "enum": [
+              "step",
+              "missing_details"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
           "name": {
             "title": "Name",
             "type": "string"
@@ -15125,6 +15141,12 @@
               }
             ],
             "description": "Only on an approval step (#52)."
+          },
+          "can_release": {
+            "default": false,
+            "description": "The user holds the step and is kept from doing it (`read_only_reason`): they can still give\nit back to its group.",
+            "title": "Can Release",
+            "type": "boolean"
           },
           "case": {
             "$ref": "#/components/schemas/CaseOut"

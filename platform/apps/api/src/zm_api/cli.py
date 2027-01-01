@@ -23,16 +23,15 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import create_async_engine
 
-from zm_api import openapi, owner_tokens, publish, releases, templates, users
+from zm_api import db_tls, openapi, owner_tokens, publish, releases, templates, users
 from zm_api.context import PlatformRegistry, Resolver
 from zm_api.errors import ApiError, NotFound
 
 
 async def _sync() -> list[templates.Template]:
     found = templates.load_templates()
-    engine = create_async_engine(templates.platform_database_url())
+    engine = db_tls.engine(templates.platform_database_url())
     try:
         async with engine.begin() as conn:
             await templates.sync(conn, found)

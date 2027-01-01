@@ -161,7 +161,7 @@
         },
         "allow_self": {
           "default": false,
-          "description": "Whoever submitted the task may approve it too (#217); off: separation of duties.",
+          "description": "Whoever did the task may approve it too (#217): submitted it, helped fill it in, or corrected\nits values since; off: separation of duties.",
           "type": "boolean"
         },
         "if_all_barred": {

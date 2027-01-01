@@ -570,6 +570,8 @@ def test_deactivating_locks_the_admins_and_the_person_in_one_id_order(
     lock, params = sent[0]
     assert "or id = :id order by id for update" in lock and params == {"id": leaver}
     assert not any("for update" in sql for sql, _ in sent[1:])  # nothing locked after it
+    # issue 674: in the same transaction, their window and those they cover end
+    assert ("delete from app.away where user_id = :id or cover = :id", {"id": leaver}) in sent
 
     alone: Any = SimpleNamespace(db=db([leaver]))  # the leaver is the only admin left
     with pytest.raises(Conflict, match="keep an active client admin"):

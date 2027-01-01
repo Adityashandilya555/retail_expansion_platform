@@ -18,7 +18,7 @@ import asyncio
 import logging
 import re
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, Literal
 from urllib.parse import quote
@@ -912,6 +912,20 @@ class OperatonClient:
         path = f"decision-definition/{_id(decision_id)}/evaluate"
         body = {"variables": variables(values)}
         return await self._call("evaluate_decision", "POST", path, json=body)
+
+    async def histories(self, ids: Sequence[str]) -> dict[str, Json]:
+        """`history_instance` of many, by id, 100 a call (`POST /history/process-instance`,
+        `processInstanceIds`); one the history no longer has is left out."""
+        out: dict[str, Json] = {}
+        for n in range(0, len(ids), 100):
+            found = await self._call(
+                "histories",
+                "POST",
+                "history/process-instance",
+                json={"processInstanceIds": list(ids[n : n + 100])},
+            )
+            out |= {i["id"]: i for i in found}
+        return out
 
     async def history_instances(self, business_key: str) -> list[Json]:
         """`GET /history/process-instance` of one business key: a case's main process and every

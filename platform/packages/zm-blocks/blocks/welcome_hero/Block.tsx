@@ -103,7 +103,7 @@ export function WelcomeHero({ props, ui, page }: BlockProps) {
             {metrics.map((m, i) => (
               <Box key={i} c="var(--mantine-color-text)">
                 {flow ? (
-                  <OpensSources metric={m} flow={flow}>
+                  <OpensSources metric={m} flow={m.flow ?? flow}>
                     <MetricCard metric={m} icon={open} />
                   </OpensSources>
                 ) : (

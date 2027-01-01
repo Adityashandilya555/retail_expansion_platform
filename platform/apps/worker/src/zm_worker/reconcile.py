@@ -26,6 +26,7 @@ import sentry_sdk
 
 from zm_api import (
     archives,
+    attention,
     barred,
     case_controls,
     client_setup,
@@ -93,6 +94,8 @@ async def reconcile_all(older_than: float = 120.0) -> dict[str, Counter[str]]:
                     out[row.slug] += await barred.fall_back(ctx)
                     # #423: the client admins hear of steps no one can take, once a day a cause
                     out[row.slug] += await unreachable.announce(ctx)
+                    # issue 756: and of cases a failure holds up, in the same way
+                    out[row.slug] += await attention.announce(ctx)
                     # the bell fills without mail; mail rows wait until there is a sender (#231)
                     out[row.slug] += await notify.send(ctx, mail)
                     # issue 555: cases that ended long enough ago, where the flow says so

@@ -1,10 +1,10 @@
-import { Accordion, Button, Group, Modal, MultiSelect, Select, Stack, Text, Textarea, Title } from "@mantine/core";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Accordion, Anchor, Button, Group, Modal, MultiSelect, Select, Stack, Text, Textarea, Title } from "@mantine/core";
+import { useIsFetching, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components, Problem } from "@zm/api-client";
 import type { FieldSchema, FormSchema, ZmFormProps } from "@zm/forms";
 import { DataTable, Notice, notifyError, notifyInfo, StatusPill, timeText } from "@zm/ui";
 import { lazy, Suspense, useMemo, useRef, useState, type ComponentType, type RefObject } from "react";
-import { useSearchParams } from "react-router";
+import { Link, Navigate, useSearchParams } from "react-router";
 import { fileApi, peopleLoader, picksLoader, uniqueChecker, useBlocksApi } from "../../src/api";
 import { CommentThread } from "../../src/CommentThread";
 import { Failed, FieldValue, flowOf, HiddenValue, holderText, Loading, WithCase, type CaseDetail } from "../../src/cases";
@@ -146,15 +146,16 @@ function TaskActions({ detail, beforeMove }: { detail: TaskDetail; beforeMove: (
             Take
           </Button>
         )}
+        {/* issue 692: also for a holder who may not do it any more, or nobody else could take it */}
+        {((held && !asked) || detail.can_release) && (
+          <Button size="compact-sm" variant="default" loading={busy} onClick={() => void run(() => api.POST("/app/tasks/{task_id}/unclaim", path), "Released")}>
+            Release
+          </Button>
+        )}
         {held && !asked && (
-          <>
-            <Button size="compact-sm" variant="default" loading={busy} onClick={() => void run(() => api.POST("/app/tasks/{task_id}/unclaim", path), "Released")}>
-              Release
-            </Button>
-            <Button size="compact-sm" variant="default" onClick={() => setAsking(true)}>
-              Ask a colleague
-            </Button>
-          </>
+          <Button size="compact-sm" variant="default" onClick={() => setAsking(true)}>
+            Ask a colleague
+          </Button>
         )}
       </Group>
       <Modal opened={asking} onClose={() => !busy && setAsking(false)} title={`Ask a colleague about ${detail.task.name}`} closeButtonProps={{ "aria-label": "Close" }}>
@@ -228,6 +229,11 @@ function Changed({ changed, answer, fields }: Asking & { fields: Record<string, 
 /** What was typed goes with the step (issue 478): true once the open form's answers are saved. */
 const saved = async (saver: RefObject<DraftSaver | null>) => (await saver.current?.flush()) ?? true;
 
+const GONE = "This step is done or was given to someone else.";
+/** Said once the site's steps are read again: a kept copy may be from before a new step. */
+const Gone = () => (useIsFetching({ queryKey: ["app", "case"] }) ? <Loading /> : <Notice tone="warning" title={GONE} />);
+const requestPath = (id: string) => `/app/missing-details/${encodeURIComponent(id)}`;
+
 /** One task's form, inline: submitting closes it and refreshes the case and the inboxes. */
 function TaskForm({ id, caseLabel, saver }: { id: string; caseLabel: string; saver: RefObject<DraftSaver | null> }) {
   const api = useBlocksApi();
@@ -238,9 +244,13 @@ function TaskForm({ id, caseLabel, saver }: { id: string; caseLabel: string; sav
   const task = useQuery({
     queryKey: ["app", "task", id],
     queryFn: async () => {
-      const { data, response } = await api.GET("/app/tasks/{task_id}", { params: { path: { task_id: id } } });
-      if (!data) throw new Error(`GET /app/tasks/${id} answered ${response.status}`);
-      return data;
+      const { data, response } = await api.GET("/app/tasks/{task_id}", { params: { path: { task_id: id } } }).catch(() => {
+        throw new Error("Couldn't reach the server.");
+      });
+      if (data) return data;
+      if (response.status !== 404) throw new Error("Couldn't load this task.");
+      void queries.invalidateQueries({ queryKey: ["app", "case"] }); // the steps it has now
+      throw new Error(GONE);
     },
   });
   const code = task.data?.case.code;
@@ -253,7 +263,8 @@ function TaskForm({ id, caseLabel, saver }: { id: string; caseLabel: string; sav
   const [unsaid, setUnsaid] = useState(false);
   const [asking, setAsking] = useState<Asking | null>(null);
   if (task.isPending) return <Loading />;
-  if (task.isError) return <Failed message="Couldn't load this task." onRetry={() => void task.refetch()} />;
+  if (task.error?.message === GONE) return <Gone />;
+  if (task.isError) return <Failed message={task.error.message} onRetry={() => void task.refetch()} />;
 
   const t = task.data;
   // with each field's type and unit, so a value reads as its type does (a currency with ₹, issue 338; 1,200 sq ft, issue 339)
@@ -421,7 +432,11 @@ export function CaseTasks({ props, ui, page }: BlockProps) {
     <WithCase ui={ui} page={page}>
       {(c, label) => {
         // a lead opening a teammate's task from the team inbox (`?task=`) reads it
-        const shown = c.tasks.filter((t) => t.can_act || t.id === open);
+        const listed = c.tasks.filter((t) => t.can_act || t.id === open);
+        // not steps: a request for missing details has its own page (issue 718)
+        const requests = listed.filter((t) => t.kind === "missing_details");
+        if (requests.some((t) => t.can_act && t.id === open)) return <Navigate to={requestPath(open ?? "")} replace />;
+        const shown = listed.filter((t) => t.kind !== "missing_details");
         const movable = c.tasks.filter((t) => t.can_reassign);
         const above = new Set([...shown, ...movable].map((t) => t.id));
         const openSteps = c.open_steps ?? []; // an API deployed before this app sends none
@@ -434,11 +449,24 @@ export function CaseTasks({ props, ui, page }: BlockProps) {
               <Title order={2} size="h4">
                 Your tasks
               </Title>
-              {shown.length === 0 ? (
+              {open && !listed.some((t) => t.id === open) && <Gone />}
+              {requests.map((t) => (
+                <Group key={t.id} gap="sm">
+                  <StatusPill tone="warning">Details are missing</StatusPill>
+                  {t.can_act ? (
+                    <Anchor component={Link} to={requestPath(t.id)}>
+                      {t.name}
+                    </Anchor>
+                  ) : (
+                    <Text>{t.name}</Text>
+                  )}
+                </Group>
+              ))}
+              {listed.length === 0 ? (
                 <Text size="sm" c="dimmed">
                   Nothing for you to do on this {label.toLowerCase()}
                 </Text>
-              ) : (
+              ) : shown.length > 0 && (
                 <Accordion
                   variant="separated"
                   // no height animation: a panel's comments, form and people load after it opens, so

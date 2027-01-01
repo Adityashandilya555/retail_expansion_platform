@@ -1159,7 +1159,8 @@ class Approval(_Model):
     chain: list[ApprovalStep] = Field(min_length=1)
     """Approvers in order; each can approve, reject (if allowed) or send back."""
     allow_self: bool = False
-    """Whoever submitted the task may approve it too (#217); off: separation of duties."""
+    """Whoever did the task may approve it too (#217): submitted it, helped fill it in, or corrected
+    its values since; off: separation of duties."""
     if_all_barred: Literal["allow_with_reason"] | RoleApprover | DeptLevel | None = None
     """Issue 503: when everyone who could take an approval step did the work themselves or decided
     another step of it: a role or a level gets the step too, or `allow_with_reason` lets whoever did

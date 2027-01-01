@@ -12,6 +12,7 @@ from cryptography.fernet import Fernet
 
 import zm_worker.__main__ as worker_main
 from zm_api import clients as api_clients
+from zm_api.db_tls import first_ca
 from zm_worker import provision
 from zm_worker.provision import STEPS, railway, runner
 from zm_worker.provision.runner import Context, NeedsHuman, Settings
@@ -80,7 +81,8 @@ class FakeRailway:
         self.headers.append(request.headers)
         data: Any
         if op == "environment":
-            edges = [{"node": {"serviceId": i, "serviceName": n}} for n, i in self.services.items()]
+            here = self.services if v["e"] == SETTINGS.railway_environment else {}
+            edges = [{"node": {"serviceId": i, "serviceName": n}} for n, i in here.items()]
             data = {"environment": {"serviceInstances": {"edges": edges}}}
         elif op == "project":
             both = {**self.elsewhere, **self.services}
@@ -199,7 +201,9 @@ def test_creates_the_service_with_env_and_deploys_it_once(fake: FakeRailway) -> 
     assert fake.variables == {
         "DB_DRIVER": "org.postgresql.Driver",
         "DB_URL": "jdbc:postgresql://aws-1-ap-southeast-1.pooler.supabase.com:5432/postgres"
-        "?currentSchema=operaton&sslmode=require",
+        "?currentSchema=operaton&sslmode=verify-full"
+        "&sslfactory=org.postgresql.ssl.SingleCertValidatingFactory&sslfactoryarg=env:DB_CA_CERT",
+        "DB_CA_CERT": first_ca(),
         "DB_USERNAME": "zm_engine.abcdefghijklmnopqrst",
         "DB_PASSWORD": "engine-pw",
         "ZM_ADMIN_USER_ID": "zm-service",
@@ -431,6 +435,84 @@ def test_health_then_auth_both_ways_then_operaton_url() -> None:
     railway.operaton_health(context(rec))
 
     assert rec.columns == {"operaton_url": f"{BASE}/engine-rest"}
+
+
+def running(fake: FakeRailway) -> Recorder:
+    """An engine from before issue 678, up."""
+    mock(fake)
+    healthy_engine("svc-pw")
+    fake.services["operaton-pilot"], fake.image = "svc-1", IMAGE
+    fake.variables = {"DB_URL": "jdbc:postgresql://old?sslmode=require", "PORT": "8080"}
+    fake.deployment = {"id": "dep-0", "status": "SUCCESS"}
+    return Recorder({**SECRETS, "service_account_password": "svc-pw"})
+
+
+@respx.mock
+def test_engine_tls_sets_both_then_deploys_and_waits_for_it(fake: FakeRailway) -> None:
+    rec = running(fake)
+
+    assert railway.engine_tls(context(rec)) is True
+
+    (upsert,) = fake.ops("variableCollectionUpsert")
+    wanted = railway.database_variables(SECRETS)
+    assert upsert["input"]["variables"] == wanted and set(wanted) == {"DB_URL", "DB_CA_CERT"}
+    assert upsert["input"]["skipDeploys"] is True  # one deploy, with both
+    assert len(fake.ops("serviceInstanceDeployV2")) == 1
+    assert fake.variables["PORT"] == "8080" and rec.secrets["deploy_pending"] is False
+
+
+@respx.mock
+def test_engine_tls_again_changes_nothing(fake: FakeRailway) -> None:
+    rec = running(fake)
+    railway.engine_tls(context(rec))
+    fake.calls.clear()
+
+    assert railway.engine_tls(context(rec)) is False
+
+    assert fake.ops("variableCollectionUpsert") == fake.ops("serviceInstanceDeployV2") == []
+
+
+@respx.mock
+def test_engine_tls_cut_off_before_its_deploy_goes_on(fake: FakeRailway) -> None:
+    rec = running(fake)
+    fake.deploy_errors = 1
+    with pytest.raises(httpx.HTTPStatusError):
+        railway.engine_tls(context(rec))
+    assert fake.variables["DB_CA_CERT"] == first_ca()  # set, and nothing runs with it
+
+    assert railway.engine_tls(context(rec)) is True
+
+
+@respx.mock
+def test_an_engine_that_cant_verify_its_database_is_said(
+    fake: FakeRailway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The old deployment, still up, isn't taken for the new one."""
+    rec, call = running(fake), fake.__call__
+
+    def crashes(request: httpx.Request) -> httpx.Response:
+        response = call(request)
+        if "serviceInstanceDeployV2" in response.text:
+            fake.deployment = {**(fake.deployment or {}), "status": "FAILED"}
+        return response
+
+    respx.post(railway.GRAPHQL).mock(side_effect=crashes)
+    with pytest.raises(RuntimeError, match=r"operaton-pilot is FAILED(.|\n)*line 39"):
+        railway.engine_tls(context(rec))
+    assert rec.secrets["deploy_pending"] is True  # so the next run deploys again
+
+
+@respx.mock
+def test_engine_tls_checks_again_after_a_check_that_failed(
+    fake: FakeRailway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec = running(fake)
+    with monkeypatch.context() as m:
+        m.setattr(railway, "operaton_health", lambda _ctx: (_ for _ in ()).throw(TimeoutError("")))
+        with pytest.raises(TimeoutError):
+            railway.engine_tls(context(rec))
+    assert rec.secrets["deploy_pending"] is True
+    assert railway.engine_tls(context(rec)) is True and rec.secrets["deploy_pending"] is False
 
 
 @respx.mock

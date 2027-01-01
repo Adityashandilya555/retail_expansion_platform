@@ -59,7 +59,40 @@ def test_only_what_two_steps_send_is_shared() -> None:
         "event:signed": ["area"],
         "report": ["city"],
     }
-    assert one_value.shared(routing) == {"area", "shots"}
+    assert one_value.shared(routing, {"flows": []}) == {"area", "shots"}
+
+
+def test_what_a_stages_watch_reads_is_shared_though_one_step_sends_it() -> None:
+    """Issue 753: a list's total or count by the name the engine has it under, and a sub-flow's
+    stage too. A flow's own watch is in each stage that fills its field, so it adds nothing; nor
+    does a watched field no step sends."""
+
+    def stage(**when: Any) -> dict[str, Any]:
+        rule = {"op": "gt", "value": 1, **when}
+        return {"key": "s", "watch": [{"key": "w", "when": rule, "then": {"end_stage": True}}]}
+
+    workflow = {
+        "flows": [
+            {
+                "key": "f",
+                "stages": [
+                    stage(field="verdict"),
+                    stage(sum="costs"),
+                    {"key": "plain"},
+                    {"use": "x"},
+                ],
+                "watch": [{"key": "a", "when": {"field": "city", "op": "is_set"}, "then": {}}],
+            }
+        ],
+        "subflows": {"x": {"name": "X", "stages": [stage(count="photos"), stage(field="unsent")]}},
+    }
+    routing = {
+        "start:f": ["city", "unsent"],
+        "check": ["verdict", "city", "rent"],
+        "cost": ["costs_sum", "costs_count"],
+        "shoot": ["photos_count"],
+    }
+    assert one_value.shared(routing, workflow) == {"verdict", "costs_sum", "photos_count"}
 
 
 def test_the_cases_process_is_told_before_a_step_and_put_back() -> None:
@@ -95,6 +128,24 @@ def test_an_instance_that_ends_meanwhile_is_skipped() -> None:
     engine.ends = {DESIGN: COSTING}
     asyncio.run(one_value.tell_others(engine, "MX-1", {"area": 5}))  # type: ignore[arg-type]
     assert [i for i, _ in engine.wrote] == [ROOT, DESIGN]
+
+
+def test_a_stage_an_older_release_can_not_end_on_a_write_goes_on() -> None:
+    """Issue 753: Operaton fails when a stop rule compiled without a job ends the process it is
+    writing to. The submission is saved all the same, and the other stages are told."""
+
+    class Old(Engine):
+        async def set_variables(self, instance: str, values: dict[str, Any]) -> None:
+            if instance == DESIGN and values.get("verdict") == "negative":
+                raise OperatonError("set", 500, "NullPointerException")
+            await super().set_variables(instance, values)
+
+    engine = Old(ROOT, DESIGN, COSTING)
+    both = {"area": 5, "verdict": "negative", "shots": 2}
+    asyncio.run(one_value.tell_others(engine, "MX-1", both))  # type: ignore[arg-type]
+    assert engine.has[ROOT] == engine.has[COSTING] == both
+    # the engine takes the whole write back: the stage still gets the values its rule doesn't read
+    assert engine.has[DESIGN] == {"area": 5, "shots": 2}
 
 
 def test_a_lost_lock_is_tried_again_but_not_for_ever() -> None:

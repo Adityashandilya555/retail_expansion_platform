@@ -17,6 +17,7 @@ activity (S2-29, which carries no values); field values hide what the user's lev
 
 import asyncio
 import logging
+from collections import Counter
 from collections.abc import Collection, Container, Iterable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
@@ -148,6 +149,7 @@ def stage_states(
     started: Mapping[str, Any] | None = None,
     repaired: Mapping[str, StageState] | None = None,
     imported: Mapping[str, tuple[datetime | None, datetime | None]] | None = None,
+    ends: Mapping[str, datetime] | None = None,
 ) -> list[Stage]:
     """Each stage's state from the main process's history.
 
@@ -166,7 +168,11 @@ def stage_states(
     state instead of `closed`: `skipped` for a skip, `queued` for a move or reopen.
 
     `imported` (S3-59): the stages a site imported from a sheet had finished before it came in,
-    with the sheet's start and end dates: done, though the engine never ran them."""
+    with the sheet's start and end dates: done, though the engine never ran them.
+
+    `ends` (issue 710): when each stage last ended, for a list, which reads no activities of an open
+    or completed case, nor those inside a finished sub-flow (`list_activities`). Only a finished
+    stage has it: one that runs again, or was moved out of, has an earlier run's."""
     status = str(variables.get("case_status") or "")
     # issue 247: while its cleanup runs, a closing case's stages read as once it closed. One its
     # trigger rejected (issue 546) reads `rejected` though it never ran
@@ -210,6 +216,10 @@ def stage_states(
         since = None if state == "queued" else (started or {}).get(f"m_{k}")
         began = mine[0] if mine else time_or_none(a.get("startTime") if a else since)
         ended = mine[1] if mine else time_or_none(a.get("endTime") if a else None)
+        if mine is None and state in ("done", "rejected") and (a is None or a.get("whole")):
+            # a run's own end stays: a stage that rejects the case was cut short, and `ends` has
+            # only its earlier runs
+            ended = (ends or {}).get(k) or ended
         out.append(
             Stage(
                 key=k,
@@ -641,6 +651,33 @@ async def stage_imports(
     return out
 
 
+_STAGE_ENDS = """
+select r.case_id, substr(a.act_id_, 6) as stage, max(a.end_time_ at time zone 'UTC') as ended_at
+from (
+  select id as case_id, process_instance_id as instance_id from app.cases where id = any(:ids)
+  union
+  select case_id, instance_id from app.case_instances where case_id = any(:ids)
+) r
+join operaton.act_hi_actinst a on a.root_proc_inst_id_ = r.instance_id
+where a.act_type_ = 'callActivity' and a.act_id_ like 'call\\_%' and a.end_time_ is not null
+  and a.act_inst_state_ is distinct from 2
+group by r.case_id, stage
+"""
+
+
+async def stage_ends(
+    conn: AsyncConnection, case_ids: Iterable[UUID]
+) -> dict[UUID, dict[str, datetime]]:
+    """When each stage of these cases last ended by itself (not cut short), a sub-flow's and a
+    reopened case's earlier instances' too (issue 710): one query for a whole list. Read straight
+    from the engine's history by the cases' instances, as `activity` does: `app.wh_v2_stages`, the
+    KPIs' facts, builds every run of every case first."""
+    out: dict[UUID, dict[str, datetime]] = {}
+    for r in await conn.execute(text(_STAGE_ENDS), {"ids": list(case_ids)}):
+        out.setdefault(r.case_id, {})[r.stage] = r.ended_at
+    return out
+
+
 HISTORY_CHUNK = MAX_CASES + 1  # instances per history request: a listing's 500 + 1 in one call
 
 
@@ -701,7 +738,8 @@ async def list_cases(
     from zm_api import case_priority  # it reads this module
 
     latest = "junked_at desc, " if junked else "archived_at desc, " if archived else ""
-    inbox = await tasks.list_tasks(ctx, user_id, "mine", archived=archived)
+    # with the requests of ended sites: they make a site theirs, though they ask nothing (issue 718)
+    inbox = await tasks.list_tasks(ctx, user_id, "mine", archived=True)
     async with ctx.db.connect() as conn:
         me = await tasks.person(conn, user_id)
     # without `?status=` the list shows the newest MAX_CASES + 1: no more are looked up
@@ -802,6 +840,7 @@ async def list_cases(
         asked |= {targets.region} if targets.region else set()  # only shown if `may_see` has it
         values = await _latest_values(conn, [c.id for c in picked], asked)
         imported = await stage_imports(conn, [c.id for c in picked])
+        ends = await stage_ends(conn, [c.id for c in picked])
         still = await pauses.of_cases(conn, [c.id for c in picked])
         levels = await case_priority.levels(conn, picked, workflows)
         given = await department_statuses(
@@ -841,9 +880,8 @@ async def list_cases(
             and uses_of(flow_def)
         )
     )
-    mine: dict[str, int] = {}
-    for t in inbox:
-        mine[t.case_code] = mine.get(t.case_code, 0) + 1
+    mine = Counter(t.case_code for t in inbox)
+    steps_only = Counter(t.case_code for t in inbox if t.kind == "step")
 
     out = []
     for c in picked:
@@ -858,12 +896,13 @@ async def list_cases(
             {k: v for k, v in values.get(c.id, {}).items() if k in may_see},
             names,
         )
+        now = status_now(c)
         out.append(
             CaseRow(
                 code=c.code,
                 flow=c.flow,
                 title=title(workflow, flow_def, shown) or c.code,
-                status=status_now(c),
+                status=now,
                 stages=targets.on(
                     with_pauses(
                         stage_states(
@@ -872,6 +911,7 @@ async def list_cases(
                             activities.get(c.process_instance_id),
                             created.get(c.process_instance_id),
                             imported=imported.get(c.id),
+                            ends=ends.get(c.id),
                         ),
                         still.get(c.id, ()),
                     ),
@@ -881,7 +921,7 @@ async def list_cases(
                 ),
                 fields=shown,
                 open_tasks=len(steps.get(c.code, [])),
-                my_tasks=mine.get(c.code, 0),
+                my_tasks=(mine if now in ("open", "closing") else steps_only)[c.code],
                 created_at=c.created_at,
                 release_version=c.release_version,
                 status_key=c.status_key,
@@ -1260,6 +1300,7 @@ async def list_activities(
                     "activityId": f"call_{k}",
                     "startTime": a.get("startTime"),
                     "endTime": a["endTime"],
+                    "whole": True,  # the times of the sub-flow, not the stage's own
                 }
                 for k in inside[use]
             ]
@@ -1386,6 +1427,7 @@ class OpenTask:
     can_escalate: bool = False
     """The flow lets its steps be escalated by hand and the case is open (issue 248); where that
     hands the step on (issue 506), only for who may do it or may reassign it."""
+    kind: Literal["step", "missing_details"] = "step"
 
 
 @dataclass
@@ -2376,6 +2418,8 @@ async def get_case(
     paused_too = bool(archives.control(close_rules, case.flow, "archive").get("open"))
     # nothing of an archived case can be done but restore it (issue 555)
     live = put_away is None
+    if ended:  # nobody is asked for its missing details any more (issue 718)
+        mine = [t for t in mine if t.kind == "step"]
     seen = {t.id: t for t in mine}
     # the others' steps the flow's policy lets them see (issue 501); None: nobody's team
     led = await team.find(ctx, user_id, case=code)
@@ -2418,7 +2462,9 @@ async def get_case(
             and not row.on_hold
             and bool(flow_def.get("escalate_to"))
             and (note or t.id in mine_ids | takes | movable)
-            and (t.form_key or "") != f"zm:{ESCALATION_TASK}",
+            and (t.form_key or "") != f"zm:{ESCALATION_TASK}"
+            and t.kind == "step",
+            t.kind,
         )
         for t in seen.values()
     ]

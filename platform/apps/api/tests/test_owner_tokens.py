@@ -125,6 +125,27 @@ def test_an_owner_holds_at_most_20_live_tokens(api: TestClient) -> None:
 
 
 @pytest.mark.integration
+def test_a_suspended_owner_loses_the_console_at_once(
+    api: TestClient, real_owner_check: None
+) -> None:
+    """Issue 679, on the real table: active, suspended, active again, then removed."""
+    other_id = _other_owner(f"at-once+{RUN}@zm.demo")
+    theirs = {"Authorization": f"Bearer {token('owner', client=None, sub=str(other_id))}"}
+
+    def after(change: str | None) -> int:
+        if change:
+            asyncio.run(sql(f"{change} where id = :id", id=other_id))
+        return api.get("/owner/templates", headers=theirs).status_code
+
+    try:
+        assert after(None) == 200
+        assert after("update platform.owners set status = 'suspended'") == 401
+        assert after("update platform.owners set status = 'active'") == 200
+    finally:
+        assert after("delete from platform.owners") == 401
+
+
+@pytest.mark.integration
 def test_a_suspended_owner_mints_nothing_and_their_tokens_can_still_be_revoked(
     api: TestClient,
 ) -> None:

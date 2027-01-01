@@ -1123,6 +1123,8 @@ def test_a_case_moves_to_a_stage_of_another_flow(world: World) -> None:
 def test_a_case_never_moves_to_a_step_that_would_reach_nobody(world: World) -> None:
     """The field that says who does it is asked for in a stage the case would skip."""
     code = world.start("old")
+    # its first stage starts as an async job (#261): count only once that stage's process is there
+    assert eventually(lambda: world.names(code)) == ["Old Check"]
     before = engine_rows(code)
     world.draft(old=False)
     where = {"action": "move", "to_flow": "survey", **WHY}

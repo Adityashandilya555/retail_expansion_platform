@@ -240,7 +240,8 @@ def test_give_assigns_each_step_but_one_the_person_may_not_approve(
     assert done.done == ["a2", "held"]
     assert {r.task_id: r.reason for r in done.refused} == {
         "ok": u.NOT_LISTED,  # someone can take it
-        "a1": "Cat submitted this or approved an earlier step; someone else must approve",
+        "a1": "Cat filled in, helped with or corrected this, or approved an earlier step;"
+        " someone else must approve",
         "role": "Cat already decided this step",
     }
     assert engine.calls == [("assignee", "a2", CAT), ("assignee", "held", CAT)]
