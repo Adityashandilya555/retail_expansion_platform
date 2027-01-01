@@ -281,7 +281,8 @@ export function Dock({
       }
       const { data, error } = await api.POST("/owner/clients/{client_id}/agent/conversations/{conversation_id}/messages", {
         params: { path: { client_id: clientId, conversation_id: id } },
-        body: { text, go_on: goOn },
+        // only when true: an older API refuses a field it doesn't know
+        body: { text, ...(goOn && { go_on: true }) } as components["schemas"]["MessageIn"],
         parseAs: "stream",
       });
       if (!data) return add({ kind: "error", message: error?.detail ?? "Couldn't send the message." }); // 409: busy or crowded

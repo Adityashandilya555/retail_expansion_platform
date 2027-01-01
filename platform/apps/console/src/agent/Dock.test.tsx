@@ -145,7 +145,7 @@ test("text streams into a polite live region, and each chip appears when its edi
   expect(await screen.findByText(/last turn 1,200 in, 3,000 cached, 300 out; this conversation 1,200 in/)).toBeDefined();
   await waitFor(() => expect(screen.queryByText(/Running/)).toBeNull());
 
-  expect(sent).toEqual({ text: "Add a Fire NOC upload", go_on: false });
+  expect(sent).toEqual({ text: "Add a Fire NOC upload" });
   expect(calls.filter((c) => c === `POST ${AGENT}`)).toHaveLength(1); // the conversation, started on the first message
   expect(calls.filter((c) => c === `GET ${CLIENT}/draft/validate`).length).toBeGreaterThan(1); // each change re-validates
 });
@@ -450,7 +450,7 @@ test("an empty draft opens the dock with the template picker; a pick asks the ag
   const picker = await screen.findByRole("group", { name: "Start from a template" });
   await user.click(within(picker).getByRole("button", { name: "QSR" }));
   expect(await log().findByText("Start from the QSR template (qsr).")).toBeDefined();
-  expect(sent).toEqual({ text: "Start from the QSR template (qsr).", go_on: false });
+  expect(sent).toEqual({ text: "Start from the QSR template (qsr)." });
   expect(screen.queryByRole("group", { name: "Start from a template" })).toBeNull();
   stream.send("done", { usage: USAGE });
   stream.end();
@@ -596,7 +596,7 @@ test("an unanswered message offers to send it again, leaving the message box as 
   turn.send("done", { usage: USAGE });
   turn.end();
   expect(await log().findByText("Added.")).toBeDefined();
-  expect(sent).toEqual([{ text: "Add a GST number", go_on: false }]);
+  expect(sent).toEqual([{ text: "Add a GST number" }]);
   expect(screen.getByLabelText<HTMLTextAreaElement>("Message").value).toBe("draft");
 });
 
@@ -724,7 +724,7 @@ test("the owner sees the client's token limit coming at 80%, and goes on past it
   turn.send("error", { message: "Many calls.", go_on: false, answered: true });
   done(996);
   await goOn();
-  await waitFor(() => expect(sent[5]).toEqual({ text: "Go on.", go_on: false }));
+  await waitFor(() => expect(sent[5]).toEqual({ text: "Go on." }));
   expect(calls.filter((c) => c === `POST ${AGENT}`)).toHaveLength(1);
 });
 
@@ -845,7 +845,7 @@ test("a step picked on the canvas is named in the next message, by the keys the 
   await user.click(await screen.findByRole("button", { name: /Approve the rent/ }));
   await user.click(await screen.findByRole("button", { name: "Change this with the assistant" }));
   await say(user, "Let the CFO do this");
-  await waitFor(() => expect(sent).toEqual({ text: "Let the CFO do this\n\nAbout “Approve the rent” (step rent of stage launch.legal).", go_on: false }));
+  await waitFor(() => expect(sent).toEqual({ text: "Let the CFO do this\n\nAbout “Approve the rent” (step rent of stage launch.legal)." }));
   expect(screen.queryByRole("button", { name: "Remove Approve the rent" })).toBeNull(); // sent: the next message starts clean
 });
 

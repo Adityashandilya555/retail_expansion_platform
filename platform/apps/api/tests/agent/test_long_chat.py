@@ -150,7 +150,52 @@ def test_a_call_sends_at_most_40000_tokens_before_the_owners_words() -> None:
     assert fixed / CHARS <= 40_000
 
 
-def turns(*replies: Doc | None, prompt: int = 1000, **sent: int) -> list[Doc]:
+@pytest.mark.parametrize("stored", ["as now", "without the digest", "before #689"])
+@pytest.mark.parametrize("changed", ["rules", "tools"])
+def test_an_open_chat_goes_on_after_a_release_changes_the_rules_or_tools(
+    client: SimpleNamespace,
+    chats: dict[uuid.UUID, Doc],  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    stored: str,
+    changed: str,
+) -> None:
+    model, cid = Model(), new(chats, "configure")
+
+    def says(n: int) -> None:
+        events = run(model, client, cid, f"Message {n}")
+        assert [d for name, d in events if name == "error"] == [], f"message {n}"
+
+    def cuts() -> list[int]:
+        return [r["usage"]["cut"] for r in chats[cid]["rows"] if r.get("usage")]
+
+    for n in range(2):
+        says(n)
+    assert set(cuts()) == {0}  # nothing changed: all thinking is sent back
+    gone = {"as now": [], "without the digest": ["sent"], "before #689": ["sent", "since", "cut"]}
+    for r in chats[cid]["rows"]:
+        for key in gone[stored] if r.get("usage") else []:
+            del r["usage"][key]
+
+    if changed == "rules":
+        [rules] = loop.system()
+        new_rules = [{**rules, "text": rules["text"] + "\nOne more rule."}]
+        monkeypatch.setattr(loop, "system", lambda: new_rules)
+    else:
+        *rest, last = loop.tool_list()
+        new_tools = [*rest, {**last, "description": last["description"] + " Reworded."}]
+        monkeypatch.setattr(loop, "tool_list", lambda: new_tools)
+    before = len(chats[cid]["rows"])
+    for n in range(2, 5):
+        says(n)
+    # only the thinking of before the release is gone, once: the words and the later thinking stay
+    assert {r["usage"]["cut"] for r in chats[cid]["rows"][before:] if r.get("usage")} == {before}
+    sent = model.requests[-1]["messages"]
+    assert all(f"Message {n}" in dumped(sent) for n in range(5))
+    assert sum(b["type"] == "thinking" for m in sent if m["role"] == "assistant"
+               for b in m["content"]) == 3 * 3 - 1  # fmt: skip
+
+
+def turns(*replies: Doc | None, prompt: int = 1000, **sent: Any) -> list[Doc]:
     """Stored turns of one reply each (None: a turn nothing answered)."""
     usage = {"input_tokens": prompt, "output_tokens": 10, **sent}
     found: list[Doc] = []
@@ -175,7 +220,7 @@ def said(rows: list[Doc], at: tuple[int, int]) -> list[Any]:
 
 
 def test_a_long_chat_goes_on_with_its_latest_turns_whole_but_for_their_thinking() -> None:
-    fits = {"prompt": loop.HISTORY, "since": 0, "cut": 0}
+    fits = {"prompt": loop.HISTORY, "since": 0, "cut": 0, "sent": loop._sent()}
     small, big = text("ok"), text("x" * loop.KEEP)
     assert loop._history([]) == (0, 0)
     assert loop._history(turns(small, small, **fits)) == (0, 0)
@@ -184,10 +229,15 @@ def test_a_long_chat_goes_on_with_its_latest_turns_whole_but_for_their_thinking(
     since, cut = loop._history(rows)
     assert (since, cut) == (3, len(rows))
     assert said(rows, (since, cut)) == ["Message 1", "ok", "Message 3", "ok"]
-    # the last answered turn stays however long it is
+    # the last answered turn stays however long it is, unless the model couldn't read it
     assert loop._history(turns(small, big, **over)) == (3, 6)
+    huge = text("x" * loop.READABLE)
+    assert loop._history(turns(small, huge, **over)) == (6, 6)
+    # also when the call that would have read it was refused, so no stored prompt is that long
+    assert loop._history(turns(small, huge, **fits)) == (6, 6)
+    assert loop._history(turns(huge, small, **fits)) == (3, 6)
     # until the next time, every turn sends the same history
-    later = [*rows, *turns(small, prompt=5000, since=since, cut=cut)]
+    later = [*rows, *turns(small, prompt=5000, since=since, cut=cut, sent=loop._sent())]
     assert loop._history(later) == (since, cut)
     assert said(later, (since, cut))[-3:] == ["Message 0", "thinking", "ok"]
     # a chat from before #689 was sent other tools, which its thinking is tied to

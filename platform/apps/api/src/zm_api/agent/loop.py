@@ -39,6 +39,7 @@ route claims it (a session advisory lock in the vault) before reading it and let
 stream ends, so a turn sent meanwhile is a 409 that calls nothing.
 """
 
+import hashlib
 import json
 import logging
 import os
@@ -108,7 +109,8 @@ again before you use them."""
 HISTORY = 150_000
 """Tokens of a prompt past which the next turn leaves the earlier ones out. More than twice the
 rules, the CORE tools and KEEP (about 60,000 at CHARS), so what is kept doesn't pass it at once."""
-KEEP = 60_000  # characters of the latest turns that stay then; the last answered one always does
+KEEP = 60_000  # characters of the latest turns that stay then; the last answered one does anyway,
+READABLE = 1_600_000  # up to this many: 800,000 tokens at CHARS, of the million the model reads
 CHARS = 2
 """Characters a token, to size a call before it is made. A low guess, so it stops early: the model's
 page gives 2.5 for ordinary text, and JSON may take more tokens."""
@@ -519,23 +521,37 @@ def _prompt(usage: Doc) -> int:
     return sum(last.get(k) or 0 for k in USAGE if k != "output_tokens")
 
 
+def _sent() -> str:
+    """A digest of the rules and tools a call sends, which the API ties thinking to. It changes
+    only with a platform release; whether a changed tool was in use isn't told apart."""
+    sent = json.dumps([system(), tool_list()], sort_keys=True)
+    return hashlib.sha256(sent.encode()).hexdigest()[:16]
+
+
 def _history(rows: list[Doc]) -> tuple[int, int]:
     """Where a new turn's history begins (`since`) and up to which row its thinking is left out
-    (`cut`). Both stay as the last call had them until its prompt passed HISTORY; then only the
-    latest turns stay, whole but for their thinking, which the API ties to every message before it
-    and would refuse without them. A chat from before #689 was sent other tools, which breaks that
-    tie too, so it is cut the same way."""
+    (`cut`). Both stay as the last call had them until its prompt passed HISTORY, or what it left is
+    too long to read (that call was refused); then only the latest turns stay, whole but for their
+    thinking, which the API ties to every message before it and would refuse without them. When a
+    release changed the rules or tools since the last call (`_sent`), that breaks the tie too: every
+    turn stays, and only the thinking so far goes."""
     calls = [r["usage"] for r in rows if r["role"] == "assistant" and r.get("usage")]
     if not calls:
         return 0, 0
-    if "since" in calls[-1] and _prompt(calls[-1]) <= HISTORY:
-        return calls[-1]["since"], calls[-1]["cut"]
+
+    def size(start: int) -> int:
+        return len(json.dumps([r["content"] for r in rows[start:]]))
+
+    last = calls[-1]
+    since = last.get("since", 0)
+    if _prompt(last) <= HISTORY and size(since) <= READABLE:
+        return since, last["cut"] if last.get("sent") == _sent() else len(rows)
     opens = [i for i, r in enumerate(rows) if r["content"] is not None and _opens(r)]
     since = len(rows)
     for i, after in reversed(list(zip(opens, [*opens[1:], len(rows)], strict=True))):
         if not any(r["role"] == "assistant" and r["content"] is not None for r in rows[i:after]):
             continue  # never answered, so never sent
-        if since < len(rows) and len(json.dumps([r["content"] for r in rows[i:]])) > KEEP:
+        if size(i) > (KEEP if since < len(rows) else READABLE):
             break
         since = i
     return since, len(rows)
@@ -658,7 +674,7 @@ async def turn(
             total[k] += usage.get(k) or 0
         used += _fresh(usage)
         tab.held[me] += _fresh(usage)
-        kept = {"since": conversation.since, "cut": conversation.cut}
+        kept = {"since": conversation.since, "cut": conversation.cut, "sent": _sent()}
         return usage | kept | ({"allowed": granted} if granted else {})
 
     async def save(rows: list[Doc]) -> None:
