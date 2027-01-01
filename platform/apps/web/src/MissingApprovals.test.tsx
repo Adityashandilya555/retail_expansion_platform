@@ -57,9 +57,9 @@ test("one entry per approval and release, its sites ticked, with why each is lis
   await user.click(await screen.findByRole("button", { name: /Agreement check: Legal L3 approval.*3 sites/ }));
   const sites = screen.getByRole("group", { name: "Sites" });
   expect(within(sites).getAllByRole("checkbox").map((c) => (c as HTMLInputElement).checked)).toEqual([true, true, true]);
-  expect(sites.textContent).toContain("MX-0001: Nobody has been asked. The release names Legal · L3. Needed before Fit-out");
+  expect(sites.textContent).toContain("Nobody has been asked. The release names Legal · L3.Needed before Fit-out");
   expect(sites.textContent).toContain("Refused by Dev Shah: “Rent is wrong”");
-  expect(sites.textContent).toContain("Asked of Legal · L3, waiting 6 working days. Needed before the site finishes");
+  expect(sites.textContent).toContain("Asked of Legal · L3, waiting 6 working days.Needed before the site finishes");
   expect(screen.getByRole("button", { name: /Site visit: BD L2 approval.*1 site/ })).toBeDefined();
   await expectNoAxeViolations();
 });

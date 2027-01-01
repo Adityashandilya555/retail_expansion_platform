@@ -209,12 +209,22 @@ function Approval({ sites }: { sites: Listed[] }) {
           {sites.map((s) => (
             <Group key={s.request.id} gap="xs" wrap="nowrap" align="flex-start">
               <Checkbox value={s.request.id} aria-label={s.request.case_code} mt={2} />
-              <Text size="sm">
-                <Anchor component={Link} to={`/app/cases/${encodeURIComponent(s.request.case_code)}`} size="sm">
-                  {s.request.case_code}
-                </Anchor>
-                {s.request.business_code && ` ${s.request.business_code}`}: {why(s)}. Needed {holdsUp(s.request.waits_before)}, since {dayText(s.request.since)}.
-              </Text>
+              <Stack gap={0}>
+                <Group gap="xs">
+                  <Anchor component={Link} to={`/app/cases/${encodeURIComponent(s.request.case_code)}`} size="sm" fw={600}>
+                    {s.request.case_code}
+                  </Anchor>
+                  {s.request.business_code && (
+                    <Text span size="xs" c="dimmed">
+                      {s.request.business_code}
+                    </Text>
+                  )}
+                </Group>
+                <Text size="sm">{why(s)}.</Text>
+                <Text size="xs" c="dimmed">
+                  Needed {holdsUp(s.request.waits_before)}, since {dayText(s.request.since)}
+                </Text>
+              </Stack>
             </Group>
           ))}
         </Stack>
