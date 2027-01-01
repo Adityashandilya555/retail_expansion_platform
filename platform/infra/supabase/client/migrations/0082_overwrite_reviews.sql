@@ -17,3 +17,6 @@ create table app.overwrite_reviews (
   unique (submission_id, field)
 );
 create index overwrite_reviews_open on app.overwrite_reviews (case_id) where accepted_at is null;
+-- 0058's guard: nothing is written to a case that is being deleted
+create trigger skip_deleting before insert or update on app.overwrite_reviews
+  for each row execute function app.skip_deleting();
