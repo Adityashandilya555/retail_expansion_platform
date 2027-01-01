@@ -2146,7 +2146,8 @@ export interface paths {
         put?: never;
         /**
          * Reassign Task
-         * @description Hand an open step to someone else, or back to its group (`to_group`): it leaves the
+         * @description Hand an open step to someone else, to several people of whom the first to take it has it
+         *     (`user_ids`), or back to its group (`to_group`): it leaves the
          *     current person's inbox and the case's activity records who did it and why. Only this step
          *     moves, and the steps in `task_ids`; `later_steps` also changes the person field it comes from.
          *     Someone who couldn't do it is 422; access as for the candidates. Each step is checked on its
@@ -5381,6 +5382,14 @@ export interface components {
         /** CandidatesOut */
         CandidatesOut: {
             /**
+             * Away
+             * @description Whoever of `people` is away today, and their last day.
+             * @default {}
+             */
+            away: {
+                [key: string]: string;
+            };
+            /**
              * Department
              * @description Whose active members may be picked, by name: a department, or each department and role
              *     the field lists ("Design or CFO"); null when anyone active may, or by region alone. With
@@ -5399,10 +5408,22 @@ export interface components {
              */
             holder_name: string | null;
             /**
+             * Holding
+             * @description True: I may give it away only because I hold it, so no other step moves with it.
+             * @default false
+             */
+            holding: boolean;
+            /**
              * Moves Field
              * @description True: I may also change who gets the later steps from its person field (`later_steps`).
              */
             moves_field: boolean;
+            /**
+             * Offered To
+             * @description The names of the several people it was given to, while nobody has taken it.
+             * @default []
+             */
+            offered_to: string[];
             /**
              * People
              * @description By name.
@@ -6846,7 +6867,7 @@ export interface components {
             /** Name */
             name: string;
             /** Uploaded By Name */
-            uploaded_by_name: string;
+            uploaded_by_name: string | null;
         };
         /** DraftOut */
         DraftOut: {
@@ -9757,12 +9778,18 @@ export interface components {
              * @description Who takes the step: someone who could do it. Leave out with `to_group`.
              */
             user_id?: string | null;
+            /**
+             * User Ids
+             * @description Instead of `user_id`: several people who could do it, only they may take it, and the first
+             *     to take it has it (issue 712). One alone is as `user_id`.
+             */
+            user_ids?: string[] | null;
         };
         /** ReassignOut */
         ReassignOut: {
             /**
              * Assignee
-             * @description Null: it went back to its group.
+             * @description Null: it went back to its group, or to several people (`offered_to`).
              */
             assignee: string | null;
             /** Assignee Name */
@@ -9777,6 +9804,12 @@ export interface components {
              * @description Steps of other cases that failed after this one had moved, and why.
              */
             not_moved: components["schemas"]["NotMovedOut"][];
+            /**
+             * Offered To
+             * @description The names of the several people who may take it now.
+             * @default []
+             */
+            offered_to: string[];
             /** Task Id */
             task_id: string;
         };
@@ -10463,11 +10496,11 @@ export interface components {
             at: string;
             /**
              * By
-             * Format: uuid
+             * @description Null, as every name here, when I may not know who has the step (issue 712).
              */
-            by: string;
+            by: string | null;
             /** By Name */
-            by_name: string;
+            by_name: string | null;
         };
         /** SearchOut */
         SearchOut: {
@@ -11301,6 +11334,12 @@ export interface components {
              * @description Operaton's form key, `zm:<task id>`.
              */
             form_key: string | null;
+            /**
+             * Held
+             * @description Someone has it whom I may not know (issue 712): no `assignee` then.
+             * @default false
+             */
+            held: boolean;
             /** Id */
             id: string;
             /**
@@ -11397,6 +11436,12 @@ export interface components {
              * @description Operaton's form key, `zm:<task id>`.
              */
             form_key: string | null;
+            /**
+             * Held
+             * @description Someone has it whom I may not know (issue 712): no `assignee` then.
+             * @default false
+             */
+            held: boolean;
             /** Id */
             id: string;
             /**
@@ -11414,6 +11459,12 @@ export interface components {
             kind: "step" | "missing_details";
             /** Name */
             name: string;
+            /**
+             * Offered To
+             * @description Nobody holds it: the names of the several people it was given to (issue 712).
+             * @default []
+             */
+            offered_to: string[];
             /**
              * On Hold
              * @description Its case is on hold: the step can't be submitted until it resumes.

@@ -99,10 +99,10 @@ class World:
         code: str = started.json()["code"]
         return code
 
-    def step(self, code: str) -> str:
+    def step(self, code: str, who: str = "dev") -> str:
         def found() -> list[dict[str, Any]]:
             # a Legal L1 candidate lists it; the L3 supervisor sees it only under Team
-            response = self.http.get("/app/tasks", params={"case": code}, headers=self.auth("dev"))
+            response = self.http.get("/app/tasks", params={"case": code}, headers=self.auth(who))
             assert response.status_code == 200, response.text
             return [t for t in response.json() if t["form_key"] == FORM]
 

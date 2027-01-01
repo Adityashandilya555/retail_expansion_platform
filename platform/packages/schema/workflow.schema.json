@@ -6079,6 +6079,11 @@
           "default": true,
           "type": "boolean"
         },
+        "holder": {
+          "default": false,
+          "description": "Whoever holds a step may give it to others who could do it (issue 712), and nothing else.",
+          "type": "boolean"
+        },
         "exceptions": {
           "default": [],
           "items": {

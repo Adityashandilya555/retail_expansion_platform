@@ -39,7 +39,7 @@ STAGES = [
         "key": "legal",
         "name": "Legal",
         "department": "legal",
-        "tasks": [{"id": "legal_l1", "name": "Legal L1 review"}],
+        "tasks": [{"id": "legal_l1", "name": "Legal L1 review", "performer": {}}],
     },
 ]
 RECHECK = {

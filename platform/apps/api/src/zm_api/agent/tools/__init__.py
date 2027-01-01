@@ -658,6 +658,9 @@ class ReassignPolicy(_Args):
     department level and above, or a role's holders) see, take, reassign and release the steps,
     and no other head does: name the department heads too if they should."""
     reason_required: bool
+    holder: bool = False
+    """Whoever holds a step may also give it to others who could do it, only that step; left out:
+    only those `by` names may."""
     exceptions: list[PolicyException] = []
     """Other people for one stage, one step, or every approval; a step's beats its stage's."""
 
@@ -3189,8 +3192,9 @@ def remove_flow(doc: Doc, a: FlowRef) -> Patch:
 def _step_policy(policy: ReassignPolicy) -> Doc:
     """A `reassign` policy as the draft holds it: no empty members, its rules checked (422)."""
     value = policy.model_dump(exclude_none=True)
-    if not value["exceptions"]:
-        del value["exceptions"]
+    for key in ("exceptions", "holder"):
+        if not value[key]:
+            del value[key]
     for by in [value["by"], *(x["by"] for x in value.get("exceptions", []))]:
         for entry in by if isinstance(by, list) else []:
             if "when" in entry:
@@ -6719,7 +6723,8 @@ TOOLS: dict[str, Tool] = {
     "set_flow_policy": Tool(
         "Set who may repair a flow's cases (repair_by), see, take, reassign and release steps"
         " that aren't theirs (reassign: levels or roles, each maybe on a condition, with"
-        " exceptions per stage or step), correct submitted values (correct_by), receive a"
+        " exceptions per stage or step; `holder`: whoever holds one may give it away),"
+        " correct submitted values (correct_by), receive a"
         " step escalated by hand (escalate_to; escalate_action: whether they do it instead) and"
         ' see "Taken by <name>" (taken_visible_to).'
         " Give only the keys to change; a key given as null"

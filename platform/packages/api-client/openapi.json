@@ -1644,6 +1644,19 @@
       },
       "CandidatesOut": {
         "properties": {
+          "away": {
+            "additionalProperties": {
+              "format": "date",
+              "type": "string"
+            },
+            "default": {},
+            "description": "Whoever of `people` is away today, and their last day.",
+            "propertyNames": {
+              "format": "uuid"
+            },
+            "title": "Away",
+            "type": "object"
+          },
           "department": {
             "anyOf": [
               {
@@ -1674,10 +1687,25 @@
             "description": "Who holds the step now, whatever their status; null if nobody does.",
             "title": "Holder Name"
           },
+          "holding": {
+            "default": false,
+            "description": "True: I may give it away only because I hold it, so no other step moves with it.",
+            "title": "Holding",
+            "type": "boolean"
+          },
           "moves_field": {
             "description": "True: I may also change who gets the later steps from its person field (`later_steps`).",
             "title": "Moves Field",
             "type": "boolean"
+          },
+          "offered_to": {
+            "default": [],
+            "description": "The names of the several people it was given to, while nobody has taken it.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Offered To",
+            "type": "array"
           },
           "people": {
             "description": "By name.",
@@ -4883,8 +4911,15 @@
             "type": "string"
           },
           "uploaded_by_name": {
-            "title": "Uploaded By Name",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uploaded By Name"
           }
         },
         "required": [
@@ -11868,6 +11903,23 @@
             ],
             "description": "Who takes the step: someone who could do it. Leave out with `to_group`.",
             "title": "User Id"
+          },
+          "user_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                "maxItems": 20,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Instead of `user_id`: several people who could do it, only they may take it, and the first\nto take it has it (issue 712). One alone is as `user_id`.",
+            "title": "User Ids"
           }
         },
         "title": "ReassignIn",
@@ -11885,7 +11937,7 @@
                 "type": "null"
               }
             ],
-            "description": "Null: it went back to its group.",
+            "description": "Null: it went back to its group, or to several people (`offered_to`).",
             "title": "Assignee"
           },
           "assignee_name": {
@@ -11913,6 +11965,15 @@
               "$ref": "#/components/schemas/NotMovedOut"
             },
             "title": "Not Moved",
+            "type": "array"
+          },
+          "offered_to": {
+            "default": [],
+            "description": "The names of the several people who may take it now.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Offered To",
             "type": "array"
           },
           "task_id": {
@@ -13491,13 +13552,28 @@
             "type": "string"
           },
           "by": {
-            "format": "uuid",
-            "title": "By",
-            "type": "string"
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null, as every name here, when I may not know who has the step (issue 712).",
+            "title": "By"
           },
           "by_name": {
-            "title": "By Name",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "By Name"
           }
         },
         "required": [
@@ -15394,6 +15470,12 @@
             "description": "Operaton's form key, `zm:<task id>`.",
             "title": "Form Key"
           },
+          "held": {
+            "default": false,
+            "description": "Someone has it whom I may not know (issue 712): no `assignee` then.",
+            "title": "Held",
+            "type": "boolean"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -15579,6 +15661,12 @@
             "description": "Operaton's form key, `zm:<task id>`.",
             "title": "Form Key"
           },
+          "held": {
+            "default": false,
+            "description": "Someone has it whom I may not know (issue 712): no `assignee` then.",
+            "title": "Held",
+            "type": "boolean"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -15608,6 +15696,15 @@
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "offered_to": {
+            "default": [],
+            "description": "Nobody holds it: the names of the several people it was given to (issue 712).",
+            "items": {
+              "type": "string"
+            },
+            "title": "Offered To",
+            "type": "array"
           },
           "on_hold": {
             "default": false,
@@ -23154,7 +23251,7 @@
     },
     "/app/tasks/{task_id}/assignee": {
       "post": {
-        "description": "Hand an open step to someone else, or back to its group (`to_group`): it leaves the\ncurrent person's inbox and the case's activity records who did it and why. Only this step\nmoves, and the steps in `task_ids`; `later_steps` also changes the person field it comes from.\nSomeone who couldn't do it is 422; access as for the candidates. Each step is checked on its\nown before any moves: if one of several can't, nothing moves and the 422 names it (one I can't\nsee is a 404 that names none). Cases then move one by one; `not_moved` lists what a later one\nleft behind.",
+        "description": "Hand an open step to someone else, to several people of whom the first to take it has it\n(`user_ids`), or back to its group (`to_group`): it leaves the\ncurrent person's inbox and the case's activity records who did it and why. Only this step\nmoves, and the steps in `task_ids`; `later_steps` also changes the person field it comes from.\nSomeone who couldn't do it is 422; access as for the candidates. Each step is checked on its\nown before any moves: if one of several can't, nothing moves and the 422 names it (one I can't\nsee is a 404 that names none). Cases then move one by one; `not_moved` lists what a later one\nleft behind.",
         "operationId": "reassign_task_app_tasks__task_id__assignee_post",
         "parameters": [
           {

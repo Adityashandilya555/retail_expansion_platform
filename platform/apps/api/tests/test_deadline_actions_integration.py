@@ -109,6 +109,13 @@ def workflow() -> dict[str, Any]:
     handed["start"]["form"] = "handed"
     handed["escalate_to"] = [{"role": "fixer"}, {"role": "auditor"}]
     handed["escalate_action"] = "reassign"
+    boss_then_auditor = [
+        {"after": "P1D", "from": "created", "to": {"from_field": "boss"}},
+        {"after": "P2D", "from": "created", "to": {"role": "auditor"}, "action": "reassign"},
+    ]
+    kept = step("kept") | {"sla": {"escalate": boss_then_auditor}}
+    plain = flow("plain", [{"key": "only", "tasks": [kept]}], "DP-{seq:4}")  # no escalating by hand
+    plain["start"]["form"] = "handed"
     levels = [{"n": n, "name": f"L{n}"} for n in (1, 2, 3)]
     field = {"type": "text", "label": "Site name", "required": True}
     section = {"key": "s", "title": "Site", "rows": [[{"field": "site_name"}]]}
@@ -119,7 +126,7 @@ def workflow() -> dict[str, Any]:
                 "departments": [{"key": "bd", "name": "BD", "levels": levels}],
                 "roles": [{"key": r, "name": r.title()} for r in FIXERS.values()],
             },
-            "flows": [launch, fast, handed],
+            "flows": [launch, fast, handed, plain],
             "fields": {
                 "site_name": field,
                 "boss": {"type": "user", "label": "Boss", "required": True},
@@ -444,6 +451,46 @@ def test_a_reassignment_after_a_hand_over_replaces_it(world: World) -> None:
         assert op.get(f"task/{task_id}").json()["assignee"] == str(world.users["ravi"])
         links = op.get(f"task/{task_id}/identity-links", params={"type": "candidate"}).json()
         assert [(x["userId"], x["groupId"]) for x in links] == [(None, "role__fixer")]
+
+
+def test_a_deadline_leaves_a_step_with_the_several_people_it_was_given_to(world: World) -> None:
+    """Issue 712: Ravi gave it to Asha and Bina, and Asha took it. The deadline's own person may do
+    it too, and both of them still can."""
+    _, steps = handed_steps(world)
+    task_id = steps["To Boss"]
+    url = f"/app/tasks/{task_id}"
+    body = {"user_ids": [str(world.users[p]) for p in ("asha", "bina")], "reason": "Either"}
+    world.call("ravi", "POST", f"{url}/assignee", json=body)
+    world.call("asha", "POST", f"{url}/claim")
+    fire(task_id)
+    with engine_client("qsr") as op:
+        assert op.get(f"task/{task_id}").json()["assignee"] is None
+    for who in ("asha", "bina", "ravi"):
+        assert world.call(who, "GET", url)["editable"], who
+
+
+@pytest.mark.parametrize("given", [True, False])
+def test_on_default_settings_too_a_deadline_leaves_it_with_the_people_it_was_given_to(
+    world: World, given: bool
+) -> None:
+    """Issue 712: Bina, the case's boss, is offered it by the first deadline and would lose it to
+    the second, as Asha's group would. Given it by hand, both keep it beside the auditor."""
+    values = {"site_name": uuid.uuid4().hex, "boss": str(world.users["bina"])}
+    body = {"flow": "plain", "values": values}
+    code = world.call("asha", "POST", "/app/cases", 201, json=body)["code"]
+    listed = f"/app/tasks?scope=mine&case={code}"
+    [task] = eventually(lambda: world.call("asha", "GET", listed))
+    url = f"/app/tasks/{task['id']}"
+    if given:
+        people = [str(world.users[p]) for p in ("asha", "bina")]
+        world.call("meera", "POST", f"{url}/assignee", json={"user_ids": people, "reason": "Any"})
+    fire(task["id"])
+    assert world.call("omar", "GET", url)["editable"]
+    for who in ("asha", "bina"):
+        if given:
+            assert world.call(who, "GET", url)["editable"], who
+        else:
+            world.call(who, "GET", url, 404)
 
 
 def test_two_hand_overs_at_once_the_second_changes_nothing(

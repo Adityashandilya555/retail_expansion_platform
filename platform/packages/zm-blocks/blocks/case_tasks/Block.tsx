@@ -40,7 +40,7 @@ export interface StepDialogForm {
 }
 type BeforeMove = (ids: string[]) => Promise<boolean>;
 
-function StepDialog({ verb, task, form: Form, beforeMove }: { verb: string; task: Step; form: ComponentType<StepDialogForm>; beforeMove?: BeforeMove }) {
+function StepDialog({ verb, name = verb, task, form: Form, beforeMove }: { verb: string; name?: string; task: Step; form: ComponentType<StepDialogForm>; beforeMove?: BeforeMove }) {
   const queries = useQueryClient();
   const [opened, setOpened] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -51,7 +51,7 @@ function StepDialog({ verb, task, form: Form, beforeMove }: { verb: string; task
   };
   return (
     <>
-      <Button variant="default" size="compact-sm" onClick={() => setOpened(true)} aria-label={`${verb} ${task.name}`}>
+      <Button variant="default" size="compact-sm" onClick={() => setOpened(true)} aria-label={`${name} ${task.name}`}>
         {verb}
       </Button>
       <Modal
@@ -59,7 +59,7 @@ function StepDialog({ verb, task, form: Form, beforeMove }: { verb: string; task
         onClose={() => !busy && setOpened(false)} // never mid-request: its answer would land unseen
         closeOnEscape={!busy}
         closeOnClickOutside={!busy}
-        title={`${verb} ${task.name}`}
+        title={`${name} ${task.name}`}
         closeButtonProps={{ "aria-label": "Close", disabled: busy }}
       >
         <Stack gap="sm">
@@ -74,7 +74,7 @@ function StepDialog({ verb, task, form: Form, beforeMove }: { verb: string; task
 
 /** Offered to whoever the flow's policy lets move the step (`can_reassign`). */
 export const Reassign = ({ task, beforeMove }: { task: Step; beforeMove?: BeforeMove }) => (
-  <StepDialog verb="Reassign" task={task} form={ReassignForm} beforeMove={beforeMove} />
+  <StepDialog verb="Give to" name="Give to someone:" task={task} form={ReassignForm} beforeMove={beforeMove} />
 );
 
 type TaskDetail = components["schemas"]["TaskDetail"];
@@ -127,6 +127,7 @@ function TaskActions({ detail, beforeMove }: { detail: TaskDetail; beforeMove: (
   return (
     <Stack gap="xs">
       {!detail.editable && detail.task.assignee_name && <Text size="sm">With {detail.task.assignee_name}</Text>}
+      {!detail.editable && detail.task.held && <Text size="sm">Someone has this step</Text>}
       {detail.read_only_reason && <Text size="sm">{detail.read_only_reason}</Text>}
       {asked && (
         <Text size="sm">

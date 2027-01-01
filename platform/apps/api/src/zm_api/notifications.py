@@ -28,6 +28,8 @@ from zm_api.context import ClientContext
 from zm_compiler.compile import ENDINGS, route_end
 from zm_schema import approvals as policy
 
+NOT_TAKEN = "not_taken"
+"""Nobody of the several people a supervisor gave a step to took it within a working day (#712)."""
 STEP_MOVED = ("step_taken", "step_released", "step_reassigned")
 """A step changed hands (issue 500): `payload.user` lost it (null: nobody held it), `payload.to` has
 it now."""
