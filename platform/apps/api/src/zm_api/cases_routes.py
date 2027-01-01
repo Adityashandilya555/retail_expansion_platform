@@ -186,6 +186,9 @@ class OpenTaskOut(_Model):
     """The item the task is for inside a for-each block (a store, a vendor); null outside one."""
     can_escalate: bool = False
     """The user may escalate it by hand (issue 248): `POST /app/tasks/{id}/escalate`."""
+    kind: Literal["step", "missing_details"] = "step"
+    """`missing_details`: not a step but a request with its own page,
+    `/app/missing-details/{id}` (issue 718)."""
 
 
 class OpenStepOut(_Model):

@@ -105,6 +105,15 @@ def held(key: str, who: str | None = None, *groups: str, hidden: tuple[str, ...]
 # --- who holds one step -------------------------------------------------------------------------
 
 
+def test_a_step_given_to_several_names_them_and_stays_with_its_department() -> None:
+    doc = workflow()
+    given = OpenStep("MX-1", "pay", None, (), (BINA, ASHA), ("finance__L1",))
+    assert holders.people([given]) == {uuid.UUID(ASHA), uuid.UUID(BINA)}
+    told = holders.holder_of(doc, doc["flows"][0], given, (), NAMES)
+    assert told.group == "Asha or Bina"
+    assert [d.key for d in told.departments] == ["finance"]
+
+
 def test_a_step_is_held_by_a_person_or_waits_for_its_group() -> None:
     taken = held("draw", ASHA, "design__L1")
     assert taken == Holder("taken", (DESIGN,), user_id=ASHA, name="Asha")
@@ -200,15 +209,19 @@ class Conn:
 
     async def execute(self, stmt: Any, params: Any = None) -> Any:
         sql = str(stmt)
+        if "operaton.act_hi_actinst" in sql:  # when stages ended (issue 710)
+            return []
         self.reads.append(sql)
         if "operaton.act_ru_identitylink" in sql:
             return [
-                SimpleNamespace(task_id=t, code=code, groups=groups)
+                SimpleNamespace(task_id=t, code=code, groups=groups, people=[], given=None)
                 for t, (code, groups) in self.offered.items()
                 if t in params["ids"]
             ]
         if "from app.users" in sql:
             return [SimpleNamespace(id=i, name=NAMES[str(i)]) for i in params["ids"]]
+        if "from app.memberships" in sql:
+            return [SimpleNamespace(user_id=i, department="design", level=2) for i in params["ids"]]
         if "from app.case_values" in sql or "from app.case_stage_imports" in sql:
             return []
         if "from app.case_statuses where case_id = any" in sql:
@@ -348,7 +361,9 @@ def page(doc: dict[str, Any], hidden: tuple[str, ...] = (), **levels: int) -> li
     ctx: Any = SimpleNamespace(operaton=Engine(found), db=Db(Conn([], offered)))
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(tasks, "_items", items)
-        return asyncio.run(holders.lines(ctx, "MX-1", doc, doc["flows"][0], hidden, levels))
+        me = tasks.Person(uuid.UUID(int=99), levels, frozenset())
+        case = holders.Viewed(uuid.UUID(int=1), doc, doc["flows"][0], hidden)
+        return asyncio.run(holders.lines(ctx, "MX-1", case, me))
 
 
 def test_every_open_step_reads_with_its_holder_and_deadline() -> None:
@@ -372,6 +387,38 @@ def test_a_line_hides_what_a_hidden_field_decides() -> None:
     assert (paid.due, paid.due_hidden, paid.item) == (None, True, None)
     _, _, open_ = page(doc, finance=1)
     assert open_.due is not None and open_.item == "Shop 4"
+
+
+def test_whoever_may_reassign_a_step_is_told_who_has_it() -> None:
+    """Issue 712: also when a field hidden from them decides it. Above its holder, by default."""
+    hidden = ("architect",)
+    for levels, name in (({"design": 3}, "Bina"), ({"design": 2}, None), ({"finance": 3}, None)):
+        _, visit, _ = page(workflow(), hidden, **levels)
+        assert visit.holder.name == name, levels
+
+
+@pytest.mark.parametrize("open_too", [False, True])  # another item's, of a for-each block
+@pytest.mark.parametrize(("had", "told"), [({ASHA}, True), ({ASHA, BINA}, False), (set(), True)])
+def test_the_activity_of_a_done_step_follows_who_had_it(
+    monkeypatch: pytest.MonkeyPatch, had: set[str], told: bool, open_too: bool
+) -> None:
+    """Issue 712: a level 2 isn't told of a step one of their own level had, done or open."""
+
+    async def levels(_: Any, people: Any) -> dict[uuid.UUID, dict[str, int]]:
+        return {p: {"design": 2 if str(p) == BINA else 1} for p in people}
+
+    async def still_open(*_: Any) -> list[OpenStep]:
+        return [OpenStep("MX-1", "site_visit", ASHA)] if open_too else []
+
+    monkeypatch.setattr(holders.team, "_levels", levels)
+    monkeypatch.setattr(holders, "open_steps", still_open)
+    doc = workflow()
+    me = tasks.Person(uuid.UUID(int=99), {"design": 2}, frozenset())
+    case = holders.Viewed(uuid.UUID(int=1), doc, doc["flows"][0], {"architect"})
+    ctx: Any = SimpleNamespace(db=Db(Conn([], {})))
+    named = {"site_visit": had}
+    found = asyncio.run(cases._looked_after(ctx, "MX-1", case, me, named))  # type: ignore[arg-type]
+    assert found == ({"site_visit"} if told else set())
 
 
 def test_the_api_gives_a_task_id_only_to_who_has_the_task() -> None:

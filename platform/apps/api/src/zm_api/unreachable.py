@@ -298,7 +298,10 @@ async def give(
         key = out.task["taskDefinitionKey"]
         workflow = (await releases.release_for_task(ctx, out.task["processDefinitionId"])).workflow
         if to in await tasks._barred(ctx, workflow, key, case):
-            why = f"{name} submitted this or approved an earlier step; someone else must approve"
+            why = (
+                f"{name} filled in, helped with or corrected this, or approved an earlier step;"
+                " someone else must approve"
+            )
             if approvals.kept_apart(workflow, key) or approvals.standing_on(
                 workflow, case.flow, key
             ):  # issue 504
@@ -313,9 +316,7 @@ async def give(
         try:
             async with handovers.handing(ctx, case.id, [task_id]) as conn:
                 await handovers.refuse_if_moved(ctx, out.task, out.offered)
-                await ctx.operaton.hand(task_id, str(to))
-                if await handovers.granted(ctx, task_id):
-                    await handovers.grant(ctx, task_id, None)
+                await handovers.hand_to_one(ctx, task_id, str(to))
                 async with conn.begin():
                     await reassign.record(
                         conn,

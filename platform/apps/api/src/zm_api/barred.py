@@ -15,6 +15,9 @@ When that is everyone who could take an open step, its own people and whoever th
 Another step says itself whose doers are kept from it (`not_done_by`, issue 504). It has no
 fallback: when that is everyone who could take it, it is under Needs attention too.
 
+Someone can also become barred while they hold the step, by correcting a value of the work (issue
+692). While others could do it, the worker gives an approval back to them (`_give_back`).
+
 It is read as things stand, not kept: once someone else can do the step, the bar holds again.
 """
 
@@ -32,6 +35,7 @@ from zm_api import (
     approvals,
     comments,
     escalate,
+    handovers,
     hooks,
     notifications,
     org_moves,
@@ -51,6 +55,7 @@ _log = logging.getLogger(__name__)
 ALLOW = "allow_with_reason"
 ASK_ADMIN = "A client admin can give it to someone else, under Needs attention"
 WHY = "Everyone who could approve this did the work or has decided part of it"
+WHY_BACK = "Whoever held it did part of the work, so someone else must approve"
 WHY_STEP = "Everyone who could do this step did one it is kept apart from"
 
 
@@ -124,7 +129,10 @@ async def refusal(
         return f"{WHY_STEP}. {ASK_ADMIN}", False
     if step is not None and could and could <= out:
         if step.approval.get("if_all_barred") != ALLOW or not (could & kept) - decided:
-            to = _fallback(step.approval)
+            # given to several people, it stays with them (`_kept_from`)
+            free = not task.get("assignee")
+            given = free and await handovers.given_to(ctx, [task["id"]])
+            to = None if given else _fallback(step.approval)
             if to is None or any(x.get("groupId") == to for x in links):
                 then = ASK_ADMIN
             else:
@@ -160,7 +168,7 @@ def with_reason(form: Mapping[str, Any], key: str) -> dict[str, Any]:
 
 @dataclass(frozen=True)
 class Stuck:
-    """An open step everyone who could take it is kept from."""
+    """An open step everyone who could take it is kept from, or (`free`) only its holder is."""
 
     task: Json
     name: str
@@ -171,6 +179,8 @@ class Stuck:
     """The people it names: its holder or candidates."""
     to: str | None
     """The group its approval falls back to; None for any other step."""
+    free: bool = False
+    """Someone else could do it, were it not held."""
 
     @property
     def cause(self) -> str:
@@ -226,7 +236,12 @@ def _apart_in(holder: Mapping[str, Any]) -> Iterator[str]:
 
 
 async def stuck(ctx: ClientContext, *, approvals_only: bool = False) -> list[Stuck]:
-    """Every such step, but one its approval lets them decide with a reason."""
+    """Every step nobody may do, but one its approval lets them decide with a reason."""
+    return [s for s in await _kept_from(ctx, approvals_only) if not s.free]
+
+
+async def _kept_from(ctx: ClientContext, approvals_only: bool) -> list[Stuck]:
+    """`stuck`, and the steps only their holder is kept from."""
     apart: list[str] = []
     if not approvals_only:
         async with ctx.db.connect() as conn:
@@ -248,6 +263,8 @@ async def stuck(ctx: ClientContext, *, approvals_only: bool = False) -> list[Stu
         for group in groups:
             holders[group].add(uid)
     out = []
+    # issue 712: given to several, who may all be kept from it while others of its group aren't
+    several = await handovers.given_to(ctx, [i for i, t in by_id.items() if not t.get("assignee")])
     for item, case, _ in rows:
         task, workflow = by_id[item.id], workflows[case.release_version]
         key = task["taskDefinitionKey"]
@@ -265,28 +282,36 @@ async def stuck(ctx: ClientContext, *, approvals_only: bool = False) -> list[Stu
         offers = (
             [approver(x) for x in step.approval["chain"]] if step else [_performer(workflow, key)]
         )
-        picks = any(PEOPLE & a.keys() for a in offers)
+        picks = item.id in several or any(PEOPLE & a.keys() for a in offers)
         if not picks and holder not in barred and not any(w <= barred for w in holders.values()):
             continue
         links = await ctx.operaton.identity_links(item.id)
         could = _could(task, links, held)
         if could and could <= barred:
             could |= await _takers(ctx, workflow, task, case)
-        if not could or not could <= barred:
+        # offered to someone else too, so it can go back to them
+        free = holder in barred and bool(_could({**task, "assignee": None}, links, held) - barred)
+        if not free and (not could or not could <= barred):
             continue
         approval = step.approval if step else {}
-        if approval.get("if_all_barred") == ALLOW and (could & kept) - decided:
+        if not free and approval.get("if_all_barred") == ALLOW and (could & kept) - decided:
             continue
         offered = tuple(sorted({x["groupId"] for x in links if x.get("groupId")}))
         named = tuple(sorted({x["userId"] for x in links if x.get("userId")}))
-        out.append(Stuck(task, item.name, case, offered, named, _fallback(approval)))
+        # its supervisor opens it to its group again, so no fallback
+        to = None if item.id in several else _fallback(approval)
+        out.append(Stuck(task, item.name, case, offered, named, to, free))
     return out
 
 
 async def fall_back(ctx: ClientContext) -> Counter[str]:
-    """The worker's pass: offer each stuck step to its approval's fallback. Counts `fell_back`."""
+    """The worker's pass: offer each stuck step to its approval's fallback, and give one
+    only its holder is kept from back to the others. Counts `fell_back` and `given_back`."""
     out: Counter[str] = Counter()
-    for s in await stuck(ctx, approvals_only=True):  # no other step has a fallback
+    for s in await _kept_from(ctx, approvals_only=True):  # no other step has a fallback
+        if s.free:
+            out["given_back"] += await _give_back(ctx, s)
+            continue
         holder = tasks._person_uuid(s.task.get("assignee"))
         # there already, and barred too; a held case (issue 220) waits for its resume
         if s.to is None or (s.to in s.groups and holder is None) or s.task.get("suspended"):
@@ -317,6 +342,44 @@ async def fall_back(ctx: ClientContext) -> Counter[str]:
             continue
         out["fell_back"] += 1
     return out
+
+
+async def _give_back(ctx: ClientContext, s: Stuck) -> bool:
+    """Release the step as its holder would (`delegation.unclaim`): they are told, and what they
+    typed stays with it."""
+    if s.task.get("suspended"):  # a held case (issue 220) waits for its resume
+        return False
+    task_id = s.task["id"]
+    try:
+        async with handovers.handing(ctx, s.case.id, [task_id]) as conn:
+            await handovers.refuse_if_moved(ctx, s.task)
+            try:
+                await ctx.operaton.hand(task_id, None)
+                async with conn.begin():
+                    await reassign.record(
+                        conn,
+                        s,  # type: ignore[arg-type]  # its case is all it reads
+                        s.task["taskDefinitionKey"],
+                        task_id,
+                        await hooks._system_user(conn),
+                        from_user=tasks._person_uuid(reassign._holder(s.task)),
+                        kind="unclaim",
+                        reason=WHY_BACK,
+                        to_group=",".join(
+                            s.groups or [p for p in s.people if p != s.task.get("assignee")]
+                        )
+                        or None,
+                    )
+            except BaseException:  # theirs again, or no later pass would find it to write this
+                try:
+                    await ctx.operaton.restore_holder(s.task)
+                except Exception:
+                    _log.exception("couldn't give task %s back to its holder", task_id)
+                raise
+    except ApiError as e:  # submitted or handed on meanwhile; the next pass reads it again
+        _log.warning("a step wasn't given back: %r", e, extra={"client": ctx.client.slug})
+        return False
+    return True
 
 
 async def _tell(conn: AsyncConnection, s: Stuck, to: str) -> None:

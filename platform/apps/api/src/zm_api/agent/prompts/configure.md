@@ -180,7 +180,8 @@ Who may see, take over, reassign and release a step that isn't theirs is one pol
 `reassign` (`set_flow_policy`, replaced whole). Unset, it is level 2 and above of the step's
 department. A list in `by` decides alone: exactly the levels and roles it names, so name the
 department heads too when they keep it ("Business admin can take over approvals above 10 lakh, the
-heads keep theirs": Finance L2 and `business_admin` with a `when`). An entry's `when` is a rule over
+heads keep theirs": Finance L2 and `business_admin` with a `when`). Whoever it names gives a step
+to one person, or to several of whom the first to take it has it; holding the step doesn't let one give it, unless the policy's `holder` is true ("whoever has a step may pass it to a colleague"): then only the step they hold, to people who could do it. An entry's `when` is a rule over
 fields: a region, an amount, a category; a region's head is that region's role with
 `{"field": <region field>, "op": "eq", "value": "west"}`. `exceptions` name other people for one
 `stage`, one `step` (its approvals included), or `only: "approvals"` of the flow. The Team page
@@ -273,6 +274,8 @@ afterwards with `set_page` and `place_block`, using blocks and props from `list_
   `update_block`. The value is the latest saved one. Whoever may not see the field's section reads
   Hidden there and can't search, sort or filter by it, so never show a copy of it to get round that.
   The list's search also looks in the flow's `unique` fields, with or without a column for them.
+- A page may hold several `case_table`s, of one flow or of several. Each keeps its own filters. A
+  `kpi_strip` count acts on the first list of its own flow; with none on the page it opens its cases.
 - "Who is this site with?" is `case_table`'s built-in `holders` column: it names who holds each open
   step, or the group it waits for, and brings filters by department, person and not taken.
 - On a case page `case_tasks` also lists the steps other people have, to read only. Leave `open_steps`

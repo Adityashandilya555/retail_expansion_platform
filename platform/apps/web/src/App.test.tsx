@@ -133,6 +133,23 @@ test("a wrong password shows the same generic error", async () => {
   expect(await screen.findByText("Wrong email or password.")).toBeDefined();
 });
 
+test.each([
+  [429, "Too many attempts. Wait a few minutes and try again."],
+  [503, "Z-Matrix is busy. Try again in a moment."],
+])("a limited sign-in says to wait (%i)", async (status, said) => {
+  api({
+    "POST /auth/workspace": () => json(WORKSPACE),
+    "POST /auth/login": () => problem(status, "No"),
+  });
+  renderAt("/");
+  const user = userEvent.setup();
+  await user.keyboard("PILOT{Enter}");
+  await screen.findByRole("heading", { level: 1, name: "Matrix Retail" });
+  await user.type(screen.getByLabelText(/Email/), "someone@zm.demo");
+  await user.type(screen.getByLabelText(/Password/), "right{Enter}");
+  expect(await screen.findByText(said)).toBeDefined();
+});
+
 test("the shell hands the signed-in API to the blocks: Home's task_inbox loads the user's tasks (#30)", async () => {
   Object.assign(blocks, { task_inbox: realBlocks.task_inbox });
   try {
@@ -1477,6 +1494,17 @@ const teamRow = (changes: Record<string, unknown>) => ({
   ...changes,
 });
 
+test("issue 712: Team names the several people a step was given to", async () => {
+  signedInApi(sampleUi, {
+    "GET /app/me": () => json(LEAD),
+    "GET /app/team/tasks": () => json([teamRow({ assignee: null, assignee_name: null, offered_to: ["Dev", "Meera"] })]),
+  });
+  renderAt("/app");
+  await screen.findByRole("region", { name: "task_inbox" });
+  await userEvent.setup().click(nav().getByRole("button", { name: "Team" }));
+  expect(await screen.findByText("Dev or Meera (not taken)")).toBeDefined();
+});
+
 test("S3-34: Team lists open steps with reassign", async () => {
   let rows = [teamRow({}), teamRow({ id: "t2", name: "Sign off", assignee: null, assignee_name: null, age_hours: 5 })];
   const sent: unknown[] = [];
@@ -1511,18 +1539,18 @@ test("S3-34: Team lists open steps with reassign", async () => {
   expect(within(table).getAllByRole("button", { name: /^Release/ })).toHaveLength(1); // only a held step
   expect(nav().getByRole("button", { name: "Team" }).getAttribute("aria-current")).toBe("page");
 
-  await user.click(within(table).getByRole("button", { name: "Reassign Check invoice" }));
-  const dialog = await screen.findByRole("dialog", { name: "Reassign Check invoice" });
+  await user.click(within(table).getByRole("button", { name: "Give to someone: Check invoice" }));
+  const dialog = await screen.findByRole("dialog", { name: "Give to someone: Check invoice" });
   expect(await within(dialog).findByText("Now with Asha Rao.")).toBeDefined();
   await user.click(within(dialog).getByRole("combobox", { name: /Who takes it/ }));
   await user.click(await screen.findByRole("option", { name: /Ravi Kumar/, hidden: true })); // the shell's own regions hide it from the tree
   await user.type(within(dialog).getByRole("textbox", { name: "Why" }), "Asha is out");
-  await user.click(within(dialog).getByRole("button", { name: "Reassign" }));
+  await user.click(within(dialog).getByRole("button", { name: "Give" }));
   await waitFor(() => expect(sent).toEqual([{ user_id: "u-ravi", reason: "Asha is out" }]));
   expect(await within(await screen.findByRole("table", { name: "Team steps" })).findByText("Ravi Kumar")).toBeDefined();
 
   await user.click(screen.getByRole("button", { name: "Release Check invoice" }));
-  expect(await screen.findByText("Check invoice is back with its group.")).toBeDefined();
+  expect(await screen.findByText("Check invoice can be taken again.")).toBeDefined();
 });
 
 test("Team: nothing open, and the page is for leads only", async () => {
@@ -2142,6 +2170,24 @@ test("#245: an admin's nav counts the stuck cases; the page says where each stop
   expect(seen.filter((r) => r.method === "POST").length).toBe(2);
 });
 
+test("a step the engine refused is listed without Retry (issue 756)", async () => {
+  adminApi({
+    "GET /app/admin/attention": () => json([{ id: "s1", kind: "refused", case_code: "MX-0007", flow: "f", stage: "Legal", step: "Sign", since: "2026-12-13T08:00:00Z", message: "Someone sent this step and the system refused it.", by_hand: null, start: null }]),
+  });
+  renderAt("/app/admin/attention");
+  expect(await screen.findByText("Sign couldn't be sent")).toBeDefined();
+  expect(screen.queryByRole("button", { name: "Retry MX-0007" })).toBeNull();
+});
+
+test("a case that can't go on after the one it waited for is listed without Retry (issue 724)", async () => {
+  adminApi({
+    "GET /app/admin/attention": () => json([{ id: "7", kind: "unheard", case_code: "MX-0007", flow: "f", stage: "Legal", step: "Contract", since: "2026-12-13T08:00:00Z", message: "It keeps trying.", by_hand: null, start: null }]),
+  });
+  renderAt("/app/admin/attention");
+  expect(await screen.findByText("Contract: its case ended, but this one can't go on")).toBeDefined();
+  expect(screen.queryByRole("button", { name: "Retry MX-0007" })).toBeNull();
+});
+
 test("#546: a stage waiting for a step that can't be done any more is started by hand", async () => {
   let stuck = [{ id: "p1", kind: "waiting", case_code: "MX-0007", flow: "f", stage: "Design", step: null, since: "2026-12-13T08:00:00Z", message: "It waits for Title check in Legal, which can't happen any more", start: "design" }];
   const seen = adminApi({
@@ -2258,7 +2304,7 @@ test("issue 423: Give to a person sends the steps with a reason and names the on
     "GET /app/admin/attention": () => json([]),
     "GET /app/admin/attention/unreachable": () => json([LEGAL_L2]),
     "POST /app/admin/attention/unreachable/give": () =>
-      json({ done: ["t1"], refused: [{ task_id: "t2", reason: "Priya submitted this or approved an earlier step; someone else must approve" }] }),
+      json({ done: ["t1"], refused: [{ task_id: "t2", reason: "Priya filled in, helped with or corrected this, or approved an earlier step; someone else must approve" }] }),
   });
   renderAt("/app/admin/attention");
   const user = userEvent.setup();
@@ -2271,7 +2317,7 @@ test("issue 423: Give to a person sends the steps with a reason and names the on
   await user.click(await screen.findByRole("option", { name: "Priya", hidden: true }));
   await user.type(dialog.getByRole("textbox", { name: /Reason/ }), "Covering for Asha");
   await user.click(give);
-  expect(await dialog.findByText(/MX-0009: Approve the lease: Priya submitted this/)).toBeDefined();
+  expect(await dialog.findByText(/MX-0009: Approve the lease: Priya filled in, helped with or corrected this/)).toBeDefined();
   const posted = seen.filter((r) => r.method === "POST");
   expect(await Promise.all(posted.map((r) => r.json()))).toEqual([{ task_ids: ["t1", "t2"], user_id: PRIYA.id, reason: "Covering for Asha" }]);
 });

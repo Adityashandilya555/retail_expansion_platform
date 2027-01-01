@@ -1177,7 +1177,8 @@ export interface Approval {
    */
   chain: [ApprovalStep, ...ApprovalStep[]];
   /**
-   * Whoever submitted the task may approve it too (#217); off: separation of duties.
+   * Whoever did the task may approve it too (#217): submitted it, helped fill it in, or corrected
+   * its values since; off: separation of duties.
    */
   allow_self?: boolean;
   /**
@@ -1983,6 +1984,10 @@ export interface SubflowUse {
 export interface ReassignPolicy {
   by?: ("level_above" | "same_or_above") | (PolicyLevel | PolicyRole)[];
   reason_required?: boolean;
+  /**
+   * Whoever holds a step may give it to others who could do it (issue 712), and nothing else.
+   */
+  holder?: boolean;
   exceptions?: PolicyException[];
 }
 /**

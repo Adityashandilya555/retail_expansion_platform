@@ -161,7 +161,7 @@
         },
         "allow_self": {
           "default": false,
-          "description": "Whoever submitted the task may approve it too (#217); off: separation of duties.",
+          "description": "Whoever did the task may approve it too (#217): submitted it, helped fill it in, or corrected\nits values since; off: separation of duties.",
           "type": "boolean"
         },
         "if_all_barred": {
@@ -6125,6 +6125,11 @@
         },
         "reason_required": {
           "default": true,
+          "type": "boolean"
+        },
+        "holder": {
+          "default": false,
+          "description": "Whoever holds a step may give it to others who could do it (issue 712), and nothing else.",
           "type": "boolean"
         },
         "exceptions": {

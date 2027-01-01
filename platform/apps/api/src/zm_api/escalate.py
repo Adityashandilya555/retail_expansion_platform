@@ -201,8 +201,7 @@ async def _step(
 async def _up(ctx: ClientContext, view: tasks.TaskView, task_id: str) -> tuple[str, int] | None:
     """The level above the step's: from its candidate groups; for a step assigned to one person
     (no level group), the level above its holder's in the stage's department (L1 if none)."""
-    links = await ctx.operaton.identity_links(task_id)
-    groups = [link["groupId"] for link in links if link.get("groupId")]
+    groups = await reassign.own_groups(ctx, task_id)
     fallback = None
     if not any(LEVEL_GROUP.fullmatch(g) for g in groups):
         stage = tasks.stage_of(view.release.workflow, view.task["taskDefinitionKey"])
@@ -335,18 +334,26 @@ async def _hand_on(
     eid, engine = uuid4(), ctx.operaton
     async with handovers.handing(ctx, view.case.id, [task_id]) as conn:
         await _still_theirs(ctx, conn, view)
-        had = await _offered(ctx, task_id)
-        want: Links = {"groupId": set(groups), "userId": set()}
+        had = await handovers.links_of(ctx, task_id)
+        want: handovers.Links = {"groupId": set(groups), "userId": set()}
         if does == "add":
             want = {k: had[k] | want[k] for k in had}
             want["userId"] |= {holder} if holder else set()
         granted = await handovers.granted(ctx, task_id)
+        # issue 712: handed over whole, it no longer goes back to whoever had it before
+        first = None
+        if does == "reassign" and had["userId"]:
+            first = await handovers.first_of(ctx, task_id)
         try:
             # before the links: a deadline that fires in between leaves them alone
             theirs_too = granted if does == "add" else None
             await handovers.grant(ctx, task_id, handovers.grant_of(groups, theirs_too))
-            await _offer(ctx, task_id, _but(want, had))  # first: never out of everyone's reach
-            await _withdraw(ctx, task_id, _but(had, want))
+            if first is not None:
+                await handovers.note_first(ctx, task_id, None)
+            await handovers.offer(
+                ctx, task_id, handovers.but(want, had)
+            )  # first: never out of everyone's reach
+            await handovers.withdraw(ctx, task_id, handovers.but(had, want))
             await engine.hand(task_id, None)  # last: nobody it was taken from can claim it now
             await conn.rollback()  # nothing stays open from the engine calls
             async with conn.begin():
@@ -373,11 +380,13 @@ async def _hand_on(
                 )
         except BaseException:
             try:
-                now_has = await _offered(ctx, task_id)
-                await _offer(ctx, task_id, _but(had, now_has))
+                now_has = await handovers.links_of(ctx, task_id)
+                await handovers.offer(ctx, task_id, handovers.but(had, now_has))
                 await engine.restore_holder(task)
-                await _withdraw(ctx, task_id, _but(now_has, had))
+                await handovers.withdraw(ctx, task_id, handovers.but(now_has, had))
                 await handovers.grant(ctx, task_id, granted)
+                if first is not None:
+                    await handovers.note_first(ctx, task_id, first)
             except Exception:
                 _log.exception("escalate: couldn't put task %s back", task_id)
             raise
@@ -396,33 +405,6 @@ async def _still_theirs(ctx: ClientContext, held: AsyncConnection, view: tasks.T
     offered = holder is None and any(g in me.groups or u == str(me.id) for g, u in view.offered)
     if not (offered or await reassign.supervises(handovers.on(ctx, held), view, me)):
         raise Forbidden(NOT_THEIRS)
-
-
-Links = dict[str, set[str]]
-"""The groups (`groupId`) and people (`userId`) a step is offered to."""
-
-
-async def _offered(ctx: ClientContext, task_id: str) -> Links:
-    links = await ctx.operaton.identity_links(task_id)
-    return {k: {x[k] for x in links if x.get(k)} for k in ("groupId", "userId")}
-
-
-def _but(links: Links, without: Links) -> Links:
-    return {k: v - without[k] for k, v in links.items()}
-
-
-async def _offer(ctx: ClientContext, task_id: str, links: Links) -> None:
-    for group in sorted(links["groupId"]):
-        await ctx.operaton.add_candidate_group(task_id, group)
-    for user in sorted(links["userId"]):
-        await ctx.operaton.add_candidate_user(task_id, user)
-
-
-async def _withdraw(ctx: ClientContext, task_id: str, links: Links) -> None:
-    for group in sorted(links["groupId"]):
-        await ctx.operaton.delete_candidate_group(task_id, group)
-    for user in sorted(links["userId"]):
-        await ctx.operaton.delete_candidate_user(task_id, user)
 
 
 async def escalation(ctx: ClientContext, user_id: UUID, task_id: str) -> EscalationOut:

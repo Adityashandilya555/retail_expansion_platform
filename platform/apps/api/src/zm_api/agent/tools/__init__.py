@@ -658,6 +658,9 @@ class ReassignPolicy(_Args):
     department level and above, or a role's holders) see, take, reassign and release the steps,
     and no other head does: name the department heads too if they should."""
     reason_required: bool
+    holder: bool = False
+    """Whoever holds a step may also give it to others who could do it, only that step; left out:
+    only those `by` names may."""
     exceptions: list[PolicyException] = []
     """Other people for one stage, one step, or every approval; a step's beats its stage's."""
 
@@ -3216,8 +3219,9 @@ def remove_flow(doc: Doc, a: FlowRef) -> Patch:
 def _step_policy(policy: ReassignPolicy) -> Doc:
     """A `reassign` policy as the draft holds it: no empty members, its rules checked (422)."""
     value = policy.model_dump(exclude_none=True)
-    if not value["exceptions"]:
-        del value["exceptions"]
+    for key in ("exceptions", "holder"):
+        if not value[key]:
+            del value[key]
     for by in [value["by"], *(x["by"] for x in value.get("exceptions", []))]:
         for entry in by if isinstance(by, list) else []:
             if "when" in entry:
@@ -4859,18 +4863,35 @@ def set_page(doc: Doc, a: PageIn) -> Patch:
     return _set(_ptr("apps", "pages", i), page, values)
 
 
+LISTS_FIRST_FLOW = frozenset(
+    {"case_table", "case_search", "kpi_strip", "case_chart", "trend_chart", "welcome_hero"}
+)
+"""Blocks that show the release's first flow when they name none, whatever their page is about."""
+
+
+def _of_its_page(doc: Doc, page: Mapping[str, Any], block: str, props: dict[str, Any]) -> Any:
+    """The props of a block of the page: on the vendors' page a list that names no flow is of
+    vendors, and says so (issue 750)."""
+    named = block not in LISTS_FIRST_FLOW or props.get("flow") is not None
+    if named or not page.get("flow") or len(doc["flows"]) < 2:
+        return props
+    return {**props, "flow": page["flow"]}
+
+
 def place_block(doc: Doc, a: NewBlock) -> Patch:
     i, page = _page(doc, a.page)
     placed = [*page.get("regions", {}).get(a.region, [])]
     at = len(placed) if a.index is None else a.index
     if not 0 <= at <= len(placed):
         raise NotFound(f"No position {a.index} in region '{a.region}' of page '{a.page}'")
-    placed.insert(at, {"block": a.block, "props": a.props})
+    placed.insert(at, {"block": a.block, "props": _of_its_page(doc, page, a.block, a.props)})
     return [{"op": "add", "path": _ptr("apps", "pages", i, "regions", a.region), "value": placed}]
 
 
 def update_block(doc: Doc, a: BlockProps) -> Patch:
-    return [{"op": "add", "path": f"{_block(doc, a)}/props", "value": a.props}]
+    path, (_, page) = _block(doc, a), _page(doc, a.page)
+    props = _of_its_page(doc, page, page["regions"][a.region][a.index]["block"], a.props)
+    return [{"op": "add", "path": f"{path}/props", "value": props}]
 
 
 def remove_block(doc: Doc, a: BlockAt) -> Patch:
@@ -6746,7 +6767,8 @@ TOOLS: dict[str, Tool] = {
     "set_flow_policy": Tool(
         "Set who may repair a flow's cases (repair_by), see, take, reassign and release steps"
         " that aren't theirs (reassign: levels or roles, each maybe on a condition, with"
-        " exceptions per stage or step), correct submitted values (correct_by), receive a"
+        " exceptions per stage or step; `holder`: whoever holds one may give it away),"
+        " correct submitted values (correct_by), receive a"
         " step escalated by hand (escalate_to; escalate_action: whether they do it instead) and"
         ' see "Taken by <name>" (taken_visible_to).'
         " Give only the keys to change; a key given as null"

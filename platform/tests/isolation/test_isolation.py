@@ -15,7 +15,7 @@ from zm_api.context import Resolver
 from zm_api.main import create_app
 
 from . import checks
-from .conftest import JWT_SECRET, PILOT, QSR, World, engine_client, token, vault_sql
+from .conftest import JWT_SECRET, PILOT, QSR, World, engine_client, platform_sql, token, vault_sql
 
 pytestmark = pytest.mark.isolation
 
@@ -157,7 +157,12 @@ def test_9_a_preview_token_for_one_client_cant_reach_the_other(world: World) -> 
     """A preview token (#42) minted for pilot-local shows pilot's draft only: qsr-local's task
     and case ids aren't found through it, its UI is pilot's, and a write is still refused."""
     claims = {"kind": "preview", "as": {"department": "legal", "level": 1}, "label": "Legal L1"}
-    preview = {"Authorization": f"Bearer {token(PILOT, uuid.uuid4(), **claims)}"}
+    [(owner,)] = platform_sql(  # a preview works while the owner who opened it is active (#679)
+        "insert into platform.owners (email, name, password_hash) values (%s, 'Preview', 'x')"
+        " on conflict (email) do update set status = 'active' returning id",
+        "isolation-preview@zm.demo",
+    )
+    preview = {"Authorization": f"Bearer {token(PILOT, owner, **claims)}"}
     # positive control: the preview answers, from pilot's draft
     own = world.http.get("/app/cases", headers=preview)
     assert own.status_code == 200, own.text
@@ -178,6 +183,9 @@ def test_9_a_preview_token_for_one_client_cant_reach_the_other(world: World) -> 
         headers={**preview, "Idempotency-Key": f"isolation-{uuid.uuid4()}"},
     )
     assert sent.status_code in {401, 403, 404}, sent.text
+
+    platform_sql("delete from platform.owners where id = %s", owner)
+    assert world.http.get("/app/cases", headers=preview).status_code == 401
 
 
 def test_10_another_clients_file_is_404(world: World) -> None:

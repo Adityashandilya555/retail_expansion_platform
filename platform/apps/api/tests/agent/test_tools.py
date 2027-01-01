@@ -3475,6 +3475,34 @@ def test_remove_flow_removes_kpis_on_its_stages_and_keeps_others(held: SimpleNam
     assert [k["key"] for k in held.doc["kpis"] if k["key"].startswith("k_")] == ["k_keep"]
 
 
+def test_a_block_placed_on_a_flows_page_shows_that_flow(held: SimpleNamespace) -> None:
+    """Issue 750: a list that names no flow shows the release's first one, on any page."""
+    with_vendor_flow(held)
+
+    def home() -> Doc:
+        return next(p for p in held.doc["apps"]["pages"] if p["key"] == "home")
+
+    place = {**ARGS["place_block"], "page": "home", "region": "main", "block": "case_table"}
+
+    def placed(**props: Any) -> Any:
+        assert (r := call(held, "place_block", {**place, "props": props, "index": 0}))["ok"], r
+        return home()["regions"]["main"][0]["props"]
+
+    assert placed(columns=["code"]) == {"columns": ["code"]}  # a page about no flow
+    home()["flow"] = "vendor_onboarding"
+    assert placed(columns=["code"]) == {"columns": ["code"], "flow": "vendor_onboarding"}
+    assert placed(flow="store_launch") == {"flow": "store_launch"}  # as asked
+
+    def updated(**props: Any) -> Any:
+        at = {"page": "home", "region": "main", "index": 0, "draft_sha256": READ}
+        assert (r := call(held, "update_block", {**at, "props": props}))["ok"], r
+        return home()["regions"]["main"][0]["props"]
+
+    # an update replaces every prop: left out, the flow is the page's again
+    assert updated(columns=["title"]) == {"columns": ["title"], "flow": "vendor_onboarding"}
+    assert updated(flow="store_launch") == {"flow": "store_launch"}
+
+
 def test_remove_flow_is_refused_naming_a_block_on_another_page_that_points_at_the_flow(
     held: SimpleNamespace,
 ) -> None:
@@ -4171,6 +4199,12 @@ def test_set_flow_policy_sets_and_clears_keys(held: SimpleNamespace) -> None:
     assert first["summary"] == "Set flow store_launch's policy: correct_by, reassign, repair_by"
     assert flow()["reassign"]["by"] == [lead, cfo] and flow()["repair_by"] == [lead]
     assert flow()["correct_by"] == [cfo]
+    assert "holder" not in flow()["reassign"]
+    # issue 712: and whoever holds a step
+    policy = {"by": [lead], "reason_required": True, "holder": True}
+    given = sent("set_flow_policy", {"flow": "store_launch", "reassign": policy})
+    assert call(held, "set_flow_policy", given)["ok"]
+    assert flow()["reassign"] == policy
     # issue 476: only the fields of a form, and a name no form of the flow has is refused
     scoped = {**lead, "only": {"forms": ["legal_licensing"]}}
     only = call(

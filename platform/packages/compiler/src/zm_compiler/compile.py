@@ -606,8 +606,6 @@ class _Compiler:
     def __init__(self, wf: WorkflowV1, client_slug: str, doc: dict) -> None:
         self.wf = wf
         self.calendar = wf.org.calendar or Calendar()
-        # issue 506: a flow whose steps can't be handed on by hand compiles as before
-        self.grants = any(f.escalate_action != "note" for f in wf.flows)
         self.doc = doc
         """`wf` as JSON, for the rules shared with the API (`zm_schema.approvals.step_name`)."""
         self.slug = client_slug
@@ -912,8 +910,8 @@ class _Compiler:
         """`due` and `timeouts` for a user task (#219). Every expression is built from ids that
         passed validation, never from author text (#213): groups and field keys are re-checked.
         `groups`: the task's own candidate groups, which a `reassign` removes. Whoever was given
-        the step by hand before (`GRANT`) keeps it: their group stays, and a person is offered the
-        step beside them instead of holding it."""
+        the step by hand before (`GRANT`) keeps it: their group or they themselves (issue 712) stay,
+        and a person is offered the step beside them instead of holding it."""
         if sla is None:
             return {}
         due = (
@@ -965,17 +963,15 @@ class _Compiler:
                 for k, (gk, g) in enumerate(links):
                     call = "deleteCandidateGroup" if gk == "group" else "deleteCandidateUser"
                     arg = f"'{g}'" if gk == "group" else g
-                    drop = f"task.{call}({arg})"
-                    if self.grants and gk == "group":
-                        theirs = f"{GRANTED} != null && {GRANTED}.contains(',{g},')"
-                        drop = f"{theirs} ? null : {drop}"
-                    drop = f"${{{drop}}}"
+                    it = f"',{g},'" if gk == "group" else f"','.concat({g}).concat(',')"
+                    theirs = f"{GRANTED} != null && {GRANTED}.contains({it})"
+                    drop = f"${{{theirs} ? null : task.{call}({arg})}}"
                     timeouts.append((f"{eid}_del{k}", when, drop))
                 eid += "_add"
             if kind == "user":
                 call = "setAssignee" if e.action == "reassign" else "addCandidateUser"
                 give = f"task.{call}({who})"
-                if self.grants and e.action == "reassign":
+                if e.action == "reassign":
                     offer = f"empty {who} ? null : task.addCandidateUser({who})"
                     give = f"{GRANTED} == null ? {give} : ({offer})"
                 timeouts.append((eid, when, f"${{{give}}}"))
@@ -1591,7 +1587,11 @@ class _Compiler:
             p.scope = outer
             return
         if exits:
-            p.flow(start, self.rejected("close_case" if exits == "case" else "end_stage"))
+            # issue 753: as a job. Operaton 2.2.2 fails with a NullPointerException when a write of
+            # variables ends the process they are written to (PvmExecutionImpl.dispatchScopeEvents)
+            end = self.rejected("close_case" if exits == "case" else "end_stage")
+            assert isinstance(end, End)
+            p.flow(start, replace(end, async_before=True))
             p.scope = outer
             return
         end = p.node(watch_end(w.key), "end", "Done")
@@ -2673,7 +2673,8 @@ UNASSIGN = (
 """Leaves a step with no holder. `task.setAssignee(null)` doesn't: an expression passes null as
 an empty string, and a step held by "" is in nobody's list (#516)."""
 GRANT = "zm_granted"
-"""Issue 506: the task's own variable naming the groups a person gave it to by hand, as `,a,b,`;
+"""Issue 506: the task's own variable naming whom a person gave it to by hand, as `,a,b,`: groups,
+or the ids of several people (issue 712);
 null or absent when nobody did, or when it was given to one person since."""
 GRANTED = f"task.getVariableLocal('{GRANT}')"
 DORMANT = "P3650D"
