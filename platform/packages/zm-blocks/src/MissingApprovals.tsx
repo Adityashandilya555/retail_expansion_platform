@@ -6,9 +6,9 @@ import { useQuery } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
 import { dayText, Notice, timeText } from "@zm/ui";
 import { Lock } from "lucide-react";
-import { useId } from "react";
+import { useId, type ReactNode } from "react";
 import { useBlocksApi } from "./api";
-import { CaseCode, FieldValue } from "./cases";
+import { CaseCode, Failed, FieldValue, Loading } from "./cases";
 import type { AppUi } from "./registry";
 
 type Approval = components["schemas"]["CaseApprovalOut"];
@@ -83,55 +83,65 @@ export function WaitsAfter({ code, stage }: { code: string; stage: string | null
   );
 }
 
-/** Above the approver's form: why they are asked now, and each time the step was done without them. */
-export function MissedApproval({ id }: { id: string }) {
+/** Around the approver's form (`children`): why they are asked now, and each time the step was done without them. Until that
+ * is there, no form: for an entry of a list nothing else shows the answers it is about. */
+export function MissedApproval({ id, children }: { id: string; children: ReactNode }) {
   const api = useBlocksApi();
   const request = id.replace(/^[a-z]+:/, "");
-  const found = useQuery({
+  const asked = useQuery({
     queryKey: ["app", "missing-approval", request],
-    queryFn: async () => (await api.GET("/app/missing-approvals/{request}", { params: { path: { request } } })).data ?? null,
-  }).data;
-  if (!found) return null;
+    queryFn: async () => {
+      const { data, response } = await api.GET("/app/missing-approvals/{request}", { params: { path: { request } } });
+      if (!data && response.status !== 404) throw new Error("no answer");
+      return data ?? null;
+    },
+  });
+  const found = asked.data;
+  if (found === null) return children; // not asked any more: the form says so, and the steps are read again
+  if (!found) return asked.isError ? <Failed message="Couldn't load what this approval is about." onRetry={() => void asked.refetch()} /> : <Loading />;
   const several = found.entries.length > 1;
   return (
-    <Stack gap="xs" style={{ overflowWrap: "anywhere" }}>
-      <Text size="sm">
-        {found.why}. Release v{found.release_version} asks for it.
-      </Text>
-      {found.owed && (
-        <Notice tone="warning" title="Details are missing too">
-          {found.owed}. You can refuse it meanwhile.
-        </Notice>
-      )}
-      {found.entries.map((e, i) => (
-        <Paper key={i} withBorder p="sm" component="section" aria-label={e.label ?? "What was sent"}>
-          {(several || e.label) && (
-            <Text size="sm" fw={600}>
-              {e.label ?? `Entry ${i + 1}`}
-            </Text>
-          )}
-          {e.at && (
-            <Text size="xs" c="dimmed">
-              Sent by {e.by_name ?? "someone"}, {timeText(e.at)}
-            </Text>
-          )}
-          {e.need > 1 && <Text size="sm">It lacks {e.need} approvals, each by another person.</Text>}
-          {(several || e.label) &&  // the form shows a single one's answers, but not an item's
-            Object.entries(e.values).map(([key, value]) => (
-              <Text key={key} size="sm" component="div">
-                {found.labels[key] ?? key}: <FieldValue flow={undefined} field={key} value={value} type={found.types[key]} unit={found.units[key]} caseCode={found.case_code} />
+    <>
+      <Stack gap="xs" style={{ overflowWrap: "anywhere" }}>
+        <Text size="sm">
+          {found.why}. Release v{found.release_version} asks for it.
+        </Text>
+        {found.owed && (
+          <Notice tone="warning" title="Details are missing too">
+            {found.owed}. You can refuse it meanwhile.
+          </Notice>
+        )}
+        {found.entries.map((e, i) => (
+          <Paper key={i} withBorder p="sm" component="section" aria-label={e.label ?? "What was sent"}>
+            {(several || e.label) && (
+              <Text size="sm" fw={600}>
+                {e.label ?? `Entry ${i + 1}`}
               </Text>
-            ))}
-        </Paper>
-      ))}
-      {found.log
-        .filter((x) => x.text)
-        .map((x) => (
-          <Text key={`${x.at}${x.status}`} size="sm" c="dimmed">
-            {x.by_name ?? "A client admin"}: “{x.text}” ({dayText(x.at)})
-          </Text>
+            )}
+            {e.at && (
+              <Text size="xs" c="dimmed">
+                Sent by {e.by_name ?? "someone"}, {timeText(e.at)}
+              </Text>
+            )}
+            {e.need > 1 && <Text size="sm">It lacks {e.need} approvals, each by another person.</Text>}
+            {(several || e.label) &&  // the form shows a single one's answers, but not an item's
+              Object.entries(e.values).map(([key, value]) => (
+                <Text key={key} size="sm" component="div">
+                  {found.labels[key] ?? key}: <FieldValue flow={undefined} field={key} value={value} type={found.types[key]} unit={found.units[key]} caseCode={found.case_code} />
+                </Text>
+              ))}
+          </Paper>
         ))}
-    </Stack>
+        {found.log
+          .filter((x) => x.text)
+          .map((x) => (
+            <Text key={`${x.at}${x.status}`} size="sm" c="dimmed">
+              {x.by_name ?? "A client admin"}: “{x.text}” ({dayText(x.at)})
+            </Text>
+          ))}
+      </Stack>
+      {children}
+    </>
   );
 }
 

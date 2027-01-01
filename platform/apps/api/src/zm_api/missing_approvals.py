@@ -60,6 +60,7 @@ from zm_api.step_gates import activities
 from zm_compiler.compile import hold_node, hold_rule_node, pass_var
 from zm_schema import flat_stages, group_id, role_group
 from zm_schema.approvals import (
+    END,
     allows_self,
     approver,
     approver_levels,
@@ -1075,10 +1076,13 @@ async def go_on(ctx: ClientContext, case: tasks.Case) -> int:
     return opened
 
 
-async def let_past(ctx: ClientContext, held: Mapping[str, Sequence[tuple[str, str, str]]]) -> int:
-    """Opens the points each case (by code) waits at, of those the release it is to move to doesn't
-    have: (process instance, point, definition). How many cases it let on. What it lacks there stays
-    asked for until it moved, so it can't finish without it."""
+async def let_past(
+    ctx: ClientContext, held: Mapping[str, Sequence[tuple[str, str, str]]], to: int
+) -> int:
+    """Opens the points each case (by code) waits at, of those release `to`, which it is to move
+    to, doesn't have: (process instance, point, definition). How many cases it let on. What it
+    lacks there stays asked for until it moved, so it can't finish without it; at its end there is
+    nothing to move, and a release without that wait asks for no approval at all."""
     if not held:
         return 0
     async with ctx.db.connect() as conn:
@@ -1087,6 +1091,11 @@ async def let_past(ctx: ClientContext, held: Mapping[str, Sequence[tuple[str, st
     for code, points_ in held.items():
         try:
             async with reassign.moving(ctx, found[code].id):
+                if any(point == END for _, point, _ in points_):
+                    async with ctx.db.begin() as conn:
+                        live = "a.closed_at is null and a.case_id = :c"
+                        for r in await _rows(conn, live, {"c": found[code].id}):
+                            await _put(conn, r, "not_needed", said=f"v{to} doesn't ask for it")
                 for instance, point, definition in points_:
                     await ctx.operaton.set_variable(instance, pass_var(point), definition)
             done += 1

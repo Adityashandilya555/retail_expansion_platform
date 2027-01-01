@@ -39,3 +39,7 @@ create table app.missing_approvals (
 create unique index missing_approvals_one_live on app.missing_approvals (case_id, step)
   where closed_at is null;
 create index missing_approvals_case on app.missing_approvals (case_id);
+
+-- 0058's guard: nothing is written to a case that is being deleted
+create trigger skip_deleting before insert or update on app.missing_approvals
+  for each row execute function app.skip_deleting();

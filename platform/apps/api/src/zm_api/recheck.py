@@ -514,7 +514,8 @@ def _turn(rule: Rule, f: Facts, open_: set[str]) -> Literal["before", "away", "p
 
 def _lacking(rule: Rule, f: Facts, open_: set[str]) -> list[tuple[Sent | None, int]]:
     """Each time the rule's step was done that has too few approvals, with how many it lacks: the
-    last time it was sent, or in a for-each each item's last."""
+    last time it was sent, or in a for-each each item's last. Done before the import, nothing tells
+    its items apart: once, for them all."""
     task, decided = rule.item["id"], _decided(rule, f)
     link, wanted = link_of(rule)
     had = rule.added.had if rule.added else {}
@@ -536,7 +537,7 @@ def _lacking(rule: Rule, f: Facts, open_: set[str]) -> list[tuple[Sent | None, i
         if k in open_ and stands(k, f.on)
     ]
     sent = f.sent.get(task, [])
-    if not rule.looped:
+    if not rule.looped or not sent:
         given = [k for k, x in decided if k not in open_ and not _refused(x) and stands(k, x.on)]
         lacks = wanted - sum(waits) - len(given)
         return [(sent[-1] if sent else None, lacks)] if lacks > 0 else []

@@ -1249,13 +1249,14 @@ async def _assess(
                 continue
             if a.get("activityId") not in plan.mapped:
                 point = re.sub("^hold(rule)?_", "", str(a.get("activityId")))
-                if point != a.get("activityId") and f"call_{point}" in plan.mapped:
+                ends = point == policy.END  # all its stages are done: it finishes instead of moving
+                if ends or point != a.get("activityId") and f"call_{point}" in plan.mapped:
                     out.held_at.append((instance_id, point, plan.source_id))
                     out.block(
                         "later",
                         f"It waits for an approval v{new.version} doesn't ask for there",
-                        "moves once it is let on: it waits for an approval"
-                        f" v{new.version} doesn't ask for there",
+                        f"{'finishes' if ends else 'moves'} once it is let on: it waits for an"
+                        f" approval v{new.version} doesn't ask for there",
                     )
                 elif kind == "parallelGateway":  # its id means nothing to the owner
                     out.block(

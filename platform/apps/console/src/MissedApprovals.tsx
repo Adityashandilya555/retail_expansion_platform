@@ -34,5 +34,5 @@ export function MissedApprovals({ asks, chosen, choose, nouns }: { asks: Ask[]; 
 
 /** When it can't be worked out, the release's own default holds: Publish says so instead of stopping. */
 export function AsksUnknown({ nouns }: { nouns: CaseNouns }) {
-  return <Text size="sm">{`Couldn't check which running ${nouns.many} miss an approval this release adds. They are asked for it once they move.`}</Text>;
+  return <Text size="sm">{`Couldn't check which running ${nouns.many} miss an approval this release adds. They are asked for it once they move, except for steps done before an import.`}</Text>;
 }

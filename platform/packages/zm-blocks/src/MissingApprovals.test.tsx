@@ -122,7 +122,7 @@ test("whoever works before a stage that will wait hears it before they send", as
 
 test("the approver sees why they are asked, every entry with its answers, and what is still owed", async () => {
   const entry = (label: string, rent: number) => ({ label, need: 1, by_name: "Ravi", at: AT, values: { rent } });
-  draw(<MissedApproval id="missing:a1" />, {
+  draw(<MissedApproval id="missing:a1">the form</MissedApproval>, {
     "GET /app/missing-approvals/a1": () =>
       ({
         id: "a1", case_code: "MX-0001", business_code: null, flow: "store_launch", stage: "legal", step: "check_ok", name: "Agreement check: Legal L3 approval",
@@ -142,7 +142,7 @@ test("the approver sees why they are asked, every entry with its answers, and wh
 });
 
 test("one entry of a list shows its own answers, which the form leaves out", async () => {
-  draw(<MissedApproval id="missing:a1" />, {
+  draw(<MissedApproval id="missing:a1">the form</MissedApproval>, {
     "GET /app/missing-approvals/a1": () =>
       ({
         id: "a1", case_code: "MX-0001", business_code: null, flow: "store_launch", stage: "legal", step: "check_ok", name: "Check: Legal L3 approval",
@@ -153,4 +153,27 @@ test("one entry of a list shows its own answers, which the form leaves out", asy
   const shop = await screen.findByRole("region", { name: "North shop" });
   expect(shop.textContent).toContain("Rent: 100");
   expect(shop.textContent).toContain("It lacks 2 approvals, each by another person.");
+});
+
+test("without what the approval covers there is no form to approve it with, only a way to load it again", async () => {
+  let fails = true;
+  draw(<MissedApproval id="missing:a1">the form</MissedApproval>, {
+    "GET /app/missing-approvals/a1": () => {
+      if (fails) throw new Error("offline");
+      return { id: "a1", case_code: "MX-0001", name: "Check: Legal L3 approval", why: "The approval is new", release_version: 5, entries: [], labels: {}, types: {}, units: {}, log: [], owed: null } as never;
+    },
+  });
+  expect((await screen.findByRole("alert")).textContent).toContain("Couldn't load what this approval is about.");
+  expect(screen.queryByText("the form")).toBeNull();
+  await expectNoAxeViolations();
+  fails = false;
+  await userEvent.setup().click(screen.getByRole("button", { name: "Retry" }));
+  expect(await screen.findByText("the form")).toBeDefined();
+  expect(screen.getByText("The approval is new. Release v5 asks for it.")).toBeDefined();
+});
+
+test("a request that is there no more leaves it to the form to say so", async () => {
+  draw(<MissedApproval id="missing:a1">the form</MissedApproval>, {});
+  expect(await screen.findByText("the form")).toBeDefined();
+  expect(screen.queryByRole("alert")).toBeNull();
 });

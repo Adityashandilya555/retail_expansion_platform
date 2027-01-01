@@ -251,7 +251,7 @@ test("issue 844: with the running sites left where they are nothing is asked; un
   await waitFor(() => expect(posted).toEqual([{ move_running: false }]));
   cleanup();
   publishingMissed(null);
-  expect(await screen.findByText(/Couldn't check which running sites miss an approval/)).toBeDefined();
+  expect(await screen.findByText(/Couldn't check which running sites miss an approval.*except for steps done before an import/)).toBeDefined();
 });
 
 test("issue 333: the note without a count, and no box before the first release", () => {

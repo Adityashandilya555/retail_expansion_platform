@@ -958,6 +958,14 @@ def test_an_approval_added_to_a_stage_done_before_the_import_is_its_own_question
     given = [(appr("legal_L2"), None, t, "approve", 2) for t in (T0, T1)]
     for n, lacks in ((1, ("missing", [(None, 1, True)])), (2, ("covered", []))):
         assert lacking(old, both, *given[:n], facts=past, imported={"legal"}) == lacks
+    # nor for a step done for each entry of a list: none of its entries is known here
+    each = [copy.deepcopy(d) for d in (old, both)]
+    for doc in each:
+        steps = stage(doc, "legal")["tasks"]
+        steps[0:1] = [{"key": "each", "for_each": "shops", "steps": [steps[0]]}]
+    for n, lacks in enumerate((2, 1, 0)):
+        want = ("missing", [(None, lacks, True)]) if lacks else ("covered", [])
+        assert lacking(*each, *given[:n], facts=past, imported={"legal"}) == want
     f = facts(**past)
     f.imported = {"legal"}
     [rule] = [r for r in recheck.changed_rules(old, new, FLOW) if r.kind == "approval"]

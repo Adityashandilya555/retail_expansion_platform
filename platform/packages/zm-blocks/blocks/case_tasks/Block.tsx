@@ -513,10 +513,18 @@ export function CaseTasks({ props, ui, page }: BlockProps) {
                             </Suspense>
                             {/* above the form: its Submit stays the panel's last button */}
                             {t.kind !== "missing_approval" && <CommentThread code={c.code} taskId={t.id} title="Task comments" />}
-                            <Suspense fallback={null}>
-                              {t.kind === "missing_approval" ? <MissedApproval id={t.id} /> : t.can_act && <WaitsAfter code={c.code} stage={t.stage} />}
-                            </Suspense>
-                            <TaskForm id={t.id} caseLabel={label} saver={saver} />
+                            {t.kind === "missing_approval" ? (
+                              <Suspense fallback={<Loading />}>
+                                <MissedApproval id={t.id}>
+                                  <TaskForm id={t.id} caseLabel={label} saver={saver} />
+                                </MissedApproval>
+                              </Suspense>
+                            ) : (
+                              <>
+                                <Suspense fallback={null}>{t.can_act && <WaitsAfter code={c.code} stage={t.stage} />}</Suspense>
+                                <TaskForm id={t.id} caseLabel={label} saver={saver} />
+                              </>
+                            )}
                           </Stack>
                         )}
                       </Accordion.Panel>

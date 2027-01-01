@@ -630,21 +630,21 @@ def asked_again(s: Site, code: str, **row: Any) -> None:
     sweep(s)
 
 
+def done_before_the_import(code: str) -> None:
+    """The site as if Legal had been done before it came in: no answers of it here."""
+    case = "(select id from app.cases where code = %s)"
+    for sql in (
+        f"insert into app.case_stage_imports (case_id, stage) values ({case}, 'legal')",
+        f"delete from app.submissions where task_def_key = 'check' and case_id = {case}",
+    ):
+        vault_sql("pilot", sql, code)
+
+
 def test_two_people_complete_it_for_a_step_done_before_the_import(launch: Site) -> None:
     s = launch
     s.publish()
     code = checked(s)
-    case = "(select id from app.cases where code = %s)"
-    vault_sql(
-        "pilot",
-        f"insert into app.case_stage_imports (case_id, stage) values ({case}, 'legal')",
-        code,
-    )
-    vault_sql(
-        "pilot",
-        f"delete from app.submissions where task_def_key = 'check' and case_id = {case}",
-        code,
-    )
+    done_before_the_import(code)
     release(
         s,
         approved(flow_doc(), NEEDED | {"mode": "all", "of": 2}),
@@ -675,6 +675,59 @@ def test_a_newer_release_that_doesnt_ask_for_it_takes_a_waiting_site_on(launch: 
     assert eventually(lambda: status(code) == "completed")
     do(s, "paul", "draw", other)
     do(s, "paul", "build", other)
+
+
+def test_a_site_waiting_at_its_end_finishes_once_a_newer_release_drops_the_approval(
+    launch: Site, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Nothing of it is left to move: that release has no such wait, so it is let on instead."""
+    s = launch
+    s.publish()
+    code, kept = checked(s), checked(s)
+    release(s, approved(flow_doc()))
+    for site_ in (code, kept):
+        do(s, "paul", "draw", site_)
+        do(s, "paul", "build", site_)
+        assert eventually(lambda c=site_: "hold__end" in stands_at(c)), site_
+    # one that still asks for it changes nothing for who waits
+    same = approved(flow_doc())
+    same["fields"]["rent"]["label"] = "Monthly rent"
+    release(s, same)
+    sweep(s)
+    assert "hold__end" in stands_at(code) and {r["status"] for r in requests()} == {"to_choose"}
+    release(s, flow_doc())
+    for site_ in (code, kept):
+        assert eventually(lambda c=site_: status(c) == "completed"), site_
+    assert {r["status"] for r in requests()} == {"not_needed"}
+    sweep(s)
+    assert "finished without" not in caplog.text
+
+
+def test_a_step_done_for_each_entry_before_the_import_can_be_asked_about(launch: Site) -> None:
+    """It left no answers, so nothing tells its entries apart: one approval is for them all."""
+    s = launch
+    doc = flow_doc()
+    [check] = stage(doc, "legal")["tasks"]
+    stage(doc, "legal")["tasks"] = [{"key": "each", "for_each": "shops", "steps": [check]}]
+    draft(doc)
+    s.publish()
+    code = started(s, "north", "south")
+    for clean in (True, False):
+        do(s, "lena", "check", code, values={"clean": clean})
+    assert eventually(lambda: "check" not in mine(s, "lena", code))
+    done_before_the_import(code)
+    new = approved(doc, NEEDED)
+    draft(new)
+    url = f"/owner/clients/{s.client_id}/publish/missing-approvals"
+    [ask] = s.http.get(url, headers=s.as_owner()).json()["asks"]
+    assert (ask["sites"], ask["imported"], ask["choice"]) == ([code], True, "keep")
+    release(s, new, changed={ask["key"]: "ask"})
+    post(s, "ask", ids=[id_of(code)])
+    do(s, "lara", "?", code, outcome="approve")
+    assert [(len(r["runs"]), r["status"]) for r in requests()] == [(1, "approved")]
+    do(s, "paul", "draw", code)
+    do(s, "paul", "build", code)
+    assert eventually(lambda: status(code) == "completed")
 
 
 def test_a_site_waits_before_a_sub_flow_and_says_so(launch: Site) -> None:

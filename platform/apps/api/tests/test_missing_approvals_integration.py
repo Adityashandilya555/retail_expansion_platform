@@ -165,9 +165,24 @@ def test_a_refusal_says_why_and_moves_nothing_back(moving: Site) -> None:  # noq
     assert step_of(s, "bd2", "bd_approve_details", code)
 
 
-def test_whoever_did_the_work_isnt_asked_to_approve_it(moving: Site) -> None:  # noqa: F811
-    """bd2 is the only BD L2, and filled the details in: a client admin says who."""
-    s = moving
+@pytest.fixture
+def only_bd2(moving: Site) -> Iterator[Site]:  # noqa: F811
+    """`bd2` is the only BD L2: the tests share the vault, and another may have left one."""
+    others = vault_sql(
+        "pilot",
+        "update app.users set status = 'deactivated' where status = 'active' and id in (select"
+        " user_id from app.memberships where department = 'bd' and level = 2 and user_id <> %s)"
+        " returning id",
+        moving.users["bd2"],
+    )
+    yield moving
+    for (one,) in others:
+        vault_sql("pilot", "update app.users set status = 'active' where id = %s", one)
+
+
+def test_whoever_did_the_work_isnt_asked_to_approve_it(only_bd2: Site) -> None:
+    """It was `bd2`, and nobody else may: a client admin says who."""
+    s = only_bd2
     assert s.publish()["version"] == 1
     code = filled_in(s, by="bd2")
     moved_on(s)
@@ -175,8 +190,8 @@ def test_whoever_did_the_work_isnt_asked_to_approve_it(moving: Site) -> None:  #
     assert asked_of(s, "bd2", code) == []
 
 
-def test_an_approval_that_allows_it_takes_their_reason(moving: Site) -> None:  # noqa: F811
-    s = moving
+def test_an_approval_that_allows_it_takes_their_reason(only_bd2: Site) -> None:
+    s = only_bd2
     assert s.publish()["version"] == 1
     code = filled_in(s, by="bd2")
     moved_on(s, if_all_barred="allow_with_reason")
