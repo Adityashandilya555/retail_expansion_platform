@@ -2190,11 +2190,12 @@ def may_open(
     stage_department: str | None,
     candidate_users: Container[str] = (),
     standing: takeover.Standing | None = None,
+    before: Iterable[str] = (),
 ) -> bool:
     """True if the user can submit the task, False if they can only read it; NotFound (never
     403, so ids don't leak) if they may not see it at all. `standing`: what the flow's policy
     gives them on a step that isn't theirs (issue 501); None: level 2 and above of its department
-    read it."""
+    read it. `before`: the groups that had it before it was given to several people (issue 712)."""
     assignee = task.get("assignee")
     if assignee == str(me.id):
         return True
@@ -2207,7 +2208,7 @@ def may_open(
         raise NotFound("No such task")
     if standing is not None:
         return standing == "takes" and assignee is None
-    departments = {g.partition("__L")[0] for g in candidates}
+    departments = {g.partition("__L")[0] for g in (*candidates, *before)}
     if stage_department:
         departments.add(stage_department)
     if any(me.levels.get(d, 0) >= 2 for d in departments):
@@ -2231,6 +2232,7 @@ async def open_task(ctx: ClientContext, user_id: UUID, task_id: str) -> TaskView
     asking = task.get("owner") == str(user_id) and task.get("delegationState") == "PENDING"
     release: ReleaseRow | None = None
     standing = None
+    before: set[str] = set()
     if task.get("assignee") != str(user_id):
         links = await ctx.operaton.identity_links(task_id)
         candidates = {link["groupId"] for link in links if link.get("groupId")}
@@ -2241,9 +2243,13 @@ async def open_task(ctx: ClientContext, user_id: UUID, task_id: str) -> TaskView
 
             release = await releases.release_for_task(ctx, task["processDefinitionId"])
             standing = await reassign.standing_on(ctx, me, release.workflow, task, case)
-    editable = may_open(
-        me, task, candidates, stage["department"] if stage else None, candidate_users, standing
-    )
+            if standing is None and candidate_users:
+                from zm_api import handovers  # it reads this module
+
+                first = await handovers.first_of(ctx, task_id)
+                before = first.links["groupId"] if first else set()
+    department = stage["department"] if stage else None
+    editable = may_open(me, task, candidates, department, candidate_users, standing, before)
     if (not editable or standing is not None) and not asking:
         # one they may submit is theirs; one they may only read, or only take because the policy
         # names them, needs its case in their scope (#56), here so that every route opening a task

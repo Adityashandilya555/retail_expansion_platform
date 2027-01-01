@@ -508,6 +508,24 @@ def test_given_to_several_who_are_all_barred_it_is_listed_and_stays(
     assert "client admin" in (w.view(SAM).read_only_reason or "")  # and is promised to nobody
 
 
+def test_the_head_of_the_group_it_was_taken_from_still_reads_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue 712: a Legal step in BD's stage, given to several people by name."""
+    w = World(monkeypatch, people={ANA: ({"legal": 2}, set())}, groups=[], history=[("x", CFO)])
+    links = [{"type": "candidate", "userId": str(SAM)}]
+    w.engine.identity_links = _async(links)  # type: ignore[method-assign]
+    monkeypatch.setattr(cases, "visible", _async(True))
+    monkeypatch.setattr(handovers, "first_of", _async(None))
+    with pytest.raises(NotFound):
+        w.view(ANA)
+    links_before = {"groupId": {"legal__L1"}, "userId": set()}
+    first = handovers.First(links_before, None, frozenset({str(SAM)}))
+    monkeypatch.setattr(handovers, "first_of", _async(first))
+    assert w.view(ANA).editable is False
+    assert w.view(SAM).editable is True
+
+
 def _async(value: Any) -> Any:
     async def give(*_: Any) -> Any:
         return value
