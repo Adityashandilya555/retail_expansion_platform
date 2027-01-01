@@ -59,6 +59,7 @@ CASE_TABLES = (
     "unique_values",  # #481: before the submissions they name
     "case_values",
     "missing_details",  # #424: after the values that name them
+    "missing_approvals",
     "submissions",
     "cases",
     "imports",

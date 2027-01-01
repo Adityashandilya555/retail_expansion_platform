@@ -5,6 +5,8 @@ decided: which sites (`codes`, None: all), and per changed rule (issue 366's rec
 rule) what happens to the sites whose past decisions the new release would make differently:
 `leave` them on their release (the default, D10), `keep` what was decided and move, or `reopen`:
 move, then redo the stage (#367; the owner's only). An owner may also choose per site (`sites`).
+An approval the sites missed (issue 844) has a fourth, its default: `ask`: they move, and that
+approval alone is asked for (`missing_approvals`).
 
 The owner (console, Running sites), the client admin (client app, Needs attention) and a publish
 with "Move running sites" open one; there is one open at a time, which both see and edit. The
@@ -38,11 +40,21 @@ from zm_api.people import client_admin
 from zm_api.recheck import Recheck
 from zm_schema.blocks import tasks_in
 
-Choice = Literal["leave", "keep", "reopen"]
-Outcome = Literal["moves", "moves_keeping", "moves_reopening", "stays", "later", "fix", "finishes"]
+Choice = Literal["leave", "ask", "keep", "reopen"]
+Outcome = Literal[
+    "moves",
+    "moves_asking",
+    "moves_keeping",
+    "moves_reopening",
+    "stays",
+    "later",
+    "fix",
+    "finishes",
+]
 As = Literal["owner", "admin"]
 OUTCOMES: tuple[Outcome, ...] = (
     "moves",
+    "moves_asking",
     "moves_keeping",
     "moves_reopening",
     "stays",
@@ -50,8 +62,9 @@ OUTCOMES: tuple[Outcome, ...] = (
     "fix",
     "finishes",
 )
-STRICTEST: tuple[Choice, ...] = ("leave", "reopen", "keep")
-"""A site in several rule groups follows the strictest of their choices."""
+STRICTEST: tuple[Choice, ...] = ("leave", "reopen", "ask", "keep")
+"""A site in several rule groups follows the strictest of their choices; one that moves is still
+asked only for the approvals whose own group says `ask`."""
 BACKOFF = "10 minutes"
 """How long a pass that moved nothing waits before it sorts the `later` sites again."""
 ADMIN_ONLY = "Redoing a stage and per-site choices are the Z-Matrix team's"
@@ -60,7 +73,16 @@ NOTHING = "Nothing on an older release"
 
 
 def group_key(x: Recheck) -> str:
-    return f"{x.kind}:{x.stage}:{x.rule}"
+    """Sites that did the step before they were imported are a question of their own (844)."""
+    return f"{x.kind}:{x.stage}:{x.rule}" + (":imported" if x.imported else "")
+
+
+def default_choice(x: Recheck, can_ask: bool) -> Choice:
+    """What happens to a changed rule's sites until someone chooses (issue 844). `can_ask`: the
+    target release has the waiting points an asked approval needs."""
+    if not x.missing or not can_ask:
+        return "leave"
+    return "keep" if x.imported else "ask"
 
 
 # --- sorting a site -----------------------------------------------------------------------------
@@ -75,6 +97,8 @@ class Sorted:
     """For a site with changed decisions: the choice it follows."""
     groups: tuple[str, ...] = ()
     """The rule groups it is in."""
+    asks: tuple[str, ...] = ()
+    """The approval steps it is asked for once it moved (issue 844)."""
 
 
 def sort(
@@ -82,15 +106,23 @@ def sort(
 ) -> Sorted:
     """What a release change does with `r` (running on `version`): its problems first, then its
     changed decisions; the owner's per-site choice beats its groups, and of its groups the
-    strictest choice applies (`leave` > `reopen` > `keep`; a group with no choice: `leave`)."""
+    strictest choice applies (`STRICTEST`; a group with no choice: `default_choice`)."""
     groups = tuple(dict.fromkeys(group_key(x) for x in r.rechecks))
     if (blocked := r.blocked) is not None:
         reasons = [why for kind, why in r.blocks if kind == blocked] or r.problems
         return Sorted(blocked, "; ".join(reasons), None, groups)
     if not r.rechecks:
         return Sorted("moves", "moves as it is", None, groups)
-    picked = {changed.get(g, "leave") for g in groups}
-    choice = sites.get(r.code) or next(c for c in STRICTEST if c in picked)
+
+    def of(x: Recheck) -> Choice:
+        own = sites.get(r.code) or changed.get(group_key(x))
+        if own == "ask" and x.missing and not r.can_ask:
+            return "leave"
+        # a site told to ask is asked for its approvals, and keeps what else was decided
+        return "keep" if own == "ask" and not x.missing else own or default_choice(x, r.can_ask)
+
+    picked = {of(x) for x in r.rechecks}
+    choice = next(c for c in STRICTEST if c in picked)
     if choice == "leave":
         why = "; ".join(dict.fromkeys(x.why or "changed rule" for x in r.rechecks))
         return Sorted("stays", f"{why}: left on v{version}", choice, groups)
@@ -99,6 +131,11 @@ def sort(
         return Sorted("stays", f"its stage can't be redone: {why}", choice, groups)
     if choice == "keep":
         return Sorted("moves_keeping", "moves, keeping what was decided", choice, groups)
+    if choice == "ask":
+        asks = tuple(x.rule for x in r.rechecks if of(x) == "ask")
+        return Sorted(
+            "moves_asking", "moves, and what it missed is asked for", choice, groups, asks
+        )
     return Sorted("moves_reopening", "moves, then its stage is redone", choice, groups)
 
 
@@ -276,7 +313,7 @@ async def carry_out(ctx: ClientContext) -> Counter[str]:
     if batch is not None:
         version, movers = batch
         choices: dict[str, migration.Choice] = {
-            r.code: s.choice for r, s in movers if s.choice in ("keep", "reopen")
+            r.code: s.choice for r, s in movers if s.choice in ("ask", "keep", "reopen")
         }  # type: ignore[misc]
         try:
             move = await migration.start(
@@ -286,6 +323,7 @@ async def carry_out(ctx: ClientContext) -> Counter[str]:
                 change.by,
                 to_version=change.to_version,
                 choices=choices,
+                asks={r.code: s.asks for r, s in movers if s.asks},
                 change_id=change.id,
             )
         except Conflict:  # a site changed, or a move started, in between: the next pass sorts again
@@ -320,7 +358,7 @@ class ChangeIn(BaseModel):
 
     codes: list[Code] | None = Field(None, min_length=1, max_length=500)
     changed: dict[Group, Choice] = Field({}, max_length=200)
-    """A group not named: `leave`."""
+    """A group not named: `ask` for an approval its sites missed, else `leave`."""
     sites: dict[Code, Choice] = Field({}, max_length=500)
     """Owner only: a site's own choice, beating its groups'."""
 
@@ -363,6 +401,10 @@ class GroupOut(BaseModel):
     """Who chose it; null: the default."""
     can_reopen: bool
     """Some site of it can have its stage redone."""
+    can_ask: bool = False
+    """An approval its sites missed, which can be asked for once they moved (issue 844)."""
+    imported: bool = False
+    """Its sites did the step before they were imported."""
 
 
 class SiteOut(BaseModel):
@@ -546,9 +588,11 @@ async def preview(ctx: ClientContext, body: ChangeIn, change: Change | None = No
                         stage_name=_stage_name(workflow, r.flow, x.stage),
                         sites=[],
                         pairs=[],
-                        choice=body.changed.get(key, "leave"),
+                        choice=body.changed.get(key) or default_choice(x, r.can_ask),
                         set_by=entry.get("as") if key in body.changed else None,
                         can_reopen=False,
+                        can_ask=x.missing and r.can_ask,
+                        imported=x.imported,
                     )
                     pairs[key] = Counter()
                 if r.code not in groups[key].sites:
@@ -593,7 +637,7 @@ def with_owners(body: ChangeIn, change: Change | None) -> ChangeIn:
 
 
 def _admin_may(body: ChangeIn | ChangePatch, change: Change | None = None) -> None:
-    """A client admin chooses only leave or keep, per rule: 422 otherwise."""
+    """A client admin chooses only leave, ask or keep, per rule: 422 otherwise."""
     if body.sites or "reopen" in body.changed.values():
         raise UnprocessableContent(ADMIN_ONLY)
     if change is not None:

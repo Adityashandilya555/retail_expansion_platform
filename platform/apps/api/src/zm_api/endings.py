@@ -371,6 +371,13 @@ async def _record(
         ),
         {"c": case.id, "u": person},
     )
+    await conn.execute(  # nor for an approval it missed (issue 844); a reopened case is read again
+        text(
+            "update app.missing_approvals set checked_at = '-infinity'"
+            " where case_id = :c and closed_at is null"
+        ),
+        {"c": case.id},
+    )
     for kind in ("case_withdrawn", "case_closed"):  # issue 516: a rule may name either
         await notifications.emit(
             conn,

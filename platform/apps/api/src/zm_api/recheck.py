@@ -771,6 +771,18 @@ async def records(conn: AsyncConnection, case_ids: list[UUID]) -> dict[UUID, Cas
         out[r.case_id].sent.setdefault(r.task_def_key, []).append(sent)
         if r.outcome is not None:  # the latest: rows come oldest first
             out[r.case_id].values[f"{r.task_def_key}_outcome"] = r.outcome
+    waived = await conn.execute(
+        text(
+            "select case_id, step, runs, release_version, closed_at from app.missing_approvals"
+            " where case_id = any(:ids) and status = 'waived' order by closed_at"
+        ),
+        {"ids": case_ids},
+    )
+    for r in waived:  # issue 844: a client admin let it go on without, so nothing asks it again
+        for run in r.runs:
+            given = Sent(r.closed_at, "approve", r.release_version, None, run["item"])
+            out[r.case_id].sent.setdefault(r.step, []).extend([given] * run["need"])
+            out[r.case_id].done.setdefault(r.step, []).extend([r.closed_at] * run["need"])
     return out
 
 
