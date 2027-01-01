@@ -36,6 +36,7 @@ from zm_api import (
     barred,
     business_codes,
     case_priority,
+    cases,
     comments,
     corrections,
     escalate,
@@ -63,9 +64,10 @@ from zm_api.people import client_admin
 from zm_api.recheck import Rule
 from zm_api.releases import ReleaseRow
 from zm_schema import group_id
-from zm_schema.approvals import points
+from zm_schema.approvals import END, points
+from zm_schema.blocks import is_block, sequences, tasks_in
 from zm_schema.groups import role_group
-from zm_schema.models import Calendar, Weekday
+from zm_schema.models import Calendar, Weekday, after_keys
 from zm_schema.uniques import rules_for
 
 _log = logging.getLogger(__name__)
@@ -750,15 +752,53 @@ def _asked_words(found: Found, names: Mapping[str, str]) -> list[str]:
     return said + [names.get(u, tasks.UNKNOWN_PERSON) for u in sorted(found.users)]
 
 
-def _waits_before(found: Found) -> list[str]:
-    """The names of the stages that wait for it, by the release the case runs on."""
+class BeforeOut(_Model):
+    """A stage that can't start without the approval."""
+
+    stage: str
+    name: str
+    after: list[str]
+    """The stages that lead to it: whoever works there is told before they send."""
+
+
+def _points(found: Found) -> dict[str, list[str]]:
+    """Where a case on its release waits, and for which approval steps."""
     workflow = found.release.workflow
-    flow = next((f for f in tasks.flat_flows(workflow) if f["key"] == found.row.flow), None)
     raw = next((f for f in workflow["flows"] if f["key"] == found.row.flow), None)
-    if flow is None or raw is None:
-        return []
-    need = {p for p, steps in points(workflow, raw).items() if found.step in steps}
-    return [s["name"] for s in flow["stages"] if s["key"] in need]
+    return points(workflow, raw) if raw is not None else {}
+
+
+def _stages(found: Found) -> list[dict[str, Any]]:
+    flow = tasks._flow(found.release.workflow, found.row.flow)
+    return list(flow["stages"]) if flow else []
+
+
+def _waits_before(found: Found) -> list[BeforeOut]:
+    """The stages that wait for it, by the release the case runs on."""
+    need = {p for p, steps in _points(found).items() if found.step in steps}
+    return [
+        BeforeOut(stage=s["key"], name=s["name"], after=after_keys(s.get("after", [])))
+        for s in _stages(found)
+        if s["key"] in need
+    ]
+
+
+async def _stands_at(conn: AsyncConnection, codes: Collection[str]) -> dict[str, set[str]]:
+    """Case code → the points it waits at now: a stage's key, or `END`."""
+    rows = await conn.execute(
+        text(
+            "select distinct p.business_key_ as code,"
+            " regexp_replace(e.act_id_, '^hold(rule)?_', '') as point"
+            " from operaton.act_ru_execution p"
+            " join operaton.act_ru_execution e on e.proc_inst_id_ = p.id_"
+            " where p.business_key_ = any(:codes) and e.act_id_ ~ '^hold(rule)?_'"
+        ),
+        {"codes": list(codes)},
+    )
+    out: dict[str, set[str]] = {}
+    for r in rows:
+        out.setdefault(r.code, set()).add(r.point)
+    return out
 
 
 async def _out(
@@ -822,7 +862,7 @@ async def _out(
                 release_version=r.release_version,
                 status=r.status,
                 asked=_asked_words(f, names),
-                waits_before=_waits_before(f),
+                waits_before=[b.name for b in _waits_before(f)],
                 since=r.opened_at,
                 entries=entries,
                 labels=tasks.field_labels(workflow, fields),
@@ -856,6 +896,141 @@ async def view(ctx: ClientContext, user_id: UUID, request: UUID) -> MissingAppro
         [out] = await _out(conn, [found], hidden)
     codes = await business_codes.seen_by(ctx, user_id, {(out.case_code, out.flow)})
     return out.model_copy(update={"business_code": codes.get(out.case_code)})
+
+
+class CaseApprovalOut(_Model):
+    """A missing approval as the case's page and the steps before a stage that waits show it."""
+
+    id: UUID
+    name: str
+    status: str
+    """As `MissingApprovalOut.status`."""
+    asked: list[str]
+    since: datetime
+    """When it was last asked, refused or waived."""
+    waits_before: list[BeforeOut]
+    waiting: list[str]
+    """Where the case stands and waits for it now: a stage's name, or "Finish"."""
+    by_name: str | None
+    """Who refused or waived it, and why."""
+    text: str
+
+
+FINISH = "Finish"
+
+
+async def of_case(ctx: ClientContext, user_id: UUID, code: str) -> list[CaseApprovalOut]:
+    """What the case misses and what was waived, for anyone who may see it; 404 otherwise. The live
+    ones first."""
+    async with ctx.db.connect() as conn:
+        case = (await tasks._cases_by_code(conn, [code])).get(code)
+        me = await tasks.person(conn, user_id)
+    if case is None or not await cases.visible(ctx, user_id, case, me.levels):
+        raise NotFound("No such case")
+    async with ctx.db.connect() as conn:
+        found = await find(
+            conn, "a.case_id = :c and a.status not in ('watching', 'not_needed')", {"c": case.id}
+        )
+        found = [f for f in found if f.row.status != "approved"]  # its steps show that
+        stands = (await _stands_at(conn, [code])).get(code, set()) if found else set()
+        ids = {UUID(u) for f in found for u in f.users}
+        ids |= {UUID(f.row.log[-1]["by"]) for f in found if f.row.log[-1].get("by")}
+        names = await tasks.names_of(conn, ids)
+    out = []
+    for f in sorted(found, key=lambda f: f.row.closed_at is not None):
+        need = {p for p, steps in _points(f).items() if f.step in steps}
+        stages = {s["key"]: s["name"] for s in _stages(f)}
+        last = f.row.log[-1]
+        out.append(
+            CaseApprovalOut(
+                id=f.row.id,
+                name=missing_approvals.title(f.release.workflow, f.rule),
+                status=f.row.status,
+                asked=_asked_words(f, names),
+                since=last["at"],
+                waits_before=_waits_before(f),
+                waiting=[stages.get(p, FINISH) for p in sorted(stands & need)]
+                if f.row.status in HOLDS
+                else [],
+                by_name=names.get(last["by"], tasks.UNKNOWN_PERSON) if last.get("by") else None,
+                text=last.get("text") or "",
+            )
+        )
+    return out
+
+
+class WaitingOut(_Model):
+    """A step that is next for the reader and hasn't opened: its case waits for an approval."""
+
+    case_code: str
+    business_code: str | None = None
+    flow: str
+    stage: str
+    step: str
+    """The names of the stage that waits and of its first step that would be the reader's."""
+    needs: list[str]
+    """The approvals it waits for."""
+    asked: list[str]
+    """Whom they are asked of; empty: a client admin is to say."""
+    since: datetime
+
+
+def _first_steps(items: Iterable[Mapping[str, Any]]) -> list[str]:
+    """The steps a list of items opens with: the first, or the first of each lane or branch."""
+    first = next(iter(items), None)
+    if first is None:
+        return []
+    if is_block(first):
+        return [t for lane in sequences(dict(first)) for t in _first_steps(lane)]
+    return [first["id"]]
+
+
+async def waiting(ctx: ClientContext, user_id: UUID) -> list[WaitingOut]:
+    """What would be in the reader's inbox if its case didn't wait for an approval it missed: shown
+    locked, with whom it waits for. The longest-waiting first."""
+    async with ctx.db.connect() as conn:
+        found = await find(conn, f"a.status = any(:holds) and {RUNS}", {"holds": list(HOLDS)})
+        stands = await _stands_at(conn, {f.row.code for f in found}) if found else {}
+        found = [f for f in found if stands.get(f.row.code, set()) - {END}]
+        if not found:
+            return []
+        me = await tasks.person(conn, user_id)
+        known = await missing_approvals.records(
+            conn, [f.row.case_id for f in found], found[0].release.workflow
+        )
+        names = await tasks.names_of(conn, {UUID(u) for f in found for u in f.users})
+    out: dict[tuple[str, str], WaitingOut] = {}
+    for f in found:
+        need = {p for p, steps in _points(f).items() if f.step in steps}
+        mine = known[f.row.case_id]
+        for s in _stages(f):
+            if s["key"] not in need & stands[f.row.code]:
+                continue
+            said = [] if f.row.status == "to_choose" else _asked_words(f, names)
+            if card := out.get((f.row.code, s["key"])):
+                card.needs.append(missing_approvals.title(f.release.workflow, f.rule))
+                card.asked.extend(x for x in said if x not in card.asked)
+                continue
+            for step in _first_steps(tasks.stage_steps(s)):
+                who = missing_details.asked(
+                    f.release.workflow, f.row.flow, step, mine.rec.values, mine.created_by, None
+                )
+                if not (who.groups & me.groups or str(user_id) in who.users):
+                    continue
+                out[f.row.code, s["key"]] = WaitingOut(
+                    case_code=f.row.code,
+                    flow=f.row.flow,
+                    stage=s["name"],
+                    step=next(t["name"] for t in tasks_in(s["tasks"]) if t["id"] == step),
+                    needs=[missing_approvals.title(f.release.workflow, f.rule)],
+                    asked=said,
+                    since=f.row.log[-1]["at"],
+                )
+                break
+    codes = await business_codes.seen_by(
+        ctx, user_id, {(c.case_code, c.flow) for c in out.values()}
+    )
+    return [c.model_copy(update={"business_code": codes.get(c.case_code)}) for c in out.values()]
 
 
 async def _is_admin(conn: AsyncConnection, user_id: UUID) -> bool:
@@ -1124,6 +1299,20 @@ async def waive(ctx: ClientContext, admin: UUID, body: WaiveIn) -> list[Answered
 
 routes = APIRouter(prefix="/app", tags=["app"], dependencies=[Depends(client_context)])
 Admin = Annotated[UUID, Depends(client_admin)]
+
+
+@routes.get("/cases/{code}/missing-approvals")
+async def get_case_approvals(code: str, ctx: ClientCtx, uid: UserId) -> list[CaseApprovalOut]:
+    """The approvals the case misses since it moved to a newer release: whom each is asked of, and
+    where the case waits for it; and those waived, with why. 404 as the case."""
+    return await of_case(ctx, uid, code)
+
+
+@routes.get("/missing-approvals/waiting")
+async def get_waiting(ctx: ClientCtx, uid: UserId) -> list[WaitingOut]:
+    """The steps that are next for you, in cases that wait for a missing approval. They can't be
+    opened yet."""
+    return await waiting(ctx, uid)
 
 
 @routes.get("/missing-approvals/{request}")

@@ -234,12 +234,20 @@ async def _close(ctx: ClientContext, change_id: UUID, status: Status) -> None:
         )
 
 
-async def open_on_publish(conn: AsyncConnection, version: int) -> None:
-    """Publish with "Move running sites" (issue 333): a change to `version` with every choice
-    at its default, in place of an open one (in the publish's transaction)."""
+async def open_on_publish(
+    conn: AsyncConnection, version: int, changed: Mapping[str, Choice], by: UUID | None
+) -> None:
+    """Publish with "Move running sites" (issue 333): a change to `version`, in place of an open
+    one (in the publish's transaction). `changed`: what the owner answered to the approvals that
+    running sites missed (issue 844); every other choice is at its default."""
     await supersede(conn)
+    entries = {k: _entry(c, by, "owner") for k, c in changed.items()} if by else {}
     await conn.execute(
-        text("insert into app.release_changes (to_version) values (:v)"), {"v": version}
+        text(
+            "insert into app.release_changes (to_version, changed)"
+            " values (:v, cast(:changed as jsonb))"
+        ),
+        {"v": version, "changed": json.dumps(entries)},
     )
 
 

@@ -729,7 +729,7 @@ async def _plan_step(
             ),
             {"c": case.id},
         )
-        apart = {r.task: r.has for r in asked_apart}
+        apart = {r.task: r.has for r in asked_apart.all()}
     key = found.get("via") or stage
     tree = await ctx.operaton.activity_instances(case.process_instance_id)
     running = _running(tree)

@@ -1454,10 +1454,10 @@ async def impact(
     out = []
     for version, old in olds.items():
         plans = await Plans.between(ctx.operaton, old, new)
-        mine = [c for c in found if c.release_version == version]
-        assessed = await asyncio.gather(
-            *(
-                _assess(
+
+        async def one(c: _Case, old: ReleaseRow = old, plans: Plans = plans) -> Running:
+            try:
+                return await _assess(
                     ctx.operaton,
                     plans,
                     old,
@@ -1472,9 +1472,13 @@ async def impact(
                     partial(releases.release_for_task, ctx),
                     imported.get(c.id, ()),
                 )
-                for c in mine
-            )
-        )
+            except NotFound:  # a stage of it ended between two reads: the others still move
+                r = Running(c.code, c.flow, can_ask=new.waits)
+                r.block("later", "Someone is finishing a step in it", "moves in a few minutes")
+                return r
+
+        mine = [c for c in found if c.release_version == version]
+        assessed = await asyncio.gather(*map(one, mine))
         for r in assessed:
             if r.code in pending:  # a later move first, and the old reopen would restart its work
                 r.block(

@@ -109,6 +109,7 @@ def build(
         published_by=None,
         published_at=datetime.now(UTC),
         active=False,
+        waits=True,  # as `releases.insert_release` records it
     )
 
 

@@ -1,0 +1,569 @@
+"""Missing approvals in a flow with lanes, a list, forms and every way a step can end (issue 844):
+where a case waits, whom it asks and what ends it. Needs the local stack (`-m integration`)."""
+
+import copy
+import json
+import random
+import threading
+import time
+import uuid
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any
+
+import pytest
+
+from zm_api import missing_approvals, tasks
+from zm_api.errors import ApiError
+
+from .conftest import eventually, with_flow_pages
+from .test_migration import moving, passes_until_done, publish_with, worker_pass  # noqa: F401
+from .test_missing_approvals_integration import (
+    as_app,
+    id_of,
+    post,
+    repaired,
+    requests,
+    stands_at,
+    submit,
+)
+from .test_publish import engine_client, vault_sql
+from .test_publish_flow import Site, env, site  # noqa: F401
+from .test_tasks import seed_users
+
+pytestmark = pytest.mark.integration
+
+PEOPLE = {
+    "lena": ("legal", 1),
+    "lara": ("legal", 3),
+    "lars": ("legal", 3),
+    "paul": ("projects", 1),
+    "boss": ("bd", 3),
+}
+CHECK = "check__appr_legal_L3"
+
+
+def who(department: str, level: int = 1) -> dict[str, Any]:
+    return {"department": department, "level": level}
+
+
+def step(key: str, performer: dict[str, Any], **more: Any) -> dict[str, Any]:
+    return {"id": key, "name": key.capitalize(), "performer": performer, **more}
+
+
+def form(*fields: str) -> dict[str, Any]:
+    rows = [[{"field": f}] for f in fields]
+    return {"sections": [{"key": "s", "title": "S", "rows": rows}]}
+
+
+def flow_doc() -> dict[str, Any]:
+    """BD finds a site; then Legal checks it while Projects draws it; both done, Projects builds."""
+    levels = [{"n": n, "name": f"L{n}"} for n in (1, 2, 3)]
+    stages = [
+        ("find", "bd", [], [step("hunt", who("bd"), form="hunt")]),
+        ("legal", "legal", ["find"], [step("check", who("legal"), form="check")]),
+        ("design", "projects", ["find"], [step("draw", who("projects"))]),
+        ("fitout", "projects", ["legal", "design"], [step("build", who("projects"))]),
+    ]
+    names = (("bd", "BD"), ("legal", "Legal"), ("projects", "Projects"))
+    options = [{"id": "north", "label": "North shop"}, {"id": "south", "label": "South shop"}]
+    return with_flow_pages(
+        {
+            "schema_version": 9,
+            "org": {"departments": [{"key": k, "name": n, "levels": levels} for k, n in names]},
+            "flows": [
+                {
+                    "key": "launch",
+                    "name": "Launch",
+                    "case_label": "Site",
+                    "case_code": {"pattern": "L-{seq:4}"},
+                    "start": {"performers": [who("bd")], "form": "start"},
+                    "stages": [
+                        {"key": k, "name": k.capitalize(), "department": d, "tasks": t}
+                        | ({"after": a} if a else {})
+                        for k, d, a, t in stages
+                    ],
+                }
+            ],
+            "fields": {
+                "site_name": {"type": "text", "label": "Site name", "required": True},
+                "shops": {"type": "multi_select", "label": "Shops", "options": options},
+                "rent": {"type": "number", "label": "Rent"},
+                "clean": {"type": "yes_no", "label": "Title is clean"},
+                "opinion": {"type": "text", "label": "Legal opinion", "required": True},
+                "permit": {"type": "text", "label": "Permit number", "required": True},
+            },
+            "forms": {
+                "start": form("site_name", "shops"),
+                "hunt": form("rent"),
+                "check": form("clean"),
+                "opinion": form("opinion"),
+            },
+        }
+    )
+
+
+def stage(doc: dict[str, Any], key: str) -> dict[str, Any]:
+    return next(s for s in doc["flows"][0]["stages"] if s["key"] == key)
+
+
+def approved(doc: dict[str, Any], link: dict[str, Any] | None = None, **more: Any) -> Any:
+    """`doc` with Legal L3's approval of the check."""
+    doc = copy.deepcopy(doc)
+    [check] = [t for t in tasks.tasks_in(stage(doc, "legal")["tasks"]) if t["id"] == "check"]
+    one = {"approver": who("legal", 3), **(link or {})}
+    check["approval"] = {"chain": [one], **more}
+    return doc
+
+
+NEEDED = {"needed_by": ["fitout"]}
+
+
+@pytest.fixture
+def launch(moving: Site) -> Iterator[Site]:  # noqa: F811
+    s = moving
+    people = [
+        {"email": f"{k}@publish-flow.test", "name": k, "department": d, "level": n}
+        for k, (d, n) in PEOPLE.items()
+    ]
+    draft(flow_doc())
+    for one in as_app(s, lambda ctx: seed_users(ctx, people)):
+        s.users[one.email.split("@")[0]] = one.id
+    vault_sql("pilot", "update app.users set is_client_admin = true where id = %s", s.users["boss"])
+    yield s
+
+
+def draft(doc: dict[str, Any]) -> None:
+    vault_sql("pilot", "update app.drafts set workflow = %s::jsonb", json.dumps(doc))
+
+
+def release(s: Site, doc: dict[str, Any], **body: Any) -> int:
+    """Publishes `doc` and moves every site there."""
+    draft(doc)
+    version = publish_with(s, {"move_running": True, **body})["version"]
+    until = time.monotonic() + 60
+    while not (said := worker_pass(s))["release_change_done"]:
+        assert time.monotonic() < until, vault_sql("pilot", "select * from app.release_changes")
+        # a pass that couldn't move a site is tried again in ten minutes: not waited for here
+        vault_sql("pilot", "update app.release_changes set next_check_at = now()")
+        if said["release_change_failed"]:  # issue 721: a stage ended as it moved, so start it again
+            url = f"/owner/clients/{s.client_id}/release-change"
+            again = s.http.post(url, json={}, headers=s.as_owner())
+            if "Nothing on an older release" in again.text:
+                break
+            assert again.status_code == 201, again.text
+        time.sleep(0.2)
+    return int(version)
+
+
+def mine(s: Site, user: str, code: str) -> dict[str, str]:
+    """The user's open work in the site: step key, or `?` for a missing approval -> task id."""
+    found = as_app(s, lambda ctx: tasks.list_tasks(ctx, s.users[user], case=code))
+    return {
+        "?" if t.kind == "missing_approval" else (t.form_key or "").removeprefix("zm:"): t.id
+        for t in found
+    }
+
+
+def do(s: Site, user: str, key: str, code: str, **body: Any) -> None:
+    [task] = eventually(lambda: [v for k, v in mine(s, user, code).items() if k == key])
+    done = submit(s, user, task, **body)
+    assert done.status_code == 200, done.text
+
+
+def started(s: Site, *shops: str) -> str:
+    values = {"site_name": uuid.uuid4().hex, **({"shops": list(shops)} if shops else {})}
+    answer = s.http.post(
+        "/app/cases", json={"flow": "launch", "values": values}, headers=s.as_user("bd1")
+    )
+    assert answer.status_code == 201, answer.text
+    code = str(answer.json()["code"])
+    do(s, "bd1", "hunt", code, values={"rent": 5})
+    return code
+
+
+def checked(s: Site) -> str:
+    """A site past Legal's check, with Projects drawing it."""
+    code = started(s)
+    do(s, "lena", "check", code, values={"clean": True})
+    return code
+
+
+def shown(s: Site, user: str, code: str) -> list[dict[str, Any]]:
+    got = s.http.get(f"/app/cases/{code}/missing-approvals", headers=s.as_user(user))
+    assert got.status_code == 200, got.text
+    return list(got.json())
+
+
+def locked(s: Site, user: str) -> list[dict[str, Any]]:
+    got = s.http.get("/app/missing-approvals/waiting", headers=s.as_user(user))
+    assert got.status_code == 200, got.text
+    return list(got.json())
+
+
+def waits(code: str) -> bool:
+    return any(a.startswith("hold") for a in stands_at(code))
+
+
+def status(code: str) -> str:
+    sql = (
+        "select v.text_ from operaton.act_hi_varinst v join app.cases c"
+        " on c.process_instance_id = v.proc_inst_id_ where c.code = %s and v.name_ = 'case_status'"
+    )
+    return str(vault_sql("pilot", sql, code)[0][0])
+
+
+def sweep(s: Site) -> Any:
+    return as_app(s, missing_approvals.sweep)
+
+
+def test_stages_beside_go_on_and_the_next_team_sees_whom_the_site_waits_for(launch: Site) -> None:
+    s = launch
+    s.publish()
+    code = checked(s)
+    release(s, approved(flow_doc(), NEEDED))
+    [mark] = shown(s, "paul", code)
+    # Legal's stage is over and Projects has the site: a client admin says who decides
+    assert (mark["status"], mark["waiting"]) == ("to_choose", [])
+    assert mark["waits_before"] == [
+        {"stage": "fitout", "name": "Fitout", "after": ["legal", "design"]}
+    ]
+    assert "?" not in mine(s, "lara", code)
+    do(s, "paul", "draw", code)  # the site waits, not Paul
+    assert eventually(lambda: waits(code))
+    [card] = locked(s, "paul")
+    assert (card["case_code"], card["stage"], card["step"]) == (code, "Fitout", "Build")
+    assert (card["needs"], card["asked"]) == (["Check: Legal L3 approval"], [])
+    assert locked(s, "lena") == []
+    [done] = post(s, "ask", ids=[id_of(code)]).json()
+    assert done["problem"] is None
+    assert locked(s, "paul")[0]["asked"] == ["Legal · L3"]
+    [mark] = shown(s, "paul", code)
+    assert (mark["status"], mark["asked"], mark["waiting"]) == ("open", ["Legal · L3"], ["Fitout"])
+    do(s, "lars", "?", code, outcome="approve")
+    assert (locked(s, "paul"), shown(s, "paul", code)) == ([], [])
+    do(s, "paul", "build", code)
+    assert eventually(lambda: status(code) == "completed")
+    assert sweep(s) == {}
+    assert vault_sql("pilot", "select approvals_checked_at is not null from app.cases") == [(True,)]
+
+
+def test_a_site_waits_at_its_end_when_no_stage_is_named(launch: Site) -> None:
+    s = launch
+    s.publish()
+    code = started(s)  # still in Legal too
+    other = checked(s)
+    release(s, approved(flow_doc()))
+    do(s, "lena", "check", code, values={"clean": True})
+    do(s, "lara", CHECK, code, outcome="approve")  # the flow asks the one that wasn't past it
+    for c in (code, other):
+        do(s, "paul", "draw", c)
+        do(s, "paul", "build", c)
+    assert eventually(lambda: status(code) == "completed")
+    assert eventually(lambda: waits(other))
+    assert (status(other), shown(s, "paul", other)[0]["waiting"]) == ("open", ["Finish"])
+    [done] = post(s, "waive", ids=[id_of(other)], reason="Legal agreed by mail").json()
+    assert done["problem"] is None
+    assert eventually(lambda: status(other) == "completed")
+    [said] = shown(s, "paul", other)
+    assert (said["status"], said["by_name"], said["text"]) == (
+        "waived",
+        "boss",
+        "Legal agreed by mail",
+    )
+
+
+def test_an_approval_with_its_own_form_takes_its_answers(launch: Site) -> None:
+    s = launch
+    s.publish()
+    code = started(s)
+    do(s, "lena", "check", code, values={"clean": True})
+    release(s, approved(flow_doc(), {**NEEDED, "form": "opinion"}))
+    post(s, "ask", ids=[id_of(code)])
+    task = mine(s, "lara", code)["?"]
+    assert submit(s, "lara", task, outcome="approve").status_code == 422
+    done = submit(s, "lara", task, outcome="approve", values={"opinion": "Fine"})
+    assert done.status_code == 200, done.text
+    sql = (
+        "select v.value from app.case_values v join app.cases c on c.id = v.case_id"
+        " where c.code = %s and v.field = 'opinion'"
+    )
+    assert vault_sql("pilot", sql, code) == [("Fine",)]
+
+
+def test_a_detail_missing_too_is_named_and_comes_first(launch: Site) -> None:
+    s = launch
+    s.publish()
+    code = checked(s)
+    doc = approved(flow_doc(), NEEDED)
+    doc["forms"]["check"] = form("clean", "permit")
+    release(s, doc)
+    post(s, "ask", ids=[id_of(code)])
+    task = mine(s, "lara", code)["?"]
+    early = submit(s, "lara", task, outcome="approve")
+    assert early.status_code == 409 and "Permit number" in early.text
+    assert submit(s, "lara", task, outcome="refuse", comment="No permit").status_code == 200
+
+
+def test_each_entry_of_a_list_is_shown_and_approved_at_once(launch: Site) -> None:
+    s = launch
+    doc = flow_doc()
+    [check] = stage(doc, "legal")["tasks"]
+    stage(doc, "legal")["tasks"] = [{"key": "each", "for_each": "shops", "steps": [check]}]
+    draft(doc)
+    s.publish()
+    code = started(s, "north", "south")
+    for _ in range(2):
+        do(s, "lena", "check", code, values={"clean": True})
+    assert eventually(lambda: "check" not in mine(s, "lena", code))
+    release(s, approved(doc, NEEDED))
+    assert [len(r["runs"]) for r in requests()] == [2]  # one request, with both
+    post(s, "ask", ids=[id_of(code)])
+    page = s.http.get(f"/app/missing-approvals/{id_of(code)}", headers=s.as_user("lara"))
+    assert sorted(e["label"] for e in page.json()["entries"]) == ["North shop", "South shop"]
+    do(s, "lara", "?", code, outcome="approve")
+    assert [r["status"] for r in requests()] == ["approved"]
+    sql = "select count(*) from app.submissions where task_def_key = %s"
+    assert vault_sql("pilot", sql, CHECK) == [(2,)]
+    do(s, "paul", "draw", code)
+    do(s, "paul", "build", code)
+    assert eventually(lambda: status(code) == "completed")
+    assert sweep(s) == {}
+
+
+def test_only_from_now_on_asks_nobody_now_or_with_the_next_release(launch: Site) -> None:
+    s = launch
+    s.publish()
+    code = checked(s)
+    key = f"approval:legal:{CHECK}"
+    doc = approved(flow_doc(), NEEDED)
+    release(s, doc, changed={key: "keep"})
+    assert [(r["status"], r["version"]) for r in requests()] == [("waived", 2)]
+    doc["fields"]["rent"]["label"] = "Monthly rent"
+    release(s, doc)
+    assert len(requests()) == 1
+    do(s, "paul", "draw", code)
+    do(s, "paul", "build", code)
+    assert eventually(lambda: status(code) == "completed")
+
+
+def test_publish_says_who_passed_the_step_and_takes_the_answer(launch: Site) -> None:
+    s = launch
+    url = f"/owner/clients/{s.client_id}/publish"
+    s.publish()
+    with ThreadPoolExecutor(4) as pool:
+        past = sorted(pool.map(lambda _: checked(s), range(4)))
+        others = list(pool.map(lambda _: started(s), range(6)))
+    draft(approved(flow_doc(), NEEDED))
+    asks = s.http.get(f"{url}/missing-approvals", headers=s.as_owner()).json()
+    assert asks["asks"] == [
+        {
+            "key": f"approval:legal:{CHECK}",
+            "approval": "Check: Legal L3 approval",
+            "step": "Check",
+            "sites": past,
+            "imported": False,
+            "choice": "ask",
+        }
+    ]
+    assert requests() == []  # only a question
+
+    answer = {"changed": {asks["asks"][0]["key"]: "ask"}, "draft_sha256": asks["draft_sha256"]}
+    other = approved(flow_doc(), NEEDED)
+    other["fields"]["rent"]["label"] = "Monthly rent"
+    draft(other)  # someone edits it while the window is open
+    late = s.http.post(url, json={"move_running": True, **answer}, headers=s.as_owner())
+    assert late.status_code == 409, late.text
+    answer["draft_sha256"] = s.http.get(f"{url}/missing-approvals", headers=s.as_owner()).json()[
+        "draft_sha256"
+    ]
+    assert publish_with(s, {"move_running": True, **answer})["version"] == 2
+    passes_until_done(s)
+    on = vault_sql("pilot", "select release_version, count(*) from app.cases group by 1")
+    assert on == [(2, 10)]
+    assert sorted(r["code"] for r in requests()) == past
+    assert len(others) == 6
+
+    ticked = [id_of(c) for c in past[:3]]
+    assert [d["problem"] for d in post(s, "ask", ids=ticked).json()] == [None] * 3
+    assert [r["status"] for r in requests()] == ["open"] * 3 + ["to_choose"]
+    left = s.http.get("/app/admin/attention/missing-approvals", headers=s.as_user("boss")).json()
+    assert [(x["request"]["case_code"], x["cause"]) for x in left] == [(past[3], "to_choose")]
+
+
+def test_leaving_them_on_the_old_release_still_works(launch: Site) -> None:
+    s = launch
+    s.publish()
+    past, other = checked(s), started(s)
+    key = f"approval:legal:{CHECK}"
+    release(s, approved(flow_doc(), NEEDED), changed={key: "leave"})
+    on = dict(vault_sql("pilot", "select code, release_version from app.cases"))
+    assert (on, requests()) == ({past: 1, other: 2}, [])
+
+
+def test_a_worker_that_stops_halfway_opens_none_twice(
+    launch: Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    s = launch
+    s.publish()
+    codes = sorted(checked(s) for _ in range(3))
+    draft(approved(flow_doc(), NEEDED))
+    publish_with(s, {"move_running": True})
+    real = missing_approvals.open_requests
+
+    async def dies(conn: Any, old: Any, new: Any, found: Any) -> int:
+        await real(conn, old, new, found[:1])
+        raise RuntimeError("the worker stopped")
+
+    with monkeypatch.context() as stopped:
+        stopped.setattr(missing_approvals, "open_requests", dies)
+        with pytest.raises(RuntimeError):
+            passes_until_done(s)
+    assert requests() == []
+    passes_until_done(s)
+    sweep(s)
+    assert [r["code"] for r in requests()] == codes
+
+
+def test_a_renumbered_level_keeps_the_request(launch: Site) -> None:
+    s = launch
+    s.publish()
+    code = checked(s)
+    release(s, approved(flow_doc(), NEEDED))
+    post(s, "ask", ids=[id_of(code)])
+    assert "?" in mine(s, "lara", code)
+    doc = approved(flow_doc(), {**NEEDED, "approver": who("legal", 4)})
+    doc["org"]["departments"][1]["levels"] = [{"n": n, "name": f"L{n}"} for n in (1, 2, 3, 4)]
+    doc["org"]["moves"] = [{"from": who("legal", 3), "to": who("legal", 4)}]
+    release(s, doc)
+    sweep(s)
+    assert [r["status"] for r in requests()] == ["open"]
+    assert shown(s, "paul", code)[0]["asked"] == ["Legal · L4"]
+    do(s, "lars", "?", code, outcome="approve")
+    do(s, "paul", "draw", code)
+    do(s, "paul", "build", code)
+    assert eventually(lambda: status(code) == "completed")
+
+
+def test_whoever_filled_in_the_missing_detail_cant_approve(launch: Site) -> None:
+    s = launch
+    doc = flow_doc()
+    stage(doc, "legal")["tasks"][0]["performer"]["or_above"] = True
+    draft(doc)
+    s.publish()
+    code = checked(s)
+    new = approved(doc, NEEDED)
+    new["forms"]["check"] = form("clean", "permit")
+    release(s, new)
+    [[detail]] = vault_sql("pilot", "select id from app.missing_details")
+    body = {"values": {"permit": "P-1"}}
+    url = f"/app/missing-details/{detail}"
+    filled = s.http.post(url, json=body, headers=s.as_user("lars"))
+    assert filled.status_code == 204, filled.text
+    choices = post(s, "choices", ids=[id_of(code)]).json()
+    picked = {p["name"]: p for p in choices["people"]}
+    assert (bool(picked["lars"]["why_not"]), picked["lara"]["why_not"]) == (True, None)
+    post(s, "ask", ids=[id_of(code)])
+    task = mine(s, "lara", code)["?"]
+    refused = submit(s, "lars", task, outcome="approve")
+    assert refused.status_code in (403, 404, 409), refused.text
+    assert submit(s, "lara", task, outcome="approve").status_code == 200
+
+
+@pytest.mark.parametrize("seed", [1, 2])
+def test_people_at_work_while_sites_move_leave_none_without_the_approval(
+    launch: Site, seed: int
+) -> None:
+    """Everyone takes whatever is open, in any order, as v2 and v3 are published and moved to."""
+    s, rnd = launch, random.Random(seed)
+    s.publish()
+    with ThreadPoolExecutor(4) as pool:
+        codes = list(pool.map(lambda _: started(s), range(8)))
+    done = threading.Event()
+
+    def one(user: str) -> int:
+        """One thing the user can do now, if any."""
+        code = rnd.choice(codes)
+        try:
+            open_ = list(mine(s, user, code).items())
+        except ApiError:
+            return 0  # the site is being moved
+        if not open_:
+            return 0
+        key, task = rnd.choice(open_)
+        body: dict[str, Any] = {"values": {"clean": True}} if key == "check" else {}
+        if key in ("?", CHECK):
+            body = {"outcome": "approve"}
+        answer = submit(s, user, task, **body)
+        assert answer.status_code in (200, 404, 409, 423, 503), (key, answer.text)
+        return int(answer.status_code == 200)
+
+    def work(user: str) -> int:
+        n = 0
+        while not done.is_set():
+            n += one(user)
+            time.sleep(rnd.random() / 3)
+        return n
+
+    doc = approved(flow_doc(), NEEDED)
+    with ThreadPoolExecutor(4) as pool:
+        people = [pool.submit(work, u) for u in ("lena", "lara", "paul", "lars")]
+        try:
+            release(s, doc)
+            sweep(s)
+            doc["fields"]["rent"]["label"] = "Monthly rent"
+            release(s, doc)
+        finally:
+            done.set()
+        assert sum(p.result() for p in people) > 0
+    for _ in range(40):
+        sweep(s)
+        if waiting := [r["code"] for r in requests() if r["status"] == "to_choose"]:
+            post(s, "ask", ids=[id_of(c) for c in waiting])
+        for user in ("lena", "lara", "paul"):
+            for code in codes:
+                for key, task in mine(s, user, code).items():
+                    body = {"values": {"clean": True}} if key == "check" else {}
+                    submit(
+                        s, user, task, **({"outcome": "approve"} if key in ("?", CHECK) else body)
+                    )
+        if all(status(c) == "completed" for c in codes):
+            break
+    assert [status(c) for c in codes] == ["completed"] * len(codes)
+    sql = (
+        "select c.code, count(distinct x.id) from app.cases c left join app.submissions x"
+        " on x.case_id = c.id and x.task_def_key = %s and x.outcome = 'approve'"
+        " and x.status = 'committed' where c.release_version > 1 group by c.code"
+    )
+    moved = vault_sql("pilot", sql, CHECK)  # the others ended on v1, which asks nobody
+    assert moved and {n for _, n in moved} == {1}, moved
+    assert not sweep(s)["finished_without_approval"]
+
+
+def test_a_deadline_or_a_repair_brings_the_site_to_the_same_wait(launch: Site) -> None:
+    s = launch
+    doc = flow_doc()
+    late = {"do": "outcome", "outcome": "go", "after": "P1D"}
+    [draw] = stage(doc, "design")["tasks"]
+    draw |= {
+        "outcomes": [{"id": "go", "label": "Go"}, {"id": "redo", "label": "Redo", "to": "draw"}],
+        "sla": {"due": "P1D", "on_breach": late},
+    }
+    draft(doc)
+    s.publish()
+    by_deadline, by_repair = checked(s), checked(s)
+    release(s, approved(doc, NEEDED))
+    with engine_client("pilot") as op:
+        jobs = op.get("job", params={"activityId": "draw_breach"}).json()
+        mine_ = {
+            i["id"] for i in op.get("process-instance", params={"businessKey": by_deadline}).json()
+        }
+        [job] = [j for j in jobs if j["processInstanceId"] in mine_]
+        assert op.post(f"job/{job['id']}/execute").status_code == 204
+    repaired(s, by_repair, "skip", "design")
+    for code in (by_deadline, by_repair):
+        assert eventually(lambda c=code: waits(c)), code
+        post(s, "ask", ids=[id_of(code)])
+        do(s, "lara", "?", code, outcome="approve")
+        do(s, "paul", "build", code)
+        assert eventually(lambda c=code: status(c) == "completed"), code

@@ -495,7 +495,8 @@ def test_publish_stores_the_choice_on_the_release(
     assert written == [{"m": choice, "v": result.version}]
     # issue 434: checked, a release change with the defaults replaces an open one
     opened = [(sql.split()[0], p) for sql, p in db.sql if "app.release_changes" in sql]
-    assert opened == ([("update", None), ("insert", {"v": result.version})] if choice else [])
+    new = {"v": result.version, "changed": "{}"}
+    assert opened == ([("update", None), ("insert", new)] if choice else [])
     db.sql.clear()
     asyncio.run(publish.publish(publishing["ctx"], Platform(), None))  # type: ignore[arg-type]
     assert [p for sql, p in db.sql if "set move_running" in sql] == [{"m": False, "v": 2}]
@@ -507,9 +508,11 @@ def test_the_publish_route_passes_the_box_and_no_body_means_false(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     seen: list[tuple[bool, str | None]] = []
+    answered: list[dict[str, Any]] = []
 
-    async def fake_publish(ctx: Any, platform: Any, by: Any, *choices: Any) -> Any:
+    async def fake_publish(ctx: Any, platform: Any, by: Any, *choices: Any, **answers: Any) -> Any:
         seen.append(choices)
+        answered.append(answers)
         return publish.PublishResult(2, "dep-2", True, "s", ())
 
     async def context(_row: Client) -> Any:
@@ -526,6 +529,11 @@ def test_the_publish_route_passes_the_box_and_no_body_means_false(
     assert seen == [(True, None), *[(False, None)] * 3, (False, "Railway is down")]
     blank = api.post(url, headers=owner, json={"without_sandbox": "  "})
     assert blank.status_code == 422 and len(seen) == 5
+    assert answered[0] == {"changed": {}, "draft_sha256": None}
+    # issue 844: what the owner answered about the approvals running sites missed
+    answers = {"changed": {"approval:legal:check": "leave"}, "draft_sha256": "ab"}
+    assert api.post(url, headers=owner, json={"move_running": True, **answers}).status_code == 200
+    assert answered[-1] == answers
 
 
 async def no_missing(*_: Any) -> list[Any]:

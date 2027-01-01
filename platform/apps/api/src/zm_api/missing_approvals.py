@@ -609,6 +609,88 @@ def title(workflow: Mapping[str, Any], rule: Rule) -> str:
     return step_name(workflow, rule.item["name"], {**link, "mode": "one"})
 
 
+# --- what publishing would ask ------------------------------------------------------------------
+
+
+@dataclass
+class Passed:
+    """An approval a release adds, and the running cases that are past its step without it."""
+
+    rule: Rule
+    imported: bool
+    """They did the step before they were imported: a question of its own."""
+    codes: list[str] = field(default_factory=list)
+
+    @property
+    def key(self) -> str:
+        """The rule group a release change keeps the choice under (`release_change.group_key`)."""
+        r = self.rule
+        return f"{r.kind}:{r.stage}:{r.id}" + (":imported" if self.imported else "")
+
+
+async def on_publish(ctx: ClientContext, new: ReleaseRow) -> list[Passed]:
+    """What moving the running cases to `new` would ask for, which needn't be published yet: the
+    question the Publish window asks. Read again at the move, so this changes nothing."""
+    if not new.waits:
+        return []
+    async with ctx.db.connect() as conn:
+        org = await org_moves._move_releases(conn)
+        if new.version not in {v for v, _ in org} and org_moves.moves_of(new.workflow):
+            org = [*org, (new.version, org_moves.release_levels(new.workflow))]
+        rows = await conn.execute(
+            text(
+                "select release_version, process_instance_id, code from app.cases"
+                " where release_version < :v and deleting_at is null order by release_version, code"
+            ),
+            {"v": new.version},
+        )
+        older = list(rows)
+        olds = {v: await _release(conn, v) for v in {r.release_version for r in older}}
+    added = {
+        (v, f["key"]): _approvals(
+            old.workflow, new.workflow, f["key"], org_moves.since(org, old.version)
+        )
+        for v, old in olds.items()
+        for f in new.workflow["flows"]
+    }
+    older = [r for r in older if any(x for (v, _), x in added.items() if v == r.release_version)]
+    if not older:
+        return []
+    running = {
+        i["id"]
+        for i in await ctx.operaton.process_instances([r.process_instance_id for r in older])
+    }
+    async with ctx.db.connect() as conn:
+        found = await tasks._cases_by_code(
+            conn, [r.code for r in older if r.process_instance_id in running]
+        )
+        known = await records(conn, [c.id for c in found.values()], new.workflow)
+    gate = asyncio.Semaphore(_PARALLEL)
+
+    async def one(case: tasks.Case) -> dict[str, Reading]:
+        k, old = known[case.id], olds[case.release_version]
+        past = [
+            r
+            for r in added.get((old.version, case.flow), [])
+            if r.item["id"] in k.rec.done or r.stage in k.imported
+        ]
+        if not past:
+            return {}
+        async with gate:
+            now = await standing(ctx, case, old)
+            return await read(ctx, case, old, new, past, k, now, org)
+
+    out: dict[str, Passed] = {}
+    cases = [found[r.code] for r in older if r.code in found]
+    for case, readings in zip(cases, await asyncio.gather(*map(one, cases)), strict=True):
+        for r in readings.values():
+            if r.verdict.runs and (r.rule.added or any(x.sure for x in r.verdict.runs)):
+                done = r.rule.item["id"] in known[case.id].rec.done
+                it = Passed(r.rule, not done)
+                out.setdefault(it.key, it).codes.append(case.code)
+    return list(out.values())
+
+
 # --- opening, when a move is recorded -----------------------------------------------------------
 
 
