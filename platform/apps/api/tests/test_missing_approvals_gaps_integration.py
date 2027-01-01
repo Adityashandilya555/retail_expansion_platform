@@ -7,11 +7,16 @@ from typing import Any
 
 import pytest
 
-from zm_api import approval_requests, corrections, missing_approvals
+from zm_api import approval_requests, corrections, migration, missing_approvals
 from zm_api.approval_requests import NEVER_DONE
 
 from .conftest import eventually
-from .test_migration import moving, publish_with, worker_pass  # noqa: F401
+from .test_migration import (
+    moving,  # noqa: F401
+    passes_until_done,
+    publish_with,
+    worker_pass,
+)
 from .test_missing_approvals_flow_integration import (
     CHECK,
     NEEDED,
@@ -57,6 +62,11 @@ def asks(s: Site, code: str, **to: Any) -> str | None:
     """Asks for the site's request as the client admin; what the API says against it."""
     [answer] = post(s, "ask", ids=[id_of(code)], **({"to": to} if to else {})).json()
     return answer["problem"]
+
+
+def check_of(doc: dict[str, Any]) -> dict[str, Any]:
+    [check] = [t for t in stage(doc, "legal")["tasks"] if t["id"] == "check"]
+    return check
 
 
 def corrected(s: Site, code: str, name: str, value: Any) -> None:
@@ -204,6 +214,31 @@ def test_a_stage_whose_rule_changed_isnt_entered_without_the_approval(launch: Si
     builds(s, code)
 
 
+def test_a_site_isnt_kept_waiting_for_a_dropped_approval_by_another_one_there(
+    launch: Site,  # noqa: F811
+) -> None:
+    """Fit-out needs L2, and L3, whose opinion its rule reads. L2 is let go; v3 drops L3 and the
+    rule, and keeps L2: nothing the site lacks is asked for any more."""
+    s = launch
+    s.publish()
+    code = checked(s)
+    l2, l3 = ({"approver": who("legal", n), **NEEDED} for n in (2, 3))
+    both = approved(flow_doc())
+    check_of(both)["approval"] = {"chain": [l2, {**l3, "form": "opinion"}]}
+    stage(both, "fitout")["run_if"] = {"not": {"field": "opinion", "op": "eq", "value": "bad"}}
+    release(s, both)
+    do(s, "paul", "draw", code)
+    assert eventually(lambda: "holdrule_fitout" in stands_at(code))
+    sql = "select id from app.missing_approvals where step = 'check__appr_legal_L2'"
+    [[second]] = vault_sql("pilot", sql)
+    post(s, "waive", ids=[str(second)], reason="Old")
+    assert "holdrule_fitout" in stands_at(code)
+    later = approved(flow_doc())
+    check_of(later)["approval"] = {"chain": [l2]}
+    release(s, later)
+    builds(s, code)
+
+
 def test_a_corrected_answer_pauses_the_request_and_brings_it_back(launch: Site) -> None:  # noqa: F811
     """A route on the rent leads past the approval: it isn't needed while the route holds."""
     s = launch
@@ -255,6 +290,36 @@ def test_a_moved_sites_rule_reads_an_answer_the_old_release_kept_to_itself(launc
         do(s, "paul", "draw", code)
     builds(s, high)
     assert eventually(lambda: status(low) == "completed")
+
+
+def test_an_answer_given_while_the_site_moves_reaches_the_new_rules(launch: Site) -> None:  # noqa: F811
+    """v1 sends the rent nowhere, and the move read it before it was corrected."""
+    s = launch
+    s.publish()
+    code = checked(s)
+    new = flow_doc()
+    stage(new, "fitout")["run_if"] = {"field": "rent", "op": "gt", "value": 10}
+    draft(new)
+    publish_with(s, {"move_running": True})
+    assert worker_pass(s)["release_change_moving"] == 1
+    corrected(s, code, "rent", 50)
+    assert eventually(lambda: not worker_pass(s)["move_running"])
+    do(s, "paul", "draw", code)
+    builds(s, code)
+
+
+def test_a_moved_sites_rule_reads_the_button_of_a_step_it_never_had(launch: Site) -> None:  # noqa: F811
+    """v2 adds a step with buttons to a stage the site finished, and Fit-out's rule reads it."""
+    s = launch
+    s.publish()
+    code = checked(s)
+    new = flow_doc()
+    buttons = [{"id": "yes", "label": "Yes"}, {"id": "no", "label": "No"}]
+    stage(new, "legal")["tasks"].append(step("noc", who("legal"), outcomes=buttons))
+    stage(new, "fitout")["run_if"] = {"not": {"outcome": {"task": "noc", "is": "no"}}}
+    release(s, new)
+    do(s, "paul", "draw", code)
+    builds(s, code)
 
 
 def test_a_site_let_on_waits_after_all_when_a_correction_makes_the_approval_needed(
@@ -334,6 +399,29 @@ def test_a_publish_meanwhile_keeps_a_site_from_finishing_without_it(launch: Site
     assert "hold__end" in stands_at(code) and statuses() == {CHECK: "to_choose"}
 
 
+def test_a_site_let_past_is_still_asked_when_the_approval_comes_back_before_it_moves(
+    launch: Site,  # noqa: F811
+) -> None:
+    """v3 drops the approval and lets the site on; v4 brings it back before the site moved."""
+    s = launch
+    s.publish()
+    code = checked(s)
+    release(s, approved(flow_doc(), NEEDED))
+    do(s, "paul", "draw", code)
+    assert eventually(lambda: "hold_fitout" in stands_at(code))
+    draft(flow_doc())
+    publish_with(s, {"move_running": True})
+    assert worker_pass(s) == {"release_change_let_on": 1}
+    assert eventually(lambda: "build" in mine(s, "paul", code))
+    release(s, approved(flow_doc(), NEEDED))
+    assert statuses() == {CHECK: "to_choose"}
+    do(s, "paul", "build", code)
+    assert eventually(lambda: "hold__end" in stands_at(code))
+    assert asks(s, code) is None
+    do(s, "lara", "?", code, outcome="approve")
+    assert eventually(lambda: status(code) == "completed")
+
+
 # --- who is asked, and who may decide ---
 
 
@@ -401,6 +489,23 @@ def test_only_the_ticked_sites_are_asked_about_and_the_fourth_stays_listed(launc
     assert [a["request"]["case_code"] for a in listed] == codes[3:]
 
 
+def test_a_redo_picked_for_one_site_isnt_recorded_as_let_go(launch: Site) -> None:  # noqa: F811
+    """The others keep what was decided; this one's own choice beats theirs."""
+    s = launch
+    s.publish()
+    code, other = checked(s), checked(s)
+    draft(approved(flow_doc(), NEEDED))
+    publish_with(s, {"move_running": True, "changed": {f"approval:legal:{CHECK}": "keep"}})
+    url = f"/owner/clients/{s.client_id}/release-change"
+    body = {"sites": {code: "reopen"}}
+    assert s.http.patch(url, json=body, headers=s.as_owner()).status_code == 200
+    passes_until_done(s)
+    found = {r["code"]: r["status"] for r in requests()}
+    assert found[other] == "waived" and found[code] != "waived"
+    assert as_app(s, migration.finish_reopens) == {"reopened": 1}
+    assert eventually(lambda: "check" in mine(s, "lena", code))
+
+
 def test_an_approver_a_hidden_field_names_isnt_told_to_who_cant_see_it(launch: Site) -> None:  # noqa: F811
     s = launch
     doc = flow_doc()
@@ -446,6 +551,45 @@ def test_a_detail_an_earlier_step_asks_for_too_comes_first_as_well(launch: Site)
     assert s.http.post(url, json=body, headers=s.as_user("bd1")).status_code == 204
     # bd1 filled it in, so someone else says whether it is right
     assert submit(s, "bd1", task, outcome="approve").status_code == 403
+
+
+def test_details_kept_under_two_steps_name_both_who_owe_them(launch: Site) -> None:  # noqa: F811
+    s = launch
+    doc = flow_doc()
+    doc["fields"]["stamp"] = {"type": "text", "label": "Stamp", "required": True}
+    draft(doc)
+    s.publish()
+    code = checked(s)
+    new = approved(doc, NEEDED)
+    new["forms"]["hunt"] = form("rent", "permit")
+    new["forms"]["check"] = form("clean", "permit", "stamp")
+    release(s, new)
+    assert asks(s, code) is None
+    link = f"/app/missing-approvals/{id_of(code)}"
+    owed = s.http.get(link, headers=s.as_user("lara")).json()["owed"]
+    first, _, both = owed.partition(": ")
+    assert first == "Fill in the missing details first"
+    people = {"Permit number (asked of BD · L1)", "Stamp (asked of Legal · L1)"}
+    assert set(both.split("; ")) == people
+
+
+def test_a_detail_the_steps_form_hides_for_this_site_isnt_waited_for(launch: Site) -> None:  # noqa: F811
+    s = launch
+    s.publish()
+    code = checked(s)
+    new = approved(flow_doc(), NEEDED)
+    new["forms"]["hunt"] = form("rent", "permit")
+    new["forms"]["check"] = form("clean", "permit")
+    [section] = new["forms"]["check"]["sections"]
+    hidden = {"key": "extra", "title": "Extra", "rows": [section["rows"].pop()]}
+    hidden["visible_if"] = {"field": "clean", "op": "is_false"}
+    new["forms"]["check"]["sections"].append(hidden)
+    release(s, new)
+    assert vault_sql("pilot", "select step from app.missing_details") == [("hunt",)]
+    assert asks(s, code) is None
+    do(s, "paul", "draw", code)
+    do(s, "lara", "?", code, outcome="approve")
+    builds(s, code)
 
 
 def test_a_site_on_hold_isnt_decided_about(launch: Site) -> None:  # noqa: F811

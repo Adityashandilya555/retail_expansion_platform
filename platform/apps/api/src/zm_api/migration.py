@@ -53,6 +53,7 @@ from uuid import UUID
 from fastapi import Query
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import text
+from sqlalchemy.engine import Row
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -1159,6 +1160,14 @@ async def _keep_groups(
     return counts, saved
 
 
+def _new_names(old: ReleaseRow, new: ReleaseRow, flow_key: str) -> set[str]:
+    """What the steps of the flow send the engine on `new` and didn't on `old`: a rule of `new` may
+    read it, and fails on a case that has no such variable."""
+    flows = [(r, tasks._flow(r.workflow, flow_key)) for r in (new, old)]
+    now, was = (tasks.flow_routing_names(r.routing_vars, f) if f else set() for r, f in flows)
+    return now - was
+
+
 async def _assess(
     operaton: OperatonClient,
     plans: Plans,
@@ -1173,11 +1182,13 @@ async def _assess(
     org: Sequence[org_moves.Plan] = (),
     release_of: Callable[[str], Awaitable[ReleaseRow]] | None = None,
     imported: Collection[str] = (),
+    lacks: Collection[str] = (),
 ) -> Running:
     """The case as it runs now (`instance`: its main process in Operaton), and whether it can move
     from `old` to `new`. `rec`: its values and submissions, for the rules it passed (issue 366);
     `org`: the releases with org moves; `release_of`: finds a process definition's release;
-    `imported`: the stages done before it was imported."""
+    `imported`: the stages done before it was imported; `lacks`: the approval steps it waits for, as
+    `new` names them."""
     flow = next((f for f in old.workflow.get("flows", []) if f.get("key") == case.flow), {})
     stage_names = {
         s["key"]: s.get("name", s["key"]) for s in tasks.flat_flow(old.workflow, flow)["stages"]
@@ -1270,7 +1281,7 @@ async def _assess(
                 held = re.match("hold(?:rule)?_(.+)", str(a.get("activityId")))
                 point = held[1] if held and new.waits else ""
                 ends = point == policy.END  # all its stages are done: it finishes instead of moving
-                if point in wanted:  # only the other one of its two points there is gone
+                if not {*lacks}.isdisjoint(wanted.get(point, ())):  # asked for there still
                     out.block(
                         "later",
                         "It waits for an approval",
@@ -1382,7 +1393,7 @@ async def _assess(
         label = fields.get(key, {}).get("label", key)
         out.notes.append(f"A new for-each runs once per item of {label}: {out.counts[name]} now")
     # a relative approver (#217) of the new release: its group, from the initiator's levels then
-    new_flow, old_flow = (tasks._flow(r.workflow, case.flow) for r in (new, old))
+    new_flow = tasks._flow(new.workflow, case.flow)
     if new_flow is not None and policy.relative_ups(new.workflow, new_flow):
         have = await operaton.variable(case.process_instance_id, "initiator_groups")
         try:
@@ -1391,13 +1402,15 @@ async def _assess(
             )
         except UnprocessableContent as e:
             out.block("fix", e.detail or str(e))
-    if new_flow is not None and old_flow is not None and rec is not None:
-        # a rule of the new release on a field the old one never sent: without it the engine fails
-        names = tasks.flow_routing_names(new.routing_vars, new_flow)
-        names -= tasks.flow_routing_names(old.routing_vars, old_flow)
-        names &= new.workflow.get("fields", {}).keys()
+    if names := _new_names(old, new, case.flow) - out.counts.keys():
         encode = tasks.encodes_lists(new.workflow)
-        out.counts |= dict.fromkeys(names) | tasks.routing_values(names, rec.values, encode=encode)
+        sent = tasks.routing_values(names, rec.values, encode=encode)
+        # without a value, null as from the start, unless the engine has one (a rule table's answer)
+        if empty := names - sent.keys():
+            async with gate:
+                for i in out.instances:
+                    out.saved.setdefault(i, set()).update(empty & (await operaton.values(i)).keys())
+        out.counts |= dict.fromkeys(empty) | sent
     # a rule approver (#228) whose table no step of this case looked up yet: had it passed that
     # step, its approvals go to the table's default row. A rule step sets its variable in its
     # stage's own process, which hands it to the case's only when the stage ends
@@ -1498,6 +1511,9 @@ async def impact(
             {"ids": [c.id for c in found]},
         )
         imported = {case_id: stages for case_id, stages in rows}
+        lacks = await missing_approvals.live_steps(
+            conn, [c.id for c in found], org, missing_approvals.HOLDS
+        )
     gate = asyncio.Semaphore(_PARALLEL)
     out = []
     for version, old in olds.items():
@@ -1519,6 +1535,7 @@ async def impact(
                     org,
                     partial(releases.release_for_task, ctx),
                     imported.get(c.id, ()),
+                    lacks.get(c.id, ()),
                 )
             except NotFound:  # a stage of it ended between two reads: the others still move
                 r = Running(c.code, c.flow, can_ask=new.waits)
@@ -1886,6 +1903,44 @@ async def _poll(operaton: OperatonClient, batch: Batch) -> Batch:
     return Batch(batch.id, batch.process, batch.total, completed, failed, stalled)
 
 
+async def _send_answers(
+    ctx: ClientContext,
+    conn: AsyncConnection,
+    old: ReleaseRow,
+    new: ReleaseRow,
+    move: UUID,
+    case: Row[Any],
+) -> None:
+    """Gives the engine what came while it moved the case and only `new` sends (`_new_names`):
+    whoever filled it in went by `old`, which leaves it out."""
+    names = _new_names(old, new, case.flow_key)
+    if not names:
+        return
+    rows = await conn.execute(
+        text(
+            "select distinct on (v.field) v.field, v.value from app.case_values v"
+            " join app.case_migrations m on m.id = :m and v.at >= m.started_at"
+            " where v.case_id = :c order by v.field, v.at desc, v.id desc"
+        ),
+        {"m": move, "c": case.id},
+    )
+    sent = tasks.routing_values(
+        names,
+        {r.field: r.value for r in rows},
+        encode=tasks.encodes_lists(new.workflow),
+        counts=tasks.count_names(new.workflow),
+    )
+    if sent:
+        for i in await ctx.operaton.find_instances({"businessKey": case.code}):
+            try:
+                await ctx.operaton.set_variables(i["id"], sent)
+            except (NotFound, OperatonError) as e:
+                if isinstance(e, OperatonError) and e.upstream_status is None:
+                    raise  # unreachable: the next pass records the move
+                # a stage that ended meanwhile: the others still get it
+                log.warning("%s: %s didn't take a late answer", case.code, i["id"], exc_info=True)
+
+
 async def refresh(ctx: ClientContext, move: Move) -> Move:
     """`move` as Operaton has it now; once no batch runs, the cases it moved are recorded."""
     if move.status != "running":
@@ -1983,6 +2038,7 @@ async def refresh(ctx: ClientContext, move: Move) -> Move:
                 ):
                     continue
                 try:
+                    await _send_answers(ctx, conn, old, new, move.id, r)
                     where = (r.flow_key, r.code, r.process_instance_id)
                     await open_gates(ctx.operaton, old, new, *where)
                     await keep_undoable(ctx.operaton, old, new, *where)

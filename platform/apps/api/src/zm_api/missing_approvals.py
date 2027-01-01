@@ -732,12 +732,15 @@ async def to_open(
             return []
         found = (await tasks._cases_by_code(conn, codes)).values()
         known = await records(conn, [c.id for c in found], new.workflow)
-        live = await _live_steps(conn, [c.id for c in found], org)
+        live = await live_steps(conn, [c.id for c in found], org)
         held = (await unreachable.held(conn))[:2]
-        chosen = await conn.execute(
-            text("select changed from app.release_changes where id = :id"), {"id": change_id}
-        )
-        changed = chosen.scalar_one_or_none() or {}
+        change = (
+            await conn.execute(
+                text("select changed, sites from app.release_changes where id = :id"),
+                {"id": change_id},
+            )
+        ).one_or_none()
+        changed, sites = change or ({}, {})
     moved, gate = org_moves.since(org, new.version), asyncio.Semaphore(_PARALLEL)
 
     async def one(case: tasks.Case) -> list[New]:
@@ -764,12 +767,15 @@ async def to_open(
                 if r is not None and (status is None or ahead and not half):
                     continue
                 it = Passed(rule, _imported(rule, k))
-                choice = _choice(it, choices.get(case.code), changed)
+                own = change is None or case.code in sites  # a move by hand is one site's choice
+                choice = _choice(it, choices.get(case.code), changed, own)
                 runs = _runs(r.verdict) if r is not None else []
                 if r is None or ahead:
                     if choice != "keep":
                         out.append(New(case, rule, "paused", [], []))  # the next pass reads it
                         continue
+                    if r is None and not (it.imported or rule.item["id"] in k.rec.done):
+                        continue  # nothing tells that it is past the step: nothing is let go
                 if choice == "keep":
                     out.append(New(case, rule, "waived", runs, [], FROM_NOW_ON))
                 elif choice == "reopen":  # its stage is redone, and the flow asks
@@ -790,9 +796,13 @@ def _imported(rule: Rule, known: Records) -> bool:
 
 
 def _choice(
-    passed: Passed, chosen: Mapping[str, Any] | None, changed: Mapping[str, Mapping[str, Any]]
+    passed: Passed,
+    chosen: Mapping[str, Any] | None,
+    changed: Mapping[str, Mapping[str, Any]],
+    own: bool = False,
 ) -> str:
-    """`ask`, `keep` or `reopen` for one approval of one case."""
+    """`ask`, `keep` or `reopen` for one approval of one case. `own`: `chosen` was picked for the
+    case itself, which beats its rule groups (`changed`)."""
     rule = passed.rule.id
     mine = [x for x in (chosen or {}).get("rechecks", ()) if x["rule"] == rule]
     default = "keep" if passed.imported else "ask"  # as `release_change.default_choice`
@@ -801,16 +811,21 @@ def _choice(
         return "keep" if group == "keep" else "ask"
     if chosen["choice"] == "ask":
         return "ask" if rule in chosen.get("asks", ()) else "keep"
-    if group == "keep":  # its stage is redone for another approval, chosen apart from this one
-        return "keep"
+    if group == "keep" and not own:
+        return "keep"  # its stage is redone for another approval, chosen apart from this one
     return str(chosen["choice"])
 
 
-async def _live_steps(
-    conn: AsyncConnection, ids: list[UUID], org: Sequence[org_moves.Plan]
+async def live_steps(
+    conn: AsyncConnection,
+    ids: list[UUID],
+    org: Sequence[org_moves.Plan],
+    only: Sequence[Status] = (*HOLDS, "watching"),
 ) -> dict[UUID, set[str]]:
-    """Case → the approval steps it has a live request for, as the newest release names them."""
-    rows = await _rows(conn, "a.closed_at is null and a.case_id = any(:ids)", {"ids": ids})
+    """Case → the approval steps it has a live request for (one of `only`), as the newest release
+    names them."""
+    where = "a.status = any(:only) and a.case_id = any(:ids)"
+    rows = await _rows(conn, where, {"ids": ids, "only": list(only)})
     workflows = await tasks._workflows(conn, {r.release_version for r in rows})
     out: dict[UUID, set[str]] = defaultdict(set)
     for r in rows:

@@ -164,7 +164,9 @@ def test_a_finished_move_leaves_the_reopens_to_the_worker(
     ]
 
     async def release_of(conn: Any, version: int) -> Any:
-        return SimpleNamespace(deployment_id="d2", workflow={}, version=version, waits=False)
+        return SimpleNamespace(
+            deployment_id="d2", workflow={"flows": []}, version=version, waits=False
+        )
 
     async def reopen(*_: Any) -> str:
         raise AssertionError("a read must not reopen")

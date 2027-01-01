@@ -777,23 +777,24 @@ async def refuse_if_missing(
 
 
 async def refuse_if_owed(
-    ctx: ClientContext, case: tasks.Case, workflow: Mapping[str, Any], step: str
+    ctx: ClientContext, case: tasks.Case, release: ReleaseRow, step: str
 ) -> None:
     """409 while an open request asks for a detail of `step`: nobody approves that step without it
     (issue 844)."""
-    if said := await owed(ctx, case, workflow, step):
+    if said := await owed(ctx, case, release, step):
         raise Conflict(said)
 
 
-async def owed(
-    ctx: ClientContext, case: tasks.Case, workflow: Mapping[str, Any], step: str
-) -> str | None:
+async def owed(ctx: ClientContext, case: tasks.Case, release: ReleaseRow, step: str) -> str | None:
     """The details of `step` an open request still asks for, and of whom, in a sentence."""
     async with ctx.db.connect() as conn:
         rows = await _rows(conn, f"d.case_id = :c and {ASKS}", {"c": case.id})
-    mine = fields_of(workflow, step)
+        values = (await recheck.records(conn, [case.id]))[case.id].values if rows else {}
+    form = _form(release.forms, case.flow, step)
+    mine = fields_of(release.workflow, step)
+    mine -= hidden_fields(form["schema"], values) if form else set()  # not asked of this case
     hit = [(r, f) for r in rows for f in r.fields if r.step == step or f in mine]
-    return await _fill_first(ctx, case, workflow, hit) if hit else None
+    return await _fill_first(ctx, case, release.workflow, hit) if hit else None
 
 
 def fields_of(workflow: Mapping[str, Any], step: str) -> set[str]:
@@ -818,14 +819,15 @@ async def _fill_first(
         live = await releases.active_release(conn)
         values = (await recheck.records(conn, [case.id]))[case.id].values
         now = live.workflow if live else workflow
-        r = hit[0][0]
-        who = asked(now, r.flow, r.step, values, r.created_by, r.assignee)
-        names = await _names(conn, who.users)
-    labels = workflow.get("fields", {})
-    fields = ", ".join(dict.fromkeys(labels.get(f, {}).get("label", f) for _, f in hit))
-    of = _label(now, who, names)
-    return f"Fill in the missing details first: {fields}" + (
-        f" (asked of {of})" if of else " (ask your admin)"
+        labels = workflow.get("fields", {})
+        owing: dict[str | None, list[str]] = {}
+        for r, f in hit:
+            who = asked(now, r.flow, r.step, values, r.created_by, r.assignee)
+            of = _label(now, who, await _names(conn, who.users))
+            owing.setdefault(of, []).append(labels.get(f, {}).get("label", f))
+    return "Fill in the missing details first: " + "; ".join(
+        f"{', '.join(dict.fromkeys(fields))} ({f'asked of {of}' if of else 'ask your admin'})"
+        for of, fields in owing.items()
     )
 
 

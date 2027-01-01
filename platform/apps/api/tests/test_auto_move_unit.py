@@ -373,7 +373,9 @@ def test_a_finished_move_keeps_the_skipped_steps_of_the_cases_that_moved_only(
     ]
 
     async def release_of(conn: Any, version: int) -> Any:
-        return SimpleNamespace(deployment_id="d2", workflow={}, version=version, waits=False)
+        return SimpleNamespace(
+            deployment_id="d2", workflow={"flows": []}, version=version, waits=False
+        )
 
     class Engine:
         async def definitions_in(self, deployment: str) -> list[dict[str, Any]]:
@@ -438,7 +440,9 @@ def test_a_site_that_moved_then_closed_before_the_pass_keeps_its_skipped_steps(
     ]
 
     async def release_of(conn: Any, version: int) -> Any:
-        return SimpleNamespace(deployment_id="d2", workflow={}, version=version, waits=False)
+        return SimpleNamespace(
+            deployment_id="d2", workflow={"flows": []}, version=version, waits=False
+        )
 
     asked: list[str] = []
 

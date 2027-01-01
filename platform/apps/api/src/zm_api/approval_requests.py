@@ -484,7 +484,7 @@ async def _approve(
 ) -> tasks.Submission:
     """Within the case's lock: what may refuse it, then the engine, then the record of it."""
     case, release, step = view.case, found.release, found.step
-    await missing_details.refuse_if_owed(ctx, case, release.workflow, found.rule.item["id"])
+    await missing_details.refuse_if_owed(ctx, case, release, found.rule.item["id"])
     flow = tasks._flow(release.workflow, case.flow) or {}
     await tasks.field_managers(ctx, flow, values)  # 422 when someone has no manager to go to
     accepting = await tasks._clashes_to_accept(ctx, view, APPROVE, clash_reason)
@@ -927,7 +927,7 @@ async def view(ctx: ClientContext, user_id: UUID, request: UUID) -> MissingAppro
         [out] = await _out(conn, [found], await _unseen(conn, [found], me))
         case = (await tasks._cases_by_code(conn, [out.case_code]))[out.case_code]
     codes = await business_codes.seen_by(ctx, user_id, {(out.case_code, out.flow)})
-    owed = await missing_details.owed(ctx, case, found.release.workflow, found.rule.item["id"])
+    owed = await missing_details.owed(ctx, case, found.release, found.rule.item["id"])
     return out.model_copy(
         update={
             "business_code": codes.get(out.case_code),

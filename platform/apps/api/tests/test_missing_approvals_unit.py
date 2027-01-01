@@ -150,6 +150,8 @@ def test_what_was_chosen_holds_per_approval_also_for_a_site_that_finished_meanwh
     assert ma._choice(two, None, group) == "keep"
     # its stage is redone for the other approval: this one was still chosen apart
     assert ma._choice(two, entry | {"choice": "reopen"}, group) == "keep"
+    # unless the redo was picked for this site itself, which beats its groups
+    assert ma._choice(two, entry | {"choice": "reopen"}, group, own=True) == "reopen"
     assert ma._choice(three, entry | {"choice": "reopen"}, group) == "reopen"
     # a site that did the step before it was imported has a choice of its own, and is left alone
     before = ma.Passed(two.rule, True)
