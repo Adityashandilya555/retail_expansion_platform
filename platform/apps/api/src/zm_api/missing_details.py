@@ -563,7 +563,7 @@ def _not_open(status: str) -> Conflict:
 async def submit(ctx: ClientContext, user_id: UUID, md_id: UUID, values: Mapping[str, Any]) -> None:
     """Fill the request in: 404 as `_load`, 409 once it isn't open, 422 for what its form refuses.
     An engine or write failure changes nothing (the variables are put back)."""
-    from zm_api import missing_approvals  # it reads this module
+    from zm_api import migration, missing_approvals  # they read this module
 
     found = await _load(ctx, user_id, md_id)
     r, form, workflow = found.row, found.form, found.live.workflow
@@ -623,6 +623,7 @@ async def submit(ctx: ClientContext, user_id: UUID, md_id: UUID, values: Mapping
                 await tasks.groups_too(ctx, mine.workflow, merged),
                 counts=tasks.count_names(mine.workflow),
             )
+            sent |= await migration.read_ahead(ctx, case.id, case.release_version, merged)
             done = corrections._Done()
             try:
                 if sent:  # no transaction is open meanwhile

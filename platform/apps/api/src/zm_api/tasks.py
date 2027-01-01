@@ -1405,6 +1405,11 @@ class Case:
     (`zm_api.case_priority`)."""
 
 
+def at_least(case: Case, version: int) -> Case:
+    """The case for a step of release `version`: a move has it there before it is recorded."""
+    return replace(case, release_version=max(case.release_version, version))
+
+
 ARCHIVED = "The case is archived: restore it first"
 
 
@@ -3934,7 +3939,6 @@ async def _retry(
         (_, root), shared = await one_value.of_submission(ctx, sub, values)
         own, more = task["processInstanceId"], await sub.more(ctx)
         await _tell_engine(ctx, sub, own, bosses, counted=counted)
-        shared |= more
         await one_value.tell_case(ctx.operaton, root, own, shared, one_value.Told(), nested=True)
         more = await one_value.unlike(ctx.operaton, [own], more)
         await _bump_attempts(held, sub.id)  # only now: all before it can be told again

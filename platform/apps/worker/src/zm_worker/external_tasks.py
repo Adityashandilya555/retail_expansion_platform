@@ -394,6 +394,7 @@ async def handle_rule_result(ctx: ClientContext, task: Mapping[str, Any]) -> str
             system = await hooks._system_user(conn)
         if case is None:
             raise Refused("The case this step belongs to was not found")
+        case = tasks.at_least(case, release.version)  # a move may have it there already
         # one change of the case at a time, up to the engine's part of it (issue 477)
         async with reassign.moving(ctx, case.id) as held:
             within = handovers.on(ctx, held)

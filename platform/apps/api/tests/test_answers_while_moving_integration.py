@@ -3,15 +3,23 @@ the new release read them, and nobody's step is refused because the move writes 
 
 import asyncio
 import copy
+import threading
+import time
+import uuid
 from collections.abc import Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
+from datetime import timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import psycopg
 import pytest
+from sqlalchemy import text
 
-from zm_api import migration, one_value, reassign
-from zm_api.operaton import OperatonError
+from zm_api import migration, one_value, reassign, tasks
+from zm_api.context import ClientContext
+from zm_api.operaton import OperatonClient, OperatonError
+from zm_schema.groups import did_var
 
 from .conftest import eventually
 from .test_migration import moving, publish_with, worker_pass  # noqa: F401
@@ -22,10 +30,14 @@ from .test_missing_approvals_flow_integration import (
     flow_doc,
     form,
     launch,  # noqa: F401
+    mine,
     release,
     stage,
+    started,
+    submit,
 )
 from .test_missing_approvals_gaps_integration import builds, corrected
+from .test_missing_approvals_integration import as_app
 from .test_publish import VAULTS, engine_client, vault_sql
 from .test_publish_flow import Site, env, site  # noqa: F401
 
@@ -230,13 +242,13 @@ def test_nobody_gets_in_between_the_last_answers_and_the_record_of_the_move(
     moved_by_the_engine(s, flow_doc(), DEAR)
     free = "select pg_try_advisory_lock(hashtext('zm_reassign:' || id)) from app.cases"
     seen: list[Any] = []
-    real = migration.missing_approvals.open_requests
+    real = migration._came
 
-    async def looks(*a: Any) -> None:
+    async def looks(*a: Any) -> Any:
         seen.append(await asyncio.to_thread(vault_sql, "pilot", free))
-        await real(*a)
+        return await real(*a)
 
-    monkeypatch.setattr(migration.missing_approvals, "open_requests", looks)
+    monkeypatch.setattr(migration, "_came", looks)
     recorded(s)
     assert seen == [[(False,)]]
     assert vault_sql("pilot", free) == [(True,)]
@@ -262,3 +274,280 @@ def test_a_moved_site_keeps_the_limit_it_started_with(launch: Site) -> None:  # 
         builds(s, code)
     finally:
         vault_sql("pilot", "delete from app.limit_changes")
+
+
+# --- what is sent between the engine's move and its record ---
+
+
+def engine_has(code: str, name: str) -> set[Any]:
+    """What the site's running instances have for the variable."""
+    with engine_client("pilot") as op:
+        found = op.get("process-instance", params={"businessKey": code}).json()
+        each = [op.get(f"process-instance/{i['id']}/variables").json() for i in found]
+    return {v[name]["value"] if name in v else "no such variable" for v in each}
+
+
+def dearer(s: Site, **also: Any) -> None:
+    """A release whose Fit-out reads the rent, to move the running sites to."""
+    new = {**flow_doc(), **also}
+    stage(new, "fitout")["run_if"] = DEAR
+    draft(new)
+    publish_with(s, {"move_running": True})
+
+
+def test_what_is_sent_as_the_engine_has_just_moved_the_site_goes_by_the_new_release(
+    launch: Site,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The engine may be done before we have noted that a move runs: whoever changes the site waits
+    for that, or the step would end its stage with the old rent."""
+    s = launch
+    s.publish()
+    code = checked(s)
+    dearer(s)
+    real, calls = OperatonClient.migrate_async, []
+
+    def correct_and_draw() -> None:
+        corrected(s, code, "rent", 50)
+        do(s, "paul", "draw", code)
+
+    sending = threading.Thread(target=correct_and_draw)
+
+    async def moved_at_once(self: Any, *a: Any) -> Any:
+        batch = await real(self, *a)
+        calls.append(batch)
+        if len(calls) == 2:  # the stage's, then the site's own
+            with engine_client("pilot") as op:
+                assert eventually(lambda: op.get("batch").json() == [])
+            sending.start()
+            await asyncio.to_thread(sending.join, 3)
+        return batch
+
+    monkeypatch.setattr(OperatonClient, "migrate_async", moved_at_once)
+    assert worker_pass(s)["release_change_moving"] == 1
+    sending.join()
+    builds(s, code)
+    recorded(s)
+
+
+def test_an_answer_saved_after_the_sites_turn_goes_along_with_the_move(
+    launch: Site,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    s = launch
+    s.publish()
+    code = checked(s)
+    dearer(s)
+    once_before(monkeypatch, reassign, "hold", lambda: corrected(s, code, "rent", 50))
+    assert worker_pass(s)["release_change_moving"] == 1
+    assert engine_has(code, "rent") == {50}
+    recorded(s)
+
+
+def test_a_correction_reaches_the_new_rules_while_the_move_still_runs(
+    launch: Site,  # noqa: F811
+) -> None:
+    """A deadline or a rule table may read it before anyone sends a step."""
+    s = launch
+    s.publish()
+    code = checked(s)
+    moved_by_the_engine(s, flow_doc(), DEAR)
+    corrected(s, code, "rent", 50)
+    assert engine_has(code, "rent") == {50}
+    recorded(s)
+
+
+def test_a_move_leaves_alone_what_the_site_has_already(
+    launch: Site,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Written again, a watch on it would open its step once more."""
+    s, doc = launch, old_doc()
+    stage(doc, "fitout")["run_if"] = {"count": "fees", "op": "gt", "value": 1}
+    doc["forms"]["check"] = form("clean", "fees")
+    doc["forms"]["draw"] = form("area")
+    draft(doc)
+    s.publish()
+    code = started(s)
+    do(s, "lena", "check", code, values={"clean": True, "fees": ROWS})
+    assert 2 in engine_has(code, "fees_count")
+    new = copy.deepcopy(doc)
+    new["fields"]["area"]["label"] = "Floor area"
+    draft(new)
+    publish_with(s, {"move_running": True})
+    real, wrote = OperatonClient.set_variables, set()
+
+    async def writes(self: Any, instance: str, values: Any) -> None:
+        wrote.update(values)
+        await real(self, instance, values)
+
+    monkeypatch.setattr(OperatonClient, "set_variables", writes)
+    assert worker_pass(s)["release_change_moving"] == 1
+    assert "fees_count" not in wrote
+    recorded(s)
+
+
+def test_a_step_whose_answer_was_unclear_reaches_the_new_rules_once_it_is_settled(
+    launch: Site,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The engine took it, we never heard, and the site moved before the worker looked."""
+    s, doc = launch, old_doc()
+    doc["forms"]["check"] = form("clean", "area")
+    doc["forms"]["draw"] = form("fees")
+    draft(doc)
+    s.publish()
+    code = started(s)
+    real, unheard = tasks._complete, [True]
+
+    async def complete(*a: Any) -> None:
+        await real(*a)
+        if unheard:
+            unheard.pop()
+            raise OperatonError("complete", None, None)
+
+    monkeypatch.setattr(tasks, "_complete", complete)
+    [task] = eventually(lambda: [v for k, v in mine(s, "lena", code).items() if k == "check"])
+    submit(s, "lena", task, values={"clean": True, "area": 50})
+    assert vault_sql("pilot", "select count(*) from app.case_values where field = 'area'") == [(0,)]
+    moved_by_the_engine(s, doc, {"field": "area", "op": "gt", "value": 10})
+    recorded(s)
+    assert as_app(s, lambda ctx: tasks.reconcile(ctx, older_than=0))["committed"] == 1
+    do(s, "paul", "draw", code)
+    builds(s, code)
+
+
+def test_a_step_the_engine_never_took_leaves_nothing_of_it_for_the_new_rules(
+    launch: Site,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    s, doc = launch, old_doc()
+    draft(doc)
+    s.publish()
+    code = checked(s)
+    moved_by_the_engine(s, doc, {"field": "area", "op": "gt", "value": 10})
+
+    async def lost(*_: Any) -> None:
+        raise OperatonError("complete", None, None)
+
+    monkeypatch.setattr(tasks, "_complete", lost)
+    [task] = eventually(lambda: [v for k, v in mine(s, "paul", code).items() if k == "draw"])
+    submit(s, "paul", task, values={"area": 50})
+    assert 50 in engine_has(code, "area")  # the site's own process was told before the step
+
+    async def never_taken(ctx: ClientContext) -> None:
+        async with ctx.db.connect() as conn:
+            sub = await tasks._submission(conn, "status = :v", "pending")
+        assert sub is not None
+        await one_value.as_saved(ctx, sub)
+
+    as_app(s, never_taken)
+    assert engine_has(code, "area") == {None}
+
+
+def test_what_a_connector_read_before_the_move_was_recorded_still_reaches_the_new_rules(
+    launch: Site,  # noqa: F811
+) -> None:
+    """It asks the other system for a while, with the site as it was before."""
+    s, doc = launch, old_doc()
+    draft(doc)
+    s.publish()
+    code = checked(s)
+    moved_by_the_engine(s, doc, {"field": "area", "op": "gt", "value": 10})
+
+    async def case_of(ctx: ClientContext) -> tasks.Case:
+        async with ctx.db.connect() as conn:
+            return (await tasks._cases_by_code(conn, [code]))[code]
+
+    before = as_app(s, case_of)
+    recorded(s)
+
+    async def answers(ctx: ClientContext) -> dict[str, Any]:
+        async with ctx.db.begin() as conn:
+            by = s.users["boss"]
+            sets = {"key": "erp", "source": uuid.uuid4().hex, "form_key": "integration:erp"}
+            await tasks.save_step(conn, before, values={"area": 50}, by=by, **sets)
+        own = [before.process_instance_id]
+        async with one_value.everywhere(ctx, before, own, {}) as told:
+            return told.values
+
+    assert as_app(s, answers) == {"area": 50}
+
+
+def test_who_did_a_step_before_the_move_isnt_sent_again(launch: Site) -> None:  # noqa: F811
+    """Nobody is who did a step that was skipped since; the engine knows, the submissions don't."""
+    s = launch
+    s.publish()
+    code = checked(s)
+    rule = {"person": {"did": "check"}, "is": {"department": "legal"}}
+    doc = flow_doc()
+    stage(doc, "fitout")["run_if"] = rule
+    new = SimpleNamespace(workflow=doc)
+
+    async def since(ctx: ClientContext) -> list[dict[str, Any]]:
+        async with ctx.db.connect() as conn:
+            [case] = (await tasks._cases_by_code(conn, [code])).values()
+            now = (await conn.execute(text("select clock_timestamp()"))).scalar_one()
+            names = {did_var("check")}
+            at = (now - timedelta(hours=1), now)
+            return [await migration._since(conn, new, case.id, names, t) for t in at]  # type: ignore[arg-type]
+
+    just, before = as_app(s, since)
+    assert just.keys() == {did_var("check")}
+    assert before == {}
+
+
+# --- recording it ---
+
+
+@pytest.mark.parametrize("passing", [True, False], ids=["a job was at work", "for good"])
+def test_an_answer_the_engine_refuses_doesnt_leave_the_new_gates_closed(
+    launch: Site,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    passing: bool,
+) -> None:
+    s = launch
+    s.publish()
+    code = checked(s)
+    moved_by_the_engine(s, flow_doc(), DEAR)
+    corrected(s, code, "rent", 50)
+    opened: list[str] = []
+    gates, tell = migration.open_gates, one_value.tell_others
+    refused = OperatonError("set_variables", 500, "ProcessEngineException")
+    refused.upstream_code = 1 if passing else 0
+    left = [refused]
+
+    async def told(*a: Any) -> None:
+        if left and a[2]:
+            raise left.pop() if passing else left[0]
+        await tell(*a)
+
+    async def open_gates(*a: Any) -> Any:
+        opened.append(a[4])
+        return await gates(*a)
+
+    monkeypatch.setattr(one_value, "tell_others", told)
+    monkeypatch.setattr(migration, "open_gates", open_gates)
+    if passing:  # not recorded: the next pass sends it
+        assert worker_pass(s) == {"move_running": 1}
+    recorded(s)
+    assert opened == [code]
+
+
+def test_who_reads_a_move_while_it_is_recorded_doesnt_wait(launch: Site) -> None:  # noqa: F811
+    """Each would keep a connection, and the one recording it needs two."""
+    s = launch
+    s.publish()
+    checked(s)
+    moved_by_the_engine(s, flow_doc(), DEAR)
+    dsn = f"postgresql://postgres:postgres@localhost:{VAULTS['pilot']}/postgres"
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        key = "hashtext('zm_move_done:' || (select id from app.case_migrations))"
+        conn.execute(f"select pg_advisory_lock({key})")
+        done = threading.Timer(4, lambda: conn.execute(f"select pg_advisory_unlock({key})"))
+        done.start()
+        began = time.monotonic()
+        assert worker_pass(s) == {"move_running": 1}
+        assert time.monotonic() - began < 3
+        done.join()
+    recorded(s)

@@ -310,8 +310,10 @@ class FinishingVault:
         sql = str(statement)
         if sql.startswith("select c.id, c.code"):
             return Mappings(self.cases)
-        if "pg_advisory_xact_lock" in sql or sql.startswith("select status = 'running'"):
+        if "pg_try_advisory_xact_lock" in sql or sql.startswith("select status = 'running'"):
             return Mappings(True)  # #410: one reader finishes the move, and it still runs
+        if "clock_timestamp()" in sql:
+            return Mappings(datetime.now(UTC))
         if sql.startswith(("update app.cases set release_version", "update app.missing_approvals")):
             return Mappings(None)
         if sql.startswith("update app.case_migrations set status"):

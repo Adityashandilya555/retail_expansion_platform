@@ -41,6 +41,7 @@ from zm_api import (
     escalate,
     handovers,
     holders,
+    migration,
     missing_approvals,
     missing_details,
     notifications,
@@ -507,6 +508,8 @@ async def _approve(
             encode=tasks.encodes_lists(release.workflow),
             counts=tasks.count_names(release.workflow),
         )
+        by = (step, user_id)
+        sent |= await migration.read_ahead(ctx, case.id, release.version, said, by)
         try:
             if sent:  # no transaction is open meanwhile
                 await corrections._send(ctx, case.code, sent, done)

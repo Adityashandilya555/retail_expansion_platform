@@ -465,6 +465,8 @@ async def _correct(
     """`correct` within `reassign.moving`, on its connection (`handovers.on`): with the case as it
     is now, and the release's workflow. Checked and reserved, then the engine, then written; no
     transaction is open while the engine is called."""
+    from zm_api import migration  # it reads this module
+
     code = shown.case.code
     found = await _load(ctx, actor, kind, code, name)
     old = found.current.get(name)
@@ -498,6 +500,7 @@ async def _correct(
         await tasks.groups_too(ctx, found.workflow, written),
         counts=tasks.count_names(found.workflow),
     )
+    sent |= await migration.read_ahead(ctx, found.case.id, found.case.release_version, written)
     done = _Done()
     try:
         if sent:

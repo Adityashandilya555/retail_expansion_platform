@@ -92,6 +92,26 @@ async def _set(engine: OperatonClient, instance: str, values: Mapping[str, Any])
     raise AssertionError("unreachable")
 
 
+async def seed(
+    engine: OperatonClient, instance: str, values: Mapping[str, Any], lacking: Collection[str]
+) -> None:
+    """Before a move: the instance gets those of `values` it doesn't have, one it has no such
+    variable for too (a rule that reads it would fail). Of `lacking` only the latter."""
+    for attempt in range(TRIES):
+        has = await engine.values(instance)
+        new = {
+            k: v for k, v in values.items() if k not in has or (k not in lacking and has[k] != v)
+        }
+        try:
+            if new:
+                await engine.set_variables(instance, new)
+            return
+        except OperatonError as e:
+            if not e.locked or attempt == TRIES - 1:
+                raise
+            await asyncio.sleep(0.05 * (attempt + 1))
+
+
 async def tell_case(
     engine: OperatonClient,
     root: str,
@@ -243,18 +263,27 @@ async def current(
 async def as_saved(ctx: ClientContext, sub: "tasks.Submission") -> None:
     """A submission the engine never took, after no clear answer: whatever the case was told of it
     goes back to the values it has."""
+    from zm_api import migration  # it reads this module
+
     case, sent = await of_submission(ctx, sub, await tasks._engine_values(ctx, sub))
     back = await current(ctx, sub.case_id, sub.release_version, sent)
+    back |= await migration.as_it_is(ctx, sub.case_id, sub.release_version, sent)
     await tell_others(ctx.operaton, case[0], back)
 
 
-async def take_back(ctx: ClientContext, case: "tasks.Case", values: Mapping[str, Any]) -> None:
-    """`values` are off the case again: their step was never sent, but its process may have been
-    told of them, with no clear answer. It gets what the case has. Logged when that fails too: the
-    next step or correction that saves the field tells it."""
+async def take_back(
+    ctx: ClientContext, case: "tasks.Case", values: Mapping[str, Any], own: Mapping[str, Any]
+) -> None:
+    """`values`, of the answers `own`, are off the case again: their step was never sent, but its
+    process may have been told of them, with no clear answer. It gets what the case has. Logged when
+    that fails too: the next step or correction that saves the field tells it."""
+    from zm_api import migration  # it reads this module
+
     try:
         both, _ = await shared_of(ctx, case.release_version, values)
         back = await current(ctx, case.id, case.release_version, both)
+        ahead = await migration.read_ahead(ctx, case.id, case.release_version, own)
+        back |= await migration.as_it_is(ctx, case.id, case.release_version, ahead)
         await tell_others(ctx.operaton, case.code, back)
     except Exception:
         _log.exception(
@@ -267,8 +296,10 @@ async def take_back(ctx: ClientContext, case: "tasks.Case", values: Mapping[str,
 async def of_submission(
     ctx: ClientContext, sub: "tasks.Submission", values: Mapping[str, Any]
 ) -> tuple[tuple[str, str], dict[str, Any]]:
-    """The submission's case (its code and main process), and what others must be told of it."""
+    """The submission's case (its code and main process), and what others must be told of it, and
+    with it (`Submission.more`)."""
     both, _ = await shared_of(ctx, sub.release_version, values)
+    both |= await sub.more(ctx)
     return await _case(ctx, sub.case_id) if both else ("", ""), both
 
 

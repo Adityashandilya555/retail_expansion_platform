@@ -45,7 +45,8 @@ def no_moves(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) ->
     async def nothing(*_: object) -> dict[str, object]:
         return {}
 
-    monkeypatch.setattr(migration, "on_the_way", nothing)
+    for name in ("on_the_way", "read_ahead", "as_it_is"):
+        monkeypatch.setattr(migration, name, nothing)
 
 
 @pytest.fixture(autouse=True)
