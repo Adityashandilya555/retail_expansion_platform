@@ -96,11 +96,13 @@ async def seed(
     engine: OperatonClient, instance: str, values: Mapping[str, Any], lacking: Collection[str]
 ) -> None:
     """Before a move: the instance gets those of `values` it doesn't have, one it has no such
-    variable for too (a rule that reads it would fail). Of `lacking` only the latter."""
+    variable for too (a rule that reads it would fail). Of `lacking` only what is blank there."""
     for attempt in range(TRIES):
         has = await engine.values(instance)
         new = {
-            k: v for k, v in values.items() if k not in has or (k not in lacking and has[k] != v)
+            k: v
+            for k, v in values.items()
+            if k not in has or (has[k] != v and (k not in lacking or has[k] is None))
         }
         try:
             if new:

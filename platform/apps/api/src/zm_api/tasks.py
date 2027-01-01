@@ -3494,16 +3494,23 @@ async def unsaved(ctx: ClientContext, case_id: UUID, task_id: str, *, alone: boo
     an error is being submitted right now, and holds up nobody; unless the caller holds the case's
     lock (`alone`): then nobody is, and it was cut off with its answer unknown."""
     async with ctx.db.connect() as conn:
-        return (
-            await conn.execute(
-                text(
-                    "select exists (select 1 from app.submissions"
-                    " where case_id = :c and (status = 'completed' or (status = 'pending'"
-                    " and (:alone or last_error is not null) and operaton_task_id <> :t)))"
-                ),
-                {"c": case_id, "t": task_id, "alone": alone},
-            )
-        ).scalar_one()
+        return await unsaved_in(conn, case_id, task_id, alone=alone)
+
+
+async def unsaved_in(
+    conn: AsyncConnection, case_id: UUID, task_id: str, *, alone: bool = False
+) -> bool:
+    """`unsaved` on the caller's connection."""
+    return (
+        await conn.execute(
+            text(
+                "select exists (select 1 from app.submissions"
+                " where case_id = :c and (status = 'completed' or (status = 'pending'"
+                " and (:alone or last_error is not null) and operaton_task_id <> :t)))"
+            ),
+            {"c": case_id, "t": task_id, "alone": alone},
+        )
+    ).scalar_one()
 
 
 async def refuse_if_unsaved(ctx: ClientContext, case_id: UUID, task_id: str) -> None:

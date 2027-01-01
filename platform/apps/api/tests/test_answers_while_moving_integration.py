@@ -361,7 +361,8 @@ def test_a_move_leaves_alone_what_the_site_has_already(
     launch: Site,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Written again, a watch on it would open its step once more."""
+    """Written again, a watch on it would open its step once more. Design was open as Legal filled
+    the fees in, so it has none yet: it gets them."""
     s, doc = launch, old_doc()
     stage(doc, "fitout")["run_if"] = {"count": "fees", "op": "gt", "value": 1}
     doc["forms"]["check"] = form("clean", "fees")
@@ -375,15 +376,17 @@ def test_a_move_leaves_alone_what_the_site_has_already(
     new["fields"]["area"]["label"] = "Floor area"
     draft(new)
     publish_with(s, {"move_running": True})
-    real, wrote = OperatonClient.set_variables, set()
+    real, again = OperatonClient.set_variables, set()
 
     async def writes(self: Any, instance: str, values: Any) -> None:
-        wrote.update(values)
+        has = await self.values(instance)
+        again.update(k for k, v in values.items() if k in has and has[k] == v)
         await real(self, instance, values)
 
     monkeypatch.setattr(OperatonClient, "set_variables", writes)
     assert worker_pass(s)["release_change_moving"] == 1
-    assert "fees_count" not in wrote
+    assert "fees_count" not in again
+    assert engine_has(code, "fees_count") == {2}
     recorded(s)
 
 
@@ -551,3 +554,114 @@ def test_who_reads_a_move_while_it_is_recorded_doesnt_wait(launch: Site) -> None
         assert time.monotonic() - began < 3
         done.join()
     recorded(s)
+
+
+def test_a_correction_as_a_move_asks_for_details_doesnt_wait_for_it(
+    launch: Site,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The move waits for the correction: neither would go on."""
+    s = launch
+    s.publish()
+    code = checked(s)
+    asks = flow_doc()
+    asks["forms"]["check"] = form("clean", "permit")
+    moved_by_the_engine(s, asks, DEAR)
+    correcting = threading.Thread(target=corrected, args=(s, code, "rent", 50))
+    waited: list[bool] = []
+
+    def meanwhile() -> None:
+        correcting.start()
+        correcting.join(3)
+        waited.append(correcting.is_alive())
+
+    once_before(monkeypatch, reassign, "hold", meanwhile)
+    recorded(s)
+    correcting.join()
+    assert waited == [False]
+    assert vault_sql("pilot", "select count(*) from app.missing_details") == [(1,)]
+    assert engine_has(code, "rent") == {50}
+
+
+def test_an_answer_wins_over_the_blank_an_earlier_try_of_the_move_left(
+    launch: Site,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    s, doc = launch, old_doc()
+    draft(doc)
+    s.publish()
+    code = checked(s)
+    new = copy.deepcopy(doc)
+    stage(new, "fitout")["run_if"] = {"field": "area", "op": "gt", "value": 10}
+    draft(new)
+    publish_with(s, {"move_running": True})
+    with monkeypatch.context() as busy:
+
+        async def hold(*_: Any) -> None:
+            raise reassign.Busy
+
+        busy.setattr(reassign, "hold", hold)
+        assert worker_pass(s) == {"release_change_waiting": 1}
+    assert engine_has(code, "area") == {None}
+    once_before(monkeypatch, reassign, "hold", lambda: corrected(s, code, "area", 50))
+    assert worker_pass(s)["release_change_moving"] == 1
+    assert engine_has(code, "area") == {50}
+    recorded(s)
+
+
+def test_what_only_the_new_release_reads_is_put_back_as_it_is(launch: Site) -> None:  # noqa: F811
+    """Who did a step is in no field: the step's last submission says it."""
+    s = launch
+    s.publish()
+    code = checked(s)
+    moved_by_the_engine(s, flow_doc(), {"person": {"did": "check"}, "is": {"department": "legal"}})
+    name = did_var("check")
+
+    async def back(ctx: ClientContext) -> Any:
+        async with ctx.db.connect() as conn:
+            [case] = (await tasks._cases_by_code(conn, [code])).values()
+        return await migration.as_it_is(ctx, case.id, 1, {name})
+
+    found = as_app(s, back)
+    assert found[name] is not None
+    assert engine_has(code, name) == {found[name]}
+    recorded(s)
+
+
+def test_an_answer_that_isnt_saved_yet_isnt_replaced_by_the_one_before(
+    launch: Site,  # noqa: F811
+) -> None:
+    s = launch
+    s.publish()
+    code = checked(s)
+    moved_by_the_engine(s, flow_doc(), DEAR)
+    corrected(s, code, "rent", 50)
+
+    async def late(ctx: ClientContext) -> dict[str, Any]:
+        async with ctx.db.connect() as conn:
+            [case] = (await tasks._cases_by_code(conn, [code])).values()
+        return await migration.on_the_way(ctx, case.id, 1, {})
+
+    assert as_app(s, late) == {"rent": 50}
+    vault_sql(
+        "pilot",
+        "insert into app.submissions (case_id, task_def_key, operaton_task_id, form_key,"
+        " release_version, values, status, submitted_by, idempotency_key) select id, 'hunt', 'x',"
+        " 'hunt', 1, '{\"rent\": 70}', 'completed', %s, 'x' from app.cases",
+        s.users["bd1"],
+    )
+    assert as_app(s, late) == {}
+
+
+def test_a_slow_read_of_a_move_doesnt_set_its_sites_back(launch: Site) -> None:  # noqa: F811
+    """Another read recorded it, and the sites have moved on since."""
+    s = launch
+    s.publish()
+    checked(s)
+    moved_by_the_engine(s, flow_doc(), DEAR)
+    [[move]] = vault_sql("pilot", "select id from app.case_migrations")
+    slow = as_app(s, lambda ctx: migration._get(ctx, move))
+    recorded(s)
+    vault_sql("pilot", "update app.cases set release_version = 1")  # as if on a later one
+    assert as_app(s, lambda ctx: migration.refresh(ctx, slow)).status == "done"
+    assert vault_sql("pilot", "select release_version from app.cases") == [(1,)]

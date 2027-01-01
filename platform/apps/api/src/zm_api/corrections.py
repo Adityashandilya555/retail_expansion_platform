@@ -482,7 +482,9 @@ async def _correct(
         # all that may refuse it, before the engine is touched: once a write fires an exit watch
         # (#392) the case has ended and can't be put back, so after that the correction is recorded
         archived = await conn.execute(
-            text("select archived_at from app.cases where id = :c for update"),
+            # not `for update`: that waits for whoever writes a row about the case, as a move does
+            # that waits for this correction (`migration.refresh`)
+            text("select archived_at from app.cases where id = :c for no key update"),
             {"c": found.case.id},
         )
         if archived.scalar_one() is not None:

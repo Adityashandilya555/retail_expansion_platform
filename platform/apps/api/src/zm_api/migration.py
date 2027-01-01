@@ -1811,11 +1811,13 @@ async def start(
             """What the rules the move brings read: the steps it reaches resolve them."""
             fresh = _new_names(old, new, r.flow)
             late = await _since(lock, new, ids_of[r.code], fresh | r.counts.keys(), begun)
+            # a step the engine took may not be saved yet: what `old` sends too is newer there
+            unsaved = await tasks.unsaved_in(lock, ids_of[r.code], "")
             for instance in r.instances:
-                kept = r.saved.get(instance, set())
+                # kept as it was, but for an answer that came since
+                kept = r.saved.get(instance, set()) - (fresh & late.keys())
                 sets = r.ups | {k: v for k, v in (r.counts | late).items() if k not in kept}
-                # what `old` sends too the instance has already, newer than what is saved perhaps
-                lacking = sets.keys() - fresh - r.ups.keys()
+                lacking = sets.keys() - fresh - r.ups.keys() if unsaved else set[str]()
                 if sets:
                     await one_value.seed(ctx.operaton, instance, sets, lacking)
 
@@ -1941,13 +1943,17 @@ async def _since(
     conn: AsyncConnection, new: ReleaseRow, case_id: UUID, names: Collection[str], begun: datetime
 ) -> dict[str, Any]:
     """Those of the engine's `names` that an answer saved since `begun` gives, as `new` sends them.
-    Never a limit: a case keeps the one it started with (`_keep_groups`)."""
+    Never a limit: a case keeps the one it started with (`_keep_groups`). Nor a field that a step
+    the engine has taken fills anew, until that is saved."""
     if not names:
         return {}
     rows = await conn.execute(
         text(
             "select distinct on (field) field, value from app.case_values"
-            " where case_id = :c and at >= :at order by field, at desc, id desc"
+            " where case_id = :c and at >= :at and field not in (select jsonb_object_keys(values)"
+            " from app.submissions where case_id = :c and (status = 'completed'"
+            " or (status = 'pending' and last_error is not null)))"
+            " order by field, at desc, id desc"
         ),
         {"c": case_id, "at": begun},
     )
@@ -2073,9 +2079,15 @@ async def as_it_is(ctx: ClientContext, case_id: UUID, version: int, names: Itera
     """Those of `names` that `on_the_way` gave, as the case's saved values have them."""
     async with ctx.db.connect() as conn:
         ahead = await _ahead(conn, case_id, version)
-    if ahead is None:
-        return {}
-    return await one_value.current(ctx, case_id, ahead.new.version, ahead.names & set(names))
+        if ahead is None:
+            return {}
+        wanted = ahead.names & set(names)
+        did = {v for s in doers_read(ahead.new.workflow) if (v := did_var(s)) in wanted}
+        last = (
+            await tasks.case_counts(conn, [case_id], ahead.new.workflow) if did else {case_id: {}}
+        )
+    back = await one_value.current(ctx, case_id, ahead.new.version, wanted - did)
+    return back | {k: last[case_id][k] for k in did}
 
 
 async def _send_answers(
@@ -2207,7 +2219,7 @@ async def _refresh(ctx: ClientContext, move: Move) -> Move:
             text("select status = 'running' from app.case_migrations where id = :id"),
             {"id": move.id},
         )
-        if still.scalar_one():
+        if still := still.scalar_one():
             went = [r for r in rows if r.process_instance_id in here]
             flows = {r.flow_key for r in went}
             bring = {f for f in flows if _brings(old, new, f)}
@@ -2246,7 +2258,7 @@ async def _refresh(ctx: ClientContext, move: Move) -> Move:
             for r in went:
                 if r.id in came:
                     await tried(r, _send_answers(ctx, conn, old, new, move.started_at, r))
-        if moved:
+        if still and moved:  # else another read recorded it, and they may have moved on since
             await conn.execute(
                 text("update app.cases set release_version = :v where id = any(:ids)"),
                 {"v": move.to_version, "ids": moved},
