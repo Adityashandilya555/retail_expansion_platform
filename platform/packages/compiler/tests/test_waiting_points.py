@@ -8,8 +8,10 @@ import pytest
 from pydantic import ValidationError
 
 from zm_compiler import compile
+from zm_compiler.compile import milestone_flag, pass_var
 from zm_schema import migrate, validate
 from zm_schema.approvals import points
+from zm_schema.models import StepRef
 
 
 def step(id_: str, department: str, **kw: Any) -> dict[str, Any]:
@@ -85,7 +87,7 @@ THREE = [
 
 def test_a_flow_without_an_approval_compiles_as_before() -> None:
     plain = [stage("bd", "bd", [], step("bd_task", "bd"))]
-    assert "zm_ok_" not in (xml := bpmn(document(plain))) and "hold_" not in xml
+    assert "zm_pass_" not in (xml := bpmn(document(plain))) and "hold_" not in xml
 
 
 def test_a_case_waits_before_the_named_stage_and_before_its_end() -> None:
@@ -94,7 +96,7 @@ def test_a_case_waits_before_the_named_stage_and_before_its_end() -> None:
     assert into(xml, "hold_fitout") == {"join_fitout"}  # after its parallel stages have met
     assert into(xml, "completed_end") == {"hold__end"}
     assert into(xml, "call_design") == {"split_bd"}  # not named: nothing holds it
-    assert "zm_ok_fitout') == execution.getProcessDefinitionId()" in xml
+    assert "zm_pass_fitout') == execution.getProcessDefinitionId()" in xml
 
 
 def test_a_case_that_starts_on_the_release_may_pass_every_point() -> None:
@@ -102,7 +104,12 @@ def test_a_case_that_starts_on_the_release_may_pass_every_point() -> None:
         bpmn(document(THREE)).split('<bpmn:startEvent id="start"')[1].split("</bpmn:startEvent>")[0]
     )
     for point in ("fitout", "_end"):
-        assert f"setVariable('zm_ok_{point}', execution.getProcessDefinitionId())" in start
+        assert f"setVariable('zm_pass_{point}', execution.getProcessDefinitionId())" in start
+
+
+def test_a_stage_and_a_step_of_the_same_key_have_marks_of_their_own() -> None:
+    named = StepRef.model_validate({"stage": "legal", "step": "fitout"})
+    assert pass_var("fitout") != milestone_flag(named)
 
 
 def test_an_approval_nobody_named_a_stage_for_holds_the_end_only() -> None:
@@ -145,7 +152,7 @@ def test_a_sub_flow_has_its_own_points_and_its_approvals_hold_the_flows_end() ->
     doc = subflow()
     own = bpmn(doc, "permit")
     assert into(own, "call_inspect") == {"hold_inspect"}
-    assert "setVariable('zm_ok_inspect'" in own and "hold__end" not in own
+    assert "setVariable('zm_pass_inspect'" in own and "hold__end" not in own
     assert "hold__end" in bpmn(doc) and "hold_inspect" not in bpmn(doc)
     assert points(doc, doc["flows"][0]) == {
         "inspect": ["form__appr_legal_L1"],

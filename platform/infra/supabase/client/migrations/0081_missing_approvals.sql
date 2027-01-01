@@ -7,6 +7,9 @@
 -- the release's processes have those waiting points; false: published before they existed
 alter table app.releases add column waits boolean not null default false;
 
+-- when the worker last checked that a moved case didn't finish without an approval it needs
+alter table app.cases add column approvals_checked_at timestamptz;
+
 create table app.missing_approvals (
   id              uuid primary key default gen_random_uuid(),
   case_id         uuid not null references app.cases (id) on delete cascade,

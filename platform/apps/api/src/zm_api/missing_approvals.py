@@ -15,7 +15,7 @@ all isn't asked twice.
 
 **Waiting points.** The compiler puts one before each stage an approval names (`needed_by`) and
 before the end of a flow with approvals (`zm_schema.approvals.points`). One is open when
-`zm_ok_<point>` holds the id of the process definition the case runs on. The start of a case sets
+`zm_pass_<point>` holds the id of the process definition the case runs on. The start of a case sets
 it, so a case that began on its release never stops there; a move changes the definition, so a
 moved case finds every point closed until `let_on` opens it, once no request holds it.
 
@@ -57,8 +57,8 @@ from zm_api.operaton import Json, OperatonError
 from zm_api.recheck import Rule, Verdict
 from zm_api.releases import ReleaseRow
 from zm_api.step_gates import activities
-from zm_compiler.compile import hold_node, hold_rule_node, ok_var
-from zm_schema import group_id, role_group
+from zm_compiler.compile import hold_node, hold_rule_node, pass_var
+from zm_schema import flat_stages, group_id, role_group
 from zm_schema.approvals import (
     allows_self,
     approver,
@@ -877,7 +877,7 @@ async def settle(
     # one that starts to hold the case: its points may have been opened before
     starts = [r for r, _, status, *_ in changes if status in HOLDS and r.status not in HOLDS]
     if starts:
-        names = [ok_var(p) for p in waits]
+        names = [pass_var(p) for p in waits]
         await repair._take_back(ctx, case, names, {})
     async with ctx.db.begin() as conn:
         for r, rule, status, sets, said in changes:
@@ -944,7 +944,7 @@ async def go_on(ctx: ClientContext, case: tasks.Case) -> int:
             continue
         try:
             # one variable by itself: letting the last branch on may end the instance
-            await ctx.operaton.set_variable(p.instance, ok_var(p.point), p.definition)
+            await ctx.operaton.set_variable(p.instance, pass_var(p.point), p.definition)
             opened += 1
         except NotFound:  # it went on or ended meanwhile
             pass
@@ -1017,4 +1017,76 @@ async def sweep(ctx: ClientContext) -> Counter[str]:
             continue
         except Exception:  # one case's failure doesn't stop the others
             _log.exception("%s: its missing approvals can't be read", case.code)
-    return +out
+    return +out + await finished_without(ctx)
+
+
+FINISHED = """
+select c.code, c.release_version as on_version, array(
+    select distinct m.from_version from app.case_migrations m
+    where c.id = any(m.case_ids) and m.status <> 'running') as came_from
+from app.cases c
+join app.releases r on r.version = c.release_version and r.waits
+join operaton.act_hi_procinst h on h.id_ = c.process_instance_id
+where c.started_version <> c.release_version and h.end_time_ is not null
+  and (c.approvals_checked_at is null or c.approvals_checked_at < h.end_time_)
+  and exists (select from operaton.act_hi_varinst v where v.proc_inst_id_ = h.id_
+              and v.name_ = 'case_status' and v.text_ = 'completed')
+order by h.end_time_ limit 50"""
+
+
+async def finished_without(ctx: ClientContext) -> Counter[str]:
+    """The worker's pass: each moved case that has ended as completed is read once more, by the same
+    reading that finds what a move misses. None should ever lack an approval there, as the last
+    waiting point is before the end; one that does is our fault, and is logged as an error."""
+    out: Counter[str] = Counter()
+    async with ctx.db.connect() as conn:
+        rows = (await conn.execute(text(FINISHED))).all()
+        if not rows:
+            return out
+        org = await org_moves._move_releases(conn)
+        versions = {v for r in rows for v in (r.on_version, *r.came_from)}
+        known = {v: await _release(conn, v) for v in versions}
+        cases = await tasks._cases_by_code(conn, {r.code for r in rows})
+    for r in rows:
+        case, new = cases[r.code], known[r.on_version]
+        flow = next((f for f in new.workflow["flows"] if f["key"] == case.flow), None)
+        if flow is None:
+            continue
+        # ponytail: what a sub-flow's own stages lack isn't read: its marks are in its process
+        marks = {f"m_{s['key']}": s["key"] for s in flat_stages(new.workflow, flow)}
+        left = await ctx.operaton.history_variables([case.process_instance_id], list(marks))
+        now = Standing(marks={marks[v["name"]]: v["value"] for v in left}, alone=True)
+        async with ctx.db.connect() as conn:
+            mine = (await records(conn, [case.id], new.workflow))[case.id]
+            settled = await conn.execute(
+                text(
+                    "select step from app.missing_approvals where case_id = :c and closed_at"
+                    " is not null"
+                ),
+                {"c": case.id},
+            )
+            closed = set(settled.scalars())
+        lacks: set[str] = set()
+        for v in r.came_from:
+            old = known[v]
+            moved = org_moves.since([p for p in org if p[0] <= new.version], v)
+            rules = [
+                x
+                for x in _approvals(old.workflow, new.workflow, case.flow, moved)
+                if x.id not in closed
+            ]
+            found = await read(ctx, case, old, new, rules, mine, now, org)
+            lacks |= {
+                k
+                for k, x in found.items()
+                if x.verdict.state == "missing" and any(run.sure for run in x.verdict.runs)
+            }
+        if lacks:
+            out["finished_without_approval"] += 1
+            _log.error("%s finished without %s", case.code, ", ".join(sorted(lacks)))
+        async with ctx.db.begin() as conn:
+            await conn.execute(
+                text("update app.cases set approvals_checked_at = now() where id = :c"),
+                {"c": case.id},
+            )
+    return out

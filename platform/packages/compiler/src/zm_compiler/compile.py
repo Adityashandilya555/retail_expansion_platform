@@ -484,10 +484,10 @@ def unruled_node(stage_key: str) -> str:
     return f"unruled_{stage_key}"
 
 
-def ok_var(point: str) -> str:
+def pass_var(point: str) -> str:
     """Issue 844: the definition (process version) whose waiting point `point` a case may pass:
     a stage's key, or `END`."""
-    return f"zm_ok_{point}"
+    return f"zm_pass_{point}"
 
 
 def hold_node(point: str) -> str:
@@ -1063,12 +1063,12 @@ class _Compiler:
         passes every waiting point. A move changes the definition, which closes them all until the
         API has checked the case (`zm_api.missing_approvals.let_on`)."""
         here = "execution.getProcessDefinitionId()"
-        return [("start", f"${{execution.setVariable('{ok_var(k)}', {here})}}") for k in points]
+        return [("start", f"${{execution.setVariable('{pass_var(k)}', {here})}}") for k in points]
 
     @staticmethod
     def hold(p: Proc, node: str, point: str, sources: Iterable[str] = ()) -> str:
         """The waiting point `node` (issue 844), reached from `sources`."""
-        ok = f"execution.getVariable('{ok_var(point)}') == execution.getProcessDefinitionId()"
+        ok = f"execution.getVariable('{pass_var(point)}') == execution.getProcessDefinitionId()"
         p.node(node, "until", "Approval missing", condition=f"${{{ok}}}")
         for s in sources:
             p.flow(s, node)

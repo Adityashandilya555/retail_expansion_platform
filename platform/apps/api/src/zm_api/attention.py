@@ -42,6 +42,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, PrivateAttr
 from sqlalchemy import text
 
 from zm_api import (
+    approval_requests,
     connections,
     handovers,
     hooks,
@@ -540,7 +541,7 @@ async def announce(ctx: ClientContext) -> Counter[str]:
     longest-waiting case, for the client admins' bell and mail. A cause is one step (or stage) of
     one flow, stuck in one way, however many cases it holds up; fixed and stuck again the same day,
     it is told the next. Counts `case_stuck`."""
-    counts: Counter[str] = Counter()
+    counts = await approval_requests.announce(ctx)  # issue 844
     causes: dict[tuple[str, ...], list[AttentionItem]] = {}
     listed = await items(ctx, engine_messages=False)
     for i in listed:

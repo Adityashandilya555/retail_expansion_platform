@@ -14,7 +14,9 @@ Who may not decide: whoever did the work or decided another step of it, as for a
 (`tasks._kept`), whoever filled in a missing detail of it, and whoever approved it already.
 """
 
+import json
 import logging
+from collections import Counter
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -210,6 +212,13 @@ RUNS = (
     " where x.id = a.case_id and e.id_ = x.process_instance_id)"
 )
 """A site that ended is asked for nothing; one reopened is again."""
+
+STUCK = (
+    "(a.log -> -1 ->> 'at')::timestamptz < now() - interval '1 hour' and exists"
+    " (select from operaton.act_ru_execution e join operaton.act_ru_execution p"
+    " on p.id_ = e.proc_inst_id_ where p.business_key_ = c.code and e.act_id_ like 'hold%')"
+)
+"""The site waits, and for an hour nobody could be asked: it can't be read."""
 
 
 async def items(
@@ -701,10 +710,14 @@ class MissingApprovalOut(_Model):
     """What was said and done about it, oldest first."""
 
 
+Cause = Literal["to_choose", "refused", "nobody", "late", "stuck"]
+
+
 class AttentionOut(_Model):
     request: MissingApprovalOut
-    cause: Literal["to_choose", "refused", "nobody", "late"]
-    """`nobody`: no active person may decide it; `late`: open more than five working days."""
+    cause: Cause
+    """`nobody`: no active person may decide it; `late`: open more than five working days; `stuck`:
+    the case waits for it, and what it lacks can't be read."""
     working_days: int
 
 
@@ -856,7 +869,8 @@ async def attention(ctx: ClientContext, now: datetime | None = None) -> list[Att
     """What a client admin has to do something about: whom to ask, what was refused, what nobody
     may decide, and what waits for more than five working days. The oldest first."""
     async with ctx.db.connect() as conn:
-        found = await find(conn, f"a.status in ('to_choose', 'open', 'refused') and {RUNS}", {})
+        asked = "a.status in ('to_choose', 'open', 'refused')"
+        found = await find(conn, f"({asked} or a.status = 'paused' and {STUCK}) and {RUNS}", {})
         if not found:
             return []
         live = await releases.active_release(conn)
@@ -880,8 +894,10 @@ async def attention(ctx: ClientContext, now: datetime | None = None) -> list[Att
     for f, request in zip(found, said, strict=True):
         asked_at = datetime.fromisoformat(f.row.log[-1]["at"]).astimezone(zone).date()
         days = missing_details.working_days(asked_at, today, off, holidays)
-        cause: Literal["to_choose", "refused", "nobody", "late"]
-        if f.row.status != "open":
+        cause: Cause
+        if f.row.status == "paused":
+            cause = "stuck"
+        elif f.row.status != "open":
             cause = f.row.status
         elif not await _someone(ctx, f, cases[f.row.code], everyone):
             cause = "nobody"
@@ -891,6 +907,31 @@ async def attention(ctx: ClientContext, now: datetime | None = None) -> list[Att
             continue
         out.append(AttentionOut(request=request, cause=cause, working_days=days))
     return out
+
+
+async def announce(ctx: ClientContext) -> Counter[str]:
+    """The worker's pass: one event a day per approval and cause, on its longest-waiting case, for
+    the client admins' bell and mail (`attention.announce`)."""
+    from zm_api.attention import STUCK as KIND  # the other causes, told the same way
+
+    causes: dict[tuple[str, str], list[AttentionOut]] = {}
+    for a in await attention(ctx):
+        causes.setdefault((a.request.step, a.cause), []).append(a)
+    counts: Counter[str] = Counter()
+    day = datetime.now(UTC).date().isoformat()
+    async with ctx.db.connect() as conn:
+        codes = {f[0].request.case_code for f in causes.values()}
+        cases = await tasks._cases_by_code(conn, codes) if codes else {}
+    async with ctx.db.begin() as conn:
+        for (step, cause), sites in causes.items():
+            first = sites[0].request
+            payload = {"kind": "approval", "cause": cause, "stage": first.stage}
+            payload |= {"step": first.name, "cases": len({a.request.case_code for a in sites})}
+            dedupe = json.dumps([KIND, "approval", step, cause, day])
+            case = cases[first.case_code]
+            if await notifications.emit(conn, KIND, case.id, dedupe, payload=payload):
+                counts[KIND] += 1
+    return counts
 
 
 async def _someone(
@@ -1009,8 +1050,8 @@ async def _for_each(ctx: ClientContext, ids: Collection[UUID], one: Any) -> list
     return out
 
 
-def _refuse_closed(found: Found) -> None:
-    if found.row.status not in HOLDS or found.row.status == "paused":
+def _refuse_closed(found: Found, *but: str) -> None:
+    if found.row.status not in HOLDS or found.row.status in but:
         raise Conflict(ENDED.get(found.row.status, NOT_ASKED))
 
 
@@ -1022,7 +1063,7 @@ async def ask(ctx: ClientContext, admin: UUID, body: AskIn) -> list[AnsweredOut]
         live = await releases.active_release(conn)
 
     async def one(ctx: ClientContext, found: Found, case: tasks.Case) -> None:
-        _refuse_closed(found)
+        _refuse_closed(found, "paused")  # the flow comes to the step, and asks
         if body.to is None:
             named = await missing_approvals.named_now(ctx, found.release, case, found.rule)
             entries = placed(named, org, found.release.version)

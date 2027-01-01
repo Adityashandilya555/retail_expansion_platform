@@ -722,6 +722,14 @@ async def _plan_step(
     async with ctx.db.connect() as conn:
         if await hooks._held(conn, case.id):
             raise Conflict("The case is on hold: resume it before you reopen a step")
+        asked_apart = await conn.execute(
+            text(
+                "select task, not bool_or(closed_at is null) as has from app.missing_approvals"
+                " where case_id = :c and status <> 'not_needed' group by task"
+            ),
+            {"c": case.id},
+        )
+        apart = {r.task: r.has for r in asked_apart}
     key = found.get("via") or stage
     tree = await ctx.operaton.activity_instances(case.process_instance_id)
     running = _running(tree)
@@ -743,7 +751,7 @@ async def _plan_step(
     open_tasks = await ctx.operaton.all_tasks({"processInstanceBusinessKey": case.code})
     here = [t for t in open_tasks if t["processInstanceId"] == mine[0]]
     live = {tasks.step_id(t["taskDefinitionKey"]) for t in here}
-    stands = rework.kept(every, ran, live, await ctx.operaton.values(mine[0]))
+    stands = rework.kept(every, ran, live, await ctx.operaton.values(mine[0]), apart)
     keeps = [t["id"] for t in every if (t.get("approval") or {}).get("if_reopened") == "keep"]
     if keeps:
         plan.instructions[0]["variables"] = variables(

@@ -61,7 +61,7 @@ from zm_compiler.compile import (
     UNDOABLE,
     cleanup_marks,
     milestone_flag,
-    ok_var,
+    pass_var,
     step_ref,
 )
 from zm_schema import picks
@@ -354,7 +354,7 @@ def passes(workflow: Mapping[str, Any], flow_key: str, definition_id: str) -> di
     """A case started past the flow's start event passes its waiting points as one that starts there
     does (issue 844): nothing was asked before it came in that this release doesn't know of."""
     flow = next(f for f in workflow["flows"] if f["key"] == flow_key)
-    return {ok_var(p): definition_id for p in points(workflow, flow)}
+    return {pass_var(p): definition_id for p in points(workflow, flow)}
 
 
 def case_fields(workflow: Mapping[str, Any], required: Iterable[str] = ()) -> list[ImportField]:
