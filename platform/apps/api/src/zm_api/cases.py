@@ -2486,15 +2486,15 @@ async def get_case(
         if reassign.may_reassign(workflow, flow_def, _step_key(t), me.levels, me.roles, facts=known)
     }
     if (flow_def.get("reassign") or {}).get("holder"):  # issue 712: and the steps they hold
-        held = await ctx.operaton.all_tasks(
-            {"processInstanceBusinessKey": code, "assignee": str(user_id)}
-        )
-        movable |= {
-            t["id"]
-            for t in held
-            if not reassign._asked(t)  # a colleague's, only to help with
+        held = [
+            t
+            for t in await ctx.operaton.all_tasks({"processInstanceBusinessKey": code})
+            if reassign._holder(t) == str(user_id)  # also while a colleague helps with it
             and reassign.holder_gives(workflow, flow_def, t["taskDefinitionKey"])
-        }
+        ]
+        for item, _, _ in await tasks._items(ctx, held, None):
+            seen.setdefault(item.id, item)
+            movable.add(item.id)
     open_tasks = [
         OpenTask(
             t.id,

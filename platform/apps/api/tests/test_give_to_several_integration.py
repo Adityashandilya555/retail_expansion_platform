@@ -211,3 +211,17 @@ def test_once_everyone_chosen_has_left_needs_attention_lists_it_and_nothing_move
     finally:
         for who in ("bina", "chitra"):
             vault_sql("pilot", leave, "active", world.ids[who])
+
+
+def test_giving_it_to_oneself_doesnt_open_it_to_the_group(world: World) -> None:
+    """Whoever took it isn't its supervisor: nothing changes, and a retry is no error."""
+    step = world.step(world.start())
+    two = [world.ids["bina"], world.ids["chitra"]]
+    world.ok("sup", step, "assignee", user_ids=two, reason="Asha is ill")
+    world.ok("bina", step, "claim")
+    for _ in range(2):
+        again = world.post("bina", step, "assignee", user_id=world.ids["bina"], reason="x")
+        assert again.status_code == 200, again.text
+    world.ok("bina", step, "unclaim")
+    assert world.post("dev", step, "claim").status_code in (403, 404)
+    world.ok("chitra", step, "claim")

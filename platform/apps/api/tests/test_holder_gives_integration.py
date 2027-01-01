@@ -67,6 +67,10 @@ def test_the_holder_gets_no_other_right_of_a_supervisor(world: World) -> None:
     assert give(world, "asha", other, user_id=dev).status_code in (403, 404)  # Bina's
     both = give(world, "asha", step, user_id=dev, task_ids=[other])
     assert both.status_code in (403, 404, 422)
+    mine = world.step(world.start())
+    world.ok("asha", mine, "claim")
+    assert give(world, "asha", step, user_id=dev, task_ids=[mine]).status_code == 403
+    assert world.detail("asha", mine)["editable"] is True
     assert world.detail("asha", step)["editable"] is True  # nothing moved
 
 
@@ -77,3 +81,23 @@ def test_a_colleague_only_asked_to_help_cant_give_it_away(world: World) -> None:
     world.ok("asha", step, "delegate", to=world.ids["bina"])
     assert movable(world, "bina", code) == {step: False}
     assert give(world, "bina", step, user_id=world.ids["dev"]).status_code == 403
+    # nor keep it: the engine has her as its assignee meanwhile
+    assert give(world, "bina", step, user_id=world.ids["bina"]).status_code == 403
+    # Asha still has it, and may give it
+    assert movable(world, "asha", code) == {step: True}
+    assert give(world, "asha", step, user_id=world.ids["dev"]).status_code == 200
+    assert world.detail("dev", step)["editable"] is True
+
+
+def test_giving_it_to_oneself_doesnt_open_it_to_the_group(world: World) -> None:
+    """Whoever took it isn't its supervisor: nothing changes, and a retry is no error."""
+    step = world.step(world.start())
+    two = [world.ids["bina"], world.ids["chitra"]]
+    world.ok("sup", step, "assignee", user_ids=two, reason="Asha is ill")
+    world.ok("bina", step, "claim")
+    for _ in range(2):
+        again = world.post("bina", step, "assignee", user_id=world.ids["bina"], reason="x")
+        assert again.status_code == 200, again.text
+    world.ok("bina", step, "unclaim")
+    assert world.post("dev", step, "claim").status_code in (403, 404)
+    world.ok("chitra", step, "claim")

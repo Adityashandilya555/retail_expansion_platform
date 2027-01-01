@@ -462,6 +462,8 @@ class Reassignable:
     501): the step alone becomes theirs, never the field's value."""
     holding: bool = False
     """They may give it away only because they hold it (issue 712): to people, and it alone."""
+    settled: bool = False
+    """It is `to`'s already and the viewer doesn't supervise it: who else may take it stays."""
 
 
 async def _with_me(
@@ -492,16 +494,18 @@ async def reassignable(
     """The open step and who it may go to. 404 if the user can't see it (as opening it would
     be), 403 unless the flow's policy lets them reassign it, or give away what they hold. `to` is
     who it is being handed to: a step the engine already moved there (a retry of a cut-short
-    reassignment) needs no check of the new holder's level."""
+    reassignment) is no error, and only for a supervisor does it change anything."""
     view = await tasks.open_task(ctx, user_id, task_id)
     workflow = view.release.workflow
     flow = tasks._flow(workflow, view.case.flow)
     key = view.task["taskDefinitionKey"]
-    already = to is not None and view.task.get("assignee") == str(to)
-    supervising = already or await supervises(ctx, view)
-    # not a colleague only asked to help
-    holding = not supervising and _holder(view.task) == str(user_id)
-    if flow is None or not (supervising or (holding and holder_gives(workflow, flow, key))):
+    supervising = await supervises(ctx, view)
+    # `_holder`: a colleague only asked to help doesn't have it
+    settled = not supervising and to is not None and _holder(view.task) == str(to)
+    holding = (
+        not supervising and _holder(view.task) == str(user_id) and holder_gives(workflow, flow, key)
+    )
+    if flow is None or not (supervising or settled or holding):
         raise Forbidden("You can't reassign this step")
     field = assigned_from(flow, key)
     stage = tasks.stage_of(workflow, key) or {}
@@ -526,6 +530,7 @@ async def reassignable(
             tasks.Pickable(names.get(department or "", department), able),
             taking,
             holding,
+            settled,
         )
     # by the field's own limit (issue 508): the step goes to whom the field could have named
     limit = workflow.get("fields", {}).get(field, {}).get("pick_from")
@@ -535,7 +540,7 @@ async def reassignable(
     able, taking = await _with_me(
         ctx, view, [p for p in listed.people if p.id not in barred], barred
     )
-    return Reassignable(view, field, replace(listed, people=able), taking, holding)
+    return Reassignable(view, field, replace(listed, people=able), taking, holding, settled)
 
 
 @dataclass(frozen=True)
@@ -575,6 +580,9 @@ class _Move:
     """The group it goes back to (comma-joined)."""
     later: bool = False
     """The field changes too, so the later steps follow."""
+    holding: bool = False
+    settled: bool = False
+    """Both as `Reassignable` has them."""
 
 
 async def reassign(
@@ -705,6 +713,8 @@ async def _checked(
         raise UnprocessableContent(
             "Nothing was moved. " + ". ".join(r.message for r in refused) + ".", errors=refused
         )
+    if len(moves) > 1 and any(m.holding for m in moves):
+        raise Forbidden("You can give away only one step at a time")
     counted = Counter(
         (m.view.case.id, key)
         for m in moves
@@ -767,14 +777,14 @@ async def _check(
         if who in decided:
             raise _invalid(f"/user_ids/{i}" if several else "/user_id", ONE_EACH)
     if several:
-        return _Move(view, name, None, tuple(chosen))
+        return _Move(view, name, None, tuple(chosen), holding=found.holding)
     # someone picked only because the policy names them (issue 501) is no value of the field
     later = later_steps and name is not None
     if later and (
         found.holding or found.taking == str(to) or not await _may_change(ctx, view, name or "")
     ):
         raise Forbidden(NOT_LATER)
-    return _Move(view, name, chosen[0], later=later)
+    return _Move(view, name, chosen[0], later=later, holding=found.holding, settled=found.settled)
 
 
 async def _move_case(
@@ -925,6 +935,8 @@ async def _reassign(
     theirs: set[str] = set()  # held by `new` already: only who else may take it changes
     for m in moves:
         t = open_now[m.view.task["id"]]
+        if m.settled and _holder(t) == new:
+            continue
         moving_on = t.get("assignee") != new or _asked(t)
         now = await handovers.offer_of(ctx, t["id"])
         want = now.to_several(p.id for p in m.several) if m.several else now.back()
