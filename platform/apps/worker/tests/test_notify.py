@@ -1289,10 +1289,14 @@ def test_a_deadlines_button_whose_route_ends_the_case_shows_the_routes_status() 
     low = {"when": {"field": "city", "op": "is_set"}, "to": "@reject", "label": "Low"}
     low |= {"outcome": "ok", "sets_status": "lapsed"}
     raw["flows"][0]["stages"][0]["tasks"][0]["route"] = [low]
-    for passed, status in (("check__ends_0", "lapsed"), ("another_event", None)):
+    for passed, at, status in (
+        ("check__ends_0", NOW, "lapsed"),
+        ("check__ends_0", NOW - timedelta(days=1), None),  # issue 552: before it was reopened
+        ("another_event", NOW, None),
+    ):
         db, engine = Db(raw), Engine()
         breached(engine, caught="rejected_s")
-        engine.passed = [{"activityId": passed}]
+        engine.passed = [{"activityId": passed, "startTime": stamp(at)}]
         cycle(db, engine)
         assert db.cases[0].get("status_key") == status
 

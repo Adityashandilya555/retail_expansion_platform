@@ -6,6 +6,7 @@ import asyncio
 import copy
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 from types import SimpleNamespace
@@ -275,7 +276,12 @@ def test_a_route_that_ends_the_case_is_found_and_says_why(
     async def told(engine: OperatonClient) -> tuple[Any, ...]:
         ctx, workflow = context(engine, w, monkeypatch), w.old.workflow
         route = await notifications.route_that_ended(
-            ctx, workflow, "store_launch", "b1", instance=stage["id"]
+            ctx,
+            workflow,
+            "store_launch",
+            "b1",
+            instance=stage["id"],
+            since=datetime.min.replace(tzinfo=UTC),
         )
         ended = {"case_status": "rejected:b"}
         acts = await engine.history_activities(w.main)

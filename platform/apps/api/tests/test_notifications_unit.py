@@ -279,11 +279,11 @@ def test_a_route_that_ended_the_case_is_a_rejection(
     class Engine:
         async def history_task(self, task_id: str) -> list[dict[str, Any]]:
             assert task_id == "t1"
-            return [{"processInstanceId": "p1-s"}]
+            return [{"processInstanceId": "p1-s", "endTime": "2027-01-01T10:00:00.000+0000"}]
 
         async def history_activities(self, instance: str, kind: str) -> list[dict[str, Any]]:
             assert (instance, kind) == ("p1-s", "intermediateNoneThrowEvent")
-            return [{"activityId": passed}]
+            return [{"activityId": passed, "startTime": "2027-01-01T10:00:00.000+0000"}]
 
     commit_with(monkeypatch, db, "lc_signature", "changes", engine=Engine())
     assert db.case["status_key"] == status
@@ -291,6 +291,33 @@ def test_a_route_that_ended_the_case_is_a_rejection(
     # the rule rejected it, so whoever sent the step hears of it too; a button's press is their own
     by_a_person = {e["actor"] is not None for e in db.events.values()}
     assert by_a_person == {"rejected" not in kinds}
+
+
+@pytest.mark.parametrize(
+    ("passed", "kinds"),
+    [(["09:00"], []), (["09:00", "10:00"], ["rejected"]), (["10:00"], ["rejected"])],
+)
+def test_a_pass_from_before_a_step_was_reopened_isnt_this_ones(
+    monkeypatch: pytest.MonkeyPatch, passed: list[str], kinds: list[str]
+) -> None:
+    """Issue 552: its stage went on, as the others finish first, and the step was reopened."""
+    raw = copy.deepcopy(RAW)
+    low = {"when": {"field": "site", "op": "is_set"}, "to": "@reject_stage", "label": "Low"}
+    low |= {"outcome": "changes", "others": "finish"}
+    raw["flows"][0]["stages"][0]["tasks"][0]["route"] = [low]
+    db = Db()
+    db.workflow = WorkflowV1.model_validate(raw).model_dump(mode="json")
+
+    class Engine:
+        async def history_task(self, task_id: str) -> list[dict[str, Any]]:
+            return [{"processInstanceId": "p1-s", "endTime": "2027-01-01T10:00:00.000+0000"}]
+
+        async def history_activities(self, instance: str, kind: str) -> list[dict[str, Any]]:
+            way = {"activityId": "lc_signature__ends_0"}
+            return [way | {"startTime": f"2027-01-01T{at}:00.001+0000"} for at in passed]
+
+    commit_with(monkeypatch, db, "lc_signature", "changes", engine=Engine())
+    assert [e["kind"] for e in db.events.values() if e["kind"] == "rejected"] == kinds
 
 
 @pytest.mark.parametrize(("to", "stage"), [("@reject_stage", True), ("@reject", None)])

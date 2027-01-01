@@ -308,7 +308,7 @@ def test_a_case_parked_at_a_rule_step_moves_or_is_listed() -> None:
     assert gone.blocks == [("later", "moves once it is past Pick the approver")]
 
 
-@pytest.mark.parametrize("at", ["paid", "paid__or"])
+@pytest.mark.parametrize("at", ["paid", "paid-or"])
 def test_a_wait_that_is_built_in_another_way_isnt_called_gone(at: str) -> None:
     """Issue 552: `others: finish` puts a plain wait behind a gateway, both ways of the move."""
 

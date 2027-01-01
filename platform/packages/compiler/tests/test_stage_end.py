@@ -26,7 +26,7 @@ def test_the_others_stop_by_default(how: str) -> None:
     assert unsaid == stop  # nobody asked yet: as every draft before issue 552
     assert "<bpmn:terminateEventDefinition />" in stop
     assert "setVariable('check_result', 'rejected')" in stop
-    assert "zm_no_" not in stop and "__go" not in stop
+    assert "zm_no_" not in stop and "-go" not in stop
 
 
 @pytest.mark.parametrize("how", HOWS)
@@ -35,10 +35,10 @@ def test_the_others_finish_first(how: str) -> None:
     assert "terminateEventDefinition" not in out
     assert "setVariable('zm_no_legal_check', 'true')" in out
     # its lane ends, so the join gets a token of every lane
-    assert 'sourceRef="legal_check__no" targetRef="teams__lane0"' in out
+    assert 'sourceRef="legal_check-no" targetRef="teams__lane0"' in out
     # every step and block can be skipped, and the end says how the stage ended
     for step in ("teams", "legal_check", "legal_sign", "fin_budget", "fin_po", "projects", "it"):
-        assert f'id="{step}__go"' in out
+        assert f'id="{step}-go"' in out
     end = "? execution.setVariable('check_result', 'rejected') : null}"
     assert out.index(end) < out.index("removeVariable('zm_no_legal_check')")
 
@@ -55,4 +55,23 @@ def test_the_reason_is_asked_as_for_any_rejection() -> None:
     no["reject_reasons"] = [{"id": "title", "label": "Title not clear"}]
     release = compile(doc(data), "t")
     assert "Title not clear" in str(release.forms)
-    assert re.search(r"legal_check__no", release.bpmn[CHECK].decode())
+    assert re.search(r"legal_check-no", release.bpmn[CHECK].decode())
+
+
+def test_a_watchs_gateway_and_event_clash_with_no_other_watch() -> None:
+    """A name may end in `__go` or `__no`: what is built around one watch is no other's."""
+    data = four_teams("button", "finish")
+    step = data["flows"][0]["stages"][1]["tasks"][0]["lanes"][3][0]
+    rule = {"field": "budget", "op": "gt", "value": 100}
+    adds = {"then": {"add_step": {**step, "id": "extra", "name": "Extra"}}}
+    ends: dict[str, Any] = {"then": {"end_stage": True, "others": "finish"}}
+    data["flows"][0]["stages"][1]["watch"] = [
+        {"key": "a", "when": rule, **adds},
+        {"key": "a__go", "when": rule, **ends},
+        {
+            "key": "a__go__no",
+            "when": rule,
+            "then": {"notify": [{"to": "initiator", "channel": "in_app"}]},
+        },
+    ]
+    assert xml(data)

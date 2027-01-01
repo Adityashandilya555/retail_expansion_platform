@@ -271,8 +271,6 @@ RESERVED_KEY_PARTS = (
 )
 STEP_GATE_ENDS = ("__after", "__met", "__unmet")
 """Issue 548: the nodes of a step's own trigger: its gate, what the gate asks, its reject."""
-STAGE_END_ENDS = ("__go", "__still", "__no", "__or", "__over")
-"""Issue 552: the nodes of a stage a step may end while its other open steps finish."""
 
 
 def clashes_with_node_ids(key: str, task_ids: Iterable[str]) -> bool:
@@ -283,8 +281,7 @@ def clashes_with_node_ids(key: str, task_ids: Iterable[str]) -> bool:
     the
     `__appr_`, `__split`, `__join`, `__lane`, `__b` and `__fe_` ids of approvals and blocks, a
     route's end of the case (`<task>__ends_<n>`, issue 495), a
-    watch's `watch__<key>` (issue 249), a waiting step's gate (`STEP_GATE_ENDS`), the nodes of
-    a stage that ends once its open steps are done (`STAGE_END_ENDS`) and who a rule
+    watch's `watch__<key>` (issue 249), a waiting step's gate (`STEP_GATE_ENDS`) and who a rule
     asks for an empty field (`ASK`, issue 492)."""
     return (
         key in RESERVED_BLOCK_KEYS
@@ -294,7 +291,6 @@ def clashes_with_node_ids(key: str, task_ids: Iterable[str]) -> bool:
         or key.endswith(STEP_GATE_ENDS)
         or any(
             key in (f"{t}_gw", f"{t}_skip", f"{t}_wait", f"{t}__refused", f"{t}__ask", f"{t}__fill")
-            or key in [f"{t}{end}" for end in STAGE_END_ENDS]
             for t in task_ids
         )
     )

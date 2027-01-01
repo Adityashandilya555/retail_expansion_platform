@@ -127,6 +127,32 @@ def test_a_release_that_doesnt_say_what_the_others_do_keeps_its_history(world: W
     assert ("reject", "Too small") in said
 
 
+def test_a_step_reopened_after_its_no_may_pass(world: World) -> None:
+    """Its "no" is gone, and nobody is told of a second rejection."""
+
+    def told() -> int:
+        sql = (
+            "select count(*) from app.events e join app.cases c on c.id = e.case_id"
+            " where c.code = %s and e.kind = 'rejected'"
+        )
+        return vault_sql("qsr", sql, code)[0][0]
+
+    code = begin(world, "finish")
+    no(world, code, "Money", values={"token": 10})
+    assert world.names(code) == ["Draw", "Title"] and told() == 1
+    again = {"action": "step", "stage": "check", "step": "money", "reason": "Wrong amount"}
+    world.call("owner", "POST", f"/cases/{code}/repair", json=again)
+    assert eventually(lambda: world.names(code) == ["Draw", "Money", "Title"]), world.names(code)
+    no(world, code, "Money", values={"token": 80})
+    assert eventually(lambda: world.names(code) == ["Draw", "Order", "Title"]), world.names(code)
+    assert told() == 1
+    no(world, code, "Title", outcome="yes")
+    no(world, code, "Draw")
+    no(world, code, "Order")
+    assert eventually(lambda: world.names(code) == ["Hand Over"]), world.names(code)
+    assert state(world, code) == "done"
+
+
 def test_a_rejection_needs_its_reason(world: World) -> None:
     code = begin(world, "finish")
     [task] = [

@@ -616,3 +616,84 @@ def test_a_wait_begins_as_the_stage_ends(rest, deploy, kind) -> None:
         no = sender(case, "legal_check", legal_check_outcome="no")
         assert at_once(no, sender(case, "first")) == [204, 204]
         case.over()
+
+
+def test_a_write_from_outside_says_no_while_only_a_wait_is_open(rest, deploy) -> None:
+    """As another stage's form fills the watched field (#753): the write itself may be what ends
+    the stage's process, as nothing but the wait is open in it."""
+    data = four_teams("button", "stop")
+    lanes_of(data)[2] = [WAITS["timer"], lanes_of(data)[2][0]]
+    low = {"key": "low", "when": when("score", "lt", 30)}
+    low["then"] = {"end_stage": True, "others": "finish"}
+    data["flows"][0]["stages"][1]["watch"] = [low]
+    case = Case(rest, deploy, data).start()
+    case.open(["fin_budget", "it", "legal_check"])
+    case.decide("legal_check", "yes")
+    case.do("legal_sign")
+    case.do("it")
+    case.do("fin_budget")
+    case.decide(FIN, "approve")
+    case.do("fin_po")
+    case.open([])
+    find = {
+        "businessKey": case.key,
+        "processDefinitionKey": f"{case.release.process_keys['store_launch']}__check",
+    }
+    [stage] = rest.get("/process-instance", params=find).json()
+    wrote = rest.post(
+        f"/process-instance/{stage['id']}/variables",
+        json={"modifications": {"score": {"value": 10, "type": "Long"}}},
+    )
+    assert wrote.status_code == 204, wrote.text
+    case.over()
+    assert case.ended("projects") == []
+
+
+def per_store(order: str) -> dict[str, Any]:
+    """Projects lists, does a step for each store, and reviews, which may go back to the list."""
+    data = four_teams("button", "finish")
+    data["fields"]["stores"] = {"type": "multi_select", "label": "Stores", "options": OPTIONS}
+    data["forms"]["start"]["sections"][0]["rows"].append([{"field": "stores"}])
+    lanes = lanes_of(data)
+    a, fit, sign, review = (
+        {**lanes[2][0], "id": k, "name": k.title()} for k in ("listing", "fit", "sign", "review")
+    )
+    review["outcomes"] = [
+        {"id": "ok", "label": "OK"},
+        {"id": "back", "label": "B", "to": "listing"},
+    ]
+    lanes[2] = [a, {"key": "each", "for_each": "stores", "order": order, "steps": [fit, sign]}]
+    lanes[2].append(review)
+    lanes.pop(3)
+    return data
+
+
+@pytest.mark.parametrize("order", ["parallel", "sequential"])
+def test_the_steps_of_each_item_are_redone_after_a_send_back(rest, deploy, order) -> None:
+    case = Case(rest, deploy, per_store(order)).start(stores=",s1,", stores_count=1)
+    for step in ("fin_budget", "listing", "fit", "sign"):
+        case.do(step)
+    case.decide(FIN, "approve")
+    case.do("fin_po")
+    case.open(["legal_check", "review"])
+    case.reject("button")
+    case.decide("review", "back")
+    for step in ("listing", "fit", "sign"):
+        case.open([step])
+        case.do(step)
+    case.open(["review"])
+    case.decide("review", "ok")
+    case.over()
+
+
+def test_the_next_item_doesnt_open_once_the_stage_is_ending(rest, deploy) -> None:
+    case = Case(rest, deploy, per_store("sequential")).start(stores=",s1,s2,", stores_count=2)
+    for step in ("fin_budget", "listing"):
+        case.do(step)
+    case.decide(FIN, "approve")
+    case.do("fin_po")
+    case.open(["fit", "legal_check"])
+    case.reject("button")
+    case.do("fit")
+    case.over()
+    assert case.ended("sign") == [] and len(case.ended("fit")) == 1

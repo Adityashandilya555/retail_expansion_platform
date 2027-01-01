@@ -90,7 +90,6 @@ from zm_schema.semantics import (
     ESCALATION_TASK,
     FIELD_KEY,
     GROUP_ID,
-    STAGE_END_ENDS,
     Place,
     ancestors,
     breaches,
@@ -423,10 +422,10 @@ def step_gate(step_id: str) -> str:
 STEP_UNMET = "__unmet"
 
 
-GO_END, STILL_END, NO_END, OR_END, OVER_END = STAGE_END_ENDS
+GO_END, STILL_END, NO_END, OR_END, OVER_END = "-go", "-still", "-no", "-or", "-over"
 """Issue 552, only in a stage a step may end while the others finish: the gateway in front of each
 step and block, the one after a step's own triggers, what ends the stage, a plain wait's gateway,
-and what ends a wait."""
+and what ends a wait. No name of a step, block or watch holds a `-`, so none clashes."""
 
 
 def step_unmet(step_id: str) -> str:
@@ -462,6 +461,12 @@ def opened_flag(item: str) -> str:
     """Set in such a stage as a step or block is entered (issue 552): once the stage is ending, one
     never entered is skipped, but a step sent back to be redone is not."""
     return f"zm_opened_{item}"
+
+
+def again_flag(block: str) -> str:
+    """Whether the stage was ending as a for-each block was entered (issue 552): it was open before,
+    as one never entered is skipped, so it is done again and its steps open for each item."""
+    return f"zm_again_{block}"
 
 
 NO_TURN = "zm_no_turn"
@@ -1440,7 +1445,9 @@ class _Compiler:
             added = [w.then.add_step for w in stage.watch if w.then.add_step is not None]
             if isinstance(flow, Flow):
                 added += [b.step for b in flow.broadcasts if stage.key in b.stages]
-            flags += [opened_flag(_key(x)) for x in [*_inside(stage.tasks), *added]]
+            inside = [*_inside(stage.tasks), *added]
+            flags += [opened_flag(_key(x)) for x in inside]
+            flags += [again_flag(x.key) for x in inside if isinstance(x, ForEachBlock)]
             # on the start event: a repair may send the running stage back to it
             clear = [("start", set_var(f, "false")) for f in flags]
             turn = ("start", f"${{execution.setVariable('{NO_TURN}', 0)}}")
@@ -1581,7 +1588,8 @@ class _Compiler:
             **({"interrupting": True} if exits and not finish else {}),
         )
         if finish:  # issue 552: beside the stage's open steps, which go on
-            no = self.no(p, sid, "Stage rejected")
+            # issue 753: as a job too, for a write of variables may find only waits open
+            no = self.no(p, sid, "Stage rejected", async_before=True)
             p.flow(start, no)
             p.flow(no, p.node(watch_end(w.key), "end", "Done"))
             p.scope = outer
@@ -1618,11 +1626,11 @@ class _Compiler:
         (issue 552)."""
         return "(" + " || ".join(_is(no_flag(x), "true") for x in self.noes) + ")"
 
-    def no(self, p: Proc, who: str, name: str) -> str:
+    def no(self, p: Proc, who: str, name: str, **node: Any) -> str:
         """Issue 552: the event a case passes when `who` ends the stage but lets its other open
         steps finish: no step opens after it, and what waits in the stage goes on."""
         marks = [("start", set_var(no_flag(who), "true")), ("start", RAISE_NO_TURN)]
-        return p.node(f"{who}{NO_END}", "throw", name, listeners=marks)
+        return p.node(f"{who}{NO_END}", "throw", name, listeners=marks, **node)
 
     def not_opened(
         self, p: Proc, gw: str, item: StageItem, nxt: str, go: str, *, enters: bool = True
@@ -1636,6 +1644,9 @@ class _Compiler:
         c = f"${{{self.ending()} && {_is(opened_flag(key), 'false')}}}"
         p.flow(gw, nxt, c, "Not opened", listeners=self.nobody(key, self.nobodies))
         marks = [("take", set_var(opened_flag(key), "true"))] if enters else []
+        if isinstance(item, ForEachBlock):  # entered now, it is done again: so is each item's work
+            again = f"{self.ending()} ? 'true' : 'false'"
+            marks.append(("take", f"${{execution.setVariable('{again_flag(key)}', {again})}}"))
         if isinstance(item, WaitStep):
             marks.append(("take", RAISE_NO_TURN))
         p.flow(gw, go, name="Go on", default=True, listeners=marks)
@@ -1861,7 +1872,7 @@ class _Compiler:
                 listeners.append(("start", f"${{loopCounter == 0 ? {first} : null}}"))
                 listeners.append(("start", f"${{execution.setVariableLocal('{own}', 'false')}}"))
         for x in _inside(b.steps) if self.noes else []:  # issue 552: each item its own
-            local = f"execution.setVariableLocal('{opened_flag(_key(x))}', 'false')"
+            local = f"execution.setVariableLocal('{opened_flag(_key(x))}', {again_flag(b.key)})"
             listeners.append(("start", f"${{{local}}}"))
         p.node(
             f"{b.key}__fe_start", "start", "Item", **({"listeners": listeners} if listeners else {})
