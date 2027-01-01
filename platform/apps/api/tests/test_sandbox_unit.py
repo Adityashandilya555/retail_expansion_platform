@@ -186,6 +186,9 @@ def test_explain_reads_run_if_and_on_reject() -> None:
     assert "then approved by: BD L1; a reject ends only this stage" in text
     assert "Stage Finance (BD), only if stage kyc was completed (else skipped):" in text
     assert "\n  Finance starts when KYC is over, however it ends.\n" in text  # before v9
+    approval["others"] = "finish"  # issue 552
+    ends = "ends only this stage (the others finish their open steps first)"
+    assert ends in sandbox.explain(wf, "f")
     late = copy.deepcopy(wf)  # issue 483: a rule that doesn't hold follows if_not_met
     late["flows"][0]["stages"][1]["if_not_met"] = "wait"
     assert "was completed (else skipped)" not in sandbox.explain(late, "f")
@@ -918,6 +921,7 @@ def test_explain_reads_a_wait_for_an_event() -> None:
     [
         ({"close_case": True}, "closes the case (the stage's open steps are cancelled)"),
         ({"end_stage": True}, "ends this stage with the result rejected"),
+        ({"end_stage": True, "others": "stop"}, "the result rejected (the others stop)"),
     ],
 )
 def test_explain_names_a_watchs_exit(then: dict[str, Any], said: str) -> None:

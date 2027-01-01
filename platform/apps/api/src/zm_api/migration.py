@@ -76,6 +76,7 @@ from zm_api.releases import ReleaseRow
 from zm_api.step_gates import activities
 from zm_compiler.compile import (
     GATE_TURN,
+    OR_END,
     UNDOABLE,
     cleanup_marks,
     milestone_flag,
@@ -1156,6 +1157,13 @@ async def _assess(
         s["key"]: s.get("name", s["key"]) for s in tasks.flat_flow(old.workflow, flow)["stages"]
     }
     uses = {e["key"] for e in flow.get("stages", []) if "use" in e}
+    still = next((f for f in tasks.flat_flows(new.workflow) if f["key"] == case.flow), {})
+    waits = {
+        x["id"]
+        for s in still.get("stages", [])
+        for x in steps_in(s.get("tasks") or [])
+        if x.get("wait")
+    }
     out = Running(case.code, case.flow)
     main_key = old.process_keys.get(case.flow)
     # a sub-flow's process (S3-54) runs its stages one level further down
@@ -1244,8 +1252,15 @@ async def _assess(
                         "moves once its other lane finishes",
                     )
                 else:
+                    # issue 552: a wait is another BPMN element once a step may end its stage while
+                    # the others finish; no instruction maps one to the other
+                    why = (
+                        "waits in another way"
+                        if str(a.get("activityId")).removesuffix(OR_END) in waits
+                        else "isn't"
+                    )
                     out.block(
-                        "later", f"{name} isn't in v{new.version}", f"moves once it is past {name}"
+                        "later", f"{name} {why} in v{new.version}", f"moves once it is past {name}"
                     )
             for why in plan.failures.get(a.get("activityId"), []):
                 out.block("later", f"{name}: {why}", f"moves once it is past {name}")

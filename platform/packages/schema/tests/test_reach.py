@@ -761,6 +761,26 @@ def back(when: Any, to: str = "a") -> list[dict[str, Any]]:
 ROUTE = "flows[0].stages[0].tasks[{}].route[{}].to"
 
 
+@pytest.mark.parametrize(
+    ("ends", "result"),
+    [
+        ({"route": [{"when": over(9), "to": "@reject_stage", "label": "Dear"}]}, "rejected"),
+        ({"route": [{"when": over(9), "to": "@end", "label": "Dear"}]}, "completed"),
+        ({"outcomes": [{"id": "no", "label": "No", "to": "@reject_stage"}]}, "rejected"),
+    ],
+)
+def test_a_stage_ends_as_what_ends_it_says(ends: dict[str, Any], result: str) -> None:
+    """Issue 552: B only runs for one result of A; a case that A ended with the other never gets to
+    its route back."""
+    for runs_if in ("rejected", "completed"):
+        a = stage("a", task("a1", **ends), *([task("a2")] if "route" in ends else []))
+        after = [{"stage": "a", "needs": "ended"}]
+        gate = {"run_if": {"stage": "a", "is": runs_if}, "after": after}
+        d = doc(a, stage("b", task("b1"), task("b2", route=back(over(9), "b1")), **gate))
+        want = [ROUTE.replace("stages[0]", "stages[1]").format(1, 0)] if runs_if == result else []
+        assert endless(d) == want, runs_if
+
+
 def test_a_route_back_must_read_what_the_loop_changes() -> None:
     """`amount` is filled on the start form, `later` by the form `more`."""
     later = {"field": "later", "op": "gt", "value": 9}

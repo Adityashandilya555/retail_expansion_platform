@@ -782,6 +782,8 @@ class _Check:
                 chosen.setdefault(o.id, []).append((took, ""))
             elif o.to == "@end":
                 self._leaves(took, name, run)
+            elif o.to == "@reject_stage":
+                self._rejects(took, name, run)
             elif not o.to.startswith("@"):  # the others end the case
                 self.jump(took, o.to, "in", name, f"'{o.label}'", run)
         if not t.outcomes:
@@ -823,6 +825,11 @@ class _Check:
         run.ends.append(over)
         run.won.append(over)
 
+    def _rejects(self, st: State, name: str, run: _Run) -> None:
+        """The case where a button or a route of `name` goes to `@reject_stage` (issue 552)."""
+        why = f"stage '{run.stage}' ends early at {name}"
+        run.ends.append((self._ended(st, run.stage, "rejected"), why))
+
     def _routed(self, t: Task, p: str, st: State, run: _Run, button: str | None) -> State:
         """The jumps of the routes that follow `button` (issue 496; None: a step with none), and the
         case when none of them holds."""
@@ -833,6 +840,8 @@ class _Check:
             self.rule(st, r.when, at, f"the rule of route '{r.label}' of {name}")
             if r.to == "@end":
                 self._leaves(self.assume(st, r.when), name, run)
+            elif r.to == "@reject_stage":
+                self._rejects(self.assume(st, r.when), name, run)
             elif not r.to.startswith("@"):  # the others end the case
                 self.jump(self.assume(st, r.when), r.to, "in", name, f"'{r.label}'", run)
             st = self.assume(st, r.when, False)

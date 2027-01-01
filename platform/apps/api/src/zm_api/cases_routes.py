@@ -40,7 +40,8 @@ class StageOut(_Model):
     state: cases.StageState
     """`closed`: the case was closed in this stage, or the close cancelled it while it ran.
     `skipped`: a repair skipped it, or its run_if didn't hold. `rejected`: an approval rejected
-    it and ended only this stage (`on_reject: end_stage`); the case goes on."""
+    it and ended only this stage (`on_reject: end_stage`), or a button, a route, a deadline or a
+    watch did; the case goes on."""
     started_at: datetime | None
     ended_at: datetime | None
     via: str | None = None

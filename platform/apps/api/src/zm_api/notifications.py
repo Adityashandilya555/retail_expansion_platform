@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from zm_api import approvals, tasks
 from zm_api.context import ClientContext
+from zm_api.operaton import time_of
 from zm_compiler.compile import ENDINGS, route_end
 from zm_schema import approvals as policy
 
@@ -135,21 +136,32 @@ async def route_that_ended(
     *,
     task_id: str | None = None,
     instance: str | None = None,
+    since: datetime | None = None,
 ) -> dict[str, Any] | None:
-    """The route of the step that ended the case (issue 495), as the engine took it in the stage's
-    process: `instance`, or the one of `task_id`. None, and nothing read, for a step with no such
-    route.
-    shortcut: in a for-each, another item's submission saved only after the case ended counts as
-    ended by it too; compare the times if a second notice ever matters."""
+    """The route of the step that ended the case (issue 495) or its stage (issue 552), as the
+    engine took it in the stage's process once the step was done: `task_id` completed, or its
+    deadline passed `since`, in `instance`. A pass before that is an earlier one's: a stage that
+    lets its others finish goes on, and the step may be reopened. None, and nothing read, for a
+    step with no such route.
+    shortcut: a pass soon after counts too: another item's of a for-each, or a reopened step's own
+    when this one is saved late; compare with the step's next start if a second notice matters."""
     routes = (_task(workflow, flow_key, task_key) or {}).get("route") or []
     ways = {route_end(task_key, i): r for i, r in enumerate(routes) if r["to"] in ENDINGS}
     if ways and task_id is not None:
         found = await ctx.operaton.history_task(task_id)
-        instance = found[0]["processInstanceId"] if found else None
-    if not ways or instance is None:
+        if found and found[0].get("endTime"):
+            instance, since = found[0]["processInstanceId"], time_of(found[0]["endTime"])
+    if not ways or instance is None or since is None:
         return None
     passed = await ctx.operaton.history_activities(instance, "intermediateNoneThrowEvent")
-    return next((ways[a["activityId"]] for a in passed if a["activityId"] in ways), None)
+    return next(
+        (
+            ways[a["activityId"]]
+            for a in passed
+            if a["activityId"] in ways and time_of(a["startTime"]) >= since
+        ),
+        None,
+    )
 
 
 async def emit(
@@ -313,13 +325,19 @@ async def record_commit(
             ends = approvals.ends_step(step, task_def_key, seen, submission_id)
     found = effects(workflow, flow_key, task_def_key, outcome, ends, route)
     stage = tasks.stage_of(workflow, task_def_key)
+    only_stage = (
+        approvals.rejects_stage(workflow, task_def_key, outcome)
+        if route is None
+        else route["to"] == "@reject_stage"
+    )
     where: dict[str, Any] = {
         "task_id": task_id,
         "task_key": task_def_key,
         "stage": stage["key"] if stage else None,
         # a route's rule decided, not the sender, so they are told too (nobody is of their own act)
         "actor": actor if route is None else None,
-        "payload": {"outcome": outcome},
+        # issue 552: the case goes on, so its people are told which stage it was
+        "payload": {"outcome": outcome} | ({"only_stage": True} if only_stage else {}),
         "at": at,
     }
     kinds = list(found.kinds)

@@ -1659,8 +1659,18 @@ async def step_rejection(
     activities: list[Json],
 ) -> list[Event]:
     """`trigger_rejection` for what rejected the case at a step with nobody deciding it: the step's
-    own trigger (issue 548) or one of its routes (issue 495), whose label is why. Its stage ran, and
+    own trigger (issue 548) or one of its routes (issue 495), whose label is why; and for each route
+    that rejected its stage only (issue 552), whatever the case then did. Its stage ran, and
     its process passed the step's `<step>__unmet` or `<step>__ends_<n>`."""
+    out: list[Event] = []
+    for s in flow["stages"]:  # issue 552: a route that rejects its stage only
+        ways = {
+            route_end(t["id"], i): (t, r["label"])
+            for t in tasks_in(stage_steps(s))
+            for i, r in enumerate(t.get("route") or [])
+            if r["to"] == "@reject_stage"
+        }
+        out += await _passed(ctx, s["key"], ways, activities)
     ending, _, key = str(variables.get("case_status") or "").partition(":")
     _, steps = waiting(workflow, flow["key"]).get(key, ({}, []))
     how = {
@@ -1673,26 +1683,32 @@ async def step_rejection(
         for i, r in enumerate(t.get("route") or []):
             if r["to"] == "@reject":
                 how[route_end(t["id"], i)] = t, r["label"]
-    if ending not in ("rejected", "rejecting") or not how:
-        return []
-    runs = [a for a in activities if a.get("activityId") == f"call_{key}"]
+    if ending in ("rejected", "rejecting"):
+        out += (await _passed(ctx, key, how, activities))[:1]
+    return out
+
+
+async def _passed(
+    ctx: ClientContext, stage: str, how: Mapping[str, Any], activities: list[Json]
+) -> list[Event]:
+    """A `rejected` event for each of the events `how` (its step and why) the stage's last run
+    passed; nothing is read when there is none to look for."""
+    runs = [a for a in activities if a.get("activityId") == f"call_{stage}"]
     run = runs[-1].get("calledProcessInstanceId") if runs else None
-    if not run:
+    if not run or not how:
         return []
-    for a in await ctx.operaton.history_activities(str(run), "intermediateNoneThrowEvent"):
-        if (by := how.get(str(a["activityId"]))) and a.get("endTime") and not a.get("canceled"):
-            t, reason = by
-            return [
-                Event(
-                    "rejected",
-                    time_of(a["endTime"]),
-                    stage=key,
-                    task=t["id"],
-                    task_name=t.get("name"),
-                    reason=reason,
-                )
-            ]
-    return []
+    return [
+        Event(
+            "rejected",
+            time_of(a["endTime"]),
+            stage=stage,
+            task=how[key][0]["id"],
+            task_name=how[key][0].get("name"),
+            reason=how[key][1],
+        )
+        for a in await ctx.operaton.history_activities(str(run), "intermediateNoneThrowEvent")
+        if (key := str(a["activityId"])) in how and a.get("endTime") and not a.get("canceled")
+    ]
 
 
 def events(
@@ -2684,7 +2700,7 @@ async def get_case(
                     reason=d.comment,
                 )
                 for d in decisions
-                if approvals.rejects_case(
+                if approvals.rejects(
                     decided_on.get(d.release_version, workflow), d.task_def_key, d.outcome
                 )
             ]

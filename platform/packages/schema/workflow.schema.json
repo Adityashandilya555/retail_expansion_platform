@@ -230,6 +230,22 @@
           "default": "reject_case",
           "description": "What a reject does (#216): `reject_case` (issue 552; the default since v8, `close_case`\nbefore) ends the whole case as rejected; `close_case` ends it as closed, a neutral stop;\n`end_stage` ends this stage with the result `rejected` (later stages decide with `run_if`);\n`{to: <task>}` sends it back to a task of the stage."
         },
+        "others": {
+          "anyOf": [
+            {
+              "enum": [
+                "stop",
+                "finish"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "With `on_reject: end_stage`: what happens to the stage's other open steps."
+        },
         "if_reopened": {
           "default": "re_approve",
           "description": "What happens to an approval already given when a repair reopens the step, or an earlier one\nit follows (issue 550): `re_approve` asks for it again; `keep` lets it stand. A repair of the\nwhole stage always asks again.",
@@ -1047,6 +1063,22 @@
           ],
           "default": null,
           "description": "`outcome`: the id of one of the task's `outcomes`."
+        },
+        "others": {
+          "anyOf": [
+            {
+              "enum": [
+                "stop",
+                "finish"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "With `end_stage`: what happens to the stage's other open steps."
         },
         "reason": {
           "anyOf": [
@@ -5229,16 +5261,32 @@
             }
           ],
           "default": null,
-          "description": "A task id in the same stage, `@reject` (reject the case, issue 552), `@close` (close it) or\n`@end`; default: next step."
+          "description": "A task id in the same stage, `@reject` (reject the case, issue 552), `@close` (close it),\n`@reject_stage` (end the stage with the result `rejected`, as an approval's `end_stage`) or\n`@end` (end it as completed; not from a parallel lane); default: next step."
+        },
+        "others": {
+          "anyOf": [
+            {
+              "enum": [
+                "stop",
+                "finish"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "With `@reject_stage`: what happens to the stage's other open steps."
         },
         "comment_required": {
           "default": false,
-          "description": "`@reject` always needs a comment: it is why the case was rejected.",
+          "description": "`@reject` and `@reject_stage` always need a comment: it is why.",
           "type": "boolean"
         },
         "reject_reasons": {
           "default": [],
-          "description": "With `@reject`: reasons to pick one of, as an approval's; none: just the comment.",
+          "description": "With `@reject` or `@reject_stage`: reasons to pick one of, as an approval's; none: just the\ncomment.",
           "items": {
             "$ref": "#/$defs/Option"
           },
@@ -6460,8 +6508,24 @@
           ]
         },
         "to": {
-          "description": "A task id in the same stage, or an ending as a button's (issue 495): `@reject`, `@close` or\n`@end`.",
+          "description": "A task id in the same stage, or an ending as a button's (issue 495): `@reject`, `@close`,\n`@reject_stage` or `@end`.",
           "type": "string"
+        },
+        "others": {
+          "anyOf": [
+            {
+              "enum": [
+                "stop",
+                "finish"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "With `@reject_stage`: what happens to the stage's other open steps."
         },
         "label": {
           "description": "With `@reject` it is why the case was rejected, as its people read it: nobody is asked.",
@@ -7486,7 +7550,7 @@
     },
     "StageRule": {
       "additionalProperties": false,
-      "description": "A stage's result (issue 216): `completed`, `rejected` (an approval with `on_reject:\nend_stage`, or a watch with `end_stage`, issue 392) or `skipped` (its `run_if` didn't hold).\nOnly a later stage's `run_if` reads it.",
+      "description": "A stage's result (issue 216): `completed`, `rejected` (an approval with `on_reject:\nend_stage`, a deadline or a watch with `end_stage`, or a button or route to `@reject_stage`) or\n`skipped` (its `run_if` didn't hold).\nOnly a later stage's `run_if` reads it.",
       "properties": {
         "stage": {
           "type": "string"
@@ -8774,7 +8838,7 @@
             }
           ],
           "default": null,
-          "description": "A step that opens at once beside the stage's own (its stage waits for it too, unless\nits `holds_stage` is false). A stage's\nwatch only; its outcomes and routes stay within it (no `to` a task, no `@end`)."
+          "description": "A step that opens at once beside the stage's own (its stage waits for it too, unless\nits `holds_stage` is false). A stage's\nwatch only; its outcomes and routes stay within it (no `to` a task, no `@end` or\n`@reject_stage`)."
         },
         "notify": {
           "anyOf": [
@@ -8816,6 +8880,22 @@
           ],
           "default": null,
           "description": "Exit criterion (#392): end the stage with the result `rejected`, as a reject with\n`end_stage` does (later stages decide with `run_if`). A stage's watch only; it fires once."
+        },
+        "others": {
+          "anyOf": [
+            {
+              "enum": [
+                "stop",
+                "finish"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "With `end_stage`: what happens to the stage's open steps."
         }
       },
       "title": "WatchThen",

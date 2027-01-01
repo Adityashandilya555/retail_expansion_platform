@@ -6,6 +6,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from itertools import combinations, product
 from typing import Any
 
@@ -17,6 +18,7 @@ from zm_schema.models import (
     Flow,
     IntegrationStep,
     OpensStage,
+    OthersAtEnd,
     Parallel,
     Stage,
     StepRef,
@@ -28,7 +30,7 @@ from zm_schema.models import (
     WorkflowV1,
     after_key,
 )
-from zm_schema.semantics import Place, comes_after, stage_items, watch_steps
+from zm_schema.semantics import Place, comes_after, ends_stage, stage_items, watch_steps
 
 Step = tuple[Any, str, Place]
 """A step, its path and where it sits in its stage."""
@@ -295,3 +297,65 @@ def shared_fields(doc: WorkflowV1) -> list[Error]:
 
 def _early(flow: Flow) -> set[str]:
     return {r.opens.stage for r in flow.start_rules if isinstance(r.opens, OpensStage)}
+
+
+@dataclass(frozen=True)
+class Ender:
+    """What ends its stage as rejected while other steps of it may be open (issue 552)."""
+
+    at: str
+    """Where its `others` goes, within the stage."""
+    step: str | None
+    """The step that ends it; None: a watch."""
+    name: str
+    who: str
+    """The others, by team: "Finance ('Budget')"."""
+    others: OthersAtEnd | None
+
+    @property
+    def words(self) -> dict[OthersAtEnd | None, str]:
+        stop = f"The open steps of {self.who} are cancelled."
+        finish = f"{self.who} finish their open steps, and the stage then ends as rejected."
+        return {None: stop, "stop": stop, "finish": finish}
+
+
+def stage_enders(doc: WorkflowV1, st: Stage, broadcasts: Sequence[Broadcast] = ()) -> list[Ender]:
+    """Every way a step or a watch of `st` ends it while others may be open; `broadcasts`, those of
+    its flow, whose steps may be too."""
+    sent = [(b.step, "", Place(())) for b in broadcasts if st.key in b.stages]
+    items, pairs = _Pairs(doc).stage(st, "", sent)
+    open_with: dict[int, list[Any]] = {}
+    for (a, _, _), (b, _, _) in pairs:
+        open_with.setdefault(id(a), []).append(b)
+        open_with.setdefault(id(b), []).append(a)
+    departments = {d.key: d.name for d in doc.org.departments}
+    roles = {r.key: r.name for r in doc.org.roles}
+
+    def who(steps: Sequence[Any]) -> str:
+        teams: dict[str, list[str]] = {}
+        for x in steps:
+            if not isinstance(x, Task) or _side(x):  # nobody does it, or it goes on whatever ends
+                continue
+            by = x.performer
+            team = departments.get(getattr(by, "department", None) or "")
+            team = team or roles.get(getattr(by, "role", None) or "") or "whoever does"
+            named = teams.setdefault(team, [])
+            if f"'{x.name}'" not in named:
+                named.append(f"'{x.name}'")
+        return " and ".join(f"{t} ({', '.join(names)})" for t, names in teams.items())
+
+    found = []
+    for item, path, _ in items:
+        others = who(open_with.get(id(item), [])) if isinstance(item, Task) else ""
+        if others:
+            found += [
+                Ender(join(path, at), item.id, item.name, others, says)
+                for at, says, ends in ends_stage(item)
+                if ends
+            ]
+    busy = who([x for x, _, _ in items])  # a watch is no step: whatever is open is beside it
+    for i, w in enumerate(st.watch):
+        if w.then.end_stage and busy:
+            at = join("watch", i, "then.others")
+            found.append(Ender(at, None, f"watch {w.key}", busy, w.then.others))
+    return found

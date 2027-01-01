@@ -1481,11 +1481,18 @@ class OutcomeIn(_Args):
     label: str
     to: str | None = None
     """A task of the same stage, `@reject` (rejects the case: "Failed", "Reject"), `@close` (ends
-    it as closed, a neutral stop: "Drop", "Archive") or `@end`; null = the next step."""
+    it as closed, a neutral stop: "Drop", "Archive"), `@reject_stage` (ends only this stage, as
+    rejected: later stages decide with their run_if) or `@end` (ends the stage as completed; not
+    from a lane); null = the next step."""
     comment_required: bool
-    """`@reject` asks for a comment always."""
+    """`@reject` and `@reject_stage` ask for a comment always."""
     reject_reasons: list[ReasonIn] = []
-    """With `@reject`: reasons to pick one of; [] = just the comment."""
+    """With `@reject` or `@reject_stage`: reasons to pick one of; [] = just the comment."""
+    others: Literal["stop", "finish"] | None = None
+    """With `@reject_stage`, where other steps of the stage may be open at the same time: `stop`
+    cancels them, `finish` lets them finish first (their approvals too; no new step opens), and
+    the stage then ends as rejected. Ask the owner, naming those teams; null = not asked
+    (they stop)."""
 
 
 class Outcomes(_Edit):
@@ -1507,7 +1514,8 @@ class RouteIn(_Args):
     """The rule, as a task's skip_if; it may also read the fields of the task's own form."""
     to: str
     """A task of the same stage, or an ending as a button's: `@reject` (rejects the case), `@close`
-    (ends it as closed) or `@end` (ends the stage)."""
+    (ends it as closed), `@reject_stage` (ends only this stage, as rejected) or `@end` (ends it as
+    completed; not from a lane)."""
     label: str
     """With `@reject` it is the reason the case's people read: "Score below 30"."""
     outcome: str | None = None
@@ -1515,6 +1523,11 @@ class RouteIn(_Args):
     once that button is chosen. Null on a task without buttons."""
     sets_status: str | None = None
     """With `@reject` or `@close`: a key of the flow's statuses the case then shows, or null."""
+    others: Literal["stop", "finish"] | None = None
+    """With `@reject_stage`, where other steps of the stage may be open at the same time: `stop`
+    cancels them, `finish` lets them finish first (their approvals too; no new step opens), and
+    the stage then ends as rejected. Ask the owner, naming those teams; null = not asked
+    (they stop)."""
 
 
 class Routes(_Edit):
@@ -1605,6 +1618,11 @@ class ApprovalChain(_Edit):
     this stage, as rejected: later stages decide with their run_if, so a vendor rejected at KYC
     doesn't stop the site work) or a task id of the same stage (sends it back there to rework).
     Needs allow_reject unless `reject_case` or `close_case`."""
+    others: Literal["stop", "finish"] | None = None
+    """With `end_stage`, where other steps of the stage may be open at the same time: `stop`
+    cancels them, `finish` lets them finish first (their approvals too; no new step opens), and
+    the stage then ends as rejected. Ask the owner, naming those teams; null = not asked
+    (what the task has stays)."""
     if_all_barred: dict[str, Any] | Literal["allow_with_reason", "wait"] | None = None
     """Nobody approves work they submitted, nor two steps of one chain. When that leaves nobody
     (the level's only person did the work): `{"department", "level"}` or `{"role": <org role key>}`
@@ -1641,7 +1659,8 @@ class SlaIn(_Edit):
     `{department, level}` or "holders_manager" (`add` or `notify` only). Ask the owner who.
     Several run in order, each at its own time, all
     before `on_breach`: the one thing that ends the step, `{after | before, from, do, reason,
-    sets_status}`. Its `do`: `reject_case`, `close_case` or `end_stage`; on a task also
+    sets_status}`. Its `do`: `reject_case`, `close_case` or `end_stage` (with `others`: `stop` or
+    `finish`, for the stage's other open steps, as set_outcomes has it); on a task also
     `send_back` (with `to`, an earlier step of the stage) or `outcome` (with `outcome`, the id
     of a button to press); on an approval also `approve`, `reject` or `send_back`. `reason`
     shows in the case's history, `sets_status` is a key of the flow's statuses. `count`:
@@ -2003,8 +2022,13 @@ class NewWatch(_Edit):
     ends: Literal["case", "stage"] | None = None
     """Exit criterion (#392): `case` closes the case as a reject with close_case does (cleanup
     of finished stages included); `stage` ends the stage with the result `rejected` (later
-    stages decide with run_if). The stage's other open steps are cancelled. A stage's watch
-    only, once per case; null when it does something else."""
+    stages decide with run_if). A stage's watch only, once per case; null when it does something
+    else."""
+    others: Literal["stop", "finish"] | None = None
+    """With `ends: stage`, where other steps of the stage may be open at the same time: `stop`
+    cancels them, `finish` lets them finish first (their approvals too; no new step opens), and
+    the stage then ends as rejected. Ask the owner, naming those teams; null = not asked
+    (they stop)."""
     repeat: bool = False
     """False: once per case. True: each time a write leaves the rule holding (one field only)."""
 
@@ -2023,6 +2047,9 @@ class WatchChanges(_Edit):
     """Replaces what it does with these notices; null keeps it."""
     ends: Literal["case", "stage"] | None = None
     """Replaces what it does: close the case or end the stage (#392); null keeps it."""
+    others: Literal["stop", "finish"] | None = None
+    """What an end of the stage does to its other open steps, as add_watch has it; null keeps
+    it."""
     repeat: bool | None = None
     """Null keeps it."""
 
@@ -3957,18 +3984,26 @@ def _watch(doc: Doc, a: WatchChanges | WatchRef) -> tuple[str, Doc]:
 
 
 def _then(
-    add_step: NewTask | None, notify: list[dict[str, Any]] | None, ends: str | None = None
+    add_step: NewTask | None,
+    notify: list[dict[str, Any]] | None,
+    ends: str | None = None,
+    others: str | None = None,
 ) -> Doc:
     if sum(x is not None for x in (add_step, notify, ends)) != 1:
         raise UnprocessableContent("A watch does one thing: give add_step, notify or ends")
     if ends is not None:
-        return {"close_case": True} if ends == "case" else {"end_stage": True}
+        then: Doc = {"close_case": True} if ends == "case" else {"end_stage": True}
+        return then | ({"others": others} if others else {})
     return {"add_step": _new([add_step])[0]} if add_step else {"notify": notify}
 
 
 def add_watch(doc: Doc, a: NewWatch) -> Patch:
     at = _watches(doc, a.flow, a.stage)
-    watch = {"key": a.key, "when": _rule(a.when), "then": _then(a.add_step, a.notify, a.ends)}
+    watch = {
+        "key": a.key,
+        "when": _rule(a.when),
+        "then": _then(a.add_step, a.notify, a.ends, a.others),
+    }
     watch |= {"repeat": True} if a.repeat else {}
     if "watch" in JsonPointer(at).resolve(doc):
         return [{"op": "add", "path": f"{at}/watch/-", "value": watch}]
@@ -3981,7 +4016,10 @@ def update_watch(doc: Doc, a: WatchChanges) -> Patch:
     if a.when is not None:
         new["when"] = _rule(a.when)
     if a.add_step is not None or a.notify is not None or a.ends is not None:
-        new["then"] = _then(a.add_step, a.notify, a.ends)
+        kept = watch["then"].get("others") if a.ends == "stage" else None
+        new["then"] = _then(a.add_step, a.notify, a.ends, a.others or kept)
+    elif a.others is not None:  # issue 552
+        new["then"] = {**watch["then"], "others": a.others}
     if a.repeat is not None:
         new.pop("repeat", None)
         new |= {"repeat": True} if a.repeat else {}
@@ -4292,6 +4330,7 @@ def set_routes(doc: Doc, a: Routes) -> Patch:
         {"when": _rule(r.when), "to": r.to, "label": r.label}
         | ({"outcome": r.outcome} if r.outcome is not None else {})
         | ({"sets_status": r.sets_status} if r.sets_status is not None else {})
+        | ({"others": r.others} if r.others is not None else {})
         for r in a.routes
     ]
     return _set(at, task, {"route": routes})
@@ -4390,6 +4429,7 @@ def set_approval_chain(doc: Doc, a: ApprovalChain) -> Patch:
     if a.chain:
         old = task.get("approval") or {}
         rest = {"task_id", "send_back_to", "reject_reasons", "on_reject", "if_all_barred"}
+        rest.add("others")
         value = a.model_dump(exclude=rest)
         value["chain"] = [_chain_step(c) for c in a.chain]
         chain = old.get("chain") or []
@@ -4422,6 +4462,9 @@ def set_approval_chain(doc: Doc, a: ApprovalChain) -> Patch:
         # written always, as `allow_self`: left out, it means `close_case` before schema v8
         ends = a.on_reject in ("reject_case", "close_case", "end_stage")
         value["on_reject"] = a.on_reject if ends else {"to": a.on_reject}
+        others = a.others or (old.get("others") if a.on_reject == "end_stage" else None)
+        if others:  # issue 552: replacing the chain keeps it
+            value["others"] = others
         return [{"op": "add", "path": f"{at}/approval", "value": value}]
     return [{"op": "remove", "path": f"{at}/approval"}] if "approval" in task else []
 
@@ -4576,6 +4619,7 @@ def sla_words(doc: Doc, a: SlaIn) -> str:
     if (late := sla.on_breach) is not None:
         what = f" '{late.outcome}'" if late.outcome else f" to {late.to}" if late.to else ""
         why = f" ({late.reason})" if late.reason else ""
+        why += " (the others finish first)" if late.others == "finish" else ""
         said.append(f"{_BREACH[late.do]}{what} {when(late)}{why}")
     said += [f"no {name}" for k, name in _PARTS.items() if k in a.sla and not a.sla[k]]
     return "; ".join(said)

@@ -659,7 +659,8 @@ StageResult = Literal["completed", "rejected", "skipped"]
 
 class StageRule(_Model):
     """A stage's result (issue 216): `completed`, `rejected` (an approval with `on_reject:
-    end_stage`, or a watch with `end_stage`, issue 392) or `skipped` (its `run_if` didn't hold).
+    end_stage`, a deadline or a watch with `end_stage`, or a button or route to `@reject_stage`) or
+    `skipped` (its `run_if` didn't hold).
     Only a later stage's `run_if` reads it."""
 
     model_config = ConfigDict(extra="forbid", use_attribute_docstrings=True, populate_by_name=True)
@@ -840,22 +841,33 @@ class Option(_Model):
     label: Text
 
 
+OthersAtEnd = Literal["stop", "finish"]
+"""What a step that ends its stage as rejected does to the stage's other open steps (issue 552).
+`stop`: they are cancelled. `finish`: they are done first, their approvals too, no new step opens,
+and the stage then ends as rejected. Unset: `stop`, and the setup session asks for it where steps
+run at once."""
+
+
 class Outcome(_Model):
     id: Id
     label: Text
     to: str | None = None
-    """A task id in the same stage, `@reject` (reject the case, issue 552), `@close` (close it) or
-    `@end`; default: next step."""
+    """A task id in the same stage, `@reject` (reject the case, issue 552), `@close` (close it),
+    `@reject_stage` (end the stage with the result `rejected`, as an approval's `end_stage`) or
+    `@end` (end it as completed; not from a parallel lane); default: next step."""
+    others: OthersAtEnd | None = None
+    """With `@reject_stage`: what happens to the stage's other open steps."""
     comment_required: bool = False
-    """`@reject` always needs a comment: it is why the case was rejected."""
+    """`@reject` and `@reject_stage` always need a comment: it is why."""
     reject_reasons: list[Option] = []
-    """With `@reject`: reasons to pick one of, as an approval's; none: just the comment."""
+    """With `@reject` or `@reject_stage`: reasons to pick one of, as an approval's; none: just the
+    comment."""
     sets_status: Id | None = None
     """A key of the flow's `statuses`: choosing this outcome sets it (wins over the task's)."""
 
     @property
     def needs_comment(self) -> bool:
-        return self.comment_required or self.to == "@reject"
+        return self.comment_required or self.to in ("@reject", "@reject_stage")
 
 
 # ── SLAs (#219) ─────────────────────────────────────────────────────────────
@@ -995,6 +1007,8 @@ class Breach(_SlaTime):
     """A task's `send_back`: the earlier task of the stage it goes back to, past its skip rule."""
     outcome: Id | None = None
     """`outcome`: the id of one of the task's `outcomes`."""
+    others: OthersAtEnd | None = None
+    """With `end_stage`: what happens to the stage's other open steps."""
     reason: Text | None = None
     """Why, as the case's header and history show it, e.g. "No reply in 30 days"."""
     sets_status: Id | None = None
@@ -1178,6 +1192,8 @@ class Approval(_Model):
     before) ends the whole case as rejected; `close_case` ends it as closed, a neutral stop;
     `end_stage` ends this stage with the result `rejected` (later stages decide with `run_if`);
     `{to: <task>}` sends it back to a task of the stage."""
+    others: OthersAtEnd | None = None
+    """With `on_reject: end_stage`: what happens to the stage's other open steps."""
     if_reopened: Literal["re_approve", "keep"] = "re_approve"
     """What happens to an approval already given when a repair reopens the step, or an earlier one
     it follows (issue 550): `re_approve` asks for it again; `keep` lets it stand. A repair of the
@@ -1194,8 +1210,10 @@ class Approval(_Model):
 class Route(_Model):
     when: Rule
     to: str
-    """A task id in the same stage, or an ending as a button's (issue 495): `@reject`, `@close` or
-    `@end`."""
+    """A task id in the same stage, or an ending as a button's (issue 495): `@reject`, `@close`,
+    `@reject_stage` or `@end`."""
+    others: OthersAtEnd | None = None
+    """With `@reject_stage`: what happens to the stage's other open steps."""
     label: Text
     """With `@reject` it is why the case was rejected, as its people read it: nobody is asked."""
     outcome: Id | None = None
@@ -1572,7 +1590,8 @@ class WatchThen(_Model):
     add_step: Task | None = None
     """A step that opens at once beside the stage's own (its stage waits for it too, unless
     its `holds_stage` is false). A stage's
-    watch only; its outcomes and routes stay within it (no `to` a task, no `@end`)."""
+    watch only; its outcomes and routes stay within it (no `to` a task, no `@end` or
+    `@reject_stage`)."""
     notify: list[WatchNotice] | None = Field(default=None, min_length=1)
     close_case: Literal[True] | None = None
     """Exit criterion (#392): close the case as `closed:<stage>`, as a reject with `close_case`
@@ -1580,6 +1599,8 @@ class WatchThen(_Model):
     end_stage: Literal[True] | None = None
     """Exit criterion (#392): end the stage with the result `rejected`, as a reject with
     `end_stage` does (later stages decide with `run_if`). A stage's watch only; it fires once."""
+    others: OthersAtEnd | None = None
+    """With `end_stage`: what happens to the stage's open steps."""
 
     @model_validator(mode="after")
     def _one(self) -> "WatchThen":
@@ -1588,6 +1609,8 @@ class WatchThen(_Model):
             raise ValueError(
                 "a watch does exactly one thing: add_step, notify, close_case or end_stage"
             )
+        if self.others is not None and self.end_stage is None:
+            raise ValueError("`others` goes with `end_stage` only")
         return self
 
     @property

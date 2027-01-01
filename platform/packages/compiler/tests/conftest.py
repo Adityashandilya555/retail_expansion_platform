@@ -418,3 +418,50 @@ def decided(
         {"id": "finance_check", "name": "Finance check", "performer": who},
     ]
     return out
+
+
+def four_teams(how: str = "approval", others: str | None = None) -> dict[str, Any]:
+    """Issue 552: after BD, four teams work at once in Check: Legal, whose step ends the stage as
+    rejected (`how`: its approval's reject, a button, a route or a missed deadline); Finance, a
+    budget with an approval and then a PO; Projects and IT. Handover follows Check however it
+    ended. `others`: what a rejection does to the other teams."""
+    data = copy.deepcopy(TWO_STAGE)
+    data["schema_version"] = 9
+    legal1, legal2 = ({"department": "legal", "level": n} for n in (1, 2))
+    data["fields"] |= {
+        "budget": {"type": "number", "label": "Budget"},
+        "score": {"type": "number", "label": "Score"},
+    }
+    for key in ("budget", "score"):
+        row = {"key": key, "title": key.title(), "rows": [[{"field": key}]]}
+        data["forms"][key] = {"sections": [row]}
+    says = {} if others is None else {"others": others}
+
+    def step(key: str, **more: Any) -> dict[str, Any]:
+        name = key.replace("_", " ").capitalize()
+        return {"id": key, "name": name, "performer": legal1, **more}
+
+    def approved(**more: Any) -> dict[str, Any]:
+        return {"chain": [{"approver": legal2}], "allow_self": True, **more}
+
+    no = {"id": "no", "label": "No", "to": "@reject_stage", **says}
+    low = {"when": {"field": "score", "op": "lt", "value": 30}, "to": "@reject_stage"}
+    late = {"after": "P1D", "from": "due", "do": "end_stage", **says}
+    ways: dict[str, dict[str, Any]] = {
+        "approval": {"approval": approved(on_reject="end_stage", **says)},
+        "button": {"outcomes": [{"id": "yes", "label": "Yes"}, no]},
+        "route": {"form": "score", "route": [{**low, "label": "Score below 30", **says}]},
+        "deadline": {"sla": {"due": "P2D", "on_breach": late}},
+    }
+    bd, legal = data["flows"][0]["stages"]
+    lanes = [
+        [step("legal_check", **ways[how]), step("legal_sign")],
+        [step("fin_budget", form="budget", approval=approved()), step("fin_po")],
+        [step("projects")],
+        [step("it")],
+    ]
+    check = {**legal, "key": "check", "name": "Check", "tasks": [{"key": "teams", "lanes": lanes}]}
+    after = {**legal, "key": "handover", "name": "Handover", "tasks": [step("hand_over")]}
+    after["after"] = [{"stage": "check", "needs": "ended"}]
+    data["flows"][0]["stages"] = [bd, check, after]
+    return data

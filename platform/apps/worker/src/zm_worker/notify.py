@@ -580,7 +580,7 @@ async def _breached(ctx: ClientContext, now: datetime, out: Counter[str]) -> Non
         route = None
         if do == "outcome":  # issue 495: the button's routes were tried, and one may end the case
             route = await notifications.route_that_ended(
-                ctx, workflow, flow, key, instance=a["processInstanceId"]
+                ctx, workflow, flow, key, instance=a["processInstanceId"], since=at
             )
         pressed = notifications.effects(
             workflow, flow, key, outcome if do == "outcome" else None, route=route
@@ -850,7 +850,9 @@ def title(
     return {
         "task_assigned": f"New task: {name} ({code})",
         "approved": f"{code} was approved",
-        "rejected": f"{code} was rejected",
+        "rejected": f"{code}: {stage} was rejected"
+        if (event["payload"] or {}).get("only_stage")
+        else f"{code} was rejected",
         "sent_back": f"{code} was sent back",
         "stage_started": f"{code}: {stage} started",
         "stage_completed": f"{code}: {stage} completed",

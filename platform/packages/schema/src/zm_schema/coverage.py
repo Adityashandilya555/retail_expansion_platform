@@ -16,8 +16,9 @@ from typing import Any, Literal, Protocol
 
 from pydantic import ValidationError
 
+from zm_schema.at_once import stage_enders
 from zm_schema.errors import join
-from zm_schema.models import FieldDef, RuleCell, WorkflowV1
+from zm_schema.models import FieldDef, Flow, RuleCell, Stage, WorkflowV1
 from zm_schema.paths import paths
 from zm_schema.rules import CELL_OPS, _cell_problem
 from zm_schema.semantics import filled_before
@@ -84,6 +85,7 @@ RULES: dict[str, Rule] = {
     "list_sources": Rule(3, "Lists that don't exist", "publish"),
     "approver_holder": Rule(4, "Approvals that may reach nobody", "publish"),
     "condition_matrix": Rule(4, "Conditions a rule table should hold"),
+    "stage_end_others": Rule(4, "What a stage's end does to the teams still working in it"),
     "flow_exits": Rule(4, "Flows whose cases nobody can withdraw or close"),
     "repair_by": Rule(4, "Flows only platform owners can repair"),
     "policy_reach": Rule(4, "Roles that take over steps of cases they can't see"),
@@ -215,6 +217,7 @@ def coverage(doc: WorkflowV1 | Doc, proved: Collection[str] | None = None) -> li
         *_home_hero(doc),
         *_central_objects(doc),
         *_flow_statuses(doc),
+        *_stage_end_others(doc),
         *_flow_exits(doc),
         *_repair_by(doc),
         *_policy_reach(doc),
@@ -496,6 +499,44 @@ def _repair_by(doc: Doc) -> Iterator[Gap]:
                 " in repair_by if someone should",
                 "set_flow_policy",
             )
+
+
+def _stage_end_others(doc: Doc) -> Iterator[Gap]:
+    """`stage_end_others` (issue 552): a step ends its stage as rejected while other teams may be
+    working in it, and nobody has said whether they stop or finish."""
+    try:
+        wf = WorkflowV1.model_validate(doc, context={"structural_only": True})
+        holders = [*(("flows", i, f) for i, f in enumerate(wf.flows)),
+                   *(("subflows", k, s) for k, s in wf.subflows.items())]  # fmt: skip
+        found = [
+            (join(top, key, "stages", si, x.at), x)
+            for top, key, flow in holders
+            for si, st in enumerate(flow.stages)
+            if isinstance(st, Stage)
+            for x in stage_enders(wf, st, flow.broadcasts if isinstance(flow, Flow) else ())
+            if x.others is None
+        ]
+    except (ValueError, TypeError, KeyError, AttributeError, IndexError, RecursionError):
+        return  # validation says what is wrong with it
+    for path, x in found:
+        tool = next((t for part, t in _ENDER_TOOLS.items() if part in path), "set_outcomes")
+        yield Gap(
+            "stage_end_others",
+            "warning",
+            path,
+            f"'{x.name}' can end its stage while {x.who} may still be working: ask the owner"
+            " whether the others stop at once (`stop`, what happens now) or finish their open"
+            " steps first (`finish`), and set `others`",
+            tool,
+        )
+
+
+_ENDER_TOOLS = {
+    "watch[": "update_watch",
+    "on_breach": "set_sla",
+    "approval.": "set_approval_chain",
+    "route[": "set_routes",
+}
 
 
 def _policy_reach(doc: Doc) -> Iterator[Gap]:

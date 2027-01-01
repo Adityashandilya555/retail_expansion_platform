@@ -10837,7 +10837,8 @@ export interface components {
              * State
              * @description `closed`: the case was closed in this stage, or the close cancelled it while it ran.
              *     `skipped`: a repair skipped it, or its run_if didn't hold. `rejected`: an approval rejected
-             *     it and ended only this stage (`on_reject: end_stage`); the case goes on.
+             *     it and ended only this stage (`on_reject: end_stage`), or a button, a route, a deadline or a
+             *     watch did; the case goes on.
              * @enum {string}
              */
             state: "queued" | "open" | "done" | "closed" | "skipped" | "rejected";
@@ -10861,7 +10862,8 @@ export interface components {
         /**
          * StageRule
          * @description A stage's result (issue 216): `completed`, `rejected` (an approval with `on_reject:
-         *     end_stage`, or a watch with `end_stage`, issue 392) or `skipped` (its `run_if` didn't hold).
+         *     end_stage`, a deadline or a watch with `end_stage`, or a button or route to `@reject_stage`) or
+         *     `skipped` (its `run_if` didn't hold).
          *     Only a later stage's `run_if` reads it.
          */
         StageRule: {

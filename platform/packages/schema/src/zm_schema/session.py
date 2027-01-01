@@ -19,6 +19,7 @@ from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from zm_schema.at_once import stage_enders
 from zm_schema.models import (
     AnyTrigger,
     Approval,
@@ -379,6 +380,12 @@ class _Around:
         self.departments = {d.key: d.name for d in wf.org.departments}
         self.stages = {s.key: s for s in flat_stage_models(wf, flow)}
         sets = _Sets(wf)
+        self.beside = {
+            x.step: x
+            for s in self.stages.values()
+            for x in stage_enders(wf, s, flow.broadcasts)
+            if x.step
+        }
         self.graphs = {k: _Graph(s.tasks, [], sets) for k, s in self.stages.items()}
         self.into: dict[str, dict[Node, list[tuple[Node, Guard | None]]]] = {}
         for key, graph in self.graphs.items():
@@ -467,6 +474,12 @@ class _Around:
             )
             leaving = [f"{b} {self._lands(stage, to)}" for b, to in self._leaving(stage, step)]
             says.append(_fails(step, leaving))
+            if (beside := self.beside.get(step.id)) is not None:  # issue 552
+                ask += (
+                    f" If it ends the stage while {beside.who} may still be working, do the others"
+                    " stop at once, or finish their open steps first?"
+                )
+                says.append(beside.words[beside.others])
             due = step.sla.due if step.sla else None
             deadline = "No deadline." if due is None else "Its deadline stays as the draft has it."
             says.append(deadline)
@@ -531,7 +544,7 @@ class _Around:
         graph = self.graphs[stage.key]
         onward = graph.edges["ms", task.id][0][0]
         found = [(o.label, graph._to(o.to)) for o in task.outcomes if o.to is not None]
-        found += [(r.label, END) for r in task.route if r.to == "@end"]
+        found += [(r.label, END) for r in task.route if r.to in ("@end", "@reject_stage")]
         normal = (CLOSE, onward) if task.approval is None else (CLOSE,)
         return [(f"'{label}'", node) for label, node in found if node not in normal]
 

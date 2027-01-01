@@ -1061,6 +1061,18 @@ def test_a_notice_never_names_a_holder_who_is_a_restricted_fields_value() -> Non
     assert notify.title(wf, case, asked, CFO) == "Help asked: Check (T-001)"
 
 
+def test_a_rejected_stage_is_named_as_the_case_goes_on() -> None:
+    """Issue 552: "T-001 was rejected" is for the whole case."""
+    wf = workflow()
+    first = wf["flows"][0]["stages"][0]
+    event = {"kind": "rejected", "task_key": "check", "payload": {"outcome": "no"}}
+    event["stage"] = first["key"]
+    case = {"code": "T-001", "flow_key": "f"}
+    assert notify.title(wf, case, event) == "T-001 was rejected"
+    event["payload"]["only_stage"] = True
+    assert notify.title(wf, case, event) == f"T-001: {first['name']} was rejected"
+
+
 def test_nor_an_approver_a_restricted_field_decides() -> None:
     wf = workflow()
     wf["fields"]["who"] = {"type": "user", "label": "Who"}
@@ -1277,10 +1289,14 @@ def test_a_deadlines_button_whose_route_ends_the_case_shows_the_routes_status() 
     low = {"when": {"field": "city", "op": "is_set"}, "to": "@reject", "label": "Low"}
     low |= {"outcome": "ok", "sets_status": "lapsed"}
     raw["flows"][0]["stages"][0]["tasks"][0]["route"] = [low]
-    for passed, status in (("check__ends_0", "lapsed"), ("another_event", None)):
+    for passed, at, status in (
+        ("check__ends_0", NOW, "lapsed"),
+        ("check__ends_0", NOW - timedelta(days=1), None),  # issue 552: before it was reopened
+        ("another_event", NOW, None),
+    ):
         db, engine = Db(raw), Engine()
         breached(engine, caught="rejected_s")
-        engine.passed = [{"activityId": passed}]
+        engine.passed = [{"activityId": passed, "startTime": stamp(at)}]
         cycle(db, engine)
         assert db.cases[0].get("status_key") == status
 
