@@ -8,8 +8,10 @@ correction, missing details and handing a step over, which a person does on purp
 case's first values; and a step that changes its own answer, unless it is a for-each's, whose items
 share the field. **No value ever leaves the database**: they are only compared in it."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Any
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict
@@ -72,6 +74,14 @@ class _Sum:
     last_at: datetime
 
 
+def called(workflow: Mapping[str, Any], flow: str, step: str) -> str:
+    """The step's name in its own flow: another's decision may have the same key."""
+    if step == START:
+        return "Start form"
+    own = [f for f in workflow["flows"] if f["key"] == flow]
+    return cases.task_name({**workflow, "flows": own}, step)
+
+
 async def listed(conn: AsyncConnection) -> list[Overwritten]:
     """The live release's names; a step or field it no longer has keeps its key. Whether a step was
     a for-each's is what the release of the time says: a fix since doesn't change what happened."""
@@ -97,18 +107,15 @@ async def listed(conn: AsyncConnection) -> list[Overwritten]:
     model = WorkflowV1.model_validate(upgrade(dict(workflow)), context={"draft": True})
     rules = {f.key: rules_reading(model, f) for f in model.flows}
 
-    def called(step: str) -> str:
-        return "Start form" if step == START else cases.task_name(workflow, step)
-
     return [
         Overwritten(
             flow=flow,
             field=field,
             label=workflow.get("fields", {}).get(field, {}).get("label", field),
             first=first,
-            first_name=called(first),
+            first_name=called(workflow, flow, first),
             then=later,
-            then_name=called(later),
+            then_name=called(workflow, flow, later),
             times=one.times,
             cases=len(one.cases),
             last_at=one.last_at,
