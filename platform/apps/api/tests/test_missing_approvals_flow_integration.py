@@ -158,10 +158,11 @@ def release(s: Site, doc: dict[str, Any], **body: Any) -> int:
 
 def mine(s: Site, user: str, code: str) -> dict[str, str]:
     """The user's open work in the site: step key, or `?` for a missing approval -> task id."""
-    found = as_app(s, lambda ctx: tasks.list_tasks(ctx, s.users[user], case=code))
+    found = s.http.get("/app/tasks", params={"case": code}, headers=s.as_user(user))
+    assert found.status_code == 200, found.text
     return {
-        "?" if t.kind == "missing_approval" else (t.form_key or "").removeprefix("zm:"): t.id
-        for t in found
+        "?" if t["kind"] == "missing_approval" else t["form_key"].removeprefix("zm:"): t["id"]
+        for t in found.json()
     }
 
 
@@ -271,6 +272,50 @@ def test_a_site_waits_at_its_end_when_no_stage_is_named(launch: Site) -> None:
         "boss",
         "Legal agreed by mail",
     )
+
+
+def test_the_approver_finds_opens_and_sends_it_as_any_step(launch: Site) -> None:
+    """The very calls the app makes: My work, the site's page, the step, its two answers."""
+    s = launch
+    s.publish()
+    code = checked(s)
+    release(s, approved(flow_doc(), NEEDED))
+    post(s, "ask", ids=[id_of(code)])
+    me = s.as_user("lara")
+    task = mine(s, "lara", code)["?"]
+    shop = s.http.get(f"/app/cases/{code}", headers=me)
+    assert shop.status_code == 200, shop.text
+    [listed] = shop.json()["tasks"]
+    assert (listed["id"], listed["kind"], listed["can_act"]) == (task, "missing_approval", True)
+    page = s.http.get(f"/app/tasks/{task}", headers=me)
+    assert page.status_code == 200, page.text
+    detail = page.json()
+    assert (detail["editable"], detail["task"]["kind"]) == (True, "missing_approval")
+    assert detail["show"] == {"clean": True}
+    asks = detail["form"]["schema"]["properties"]
+    [answer] = [k for k, p in asks.items() if p.get("x-zm-type") == "outcome"]
+    url, sends = f"/app/tasks/{task}/submit", {"values": {answer: "approve"}, "seen": {}}
+    done = s.http.post(url, json=sends, headers={**me, "Idempotency-Key": uuid.uuid4().hex})
+    assert done.status_code == 200, done.text
+    assert "?" not in mine(s, "lara", code)
+    after = s.http.get(f"/app/cases/{code}", headers=me).json()
+    assert after["tasks"] == []
+    assert "ask" in [e["action"] for e in after["events"]]  # the move, in its activity
+    assert [d["task"] for d in after["history"]][-1:] == [CHECK]
+
+
+def test_the_activity_says_who_refused_it_or_let_it_go_and_why(launch: Site) -> None:
+    s = launch
+    s.publish()
+    code = checked(s)
+    release(s, approved(flow_doc(), NEEDED))
+    post(s, "ask", ids=[id_of(code)])
+    do(s, "lara", "?", code, outcome="refuse", comment="Rent is wrong")
+    post(s, "waive", ids=[id_of(code)], reason="Checked on paper")
+    events = s.http.get(f"/app/cases/{code}", headers=s.as_user("paul")).json()["events"]
+    told = [(e["action"], e["label"], e["reason"]) for e in events if e["kind"] == "details"]
+    name = "Check: Legal L3 approval"
+    assert told == [("refused", name, "Rent is wrong"), ("waived", name, "Checked on paper")]
 
 
 def test_an_approval_with_its_own_form_takes_its_answers(launch: Site) -> None:

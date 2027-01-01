@@ -82,7 +82,7 @@ Status = Literal[
 ]
 HOLDS: tuple[Status, ...] = ("paused", "to_choose", "open", "refused")
 """The states that hold the case at a waiting point."""
-OPENED, DECIDED = "missing_approval_opened", "missing_approval_decided"
+OPENED = "missing_approval_opened"
 FROM_NOW_ON = "Only from now on"
 AGAIN = "10 minutes"
 """How long a request that holds a case waits before the worker reads the case again."""

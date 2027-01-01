@@ -18,6 +18,8 @@ const forms = () => import("../../src/onDemand");
 const EscalateForm = lazy(() => forms().then((m) => ({ default: m.EscalateForm })));
 const ReassignForm = lazy(() => forms().then((m) => ({ default: m.ReassignForm })));
 const EscalationNote = lazy(() => forms().then((m) => ({ default: m.EscalationNote })));
+const MissedApproval = lazy(() => forms().then((m) => ({ default: m.MissedApproval })));
+const WaitsAfter = lazy(() => forms().then((m) => ({ default: m.WaitsAfter })));
 
 type Decision = CaseDetail["history"][number];
 type OpenStep = CaseDetail["open_steps"][number];
@@ -142,7 +144,7 @@ function TaskActions({ detail, beforeMove }: { detail: TaskDetail; beforeMove: (
         </Text>
       )}
       <Group gap="xs">
-        {detail.editable && detail.task.assignee === null && (
+        {detail.editable && detail.task.assignee === null && detail.task.kind !== "missing_approval" && (
           <Button size="compact-sm" variant="default" loading={busy} onClick={() => void run(() => api.POST("/app/tasks/{task_id}/claim", path), "Taken")}>
             Take
           </Button>
@@ -494,6 +496,7 @@ export function CaseTasks({ props, ui, page }: BlockProps) {
                         <Group gap="sm">
                           <Text>{named(t)}</Text>
                           {t.stage && <StatusPill tone="open">{stageName(t.stage)}</StatusPill>}
+                          {t.kind === "missing_approval" && <StatusPill tone="warning">Approval missing</StatusPill>}
                           {!t.can_act && <StatusPill tone="queued">View only</StatusPill>}
                         </Group>
                       </Accordion.Control>
@@ -509,7 +512,10 @@ export function CaseTasks({ props, ui, page }: BlockProps) {
                               )}
                             </Suspense>
                             {/* above the form: its Submit stays the panel's last button */}
-                            <CommentThread code={c.code} taskId={t.id} title="Task comments" />
+                            {t.kind !== "missing_approval" && <CommentThread code={c.code} taskId={t.id} title="Task comments" />}
+                            <Suspense fallback={null}>
+                              {t.kind === "missing_approval" ? <MissedApproval id={t.id} /> : t.can_act && <WaitsAfter code={c.code} stage={t.stage} />}
+                            </Suspense>
                             <TaskForm id={t.id} caseLabel={label} saver={saver} />
                           </Stack>
                         )}

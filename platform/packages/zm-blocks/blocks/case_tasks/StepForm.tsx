@@ -110,7 +110,7 @@ export function StepForm({ detail: t, onSubmit, saverRef, onReload, files, ...fo
             </Button>
           )}
           <Text size="sm" c="dimmed" role="status">
-            {state || saidOf(draft, t.editable, holds)}
+            {state || saidOf(draft, t.editable && t.task.kind !== "missing_approval", holds)}
           </Text>
         </Group>
       )}

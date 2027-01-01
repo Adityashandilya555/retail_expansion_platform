@@ -1,5 +1,5 @@
 // An approval a newer release added (#844), on the client app's own pages in a real browser, desktop and phone: the next
-// team's locked step in My work, the site's page, and the admin's list with both decisions. The API answers from here, so
+// team's locked step in My work, the site's page, the approver's request, and the admin's list with both decisions. The API answers from here, so
 // like the other design checks this needs only the client app's dev server.
 import { expect, test, type Page } from "@playwright/test";
 import { audit, blocking, describe, settle } from "../axe";
@@ -16,7 +16,7 @@ const UI = {
   nav: [{ page: "home", label: "Home", visible_to: ["*"] }],
   pages: [
     { key: "home", layout: "standard", regions: { main: [{ block: "task_inbox", props: { scope: "mine" } }] } },
-    { key: "site", layout: "case", flow: "launch", regions: { header: [{ block: "case_header", props: {} }], overview: [], tasks: [] } },
+    { key: "site", layout: "case", flow: "launch", regions: { header: [{ block: "case_header", props: {} }], overview: [], tasks: [{ block: "case_tasks", props: {} }] } },
   ],
   flows: [
     {
@@ -40,6 +40,27 @@ const request = (n: number, over: object = {}) => ({
   id: `a${n}`, case_code: `MX-000${n}`, business_code: null, flow: "launch", stage: "legal", step: "check_ok", name: NAME, why: "The approval is new", release_version: 5, status: "to_choose",
   asked: ["Legal · L3"], waits_before: ["Fit-out"], since: AT, entries: [], labels: {}, types: {}, units: {}, log: [], owed: null, ...over,
 });
+// what the approver opens: the step's answers to read, and the approval's own two answers
+const MINE = { id: "missing:a1", name: NAME, stage: "legal", assignee: null, can_act: true, can_reassign: false, item: null, can_escalate: false, kind: "missing_approval" };
+const ENTRY = { label: null, by_name: "Ravi", at: AT, values: {}, files: [] };
+const DECIDE = {
+  schema: {
+    type: "object",
+    required: ["ok_outcome"],
+    properties: {
+      ok_outcome: { type: "string", title: "Decision", enum: ["approve", "refuse"], "x-zm-type": "outcome", "x-zm-options": [{ id: "approve", label: "Approve" }, { id: "refuse", label: "Refuse" }] },
+      ok_comment: { type: "string", title: "Comment", "x-zm-type": "textarea" },
+    },
+    "x-zm-show": ["rent"],
+  },
+  layout: [],
+};
+const DETAIL = {
+  task: { id: MINE.id, name: NAME, form_key: "zm:ok", flow: "launch", stage: "legal", case_code: CODE, business_code: null, created: AT, due: null, assignee: null, assignee_name: null, priority: 50, follow_up: null, item: null, kind: "missing_approval", release_version: 5, decision: true, on_hold: false, held: false },
+  case: { id: "c1", code: CODE, flow: "launch", status: "open", release_version: 5, created_at: AT, process_instance_id: "p1" },
+  editable: true, read_only_reason: null, can_release: false, form: DECIDE, show: { rent: 250000 }, show_labels: { rent: "Rent" }, show_types: { rent: "currency" }, show_units: {},
+  prefill: {}, given: {}, approval: null, clashes: [], seen: {}, delegation: null, draft: null, earlier: null, returned: null, saving: false,
+};
 const ANSWERS: Record<string, unknown> = {
   "POST /auth/refresh": { access_token: "t", token_type: "bearer", expires_in: 900 },
   "GET /app/me": ME,
@@ -62,34 +83,37 @@ const ANSWERS: Record<string, unknown> = {
 };
 
 /** The API, from ANSWERS; a list for anything else, as for an empty client. */
-async function answer(page: Page): Promise<{ key: string; body: unknown }[]> {
+async function answer(page: Page, others: Record<string, unknown> = {}): Promise<{ key: string; body: unknown }[]> {
   const sent: { key: string; body: unknown }[] = [];
   await page.route(/^http:\/\/localhost:8000\//, async (route) => {
     const r = route.request();
     const cors = { "access-control-allow-origin": new URL(page.url()).origin, "access-control-allow-credentials": "true", "access-control-allow-headers": "*, authorization, content-type, idempotency-key", "access-control-allow-methods": "*" };
     if (r.method() === "OPTIONS") return route.fulfill({ status: 204, headers: cors });
-    const key = `${r.method()} ${new URL(r.url()).pathname}`;
+    const key = `${r.method()} ${decodeURIComponent(new URL(r.url()).pathname)}`;
     if (r.method() !== "GET") sent.push({ key, body: r.postDataJSON() as unknown });
     const ids = (r.postDataJSON() as { ids?: string[] } | null)?.ids ?? [];
-    return route.fulfill({ status: 200, headers: cors, json: ANSWERS[key] ?? ids.map((id) => ({ id, case_code: null, problem: null })) });
+    return route.fulfill({ status: 200, headers: cors, json: others[key] ?? ANSWERS[key] ?? ids.map((id) => ({ id, case_code: null, problem: null })) });
   });
   return sent;
 }
 
 const wide = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
 
+/** One screen: a picture, no blocking accessibility finding, and no sideways scroll. */
+async function check(page: Page, name: string, picture: string) {
+  await settle(page);
+  await page.screenshot({ path: picture, fullPage: true });
+  expect(describe((await audit(page)).violations.filter(blocking)), name).toEqual([]);
+  expect(await wide(page), `${name}: no sideways scroll`).toBeLessThanOrEqual(0);
+}
+
 for (const [device, viewport] of [["desktop", { width: 1280, height: 900 }], ["phone", { width: 375, height: 812 }]] as const)
-  for (const scheme of ["light", "dark"] as const)
+  for (const scheme of ["light", "dark"] as const) {
     test(`approval missing · ${device} · ${scheme}`, async ({ page }, info) => {
       await page.setViewportSize(viewport);
       await page.emulateMedia({ colorScheme: scheme });
       const sent = await answer(page);
-      const look = async (name: string) => {
-        await settle(page);
-        await page.screenshot({ path: info.outputPath(`approvals-${name}-${device}-${scheme}.png`), fullPage: true });
-        expect(describe((await audit(page)).violations.filter(blocking)), name).toEqual([]);
-        expect(await wide(page), `${name}: no sideways scroll`).toBeLessThanOrEqual(0);
-      };
+      const look = (name: string) => check(page, name, info.outputPath(`approvals-${name}-${device}-${scheme}.png`));
 
       await page.goto("/app");
       const locked = page.getByRole("region", { name: "Waiting for an approval" });
@@ -124,3 +148,26 @@ for (const [device, viewport] of [["desktop", { width: 1280, height: 900 }], ["p
       await page.getByRole("button", { name: "Ask Legal · L3" }).click();
       await expect.poll(() => sent.at(-1)).toEqual({ key: "POST /app/admin/missing-approvals/ask", body: { ids: ["a1", "a3"] } });
     });
+
+    test(`asked for an approval · ${device} · ${scheme}`, async ({ page }, info) => {
+      await page.setViewportSize(viewport);
+      await page.emulateMedia({ colorScheme: scheme });
+      const sent = await answer(page, {
+        "GET /app/tasks": [DETAIL.task],
+        "GET /app/missing-approvals/waiting": [],
+        [`GET /app/cases/${CODE}`]: { ...CASE, tasks: [MINE] },
+        [`GET /app/tasks/${MINE.id}`]: DETAIL,
+        "GET /app/missing-approvals/a1": request(1, { status: "open", entries: [ENTRY] }),
+        [`POST /app/tasks/${MINE.id}/submit`]: { submission_id: "s1", status: "committed", case_id: "c1", release_version: 5, message: null },
+      });
+      await page.goto("/app");
+      await expect(page.getByText("Approval missing").first()).toBeVisible();
+      await check(page, "asked", info.outputPath(`approvals-asked-${device}-${scheme}.png`));
+      await page.getByText(NAME).first().click();
+      await expect(page.getByText("The approval is new. Release v5 asks for it.")).toBeVisible();
+      await expect(page.getByRole("button", { name: "Take" })).toHaveCount(0);
+      await check(page, "decide", info.outputPath(`approvals-decide-${device}-${scheme}.png`));
+      await page.getByRole("button", { name: "Approve" }).click();
+      await expect.poll(() => sent.at(-1)).toMatchObject({ key: `POST /app/tasks/${MINE.id}/submit`, body: { values: { ok_outcome: "approve" } } });
+    });
+  }

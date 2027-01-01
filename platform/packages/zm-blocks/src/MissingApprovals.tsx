@@ -4,7 +4,7 @@
 import { Alert, Group, Paper, Stack, Text, Title } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
-import { dayText, Notice, StatusPill, timeText } from "@zm/ui";
+import { dayText, Notice, timeText } from "@zm/ui";
 import { Lock } from "lucide-react";
 import { useId } from "react";
 import { useBlocksApi } from "./api";
@@ -93,12 +93,9 @@ export function MissedApproval({ id }: { id: string }) {
   const several = found.entries.length > 1;
   return (
     <Stack gap="xs">
-      <Group gap="xs">
-        <StatusPill tone="warning">Approval missing</StatusPill>
-        <Text size="sm">
-          {found.why}. Release v{found.release_version} asks for it.
-        </Text>
-      </Group>
+      <Text size="sm">
+        {found.why}. Release v{found.release_version} asks for it.
+      </Text>
       {found.owed && (
         <Notice tone="warning" title="Details are missing too">
           {found.owed}. You can refuse it meanwhile.

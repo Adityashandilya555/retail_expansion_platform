@@ -99,14 +99,14 @@ test("with nothing waiting My work has no such list, and one flow's inbox leaves
 
 test("the approver's own request stands out in My work", async () => {
   const request = {
-    id: "ma:a1", name: "Agreement check: Legal L3 approval", flow: "store_launch", case_code: "MX-0001", stage: "legal", created: AT, assignee: null, form_key: null,
+    id: "missing:a1", name: "Agreement check: Legal L3 approval", flow: "store_launch", case_code: "MX-0001", stage: "legal", created: AT, assignee: null, form_key: null,
     priority: 50, kind: "missing_approval", decision: true, on_hold: false, release_version: 5, late: 0,
   };
   drawPage(inbox(), { routes: { "GET /app/tasks": () => [request] as never, "GET /app/tasks/taken": () => [] } });
   expect(await screen.findByText("Approval missing")).toBeDefined();
   expect(screen.getByText("Asked by release v5")).toBeDefined();
   await userEvent.setup().click(screen.getByText("Agreement check: Legal L3 approval"));
-  expect(location()).toBe("/app/cases/MX-0001?tab=tasks&task=ma%3Aa1");
+  expect(location()).toBe("/app/cases/MX-0001?tab=tasks&task=missing%3Aa1");
 });
 
 test("whoever works before a stage that will wait hears it before they send", async () => {
@@ -122,7 +122,7 @@ test("whoever works before a stage that will wait hears it before they send", as
 
 test("the approver sees why they are asked, every entry with its answers, and what is still owed", async () => {
   const entry = (label: string, rent: number) => ({ label, need: 1, by_name: "Ravi", at: AT, values: { rent } });
-  draw(<MissedApproval id="ma:a1" />, {
+  draw(<MissedApproval id="missing:a1" />, {
     "GET /app/missing-approvals/a1": () =>
       ({
         id: "a1", case_code: "MX-0001", business_code: null, flow: "store_launch", stage: "legal", step: "check_ok", name: "Agreement check: Legal L3 approval",

@@ -31,6 +31,7 @@ from zm_api import (
     client_setup,
     junk,
     migration,
+    missing_approvals,
     org_moves,
     release_change,
     tasks,
@@ -108,6 +109,8 @@ async def reconcile_all(older_than: float = 120.0) -> dict[str, Counter[str]]:
                         # issue 434: the open release change moves its sites here, one move per
                         # pass, once the running one is recorded
                         out[row.slug] += await release_change.carry_out(ctx)
+                    # issue 844: sites at a waiting point go on once nothing they need is missing
+                    out[row.slug] += await missing_approvals.sweep(ctx)
                 except Exception:
                     log.exception("reconcile failed", extra={"client": row.slug})
                     out[row.slug] = Counter(error=1)

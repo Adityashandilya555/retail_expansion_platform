@@ -59,7 +59,7 @@ from zm_api.errors import (
     NotFound,
     UnprocessableContent,
 )
-from zm_api.missing_approvals import DECIDED, HOLDS, Entry, groups_of, placed, users_of
+from zm_api.missing_approvals import HOLDS, Entry, groups_of, placed, users_of
 from zm_api.people import client_admin
 from zm_api.recheck import Rule
 from zm_api.releases import ReleaseRow
@@ -405,19 +405,6 @@ async def _still_open(conn: AsyncConnection, found: Found) -> Row[Any]:
     return row
 
 
-async def _told(
-    conn: AsyncConnection, found: Found, status: str, by: UUID, said: str | None
-) -> None:
-    payload = {
-        "id": str(found.row.id),
-        "name": missing_approvals.title(found.release.workflow, found.rule),
-        "status": status,
-        "comment": said,
-    }
-    key = f"{DECIDED}:{found.row.id}:{uuid4()}"
-    await notifications.emit(conn, DECIDED, found.row.case_id, key, actor=by, payload=payload)
-
-
 async def submit(
     ctx: ClientContext,
     user_id: UUID,
@@ -464,7 +451,6 @@ async def submit(
             async with within.db.begin() as conn:
                 row = await _still_open(conn, found)
                 await missing_approvals._put(conn, row, "refused", by=user_id, said=comment or "")
-                await _told(conn, found, "refused", user_id, comment)
             sub = _refusal(found, user_id, task_id, comment, idempotency_key)
         else:
             sub = await _approve(
@@ -556,8 +542,6 @@ async def _approve(
                 await missing_approvals._put(
                     conn, row, status, by=user_id, said=comment or "", runs=left or row.runs
                 )
-                if not left:
-                    await _told(conn, found, status, user_id, comment)
                 return first
         except BaseException:
             await corrections._undo(ctx, done)
@@ -1308,7 +1292,6 @@ async def waive(
                 conn, found.row, "waived", by=admin, said=body.reason
             ):
                 raise Conflict(NOT_ASKED)
-            await _told(conn, found, "waived", admin, body.reason)
 
     return await _for_each(ctx, body.ids, one)
 

@@ -851,6 +851,7 @@ def case_page(
         ],
         "case_broadcasts": [],
         "from app.missing_details d": [],  # #424
+        "from app.missing_approvals a": [],  # issue 844
         "from app.task_delegations d": [],  # issue 500
         "from app.submissions": [],
         "task_reassignments": [
