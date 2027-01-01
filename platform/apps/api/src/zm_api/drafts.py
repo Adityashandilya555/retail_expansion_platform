@@ -479,7 +479,7 @@ async def record_check(
 
 async def proved(conn: AsyncConnection, doc: Any, draft_sha256: str | None = None) -> set[str]:
     """The path ids the runs on a draft with `doc`'s process took (#354, issue 735). By the draft
-    itself too, `draft_sha256` or else the one stored: a run from before migration 0077 has no
+    itself too, `draft_sha256` or else the one stored: a run from before migration 0081 has no
     process."""
     rows = await conn.execute(
         text(
