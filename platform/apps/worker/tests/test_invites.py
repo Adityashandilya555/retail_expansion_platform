@@ -125,12 +125,14 @@ def test_an_invite_sealed_under_another_key_is_unsent_and_the_others_still_go(
             sealed=old_key.encrypt(json.dumps({"token": "pilot.old-secret"}).encode()),
             email="ana@pilot.test",
             name="Ana",
+            status="invited",
         ),
         SimpleNamespace(
             id=uuid.uuid4(),
             sealed=secrets.seal({"token": "pilot.new-secret"}),
             email="ben@pilot.test",
             name="Ben",
+            status="invited",
         ),
     ]
     who = SimpleNamespace(name="Pilot", slug="pilot", workspace_code="PILOT")
@@ -152,3 +154,66 @@ def test_an_invite_sealed_under_another_key_is_unsent_and_the_others_still_go(
     assert "pilot.new-secret" in sent[0]["text"]
     assert db.errors() == {rows[0].id: "The link can't be read any more: invite them again"}
     assert "invite token can't be unsealed" in caplog.text and "secret" not in caplog.text
+
+
+def mailed(send: object, rows: list[SimpleNamespace], status: int = 200) -> tuple[list, FakeDb]:
+    """What `send` posts to Resend for `rows`."""
+    sent: list[dict] = []
+    db = FakeDb(rows)
+    who = SimpleNamespace(name="Pilot", slug="pilot", workspace_code="PILOT")
+
+    def resend(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(status, json={"message": "no"})
+
+    async def go() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(resend)) as mail:
+            await send(SimpleNamespace(db=db, client=who), mail)  # type: ignore[operator]
+
+    asyncio.run(go())
+    return sent, db
+
+
+def test_a_password_link_says_who_made_it(
+    configured: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue 711: the person's own request, a client admin's link, and a platform owner's."""
+    monkeypatch.setenv("SECRETS_ENCRYPTION_KEY", Fernet.generate_key().decode())
+
+    def row(made_by: uuid.UUID | None, maker: str | None) -> SimpleNamespace:
+        return SimpleNamespace(
+            id=uuid.uuid4(),
+            sealed=secrets.seal({"token": "pilot.abc"}),
+            email="priya@pilot.test",
+            name="Priya",
+            status="active",
+            made_by=made_by,
+            maker=maker,
+        )
+
+    rows = [row(None, None), row(uuid.uuid4(), "Asha"), row(uuid.uuid4(), None)]
+    own, asha, ours = mailed(invites.send, rows)[0]
+    for mail in (own, asha, ours):
+        assert mail["subject"] == "Choose a new password for Pilot"
+        assert "\nhttps://app.example.com/password/pilot.abc\n" in mail["text"]
+        assert "invited" not in mail["text"]
+    assert "You asked for a new password" in own["text"] and "in 1 hour" in own["text"]
+    assert "Asha made a link for you to choose a new password" in asha["text"]
+    assert "in 24 hours" in asha["text"]
+    assert "Z-Matrix made a link for you" in ours["text"]
+
+
+def test_a_changed_password_is_told_with_whose_link_it_was(configured: None) -> None:
+    def row(link_by: uuid.UUID | None, maker: str | None) -> SimpleNamespace:
+        return SimpleNamespace(
+            id=uuid.uuid4(), link_by=link_by, email="p@pilot.test", name="Priya", maker=maker
+        )
+
+    rows = [row(None, None), row(uuid.uuid4(), "Asha")]
+    (own, asha), db = mailed(invites.send_changes, rows)
+    assert own["subject"] == "Your password for Pilot was changed"
+    assert "through a link" not in own["text"]
+    assert "through a link from Asha" in asha["text"]
+    assert list(db.errors().values()) == [None, None]
+    _, db = mailed(invites.send_changes, rows[:1], status=403)
+    assert db.errors() == {rows[0].id: "The mail service answered 403: no"}

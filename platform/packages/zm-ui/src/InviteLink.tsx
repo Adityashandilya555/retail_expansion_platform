@@ -7,8 +7,8 @@ import { Notice } from "./Notice";
  * invite: the API never answers it again. Read-only, so it can still be selected by hand when the
  * browser has no clipboard (plain http) or refuses it, which the panel then says. With email not set
  * up (`emailed` false, issue 472) it says the invite wasn't sent: the link is the only way in. While
- * nobody knows yet (`emailed` null) it promises neither. */
-export function InviteLink({ url, expiresAt, emailed }: { url: string; expiresAt: string; emailed: boolean | null }) {
+ * nobody knows yet (`emailed` null) it promises neither. A password link (issue 711) is one too, under its own `label`. */
+export function InviteLink({ url, expiresAt, emailed, label = "Invite link" }: { url: string; expiresAt: string; emailed: boolean | null; label?: string }) {
   const clipboard = useClipboard();
   const until = timeText(expiresAt);
   return (
@@ -22,7 +22,7 @@ export function InviteLink({ url, expiresAt, emailed }: { url: string; expiresAt
         <TextInput
           flex={1}
           readOnly
-          label="Invite link"
+          label={label}
           description={`Works once, until ${until}.${emailed ? " We'll email it too; if it doesn't arrive, send them this link." : emailed === null ? " If no email reaches them, send it to them yourself." : ""}`}
           value={url}
           onFocus={(e) => e.currentTarget.select()}

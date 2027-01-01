@@ -77,9 +77,14 @@ async def missing_settings(conn: AsyncConnection) -> list[str] | None:
 # what waits for the next pass (no setting missing, never refused) is no trouble: left out
 _UNSENT = text(
     "select * from ("
-    " select 'invite-' || i.id as id, u.email as \"to\", 'Invite' as subject, i.created_at,"
+    " select 'invite-' || i.id as id, u.email as \"to\","
+    " case u.status when 'active' then 'New password' else 'Invite' end as subject, i.created_at,"
     " i.send_error from app.invites i join app.users u on u.id = i.user_id"
-    " where i.sealed is not null and i.expires_at > now() and u.status = 'invited'"
+    " where i.sealed is not null and i.expires_at > now() and u.status in ('invited', 'active')"
+    " union all"
+    " select 'password-' || c.id, u.email, 'Password changed', c.at, c.send_error"
+    " from app.password_changes c join app.users u on u.id = c.user_id"
+    " where c.mailed_at is null and c.at > now() - interval '1 day'"
     " union all"
     " select 'notice-' || n.id, u.email, n.title, n.created_at, n.send_error"
     " from app.notifications n join app.users u on u.id = n.user_id"

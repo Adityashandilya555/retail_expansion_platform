@@ -1,9 +1,9 @@
-import { Anchor, Button, PasswordInput, Stack, TextInput } from "@mantine/core";
+import { Anchor, Button, PasswordInput, Stack, Text, TextInput } from "@mantine/core";
 import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
 import { AuthCard, BrandMark, notifyError, SignInForm, ZmProvider } from "@zm/ui";
 import { useEffect, useState } from "react";
 import { BrowserRouter, Link, Navigate, Outlet, Route, Routes, useLocation, useNavigate, useParams, useSearchParams } from "react-router";
-import { acceptInvite, brandLook, findWorkspace, savedWorkspace, signIn, previewAskFrom, startPreview, type Workspace } from "./session";
+import { acceptInvite, brandLook, findWorkspace, forgotPassword, savedWorkspace, signIn, previewAskFrom, startPreview, type Workspace } from "./session";
 import { Shell } from "./Shell";
 
 /** `/`: the workspace code. `?workspace=<code>&email=<email>` (the console's "Open the app as", #359) goes on to
@@ -80,6 +80,9 @@ function Login({ workspace }: { workspace: Workspace | null }) {
           navigate("/app");
         }}
       />
+      <Anchor component={Link} to="/forgot" size="sm">
+        Forgot password?
+      </Anchor>
       <Anchor component={Link} to="/" size="sm">
         Use a different workspace
       </Anchor>
@@ -87,15 +90,63 @@ function Login({ workspace }: { workspace: Workspace | null }) {
   );
 }
 
-/** `/invite/:token`: the emailed invite (S2-23). Setting a password signs the person in. */
-function AcceptInvite() {
+/** `/forgot` (issue 711): emails a link to choose a new password. The answer never says whether the
+ * email has an account. */
+function Forgot({ workspace }: { workspace: Workspace | null }) {
+  const [email, setEmail] = useState("");
+  const [pending, setPending] = useState(false);
+  const [answer, setAnswer] = useState<string | null>(null);
+  if (!workspace) return <Navigate to="/" replace />;
+  return (
+    <AuthCard title="Forgot your password?" description="We'll email you a link to choose a new one.">
+      {answer ? (
+        <Text size="sm" role="status">
+          {answer}
+        </Text>
+      ) : (
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            setPending(true);
+            const done = await forgotPassword(workspace.code, email.trim());
+            setPending(false);
+            if (!done.ok) return notifyError(done.message);
+            setAnswer(done.value);
+          }}
+        >
+          <Stack>
+            <TextInput
+              label="Email"
+              type="email"
+              autoComplete="username"
+              required
+              autoFocus
+              value={email}
+              onChange={(e) => setEmail(e.currentTarget.value)}
+            />
+            <Button type="submit" loading={pending} fullWidth>
+              Email me a link
+            </Button>
+          </Stack>
+        </form>
+      )}
+      <Anchor component={Link} to="/login" size="sm">
+        Back to sign in
+      </Anchor>
+    </AuthCard>
+  );
+}
+
+/** `/invite/:token`: the emailed invite (S2-23), and `/password/:token`: an active person's link to
+ * choose a new password (`again`, issue 711). Setting a password signs the person in. */
+function AcceptInvite({ again = false }: { again?: boolean }) {
   const { token = "" } = useParams();
   const navigate = useNavigate();
   const queries = useQueryClient();
   const [password, setPassword] = useState("");
   const [pending, setPending] = useState(false);
   return (
-    <AuthCard title="Set your password" description="You'll sign in with your work email and this password.">
+    <AuthCard title={again ? "Choose a new password" : "Set your password"} description="You'll sign in with your work email and this password.">
       <form
         onSubmit={async (e) => {
           e.preventDefault();
@@ -158,7 +209,9 @@ export function ClientApp() {
         >
           <Route path="/" element={<Landing onWorkspace={setWorkspace} />} />
           <Route path="/login" element={<Login workspace={workspace} />} />
+          <Route path="/forgot" element={<Forgot workspace={workspace} />} />
           <Route path="/invite/:token" element={<AcceptInvite />} />
+          <Route path="/password/:token" element={<AcceptInvite again />} />
         </Route>
         <Route path="/preview" element={<Preview />} />
         <Route path="/app/*" element={<Shell workspace={workspace} />} />

@@ -932,6 +932,27 @@ export interface paths {
         patch: operations["update_user_app_admin_users__user_id__patch"];
         trace?: never;
     };
+    "/app/admin/users/{user_id}/password-link": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * User Password Link
+         * @description A link for someone who forgot their password to choose a new one (issue 711). A client
+         *     admin's is the owner's to make: 403.
+         */
+        post: operations["user_password_link_app_admin_users__user_id__password_link_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/app/admin/workflow": {
         parameters: {
             query?: never;
@@ -2458,10 +2479,11 @@ export interface paths {
         put?: never;
         /**
          * Accept Invite
-         * @description An invited person (S2-23) sets their password and is signed in. The token
-         *     (`<slug>.<random>`, `zm_api.people`) works once, for 7 days. The Operaton mirror runs inside
-         *     the transaction, so if it fails the invite still works. Until the client is live (issue 358) no
-         *     invite is accepted (403), not even one made before it.
+         * @description An invited person (S2-23), or an active one with a password link (issue 711), sets their
+         *     password and is signed in. The token (`<slug>.<random>`, `zm_api.people`) works once, until it
+         *     expires. The Operaton mirror of someone invited runs inside the transaction, so if it fails the
+         *     invite still works. An active person's other sessions end, and whose link it was is kept. Until
+         *     the client is live (issue 358) no invite is accepted (403), not even one made before it.
          */
         post: operations["accept_invite_auth_invite_accept_post"];
         delete?: never;
@@ -2498,6 +2520,28 @@ export interface paths {
         put?: never;
         /** Logout */
         post: operations["logout_auth_logout_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/password/forgot": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Forgot Password
+         * @description Emails the person a link to choose a new password (issue 711), counted as a sign-in. Who it
+         *     is gets looked up only after the answer, so neither its words nor its time tell whether the
+         *     email has an account.
+         */
+        post: operations["forgot_password_auth_password_forgot_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3391,6 +3435,26 @@ export interface paths {
          * @description The client's admin (they manage people, never the flow, forms or UI), with their link.
          */
         post: operations["invite_client_admin_owner_clients__client_id__client_admin_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/client-admins": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Client Admins
+         * @description The client's active admins: who the owner can make a password link for (issue 711).
+         */
+        get: operations["list_client_admins_owner_clients__client_id__client_admins_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -4517,6 +4581,26 @@ export interface paths {
          *     isn't a valid workflow, 409 when the key is taken (disk or client).
          */
         post: operations["save_template_owner_clients__client_id__templates_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/users/{user_id}/password-link": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Client Admin Password Link
+         * @description A link for a client admin to choose a new password (issue 711).
+         */
+        post: operations["client_admin_password_link_owner_clients__client_id__users__user_id__password_link_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -7500,6 +7584,18 @@ export interface components {
              */
             at: string | null;
         };
+        /** ForgotIn */
+        ForgotIn: {
+            /** Client */
+            client: string;
+            /** Email */
+            email: string;
+        };
+        /** ForgotOut */
+        ForgotOut: {
+            /** Message */
+            message: string;
+        };
         /** FormOut */
         FormOut: {
             /** Layout */
@@ -7939,7 +8035,8 @@ export interface components {
         };
         /**
          * InviteOut
-         * @description The invited person and their new link, answered once, to the inviter only.
+         * @description The person and their new link (an invite, or a password link), answered once, to whoever made
+         *     it only.
          */
         InviteOut: {
             /**
@@ -7965,8 +8062,9 @@ export interface components {
             invite_expires_at: string | null;
             /**
              * Invite Path
-             * @description `/invite/<token>` on the client app. It works once; inviting again kills it. Null for a
-             *     rehearsal user (issue 358), who signs in with the client's test password at once.
+             * @description `/invite/<token>` on the client app, or `/password/<token>` for someone active (issue 711).
+             *     It works once; a new one kills it. Null for a rehearsal user (issue 358), who signs in with the
+             *     client's test password at once.
              */
             invite_path: string | null;
             /** Is Client Admin */
@@ -7980,6 +8078,8 @@ export interface components {
             moved_in?: number | null;
             /** Name */
             name: string;
+            /** @description Issue 711: the last time they chose a new password through a link, or null. */
+            password_set?: components["schemas"]["PasswordSet"] | null;
             /**
              * Rehearsal
              * @description issue 358: added while the client was a rehearsal: signs in with its test password.
@@ -9304,6 +9404,19 @@ export interface components {
             reason: string;
             /** Summary */
             summary: string;
+        };
+        /** PasswordSet */
+        PasswordSet: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /**
+             * Link From
+             * @description Who made the link, a client admin's name or `Z-Matrix`; null: they asked for it.
+             */
+            link_from: string | null;
         };
         /** PastImport */
         PastImport: {
@@ -12002,6 +12115,8 @@ export interface components {
             moved_in?: number | null;
             /** Name */
             name: string;
+            /** @description Issue 711: the last time they chose a new password through a link, or null. */
+            password_set?: components["schemas"]["PasswordSet"] | null;
             /**
              * Rehearsal
              * @description issue 358: added while the client was a rehearsal: signs in with its test password.
@@ -13866,6 +13981,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UserOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    user_password_link_app_admin_users__user_id__password_link_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    /** @description `no-store`: the body holds the link. */
+                    "Cache-Control"?: unknown;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InviteOut"];
                 };
             };
             /** @description Problem details (RFC 9457) */
@@ -16489,6 +16637,39 @@ export interface operations {
             };
         };
     };
+    forgot_password_auth_password_forgot_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ForgotIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ForgotOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     refresh_auth_refresh_post: {
         parameters: {
             query?: never;
@@ -18022,6 +18203,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["InviteOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    list_client_admins_owner_clients__client_id__client_admins_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserOut"][];
                 };
             };
             /** @description Problem details (RFC 9457) */
@@ -19989,6 +20201,40 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TemplateOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    client_admin_password_link_owner_clients__client_id__users__user_id__password_link_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    /** @description `no-store`: the body holds the link. */
+                    "Cache-Control"?: unknown;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InviteOut"];
                 };
             };
             /** @description Problem details (RFC 9457) */

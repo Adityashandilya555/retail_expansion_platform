@@ -159,7 +159,18 @@ export async function signIn(code: string, email: string, password: string): Pro
   }
 }
 
-/** Sets an invited person's password from the emailed `/invite/<token>` link and signs them in (S2-23). */
+/** Asks for a link to choose a new password (issue 711); the answer is the same whoever asks. */
+export async function forgotPassword(code: string, email: string): Promise<Outcome<string>> {
+  try {
+    const { data, response } = await api.POST("/auth/password/forgot", { body: { client: code, email } });
+    return data ? { ok: true, value: data.message } : { ok: false, message: wait(response.status) ?? "Check the email address and try again." };
+  } catch {
+    return { ok: false, message: OFFLINE };
+  }
+}
+
+/** Sets the password of whoever holds the one-time link, `/invite/<token>` (S2-23) or `/password/<token>`
+ * (issue 711), and signs them in. */
 export async function acceptInvite(inviteToken: string, password: string): Promise<Outcome<null>> {
   try {
     const { data, error, response } = await api.POST("/auth/invite/accept", { body: { token: inviteToken, password } });
@@ -167,7 +178,7 @@ export async function acceptInvite(inviteToken: string, password: string): Promi
       const message =
         wait(response.status) ??
         (response.status === 404
-          ? "This invite link is invalid or has expired. Ask your administrator for a new one."
+          ? "This link is invalid or has expired. Ask your administrator for a new one."
           : error?.errors?.some((e) => e.path === "/password")
             ? "Choose a password of at least 12 characters."
             : "We couldn't set your password. Try again, or ask your administrator for help.");

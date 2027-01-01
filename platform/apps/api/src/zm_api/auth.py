@@ -29,7 +29,7 @@ from uuid import UUID
 import jwt
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError
-from fastapi import APIRouter, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -63,6 +63,9 @@ _SPARE = _hasher.hash(secrets.token_urlsafe(16))  # verified against when there'
 WRONG_CLIENT = "Wrong workspace code, email or password"
 WRONG_OWNER = "Wrong email or password"
 NOT_OPEN = "This workspace isn't open yet"
+FORGOT = (
+    "If that email has an account here, a link is on its way. No email? Ask your administrator."
+)
 
 
 def hash_password(password: str) -> str:
@@ -183,6 +186,17 @@ class LoginIn(BaseModel):
 class InviteAcceptIn(BaseModel):
     token: str = Field(min_length=1, max_length=200)
     password: str = Field(min_length=12, max_length=256)
+
+
+class ForgotIn(BaseModel):
+    client: str = Field(min_length=1, max_length=64)
+    """The workspace code, as on the sign-in screen."""
+    email: str = Field(min_length=3, max_length=320)
+
+
+class ForgotOut(BaseModel):
+    message: str
+    """The same whether or not the email has an account."""
 
 
 class OwnerLoginIn(BaseModel):
@@ -376,6 +390,21 @@ async def _revoke_family(conn: AsyncConnection, t: _Tokens, family: UUID) -> Non
         text(f"update {t.table} set revoked_at = now() where family = :f and revoked_at is null"),
         {"f": family},
     )
+
+
+async def _revoke_all(conn: AsyncConnection, user_id: UUID) -> None:
+    """Every session of a client user. Again until none is left: a refresh under way just then puts
+    a new token in place of the one this waited for."""
+    while (
+        await conn.execute(
+            text(
+                "update app.refresh_tokens set revoked_at = now()"
+                " where user_id = :u and revoked_at is null"
+            ),
+            {"u": user_id},
+        )
+    ).rowcount:
+        pass
 
 
 async def _rotate(
@@ -607,12 +636,25 @@ async def refresh(request: Request, response: Response) -> TokenOut:
     return access_token(rotated[0], "client", slug)
 
 
+@router.post("/password/forgot", status_code=202)
+async def forgot_password(body: ForgotIn, request: Request, later: BackgroundTasks) -> ForgotOut:
+    """Emails the person a link to choose a new password (issue 711), counted as a sign-in. Who it
+    is gets looked up only after the answer, so neither its words nor its time tell whether the
+    email has an account."""
+    from zm_api import people  # it imports this module
+
+    _admit(request, CLIENT, _account("client", body.client, body.email))
+    later.add_task(people.forgot_password, request.app.state.resolver, body.client, body.email)
+    return ForgotOut(message=FORGOT)
+
+
 @router.post("/invite/accept")
 async def accept_invite(body: InviteAcceptIn, request: Request, response: Response) -> TokenOut:
-    """An invited person (S2-23) sets their password and is signed in. The token
-    (`<slug>.<random>`, `zm_api.people`) works once, for 7 days. The Operaton mirror runs inside
-    the transaction, so if it fails the invite still works. Until the client is live (issue 358) no
-    invite is accepted (403), not even one made before it."""
+    """An invited person (S2-23), or an active one with a password link (issue 711), sets their
+    password and is signed in. The token (`<slug>.<random>`, `zm_api.people`) works once, until it
+    expires. The Operaton mirror of someone invited runs inside the transaction, so if it fails the
+    invite still works. An active person's other sessions end, and whose link it was is kept. Until
+    the client is live (issue 358) no invite is accepted (403), not even one made before it."""
     from zm_api.users import sync_user
 
     _count(request.app.state.sign_in_address_limit, visitor.address(request))
@@ -621,9 +663,10 @@ async def accept_invite(body: InviteAcceptIn, request: Request, response: Respon
     if ctx is not None and ctx.client.stage != "live":
         raise Forbidden(NOT_OPEN)  # a rehearsal (issue 358): its people are test users
     live = (
-        " i.token_hash = :h and u.id = i.user_id and u.status = 'invited' and i.expires_at > now()"
+        " i.token_hash = :h and u.id = i.user_id and u.status in ('invited', 'active')"
+        " and i.expires_at > now()"
     )
-    user_id = found = None
+    found = person = link = None
     if ctx is not None:
         async with ctx.db.connect() as conn:
             found = await _one(
@@ -632,26 +675,39 @@ async def accept_invite(body: InviteAcceptIn, request: Request, response: Respon
     if ctx is not None and found is not None:
         hashed = await _off_loop(hash_password, body.password)
         async with ctx.db.begin() as conn:
-            user_id = (
-                await conn.execute(
-                    text(
-                        f"delete from app.invites i using app.users u where{live}"
-                        " returning i.user_id"
-                    ),
-                    {"h": _sha(raw)},
-                )
-            ).scalar_one_or_none()
-            if user_id is not None:
+            # the person first, as deactivating and a new link do; of two uses at once the second
+            # waits here, and then finds no link to delete. `no key`: a refresh under way, which
+            # `_revoke_all` waits for, can still save its token
+            person = await _one(
+                conn,
+                f"select u.id, u.status from app.invites i, app.users u where{live}"
+                " for no key update of u",
+                h=_sha(raw),
+            )
+            link = person and await _one(
+                conn,
+                "delete from app.invites where token_hash = :h returning made_by",
+                h=_sha(raw),
+            )
+            if person is not None and link is not None:
+                user_id = person["id"]
                 await conn.execute(
                     text(
                         "update app.users set password_hash = :p, status = 'active' where id = :id"
                     ),
                     {"p": hashed, "id": user_id},
                 )
-                await sync_user(ctx, user_id, conn)
+                if person["status"] == "invited":
+                    await sync_user(ctx, user_id, conn)
+                else:
+                    await _revoke_all(conn, user_id)
+                    await conn.execute(
+                        text("insert into app.password_changes (user_id, link_by) values (:u, :b)"),
+                        {"u": user_id, "b": link["made_by"]},
+                    )
                 refresh_raw = await _issue(conn, CLIENT, user_id)
-    if ctx is None or found is None or user_id is None:
-        raise NotFound("This invite link is invalid or has expired")
+    if ctx is None or found is None or person is None or link is None:
+        raise NotFound("This link is invalid or has expired")
     _set_cookie(response, CLIENT, f"{slug}.{refresh_raw}")
     account = _account("client", ctx.client.workspace_code, found["email"])
     _know(request, response, CLIENT, account)

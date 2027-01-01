@@ -6,7 +6,7 @@
 import { ActionIcon, Alert, Button, Drawer, Group, Modal, MultiSelect, NativeSelect, SegmentedControl, Select, Stack, Text, TextInput } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components, Problem } from "@zm/api-client";
-import { DataTable, InviteLink, notifyError, PageHeader, StatusPill, TONE_COLORS, type StatusTone } from "@zm/ui";
+import { DataTable, dayText, InviteLink, notifyError, PageHeader, StatusPill, TONE_COLORS, type StatusTone } from "@zm/ui";
 import { Plus, X } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { useSearchParams } from "react-router";
@@ -182,12 +182,19 @@ function MembershipsInput({
   );
 }
 
-/** The one-time link an invite answered, on this app; none in a rehearsal (#358). */
+/** The one-time link an invite answered, or a new password link (issue 711), on this app; none in a rehearsal (#358). */
 function SentLink({ invite }: { invite: InviteOut }) {
   if (!invite.invite_path || !invite.invite_expires_at) {
     return <Text size="sm">Added as a test user: they can sign in now with this workspace's test password.</Text>;
   }
-  return <InviteLink url={window.location.origin + invite.invite_path} expiresAt={invite.invite_expires_at} emailed={invite.emailed} />;
+  return (
+    <InviteLink
+      label={invite.status === "active" ? "Password link" : undefined}
+      url={window.location.origin + invite.invite_path}
+      expiresAt={invite.invite_expires_at}
+      emailed={invite.emailed}
+    />
+  );
 }
 
 function InviteForm({ departments, onInvited, onDone }: { departments: Department[]; onInvited: () => void; onDone: () => void }) {
@@ -297,6 +304,15 @@ function EditPerson({
     onInvited();
   }
 
+  /** Issue 711: they choose the password themselves, through a link that works for 24 hours. */
+  async function passwordLink() {
+    setPending(true);
+    const call = api.POST("/app/admin/users/{user_id}/password-link", { params: { path: { user_id: user.id } } });
+    const failed = await save(call);
+    setPending(false);
+    if (!failed) setSent((await call).data ?? null);
+  }
+
   return (
     <Stack>
       <Group justify="space-between">
@@ -305,6 +321,12 @@ function EditPerson({
         </Text>
         <StatusPill tone={STATUS[user.status][0]}>{STATUS[user.status][1]}</StatusPill>
       </Group>
+      {user.password_set && (
+        <Text size="sm" c="dimmed">
+          New password set on {dayText(user.password_set.at)}
+          {user.password_set.link_from ? `, link from ${user.password_set.link_from}` : ", with a link they asked for"}
+        </Text>
+      )}
       {sent && <SentLink invite={sent} />}
       {needsDepartment(user) && (
         <Alert color={TONE_COLORS.warning} title="Needs a department">
@@ -375,6 +397,12 @@ function EditPerson({
         {user.status === "invited" && !user.is_client_admin && (
           <Button variant="default" loading={pending} onClick={() => void resend()}>
             Resend invite
+          </Button>
+        )}
+        {/* so is a client admin's password link */}
+        {user.status === "active" && !user.is_client_admin && !user.rehearsal && (
+          <Button variant="default" loading={pending} onClick={() => void passwordLink()}>
+            Make a password link
           </Button>
         )}
         <Button

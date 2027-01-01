@@ -29,7 +29,7 @@ from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
 
-from zm_api import people, users
+from zm_api import auth, people, users
 from zm_api.main import create_app
 from zm_api.operaton import OperatonError
 from zm_api.publish import publish
@@ -38,7 +38,15 @@ from zm_api.users import create_owner
 from zm_worker import invites
 
 from .conftest import bearer, eventually, token
-from .test_publish import INI, VAULTS, engine_client, platform_sql, register, vault_sql
+from .test_publish import (
+    INI,
+    VAULTS,
+    ZM_API_PASSWORDS,
+    engine_client,
+    platform_sql,
+    register,
+    vault_sql,
+)
 from .test_tasks import Stack, env_vars
 
 pytestmark = pytest.mark.integration
@@ -135,7 +143,7 @@ class World:
     access: dict[str, dict[str, str]] = field(default_factory=dict)
     """Email → Authorization header from accepting the invite."""
 
-    def send_invites(self, status: int = 200) -> dict[str, int]:
+    def send_invites(self, status: int = 200, send: Any = invites.send) -> dict[str, int]:
         """One worker pass of invite emails for pilot, on a mock Resend answering `status`."""
 
         def resend(request: httpx.Request) -> httpx.Response:
@@ -149,14 +157,14 @@ class World:
                 Stack() as stack,
                 httpx.AsyncClient(transport=httpx.MockTransport(resend)) as mail,
             ):
-                return dict(await invites.send(await stack.ctx(self.slug), mail))
+                return dict(await send(await stack.ctx(self.slug), mail))
 
         return asyncio.run(go())
 
     def token_for(self, email: str) -> str:
         """The invite token in the last email to `email`."""
         text = next(m["text"] for m in reversed(self.sent) if m["to"] == [email])
-        found = re.search(rf"{re.escape(BASE_URL)}/invite/(\S+)", text)
+        found = re.search(rf"{re.escape(BASE_URL)}/(?:invite|password)/(\S+)", text)
         assert found, text
         return found.group(1)
 
@@ -715,6 +723,268 @@ def test_the_owner_hands_ana_the_link_the_invite_answered_and_it_works_once(worl
     me = world.http.get("/app/me", headers=bearer(accepted.json()["access_token"])).json()
     assert (me["email"], me["is_client_admin"]) == (ANA, True)
     assert world.accept_link(link["invite_path"]).status_code == 404  # once
+
+
+# --- a forgotten password (issue 711) -------------------------------------------------------------
+
+NEW = "another-long-password"
+
+
+def sign_in(world: World, email: str, password: str) -> httpx.Response:
+    """From a new browser, with the sign-in limits as new."""
+    fresh_limits(world)
+    world.http.cookies.clear()
+    body = {"workspace_code": world.slug.upper(), "email": email, "password": password}
+    return world.http.post("/auth/login", json=body)
+
+
+def fresh_limits(world: World) -> None:
+    state = world.http.app.state  # type: ignore[attr-defined]
+    state.sign_in_limit = auth.RateLimit(*auth.SIGN_IN_ACCOUNT)
+    state.sign_in_address_limit = auth.RateLimit(*auth.SIGN_IN_ADDRESS)
+
+
+def forgot(world: World, email: str) -> dict[str, Any]:
+    fresh_limits(world)
+    body = {"client": world.slug.upper(), "email": email}
+    answer = world.http.post("/auth/password/forgot", json=body)
+    assert answer.status_code == 202, answer.text
+    return answer.json()
+
+
+def links(email: str) -> list[tuple[Any, ...]]:
+    return vault_sql(
+        "pilot",
+        "select i.token_hash, i.made_by, i.expires_at - i.created_at from app.invites i"
+        " join app.users u on u.id = i.user_id where u.email = %s",
+        email,
+    )
+
+
+def take(world: World, token_: str, password: str) -> httpx.Response:
+    body = {"token": token_, "password": password}
+    return world.http.post("/auth/invite/accept", json=body)
+
+
+def person(world: World, email: str) -> dict[str, Any]:
+    listed = world.http.get("/app/admin/users", headers=world.admin()).json()
+    return next(p for p in listed if p["email"] == email)
+
+
+def test_priya_forgot_her_password_and_sets_a_new_one_through_the_link(
+    world: World, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    assert sign_in(world, PRIYA, PASSWORD).status_code == 200
+    elsewhere = world.http.cookies["zm_refresh"]
+
+    said = forgot(world, PRIYA)
+    [(hashed, made_by, valid)] = links(PRIYA)
+    assert (made_by, valid) == (None, timedelta(hours=1))
+    assert forgot(world, PRIYA.upper()) == said and links(PRIYA)[0][0] == hashed  # within 5 min
+    vault_sql(
+        "pilot",
+        "update app.invites set created_at = now() - interval '6 minutes' where token_hash = %s",
+        hashed,
+    )
+    assert world.send_invites() == {"sent": 1}
+    replaced = world.token_for(PRIYA)
+    assert replaced.split(".", 1)[1] not in hashed
+    forgot(world, PRIYA)
+    assert [h for h, *_ in links(PRIYA)] != [hashed]  # one link: the later one
+    assert world.send_invites() == {"sent": 1}
+    link = world.token_for(PRIYA)
+
+    assert take(world, replaced, NEW).status_code == 404
+    assert take(world, link, "short").status_code == 422
+    assert sign_in(world, PRIYA, PASSWORD).status_code == 200  # nothing changed yet
+    world.http.cookies.clear()
+    done = take(world, link, NEW)
+    assert done.status_code == 200, done.text
+    me = world.http.get("/app/me", headers=bearer(done.json()["access_token"])).json()
+    assert me["email"] == PRIYA
+    assert world.http.post("/auth/refresh").status_code == 200  # her new session
+    world.http.cookies.clear()
+    cookie = {"cookie": f"zm_refresh={elsewhere}"}
+    assert world.http.post("/auth/refresh", headers=cookie).status_code == 401
+    assert sign_in(world, PRIYA, PASSWORD).status_code == 401
+    assert sign_in(world, PRIYA, NEW).status_code == 200
+    assert take(world, link, PASSWORD).status_code == 404  # once
+    assert sign_in(world, PRIYA, NEW).status_code == 200
+
+    shown = person(world, PRIYA)["password_set"]
+    assert shown["link_from"] is None
+    assert datetime.now(UTC) - datetime.fromisoformat(shown["at"]) < timedelta(minutes=5)
+    assert world.send_invites(status=500, send=invites.send_changes) == {"unsent": 1}
+    assert world.send_invites(send=invites.send_changes) == {"sent": 1}
+    assert world.send_invites(send=invites.send_changes) == {}
+    assert "was changed" in world.sent[-1]["subject"] and world.sent[-1]["to"] == [PRIYA]
+    logged = " ".join(str(vars(r)) for r in caplog.records)
+    for secret in (link, link.split(".", 1)[1], NEW, PASSWORD):
+        assert secret not in logged
+    world.access[PRIYA] = bearer(done.json()["access_token"])
+
+
+def test_who_gets_no_link_hears_the_same(world: World) -> None:
+    said = forgot(world, "nobody@people.test")
+    for email, state in (
+        ("gone@people.test", "'deactivated', false"),
+        ("tester@people.test", "'active', true"),
+        ("new@people.test", "'invited', false"),
+    ):
+        vault_sql(
+            "pilot",
+            f"insert into app.users (email, name, status, rehearsal) values (%s, 'X', {state})",
+            email,
+        )
+        assert forgot(world, email) == said
+        assert links(email) == []
+    [(robot,)] = vault_sql("pilot", "select email from app.users where is_system")
+    assert forgot(world, robot) == said and links(robot) == []
+    fresh_limits(world)
+    body = {"client": "NO-SUCH-CODE", "email": PRIYA}
+    assert world.http.post("/auth/password/forgot", json=body).json() == said
+    assert links(PRIYA) == []
+    assert world.send_invites() == {}
+
+
+def test_an_expired_link_changes_nothing_and_two_uses_at_once_are_one(world: World) -> None:
+    forgot(world, PRIYA)
+    world.send_invites()
+    link = world.token_for(PRIYA)
+    expire = "update app.invites set expires_at = now() + %s::interval where token_hash = %s"
+    [(hashed, *_)] = links(PRIYA)
+    vault_sql("pilot", expire, "-1 minute", hashed)
+    assert take(world, link, PASSWORD).status_code == 404
+    assert sign_in(world, PRIYA, NEW).status_code == 200
+    vault_sql("pilot", expire, "1 hour", hashed)
+
+    pilot = f"postgresql://postgres:postgres@localhost:{VAULTS['pilot']}/postgres"
+    choices = ["first-long-password", "second-long-password"]
+    # her row held, so both are past the first look at the link before either takes it
+    with ThreadPoolExecutor(2) as pool, psycopg.connect(pilot) as hold:
+        hold.execute("select 1 from app.users where email = %s for update", (PRIYA,))
+        calls = [pool.submit(take, world, link, c) for c in choices]
+        waiting = "select count(*) from pg_stat_activity where wait_event_type = 'Lock'"
+        for _ in range(200):
+            if vault_sql("pilot", waiting)[0][0] >= 2:
+                break
+            time.sleep(0.05)
+        else:
+            pytest.fail("both never waited at once")
+        hold.rollback()
+        statuses = [c.result().status_code for c in calls]
+    assert sorted(statuses) == [200, 404]
+    for choice, status in zip(choices, statuses, strict=True):
+        assert sign_in(world, PRIYA, choice).status_code == (200 if status == 200 else 401)
+
+
+def test_a_refresh_under_way_doesnt_outlive_a_new_password(world: World) -> None:
+    forgot(world, PRIYA)
+    world.send_invites()
+    link = world.token_for(PRIYA)
+    uid = world.ids[PRIYA]
+    add = (
+        "insert into app.refresh_tokens (user_id, token_hash, family, expires_at)"
+        " values (%s, %s, %s, now() + interval '1 day')"
+    )
+    family, old, new = str(uuid.uuid4()), uuid.uuid4().hex, uuid.uuid4().hex
+    vault_sql("pilot", add, uid, old, family)
+    pilot = f"postgresql://postgres:postgres@localhost:{VAULTS['pilot']}/postgres"
+    with ThreadPoolExecutor(1) as pool, psycopg.connect(pilot) as refresh:  # as `auth._rotate`
+        refresh.execute("select 1 from app.refresh_tokens where token_hash = %s for update", (old,))
+        call = pool.submit(take, world, link, NEW)
+        waiting = "select count(*) from pg_stat_activity where wait_event_type = 'Lock'"
+        for _ in range(200):
+            if vault_sql("pilot", waiting)[0][0] >= 1:
+                break
+            time.sleep(0.05)
+        else:
+            pytest.fail("the new password never waited for the refresh")
+        refresh.execute(
+            "update app.refresh_tokens set revoked_at = now() where token_hash = %s", (old,)
+        )
+        refresh.execute(add, (uid, new, family))
+        refresh.commit()
+        assert call.result().status_code == 200
+    left = "select count(*) from app.refresh_tokens where family = %s and revoked_at is null"
+    assert vault_sql("pilot", left, family) == [(0,)]
+
+
+def test_a_link_an_admin_made_is_the_persons_to_use_and_people_shows_whose_it_was(
+    world: World,
+) -> None:
+    path = f"/app/admin/users/{world.ids[PRIYA]}"
+    made = world.http.post(f"{path}/password-link", headers=world.admin())
+    assert made.status_code == 201, made.text
+    assert made.headers["cache-control"] == "no-store"
+    first = made.json()["invite_path"]
+    assert first.startswith(f"/password/{world.slug}.")
+    [(_, made_by, valid)] = links(PRIYA)
+    assert (str(made_by), valid) == (world.ids[ADMIN], timedelta(hours=24))
+    assert world.send_invites() == {"sent": 1}
+    assert "Client Admin made a link for you" in world.sent[-1]["text"]
+
+    # deactivated: the link is gone, also once they are active again
+    for status in ("deactivated", "active"):
+        changed = world.http.patch(path, json={"status": status}, headers=world.admin())
+        assert changed.status_code == 200, changed.text
+        assert take(world, first.removeprefix("/password/"), PASSWORD).status_code == 404
+        if status == "deactivated":
+            refused = world.http.post(f"{path}/password-link", headers=world.admin())
+            assert refused.status_code == 409
+
+    again = world.http.post(f"{path}/password-link", headers=world.admin()).json()
+    assert "password_set" in again and again["status"] == "active"
+    done = take(world, again["invite_path"].removeprefix("/password/"), PASSWORD)
+    assert done.status_code == 200, done.text
+    assert person(world, PRIYA)["password_set"]["link_from"] == "Client Admin"
+    assert world.send_invites(send=invites.send_changes)["sent"] >= 1
+    assert "through a link from Client Admin" in world.sent[-1]["text"]
+    world.access[PRIYA] = bearer(done.json()["access_token"])
+
+
+def test_only_the_owner_makes_a_client_admins_link(world: World) -> None:
+    def ask(path: str, headers: dict[str, str]) -> httpx.Response:
+        return world.http.post(f"{path}/password-link", headers=headers)
+
+    for admin in (DEPUTY, ADMIN):
+        refused = ask(f"/app/admin/users/{world.ids[admin]}", world.admin())
+        assert refused.status_code == 403, refused.text
+        assert links(admin) == []
+    assert ask(f"/app/admin/users/{world.ids[ADMIN]}", world.access[PRIYA]).status_code == 403
+    assert ask(f"/app/admin/users/{uuid.uuid4()}", world.admin()).status_code == 404
+
+    client = f"/owner/clients/{world.client_id}"
+    assert ask(f"{client}/users/{world.ids[PRIYA]}", world.owner).status_code == 403
+    assert ask(f"{client}/users/{uuid.uuid4()}", world.owner).status_code == 404
+    other = f"/owner/clients/{uuid.uuid4()}"
+    assert ask(f"{other}/users/{world.ids[DEPUTY]}", world.owner).status_code == 404
+    assert world.http.get(f"{other}/client-admins", headers=world.owner).status_code == 404
+    listed = world.http.get(f"{client}/client-admins", headers=world.owner).json()
+    emails = {p["email"] for p in listed}
+    assert {ADMIN, DEPUTY} <= emails and PRIYA not in emails
+
+    made = ask(f"{client}/users/{world.ids[DEPUTY]}", world.owner)
+    assert made.status_code == 201, made.text
+    assert made.headers["cache-control"] == "no-store"
+    world.send_invites()
+    assert "Z-Matrix made a link for you" in world.sent[-1]["text"]
+    fresh_limits(world)
+    done = take(world, made.json()["invite_path"].removeprefix("/password/"), NEW)
+    assert done.status_code == 200, done.text
+    assert person(world, DEPUTY)["password_set"]["link_from"] == "Z-Matrix"
+
+
+def test_the_history_of_passwords_cant_be_rewritten(world: World) -> None:
+    api = f"postgresql://zm_api:{ZM_API_PASSWORDS['pilot']}@localhost:{VAULTS['pilot']}/postgres"
+    for statement in (
+        "update app.password_changes set link_by = null",
+        "update app.password_changes set at = now()",
+        "delete from app.password_changes",
+    ):
+        with psycopg.connect(api) as conn, pytest.raises(psycopg.errors.InsufficientPrivilege):
+            conn.execute(statement)
 
 
 def test_seed_still_returns_every_password_when_mirroring_fails(

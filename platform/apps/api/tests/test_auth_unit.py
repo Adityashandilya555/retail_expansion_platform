@@ -180,6 +180,7 @@ class _FakeConn:
         return SimpleNamespace(
             mappings=lambda: SimpleNamespace(one_or_none=lambda: found and dict(found)),
             scalar_one_or_none=lambda: found and found["id"],
+            rowcount=0,
         )
 
 
@@ -205,6 +206,7 @@ class SignIn:
             "rehearsal": False,
             "is_system": False,
             "password_hash": auth._hasher.hash("pw"),
+            "made_by": None,  # of their link
         }
         self.now = 0.0
         stack = self
@@ -313,6 +315,68 @@ def test_an_addresss_attempts_are_limited_on_sign_in_and_invites(signs: SignIn) 
         assert (refused.status_code, refused.headers["retry-after"]) == (429, "60")
     assert signs.asked == []
     assert signs.send(ip="10.0.0.2").status_code == 200
+
+
+def test_forgot_password_answers_alike_before_anything_is_looked_up(
+    signs: SignIn, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Issue 711: the answer is out before the lookup starts, so nothing in it, its time included,
+    tells whether there is an account; and it counts as a sign-in."""
+    from zm_api.context import Resolver
+
+    async def broken(self: Resolver, code: str) -> None:
+        raise RuntimeError("no such a@zm.demo")
+
+    monkeypatch.setattr(Resolver, "find_code", broken)
+    order: list[str] = []
+
+    async def forgot(code: str, email: str) -> list[dict]:
+        sent: list[dict] = []
+        raw = json.dumps({"client": code, "email": email}).encode()
+        scope = {
+            "type": "http",
+            "method": "POST",
+            "path": "/auth/password/forgot",
+            "query_string": b"",
+            "headers": [(b"content-type", b"application/json")],
+            "client": ("10.0.3.1", 1),
+        }
+
+        async def receive() -> dict:
+            return {"type": "http.request", "body": raw}
+
+        async def send(message: dict) -> None:
+            order.append(message["type"])
+            sent.append(message)
+
+        await signs.app(scope, receive, send)
+        return sent
+
+    from zm_api import people
+
+    real = people.forgot_password
+
+    async def later(*args: object) -> None:
+        order.append("looked up")
+        await real(*args)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(people, "forgot_password", later)
+    answers = [
+        asyncio.run(forgot(code, email))
+        for code, email in (
+            (signs.pilot.workspace_code, "a@zm.demo"),
+            (signs.pilot.workspace_code, "nobody@zm.demo"),
+            ("NOPE", "a@zm.demo"),
+        )
+    ]
+    assert [a[0]["status"] for a in answers] == [202] * 3
+    assert len({a[1]["body"] for a in answers}) == 1
+    first = order.index("looked up")
+    assert "http.response.body" in order[:first]
+    assert "RuntimeError" in caplog.text and "a@zm.demo" not in caplog.text
+    # the first forgotten password took one of the account's ten tries
+    tries = [signs.send(ip=f"10.0.4.{n}", password="no").status_code for n in range(10)]
+    assert tries[-1] == 429
 
 
 @pytest.mark.parametrize("kind", ["client", "owner"])

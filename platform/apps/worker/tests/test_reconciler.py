@@ -279,6 +279,9 @@ def test_a_pass_also_sends_each_clients_invites_once_mail_is_configured(
         async def aclose(self) -> None:
             Mail.closed = True
 
+    async def no_changes(ctx: SimpleNamespace, mail: Mail) -> Counter[str]:
+        return Counter()
+
     async def fake_send(ctx: SimpleNamespace, mail: Mail) -> Counter[str]:
         return Counter(sent=2) if ctx.slug == "pilot" else Counter()
 
@@ -288,6 +291,7 @@ def test_a_pass_also_sends_each_clients_invites_once_mail_is_configured(
     monkeypatch.setattr(reconcile.tasks, "reconcile", fake_reconcile)
     monkeypatch.setattr(reconcile.invites, "client", Mail)
     monkeypatch.setattr(reconcile.invites, "send", fake_send)
+    monkeypatch.setattr(reconcile.invites, "send_changes", no_changes)
 
     async def no_reminders(ctx: SimpleNamespace, mail: Mail) -> Counter[str]:
         return Counter()  # reminders have their own tests

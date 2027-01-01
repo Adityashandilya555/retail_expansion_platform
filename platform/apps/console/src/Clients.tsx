@@ -9,6 +9,7 @@ import {
   backdropOf,
   BackdropPicker,
   DataTable,
+  dayText,
   InviteLink,
   isAccent,
   Notice,
@@ -464,6 +465,24 @@ function InviteAdminForm({ clientId, onDone }: { clientId: string; onDone: () =>
 
 function ClientAdmin({ clientId }: { clientId: string }) {
   const [inviting, setInviting] = useState(false);
+  const queries = useQueryClient();
+  const path = { client_id: clientId };
+  const admins = useQuery({ queryKey: ["client-admins", clientId], queryFn: () => must(api.GET("/owner/clients/{client_id}/client-admins", { params: { path } })) });
+  const [making, setMaking] = useState<string | null>(null);
+  const [link, setLink] = useState<InviteOut | null>(null);
+
+  /** Issue 711: they choose the password themselves, through a link that works for 24 hours. */
+  async function passwordLink(userId: string) {
+    setMaking(userId);
+    try {
+      setLink(await must(api.POST("/owner/clients/{client_id}/users/{user_id}/password-link", { params: { path: { ...path, user_id: userId } } })));
+      void queries.invalidateQueries({ queryKey: ["mail", clientId] }); // it may be listed as unsent now
+    } catch (e) {
+      notifyError(e instanceof Error && e.message !== "Request failed" ? e.message : "Couldn't make the link.");
+    } finally {
+      setMaking(null);
+    }
+  }
   const unmailed = Boolean(useMail(clientId).data?.missing?.length);
   return (
     <Stack gap="sm">
@@ -477,6 +496,38 @@ function ClientAdmin({ clientId }: { clientId: string }) {
       </Group>
       <Text size="sm">The person who manages the client's people. Inviting someone again replaces their earlier link.</Text>
       {unmailed && <Text size="sm">Email isn't set up, so the invite won't be emailed: copy its link and send it yourself.</Text>}
+      <DataTable
+        caption="Client admins"
+        rows={admins.data ?? []}
+        rowKey={(u) => u.id}
+        loading={admins.isPending}
+        error={admins.isError ? "Couldn't load the client admins." : null}
+        onRetry={() => void admins.refetch()}
+        emptyText="No active client admin yet"
+        columns={[
+          { key: "name", header: "Name" },
+          { key: "email", header: "Email" },
+          {
+            key: "password_set",
+            header: "New password",
+            render: (u) => (u.password_set ? `${dayText(u.password_set.at)}, ${u.password_set.link_from ? `link from ${u.password_set.link_from}` : "with a link they asked for"}` : "—"),
+          },
+          {
+            key: "link",
+            header: "Forgot password",
+            render: (u) => (
+              <Button size="compact-sm" variant="default" aria-label={`Make a password link for ${u.name}`} loading={making === u.id} onClick={() => void passwordLink(u.id)}>
+                Make a password link
+              </Button>
+            ),
+          },
+        ]}
+      />
+      <Modal opened={link !== null} onClose={() => setLink(null)} title={`Password link for ${link?.name ?? ""}`}>
+        {link?.invite_path && link.invite_expires_at && (
+          <InviteLink label="Password link" url={onWeb(link.invite_path)} expiresAt={link.invite_expires_at} emailed={link.emailed} />
+        )}
+      </Modal>
       <Modal opened={inviting} onClose={() => setInviting(false)} title="Invite client admin">
         <InviteAdminForm clientId={clientId} onDone={() => setInviting(false)} />
       </Modal>

@@ -34,7 +34,7 @@ Each client's vault also seals each **webhook secret** (`app.event_secrets`, iss
 
 It also seals each **connection** (`app.connections`, #245): the URL and secret an `http_post` step sends with, named by the workflow and set only in the owner console. `reseal` moves them with the webhook secrets. One that no longer opens shows as "Not set up", and its steps wait under Needs attention until the owner sets it again. An owner's **Test** (#533) sends a signed `HEAD` with no body through the same guard as the steps (`zm_api.outbound`: public addresses only, no redirects); only the time and the status in our own words are kept, never the answer, the address or the secret. To rotate one, use **Replace** in the console, then change the secret on the other side: a request sent in between is refused and can be retried.
 
-Each client's vault also seals each **unsent invite token** (`app.invites.sealed`) until the worker emails it. `reseal` doesn't touch them: one sealed under a key that is gone is counted `unsent`, and the person is invited again.
+Each client's vault also seals each **unsent invite or password link token** (`app.invites.sealed`) until the worker emails it. `reseal` doesn't touch them: one sealed under a key that is gone is counted `unsent`, and the person is invited again, or gets a new link.
 
 ### Vercel and GitHub
 - **Vercel** (`zm-web`, `zm-console`): only `VITE_*`, which reach the browser by design (`VITE_API_BASE_URL`, `VITE_WEB_URL`, `VITE_SENTRY_DSN`). No secrets.
@@ -112,8 +112,8 @@ Provisioning turns each client project's Data API off and probes it once (`data_
 ## Sign-in limits
 | What | Limit | Past it |
 |---|---|---|
-| Sign-ins and accepted invites from one address | 60 a minute | 429 until the minute has passed |
-| Sign-ins to one account, client user or owner, right or wrong | 10 in 15 minutes | 429 until the oldest is 15 minutes old |
+| Sign-ins, forgotten passwords and accepted links from one address | 60 a minute | 429 until the minute has passed |
+| Sign-ins to one account, client user or owner, right or wrong, and "Forgot password?" for it | 10 in 15 minutes | 429 until the oldest is 15 minutes old |
 | The same, from a browser that signed in to the account before | its own 10 in 15 minutes | the same |
 | Refreshes and sign-outs from one address | 300 a minute | 429; a sign-out still clears the browser's cookie |
 | Webhook deliveries from one address, to any client | 600 a minute | 429 until the minute has passed |
@@ -121,6 +121,7 @@ Provisioning turns each client project's Data API off and probes it once (`data_
 
 - **No lockout:** nothing needs clearing, and open sessions go on. Someone on a new browser may have to wait up to 15 minutes while their account's limit is used up; a browser they used before doesn't.
 - An account that doesn't exist is counted and answered the same way.
+- **Forgotten password (#711):** a one-time link by email, for 1 hour; one a client admin makes (we do, for a client admin) works for 24. Only its hash is kept once it is emailed. Using it ends the person's other sessions, and `app.password_changes` keeps when and whose link it was; the API can't change or delete those rows.
 - The limits are in the API's memory (one replica), so a restart clears them. Constants: `zm_api/auth.py`.
 - The address is Railway's `X-Real-IP` (`zm_api/visitor.py`). HUMAN: after the deploy to test, check before promoting that two networks have separate limits, and that a request which brings its own `X-Real-IP` still counts under the address Railway sees: the limits are only as good as that.
 

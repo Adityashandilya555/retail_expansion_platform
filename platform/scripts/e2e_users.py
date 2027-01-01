@@ -2,6 +2,7 @@
 
     uv run python scripts/e2e_users.py
     uv run python scripts/e2e_users.py stage qsr rehearsal|live
+    uv run python scripts/e2e_users.py link pilot forgot1
 
 scripts/e2e.sh runs it after both clients are registered and published. The users are the
 suite's own (`<client>.<role>@e2e.test`), so nobody else's sign-in changes: they are created when
@@ -9,7 +10,8 @@ missing, their levels set, and each gets a fresh random password every run, writ
 workspace codes to e2e/.auth/users.json (gitignored, mode 600), where the specs read them. So
 does the suite's platform owner (`owner@e2e.test`), who opens the owner console's agent dock and
 preview in the design pass (#59). `stage` puts a local client in rehearsal for
-rehearsal.spec.ts (#360) and back to live after it: the local clients are registered live. Needs
+rehearsal.spec.ts (#360) and back to live after it: the local clients are registered live. `link`
+prints the one-time link the worker would email to a user, for password.spec.ts (issue 711). Needs
 PLATFORM_DATABASE_URL and SECRETS_ENCRYPTION_KEY, as the API does.
 """
 
@@ -25,6 +27,7 @@ from sqlalchemy import text
 
 from zm_api import auth
 from zm_api.context import PlatformRegistry, Resolver
+from zm_api.secrets import unseal
 from zm_api.users import seed_users
 
 DOMAIN = "e2e.test"
@@ -45,6 +48,8 @@ CLIENTS: dict[str, tuple[str, str, dict[str, tuple[str, int, str]]]] = {
             "design2": ("design", 2, "E2E Design L2"),
             "admin1": ("management", 1, "E2E Management L1"),
             "cadmin1": ("management", 1, "E2E Client Admin"),
+            # password.spec.ts gives them another password: no other spec signs in as them
+            "forgot1": ("management", 1, "E2E Forgetful"),
         },
     ),
     "qsr": (
@@ -178,9 +183,33 @@ async def set_stage(client: str, stage: str) -> None:
         await registry.aclose()
 
 
+async def link(client: str, role: str) -> str:
+    """The path in the email that waits for the worker."""
+    slug_var, default, _ = CLIENTS[client]
+    resolver = Resolver(PlatformRegistry())
+    try:
+        ctx = await resolver.resolve(os.environ.get(slug_var) or default)
+        if ctx is None:
+            raise SystemExit(f"e2e_users: {client} isn't registered: run scripts/e2e.sh")
+        async with ctx.db.connect() as conn:
+            sealed = await conn.execute(
+                text(
+                    "select i.sealed from app.invites i join app.users u on u.id = i.user_id"
+                    " where u.email = :e"
+                ),
+                {"e": email(client, role)},
+            )
+            return "/password/" + unseal(sealed.scalar_one())["token"]
+    finally:
+        await resolver.aclose()
+
+
 def main(argv: list[str]) -> int:
+    linking = (
+        len(argv) == 3 and argv[0] == "link" and argv[2] in CLIENTS.get(argv[1], ("", "", {}))[2]
+    )
     staging = len(argv) == 3 and argv[0] == "stage" and argv[1] in CLIENTS
-    if argv and not (staging and argv[2] in ("rehearsal", "live")):
+    if argv and not linking and not (staging and argv[2] in ("rehearsal", "live")):
         print(__doc__, file=sys.stderr)
         return 2
     why = refusal(os.environ)
@@ -189,6 +218,9 @@ def main(argv: list[str]) -> int:
         return 1
     if staging:
         asyncio.run(set_stage(argv[1], argv[2]))
+        return 0
+    if linking:
+        print(asyncio.run(link(argv[1], argv[2])))
         return 0
     write(asyncio.run(seed()))
     return 0

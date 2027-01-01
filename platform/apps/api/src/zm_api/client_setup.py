@@ -275,7 +275,8 @@ async def _mail(conn: AsyncConnection, _page: str | None) -> dict[str, Any]:
     row = (
         await conn.execute(
             text(
-                "select greatest((select max(sent_at) from app.invites),"
+                "select greatest((select max(i.sent_at) from app.invites i"
+                " join app.users u on u.id = i.user_id where u.status <> 'active'),"
                 " (select max(n.sent_at) from app.notifications n join app.users u"
                 " on u.id = n.user_id where n.channel = 'email' and n.suppressed_at is null"
                 " and u.preferences->>'email_notifications' is distinct from 'off')) as sent,"

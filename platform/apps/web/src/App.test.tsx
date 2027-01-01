@@ -119,6 +119,48 @@ test("the console's Open the app as link (#359) lands on the sign-in with the me
   expect(sent).toEqual([{ workspace_code: "PILOT" }]);
 });
 
+test("issue 711: Forgot password? asks for the email and shows the API's one answer", async () => {
+  const sent: unknown[] = [];
+  const message = "If that email has an account here, a link is on its way. No email? Ask your administrator.";
+  api({
+    "POST /auth/workspace": () => json(WORKSPACE),
+    "POST /auth/password/forgot": async (r) => (sent.push(await r.json()), json({ message }, 202)),
+  });
+  renderAt("/");
+  const user = userEvent.setup();
+  await user.keyboard("PILOT{Enter}");
+  await user.click(await screen.findByRole("link", { name: "Forgot password?" }));
+  expect(await screen.findByRole("heading", { level: 1, name: "Forgot your password?" })).toBeDefined();
+  await expectNoAxeViolations();
+  await user.type(screen.getByLabelText(/Email/), " priya@pilot.demo{Enter}");
+  expect((await screen.findByRole("status")).textContent).toBe(message);
+  expect(sent).toEqual([{ client: "PILOT", email: "priya@pilot.demo" }]);
+  await user.click(screen.getByRole("link", { name: "Back to sign in" }));
+  expect(await screen.findByRole("heading", { level: 1, name: "Matrix Retail" })).toBeDefined();
+});
+
+test.each([
+  ["/password/pilot-local.abc", "Choose a new password"],
+  ["/invite/pilot-local.abc", "Set your password"],
+])("the link %s opens \"%s\", and a used one says so", async (path, title) => {
+  let used = true;
+  const sent: unknown[] = [];
+  api({
+    "POST /auth/invite/accept": async (r) => (sent.push(await r.json()), used ? problem(404, "x") : json(TOKEN)),
+    "GET /app/me": () => json(ME),
+    "GET /app/ui": () => json(sampleUi),
+  });
+  renderAt(path);
+  const user = userEvent.setup();
+  expect(screen.getByRole("heading", { level: 1, name: title })).toBeDefined();
+  await user.type(screen.getByLabelText(/New password/), "a-long-password{Enter}");
+  expect(await screen.findByText("This link is invalid or has expired. Ask your administrator for a new one.")).toBeDefined();
+  used = false;
+  await user.click(screen.getByRole("button", { name: "Set password" }));
+  expect(await screen.findByRole("region", { name: "task_inbox" })).toBeDefined();
+  expect(sent[1]).toEqual({ token: "pilot-local.abc", password: "a-long-password" });
+});
+
 test("a wrong password shows the same generic error", async () => {
   api({
     "POST /auth/workspace": () => json(WORKSPACE),
@@ -996,6 +1038,33 @@ test("a resend the API refuses says why; a pending client admin has no Resend in
   await user.click(screen.getByText("Deputy"));
   const admin = within(await screen.findByRole("dialog", { name: "Deputy" }));
   expect(admin.queryByRole("button", { name: "Resend invite" })).toBeNull(); // the owner renews it
+});
+
+test("issue 711: an active person gets a password link, People shows whose link set the last one; a client admin's is ours", async () => {
+  const at = `${new Date().getFullYear()}-01-03T09:00:00Z`;
+  const deputy = { ...PRIYA, id: "0b4c6f2e-1111-4a2b-9c3d-0000000000cc", name: "Deputy", is_client_admin: true, password_set: { at, link_from: null } };
+  const seen = adminApi({
+    "GET /app/admin/users": () => json([{ ...PRIYA, password_set: { at, link_from: "Asha" } }, deputy]),
+    [`POST /app/admin/users/${PRIYA.id}/password-link`]: () => json({ ...invited(PRIYA), status: "active", invite_path: "/password/pilot-local.abc" }, 201),
+  });
+  renderAt("/app/admin/people");
+  const user = userEvent.setup();
+  await user.click(await screen.findByText("Priya"));
+  const drawer = within(await screen.findByRole("dialog", { name: "Priya" }));
+  expect(drawer.getByText(/^New password set on 3.Jan, link from Asha$/)).toBeDefined();
+  await user.click(drawer.getByRole("button", { name: "Make a password link" }));
+  const link = await drawer.findByRole<HTMLInputElement>("textbox", { name: "Password link" });
+  expect(link.value).toBe(`${location.origin}/password/pilot-local.abc`);
+  expect(seen.filter((r) => r.method === "POST")).toHaveLength(1);
+  expect(drawer.queryByLabelText(/password$/i)).toBeNull(); // nowhere to type one
+  await expectNoAxeViolations();
+
+  await user.click(drawer.getByRole("button", { name: "Close" }));
+  await vi.waitFor(() => expect(screen.queryByRole("dialog", { name: "Priya" })).toBeNull());
+  await user.click(screen.getByText("Deputy"));
+  const admin = within(await screen.findByRole("dialog", { name: "Deputy" }));
+  expect(admin.getByText(/with a link they asked for$/)).toBeDefined();
+  expect(admin.queryByRole("button", { name: "Make a password link" })).toBeNull();
 });
 
 // --- change requests (S2-24a) ---------------------------------------------------------------------
