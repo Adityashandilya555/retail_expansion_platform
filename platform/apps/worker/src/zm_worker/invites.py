@@ -25,6 +25,18 @@ log = logging.getLogger("zm_worker.invites")
 
 RESEND_URL = "https://api.resend.com/emails"
 MAIL_ENV = ("RESEND_API_KEY", "EMAIL_FROM", "CLIENT_APP_BASE_URL")
+# Issue 707: a mail is claimed (`claimed_at`) while it is sent. A claim left by a worker that died
+# lapses, and the mail goes with the same key, which Resend sends once within 24 hours. So 23 hours
+# after the first claim under which Resend may have taken it (`first_claimed_at`) it could go twice:
+# it isn't tried again, and is the owner's to know.
+LAPSED = "< now() - interval '10 minutes'"
+EXPIRED = "< now() - interval '23 hours'"
+GIVEN_UP = "It may not have gone: it was first tried over 23 hours ago, and isn't tried again"
+# what giving a mail back sets; `untaken`: Resend certainly took nothing under this claim
+GIVE_BACK = (
+    "claimed_at = null, first_claimed_at = case when :untaken and first_claimed_at = claimed_at"
+    " then null else first_claimed_at end"
+)
 _warned = False
 
 
@@ -58,6 +70,14 @@ def why(e: httpx.HTTPError) -> str:
     except (ValueError, KeyError, TypeError):
         said = ""
     return f"The mail service answered {e.response.status_code}" + (f": {said}" if said else "")
+
+
+def untaken(e: httpx.HTTPError) -> bool:
+    """Whether the mail service certainly didn't take the mail: never reached, or it said no. A 409
+    says that another request holds the key."""
+    if isinstance(e, httpx.HTTPStatusError):
+        return e.response.is_client_error and e.response.status_code != 409
+    return isinstance(e, httpx.ConnectError | httpx.ConnectTimeout)
 
 
 def client() -> httpx.AsyncClient | None:
