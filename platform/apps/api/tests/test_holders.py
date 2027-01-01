@@ -397,6 +397,30 @@ def test_whoever_may_reassign_a_step_is_told_who_has_it() -> None:
         assert visit.holder.name == name, levels
 
 
+@pytest.mark.parametrize("open_too", [False, True])  # another item's, of a for-each block
+@pytest.mark.parametrize(("had", "told"), [({ASHA}, True), ({ASHA, BINA}, False), (set(), True)])
+def test_the_activity_of_a_done_step_follows_who_had_it(
+    monkeypatch: pytest.MonkeyPatch, had: set[str], told: bool, open_too: bool
+) -> None:
+    """Issue 712: a level 2 isn't told of a step one of their own level had, done or open."""
+
+    async def levels(_: Any, people: Any) -> dict[uuid.UUID, dict[str, int]]:
+        return {p: {"design": 2 if str(p) == BINA else 1} for p in people}
+
+    async def still_open(*_: Any) -> list[OpenStep]:
+        return [OpenStep("MX-1", "site_visit", ASHA)] if open_too else []
+
+    monkeypatch.setattr(holders.team, "_levels", levels)
+    monkeypatch.setattr(holders, "open_steps", still_open)
+    doc = workflow()
+    me = tasks.Person(uuid.UUID(int=99), {"design": 2}, frozenset())
+    case = holders.Viewed(uuid.UUID(int=1), doc, doc["flows"][0], {"architect"})
+    ctx: Any = SimpleNamespace(db=Db(Conn([], {})))
+    named = {"site_visit": had}
+    found = asyncio.run(cases._looked_after(ctx, "MX-1", case, me, named))  # type: ignore[arg-type]
+    assert found == ({"site_visit"} if told else set())
+
+
 def test_the_api_gives_a_task_id_only_to_who_has_the_task() -> None:
     row = cases.CaseRow("MX-1", "launch", "MX-1", "open", [], {}, 3, 1, AT, 1)
     mine = cases.OpenTask("t1", "Draw", "drawing", ASHA, True)

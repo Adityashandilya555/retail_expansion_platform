@@ -2109,16 +2109,21 @@ SHARED_CODE = 5
 
 
 async def _looked_after(
-    ctx: ClientContext, code: str, case: holders.Viewed, me: tasks.Person, keys: set[str]
+    ctx: ClientContext,
+    code: str,
+    case: holders.Viewed,
+    me: tasks.Person,
+    had: Mapping[str, set[str]],
 ) -> set[str]:
-    """Those of the case's steps `keys`, open or done, whose holders the activity names to `me`
-    though a field hidden from them decides: they may reassign each one of it that is open."""
+    """Those of the case's steps, open or done, whose holders the activity names to `me` though a
+    field hidden from them decides: they may reassign it from whoever has it, and from each who
+    `had` it (by step)."""
     # not one this release no longer has: nobody may reassign that
-    keys = {k for k in keys if holders.named_by(case.workflow, case.flow, k) is not None}
+    keys = {k for k in had if holders.named_by(case.workflow, case.flow, k) is not None}
     if not any(holders.is_secret(case.workflow, case.flow, k, case.hidden) for k in keys):
         return set()
     steps = [s for s in await holders.open_steps(ctx, [code]) if s.key in keys]
-    steps += [holders.OpenStep(code, k, None) for k in keys - {s.key for s in steps}]
+    steps += [holders.OpenStep(code, k, who) for k in keys for who in had[k] or {None}]
     known = await holders.supervised(ctx, me, {code: case}, steps)
     return {s.key for s in known} - {s.key for s in steps if s not in known}
 
@@ -2264,6 +2269,7 @@ async def get_case(
                 text(
                     "select r.task_def_key, r.field, r.at, r.by_user, r.reason, b.name as by_name,"
                     " f.name as from_name, t.name as to_name, r.to_group, r.by_kind,"
+                    " r.from_user, r.to_user,"
                     # issue 712: several people, whoever takes it first
                     " (select string_agg(p.name, ' or ' order by p.name) from app.users p"
                     " where p.id::text = any(string_to_array(r.to_group, ','))) as to_people,"
@@ -2346,7 +2352,7 @@ async def get_case(
                 text(
                     "select e.kind, e.task_key, e.at, e.payload ->> 'group' as to_group,"
                     " e.payload ->> 'deadline' as deadline, e.payload -> 'to' as told,"
-                    " e.payload ->> 'action' as action, u.name as to_name,"
+                    " e.payload ->> 'action' as action, u.name as to_name, u.id as to_user,"
                     # issue 506: by hand, a step handed to its target
                     " e.actor, b.name as by_name, e.payload ->> 'reason' as reason,"
                     " e.payload ->> 'label' as label"
@@ -2566,13 +2572,14 @@ async def get_case(
     # issue 463: every open step, as the list tells who holds it; a helper isn't the holder
     viewed = holders.Viewed(case.id, workflow, flow_def, blind)
     steps = await holders.lines(ctx, code, viewed, me)
-    told = await _looked_after(
-        ctx,
-        code,
-        viewed,
-        me,
-        {*(m.task_def_key for m in [*moves, *asked]), *(e.task_key for e in automatic)},
-    )
+    had: dict[str, set[str]] = {}
+    for key_, *people in [
+        *((m.task_def_key, m.from_user, m.to_user) for m in moves),
+        *((q.task_def_key, q.owner) for q in asked),
+        *((e.task_key, e.to_user) for e in automatic),
+    ]:
+        had.setdefault(key_, set()).update(str(p) for p in people if p)
+    told = await _looked_after(ctx, code, viewed, me, had)
     held_by = {s.id: s.holder.user_id for s in steps}
     for t in open_tasks:
         t.assignee = held_by.get(t.id, t.assignee)
