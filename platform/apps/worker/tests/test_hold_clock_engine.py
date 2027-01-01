@@ -18,7 +18,7 @@ import psycopg
 import pytest
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from zm_api import archives, case_controls, cases, endings, pauses, tasks
+from zm_api import archives, case_controls, cases, endings, pauses, tasks, workdays
 from zm_api.errors import Conflict
 from zm_api.operaton import OperatonClient
 from zm_compiler import compile
@@ -292,7 +292,7 @@ def test_closing_a_held_case_ends_its_pause() -> None:
     asyncio.run(_with_case(workflow(None), check))
 
 
-def _next_holiday(cal: wd.WorkCalendar) -> tuple[date, wd.WorkCalendar]:
+def _next_holiday(cal: workdays.WorkCalendar) -> tuple[date, workdays.WorkCalendar]:
     """The next working day, and the calendar once it is a holiday."""
     day = datetime.now(cal.tz).date() + DAY
     while not cal.working(day):
@@ -307,7 +307,7 @@ def test_a_holiday_added_later_moves_the_open_working_day_deadlines() -> None:
     worked["sla"]["on_breach"] = {"after": "P3D", "from": "created", "do": "close_case"}
 
     async def check(w: World) -> None:
-        cal = wd.WorkCalendar.of(doc(raw).org.calendar)
+        cal = workdays.WorkCalendar.of(doc(raw).org.calendar)
         day, off = _next_holiday(cal)
         (opened,) = [
             _at(t["created"])
@@ -315,15 +315,15 @@ def test_a_holiday_added_later_moves_the_open_working_day_deadlines() -> None:
             if t["taskDefinitionKey"] == "worked"
         ]
 
-        def counted(cal: wd.WorkCalendar) -> dict[str, datetime]:
-            due = wd.add(opened, "P2D", cal)
+        def counted(cal: workdays.WorkCalendar) -> dict[str, datetime]:
+            due = workdays.add(opened, "P2D", cal)
             return {
                 "worked": due,
-                "worked/DURATION": wd.add(due, "P1D", cal),
-                "worked_breach/DURATION": wd.add(opened, "P3D", cal),
+                "worked/DURATION": workdays.add(due, "P1D", cal),
+                "worked_breach/DURATION": workdays.add(opened, "P3D", cal),
             }
 
-        def same(found: dict[str, datetime], cal: wd.WorkCalendar) -> bool:
+        def same(found: dict[str, datetime], cal: workdays.WorkCalendar) -> bool:
             return all(abs(found[k] - v) < timedelta(seconds=2) for k, v in counted(cal).items())
 
         async def shown() -> datetime | None:
@@ -373,7 +373,7 @@ def test_a_holiday_moves_an_approval_by_two_people_and_its_one_breach() -> None:
             ]
             return [_at(t["due"]) for t in found], breach
 
-        cal = wd.WorkCalendar.of(doc(raw).org.calendar)
+        cal = workdays.WorkCalendar.of(doc(raw).org.calendar)
         day, off = _next_holiday(cal)
         dues, breach = await step()
         assert len(dues) == 2
@@ -382,7 +382,7 @@ def test_a_holiday_moves_an_approval_by_two_people_and_its_one_breach() -> None:
             assert await wd.follow_holidays(w.ctx) == {"holiday_moved": 3}
             moved, late = await step()
             assert min(moved) > max(dues) and late > breach
-            assert abs(late - wd.add(moved[0], "P1D", off)) < timedelta(seconds=2)
+            assert abs(late - workdays.add(moved[0], "P1D", off)) < timedelta(seconds=2)
         finally:
             w.vault.execute("delete from app.holidays where date = %s", [day])
 
@@ -410,23 +410,23 @@ def test_a_deadline_whose_parts_count_other_days() -> None:
     }
 
     async def check(w: World) -> None:
-        cal = wd.WorkCalendar.of(doc(raw).org.calendar)
+        cal = workdays.WorkCalendar.of(doc(raw).org.calendar)
         mine = {"processInstanceBusinessKey": w.case.code}
         opened = {t["taskDefinitionKey"]: _at(t["created"]) for t in await w.op.all_tasks(mine)}
         plain, worked = opened["plain"], opened["worked"]
 
-        def counted(cal: wd.WorkCalendar) -> dict[str, datetime]:
-            due = wd.add(worked, "P2D", cal)
+        def counted(cal: workdays.WorkCalendar) -> dict[str, datetime]:
+            due = workdays.add(worked, "P2D", cal)
             return {
                 "plain": plain + 30 * DAY,
-                "plain/DURATION": wd.add(plain + 30 * DAY, "P2D", cal),
+                "plain/DURATION": workdays.add(plain + 30 * DAY, "P2D", cal),
                 "plain_breach/DURATION": plain + 40 * DAY,
                 "worked": due,
                 "worked/DURATION": due + 5 * DAY,
                 "worked_breach/DURATION": worked + 40 * DAY,
             }
 
-        async def same(cal: wd.WorkCalendar) -> None:
+        async def same(cal: workdays.WorkCalendar) -> None:
             found = await w.dues()
             for name, at in counted(cal).items():
                 assert abs(found[name] - at) < timedelta(seconds=2), (name, found[name], at)
@@ -460,7 +460,9 @@ def test_a_deadline_whose_parts_count_other_days() -> None:
         assert abs(found["plain"] - counted(cal)["plain"]) < timedelta(minutes=2)
         for name in ("plain", "worked"):
             days = "P2D" if name == "plain" else "P5D"
-            want = wd.add(found[name], days, cal) if name == "plain" else found[name] + 5 * DAY
+            want = (
+                workdays.add(found[name], days, cal) if name == "plain" else found[name] + 5 * DAY
+            )
             assert abs(found[f"{name}/DURATION"] - want) < timedelta(minutes=2), name
 
     asyncio.run(_with_case(raw, check))
