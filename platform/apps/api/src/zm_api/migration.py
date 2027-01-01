@@ -42,10 +42,11 @@ import asyncio
 import json
 import logging
 import re
+import time
 from collections import Counter
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import Annotated, Any, Literal
 from uuid import UUID
@@ -59,9 +60,11 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from zm_api import (
     cases,
     corrections,
+    handovers,
     imports,
     missing_details,
     org_moves,
+    reassign,
     recheck,
     releases,
     repair,
@@ -1697,17 +1700,46 @@ async def start(
         # refuses a choice it can't carry out (422) before the engine changes anything
         rechecks = settled(new.workflow, running.values(), choices)
         plans = await Plans.between(ctx.operaton, old, new)
+        async with ctx.db.connect() as conn:
+            known = await tasks._cases_by_code(conn, codes)
+        left: dict[str, str] = {}
+        for r in running.values():  # before the move: the steps it reaches resolve them
+            case = replace(known[r.code], release_version=new.version)
+            # #687: no answer is being submitted meanwhile, which an empty one could replace
+            try:
+                async with reassign.moving(ctx, case.id) as held:
+                    within, counts = handovers.on(ctx, held), dict(r.counts)
+                    if await tasks.unsaved(within, case.id, "", alone=True):
+                        raise Conflict(tasks.UNSAVED)
+                    if counts:  # one submitted since the impact was read counts too
+                        async with within.db.connect() as conn:
+                            now = (await tasks.case_counts(conn, [case.id], new.workflow))[case.id]
+                        own = set().union(*r.saved.values())  # what the case keeps, not recomputed
+                        counts |= {k: v for k, v in now.items() if k not in own}
+                    for instance in r.instances if r.ups or counts else ():
+                        kept = r.saved.get(instance, set())
+                        sets = {k: v for k, v in counts.items() if k not in kept}
+                        if r.ups or sets:
+                            await ctx.operaton.set_variables(instance, {**r.ups, **sets})
+                    await repair._seed(within, case, case.process_instance_id)
+            except (NotFound, Conflict) as e:  # it, or a stage of it, ended; or it is busy
+                gone = isinstance(e, NotFound)
+                why = f"{r.code} went on meanwhile; look again" if gone else f"{r.code}: {e.detail}"
+                if change_id is None:  # the owner picked these cases: they decide
+                    raise Conflict(why) from e
+                left[r.code] = why
+        if left:  # the worker's next pass sorts them again
+            log.info("left out of the move: %s", "; ".join(left.values()), extra={"client": slug})
+            running = {c: r for c, r in running.items() if c not in left}
+            codes = sorted(running)
+            rechecks = {c: s for c, s in rechecks.items() if c not in left}
+            if not running:
+                raise Conflict("; ".join(left.values()))
         main_keys = {old.process_keys[r.flow] for r in running.values()}
         by_key: dict[str, list[str]] = {}
         for r in running.values():
             for instance, key in r.instances.items():
                 by_key.setdefault(key, []).append(instance)
-        for r in running.values():  # before the move: the steps it reaches resolve them
-            for instance in r.instances if r.ups or r.counts else ():
-                kept = r.saved.get(instance, set())
-                sets = {k: v for k, v in r.counts.items() if k not in kept}
-                if r.ups or sets:
-                    await ctx.operaton.set_variables(instance, {**r.ups, **sets})
         batches = []
         error: Exception | None = None
         try:
@@ -1890,7 +1922,18 @@ async def refresh(ctx: ClientContext, move: Move) -> Move:
                     continue
                 try:
                     where = (r.flow_key, r.code, r.process_instance_id)
-                    await open_gates(ctx.operaton, old, new, *where)
+                    if new_triggers(old, new, r.flow_key) or new_step_gates(old, new, r.flow_key):
+                        known = await tasks._cases_by_code(conn, [r.code])
+                        case = replace(known[r.code], release_version=new.version)
+                        try:
+                            await _answered_gates(ctx, old, new, case, move.started_at)
+                        except Conflict:  # its answers aren't all saved: the next pass tries again
+                            if datetime.now(UTC) - move.started_at < _GATES_WAIT:
+                                return replace(move, batches=batches)
+                            # shortcut: one stuck case can't hold up every move, so its new stages
+                            # read what the engine has; tell the owner if this ever happens
+                            log.exception("%s: its gates open without its last answers", r.code)
+                            await open_gates(ctx.operaton, old, new, *where)
                     await keep_undoable(ctx.operaton, old, new, *where)
                 except OperatonError as e:
                     if e.upstream_status is None:  # unreachable: the next pass tries again
@@ -1947,7 +1990,145 @@ async def refresh(ctx: ClientContext, move: Move) -> Move:
                 move.id,
                 extra={"client": ctx.client.slug},
             )
+        try:  # #687: the answers given while Operaton moved them
+            await catch_up(ctx, sorted(codes))
+        except Exception:  # the move is recorded; the worker's pass does them again
+            log.exception(
+                "catching up after move %s failed", move.id, extra={"client": ctx.client.slug}
+            )
     return _move(row)
+
+
+_GATES_WAIT = timedelta(minutes=10)
+
+
+async def _answered_gates(
+    ctx: ClientContext, old: ReleaseRow, new: ReleaseRow, case: tasks.Case, since: datetime
+) -> None:
+    """`open_gates` once the case has the answers given while Operaton moved it (#687): a gate that
+    is done already reads them at once. 409 while the case is busy or one isn't saved yet."""
+    async with reassign.moving(ctx, case.id) as held:
+        within, main = handovers.on(ctx, held), case.process_instance_id
+        if await tasks.unsaved(within, case.id, "", alone=True):
+            raise Conflict(tasks.UNSAVED)
+        try:
+            await repair._seed(within, case, main, since)
+        except OperatonError as e:
+            if e.upstream_status is None:
+                raise
+            # a stage's watch may end it on the answer, which the engine refuses in this call (a
+            # release compiled before #753); the gates read the main process, which has it by now
+            log.exception("%s: a stage didn't take the case's last answers", case.code)
+        await open_gates(ctx.operaton, old, new, case.flow, case.code, main)
+
+
+_CAUGHT_UP: set[tuple[UUID, int]] = set()
+"""The cases `catch_up` did, each on its release: once while this process runs."""
+_LATER: dict[UUID, None] = {}
+"""Those it couldn't do, the one that failed longest ago first: after the others."""
+_PER_PASS, _PASS_SECONDS = 50, 10.0
+"""A call stops at either: a request or the other clients' passes wait for it."""
+_CUT = 666
+
+
+def _lacked(message: str, names: Collection[str]) -> bool:
+    """Whether a job failed on a rule that reads one of `names`, which its process lacked
+    (JuelExpression.java:66 at v2.2.2). A job keeps the first 666 characters of the message
+    (StringUtil.java:46), so a long rule cuts the name off."""
+    if "Unknown property used in expression" not in message:
+        return False
+    found = re.search(r"Cannot resolve identifier '(\w+)'", message)
+    return found[1] in names if found else len(message) >= _CUT
+
+
+async def catch_up(ctx: ClientContext, codes: Collection[str] | None = None) -> Counter[str]:
+    """#687: what a moved case still lacks of its release (`repair._seed`), and its jobs that
+    failed on just that run again. For cases moved before `start` gave them that, and for answers
+    submitted while Operaton moved a case: its old release didn't send one only the new release
+    reads. `refresh` calls it for the cases it recorded (`codes`), and the worker each pass for
+    every moved case, once each while it runs; again, it finds nothing to do. A call does some, the
+    worker's next pass the rest."""
+    async with ctx.db.connect() as conn:
+        rows = (
+            await conn.execute(
+                text(
+                    "select c.id, c.code, c.release_version, (select max(m.started_at)"
+                    " from app.case_migrations m where c.id = any(m.case_ids)"
+                    " and m.to_version = c.release_version) as since"
+                    " from app.cases c where c.release_version <> c.started_version"
+                    " and c.deleting_at is null"
+                    " and (cast(:codes as text[]) is null or c.code = any(:codes))"
+                    " and (c.id, c.release_version) not in"
+                    " (select * from unnest(cast(:done as uuid[]), cast(:versions as int[])))"
+                    " order by array_position(cast(:later as uuid[]), c.id) nulls first,"
+                    " c.created_at, c.code limit :n"
+                ),
+                {
+                    "codes": None if codes is None else sorted(codes),
+                    "done": [i for i, _ in _CAUGHT_UP],
+                    "versions": [v for _, v in _CAUGHT_UP],
+                    "later": list(_LATER),
+                    "n": _PER_PASS,
+                },
+            )
+        ).all()
+        if not rows:
+            return Counter()
+        found = await tasks._cases_by_code(conn, [r.code for r in rows])
+    running = {
+        i["id"]
+        for i in await ctx.operaton.process_instances(
+            [c.process_instance_id for c in found.values()]
+        )
+    }
+    out: Counter[str] = Counter()
+    names: dict[str, tuple[UUID, set[str]]] = {}
+    done: dict[UUID, int] = {}
+    until = time.monotonic() + _PASS_SECONDS
+
+    def later(case_id: UUID) -> None:
+        done.pop(case_id, None)
+        _LATER.pop(case_id, None)
+        _LATER[case_id] = None
+
+    for r in rows:
+        if time.monotonic() > until:
+            break
+        case = found.get(r.code)
+        if case is not None and case.process_instance_id in running:
+            try:
+                async with reassign.moving(ctx, case.id) as held:
+                    within = handovers.on(ctx, held)
+                    if await tasks.unsaved(within, case.id, "", alone=True):
+                        later(r.id)  # what is saved isn't its last answer yet
+                        continue
+                    has, instances = await repair._seed(
+                        within, case, case.process_instance_id, r.since
+                    )
+            except NotFound:  # it ended meanwhile
+                pass
+            except Exception:  # a later pass tries it again
+                log.exception("%s: catching up failed", r.code, extra={"client": ctx.client.slug})
+                out["catch_up_failed"] += 1
+                later(r.id)
+                continue
+            else:
+                names |= dict.fromkeys(instances, (r.id, has))
+        done[r.id] = r.release_version
+    for job in await ctx.operaton.all_jobs({"noRetriesLeft": "true"}) if names else ():
+        case_id, has = names.get(job.get("processInstanceId") or "", (None, set[str]()))
+        if case_id and _lacked(job.get("exceptionMessage") or "", has):
+            try:
+                await ctx.operaton.retry_job(job["id"])
+            except ApiError:  # gone, or the engine is: a later pass looks again
+                log.exception("job %s didn't run again", job["id"])
+                later(case_id)
+            else:
+                out["moved_case_resumed"] += 1
+    for i in done:
+        _LATER.pop(i, None)
+    _CAUGHT_UP.update(done.items())
+    return out
 
 
 _PENDING = '$.* ? (@.choice == "reopen" && @.outcome == null)'

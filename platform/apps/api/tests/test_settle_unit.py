@@ -190,6 +190,7 @@ def test_a_finished_move_leaves_the_reopens_to_the_worker(
     monkeypatch.setattr(migration.missing_details, "to_open", no_missing)  # #424: none
     monkeypatch.setattr(migration, "reopen_stage", reopen)
     monkeypatch.setattr(migration.org_moves, "follow", follow)
+    monkeypatch.setattr(migration, "catch_up", follow)
     done = asyncio.run(
         migration.refresh(
             SimpleNamespace(  # type: ignore[arg-type]
@@ -209,8 +210,9 @@ def test_a_finished_move_leaves_the_reopens_to_the_worker(
     assert (out["MX-1"].choice, out["MX-1"].outcome, out["MX-2"].choice) == ("reopen", None, "keep")
     # Greptile on #381: a case it didn't move is marked, so its activity leaves the move out
     assert [done.rechecks[c].get("moved") for c in ("MX-1", "MX-2", "MX-3")] == [None, None, False]
-    # #422: the steps of the cases it moved follow the org moves once, as it records the move
-    assert followed == [["MX-1", "MX-2"]] and done.status == "done"
+    # #422: the steps of the cases it moved follow the org moves once, as it records the move;
+    # #687: and the cases get what they lack of the release
+    assert followed == [["MX-1", "MX-2"]] * 2 and done.status == "done"
 
 
 class Reopening:

@@ -11,7 +11,8 @@ cases that ended long enough ago where their flow says so (issue 555, `zm_api.ar
 deletes for good those in Junk that two people agreed on (issue 556, `zm_api.junk`), reopens the
 stages an owner chose to reopen on a finished move of running sites (#367,
 `zm_api.migration.finish_reopens`), then records a move of running cases Operaton finished (#66,
-`zm_api.migration.settle`) and, with none running, carries out the open release change: the next
+`zm_api.migration.settle`) and, with none running, gives the moved cases what they lack of their
+release (#687, `zm_api.migration.catch_up`) and carries out the open release change: the next
 move of running sites to the active release (issue 434, `zm_api.release_change.carry_out`). One
 client failing (vault or engine down) is logged and doesn't stop the others. Needs
 PLATFORM_DATABASE_URL and SECRETS_ENCRYPTION_KEY, like the API.
@@ -103,6 +104,8 @@ async def reconcile_all(older_than: float = 120.0) -> dict[str, Counter[str]]:
                     # #367: "Reopen the stage" for the cases a finished move took
                     out[row.slug] += await migration.finish_reopens(ctx)
                     if not await migration.settle(ctx):
+                        # #687: what the cases moved before lack of their release
+                        out[row.slug] += await migration.catch_up(ctx)
                         # issue 434: the open release change moves its sites here, one move per
                         # pass, once the running one is recorded
                         out[row.slug] += await release_change.carry_out(ctx)
