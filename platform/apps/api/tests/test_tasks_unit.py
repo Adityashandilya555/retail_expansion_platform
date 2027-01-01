@@ -955,6 +955,7 @@ def _submit_world(monkeypatch: pytest.MonkeyPatch, *, stuck: bool) -> tuple[Any,
         read_only_reason=None,
         editable=True,
         form_key="fin_supervisor",
+        hidden=frozenset(),
         assignee_name=None,
     )
 
