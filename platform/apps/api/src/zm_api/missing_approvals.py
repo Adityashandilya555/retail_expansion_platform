@@ -341,6 +341,17 @@ def users_of(asked: Iterable[Mapping[str, Any]]) -> set[str]:
     return {a["user"] for a in asked if "user" in a}
 
 
+def placed(asked: Iterable[Entry], org: Sequence[org_moves.Plan], on: int) -> list[Entry]:
+    """`asked`, each level where the org moves since took it: since release `on`, or since the one
+    that was the newest when a client admin chose it (`on` of the entry)."""
+    out = []
+    for a in asked:
+        moved = org_moves.since(org, a.get("on", on))
+        place = moved.get((a.get("department"), a.get("level")))
+        out.append({**a, "department": place[0], "level": place[1]} if place else dict(a))
+    return out
+
+
 async def approver_now(
     ctx: ClientContext,
     release: ReleaseRow,
@@ -483,17 +494,23 @@ async def _ask(
     created_by: UUID | None,
     held: tuple[set[str], set[str]],
     moved: Mapping[Any, Any],
+    *,
+    again: bool = False,
+    chosen: Sequence[Entry] = (),
 ) -> tuple[Status, list[Entry]]:
     """Whether the release's approver is asked at once: the case is in a stage of the department
     whose step it is, and someone active can take it; else a client admin says who. `held`: the
     groups active people hold, and their ids; `moved`: the org moves since `release`. When all of
-    them did the work themselves, whoever the approval falls back to is asked too (issue 503)."""
-    asked = await _asks(ctx, release, case.flow, r, created_by)
+    them did the work themselves, whoever the approval falls back to is asked too (issue 503).
+    `again`: it was asked before, so wherever the case is now; `chosen`: of whom a client admin
+    chose then, as the newest release numbers them."""
+    asked = list(chosen) or await _asks(ctx, release, case.flow, r, created_by)
+    moved = {} if chosen else moved
     groups, active = held
     reach = groups_of(asked, moved) & groups or users_of(asked) & active
     home = _department(release.workflow, r.rule.stage)
     here = {_department(release.workflow, k) for k in now.at}
-    if not reach or home not in here:
+    if not reach or not (again or home in here):
         return "to_choose", asked
     kept, decided = await kept_from(ctx, case, release.workflow, r.rule.id, _runs(r.verdict))
     out = kept | (set.intersection(*decided) if decided else set())
@@ -820,6 +837,7 @@ async def settle(
     waits, stood = points(release.workflow, flow), {p.point for p in now.points}
     unread = False
     changes = []
+    tell: dict[UUID, tuple[list[Entry], Mapping[Any, Any]]] = {}
     for version, old in olds.items():
         moved = org_moves.since(upto, version)
         rules = {r.id: r for r in _approvals(old.workflow, release.workflow, case.flow, moved)}
@@ -845,11 +863,15 @@ async def settle(
             status = next_status(r.status, reading.verdict, at_point=at_point, alone=now.alone)
             sets: dict[str, Any] = {"runs": _runs(reading.verdict)}
             if status == "open" and r.status != "open":
-                status, asked = await _ask(
-                    ctx, release, case, reading, now, known.created_by, held, later
-                )
-                sets |= {"asked": asked, "chosen": False}
-                sets |= {"step": step, "release_version": release.version}
+                ask = partial(_ask, ctx, release, case, reading, now, known.created_by, held, later)
+                chosen = placed(r.asked, org, r.release_version) if r.chosen else []
+                if chosen and (found := await ask(again=True, chosen=chosen))[0] == "open":
+                    tell[r.id] = (found[1], {})
+                else:
+                    status, asked = await ask(again=any(x["status"] == "open" for x in r.log))
+                    sets |= {"asked": asked, "chosen": False}
+                    sets |= {"step": step, "release_version": release.version}
+                    tell[r.id] = (asked, later)
             if status != r.status or sets["runs"] != r.runs:
                 changes.append((r, reading.rule, status, sets, ""))
     # one that starts to hold the case: its points may have been opened before
@@ -861,7 +883,7 @@ async def settle(
         for r, rule, status, sets, said in changes:
             if await _put(conn, r, status, said=said, **sets) and status == "open" != r.status:
                 assert rule is not None
-                await _told(conn, release, r.id, case.id, rule, sets["asked"], later)
+                await _told(conn, release, r.id, case.id, rule, *tell[r.id])
         await conn.execute(
             text(
                 "update app.missing_approvals set checked_at = now()"

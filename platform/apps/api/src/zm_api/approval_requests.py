@@ -15,7 +15,7 @@ Who may not decide: whoever did the work or decided another step of it, as for a
 """
 
 import logging
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal, get_args
@@ -56,7 +56,7 @@ from zm_api.errors import (
     NotFound,
     UnprocessableContent,
 )
-from zm_api.missing_approvals import DECIDED, HOLDS, Entry, groups_of, users_of
+from zm_api.missing_approvals import DECIDED, HOLDS, Entry, groups_of, placed, users_of
 from zm_api.people import client_admin
 from zm_api.recheck import Rule
 from zm_api.releases import ReleaseRow
@@ -119,17 +119,6 @@ def _rule(workflow: Mapping[str, Any], flow: str, step: str) -> Rule | None:
     return Rule("approval", step, stage["key"], None, found.task)
 
 
-def _now(asked: Iterable[Entry], org: Sequence[org_moves.Plan], on: int) -> list[Entry]:
-    """`asked`, each level where the org moves since took it: since release `on`, or since the one
-    that was the newest when a client admin chose it (`on` of the entry)."""
-    out = []
-    for a in asked:
-        moved = org_moves.since(org, a.get("on", on))
-        place = moved.get((a.get("department"), a.get("level")))
-        out.append({**a, "department": place[0], "level": place[1]} if place else dict(a))
-    return out
-
-
 async def find(conn: AsyncConnection, where: str, params: Mapping[str, Any]) -> list[Found]:
     """The requests of cases not archived that `where` names, the oldest first; without those
     whose step the case's release no longer has (`missing_approvals.settle` closes them)."""
@@ -147,7 +136,7 @@ async def find(conn: AsyncConnection, where: str, params: Mapping[str, Any]) -> 
             named[r.release_version], r.step, org_moves.since(upto, r.release_version)
         )
         if (rule := _rule(release.workflow, r.flow, step)) is not None:
-            out.append(Found(r, release, rule, _now(r.asked, org, r.release_version)))
+            out.append(Found(r, release, rule, placed(r.asked, org, r.release_version)))
     return out
 
 
@@ -1036,7 +1025,7 @@ async def ask(ctx: ClientContext, admin: UUID, body: AskIn) -> list[AnsweredOut]
         _refuse_closed(found)
         if body.to is None:
             named = await missing_approvals.named_now(ctx, found.release, case, found.rule)
-            entries = _now(named, org, found.release.version)
+            entries = placed(named, org, found.release.version)
         else:
             entries = [body.to.model_dump(mode="json", exclude_none=True)]
         could = missing_approvals.able(everyone, groups_of(entries, {}), users_of(entries))

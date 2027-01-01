@@ -943,7 +943,12 @@ def _submit_world(monkeypatch: pytest.MonkeyPatch, *, stuck: bool) -> tuple[Any,
         offered=frozenset(),
         item=SimpleNamespace(item_key=None),
         case=SimpleNamespace(
-            id=sub.case_id, flow="launch", code="MX-0054", process_instance_id="pi-1"
+            id=sub.case_id,
+            flow="launch",
+            code="MX-0054",
+            process_instance_id="pi-1",
+            started_version=1,
+            release_version=1,
         ),
         release=SimpleNamespace(workflow={"flows": []}, forms={}, version=1, routing_vars={}),
         form={"schema": {}},

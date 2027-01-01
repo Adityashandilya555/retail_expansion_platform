@@ -696,12 +696,12 @@ async def waive(ctx: ClientContext, user_id: UUID, md_id: UUID, reason: str) -> 
                 {"id": md_id, "u": user_id, "r": reason},
             )
         ).scalar_one_or_none()
-        cases = await tasks._cases_by_code(conn, [found.row.code])
-    if status is None:
-        raise _not_open(found.row.status)
+        if status is None:
+            raise _not_open(found.row.status)
+        case = (await tasks._cases_by_code(conn, [found.row.code]))[found.row.code]
     from zm_api import missing_approvals  # it reads this module
 
-    await missing_approvals.after(ctx, cases[found.row.code])  # issue 844, as `submit`
+    await missing_approvals.after(ctx, case)  # issue 844, as `submit`
 
 
 async def give(ctx: ClientContext, user_id: UUID, md_id: UUID, to: UUID) -> None:

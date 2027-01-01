@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from zm_api import missing_approvals, tasks
+from zm_api import endings, missing_approvals, repair, tasks
 from zm_api.context import ClientContext
 from zm_api.errors import NotFound
 
@@ -383,3 +383,60 @@ def test_a_site_past_every_stage_that_needs_it_isnt_held_back(admin: Site) -> No
     assert s.task("bd1", "bd_upload_loi", code)["id"] == loi
     sweep(s)
     assert not any(a.startswith("hold") for a in stands_at(code))
+
+
+def repaired(s: Site, code: str, action: Any, stage: str) -> None:
+    """As a platform owner, who may always."""
+    body = repair.RepairIn(action=action, stage=stage, reason="test")
+    as_app(s, lambda ctx: repair.repair(ctx, s.users["boss"], "owner", code, body))
+
+
+def closed(s: Site, code: str) -> None:
+    body = endings.CloseIn(reason="Too small")
+    as_app(s, lambda ctx: endings.close(ctx, s.users["boss"], "owner", code, body))
+
+
+def test_a_site_that_moved_can_be_closed_and_reopened_and_still_waits(admin: Site) -> None:
+    s = admin
+    assert s.publish()["version"] == 1
+    code = filled_in(s)
+    moved_on(s, chain=NEEDED)
+    to = {"user": str(s.users["bd3"])}
+    assert post(s, "ask", ids=[id_of(code)], to=to).json()[0]["problem"] is None
+    closed(s, code)
+    assert asked_of(s, "bd3", code) == []  # nothing to decide about a closed site
+    repaired(s, code, "reopen", "bd_qualification")
+    sweep(s)
+    assert asked_of(s, "bd3", code) == []  # the step comes again, and the flow asks after it
+    repaired(s, code, "move", "bd_loi")
+    assert "hold_bd_loi" in stands_at(code)
+    [item] = asked_of(s, "bd3", code)  # whom the admin chose, still
+    assert asked_of(s, "bd2", code) == []
+    # closed while it waits, and reopened there
+    closed(s, code)
+    repaired(s, code, "reopen", "bd_loi")
+    assert "hold_bd_loi" in stands_at(code)
+    assert submit(s, "bd3", item.id, outcome="approve").status_code == 200
+    assert step_of(s, "bd1", "bd_upload_loi", code)
+
+
+def test_a_refused_site_is_sent_back_to_redo_the_step_and_is_asked_by_the_flow(
+    admin: Site,
+) -> None:
+    s = admin
+    assert s.publish()["version"] == 1
+    code = filled_in(s)
+    moved_on(s, chain=NEEDED)
+    [item] = asked_of(s, "bd3", code)
+    assert submit(s, "bd3", item.id, outcome="refuse", comment="No").status_code == 200
+    details_approved(s, code)
+    sweep(s)
+    repaired(s, code, "move", "bd_qualification")
+    assert not any(a.startswith("hold") for a in stands_at(code))
+    s.shortlist(code)
+    again = submit(s, "bd1", step_of(s, "bd1", STEP.split("__")[0], code), values=DETAILS)
+    assert again.status_code == 200, again.text
+    # the approval is the flow's own step now, and nobody is asked beside it
+    assert step_of(s, "bd3", STEP, code)
+    assert asked_of(s, "bd3", code) == []
+    assert [r["status"] for r in requests()] == ["not_needed"]
