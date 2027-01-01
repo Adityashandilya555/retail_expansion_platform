@@ -11,10 +11,11 @@ from typing import Any
 
 import pytest
 
-from zm_api import tasks
+from zm_api import missing_approvals, tasks
 from zm_api.context import ClientContext
 from zm_api.errors import NotFound
 
+from .conftest import eventually
 from .test_migration import moving, passes_until_done, publish_with, release_of  # noqa: F401
 from .test_publish import vault_sql
 from .test_publish_flow import V2_LABEL, Site, draft, env, site  # noqa: F401
@@ -74,6 +75,17 @@ def as_app(s: Site, call: Callable[[ClientContext], Awaitable[Any]]) -> Any:
     return asyncio.run(go())
 
 
+def step_of(s: Site, user: str, key: str, code: str) -> str:
+    """The id of the site's open step `key`, for whoever has it or may take it."""
+
+    def read() -> list[str]:
+        found = as_app(s, lambda ctx: tasks.list_tasks(ctx, s.users[user], case=code))
+        return [t.id for t in found if t.kind == "step" and t.form_key == f"zm:{key}"]
+
+    (one,) = eventually(read)
+    return one
+
+
 def asked_of(s: Site, user: str, code: str) -> list[tasks.TaskItem]:
     found = as_app(s, lambda ctx: tasks.list_tasks(ctx, s.users[user], case=code))
     return [t for t in found if t.kind == "missing_approval"]
@@ -131,7 +143,7 @@ def test_the_approver_sees_the_answers_and_approves(moving: Site) -> None:  # no
     sql = "select task_def_key, outcome, status from app.submissions where task_def_key = %s"
     assert vault_sql("pilot", sql, STEP) == [(STEP, "approve", "committed")]
     # and the site is where it stood
-    assert s.task("bd2", "bd_approve_details", code)["id"]
+    assert step_of(s, "bd2", "bd_approve_details", code)
 
 
 def test_a_refusal_says_why_and_moves_nothing_back(moving: Site) -> None:  # noqa: F811
@@ -150,7 +162,7 @@ def test_a_refusal_says_why_and_moves_nothing_back(moving: Site) -> None:  # noq
     assert (late.status_code, late.json()["detail"]) == (409, "Already decided: it was refused")
     assert requests()[0]["status"] == "refused"
     assert vault_sql("pilot", "select 1 from app.submissions where task_def_key = %s", STEP) == []
-    assert s.task("bd2", "bd_approve_details", code)["id"]
+    assert step_of(s, "bd2", "bd_approve_details", code)
 
 
 def test_whoever_did_the_work_isnt_asked_to_approve_it(moving: Site) -> None:  # noqa: F811
@@ -295,3 +307,79 @@ def test_an_approval_of_two_people_takes_two(admin: Site) -> None:
     assert twice.status_code == 403, twice.text
     assert submit(s, "bd3", item.id, outcome="approve").status_code == 200
     assert requests()[0]["status"] == "approved"
+
+
+# --- where a site waits -------------------------------------------------------------------------
+
+NEEDED = [{"approver": {"department": "bd", "level": 2}, "needed_by": ["bd_loi"]}]
+
+
+def stands_at(code: str) -> set[str]:
+    """The activities the site's processes are at."""
+    sql = (
+        "select e.act_id_ from operaton.act_ru_execution e join operaton.act_ru_execution p"
+        " on p.id_ = e.proc_inst_id_ where p.business_key_ = %s and e.is_active_"
+        " and e.act_id_ is not null"
+    )
+    return {row[0] for row in vault_sql("pilot", sql, code)}
+
+
+def details_approved(s: Site, code: str) -> None:
+    done = submit(s, "bd2", step_of(s, "bd2", "bd_approve_details", code), outcome="approve")
+    assert done.status_code == 200, done.text
+
+
+def sweep(s: Site) -> Any:
+    return as_app(s, missing_approvals.sweep)
+
+
+def test_a_site_waits_only_before_the_stage_that_needs_it(admin: Site) -> None:
+    s = admin
+    assert s.publish()["version"] == 1
+    waits, decided = filled_in(s), filled_in(s)
+    moved_on(s, chain=NEEDED)
+    new = s.start()["code"]  # began on v2: the flow asks by itself, and it never waits
+    [item] = asked_of(s, "bd3", decided)
+    assert submit(s, "bd3", item.id, outcome="approve").status_code == 200
+
+    # the step it was at goes on as ever; the next stage starts only for the decided one
+    details_approved(s, waits)
+    details_approved(s, decided)
+    assert s.task("bd1", "bd_upload_loi", decided)["id"]
+    sweep(s)
+    assert "hold_bd_loi" in stands_at(waits)
+    assert not any(a.startswith("hold") for a in stands_at(decided) | stands_at(new))
+
+    # given: it goes on at once, without the worker
+    [item] = asked_of(s, "bd3", waits)
+    assert submit(s, "bd3", item.id, outcome="approve").status_code == 200
+    assert s.task("bd1", "bd_upload_loi", waits)["id"]
+
+
+def test_a_refused_site_waits_until_an_admin_lets_it_go_on(admin: Site) -> None:
+    s = admin
+    assert s.publish()["version"] == 1
+    code = filled_in(s)
+    moved_on(s, chain=NEEDED)
+    [item] = asked_of(s, "bd3", code)
+    assert submit(s, "bd3", item.id, outcome="refuse", comment="No").status_code == 200
+    details_approved(s, code)
+    sweep(s)
+    assert "hold_bd_loi" in stands_at(code)
+    [done] = post(s, "waive", ids=[id_of(code)], reason="Agreed on the phone").json()
+    assert done["problem"] is None
+    assert s.task("bd1", "bd_upload_loi", code)["id"]
+
+
+def test_a_site_past_every_stage_that_needs_it_isnt_held_back(admin: Site) -> None:
+    """It waits only at its end then."""
+    s = admin
+    assert s.publish()["version"] == 1
+    code = filled_in(s)
+    details_approved(s, code)
+    loi = s.task("bd1", "bd_upload_loi", code)["id"]
+    moved_on(s, chain=NEEDED)
+    assert requests()[0]["status"] == "open"
+    assert s.task("bd1", "bd_upload_loi", code)["id"] == loi
+    sweep(s)
+    assert not any(a.startswith("hold") for a in stands_at(code))

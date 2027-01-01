@@ -562,6 +562,8 @@ def _not_open(status: str) -> Conflict:
 async def submit(ctx: ClientContext, user_id: UUID, md_id: UUID, values: Mapping[str, Any]) -> None:
     """Fill the request in: 404 as `_load`, 409 once it isn't open, 422 for what its form refuses.
     An engine or write failure changes nothing (the variables are put back)."""
+    from zm_api import missing_approvals  # it reads this module
+
     found = await _load(ctx, user_id, md_id)
     r, form, workflow = found.row, found.form, found.live.workflow
     if r.status != "open":
@@ -627,6 +629,7 @@ async def submit(ctx: ClientContext, user_id: UUID, md_id: UUID, values: Mapping
             except BaseException:
                 await corrections._undo(ctx, done)
                 raise
+        await missing_approvals.after(ctx, case, held)  # issue 844: its rule can be read now
 
 
 async def _still_open(conn: AsyncConnection, case_id: UUID, md_id: UUID) -> None:
@@ -693,8 +696,12 @@ async def waive(ctx: ClientContext, user_id: UUID, md_id: UUID, reason: str) -> 
                 {"id": md_id, "u": user_id, "r": reason},
             )
         ).scalar_one_or_none()
+        cases = await tasks._cases_by_code(conn, [found.row.code])
     if status is None:
         raise _not_open(found.row.status)
+    from zm_api import missing_approvals  # it reads this module
+
+    await missing_approvals.after(ctx, cases[found.row.code])  # issue 844, as `submit`
 
 
 async def give(ctx: ClientContext, user_id: UUID, md_id: UUID, to: UUID) -> None:

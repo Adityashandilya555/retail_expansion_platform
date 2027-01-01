@@ -933,12 +933,16 @@ async def go_on(ctx: ClientContext, case: tasks.Case) -> int:
     return opened
 
 
-async def after(ctx: ClientContext, case: tasks.Case) -> None:
-    """`go_on` for a case that moved, right after something may have let it go on. What fails here
-    the worker does within a minute (`sweep`): it never fails what was done before it."""
+async def after(ctx: ClientContext, case: tasks.Case, held: AsyncConnection | None = None) -> None:
+    """`go_on` for a case that moved, right after something may have let it go on. `held`: the
+    connection that has the case's lock already. What fails here the worker does within a minute
+    (`sweep`): it never fails what was done before it."""
     if case.started_version == case.release_version:
         return
     try:
+        if held is not None:
+            await go_on(handovers.on(ctx, held), case)
+            return
         async with reassign.moving(ctx, case.id) as held:
             await go_on(handovers.on(ctx, held), case)
     except Exception:

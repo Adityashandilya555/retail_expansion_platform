@@ -453,6 +453,9 @@ async def correct(
     ):
         out, workflow = await _correct(handovers.on(ctx, held), actor, kind, shown, name, body)
     await _move_waits(ctx, workflow, name, code)
+    from zm_api import missing_approvals  # it reads this module
+
+    await missing_approvals.after(ctx, shown.case)  # issue 844: a rule may ask for it, or not, now
     return out
 
 

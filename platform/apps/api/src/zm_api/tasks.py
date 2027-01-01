@@ -3180,12 +3180,12 @@ async def submit(
         raise Forbidden(view.read_only_reason)
     if not view.editable:
         raise NotFound("No such task")
-    from zm_api import handovers, reassign  # they read this module
+    from zm_api import handovers, missing_approvals, reassign  # they read this module
 
     # one change of the case at a time, from reading what it holds until its new values are saved
     # (issue 477): a correction, a hand-over or another submission waits, or has been (issue 506)
     async with reassign.moving(ctx, view.case.id) as held:
-        return await _submit(
+        sub = await _submit(
             handovers.on(ctx, held),
             held,
             view,
@@ -3199,6 +3199,9 @@ async def submit(
             draft_version=draft_version,
             seen=seen,
         )
+        # issue 844: it may be before a stage now that waited for an approval it has since
+        await missing_approvals.after(ctx, view.case, held)
+        return sub
 
 
 async def _submit(
