@@ -39,6 +39,7 @@ from sqlalchemy.engine import Row
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from zm_api import (
+    approvals,
     handovers,
     missing_details,
     notifications,
@@ -49,6 +50,7 @@ from zm_api import (
     tasks,
     unreachable,
 )
+from zm_api.barred import ALLOW
 from zm_api.context import ClientContext
 from zm_api.errors import NotFound, UnprocessableContent
 from zm_api.operaton import Json, OperatonError
@@ -58,6 +60,7 @@ from zm_api.step_gates import activities
 from zm_compiler.compile import hold_node, hold_rule_node, ok_var
 from zm_schema import group_id, role_group
 from zm_schema.approvals import (
+    allows_self,
     approver,
     approver_levels,
     manager_var,
@@ -403,6 +406,16 @@ async def _asks(
     return found[0] if len(found) == 1 else []
 
 
+async def named_now(
+    ctx: ClientContext, release: ReleaseRow, case: tasks.Case, rule: Rule
+) -> list[Entry]:
+    """Whom the release asks for this approval of the case, read now; empty: it can't be told."""
+    async with ctx.db.connect() as conn:
+        known = (await records(conn, [case.id], release.workflow))[case.id]
+    values = (await standing(ctx, case, release)).values | known.rec.values
+    return await approver_now(ctx, release, case.flow, rule, values, known.created_by)
+
+
 def _department(workflow: Mapping[str, Any], stage: str) -> str | None:
     for flow in tasks.flat_flows(workflow):
         for s in flow["stages"]:
@@ -411,10 +424,60 @@ def _department(workflow: Mapping[str, Any], stage: str) -> str | None:
     return None
 
 
+def able(everyone: reassign.Everyone, groups: set[str], users: set[str]) -> set[UUID]:
+    """The active people of `groups`, and those of `users`."""
+    return {
+        uid
+        for uid, (_, levels, roles, regions) in everyone.items()
+        if str(uid) in users or tasks.Person(uid, levels, frozenset(roles), regions).groups & groups
+    }
+
+
+async def kept_from(
+    ctx: ClientContext,
+    case: tasks.Case,
+    workflow: Mapping[str, Any],
+    step: str,
+    runs: Sequence[Mapping[str, Any]],
+) -> tuple[set[UUID], list[set[UUID]]]:
+    """Who may not decide approval `step` of the case: whoever did the work or another step of its
+    approval (`tasks._kept`), and whoever filled in a missing detail of it; and, for each of
+    `runs`, who approved that one already."""
+    task = step.partition("__appr_")[0]
+    seen = await tasks.decisions(ctx, case.id)
+    kept = await tasks._kept(ctx, workflow, step, case, seen)
+    found = approvals.step_of(workflow, step)
+    apart = found is not None and not allows_self(found.approval, workflow.get("schema_version"))
+    if apart:
+        async with ctx.db.connect() as conn:
+            filled = await conn.execute(
+                text(
+                    "select done_by from app.missing_details where case_id = :c and step = :s"
+                    " and status = 'done' and done_by is not null"
+                ),
+                {"c": case.id, "s": task},
+            )
+            kept |= set(filled.scalars())
+    places = {str(d["id"]): i for i, d in enumerate(seen)}
+
+    def is_of(key: str) -> bool:
+        # any step of it, by its task: an org move since may have renumbered the level in its id
+        return key == step or apart and key.startswith(f"{task}__appr_")
+
+    return kept, [
+        {
+            d["submitted_by"]
+            for d in seen[places.get(run["submission"] or "", -1) + 1 :]
+            if d["item"] == run["item"] and is_of(d["task_def_key"])
+        }
+        for run in runs
+    ]
+
+
 async def _ask(
     ctx: ClientContext,
     release: ReleaseRow,
-    flow: str,
+    case: tasks.Case,
     r: Reading,
     now: Standing,
     created_by: UUID | None,
@@ -423,13 +486,27 @@ async def _ask(
 ) -> tuple[Status, list[Entry]]:
     """Whether the release's approver is asked at once: the case is in a stage of the department
     whose step it is, and someone active can take it; else a client admin says who. `held`: the
-    groups active people hold, and their ids; `moved`: the org moves since `release`."""
-    asked = await _asks(ctx, release, flow, r, created_by)
+    groups active people hold, and their ids; `moved`: the org moves since `release`. When all of
+    them did the work themselves, whoever the approval falls back to is asked too (issue 503)."""
+    asked = await _asks(ctx, release, case.flow, r, created_by)
     groups, active = held
     reach = groups_of(asked, moved) & groups or users_of(asked) & active
     home = _department(release.workflow, r.rule.stage)
     here = {_department(release.workflow, k) for k in now.at}
-    return ("open" if reach and home in here else "to_choose"), asked
+    if not reach or home not in here:
+        return "to_choose", asked
+    kept, decided = await kept_from(ctx, case, release.workflow, r.rule.id, _runs(r.verdict))
+    out = kept | (set.intersection(*decided) if decided else set())
+    everyone = await reassign.people(ctx)
+    if able(everyone, groups_of(asked, moved), users_of(asked)) <= out:
+        to = r.rule.item["approval"].get("if_all_barred")
+        if isinstance(to, Mapping):
+            asked = [*asked, {k: v for k, v in to.items() if v is not None}]
+            if able(everyone, groups_of(asked, moved), users_of(asked)) <= out:
+                return "to_choose", asked
+        elif to != ALLOW:
+            return "to_choose", asked
+    return "open", asked
 
 
 # --- the requests -------------------------------------------------------------------------------
@@ -592,9 +669,7 @@ async def to_open(
                 elif choice == "reopen":  # its stage is redone, and the flow asks
                     out.append(New(case, rule, "paused", runs, []))
                 elif status == "open" and r is not None:
-                    status, asked = await _ask(
-                        ctx, new, case.flow, r, now, k.created_by, held, moved
-                    )
+                    status, asked = await _ask(ctx, new, case, r, now, k.created_by, held, moved)
                     out.append(New(case, rule, status, runs, asked))
                 elif status is not None:
                     out.append(New(case, rule, status, runs, []))
@@ -771,7 +846,7 @@ async def settle(
             sets: dict[str, Any] = {"runs": _runs(reading.verdict)}
             if status == "open" and r.status != "open":
                 status, asked = await _ask(
-                    ctx, release, case.flow, reading, now, known.created_by, held, later
+                    ctx, release, case, reading, now, known.created_by, held, later
                 )
                 sets |= {"asked": asked, "chosen": False}
                 sets |= {"step": step, "release_version": release.version}

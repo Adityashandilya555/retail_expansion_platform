@@ -3,7 +3,7 @@
 import asyncio
 from types import SimpleNamespace
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 
@@ -204,18 +204,48 @@ def test_where_a_case_stands_is_read_from_its_processes() -> None:
     assert waiting.alone and [p.point for p in waiting.points] == ["_end"]
 
 
-def test_the_department_whose_step_it_is_asks_at_once_only_while_the_site_is_there() -> None:
+def test_the_department_whose_step_it_is_asks_at_once_only_while_the_site_is_there(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     doc = asks(by("legal", 2))
     r = ma.Reading(rule_of(doc, appr("legal_L2")), Verdict("missing", (SURE,)), {})
     release = SimpleNamespace(workflow=doc)
     legal = ma._department(doc, "legal")
     other = next(s["key"] for s in ma.tasks._flow(doc, FLOW)["stages"] if s["department"] != legal)  # type: ignore[index]
+    lawyer, cfo = UUID(int=1), UUID(int=2)
+    did: set[UUID] = set()
+
+    async def people(_: Any) -> Any:
+        return {
+            lawyer: (None, {"legal": 2}, set(), {}),
+            cfo: (None, {"finance": 2}, set(), {}),
+        }
+
+    async def kept_from(*_: Any) -> Any:
+        return set(did), [set()]
+
+    monkeypatch.setattr(ma.reassign, "people", people)
+    monkeypatch.setattr(ma, "kept_from", kept_from)
 
     def ask(at: str, groups: set[str]) -> Any:
         now = ma.Standing(at={at: set()})
-        return asyncio.run(ma._ask(None, release, FLOW, r, now, None, (groups, set()), {}))[0]  # type: ignore[arg-type]
+        case: Any = SimpleNamespace(flow=FLOW)
+        return asyncio.run(ma._ask(None, release, case, r, now, None, (groups, set()), {}))  # type: ignore[arg-type]
 
-    assert ask("legal", {"legal__L2"}) == "open"
-    assert ask(other, {"legal__L2"}) == "to_choose"
-    assert ask("legal", {"finance__L2"}) == "to_choose"  # nobody has that level
+    both = {"legal__L2", "finance__L2"}
+    assert ask("legal", both)[0] == "open"
+    assert ask(other, both)[0] == "to_choose"
+    assert ask("legal", {"finance__L2"})[0] == "to_choose"  # nobody has that level
+
+    # everyone who could did the work: whoever the approval falls back to, else a client admin
+    did.add(lawyer)
+    approval = r.rule.item["approval"]
+    assert ask("legal", both)[0] == "to_choose"
+    approval["if_all_barred"] = {"department": "finance", "level": 2}
+    status, asked = ask("legal", both)
+    assert (status, ma.groups_of(asked, {})) == ("open", both)
+    did.add(cfo)
+    assert ask("legal", both)[0] == "to_choose"
+    approval["if_all_barred"] = "allow_with_reason"
+    assert ask("legal", both)[0] == "open"
     assert stage(doc, "legal")["department"] == legal

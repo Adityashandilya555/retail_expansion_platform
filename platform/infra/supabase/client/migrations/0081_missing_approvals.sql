@@ -24,7 +24,7 @@ create table app.missing_approvals (
   -- step done for each item of a list
   runs            jsonb not null default '[]',
   -- whom it is asked of: [{department, level, region?} | {role} | {user}], a level as
-  -- `release_version` numbers it
+  -- `release_version` numbers it, or the release `on` of one a client admin chose
   asked           jsonb not null default '[]',
   chosen          boolean not null default false,   -- a client admin said whom, not the release
   log             jsonb not null default '[]',      -- [{status, at, by?, text?}], oldest first

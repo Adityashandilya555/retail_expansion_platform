@@ -1882,8 +1882,9 @@ class TaskItem:
     """Until when the holder put it aside (#250); None: no follow-up."""
     item: str | None = None
     """The item it is for, inside a for-each block (issue 218): a store, a vendor; else None."""
-    kind: Literal["step", "missing_details"] = "step"
-    """#424: a request for missing details (`zm_api.missing_details`) has the request's id."""
+    kind: Literal["step", "missing_details", "missing_approval"] = "step"
+    """#424: a request for missing details (`zm_api.missing_details`) has the request's id.
+    Issue 844: one for a missing approval (`zm_api.approval_requests`) opens as a task does."""
     release_version: int | None = None
     """A missing-details request's: the release that asked for them."""
     item_key: str | None = None
@@ -2112,7 +2113,7 @@ async def list_tasks(
     whom no policy names. Only what opening it would show (#56): its case in their scope.
     `archived`, for `mine`: those of archived cases (issue 555) too, to tell which cases are
     theirs; no list shows them."""
-    from zm_api import missing_details, team  # they read this module
+    from zm_api import approval_requests, missing_details, team  # they read this module
 
     if scope == "team":
         led = await team.find(ctx, user_id, flow, case)
@@ -2141,6 +2142,7 @@ async def list_tasks(
     items = [item for item, _, _ in await _items(ctx, ordered, flow, archived=archived)]
     asked = [str(user_id)]
     items += await missing_details.items(ctx, me.groups, asked, flow, case, archived=archived)
+    items += await approval_requests.items(ctx, me.groups, asked, flow, case)
     return by_urgency(items)
 
 
@@ -2216,6 +2218,10 @@ def may_open(
 
 
 async def open_task(ctx: ClientContext, user_id: UUID, task_id: str) -> TaskView:
+    from zm_api import approval_requests  # it reads this module
+
+    if approval_requests.is_one(task_id):  # issue 844: a missing approval
+        return await approval_requests.open_task(ctx, user_id, task_id)
     task = await ctx.operaton.get_task(task_id)  # another client's id doesn't exist here: 404
     async with ctx.db.connect() as conn:
         me = await person(conn, user_id)
@@ -2719,6 +2725,8 @@ async def latest_submitter(conn: AsyncConnection, case_id: UUID) -> UUID | None:
             text(
                 "select submitted_by from app.submissions where case_id = :c and submitted_by"
                 " not in (select id from app.users where is_system)"
+                # issue 844: an approval asked for after the fact is no step the case came by
+                " and operaton_task_id not like 'missing:%'"
                 " order by created_at desc, id desc limit 1"
             ),
             {"c": case_id},
@@ -3145,6 +3153,20 @@ async def submit(
     `clash_reason`: why an approver accepts a value another case holds (#481), needed to approve
     a case that has one. `draft_version`: the saved answers the form showed (issue 478); 409
     when newer ones exist. `seen`: the case's values it was opened with (`refuse_if_replacing`)."""
+    from zm_api import approval_requests  # it reads this module
+
+    if approval_requests.is_one(task_id):  # issue 844: a missing approval
+        return await approval_requests.submit(
+            ctx,
+            user_id,
+            task_id,
+            values,
+            outcome=outcome,
+            comment=comment,
+            clash_reason=clash_reason,
+            idempotency_key=idempotency_key,
+            seen=seen,
+        )
     async with ctx.db.connect() as conn:
         prior = await _submission(conn, "idempotency_key = :v", idempotency_key)
     if prior is not None:

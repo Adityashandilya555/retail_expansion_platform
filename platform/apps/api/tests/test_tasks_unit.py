@@ -21,6 +21,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.exc import IntegrityError
 
 from zm_api import (
+    approval_requests,
     approvals,
     errors,
     handovers,
@@ -1923,6 +1924,7 @@ def inbox(
     monkeypatch.setattr(tasks, "person", person)
     monkeypatch.setattr(tasks, "names_of", names_of)
     monkeypatch.setattr(missing_details, "items", no_requests)
+    monkeypatch.setattr(approval_requests, "items", no_requests)
     return SimpleNamespace(operaton=engine, db=_Db())
 
 
