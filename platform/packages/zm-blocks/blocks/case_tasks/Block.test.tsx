@@ -978,6 +978,38 @@ test("issue 712: a holder gives only the step they hold, and never to its group"
   expect(asked).toBe(0);
 });
 
+test("issue 712: a holder isn't offered other steps that an earlier dialog loaded", async () => {
+  const step = { stage: "design", assignee: "u-asha", can_act: false, can_reassign: true, can_escalate: false };
+  const who = { department: "Design", people: [{ id: "dev", name: "Dev", email: "dev@x.demo" }], holder_name: "Asha Rao", moves_field: false };
+  let sent: unknown;
+  drawPage(tasksPage, {
+    path: `${PATH}?tab=tasks`,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase({ tasks: [{ ...step, id: "t-o", name: "Sign off" }, { ...step, id: "t-r", name: "Site recce" }] }),
+      "GET /app/team/tasks": () => TEAM,
+      "GET /app/tasks/t-o/assignee/candidates": () => who,
+      "GET /app/tasks/t-r/assignee/candidates": () => ({ ...who, holding: true }),
+      "POST /app/tasks/t-r/assignee": async (r) => {
+        sent = await r.json();
+        return { task_id: "t-r", assignee: "dev", assignee_name: "Dev", moved: ["t-r"], not_moved: [] };
+      },
+    },
+  });
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Give to someone: Sign off" }));
+  await within(await screen.findByRole("dialog")).findByRole("checkbox", { name: /2D layout/ }); // the one they supervise
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await user.click(screen.getByRole("button", { name: "Give to someone: Site recce" }));
+  const dialog = await screen.findByRole("dialog", { name: "Give to someone: Site recce" });
+  await within(dialog).findByText("Now with Asha Rao.");
+  expect(within(dialog).queryByRole("checkbox")).toBeNull();
+  await user.click(within(dialog).getByRole("combobox", { name: /Who takes it/ }));
+  await user.click(await screen.findByRole("option", { name: /Dev/ }));
+  await user.click(within(dialog).getByRole("button", { name: "Give" }));
+  await waitFor(() => expect(sent).toEqual({ user_id: "dev" }));
+});
+
 test("issue 712: someone who can't take it any more is named and no longer picked", async () => {
   let left = false;
   const sent: unknown[] = [];

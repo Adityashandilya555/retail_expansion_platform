@@ -33,8 +33,9 @@ export function ReassignForm({ task, busy, setBusy, done, beforeMove }: StepDial
     },
   });
   // the Team page's own list: every open step this person may move; a holder gives only the one they hold
+  const moreThanOne = people.data !== undefined && !people.data.holding;
   const team = useQuery({
-    enabled: people.data !== undefined && !people.data.holding,
+    enabled: moreThanOne,
     queryKey: ["app", "team"],
     queryFn: async () => {
       const { data } = await api.GET("/app/team/tasks");
@@ -44,7 +45,8 @@ export function ReassignForm({ task, busy, setBusy, done, beforeMove }: StepDial
   });
   // the same holder's first, otherwise in the server's order (most urgent first)
   const theirs = (t: { assignee?: string | null }) => Number(t.assignee === task.assignee);
-  const others = (team.data ?? []).filter((t) => t.id !== task.id).sort((a, b) => theirs(b) - theirs(a));
+  // switched off, the query still has what another screen loaded
+  const others = (moreThanOne ? (team.data ?? []) : []).filter((t) => t.id !== task.id).sort((a, b) => theirs(b) - theirs(a));
   const steps = picks.filter((id) => id === task.id || others.some((t) => t.id === id)); // not one finished since it was ticked
   if (people.isError) return <Failed message={people.error.message} onRetry={() => void people.refetch()} />;
   const found = people.data;
@@ -92,7 +94,7 @@ export function ReassignForm({ task, busy, setBusy, done, beforeMove }: StepDial
     <>
       {found?.holder_name && <Text size="sm">Now with {found.holder_name}.</Text>}
       {!!found?.offered_to?.length && <Text size="sm">Given to {found.offered_to.join(" or ")}. Nobody has taken it yet.</Text>}
-      {team.isError && <Failed message={team.error.message} onRetry={() => void team.refetch()} />}
+      {moreThanOne && team.isError && <Failed message={team.error.message} onRetry={() => void team.refetch()} />}
       {others.length > 0 && (
         <Checkbox.Group label="Steps to move" description={steps.length >= MAX ? `${MAX} at most at once` : undefined} value={steps} onChange={setPicks}>
           <Stack gap="xs" mah={200} style={{ overflowY: "auto" }}>
