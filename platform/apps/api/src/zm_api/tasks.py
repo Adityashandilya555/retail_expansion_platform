@@ -1405,6 +1405,11 @@ class Case:
     (`zm_api.case_priority`)."""
 
 
+def at_least(case: Case, version: int) -> Case:
+    """The case for a step of release `version`: a move has it there before it is recorded."""
+    return replace(case, release_version=max(case.release_version, version))
+
+
 ARCHIVED = "The case is archived: restore it first"
 
 
@@ -1882,8 +1887,9 @@ class TaskItem:
     """Until when the holder put it aside (#250); None: no follow-up."""
     item: str | None = None
     """The item it is for, inside a for-each block (issue 218): a store, a vendor; else None."""
-    kind: Literal["step", "missing_details"] = "step"
-    """#424: a request for missing details (`zm_api.missing_details`) has the request's id."""
+    kind: Literal["step", "missing_details", "missing_approval"] = "step"
+    """#424: a request for missing details (`zm_api.missing_details`) has the request's id.
+    Issue 844: one for a missing approval (`zm_api.approval_requests`) opens as a task does."""
     release_version: int | None = None
     """A missing-details request's: the release that asked for them."""
     item_key: str | None = None
@@ -2118,7 +2124,7 @@ async def list_tasks(
     whom no policy names. Only what opening it would show (#56): its case in their scope.
     `archived`, for `mine`: those of archived cases (issue 555) too, to tell which cases are
     theirs; no list shows them."""
-    from zm_api import missing_details, team  # they read this module
+    from zm_api import approval_requests, missing_details, team  # they read this module
 
     if scope == "team":
         led = await team.find(ctx, user_id, flow, case)
@@ -2147,6 +2153,7 @@ async def list_tasks(
     items = [item for item, _, _ in await _items(ctx, ordered, flow, archived=archived)]
     asked = [str(user_id)]
     items += await missing_details.items(ctx, me.groups, asked, flow, case, archived=archived)
+    items += await approval_requests.items(ctx, me.groups, asked, flow, case)
     return by_urgency(items)
 
 
@@ -2223,6 +2230,10 @@ def may_open(
 
 
 async def open_task(ctx: ClientContext, user_id: UUID, task_id: str) -> TaskView:
+    from zm_api import approval_requests  # it reads this module
+
+    if approval_requests.is_one(task_id):  # issue 844: a missing approval
+        return await approval_requests.open_task(ctx, user_id, task_id)
     task = await ctx.operaton.get_task(task_id)  # another client's id doesn't exist here: 404
     async with ctx.db.connect() as conn:
         me = await person(conn, user_id)
@@ -2718,12 +2729,25 @@ class Submission:
     def engine_values(
         self, names: Iterable[str], *, encode: bool = True, counts: Collection[str] = ()
     ) -> dict[str, Any]:
+        return routing_values(names, self.answers(), encode=encode, counts=counts)
+
+    def answers(self) -> dict[str, Any]:
+        """Its values, with its button and comment by their own names."""
         merged = dict(self.values)
         if self.outcome is not None:
             merged[f"{self.form_key}_outcome"] = self.outcome
         if self.comment is not None:
             merged[f"{self.form_key}_comment"] = self.comment
-        return routing_values(names, merged, encode=encode, counts=counts)
+        return merged
+
+    async def more(self, ctx: ClientContext) -> dict[str, Any]:
+        """What the engine must get besides, when the case is on its way to a later release."""
+        from zm_api import migration  # it reads this module
+
+        did = (self.form_key, self.submitted_by)
+        return await migration.on_the_way(
+            ctx, self.case_id, self.release_version, self.answers(), did
+        )
 
 
 _SUB_COLUMNS = (
@@ -2740,6 +2764,8 @@ async def latest_submitter(conn: AsyncConnection, case_id: UUID) -> UUID | None:
             text(
                 "select submitted_by from app.submissions where case_id = :c and submitted_by"
                 " not in (select id from app.users where is_system)"
+                # issue 844: an approval asked for after the fact is no step the case came by
+                " and operaton_task_id not like 'missing:%'"
                 " order by created_at desc, id desc limit 1"
             ),
             {"c": case_id},
@@ -3166,6 +3192,20 @@ async def submit(
     `clash_reason`: why an approver accepts a value another case holds (#481), needed to approve
     a case that has one. `draft_version`: the saved answers the form showed (issue 478); 409
     when newer ones exist. `seen`: the case's values it was opened with (`refuse_if_replacing`)."""
+    from zm_api import approval_requests  # it reads this module
+
+    if approval_requests.is_one(task_id):  # issue 844: a missing approval
+        return await approval_requests.submit(
+            ctx,
+            user_id,
+            task_id,
+            values,
+            outcome=outcome,
+            comment=comment,
+            clash_reason=clash_reason,
+            idempotency_key=idempotency_key,
+            seen=seen,
+        )
     async with ctx.db.connect() as conn:
         prior = await _submission(conn, "idempotency_key = :v", idempotency_key)
     if prior is not None:
@@ -3179,12 +3219,12 @@ async def submit(
         raise Forbidden(view.read_only_reason)
     if not view.editable:
         raise NotFound("No such task")
-    from zm_api import handovers, reassign  # they read this module
+    from zm_api import handovers, missing_approvals, reassign  # they read this module
 
     # one change of the case at a time, from reading what it holds until its new values are saved
     # (issue 477): a correction, a hand-over or another submission waits, or has been (issue 506)
     async with reassign.moving(ctx, view.case.id) as held:
-        return await _submit(
+        sub = await _submit(
             handovers.on(ctx, held),
             held,
             view,
@@ -3198,6 +3238,9 @@ async def submit(
             draft_version=draft_version,
             seen=seen,
         )
+        # issue 844: it may be before a stage now that waited for an approval it has since
+        await missing_approvals.after(ctx, view.case, held)
+        return sub
 
 
 async def _submit(
@@ -3225,7 +3268,7 @@ async def _submit(
         prior = await _submission(conn, "idempotency_key = :v", idempotency_key)
     if prior is not None:  # sent twice at once: the other had the lock first
         return _same_request(prior, user_id, task_id)
-    await missing_details.refuse_if_missing(ctx, view.case, view.release.workflow)  # #424
+    await missing_details.refuse_if_missing(ctx, view.case, view.release.workflow, view.hidden)
     await handovers.landed(ctx, held, view.case.id)  # issue 506: its values come before these
     await refuse_if_unsaved(ctx, view.case.id, task_id)  # issue 446
     key = view.form_key
@@ -3404,7 +3447,8 @@ async def _send(
         counts=count_names(view.release.workflow),
     )
     both = one_value.shared(view.release.routing_vars, view.release.workflow)
-    shared = {k: v for k, v in values.items() if k in both}
+    more = await sub.more(ctx)
+    shared = {k: v for k, v in values.items() if k in both} | more
     if not await _still_pending(held, sub.id):
         raise handovers.HandedOn(HANDED_ON)
     if view.task.get("assignee") is not None:
@@ -3418,7 +3462,7 @@ async def _send(
         nested = bool(view.release.workflow.get("subflows"))
         root = view.case.process_instance_id
         await one_value.tell_case(ctx.operaton, root, own, shared, told, nested=nested)
-        await _complete(ctx, sub, values)
+        await _complete(ctx, sub, values | await one_value.unlike(ctx.operaton, [own], more))
     except ApiError as e:
         if refused(e):
             await one_value.put_back(ctx.operaton, told)
@@ -3893,11 +3937,12 @@ async def _retry(
                     return "cancelled", ""
                 raise
         (_, root), shared = await one_value.of_submission(ctx, sub, values)
-        own = task["processInstanceId"]
+        own, more = task["processInstanceId"], await sub.more(ctx)
         await _tell_engine(ctx, sub, own, bosses, counted=counted)
         await one_value.tell_case(ctx.operaton, root, own, shared, one_value.Told(), nested=True)
+        more = await one_value.unlike(ctx.operaton, [own], more)
         await _bump_attempts(held, sub.id)  # only now: all before it can be told again
-        await _complete(ctx, sub, values)
+        await _complete(ctx, sub, {**values, **more})
     except ApiError as e:
         if not refused(e):
             return "retried", ""  # no clear answer again: the next pass reads the task's history

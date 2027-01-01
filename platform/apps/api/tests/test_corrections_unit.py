@@ -163,7 +163,7 @@ class FakeConn:
         if "distinct on" in sql:
             now = self.db.values | (self.db.fresh if self.db.locked else {})
             return Result([SimpleNamespace(field=k, value=v) for k, v in now.items()])
-        if "for update" in sql:
+        if "for no key update" in sql:
             self.db.locked = True
             return Result([None])  # not archived (#555)
         if "from app.submissions" in sql:
@@ -851,6 +851,7 @@ def case_page(
         ],
         "case_broadcasts": [],
         "from app.missing_details d": [],  # #424
+        "from app.missing_approvals a": [],  # issue 844
         "from app.task_delegations d": [],  # issue 500
         "from app.submissions": [],
         "task_reassignments": [

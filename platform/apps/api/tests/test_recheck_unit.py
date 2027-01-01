@@ -2,10 +2,13 @@
 
 import asyncio
 import copy
+import uuid
 from dataclasses import replace
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
+
+import pytest
 
 from zm_api import migration, org_moves, recheck, tasks
 from zm_schema.rules import ROW
@@ -833,6 +836,146 @@ def test_in_a_for_each_every_item_done_needs_the_added_approval() -> None:
     both = {STEP: [T0, T1]}
     assert missing(old, new, done=both, said={STEP: ["ask", "ask"]}) == []
     assert missing(old, new, done=both, said={STEP: ["ask", "ok"]}) != []
+
+
+# --- issue 844: what lacks it, each time the step was done ---
+
+
+def lacking(old: dict[str, Any], new: dict[str, Any], *said: Any, **kw: Any) -> Any:
+    """The verdict on the one approval `new` adds or changes. `said`: (step, item, time, outcome,
+    release, answers) of each submission, the last ones optional."""
+    log: dict[str, list[recheck.Sent]] = {}
+    for step, item, at, *rest in said:
+        outcome, on, values = (*rest, *(None, 1, None)[len(rest) :])
+        log.setdefault(step, []).append(
+            recheck.Sent(at, outcome, on, uuid.uuid5(uuid.NAMESPACE_X500, str(item)), item, values)
+        )
+    f = facts(**{"at": PAST, "marks": {"legal": "in progress"}, **kw.pop("facts", {})})
+    f.sent, f.done = log, {k: [x.at for x in xs] for k, xs in log.items()}
+    f.on = 1
+    for name, value in kw.items():
+        setattr(f, name, value)
+    [rule] = [r for r in recheck.changed_rules(old, new, FLOW) if r.kind == "approval"]
+    found = recheck.verdict(rule, f)
+    return found.state, [(r.item, r.need, r.sure) for r in found.runs]
+
+
+def each(over: str, *chain: dict[str, Any]) -> dict[str, Any]:
+    """`asks`, with the step done for each item of the list `over`."""
+    out = asks(*chain)
+    steps = stage(out, "legal")["tasks"]
+    steps[0:1] = [{"key": "each", "for_each": over, "steps": [steps[0]]}]
+    return out
+
+
+@pytest.mark.parametrize("over", ["shops", "vendors"])
+def test_only_the_items_that_missed_the_approval_lack_it(over: str) -> None:
+    old, new = each(over), each(over, by("legal", 2))
+    l2 = appr("legal_L2")
+    done = [(STEP, "a", T0), (STEP, "b", T0), (STEP, "c", T0)]
+    assert lacking(old, new, *done) == ("missing", [(i, 1, True) for i in "abc"])
+    # b was asked by the normal flow meanwhile, and c is at the approval, or at the step again
+    given = (l2, "b", T1, "approve", 2)
+    assert lacking(old, new, *done, given, busy={STEP: {"c"}}) == ("missing", [("a", 1, True)])
+    # an item sent again lacks what was said of its earlier answers
+    again = [*done[1:2], given, (STEP, "b", T2)]
+    assert lacking(old, new, *again) == ("missing", [("b", 1, True)])
+    # one that was refused goes back by itself
+    refused = (l2, "b", T1, "send_back", 2)
+    assert lacking(old, new, done[1], refused) == ("covered", [])
+    # each needs as many as the release says
+    two = each(over, by("legal", 2, mode="all", of=2))
+    left = [("a", 2, True), ("b", 1, True)]
+    assert lacking(old, two, done[0], done[1], given) == ("missing", left)
+
+
+def test_an_items_own_answers_decide_whether_it_lacks_it() -> None:
+    """The case's latest amount is the last item's."""
+    old, new = each("shops"), each("shops", by("legal", 2, when=above(10)))
+    sent = [(STEP, i, T0, None, 1, {"ca_amount": n}) for i, n in (("a", 50), ("b", 5))]
+    here = {"facts": {"values": {"ca_amount": 5}}}
+    assert lacking(old, new, *sent, **here) == ("missing", [("a", 1, True)])
+    # so with a condition that changed: a was asked, b wasn't
+    old = each("shops", by("legal", 2, when=above(10)))
+    new = each("shops", by("legal", 2, when=above(1)))
+    asked = (appr("legal_L2"), "a", T1, "approve", 1)
+    assert lacking(old, new, *sent, asked, **here) == ("missing", [("b", 1, True)])
+
+
+def test_an_approval_whose_condition_now_asks_it_is_missing_too() -> None:
+    old, new = (asks(by("legal", 2, when=above(n))) for n in (2_000_000, 1_000_000))
+    sent = (STEP, None, T0)
+    assert lacking(old, new, sent) == ("missing", [(None, 1, True)])
+    assert lacking(old, new, sent, facts={"values": {"ca_amount": 5}}) == ("no", [])
+    late = {"facts": {"values": {}}, "due": {"ca_amount"}}
+    assert lacking(old, new, sent, **late) == ("missing", [(None, 1, False)])
+    given = (appr("legal_L2"), None, T1, "approve", 2)
+    assert lacking(old, new, sent, given) == ("covered", [])
+
+
+def test_a_decision_since_the_approval_was_added_is_for_its_own_step_only() -> None:
+    old, new = asks(), asks(by("legal", 2))
+    sent = (STEP, None, T0)
+    for on, state in ((1, "covered"), (2, "missing")):  # v1's L3 is senior enough for L2
+        senior = (appr("legal_L3"), None, T1, "approve", on)
+        assert lacking(old, new, sent, senior)[0] == state
+    # every kind of approver: its own step's decision counts
+    for who in (
+        {"role": "lead"},
+        {"from_field": "city"},
+        {"manager_of": "initiator"},
+        {"relative": "initiator", "up": 1},
+        {"department": "legal", "level": 2, "region_from": "city"},
+    ):
+        now = asks({"approver": who})
+        now["org"]["roles"] = [{"key": "lead", "name": "Project lead"}]
+        [rule] = [r for r in recheck.changed_rules(old, now, FLOW) if r.kind == "approval"]
+        assert lacking(old, now, sent) == ("missing", [(None, 1, True)]), who
+        own = (rule.id, None, T1, "approve", 2)
+        assert lacking(old, now, sent, own) == ("covered", []), who
+
+
+def test_the_flow_asks_it_itself_or_went_another_way() -> None:
+    old, new = asks(by("legal", 1)), asks(by("legal", 1), by("legal", 2))
+    sent, l1, l2 = (STEP, None, T0), appr("legal_L1"), appr("legal_L2")
+    assert lacking(old, new)[0] == "before"
+    assert lacking(old, new, sent, facts={"at": {"legal": {l1}}})[0] == "before"
+    assert lacking(old, new, sent, facts={"at": {"legal": {l2}}}) == ("asked", [])
+    assert lacking(old, new, sent, (l1, None, T1, "reject", 1))[0] == "away"
+    # open for fewer people than it needs now: what it will lack is told already
+    old, new = asks(by("legal", 2)), asks(by("legal", 2, mode="all", of=3))
+    at = {"at": {"legal": {l2}}}
+    assert lacking(old, new, sent, facts=at) == ("asked", [(None, 2, True)])
+
+
+def test_an_approval_added_to_a_stage_done_before_the_import_is_its_own_question() -> None:
+    old, new = asks(), asks(by("legal", 2))
+    past = {"at": {}, "marks": {"legal": "done"}}
+    assert lacking(old, new, facts=past)[0] == "before"
+    assert lacking(old, new, facts=past, imported={"legal"}) == ("missing", [(None, 1, True)])
+    # those given since count, or two people could never complete it
+    both = asks(by("legal", 2, mode="all", of=2))
+    given = [(appr("legal_L2"), None, t, "approve", 2) for t in (T0, T1)]
+    for n, lacks in ((1, ("missing", [(None, 1, True)])), (2, ("covered", []))):
+        assert lacking(old, both, *given[:n], facts=past, imported={"legal"}) == lacks
+    # nor for a step done for each entry of a list: none of its entries is known here
+    each = [copy.deepcopy(d) for d in (old, both)]
+    for doc in each:
+        steps = stage(doc, "legal")["tasks"]
+        steps[0:1] = [{"key": "each", "for_each": "shops", "steps": [steps[0]]}]
+    for n, lacks in enumerate((2, 1, 0)):
+        want = ("missing", [(None, lacks, True)]) if lacks else ("covered", [])
+        assert lacking(*each, *given[:n], facts=past, imported={"legal"}) == want
+    f = facts(**past)
+    f.imported = {"legal"}
+    [rule] = [r for r in recheck.changed_rules(old, new, FLOW) if r.kind == "approval"]
+    found = recheck.recheck(rule, f)
+    assert found is not None and found.missing and found.imported
+    # the step was done again since
+    assert lacking(old, new, (STEP, None, T0), imported={"legal"})[0] == "missing"
+    # the site was sent back to that stage
+    back = {"at": {"legal": {STEP}}, "marks": {"legal": "done"}}
+    assert lacking(old, new, facts=back, imported={"legal"})[0] == "before"
 
 
 def test_the_impact_lists_a_missing_approval_with_its_reason() -> None:

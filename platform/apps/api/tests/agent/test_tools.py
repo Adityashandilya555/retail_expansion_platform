@@ -2312,6 +2312,33 @@ def test_an_approval_everyone_is_barred_from_gets_a_fallback(held: SimpleNamespa
     assert not refused["ok"] and "is not in org.roles" in json.dumps(refused)
 
 
+def test_an_approval_names_the_stages_that_need_it(held: SimpleNamespace) -> None:
+    """Issue 844: told once, kept when the chain changes, and only a later stage may be named."""
+    args = {**ARGS["set_approval_chain"], "task_id": "bd_site_details", "send_back_to": []}
+    own = held.doc["flows"][0]["stages"][0]["key"]
+
+    def chain(**more: Any) -> dict[str, Any]:
+        return {**args, "chain": [{**args["chain"][0], **more}]}
+
+    def named() -> Any:
+        (task,) = [
+            t
+            for t in tasks_in(held.doc["flows"][0]["stages"][0]["tasks"])
+            if t["id"] == "bd_site_details"
+        ]
+        return task["approval"]["chain"][0].get("needed_by")
+
+    said = call(held, "set_approval_chain", chain(needed_by=["bd_loi"]))
+    assert said["ok"] and "before bd_loi" in said["summary"], said
+    assert named() == ["bd_loi"]
+    assert call(held, "set_approval_chain", chain())["ok"]
+    assert named() == ["bd_loi"]
+    wrong = call(held, "set_approval_chain", chain(needed_by=[own]))
+    assert not wrong["ok"] and "name a later one" in wrong["errors"][0]["message"]
+    assert call(held, "set_approval_chain", chain(needed_by=[]))["ok"]
+    assert named() is None
+
+
 def test_set_approval_chain_keeps_allow_self(held: SimpleNamespace) -> None:
     t = task(held.doc, "fc_send")
     t["approval"] = {"chain": [{"approver": {"department": "bd", "level": 1}}], "allow_self": True}

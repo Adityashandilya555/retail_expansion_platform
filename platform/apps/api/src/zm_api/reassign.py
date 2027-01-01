@@ -846,6 +846,24 @@ async def moving(ctx: ClientContext, case_id: UUID) -> AsyncIterator[AsyncConnec
         wait = min(wait * 2, 0.25)
 
 
+async def hold(conn: AsyncConnection, case_ids: Collection[UUID]) -> None:
+    """`moving` for many cases at once, until the transaction of `conn` ends: for one that is
+    nearly over, as everyone at those cases waits for it."""
+    # ponytail: an entry each in Postgres' lock table, which has room for some thousands
+    left, until = list(case_ids), time.monotonic() + LOCK_WAIT
+    while left:
+        rows = await conn.execute(
+            text(
+                "select id from unnest(cast(:ids as uuid[])) as id"
+                " where not pg_try_advisory_xact_lock(hashtext('zm_reassign:' || id))"
+            ),
+            {"ids": left},
+        )
+        if (left := list(rows.scalars())) and time.monotonic() >= until:
+            raise Busy
+        await asyncio.sleep(0.05 if left else 0)
+
+
 async def take(ctx: ClientContext, view: tasks.TaskView, user_id: UUID) -> None:
     """Claim the step nobody held when `view` was read, within `moving`: 409 when it was handed on
     since (issue 506), so it is offered to others now."""
@@ -916,7 +934,7 @@ async def _reassign(
     every Operaton call runs with no transaction open (steps first: one completed meanwhile fails
     there, before anything changed; then the fields' variables); one short transaction then writes
     the rows. An engine failure writes nothing."""
-    from zm_api import handovers  # it reads this module
+    from zm_api import handovers, migration  # they read this module
 
     case, new = moves[0].view.case, str(to) if to else None
     latest: dict[str, Any] = {}
@@ -1000,7 +1018,11 @@ async def _reassign(
         # ends: each one gets the new value, or a parallel stage ending later would bring the
         # old person back; so do their groups, for the rule tables that read them (issue 498)
         workflow = moves[0].view.release.workflow
-        sent = await tasks.groups_too(ctx, workflow, dict.fromkeys(fields, new))
+        given = dict.fromkeys(fields, new)
+        sent = {
+            **await tasks.groups_too(ctx, workflow, given),
+            **await migration.read_ahead(within, case.id, case.release_version, given),
+        }
         for instance in await ctx.operaton.find_instances({"businessKey": case.code}):
             for name, value in sent.items():
                 before = await ctx.operaton.variable(instance["id"], name)

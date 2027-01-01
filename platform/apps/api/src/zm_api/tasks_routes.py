@@ -71,9 +71,10 @@ class TaskItem(_Model):
     """Until when the holder put it aside; null: no follow-up."""
     item: str | None = None
     """The item the task is for inside a for-each block (a store, a vendor); null outside one."""
-    kind: Literal["step", "missing_details"] = "step"
+    kind: Literal["step", "missing_details", "missing_approval"] = "step"
     """`missing_details` (issue 424): a request for details a release requires of a moved case; `id`
-    is the request's (`GET /app/missing-details/{id}`), not a task's."""
+    is the request's (`GET /app/missing-details/{id}`), not a task's. `missing_approval` (issue
+    844): an approval the case's step was done without; opened and sent as a task, by its `id`."""
     release_version: int | None = None
     """A missing-details request's: the release that asked for them."""
     business_code: str | None = None

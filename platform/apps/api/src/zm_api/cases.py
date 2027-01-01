@@ -1438,7 +1438,7 @@ class OpenTask:
     can_escalate: bool = False
     """The flow lets its steps be escalated by hand and the case is open (issue 248); where that
     hands the step on (issue 506), only for who may do it or may reassign it."""
-    kind: Literal["step", "missing_details"] = "step"
+    kind: Literal["step", "missing_details", "missing_approval"] = "step"
 
 
 @dataclass
@@ -1553,7 +1553,8 @@ class Event:
     # step, a stage's trigger that failed (issue 546), its `if_not_met`'s words in `reason`; those
     # of a step's own trigger (issue 548) name that step, with nobody in `by`
     # #367: `settled`, the owner's choice for a case moved with changed decisions: `action` keep or
-    # reopen, `label` the release it moved to, `stage` the one reopened, `reason` how that went
+    # reopen, `label` the release it moved to, `stage` the one reopened, `reason` how that went;
+    # `ask` (issue 844): the approvals it passed without are asked for
 
 
 def question_events(
@@ -2326,6 +2327,21 @@ async def get_case(
                 {"c": case.id},
             )
         ).all()
+        not_given = (  # issue 844: a given one is a submission
+            await conn.execute(
+                text(
+                    "select a.step, a.release_version, x ->> 'status' as status,"
+                    " x ->> 'text' as said, u.id, u.name,"
+                    " (x ->> 'at')::timestamptz as at from app.missing_approvals a"
+                    " cross join jsonb_array_elements(a.log) x"
+                    " join app.users u on u.id::text = x ->> 'by'"
+                    " where a.case_id = :c and x ->> 'status' in ('refused', 'waived')"
+                ),
+                {"c": case.id},
+            )
+        ).all()
+        # a step is named as the release that asked for it names it
+        asked_on = await tasks._workflows(conn, {r.release_version for r in not_given})
         controls = (
             await conn.execute(
                 text(
@@ -2538,7 +2554,10 @@ async def get_case(
     movable = {
         t.id
         for t in seen.values()
-        if reassign.may_reassign(workflow, flow_def, _step_key(t), me.levels, me.roles, facts=known)
+        if t.kind == "step"  # the others are no tasks of the engine
+        and reassign.may_reassign(
+            workflow, flow_def, _step_key(t), me.levels, me.roles, facts=known
+        )
     }
     if (flow_def.get("reassign") or {}).get("holder"):  # issue 712: and the steps they hold
         held = [
@@ -2780,6 +2799,18 @@ async def get_case(
                     reason=d.reason,
                 )
                 for d in details
+            ]
+            + [
+                Event(
+                    "details",
+                    r.at,
+                    by=r.id,
+                    by_name=r.name,
+                    action=r.status,
+                    label=task_name(asked_on[r.release_version], r.step),
+                    reason=r.said or None,
+                )
+                for r in not_given
             ]
             + [
                 # the old and new value only for a user who may see the field

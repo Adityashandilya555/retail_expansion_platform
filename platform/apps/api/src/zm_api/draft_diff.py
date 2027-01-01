@@ -283,6 +283,7 @@ LABELS: dict[str, str] = {
     "must_be": "answers accepted",
     "name": "name",
     "nav": "menu",
+    "needed_by": "stages that can't start without it",
     "notify": "notifications",
     "number_format": "number format",
     "of": "people who decide",
