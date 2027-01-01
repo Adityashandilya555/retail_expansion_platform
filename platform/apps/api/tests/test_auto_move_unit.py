@@ -529,7 +529,7 @@ def test_the_publish_route_passes_the_box_and_no_body_means_false(
     assert seen == [(True, None), *[(False, None)] * 3, (False, "Railway is down")]
     blank = api.post(url, headers=owner, json={"without_sandbox": "  "})
     assert blank.status_code == 422 and len(seen) == 5
-    assert answered[0] == {"changed": {}, "draft_sha256": None}
+    assert answered[0] == {"changed": None, "draft_sha256": None}
     # issue 844: what the owner answered about the approvals running sites missed
     answers = {"changed": {"approval:legal:check": "leave"}, "draft_sha256": "ab"}
     assert api.post(url, headers=owner, json={"move_running": True, **answers}).status_code == 200
