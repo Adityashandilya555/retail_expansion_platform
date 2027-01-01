@@ -1097,6 +1097,22 @@ def _again(workflow: Mapping[str, Any], flow_key: str, at: set[str]) -> set[str]
     return {s["key"] for s in flow["stages"] if (s.get("via") or s["key"]) in onward}
 
 
+def _left(
+    workflow: Mapping[str, Any], flow_key: str, at: set[str], nodes: Collection[str]
+) -> set[str]:
+    """The stages a case neither is at nor comes to. Their mark says so, unless a repair took it out
+    of a sub-flow, whose marks went with it. `nodes`: what its main process is at. None between two
+    stages: it can't be told there."""
+    if (flow := tasks._flow(workflow, flow_key)) is None:
+        return set()
+    entries = repair._entries(workflow, flow_key)
+    here = at | {e["key"] for e in entries if repair._gate_nodes(e["key"]) & set(nodes)}
+    if not here and hold_node(policy.END) not in nodes:
+        return set()
+    onward = repair._onward(entries, repair._early(flow), here)
+    return {s["key"] for s in flow["stages"] if (s.get("via") or s["key"]) not in onward}
+
+
 async def _mark(operaton: OperatonClient, holders: Iterable[str], stage: str) -> Any:
     """The stage's `m_<stage>` mark on the first of `holders` that has it: the main process, or a
     sub-flow's own while that runs."""
@@ -1219,6 +1235,8 @@ async def _assess(
         out.instances[child["id"]] = key
         instances.append((child["id"], key, tree))
     at: dict[str, set[str]] = {}  # issue 333: stage key → where in it the case is
+    now = next((f for f in new.workflow.get("flows", []) if f.get("key") == case.flow), None)
+    wanted = policy.points(new.workflow, now) if now else {}  # where the new release waits
     for instance_id, key, tree in instances:
         plan = await plans.of(key) if key else None
         callers = key == main_key or key in subflows
@@ -1252,7 +1270,13 @@ async def _assess(
                 held = re.match("hold(?:rule)?_(.+)", str(a.get("activityId")))
                 point = held[1] if held and new.waits else ""
                 ends = point == policy.END  # all its stages are done: it finishes instead of moving
-                if ends or f"call_{point}" in plan.mapped:
+                if point in wanted:  # only the other one of its two points there is gone
+                    out.block(
+                        "later",
+                        "It waits for an approval",
+                        "moves once the approval it waits for is given or waived",
+                    )
+                elif ends or f"call_{point}" in plan.mapped:
                     out.held_at.append((instance_id, point, plan.source_id))
                     out.block(
                         "later",
@@ -1287,6 +1311,7 @@ async def _assess(
         main = case.process_instance_id
         holders = [main, *(i for i, key in out.instances.items() if key in subflows)]
         read = recheck.reads_initiator(new.workflow, case.flow, changed, out.skipped)
+        beside = {str(a.get("activityId")) for a in activities(trees[0])}
         async with gate:  # its Operaton reads count against _PARALLEL like the ones above
             facts = recheck.Facts(
                 values={
@@ -1303,8 +1328,9 @@ async def _assess(
                 sent=dict(rec.sent),
                 at=at,
                 marks={k: await _mark(operaton, holders, k) for k in {r.stage for r in changed}},
-                beside={str(a.get("activityId")) for a in activities(trees[0])},
+                beside=beside,
                 again=_again(new.workflow, case.flow, set(at)),
+                left=_left(new.workflow, case.flow, set(at), beside),
                 due=set(at_new),
                 on=old.version,
                 moves=org,
@@ -1356,7 +1382,7 @@ async def _assess(
         label = fields.get(key, {}).get("label", key)
         out.notes.append(f"A new for-each runs once per item of {label}: {out.counts[name]} now")
     # a relative approver (#217) of the new release: its group, from the initiator's levels then
-    new_flow = tasks._flow(new.workflow, case.flow)
+    new_flow, old_flow = (tasks._flow(r.workflow, case.flow) for r in (new, old))
     if new_flow is not None and policy.relative_ups(new.workflow, new_flow):
         have = await operaton.variable(case.process_instance_id, "initiator_groups")
         try:
@@ -1365,6 +1391,13 @@ async def _assess(
             )
         except UnprocessableContent as e:
             out.block("fix", e.detail or str(e))
+    if new_flow is not None and old_flow is not None and rec is not None:
+        # a rule of the new release on a field the old one never sent: without it the engine fails
+        names = tasks.flow_routing_names(new.routing_vars, new_flow)
+        names -= tasks.flow_routing_names(old.routing_vars, old_flow)
+        names &= new.workflow.get("fields", {}).keys()
+        encode = tasks.encodes_lists(new.workflow)
+        out.counts |= dict.fromkeys(names) | tasks.routing_values(names, rec.values, encode=encode)
     # a rule approver (#228) whose table no step of this case looked up yet: had it passed that
     # step, its approvals go to the table's default row. A rule step sets its variable in its
     # stage's own process, which hands it to the case's only when the stage ends
@@ -1671,6 +1704,22 @@ def skipped_of(running: Iterable[Running]) -> dict[str, list[dict[str, Any]]]:
     return {r.code: [s.__dict__ for s in r.skipped] for r in running if r.skipped}
 
 
+async def chosen_release(conn: AsyncConnection, slug: str, change_id: UUID | None) -> int | None:
+    """Keeps publish out until `conn`'s transaction ends, then says which release the release change
+    moves cases to; None once it isn't open, or that release isn't the active one."""
+    from zm_api import checks  # it reads modules that read this one
+
+    await checks.hold(conn, slug)
+    found = await conn.execute(
+        text(
+            "select r.version from app.releases r join app.release_changes c"
+            " on c.to_version = r.version where r.active and c.id = :id and c.status = 'open'"
+        ),
+        {"id": change_id},
+    )
+    return found.scalar_one_or_none()
+
+
 async def start(
     ctx: ClientContext,
     from_version: int,
@@ -1701,22 +1750,9 @@ async def start(
             text("select pg_advisory_xact_lock(hashtext(:k))"), {"k": f"zm_migrate:{slug}"}
         )
         if to_version is not None or change_id is not None:
-            # the worker's move holds publish's lock too (taken after this one; publish never
-            # takes the move lock): no publish changes the active release or supersedes the
-            # change until this move is recorded
-            await lock.execute(
-                text("select pg_advisory_xact_lock(hashtext(:k))"), {"k": f"zm_publish:{slug}"}
-            )
-            chosen = (
-                await lock.execute(
-                    text(
-                        "select r.version from app.releases r join app.release_changes c"
-                        " on c.to_version = r.version where r.active and c.id = :id"
-                        " and c.status = 'open'"
-                    ),
-                    {"id": change_id},
-                )
-            ).scalar_one_or_none()
+            # taken after the move lock, which publish never takes: no publish changes the active
+            # release or supersedes the change until this move is recorded
+            chosen = await chosen_release(lock, slug, change_id)
             if chosen is None or chosen != to_version:
                 raise Conflict(f"The release change to v{to_version} is no longer open")
         if await settle(ctx):

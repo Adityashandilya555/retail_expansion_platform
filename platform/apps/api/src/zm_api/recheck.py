@@ -94,6 +94,8 @@ class Sent(NamedTuple):
     """In a for-each, the item it was for (`tasks.item_key`); None: not known."""
     values: Mapping[str, Any] | None = None
     """An item's answers: the case's own latest value of such a field may be another item's."""
+    waived: bool = False
+    """No approval: a client admin let the case go on without that one (issue 844)."""
 
 
 class Run(NamedTuple):
@@ -349,6 +351,8 @@ class Facts:
     """The activity ids its main process is at: a step its stage doesn't wait for (issue 507)."""
     again: set[str] = field(default_factory=set)
     """The stages it comes to again: it was sent back to one that leads to them."""
+    left: set[str] = field(default_factory=set)
+    """The stages it isn't at and doesn't come to, whatever their mark (`migration._left`)."""
     due: set[str] = field(default_factory=set)
     """The fields the new release still asks of the case."""
     on: int = 0
@@ -494,8 +498,9 @@ def _turn(rule: Rule, f: Facts, open_: set[str]) -> Literal["before", "away", "p
     when a route that may have led away can't be read. `open_`: the task's activities the case is
     at."""
     task, k = rule.item["id"], rule.stage
-    if k in f.again or (k not in f.at and f.marks.get(k) is None):
-        return "before"  # an earlier stage runs again, and this one after it
+    # an earlier stage runs again, and this one after it; not once a repair took the case out of it
+    if k in f.again or (k not in f.at and k not in f.left and f.marks.get(k) is None):
+        return "before"
     if {_step(a) for a in f.at.get(k, ())} & set(rule.before):
         return "before"  # sent back to before the step
     if rule.looped:
@@ -520,15 +525,16 @@ def _lacking(rule: Rule, f: Facts, open_: set[str]) -> list[tuple[Sent | None, i
     link, wanted = link_of(rule)
     had = rule.added.had if rule.added else {}
 
-    def stands(key: str, on: int) -> bool:
+    def stands(key: str, on: int, waived: bool = False) -> bool:
         then = had.get(key)
         if then is None:  # an earlier release's: its id names the level
             m = re.fullmatch(r"(.+)_L(\d+)(?:_\d+)?", key.removeprefix(f"{task}__appr_"))
             if m is None:
                 return key == rule.id
             then = {"department": m[1], "level": int(m[2])}
-        # a decision taken since the approval was added is for its own step only
-        return _stands_for(_renumbered(then, org_moves.since(f.moves, on)), link, on > f.on)
+        # a waiver, and a decision taken since the approval was added, are for their own step only
+        own = waived or on > f.on
+        return _stands_for(_renumbered(then, org_moves.since(f.moves, on)), link, own)
 
     # at the step itself the new count holds, of the places it opened with
     waits = [
@@ -538,7 +544,11 @@ def _lacking(rule: Rule, f: Facts, open_: set[str]) -> list[tuple[Sent | None, i
     ]
     sent = f.sent.get(task, [])
     if not rule.looped or not sent:
-        given = [k for k, x in decided if k not in open_ and not _refused(x) and stands(k, x.on)]
+        given = [
+            k
+            for k, x in decided
+            if k not in open_ and not _refused(x) and stands(k, x.on, x.waived)
+        ]
         lacks = wanted - sum(waits) - len(given)
         return [(sent[-1] if sent else None, lacks)] if lacks > 0 else []
 
@@ -551,14 +561,16 @@ def _lacking(rule: Rule, f: Facts, open_: set[str]) -> list[tuple[Sent | None, i
             continue
         if x.item in f.busy.get(task, ()):
             continue  # the flow is at this item's approval, or at the item again
-        if (lacks := wanted - len([k for k, d in mine if stands(k, d.on)])) > 0:
+        if (lacks := wanted - len([k for k, d in mine if stands(k, d.on, d.waived)])) > 0:
             out.append((x, lacks))
     # those whose item isn't known are told apart by their number only
     rest = [x for x in sent if x.item is None and x.outcome not in away]
     loose = [(k, d) for k, d in decided if d.item is None]
     rest = rest[len([d for _, d in loose if _refused(d)]) :]
     spare = sum(waits)
-    spare += len([k for k, d in loose if k not in open_ and not _refused(d) and stands(k, d.on)])
+    spare += len(
+        [k for k, d in loose if k not in open_ and not _refused(d) and stands(k, d.on, d.waived)]
+    )
     for x in rest:
         took = min(wanted, spare)
         spare -= took
@@ -781,7 +793,7 @@ async def records(conn: AsyncConnection, case_ids: list[UUID]) -> dict[UUID, Cas
     )
     for r in waived:  # issue 844: a client admin let it go on without, so nothing asks it again
         for run in r.runs:
-            given = Sent(r.closed_at, "approve", r.release_version, None, run["item"])
+            given = Sent(r.closed_at, "approve", r.release_version, None, run["item"], waived=True)
             out[r.case_id].sent.setdefault(r.step, []).extend([given] * run["need"])
             out[r.case_id].done.setdefault(r.step, []).extend([r.closed_at] * run["need"])
     return out
@@ -824,7 +836,7 @@ async def deadlines(
     came = {
         r.item["id"]: r.stage
         for r in changed
-        if r.added and (r.stage in f.at or f.marks.get(r.stage))
+        if r.added and (r.stage in f.at or r.stage in f.left or f.marks.get(r.stage))
     }
 
     def late(release: ReleaseRow) -> dict[str, Any]:

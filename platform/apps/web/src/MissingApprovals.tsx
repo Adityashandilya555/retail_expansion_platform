@@ -21,7 +21,10 @@ const count = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 /** Why it is listed, for one site. */
 function why({ cause, request, working_days }: Listed): string {
   const asked = request.asked.join(", ");
-  if (cause === "to_choose") return asked ? `Nobody has been asked. The release names ${asked}` : "Nobody has been asked, and the release names nobody who can";
+  if (cause === "to_choose") {
+    if (request.entries.length === 0) return "Its step was never done, so there is nothing to approve. Open the site to go back to it, or let it go on without";
+    return asked ? `Nobody has been asked. The release names ${asked}` : "Nobody has been asked, and the release names nobody who can";
+  }
   if (cause === "refused") {
     const last = request.log.at(-1);
     return `Refused by ${last?.by_name ?? "the approver"}${last?.text ? `: “${last.text}”` : ""}`;

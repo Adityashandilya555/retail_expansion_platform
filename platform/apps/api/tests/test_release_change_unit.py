@@ -398,8 +398,8 @@ def test_only_a_site_that_is_to_move_is_let_past_an_approval_the_release_dropped
     """Issue 844: it waits on v1 for what v3 doesn't ask for; let on, the next pass moves it."""
     let: list[list[str]] = []
 
-    async def let_past(ctx: Any, held: Any, to: int) -> int:
-        assert to == 3
+    async def let_past(ctx: Any, held: Any, to: int, change_id: Any) -> int:
+        assert (to, change_id) == (3, vault.change.id)  # type: ignore[union-attr]
         let.append(sorted(held))
         return len(held)
 

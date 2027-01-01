@@ -790,12 +790,22 @@ async def owed(
 ) -> str | None:
     """The details of `step` an open request still asks for, and of whom, in a sentence."""
     async with ctx.db.connect() as conn:
-        rows = await _rows(
-            conn, f"d.case_id = :c and d.step = :s and {ASKS}", {"c": case.id, "s": step}
-        )
-    if not rows:
-        return None
-    return await _fill_first(ctx, case, workflow, [(r, f) for r in rows for f in r.fields])
+        rows = await _rows(conn, f"d.case_id = :c and {ASKS}", {"c": case.id})
+    mine = fields_of(workflow, step)
+    hit = [(r, f) for r in rows for f in r.fields if r.step == step or f in mine]
+    return await _fill_first(ctx, case, workflow, hit) if hit else None
+
+
+def fields_of(workflow: Mapping[str, Any], step: str) -> set[str]:
+    """The fields of the step's form. A detail several steps ask for is kept under the first of them
+    (`wanted`), so whose it is too is told by the field."""
+    for flow in tasks.flat_flows(workflow):
+        for t in tasks._flow_tasks(flow):
+            if t["id"] == step:
+                form = workflow.get("forms", {}).get(t.get("form"), {})
+                rows = [row for s in form.get("sections", []) for row in s["rows"]]
+                return {cell["field"] for row in rows for cell in row}
+    return set()
 
 
 async def _fill_first(

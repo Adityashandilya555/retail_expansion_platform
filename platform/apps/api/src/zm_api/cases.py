@@ -2330,7 +2330,8 @@ async def get_case(
         not_given = (  # issue 844: a given one is a submission
             await conn.execute(
                 text(
-                    "select a.step, x ->> 'status' as status, x ->> 'text' as said, u.id, u.name,"
+                    "select a.step, a.release_version, x ->> 'status' as status,"
+                    " x ->> 'text' as said, u.id, u.name,"
                     " (x ->> 'at')::timestamptz as at from app.missing_approvals a"
                     " cross join jsonb_array_elements(a.log) x"
                     " join app.users u on u.id::text = x ->> 'by'"
@@ -2339,6 +2340,8 @@ async def get_case(
                 {"c": case.id},
             )
         ).all()
+        # a step is named as the release that asked for it names it
+        asked_on = await tasks._workflows(conn, {r.release_version for r in not_given})
         controls = (
             await conn.execute(
                 text(
@@ -2804,7 +2807,7 @@ async def get_case(
                     by=r.id,
                     by_name=r.name,
                     action=r.status,
-                    label=task_name(workflow, r.step),
+                    label=task_name(asked_on[r.release_version], r.step),
                     reason=r.said or None,
                 )
                 for r in not_given

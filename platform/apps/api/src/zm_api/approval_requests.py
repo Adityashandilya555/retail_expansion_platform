@@ -40,6 +40,7 @@ from zm_api import (
     corrections,
     escalate,
     handovers,
+    holders,
     missing_approvals,
     missing_details,
     notifications,
@@ -81,6 +82,7 @@ ENDED = {
     "not_needed": "This approval isn't needed any more",
 }
 NOT_ASKED = "This approval isn't asked for now"
+NEVER_DONE = "Its step was never done: open the site to go back to it, or let it go on without"
 
 
 def is_one(task_id: str) -> bool:
@@ -735,7 +737,14 @@ class ApproverChoicesOut(_Model):
     people: list[ApproverOut]
 
 
-def _asked_words(found: Found, names: Mapping[str, str]) -> list[str]:
+def _asked_words(found: Found, names: Mapping[str, str], hidden: Collection[str] = ()) -> list[str]:
+    """Whom it is asked of; to someone who may not see the fields `hidden`, only the department when
+    one of those names the approver. Whom a client admin chose, no field tells."""
+    workflow = found.release.workflow
+    flow = tasks._flow(workflow, found.row.flow) or {}
+    if not found.row.chosen and holders.offer_is_secret(workflow, flow, found.step, hidden):
+        home = missing_approvals._department(workflow, found.rule.stage)
+        return [d["name"] for d in workflow["org"]["departments"] if d["key"] == home]
     said = [escalate.group_label(found.release.workflow, g) for g in sorted(found.groups)]
     return said + [names.get(u, tasks.UNKNOWN_PERSON) for u in sorted(found.users)]
 
@@ -898,6 +907,16 @@ async def _out(
     return out
 
 
+async def _unseen(
+    conn: AsyncConnection, found: Iterable[Found], me: tasks.Person
+) -> dict[int, set[str]]:
+    """By release, the fields `me` may not see: those it hides, or the active one does."""
+    active = await releases.active_release(conn)
+    now = tasks.hidden_fields(active.workflow, me.levels) if active is not None else set()
+    used = {f.release.version: f.release.workflow for f in found}
+    return {v: now | tasks.hidden_fields(w, me.levels) for v, w in used.items()}
+
+
 async def view(ctx: ClientContext, user_id: UUID, request: UUID) -> MissingApprovalOut:
     """A request for whoever it is asked of, or a client admin; 404 for anyone else."""
     async with ctx.db.connect() as conn:
@@ -905,11 +924,7 @@ async def view(ctx: ClientContext, user_id: UUID, request: UUID) -> MissingAppro
         me = await tasks.person(conn, user_id)
         if not found.asks(me.groups, {str(user_id)}) and not await _is_admin(conn, user_id):
             raise NotFound("No such request")
-        hidden = {found.release.version: tasks.hidden_fields(found.release.workflow, me.levels)}
-        active = await releases.active_release(conn)
-        if active is not None:
-            hidden[found.release.version] |= tasks.hidden_fields(active.workflow, me.levels)
-        [out] = await _out(conn, [found], hidden)
+        [out] = await _out(conn, [found], await _unseen(conn, [found], me))
         case = (await tasks._cases_by_code(conn, [out.case_code]))[out.case_code]
     codes = await business_codes.seen_by(ctx, user_id, {(out.case_code, out.flow)})
     owed = await missing_details.owed(ctx, case, found.release.workflow, found.rule.item["id"])
@@ -957,6 +972,7 @@ async def of_case(ctx: ClientContext, user_id: UUID, code: str) -> list[CaseAppr
         ids = {UUID(u) for f in found for u in f.users}
         ids |= {UUID(f.row.log[-1]["by"]) for f in found if f.row.log[-1].get("by")}
         names = await tasks.names_of(conn, ids)
+        unseen = await _unseen(conn, found, me)
     out = []
     for f in sorted(found, key=lambda f: f.row.closed_at is not None):
         need = {p for p, steps in _points(f).items() if f.step in steps}
@@ -967,7 +983,7 @@ async def of_case(ctx: ClientContext, user_id: UUID, code: str) -> list[CaseAppr
                 id=f.row.id,
                 name=missing_approvals.title(f.release.workflow, f.rule),
                 status=f.row.status,
-                asked=_asked_words(f, names),
+                asked=_asked_words(f, names, unseen[f.release.version]),
                 since=last["at"],
                 waits_before=_waits_before(f),
                 waiting=[places[p][0] if p in places else FINISH for p in sorted(stands & need)]
@@ -1020,6 +1036,7 @@ async def waiting(ctx: ClientContext, user_id: UUID) -> list[WaitingStepOut]:
             conn, [f.row.case_id for f in found], found[0].release.workflow
         )
         names = await tasks.names_of(conn, {UUID(u) for f in found for u in f.users})
+        unseen = await _unseen(conn, found, me)
     out: dict[tuple[str, str], WaitingStepOut] = {}
     for f in found:
         need = {p for p, steps in _points(f).items() if f.step in steps}
@@ -1027,7 +1044,8 @@ async def waiting(ctx: ClientContext, user_id: UUID) -> list[WaitingStepOut]:
         for key, (place, _, opens) in _places(f).items():
             if key not in need & stands[f.row.code]:
                 continue
-            said = [] if f.row.status == "to_choose" else _asked_words(f, names)
+            asked = f.row.status in ("open", "paused")  # else a client admin is to say what next
+            said = _asked_words(f, names, unseen[f.release.version]) if asked else []
             if card := out.get((f.row.code, key)):
                 card.needs.append(missing_approvals.title(f.release.workflow, f.rule))
                 card.asked.extend(x for x in said if x not in card.asked)
@@ -1171,15 +1189,18 @@ async def _why_not(
     case: tasks.Case,
     everyone: reassign.Everyone,
     past: missing_approvals.Past | None = None,
+    *,
+    named: bool = False,
 ) -> dict[UUID, str]:
-    """Why each active person can't be asked about this site; none for who can."""
+    """Why each active person can't be asked about this site; none for who can. `named`: it is
+    asked of whom the release names, so its `if_all_barred` holds; nobody picks who did the work."""
     workflow = found.release.workflow
     kept, decided = await missing_approvals.kept_from(
         ctx, case, workflow, found.step, found.row.runs, past
     )
     done = set.intersection(*decided) if decided else set()
     shows = set(found.release.forms[found.step]["schema"].get("x-zm-show", []))
-    allowed = found.rule.item["approval"].get("if_all_barred") == barred.ALLOW
+    allowed = named and found.rule.item["approval"].get("if_all_barred") == barred.ALLOW
     out = {}
     for uid, (_, levels, _, _) in everyone.items():
         if uid in done:
@@ -1279,6 +1300,8 @@ async def ask(ctx: ClientContext, admin: UUID, body: AskApprovalsIn) -> list[App
 
     async def one(ctx: ClientContext, found: Found, case: tasks.Case) -> None:
         _refuse_closed(found, "paused")  # the flow comes to the step, and asks
+        if not found.row.runs:
+            raise Conflict(NEVER_DONE)
         if body.to is None:
             named = await missing_approvals.named_now(ctx, found.release, case, found.rule)
             entries = placed(named, org, found.release.version)
@@ -1287,7 +1310,7 @@ async def ask(ctx: ClientContext, admin: UUID, body: AskApprovalsIn) -> list[App
         could = missing_approvals.able(everyone, groups_of(entries, {}), users_of(entries))
         if not could:
             raise UnprocessableContent("Nobody active can be asked there: pick someone else")
-        why = await _why_not(ctx, found, case, everyone)
+        why = await _why_not(ctx, found, case, everyone, named=body.to is None)
         if could <= why.keys():
             reasons = {why[uid] for uid in could}
             only = reasons.pop() if len(reasons) == 1 else "None of them may decide it"

@@ -43,7 +43,8 @@ export function CaseApprovals({ code, label }: { code: string; label: string }) 
         if (!held(a))
           return (
             <Text key={a.id} size="sm" c="dimmed" style={{ overflowWrap: "anywhere" }}>
-              {a.name}: waived by {a.by_name ?? "a client admin"}. {a.text}
+              {/* nobody waived it when the release itself asks for it only from now on */}
+              {a.name}: {a.by_name ? `waived by ${a.by_name}` : "not asked for here"}. {a.text}
             </Text>
           );
         const stages = a.waits_before.map((w) => w.name);

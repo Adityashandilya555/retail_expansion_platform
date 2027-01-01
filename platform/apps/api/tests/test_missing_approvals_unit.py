@@ -42,6 +42,9 @@ SURE, UNSURE = Run(None, None, 1, True), Run(None, None, 1, False)
         # a value arrived, or was corrected
         ("watching", Verdict("missing", (SURE, UNSURE)), {}, "open"),
         ("open", Verdict("no"), {}, "watching"),
+        # a route on that answer leads past it now; the answer may be corrected back
+        ("refused", Verdict("away"), {}, "watching"),
+        ("watching", Verdict("away"), {}, "watching"),
         # it can't be told, and the site can't go on without knowing
         ("watching", Verdict("missing", (UNSURE,)), {"at_point": True}, "to_choose"),
         # nothing leads the site to the step any more
@@ -145,25 +148,14 @@ def test_what_was_chosen_holds_per_approval_also_for_a_site_that_finished_meanwh
     assert ma._choice(two, None, {}) == "ask"
     group = {two.key: {"choice": "keep"}}
     assert ma._choice(two, None, group) == "keep"
+    # its stage is redone for the other approval: this one was still chosen apart
+    assert ma._choice(two, entry | {"choice": "reopen"}, group) == "keep"
+    assert ma._choice(three, entry | {"choice": "reopen"}, group) == "reopen"
     # a site that did the step before it was imported has a choice of its own, and is left alone
     before = ma.Passed(two.rule, True)
     assert ma._choice(before, None, {}) == ma._choice(before, {"choice": "keep"}, {}) == "keep"
     assert ma._choice(before, None, {before.key: {"choice": "ask"}}) == "ask"
     assert ma._choice(before, None, {two.key: {"choice": "ask"}}) == "keep"
-
-
-def test_two_items_that_name_different_people_are_for_an_admin_to_give() -> None:
-    doc = asks(link(from_field="picked"))
-    rule = rule_of(doc, ma.step_ids(STEP, [link(from_field="picked")])[0])
-    release = SimpleNamespace(workflow=doc)
-
-    def who(*own: dict[str, Any]) -> Any:
-        r = ma.Reading(rule, Verdict("missing", (SURE,)), {"picked": "z"}, own)
-        return asyncio.run(ma._asks(None, release, FLOW, r, None))  # type: ignore[arg-type]
-
-    assert who() == [{"user": "z"}]
-    assert who({"picked": "a"}, {"picked": "a"}) == [{"user": "a"}]
-    assert who({"picked": "a"}, {"picked": "b"}) == []
 
 
 class Engine:

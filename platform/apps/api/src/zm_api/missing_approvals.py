@@ -164,8 +164,6 @@ class Reading:
     rule: Rule
     verdict: Verdict
     values: Mapping[str, Any]
-    own: tuple[Mapping[str, Any], ...] = ()
-    """The answers of the items that lack it: the case's latest may be another item's."""
 
 
 def _approvals(
@@ -266,6 +264,7 @@ async def read(
         marks=now.marks,
         beside=now.beside,
         again=migration._again(new.workflow, case.flow, set(now.at)) | ahead,
+        left=migration._left(new.workflow, case.flow, set(now.at), now.beside),
         due=set(
             missing_details.places(
                 new.workflow, new.forms, case.flow, case.started_version, known.rec.values
@@ -284,10 +283,7 @@ async def read(
     for r in rules:
         if r.item["id"] in unknown:
             continue
-        v = recheck.verdict(r, facts)
-        lack = {run.id for run in v.runs}
-        own = (x.values for x in facts.sent.get(r.item["id"], ()) if x.id in lack and x.values)
-        out[r.id] = Reading(r, v, facts.values, tuple(own))
+        out[r.id] = Reading(r, recheck.verdict(r, facts), facts.values)
     return out
 
 
@@ -295,9 +291,9 @@ def next_status(was: Status | None, v: Verdict, *, at_point: bool, alone: bool) 
     """What a request is once its case was read again; None: there is none (`was` is None) and none
     is needed. `at_point`: the case stands where it waits for this approval; `alone`: nothing of
     it runs, so no step leads it on. A new `open` is still to be given to someone (`_ask`)."""
-    if v.state in ("away", "covered") or (v.state == "asked" and not v.runs):
+    if v.state == "covered" or (v.state == "asked" and not v.runs):
         return was and "not_needed"
-    if v.state == "no":
+    if v.state in ("no", "away"):  # a corrected answer may bring it back
         return was and "watching"
     if v.state == "before" and at_point and alone:
         return "to_choose"
@@ -401,25 +397,11 @@ async def approver_now(
     return [e for g in groups.split(",") if (e := _entry(g.strip()))]
 
 
-async def _asks(
+async def named_now(
     ctx: ClientContext,
     release: ReleaseRow,
-    flow: str,
-    r: Reading,
-    created_by: UUID | None,
-) -> list[Entry]:
-    """`approver_now` for each run; empty when two items' answers name different people: one
-    request can't ask each for their own, so a client admin says who."""
-    found: list[list[Entry]] = []
-    for own in r.own or ({},):
-        entries = await approver_now(ctx, release, flow, r.rule, {**r.values, **own}, created_by)
-        if entries not in found:
-            found.append(entries)
-    return found[0] if len(found) == 1 else []
-
-
-async def named_now(
-    ctx: ClientContext, release: ReleaseRow, case: tasks.Case, rule: Rule
+    case: tasks.Case,
+    rule: Rule,
 ) -> list[Entry]:
     """Whom the release asks for this approval of the case, read now; empty: it can't be told."""
     async with ctx.db.connect() as conn:
@@ -451,8 +433,8 @@ class Past:
 
     seen: list[dict[str, Any]]
     """Its submissions (`tasks.decisions_of`)."""
-    filled: Mapping[str, set[UUID]]
-    """Step → who filled in a missing detail of it."""
+    filled: Sequence[tuple[str, set[str], UUID]]
+    """Each missing detail filled in: the step it was kept under, its fields, and who did."""
 
 
 async def pasts(ctx: ClientContext, cases: Collection[UUID]) -> dict[UUID, Past]:
@@ -461,14 +443,14 @@ async def pasts(ctx: ClientContext, cases: Collection[UUID]) -> dict[UUID, Past]
         seen = await tasks.decisions_of(conn, cases)
         rows = await conn.execute(
             text(
-                "select case_id, step, done_by from app.missing_details"
+                "select case_id, step, fields, done_by from app.missing_details"
                 " where case_id = any(:c) and status = 'done' and done_by is not null"
             ),
             {"c": list(cases)},
         )
-    filled: dict[UUID, dict[str, set[UUID]]] = {c: defaultdict(set) for c in cases}
+    filled: dict[UUID, list[tuple[str, set[str], UUID]]] = {c: [] for c in cases}
     for r in rows:
-        filled[r.case_id][r.step].add(r.done_by)
+        filled[r.case_id].append((r.step, set(r.fields), r.done_by))
     return {c: Past(seen[c], filled[c]) for c in cases}
 
 
@@ -490,7 +472,8 @@ async def kept_from(
     found = approvals.step_of(workflow, step)
     apart = found is not None and not allows_self(found.approval, workflow.get("schema_version"))
     if apart:
-        kept |= past.filled.get(task, set())
+        mine = missing_details.fields_of(workflow, task)
+        kept |= {who for at, fields, who in past.filled if at == task or fields & mine}
     places = {str(d["id"]): i for i, d in enumerate(seen)}
 
     def is_of(key: str) -> bool:
@@ -526,7 +509,9 @@ async def _ask(
     them did the work themselves, whoever the approval falls back to is asked too (issue 503).
     `again`: it was asked before, so wherever the case is now; `chosen`: of whom a client admin
     chose then, as the newest release numbers them."""
-    asked = list(chosen) or await _asks(ctx, release, case.flow, r, created_by)
+    asked = list(chosen) or await approver_now(
+        ctx, release, case.flow, r.rule, r.values, created_by
+    )
     later, moved = moved, {} if chosen else moved
     groups, active = held
     reach = groups_of(asked, moved) & groups or users_of(asked) & active
@@ -699,11 +684,7 @@ async def on_publish(ctx: ClientContext, new: ReleaseRow) -> list[Passed]:
 
     async def one(case: tasks.Case) -> dict[str, Reading]:
         k, old = known[case.id], olds[case.release_version]
-        past = [
-            r
-            for r in added.get((old.version, case.flow), [])
-            if r.item["id"] in k.rec.done or r.stage in k.imported
-        ]
+        past = added.get((old.version, case.flow), [])
         if not past:
             return {}
         async with gate:
@@ -715,8 +696,7 @@ async def on_publish(ctx: ClientContext, new: ReleaseRow) -> list[Passed]:
     for case, readings in zip(cases, await asyncio.gather(*map(one, cases)), strict=True):
         for r in readings.values():
             if r.verdict.runs and (r.rule.added or any(x.sure for x in r.verdict.runs)):
-                done = r.rule.item["id"] in known[case.id].rec.done
-                it = Passed(r.rule, not done)
+                it = Passed(r.rule, _imported(r.rule, known[case.id]))
                 out.setdefault(it.key, it).codes.append(case.code)
     return list(out.values())
 
@@ -762,12 +742,8 @@ async def to_open(
 
     async def one(case: tasks.Case) -> list[New]:
         k = known[case.id]
-        rules = [
-            r
-            for r in added.get(case.flow, [])
-            if r.id not in live.get(case.id, ())
-            and (half or r.item["id"] in k.rec.done or r.stage in k.imported)
-        ]
+        # read for a step without a submission too: its deadline may have ended it
+        rules = [r for r in added.get(case.flow, []) if r.id not in live.get(case.id, ())]
         if not rules:
             return []
         async with gate:
@@ -787,8 +763,8 @@ async def to_open(
                 ahead = status == "paused" and r is not None and not r.verdict.runs
                 if r is not None and (status is None or ahead and not half):
                     continue
-                imported = rule.item["id"] not in k.rec.done and rule.stage in k.imported
-                choice = _choice(Passed(rule, imported), choices.get(case.code), changed)
+                it = Passed(rule, _imported(rule, k))
+                choice = _choice(it, choices.get(case.code), changed)
                 runs = _runs(r.verdict) if r is not None else []
                 if r is None or ahead:
                     if choice != "keep":
@@ -808,18 +784,25 @@ async def to_open(
     return [n for found in await asyncio.gather(*map(one, found)) for n in found]
 
 
+def _imported(rule: Rule, known: Records) -> bool:
+    """Its step was done before the case was imported, and not since."""
+    return rule.stage in known.imported and rule.item["id"] not in known.rec.done
+
+
 def _choice(
     passed: Passed, chosen: Mapping[str, Any] | None, changed: Mapping[str, Mapping[str, Any]]
 ) -> str:
     """`ask`, `keep` or `reopen` for one approval of one case."""
     rule = passed.rule.id
     mine = [x for x in (chosen or {}).get("rechecks", ()) if x["rule"] == rule]
+    default = "keep" if passed.imported else "ask"  # as `release_change.default_choice`
+    group = changed.get(passed.key, {}).get("choice", default)
     if chosen is None or not mine:  # it finished the step after the choice was made
-        default = "keep" if passed.imported else "ask"  # as `release_change.default_choice`
-        group = changed.get(passed.key, {}).get("choice", default)
         return "keep" if group == "keep" else "ask"
     if chosen["choice"] == "ask":
         return "ask" if rule in chosen.get("asks", ()) else "keep"
+    if group == "keep":  # its stage is redone for another approval, chosen apart from this one
+        return "keep"
     return str(chosen["choice"])
 
 
@@ -1077,12 +1060,18 @@ async def go_on(ctx: ClientContext, case: tasks.Case) -> int:
 
 
 async def let_past(
-    ctx: ClientContext, held: Mapping[str, Sequence[tuple[str, str, str]]], to: int
+    ctx: ClientContext,
+    held: Mapping[str, Sequence[tuple[str, str, str]]],
+    to: int,
+    change_id: UUID,
 ) -> int:
     """Opens the points each case (by code) waits at, of those release `to`, which it is to move
     to, doesn't have: (process instance, point, definition). How many cases it let on. What it
     lacks there stays asked for until it moved, so it can't finish without it; at its end there is
-    nothing to move, and a release without that wait asks for no approval at all."""
+    nothing to move, and a release without that wait asks for no approval at all. None once a
+    publish replaced the release change `change_id`: the newest may ask for it again."""
+    from zm_api import migration  # it opens requests as it records a move
+
     if not held:
         return 0
     async with ctx.db.connect() as conn:
@@ -1090,14 +1079,17 @@ async def let_past(
     done = 0
     for code, points_ in held.items():
         try:
-            async with reassign.moving(ctx, found[code].id):
-                if any(point == END for _, point, _ in points_):
-                    async with ctx.db.begin() as conn:
+            async with ctx.db.begin() as lock:
+                # no publish until this case is through; waited for before anyone at it has to wait
+                if await migration.chosen_release(lock, ctx.client.slug, change_id) != to:
+                    return done
+                async with reassign.moving(ctx, found[code].id):
+                    if any(point == END for _, point, _ in points_):
                         live = "a.closed_at is null and a.case_id = :c"
-                        for r in await _rows(conn, live, {"c": found[code].id}):
-                            await _put(conn, r, "not_needed", said=f"v{to} doesn't ask for it")
-                for instance, point, definition in points_:
-                    await ctx.operaton.set_variable(instance, pass_var(point), definition)
+                        for r in await _rows(lock, live, {"c": found[code].id}):
+                            await _put(lock, r, "not_needed", said=f"v{to} doesn't ask for it")
+                    for instance, point, definition in points_:
+                        await ctx.operaton.set_variable(instance, pass_var(point), definition)
             done += 1
         except (reassign.Busy, NotFound):  # someone is changing it, or it went on: the next pass
             continue

@@ -377,7 +377,9 @@ SUB_DOC = {
             "stages": [{"use": "kyc", "key": "kyc_step"}],
         }
     ],
-    "subflows": {"kyc": {"name": "KYC", "stages": [{"key": "aml", "name": "AML screen"}]}},
+    "subflows": {
+        "kyc": {"name": "KYC", "stages": [{"key": "aml", "name": "AML screen", "tasks": []}]}
+    },
 }
 
 

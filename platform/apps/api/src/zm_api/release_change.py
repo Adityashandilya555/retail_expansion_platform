@@ -326,7 +326,7 @@ async def carry_out(ctx: ClientContext) -> Counter[str]:
             {"c": json.dumps(dict(counts)), "id": change.id},
         )
     past = {r.code: r.held_at for r in held}
-    let_on = await missing_approvals.let_past(ctx, past, change.to_version)
+    let_on = await missing_approvals.let_past(ctx, past, change.to_version, change.id)
     if batch is not None:
         version, movers = batch
         choices: dict[str, migration.Choice] = {

@@ -71,6 +71,13 @@ test.each([
   await expectNoAxeViolations();
 });
 
+test("one the release asks for only from now on says so, and names nobody", async () => {
+  onCase([approval({ status: "waived", by_name: null, text: "Only from now on" })]);
+  const line = await screen.findByText(/not asked for here/, {}, { timeout: 5000 });
+  expect(line.textContent).toContain("Only from now on");
+  expect(line.textContent).not.toContain("waived by");
+});
+
 test("a waived approval stays on the case's page with who waived it and why", async () => {
   onCase([approval({ status: "waived", by_name: "Asha Rao", text: "Checked on paper" })]);
   expect((await screen.findByText(/waived by Asha Rao/, {}, { timeout: 5000 })).textContent).toContain("Checked on paper");

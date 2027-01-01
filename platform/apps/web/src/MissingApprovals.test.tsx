@@ -10,6 +10,7 @@ import { MissingApprovals } from "./MissingApprovals";
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 const NAME = "Agreement check: Legal L3 approval";
 
+const ENTRY = { label: null, need: 1, by_name: "Ravi", at: "2026-12-30T09:00:00Z", values: {} };
 const listed = (n: number, over: Record<string, unknown> = {}, request: Record<string, unknown> = {}) => ({
   cause: "to_choose",
   working_days: 0,
@@ -17,7 +18,7 @@ const listed = (n: number, over: Record<string, unknown> = {}, request: Record<s
   ...over,
   request: {
     id: `a${n}`, case_code: `MX-000${n}`, business_code: null, flow: "launch", stage: "legal", step: "check_ok", name: NAME, why: "The approval is new", release_version: 5,
-    status: "to_choose", asked: ["Legal · L3"], chosen: false, waits_before: ["Fit-out"], since: "2026-12-30T09:00:00Z", entries: [], labels: {}, types: {}, units: {}, log: [], owed: null, ...request,
+    status: "to_choose", asked: ["Legal · L3"], chosen: false, waits_before: ["Fit-out"], since: "2026-12-30T09:00:00Z", entries: [ENTRY], labels: {}, types: {}, units: {}, log: [], owed: null, ...request,
   },
 });
 
@@ -63,6 +64,16 @@ test("one entry per approval and release, its sites ticked, with why each is lis
   expect(sites.textContent).toContain("Asked of Legal · L3, waiting 6 working days.Waiting. Needed before the site finishes");
   expect(screen.getByRole("button", { name: /Site visit: BD L2 approval.*1 site/ })).toBeDefined();
   await expectNoAxeViolations();
+});
+
+test("says when there is nothing to approve: the step was never done", async () => {
+  const { user } = draw([
+    listed(1, {}, { asked: [], entries: [] }),
+    listed(2, {}, { asked: [] }),
+  ]);
+  await user.click(await screen.findByRole("button", { name: /Agreement check/ }));
+  expect(screen.getByText(/Its step was never done, so there is nothing to approve/)).toBeDefined();
+  expect(screen.getByText(/the release names nobody who can/)).toBeDefined();
 });
 
 test("asks whom the release names, for the ticked sites only; one the API refuses stays with why", async () => {
