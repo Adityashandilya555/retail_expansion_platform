@@ -220,6 +220,8 @@ class Conn:
             ]
         if "from app.users" in sql:
             return [SimpleNamespace(id=i, name=NAMES[str(i)]) for i in params["ids"]]
+        if "from app.memberships" in sql:
+            return [SimpleNamespace(user_id=i, department="design", level=2) for i in params["ids"]]
         if "from app.case_values" in sql or "from app.case_stage_imports" in sql:
             return []
         if "from app.case_statuses where case_id = any" in sql:
@@ -359,7 +361,9 @@ def page(doc: dict[str, Any], hidden: tuple[str, ...] = (), **levels: int) -> li
     ctx: Any = SimpleNamespace(operaton=Engine(found), db=Db(Conn([], offered)))
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(tasks, "_items", items)
-        return asyncio.run(holders.lines(ctx, "MX-1", doc, doc["flows"][0], hidden, levels))
+        me = tasks.Person(uuid.UUID(int=99), levels, frozenset())
+        case = holders.Viewed(uuid.UUID(int=1), doc, doc["flows"][0], hidden)
+        return asyncio.run(holders.lines(ctx, "MX-1", case, me))
 
 
 def test_every_open_step_reads_with_its_holder_and_deadline() -> None:
@@ -383,6 +387,14 @@ def test_a_line_hides_what_a_hidden_field_decides() -> None:
     assert (paid.due, paid.due_hidden, paid.item) == (None, True, None)
     _, _, open_ = page(doc, finance=1)
     assert open_.due is not None and open_.item == "Shop 4"
+
+
+def test_whoever_may_reassign_a_step_is_told_who_has_it() -> None:
+    """Issue 712: also when a field hidden from them decides it. Above its holder, by default."""
+    hidden = ("architect",)
+    for levels, name in (({"design": 3}, "Bina"), ({"design": 2}, None), ({"finance": 3}, None)):
+        _, visit, _ = page(workflow(), hidden, **levels)
+        assert visit.holder.name == name, levels
 
 
 def test_the_api_gives_a_task_id_only_to_who_has_the_task() -> None:

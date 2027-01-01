@@ -1,4 +1,5 @@
-"""Who has a step a hidden people field decides isn't named anywhere (issue 712), on the local
+"""Who has a step a hidden people field decides is named only to those who may see the field or
+reassign the step (issue 712), on the local
 stack: `pytest -m integration` after scripts/dev-up.sh."""
 
 from collections.abc import Iterator
@@ -16,7 +17,8 @@ PEOPLE = {
     "asha": [("legal", 1)],
     "bina": [("legal", 1)],
     "chitra": [("legal", 1)],
-    "sup": [("legal", 3)],
+    "sup": [("legal", 3)],  # the policy names them
+    "mina": [("legal", 2)],  # nobody gave them a say
     "zoya": [("bd", 2), ("legal", 3)],  # sees the field
 }
 
@@ -56,11 +58,10 @@ def world() -> Iterator[World]:
         yield w
 
 
-def test_nobody_is_named_before_or_after_it_is_taken(world: World) -> None:
-    def get(who: str, path: str, **params: Any) -> Any:
+def test_who_is_told_who_has_it(world: World) -> None:
+    def ask(who: str, path: str, **params: Any) -> Any:
         found = world.http.get(path, params=params, headers=world.auth(who))
-        assert found.status_code == 200, found.text
-        return found.json()
+        return found.json() if found.status_code == 200 else None
 
     started = world.http.post(
         "/app/cases",
@@ -75,30 +76,33 @@ def test_nobody_is_named_before_or_after_it_is_taken(world: World) -> None:
     step = world.step(code, "asha")
     two = [world.ids["bina"], world.ids["chitra"]]
 
-    def named(who: str) -> list[str]:
-        """Every place that could name who has the step, or may take it."""
-        (team,) = [t for t in get(who, "/app/team/tasks") if t["id"] == step]
-        answers = [
-            team,
-            get(who, f"/app/tasks/{step}"),
-            get(who, f"/app/cases/{code}"),
-            [t for t in get(who, "/app/cases", q=code) if t["code"] == code],
-            [t for t in get(who, "/app/tasks", scope="team") if t["id"] == step],
-            {**get(who, f"/app/tasks/{step}/assignee/candidates"), "people": None},
-        ]
+    def named(who: str) -> dict[str, bool]:
+        """Each place that could name who has the step, or may take it: whether it does."""
+        case = ask(who, f"/app/cases/{code}")
+        assert case is not None  # both may open the case
+        opened = ask(who, f"/app/tasks/{step}") or {}
+        answers = {
+            "team": [t for t in ask(who, "/app/team/tasks") or [] if t["id"] == step],
+            "inbox": [t for t in ask(who, "/app/tasks", scope="team") or [] if t["id"] == step],
+            "step": opened.get("task"),
+            "draft": opened.get("draft"),
+            "case": [case["holders"], case["open_steps"]],
+            "activity": case["events"],
+            "list": [t for t in ask(who, "/app/cases", q=code) if t["code"] == code],
+            "dialog": {**(ask(who, f"/app/tasks/{step}/assignee/candidates") or {}), "people": 0},
+        }
         mentions = ("Bina", "Chitra", world.ids["bina"], world.ids["chitra"])
-        return [str(a) for a in answers if any(m in str(a) for m in mentions)]
+        return {k: any(m in str(a) for m in mentions) for k, a in answers.items()}
 
-    def held(who: str) -> bool | None:
-        return next(t.get("held") for t in get(who, "/app/team/tasks") if t["id"] == step)
+    def told(who: str) -> set[str]:
+        return {k for k, yes in named(who).items() if yes}
 
     world.ok("sup", step, "assignee", user_ids=two, reason="ill")
-    assert named("sup") == [] and named("zoya")
-    assert not held("sup")
+    assert told("mina") == set()
+    assert {"team", "case", "activity", "list", "dialog"} <= told("sup")
     world.ok("bina", step, "claim")
     saved(world, "bina", step, 0, **ANSWER)
-    assert get("sup", f"/app/tasks/{step}")["draft"]["saved_at"]
-    assert named("sup") == [] and named("zoya")
-    assert held("sup")  # so it can still be released
+    assert told("mina") == set()
+    everywhere = {"team", "inbox", "step", "draft", "case", "activity", "list", "dialog"}
+    assert told("sup") == told("zoya") == everywhere
     world.ok("sup", step, "unclaim")
-    assert not held("sup")

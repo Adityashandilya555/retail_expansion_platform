@@ -834,6 +834,16 @@ async def list_cases(
     # an archived case's steps wait, listed nowhere (issue 555)
     for s in await holders.open_steps(ctx, [] if archived else [c.code for c in picked]):
         steps.setdefault(s.case_code, []).append(s)
+    known = await holders.supervised(
+        ctx,
+        me,
+        {
+            c.code: holders.Viewed(c.id, wf, flow_def, unseen[c.release_version, c.flow])
+            for c in picked
+            if (flow_def := tasks._flow(wf := workflows[c.release_version], c.flow)) is not None
+        },
+        (s for found_steps in steps.values() for s in found_steps),
+    )
     async with ctx.db.connect() as conn:
         targets = await Targets.read(conn, active.workflow if active is not None else {})
         asked = set().union(*(carried[c.release_version, c.flow][0] for c in picked))
@@ -935,6 +945,7 @@ async def list_cases(
                     steps.get(c.code, []),
                     unseen[c.release_version, c.flow],
                     names,
+                    known,
                 ),
                 priority=levels.get(c.id),
                 business_code=None
@@ -1546,13 +1557,20 @@ class Event:
 
 
 def question_events(
-    rows: Iterable[Any], workflow: Mapping[str, Any], flow: Mapping[str, Any], hidden: set[str]
+    rows: Iterable[Any],
+    workflow: Mapping[str, Any],
+    flow: Mapping[str, Any],
+    hidden: set[str],
+    known: Collection[str] = (),
 ) -> list[Event]:
     """Who asked a colleague about a step, and who answered, when (issue 500). Whoever asked holds
-    the step: unnamed when a field the viewer can't see may say who that is."""
+    the step: unnamed when a field the viewer can't see may say who that is, unless they look after
+    the step (`known`)."""
     out = []
     for q in rows:
-        secret = holders.is_secret(workflow, flow, q.task_def_key, hidden)
+        secret = q.task_def_key not in known and holders.is_secret(
+            workflow, flow, q.task_def_key, hidden
+        )
         asker = None if secret else q.owner_name
         step: dict[str, Any] = {
             "stage": (tasks.stage_of(workflow, q.task_def_key) or {}).get("key"),
@@ -2090,16 +2108,41 @@ SHARED_CODE = 5
 """Of the cases that share a business code, how many a link looks at."""
 
 
+async def _looked_after(
+    ctx: ClientContext, code: str, case: holders.Viewed, me: tasks.Person, keys: set[str]
+) -> set[str]:
+    """Those of the case's steps `keys`, open or done, whose holders the activity names to `me`
+    though a field hidden from them decides: they may reassign each one of it that is open."""
+    # not one this release no longer has: nobody may reassign that
+    keys = {k for k in keys if holders.named_by(case.workflow, case.flow, k) is not None}
+    if not any(holders.is_secret(case.workflow, case.flow, k, case.hidden) for k in keys):
+        return set()
+    steps = [s for s in await holders.open_steps(ctx, [code]) if s.key in keys]
+    steps += [holders.OpenStep(code, k, None) for k in keys - {s.key for s in steps}]
+    known = await holders.supervised(ctx, me, {code: case}, steps)
+    return {s.key for s in known} - {s.key for s in steps if s not in known}
+
+
 def hand_over_event(
-    workflow: Mapping[str, Any], flow: Mapping[str, Any], m: Any, hidden: Collection[str]
+    workflow: Mapping[str, Any],
+    flow: Mapping[str, Any],
+    m: Any,
+    hidden: Collection[str],
+    known: Collection[str] = (),
 ) -> Event:
     """A step changing hands. Who held it, holds it or may take it is the value of the field that
-    decides it: only for a user who may see that field (the timeline carries no hidden value)."""
+    decides it: only for a user who may see that field, or looks after the step (`known`)."""
     # a step this release no longer has goes by the field the row names, if it names one
     gone = holders.named_by(workflow, flow, m.task_def_key) is None
-    secret = bool(hidden) and (
-        m.field in hidden
-        or (not (gone and m.field) and holders.is_secret(workflow, flow, m.task_def_key, hidden))
+    secret = (
+        bool(hidden)
+        and m.task_def_key not in known
+        and (
+            m.field in hidden
+            or (
+                not (gone and m.field) and holders.is_secret(workflow, flow, m.task_def_key, hidden)
+            )
+        )
     )
     own = secret and m.own  # taken or released by whoever the field names
     return Event(
@@ -2521,7 +2564,15 @@ async def get_case(
         for t in seen.values()
     ]
     # issue 463: every open step, as the list tells who holds it; a helper isn't the holder
-    steps = await holders.lines(ctx, code, workflow, flow_def, blind, me.levels)
+    viewed = holders.Viewed(case.id, workflow, flow_def, blind)
+    steps = await holders.lines(ctx, code, viewed, me)
+    told = await _looked_after(
+        ctx,
+        code,
+        viewed,
+        me,
+        {*(m.task_def_key for m in [*moves, *asked]), *(e.task_key for e in automatic)},
+    )
     held_by = {s.id: s.holder.user_id for s in steps}
     for t in open_tasks:
         t.assignee = held_by.get(t.id, t.assignee)
@@ -2634,7 +2685,7 @@ async def get_case(
             + raised
             + trigger_rejection(workflow, case.flow, variables, activities)
             + await step_rejection(ctx, workflow, flow_def, variables, activities)
-            + [hand_over_event(workflow, flow_def, m, hidden) for m in moves]
+            + [hand_over_event(workflow, flow_def, m, hidden, told) for m in moves]
             + [
                 Event(
                     CONTROL_EVENTS[c.action],
@@ -2672,7 +2723,12 @@ async def get_case(
                     action=e.action,
                     to_name=e.label
                     or holders.escalated_to(
-                        workflow, flow_def, e.task_key, e.to_group, e.to_name, blind
+                        workflow,
+                        flow_def,
+                        e.task_key,
+                        e.to_group,
+                        e.to_name,
+                        () if e.task_key in told else blind,
                     )
                     if e.kind == "escalated"
                     else holders.told_words(workflow, e.told),
@@ -2705,7 +2761,7 @@ async def get_case(
                 for r in repairs
             ]
             + settled_events(settled)
-            + question_events(asked, workflow, flow_def, blind)
+            + question_events(asked, workflow, flow_def, blind, told)
             + [
                 Event(
                     "details",

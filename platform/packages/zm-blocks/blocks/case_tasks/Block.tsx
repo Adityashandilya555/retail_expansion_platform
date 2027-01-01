@@ -127,6 +127,7 @@ function TaskActions({ detail, beforeMove }: { detail: TaskDetail; beforeMove: (
   return (
     <Stack gap="xs">
       {!detail.editable && detail.task.assignee_name && <Text size="sm">With {detail.task.assignee_name}</Text>}
+      {!detail.editable && detail.task.held && <Text size="sm">Someone has this step</Text>}
       {detail.read_only_reason && <Text size="sm">{detail.read_only_reason}</Text>}
       {asked && (
         <Text size="sm">

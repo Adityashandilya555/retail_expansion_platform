@@ -32,8 +32,6 @@ class Step:
     """Nobody holds it and the policy lets the person take it."""
     named: bool
     """A list of the policy names the person for it, whatever their department."""
-    offer_hidden: bool = False
-    """A field hidden from the person decides who it is offered to: nobody is named (issue 712)."""
 
 
 @dataclass(frozen=True)
@@ -168,11 +166,11 @@ async def _judged(
     newly: set[str],
 ) -> list[Step]:
     """The steps of `found` the person may see, each with what they may do to it. A step assigned
-    from a field hidden from them (`newly`: by the active release) doesn't say who holds it, and
-    isn't theirs to reassign, as on the case page. One read of
+    from a field hidden from them (`newly`: by the active release) isn't theirs to reassign, as
+    on the case page; only whom the policy lets reassign the step is told who has it. One read of
     the releases, the holders' levels, their regions and the values the policies read, whatever
     the count."""
-    from zm_api.holders import decided_by, offer_is_secret  # `holders` there is a local name
+    from zm_api.holders import decided_by  # `holders` there is a local name
 
     if not found:
         return []
@@ -219,17 +217,20 @@ async def _judged(
             # shortcut: one read of the case's decisions per free such step the policy gives them
             takes = me.id not in await tasks._barred(ctx, workflow, rule[2], case)
             takes = takes and me.id not in await tasks._deciders(ctx, workflow, rule[2], case)
-        unnamed = secret or (
-            flow is not None and holder != me.id and decided_by(workflow, flow, rule[2], hidden)
+        supervises = reassign.may_reassign(*rule)
+        unnamed = not supervises and (
+            secret
+            or (
+                flow is not None and holder != me.id and decided_by(workflow, flow, rule[2], hidden)
+            )
         )
         out.append(
             Step(
                 item.unnamed() if unnamed else item,
                 stage["department"] if stage else None,
-                not secret and reassign.may_reassign(*rule),
+                not secret and supervises,
                 takes,
                 standing == "takes",
-                unnamed or flow is None or offer_is_secret(workflow, flow, rule[2], hidden),
             )
         )
     return out

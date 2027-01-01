@@ -532,9 +532,11 @@ def test_a_fallbacks_step_is_its_groups_and_goes_back_to_it(
             asyncio.run(back)
 
 
-def test_a_holder_the_viewer_may_not_know_is_not_named(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A step assigned from a field hidden from them: listed without its holder, and not among
-    those they may reassign, which would be refused."""
+def test_a_step_a_hidden_field_assigns_is_not_theirs_to_move(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The policy names them, so they are told who has it (issue 712); moving it would change the
+    field, which is refused."""
     wf = doc(by=[{"role": "business_admin"}])
     w = World(monkeypatch, wf, ADMIN, holder=HOLDER)
     monkeypatch.setattr(reassign, "assigned_from", lambda *_: "payer")
@@ -542,17 +544,16 @@ def test_a_holder_the_viewer_may_not_know_is_not_named(monkeypatch: pytest.Monke
     found = asyncio.run(team.find(w.ctx, ME))
     assert found is not None
     (step,) = found.steps
-    assert (step.item.assignee, step.item.assignee_name, step.may) == (None, None, False)
+    assert (step.item.assignee, step.item.held, step.may) == (str(HOLDER), False, False)
     assert w.team() == []
 
 
 @pytest.mark.parametrize("hidden", [True, False])
 @pytest.mark.parametrize("decides", ["people_from_field", "manager_of"])
-def test_the_chosen_people_arent_named_to_who_may_not_see_the_field(
+def test_the_chosen_people_are_named_to_whoever_may_give_the_step(
     monkeypatch: pytest.MonkeyPatch, decides: str, hidden: bool
 ) -> None:
-    """Issue 712: on Team and in the dialog, as in the case list. The step is still theirs to
-    give."""
+    """Issue 712: on Team and in the dialog, also when a field hidden from them decides it."""
     wf = doc(by=[{"role": "business_admin"}])
     w = World(monkeypatch, wf, ADMIN)
     stage = wf["flows"][0]["stages"][0]
@@ -588,7 +589,7 @@ def test_the_chosen_people_arent_named_to_who_may_not_see_the_field(
     monkeypatch.setattr(handovers, "given_to", given_to)
     monkeypatch.setattr(reassign, "reassignable", reassignable)
     monkeypatch.setattr(tasks, "hidden_fields", lambda *_: {"payer"} if hidden else set())
-    names = [] if hidden else ["Bina", "Chitra"]
+    names = ["Bina", "Chitra"]
     (listed,) = asyncio.run(delegation.team_tasks(w.ctx, ME))
     assert list(listed.offered_to) == names
     assert asyncio.run(reassign.candidates(w.ctx, ME, "t1")).offered_to == names

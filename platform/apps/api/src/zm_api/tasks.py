@@ -2289,7 +2289,10 @@ async def open_task(ctx: ClientContext, user_id: UUID, task_id: str) -> TaskView
         from zm_api import holders  # it reads this module
 
         if holders.decided_by(release.workflow, flow, task["taskDefinitionKey"], hidden):
-            item = item.unnamed()
+            step = holders.OpenStep(case.code, task["taskDefinitionKey"], task.get("assignee"))
+            on = {case.code: holders.Viewed(case.id, release.workflow, flow, hidden)}
+            if not await holders.supervised(ctx, me, on, [step]):
+                item = item.unnamed()
     return TaskView(
         item,
         task,

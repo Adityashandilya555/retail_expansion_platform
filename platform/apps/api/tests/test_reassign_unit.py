@@ -384,7 +384,7 @@ def test_a_field_hidden_from_the_caller_is_403_and_cannot_reassign(
         return found.view
 
     monkeypatch.setattr(tasks, "open_task", open_task)
-    with pytest.raises(Forbidden, match="can't see who this step is for"):
+    with pytest.raises(Forbidden, match="can't see decides who"):
         asyncio.run(reassign.reassignable(ctx, uuid.uuid4(), "t-design_recce"))
     with pytest.raises(Forbidden):
         asyncio.run(
@@ -900,7 +900,7 @@ def test_reassignable_lists_a_group_steps_people_and_a_field_steps_pickable(
     found = asyncio.run(reassign.reassignable(ctx, uuid.uuid4(), "t1"))
     assert found.field == "payer" and found.pickable.people == [ben]
     view.hidden = frozenset({"payer"})
-    with pytest.raises(Forbidden, match="can't see who"):
+    with pytest.raises(Forbidden, match="can't see decides who"):
         asyncio.run(reassign.reassignable(ctx, uuid.uuid4(), "t1"))
 
 

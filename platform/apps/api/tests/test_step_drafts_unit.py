@@ -355,18 +355,21 @@ def test_a_draft_names_nobody_a_hidden_field_decides(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Issue 712: who saved it has the step. The answers and the times stay, and one's own name."""
-    world.visible_to("holder_and_supervisors")
+    world.visible_to("step_group")
     world.save(ASHA, 0, note="n")
-    told = world.seen(SUP)
+    told = world.seen(BINA)
     assert told is not None and told.fields is not None
     assert told.saved_by_name and told.fields["note"].by == ASHA
     monkeypatch.setattr(holders, "decided_by", lambda *_: True)
-    told = world.seen(SUP)
+    told = world.seen(BINA)
     assert told is not None and told.fields is not None
     assert (told.values, told.saved_by_name) == ({"note": "n"}, None) and told.saved_at
     assert (told.fields["note"].by, told.fields["note"].by_name) == (None, None)
     own = world.seen(ASHA)
     assert own is not None and own.saved_by_name
+    world.visible_to("holder_and_supervisors")
+    lead = world.seen(SUP)  # whoever may reassign the step knows who has it
+    assert lead is not None and lead.saved_by_name == "Asha"
 
 
 def test_whoever_asked_a_colleague_still_sees_it(world: World) -> None:

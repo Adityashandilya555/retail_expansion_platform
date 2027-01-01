@@ -475,8 +475,12 @@ async def _shown(ctx: ClientContext, user_id: UUID, view: tasks.TaskView, row: R
 
     key, workflow = view.task["taskDefinitionKey"], view.release.workflow
     flow = tasks._flow(workflow, view.case.flow)
-    # whoever saved it has the step, or had it
-    unnamed = flow is not None and holders.decided_by(workflow, flow, key, view.hidden)
+    # whoever saved it has the step, or had it: told to whoever may reassign it
+    unnamed = (
+        flow is not None
+        and holders.decided_by(workflow, flow, key, view.hidden)
+        and not await reassign.supervises(ctx, view)
+    )
 
     def known(who: UUID | str | None) -> bool:
         return not unnamed or str(who) == str(user_id)

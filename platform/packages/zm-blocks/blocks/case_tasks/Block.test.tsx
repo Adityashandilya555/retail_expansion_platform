@@ -590,6 +590,19 @@ test("a step held by someone else reads With <name>, with no actions", async () 
   expect(screen.queryByRole("button", { name: "Release" })).toBeNull();
 });
 
+test("issue 712: a step held by someone I may not know says only that", async () => {
+  drawPage(tasksPage, {
+    path: open,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase({ tasks: [{ id: "t-dd", name: "Fill DD checklist", stage: "legal", assignee: "u-a", can_act: false, can_reassign: false, can_escalate: false }] }),
+      "GET /app/tasks/t-dd": () => dd({ editable: false }, { held: true }),
+    },
+  });
+  expect(await screen.findByText("Someone has this step")).toBeDefined();
+  expect(screen.queryByRole("button", { name: "Take" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Release" })).toBeNull();
+});
+
 test("a step barred by separation of duties reads its reason, with no actions", async () => {
   const reason = "You filled in, helped with or corrected this, or approved an earlier step; someone else must approve";
   drawPage(tasksPage, {

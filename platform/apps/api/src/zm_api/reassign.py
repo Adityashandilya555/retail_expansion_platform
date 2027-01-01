@@ -514,7 +514,9 @@ async def reassignable(
     if (
         field is not None and field in view.hidden
     ):  # who holds it is that field's value (this release's rules or the active one's)
-        raise Forbidden("You can't see who this step is for, so you can't reassign it")
+        raise Forbidden(
+            "A field you can't see decides who does this step, so you can't reassign it"
+        )
     if field is not None and (back := step_settings(flow, key)["performer"].get("fallback")):
         # the field was empty, so its fallback's group has the step (issue 488)
         if _group(back) in await own_groups(ctx, task_id):
@@ -1223,15 +1225,14 @@ class Candidates:
 
 
 async def candidates(ctx: ClientContext, user_id: UUID, task_id: str) -> Candidates:
-    from zm_api import handovers, holders  # they read this module
+    from zm_api import handovers  # it reads this module
 
-    found = await reassignable(ctx, user_id, task_id)
+    found = await reassignable(ctx, user_id, task_id)  # so they know who has it (issue 712)
     view = found.view
-    workflow, key = view.release.workflow, view.task["taskDefinitionKey"]
+    workflow = view.release.workflow
     flow = tasks._flow(workflow, view.case.flow) or {"stages": []}
     holder = _uuid(view.task.get("assignee"))
-    unnamed = holders.offer_is_secret(workflow, flow, key, view.hidden)
-    given = {} if holder or unnamed else await handovers.given_to(ctx, [task_id])
+    given = {} if holder else await handovers.given_to(ctx, [task_id])
     async with ctx.db.connect() as conn:
         names = await tasks.names_of(conn, [holder] if holder else [])
         away = await conn.execute(
@@ -1244,10 +1245,7 @@ async def candidates(ctx: ClientContext, user_id: UUID, task_id: str) -> Candida
         until = {uid: last for uid, last in away.all()}
     return Candidates(
         found.pickable,
-        names.get(str(holder), tasks.UNKNOWN_PERSON)
-        if holder
-        and (holder == user_id or not holders.decided_by(workflow, flow, key, view.hidden))
-        else None,
+        names.get(str(holder), tasks.UNKNOWN_PERSON) if holder else None,
         found.field is not None and not found.holding and await _may_change(ctx, view, found.field),
         reason_required(flow),
         found.field is None and not found.holding,

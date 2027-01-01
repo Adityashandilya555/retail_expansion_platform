@@ -851,7 +851,7 @@ async def team_tasks(ctx: ClientContext, user_id: UUID) -> list[TeamTask]:
     mine = await team.in_scope(ctx, found.me, [s for s in found.steps if s.may])
     takes = {s.item.id for s in mine if s.takes}
     now = datetime.now().astimezone()
-    free = [s.item.id for s in mine if s.item.assignee is None and not s.offer_hidden]
+    free = [s.item.id for s in mine if s.item.assignee is None]
     given = await handovers.given_to(ctx, free)
     return [
         TeamTask(

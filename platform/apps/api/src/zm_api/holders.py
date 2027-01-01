@@ -10,7 +10,8 @@ a time). `holder_of` says who holds one step, to one viewer:
 - **not_taken**: the groups it is offered to, in words. The people a step names one by one (#250)
   are counted as nobody yet, and aren't listed.
 - **hidden**: a field the viewer may not see decides who gets the step (`named_by`), so neither
-  the person, the group nor whether someone has it is told. That the step is open is no secret:
+  the person, the group nor whether someone has it is told, unless the viewer may reassign the
+  step (`supervised`): whoever looks after it knows who has it. That it is open is no secret:
   the row already counts every open step (`open_tasks`) and names the stages that are open.
 
 Whoever may see a case may see the rest: its activity already tells them who took, was given or
@@ -26,7 +27,7 @@ from uuid import UUID
 
 from sqlalchemy import text
 
-from zm_api import approvals, escalate, reassign, tasks
+from zm_api import approvals, escalate, reassign, scope, takeover, tasks, team
 from zm_api.context import ClientContext
 from zm_api.operaton import Json
 from zm_compiler import ESCALATION_TASK
@@ -182,6 +183,58 @@ def is_secret(
     )
 
 
+@dataclass(frozen=True)
+class Viewed:
+    """A case, and the fields its viewer may not see."""
+
+    id: UUID
+    workflow: Mapping[str, Any]
+    flow: Mapping[str, Any]
+    hidden: Collection[str]
+
+
+async def supervised(
+    ctx: ClientContext,
+    me: tasks.Person,
+    cases: Mapping[str, Viewed],
+    steps: Iterable[OpenStep],
+) -> set[OpenStep]:
+    """Of `steps`, those a hidden field decides which `me` may reassign all the same (issue 712):
+    whoever looks after a step is told who has it. `cases`: by code. No query unless a field does
+    decide one, else a few whatever the count."""
+    asked = [
+        (s, c)
+        for s in steps
+        if (c := cases.get(s.case_code)) is not None
+        and c.hidden
+        and is_secret(c.workflow, c.flow, s.key, c.hidden)
+    ]
+    if not asked:
+        return set()
+    reads = {c.id: takeover.reads(c.workflow, c.flow) for _, c in asked}
+    values: dict[UUID, dict[str, Any]] = {}
+    holdings: scope.Holdings = {}
+    async with ctx.db.connect() as conn:
+        who = {u for s, _ in asked if (u := tasks._person_uuid(s.holder)) is not None}
+        levels = await team._levels(conn, who)
+        if wanted := set().union(*reads.values()):
+            values = await team._values(conn, {i for i, fields in reads.items() if fields}, wanted)
+            holdings = await scope.holdings(conn, me.id)
+    return {
+        s
+        for s, c in asked
+        if reassign.may_reassign(
+            c.workflow,
+            c.flow,
+            s.key,
+            me.levels,
+            me.roles,
+            levels.get(u, {}) if (u := tasks._person_uuid(s.holder)) is not None else None,
+            takeover.Facts(values.get(c.id, {}), holdings),
+        )
+    }
+
+
 def _levels(groups: Iterable[str]) -> dict[str, set[int]]:
     """Department → the levels of it among `groups`, whatever their region."""
     out: dict[str, set[int]] = {}
@@ -197,9 +250,10 @@ def holder_of(
     step: OpenStep,
     hidden: Collection[str],
     names: Mapping[str, str],
+    known: Collection[OpenStep] = (),
 ) -> Holder:
     """Who holds the step, to a viewer who may not see the fields `hidden`. `names`: by id, of
-    `people`."""
+    `people`; `known`: the steps they look after (`supervised`)."""
     called = {d["key"]: d["name"] for d in workflow["org"]["departments"]}
 
     def departments(keys: Iterable[str]) -> tuple[Department, ...]:
@@ -211,7 +265,7 @@ def holder_of(
         secret = is_secret(workflow, flow, step.key, hidden)
     else:
         secret = offer_is_secret(workflow, flow, step.key, hidden)
-    if secret:
+    if secret and step not in known:
         return Holder("hidden", at)
     levels = _levels(step.groups)
     whose = departments(sorted(levels | _levels(step.before))) or at
@@ -235,9 +289,10 @@ def of_case(
     steps: Iterable[OpenStep],
     hidden: Collection[str],
     names: Mapping[str, str],
+    known: Collection[OpenStep] = (),
 ) -> list[Holder]:
     """The holders of a case's open steps, each different one once."""
-    return list(dict.fromkeys(holder_of(workflow, flow, s, hidden, names) for s in steps))
+    return list(dict.fromkeys(holder_of(workflow, flow, s, hidden, names, known) for s in steps))
 
 
 # --- a case's own page (issue 463) ------------------------------------------------------------
@@ -276,9 +331,10 @@ def line_of(
     hidden: Collection[str],
     names: Mapping[str, str],
     levels: Mapping[str, int],
+    known: Collection[OpenStep] = (),
 ) -> Line:
     """The step's line, to a viewer with `levels` who may not see the fields `hidden`."""
-    holder = holder_of(workflow, flow, step, hidden, names)
+    holder = holder_of(workflow, flow, step, hidden, names, known)
     due = _sla(workflow, flow, step.key).get("due")
     secret = isinstance(due, Mapping) and due["field"] in hidden
     return Line(
@@ -295,10 +351,8 @@ def line_of(
 async def lines(
     ctx: ClientContext,
     code: str,
-    workflow: Mapping[str, Any],
-    flow: Mapping[str, Any],
-    hidden: Collection[str],
-    levels: Mapping[str, int],
+    case: Viewed,
+    me: tasks.Person,
 ) -> list[Line]:
     """Every open step of one case, oldest first, as `line_of` tells it."""
     found = await _tasks(ctx, [code])
@@ -308,7 +362,11 @@ async def lines(
     items = [item for item, _, _ in await tasks._items(ctx, found, None) if item.id in steps]
     async with ctx.db.connect() as conn:
         names = await tasks.names_of(conn, people(steps.values()))
-    return [line_of(workflow, flow, steps[i.id], i, hidden, names, levels) for i in items]
+    known = await supervised(ctx, me, {code: case}, steps.values())
+    return [
+        line_of(case.workflow, case.flow, steps[i.id], i, case.hidden, names, me.levels, known)
+        for i in items
+    ]
 
 
 def _escalation_fields(workflow: Mapping[str, Any], flow: Mapping[str, Any], key: str) -> set[str]:
