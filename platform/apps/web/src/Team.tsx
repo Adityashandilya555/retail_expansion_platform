@@ -80,7 +80,7 @@ export function Team() {
               <Group gap="xs" wrap="nowrap">
                 {t.can_take && <Move task={t} take />}
                 <Reassign task={t} />
-                {t.assignee && <Move task={t} take={false} />}
+                {(t.assignee || t.held) && <Move task={t} take={false} />}
               </Group>
             ),
           },

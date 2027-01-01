@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 from zm_api import unreachable
-from zm_worker import untaken
+from zm_worker import notify, untaken
 
 from .test_publish import vault_sql
 from .test_step_holder_integration import ANSWER, PEOPLE, Stack, World, built, save, saved
@@ -225,3 +225,34 @@ def test_giving_it_to_oneself_doesnt_open_it_to_the_group(world: World) -> None:
     world.ok("bina", step, "unclaim")
     assert world.post("dev", step, "claim").status_code in (403, 404)
     world.ok("chitra", step, "claim")
+
+
+def test_a_notice_waits_for_nobody_who_was_told_by_hand(world: World) -> None:
+    """The worker's first look at a new step: whoever it was given to by hand was told. Opened to
+    its group again, or taken from there, its own notice is due."""
+    code = world.start()
+    step = world.step(code)
+    ((case,),) = vault_sql("pilot", "select id from app.cases where code = %s", code)
+
+    def told() -> bool:
+        async def go() -> bool:
+            async with Stack() as stack:
+                ctx = await stack.ctx(world.slug)
+                return await notify._given_by_hand(ctx, {"case_id": case, "task_id": step})
+
+        return asyncio.run(go())
+
+    assert not told()
+    give(world, step, "bina", "chitra")
+    assert told()
+    world.ok("bina", step, "claim")
+    assert told()
+    world.ok("bina", step, "unclaim")
+    assert told()
+    world.ok("sup", step, "assignee", user_id=world.ids["dev"], reason="x")
+    assert told()
+    give(world, step, "bina", "chitra")
+    world.ok("sup", step, "assignee", to_group=True, reason="anyone")
+    assert not told()
+    world.ok("dev", step, "claim")
+    assert not told()

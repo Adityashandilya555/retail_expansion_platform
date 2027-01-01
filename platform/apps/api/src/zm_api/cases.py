@@ -2068,11 +2068,17 @@ def _assigned_from(flow_def: Mapping[str, Any], t: tasks.TaskItem) -> str | None
 
 
 def _assignee_shown(
-    flow_def: Mapping[str, Any], t: tasks.TaskItem, hidden: Iterable[str]
+    workflow: Mapping[str, Any],
+    flow_def: Mapping[str, Any],
+    t: tasks.TaskItem,
+    hidden: Collection[str],
+    viewer: UUID,
 ) -> str | None:
-    """Who holds the open task, unless it is assigned from a field the viewer can't see: the
-    holder is that field's value (the same test as `can_reassign`)."""
-    return None if _assigned_from(flow_def, t) in set(hidden) else t.assignee
+    """Who holds the open task, unless a field the viewer can't see decides who gets it and it is
+    someone else."""
+    if t.assignee == str(viewer):
+        return t.assignee
+    return None if holders.decided_by(workflow, flow_def, _step_key(t), hidden) else t.assignee
 
 
 def _step_key(t: tasks.TaskItem) -> str:
@@ -2500,7 +2506,7 @@ async def get_case(
             t.id,
             t.name,
             t.stage,
-            _assignee_shown(flow_def, t, hidden),
+            _assignee_shown(workflow, flow_def, t, hidden, user_id),
             t.id in mine_ids or t.id in takes,
             t.id in movable and _assigned_from(flow_def, t) not in hidden,
             t.item,

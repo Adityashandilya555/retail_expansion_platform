@@ -11430,6 +11430,12 @@ export interface components {
              * @description Operaton's form key, `zm:<task id>`.
              */
             form_key: string | null;
+            /**
+             * Held
+             * @description Someone has it: without `assignee`, I may not see who.
+             * @default false
+             */
+            held: boolean;
             /** Id */
             id: string;
             /**

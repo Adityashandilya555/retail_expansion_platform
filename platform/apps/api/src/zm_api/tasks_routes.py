@@ -863,6 +863,8 @@ class TeamTaskOut(TaskItem):
     """Nobody holds it and the flow's policy lets me take it (issue 501)."""
     offered_to: list[str] = []
     """Nobody holds it: the names of the several people it was given to (issue 712)."""
+    held: bool = False
+    """Someone has it: without `assignee`, I may not see who."""
 
 
 @routes.get("/team/tasks")
@@ -877,6 +879,7 @@ async def team_tasks(ctx: ClientCtx, uid: UserId) -> list[TeamTaskOut]:
             age_hours=t.age_hours,
             can_take=t.can_take,
             offered_to=list(t.offered_to),
+            held=t.held,
         )
         for t, item in zip(found, items, strict=True)
     ]

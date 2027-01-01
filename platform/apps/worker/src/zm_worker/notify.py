@@ -944,18 +944,21 @@ def _stuck(code: str, payload: Mapping[str, Any]) -> str:
 
 
 _GIVEN = text(
-    "select 1 from app.task_reassignments r"
-    " where r.case_id = :c and r.operaton_task_id = :t"
-    " and r.kind = 'reassign' and r.to_user is null"
+    "select 1 from (select r.kind, r.to_user, exists (select 1 from app.users u"
     # `to_group` holds people, not groups
-    " and exists (select 1 from app.users u"
-    " where u.id::text = any(string_to_array(r.to_group, ','))) limit 1"
+    " where u.id::text = any(string_to_array(r.to_group, ','))) as people,"
+    " row_number() over (order by r.at desc, r.id desc) as latest"
+    " from app.task_reassignments r"
+    " where r.case_id = :c and r.operaton_task_id = :t and r.kind <> 'claim') g"
+    " having bool_or(g.kind = 'reassign' and g.to_user is null and g.people)"
+    # not opened to its group since
+    " and bool_or(g.latest = 1 and (g.to_user is not null or g.people))"
 )
 
 
 async def _given_by_hand(ctx: ClientContext, event: Mapping[str, Any]) -> bool:
-    """Whether the new step was given to several people before this pass (issue 712): the event of
-    that tells them, once."""
+    """Whether the new step was given to several people before this pass (issue 712), and not
+    opened to its group since: the event of that tells them, once."""
     async with ctx.db.connect() as conn:
         found = await conn.execute(_GIVEN, {"c": event["case_id"], "t": event["task_id"]})
         return found.first() is not None

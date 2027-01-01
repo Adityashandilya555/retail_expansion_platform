@@ -1505,6 +1505,19 @@ test("issue 712: Team names the several people a step was given to", async () =>
   expect(await screen.findByText("Dev or Meera (not taken)")).toBeDefined();
 });
 
+test("issue 712: Team doesn't say who has a step a hidden field decides, and can still release it", async () => {
+  signedInApi(sampleUi, {
+    "GET /app/me": () => json(LEAD),
+    "GET /app/team/tasks": () => json([teamRow({ assignee: null, assignee_name: null, held: true })]),
+  });
+  renderAt("/app");
+  await screen.findByRole("region", { name: "task_inbox" });
+  await userEvent.setup().click(nav().getByRole("button", { name: "Team" }));
+  const table = await screen.findByRole("table", { name: "Team steps" });
+  expect(within(table).getByText("Hidden")).toBeDefined();
+  expect(within(table).getByRole("button", { name: /^Release/ })).toBeDefined();
+});
+
 test("S3-34: Team lists open steps with reassign", async () => {
   let rows = [teamRow({}), teamRow({ id: "t2", name: "Sign off", assignee: null, assignee_name: null, age_hours: 5 })];
   const sent: unknown[] = [];

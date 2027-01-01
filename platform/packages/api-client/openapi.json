@@ -15633,6 +15633,12 @@
             "description": "Operaton's form key, `zm:<task id>`.",
             "title": "Form Key"
           },
+          "held": {
+            "default": false,
+            "description": "Someone has it: without `assignee`, I may not see who.",
+            "title": "Held",
+            "type": "boolean"
+          },
           "id": {
             "title": "Id",
             "type": "string"

@@ -152,8 +152,8 @@ export function holderText(h: Holder): string {
 }
 
 /** Who has a step of the team, or may take it. */
-export const heldBy = (t: { assignee_name?: string | null; offered_to?: string[] }) =>
-  t.assignee_name ?? (t.offered_to?.length ? `${t.offered_to.join(" or ")} (not taken)` : "Unassigned");
+export const heldBy = (t: { assignee?: string | null; assignee_name?: string | null; offered_to?: string[]; held?: boolean }) =>
+  t.assignee_name ?? (t.offered_to?.length ? `${t.offered_to.join(" or ")} (not taken)` : t.held && !t.assignee ? "Hidden" : "Unassigned");
 
 /** A field as the flow lists it: its type, options and unit, which every viewer gets (issue 346); the start
  * form itself only comes to those who may start the flow. */

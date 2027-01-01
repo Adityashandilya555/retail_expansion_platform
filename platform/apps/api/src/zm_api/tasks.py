@@ -2278,6 +2278,12 @@ async def open_task(ctx: ClientContext, user_id: UUID, task_id: str) -> TaskView
     if own_work:
         form = barred.with_reason(form, key)
     hidden = frozenset(newly | hidden_fields(release.workflow, me.levels))  # as `hidden_now`
+    flow = _flow(release.workflow, case.flow)
+    if flow is not None and not asking and task.get("assignee") != str(user_id):
+        from zm_api import holders  # it reads this module
+
+        if holders.decided_by(release.workflow, flow, task["taskDefinitionKey"], hidden):
+            item = replace(item, assignee=None, assignee_name=None)
     return TaskView(
         item,
         task,

@@ -11,7 +11,17 @@ from typing import Any
 
 import pytest
 
-from zm_api import cases, delegation, escalate, handovers, notifications, org_moves, reassign, tasks
+from zm_api import (
+    cases,
+    delegation,
+    escalate,
+    handovers,
+    notifications,
+    org_moves,
+    reassign,
+    releases,
+    tasks,
+)
 from zm_api.errors import Conflict, UnprocessableContent
 from zm_compiler import GRANT
 
@@ -621,3 +631,77 @@ def test_approvals_of_one_step_go_to_as_many_people_at_least(
     give("A:fin_check#0", "A:fin_check#1")
     assert offered == ["A:fin_check#0", "A:fin_check#1"]
     assert set(site.steps.values()) == {None}
+
+
+def decided_meanwhile(mp: pytest.MonkeyPatch, *who: uuid.UUID, barred: Any = ()) -> None:
+    """Someone else holds the case's lock: when it is ours, `who` decided another of the step's
+    approvals, and the `barred` did its work."""
+    free = reassign.moving
+
+    @asynccontextmanager
+    async def waited(ctx: Any, case_id: Any) -> Any:
+        async def decided(*_: Any) -> Any:
+            return Counter(dict.fromkeys(who, 1))
+
+        async def kept(*_: Any) -> Any:
+            return set(barred)
+
+        mp.setattr(tasks, "_deciders", decided)
+        mp.setattr(tasks, "barred_approvers", kept)
+        mp.setattr(tasks, "_barred", kept)
+        async with free(ctx, case_id) as conn:
+            yield conn
+
+    mp.setattr(reassign, "moving", waited)
+
+
+@pytest.mark.parametrize("kept", ["decided", "barred"])
+@pytest.mark.parametrize("alone", [True, False])
+def test_someone_kept_from_it_while_waiting_isnt_given_it(
+    monkeypatch: pytest.MonkeyPatch, alone: bool, kept: str
+) -> None:
+    w = World(monkeypatch, Engine())
+    before = w.engine.state
+    decided_meanwhile(monkeypatch, *[DEV][: kept == "decided"], barred=[DEV][: kept == "barred"])
+    with pytest.raises(UnprocessableContent):
+        w.one(DEV) if alone else w.give(MEERA, DEV)
+    assert (w.engine.state, w.told, w.rows) == (before, [], [])
+
+
+def test_a_release_reads_who_still_can_once_it_has_the_lock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Dev decided another of its approvals while the release waited: back to the group."""
+    w = World(monkeypatch, Engine())
+    w.give(MEERA, DEV)
+    w.take(MEERA)
+    decided_meanwhile(monkeypatch, DEV, barred=[MEERA])
+    w.release(MEERA)
+    assert w.engine.state == (None, {"finance__L1"}, set(), {})
+    assert w.rows[-1]["g"] == "finance__L1"
+
+
+@pytest.mark.parametrize("to", [None, ASHA], ids=["nobody", "someone"])
+def test_a_leavers_step_goes_to_who_still_can_once_it_has_the_lock(
+    monkeypatch: pytest.MonkeyPatch, to: uuid.UUID | None
+) -> None:
+    w = World(monkeypatch, Engine())
+    w.give(MEERA, DEV)
+    w.take(MEERA)
+
+    async def items(ctx: Any, raw: Any, flow: Any) -> Any:
+        return [(SimpleNamespace(id=STEP), w.case, None) for _ in raw]
+
+    async def release(*_: Any) -> Any:
+        return SimpleNamespace(workflow=spend()[0])
+
+    async def nobody(*_: Any) -> Any:
+        return set()
+
+    w.engine.task["processDefinitionId"] = "p"
+    monkeypatch.setattr(tasks, "_items", items)
+    monkeypatch.setattr(tasks, "_barred", nobody)
+    monkeypatch.setattr(releases, "release_for_task", release)
+    decided_meanwhile(monkeypatch, DEV, barred=[ASHA])
+    assert asyncio.run(delegation.hand_over(w.ctx, MEERA, to, PRIYA)) == 1
+    assert w.engine.state == (None, {"finance__L1"}, set(), {})

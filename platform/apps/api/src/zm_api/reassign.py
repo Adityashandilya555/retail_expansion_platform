@@ -734,6 +734,22 @@ def _counted(workflow: Mapping[str, Any], key: str) -> bool:
     return step is not None and policy.mode(step.approval["chain"][step.ids.index(key)]) != "one"
 
 
+async def _refuse_kept(
+    ctx: ClientContext, view: tasks.TaskView, chosen: Sequence[UUID], several: bool
+) -> None:
+    """422 when separation of duties keeps one of `chosen` from the step, or they decided another
+    of its approvals."""
+    workflow, key = view.release.workflow, view.task["taskDefinitionKey"]
+    barred = await tasks.barred_approvers(ctx, view)
+    decided = await tasks._deciders(ctx, workflow, key, view.case)
+    for i, who in enumerate(chosen):
+        path = f"/user_ids/{i}" if several else "/user_id"
+        if who in barred:
+            raise _invalid(path, tasks.bar_reason(workflow, key))
+        if who in decided:
+            raise _invalid(path, ONE_EACH)
+
+
 async def _check(
     ctx: ClientContext,
     by: UUID,
@@ -758,24 +774,17 @@ async def _check(
         if group is None:  # an approver from a field (#217) has none either
             raise Conflict(NO_GROUP)
         return _Move(view, None, None, group=group)
-    workflow, key = view.release.workflow, view.task["taskDefinitionKey"]
     able = {p.id: p for p in found.pickable.people}
-    barred = await tasks.barred_approvers(ctx, view) if to or several else set()
+    await _refuse_kept(ctx, view, several or [to] if to or several else [], bool(several))
     chosen: list[tasks.Candidate] = []
     for i, who in enumerate(several or [to]):
         path = f"/user_ids/{i}" if several else "/user_id"
-        if who is not None and who in barred:
-            raise _invalid(path, tasks.bar_reason(workflow, key))
         if (picked := able.get(str(who))) is None:
             raise UnprocessableContent(
                 "This person can't take this step",
                 errors=[FieldError(path=path, message="Not someone this step can be assigned to")],
             )
         chosen.append(picked)
-    decided = await tasks._deciders(ctx, workflow, key, view.case)
-    for i, who in enumerate(several or [to]):
-        if who in decided:
-            raise _invalid(f"/user_ids/{i}" if several else "/user_id", ONE_EACH)
     if several:
         return _Move(view, name, None, tuple(chosen), holding=found.holding)
     # someone picked only because the policy names them (issue 501) is no value of the field
@@ -964,8 +973,12 @@ async def _reassign(
     fields = [name for name, value in latest.items() if value != new]
     if not held and not fields:
         return  # done already
+    within = handovers.on(ctx, conn)
     for m, t in held:
         await handovers.refuse_if_moved(ctx, m.view.task, m.view.offered, t)
+        # again: one of them may have decided another of its approvals while this waited
+        if chosen := [UUID(p.id) for p in m.several] or ([to] if to else []):
+            await _refuse_kept(within, m.view, chosen, bool(m.several))
     if fields:  # these steps' own unsettled submissions are cancelled with the hand-over
         await tasks.refuse_if_on_the_way(conn, case.id, fields, [t["id"] for _, t in held])
         await conn.rollback()
@@ -1217,8 +1230,8 @@ async def candidates(ctx: ClientContext, user_id: UUID, task_id: str) -> Candida
     workflow, key = view.release.workflow, view.task["taskDefinitionKey"]
     flow = tasks._flow(workflow, view.case.flow) or {"stages": []}
     holder = _uuid(view.task.get("assignee"))
-    unnamed = holder or holders.offer_is_secret(workflow, flow, key, view.hidden)
-    given = {} if unnamed else await handovers.given_to(ctx, [task_id])
+    unnamed = holders.offer_is_secret(workflow, flow, key, view.hidden)
+    given = {} if holder or unnamed else await handovers.given_to(ctx, [task_id])
     async with ctx.db.connect() as conn:
         names = await tasks.names_of(conn, [holder] if holder else [])
         away = await conn.execute(
@@ -1231,7 +1244,10 @@ async def candidates(ctx: ClientContext, user_id: UUID, task_id: str) -> Candida
         until = {uid: last for uid, last in away.all()}
     return Candidates(
         found.pickable,
-        names.get(str(holder), tasks.UNKNOWN_PERSON) if holder else None,
+        names.get(str(holder), tasks.UNKNOWN_PERSON)
+        if holder
+        and (holder == user_id or not holders.decided_by(workflow, flow, key, view.hidden))
+        else None,
         found.field is not None and not found.holding and await _may_change(ctx, view, found.field),
         reason_required(flow),
         found.field is None and not found.holding,

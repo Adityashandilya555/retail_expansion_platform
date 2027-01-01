@@ -153,6 +153,14 @@ def named_by(workflow: Mapping[str, Any], flow: Mapping[str, Any], key: str) -> 
     return {performer[k] for k in ("from_field", "people_from_field") if k in performer}
 
 
+def decided_by(
+    workflow: Mapping[str, Any], flow: Mapping[str, Any], key: str, hidden: Collection[str]
+) -> bool:
+    """Whether one of the fields `hidden` decides who gets step `key`: whoever has it isn't named
+    to another than themselves."""
+    return not (named_by(workflow, flow, key) or set()).isdisjoint(hidden)
+
+
 def offer_is_secret(
     workflow: Mapping[str, Any], flow: Mapping[str, Any], key: str, hidden: Collection[str]
 ) -> bool:
