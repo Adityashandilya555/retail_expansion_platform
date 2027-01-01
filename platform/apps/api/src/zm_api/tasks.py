@@ -3250,7 +3250,7 @@ async def _submit(
         prior = await _submission(conn, "idempotency_key = :v", idempotency_key)
     if prior is not None:  # sent twice at once: the other had the lock first
         return _same_request(prior, user_id, task_id)
-    await missing_details.refuse_if_missing(ctx, view.case, view.release.workflow)  # #424
+    await missing_details.refuse_if_missing(ctx, view.case, view.release.workflow, view.hidden)
     await handovers.landed(ctx, held, view.case.id)  # issue 506: its values come before these
     await refuse_if_unsaved(ctx, view.case.id, task_id)  # issue 446
     key = view.form_key

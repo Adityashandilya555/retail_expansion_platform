@@ -21,7 +21,7 @@ The client admin sees the requests nobody can fill, and those open more than `LA
 days, on Needs attention (`attention`).
 """
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Annotated, Any, Literal, get_args
@@ -41,6 +41,7 @@ from zm_api import (
     corrections,
     escalate,
     handovers,
+    holders,
     lookups,
     notifications,
     reassign,
@@ -751,10 +752,14 @@ def _read_by(field: str, names: set[str]) -> bool:
 
 
 async def refuse_if_missing(
-    ctx: ClientContext, case: tasks.Case, workflow: Mapping[str, Any]
+    ctx: ClientContext,
+    case: tasks.Case,
+    workflow: Mapping[str, Any],
+    hidden: Collection[str] = (),
 ) -> None:
     """409 while an open request of the case holds a field a rule of a stage it hasn't finished
-    reads: that rule would take its default branch. A stage it is in counts as ahead."""
+    reads: that rule would take its default branch. A stage it is in counts as ahead. `hidden`: the
+    fields the reader may not see."""
     async with ctx.db.connect() as conn:
         rows = await _rows(conn, f"d.case_id = :c and {ASKS}", {"c": case.id})
     flow = tasks._flow(workflow, case.flow)
@@ -773,20 +778,23 @@ async def refuse_if_missing(
     ahead = set().union(*(names for k, names in reads.items() if k not in finished))
     hit = [(r, f) for r in rows for f in r.fields if _read_by(f, ahead)]
     if hit:
-        raise Conflict(await _fill_first(ctx, case, workflow, hit))
+        raise Conflict(await _fill_first(ctx, case, workflow, hit, hidden))
 
 
 async def refuse_if_owed(
-    ctx: ClientContext, case: tasks.Case, release: ReleaseRow, step: str
+    ctx: ClientContext, case: tasks.Case, release: ReleaseRow, step: str, hidden: Collection[str]
 ) -> None:
     """409 while an open request asks for a detail of `step`: nobody approves that step without it
     (issue 844)."""
-    if said := await owed(ctx, case, release, step):
+    if said := await owed(ctx, case, release, step, hidden):
         raise Conflict(said)
 
 
-async def owed(ctx: ClientContext, case: tasks.Case, release: ReleaseRow, step: str) -> str | None:
-    """The details of `step` an open request still asks for, and of whom, in a sentence."""
+async def owed(
+    ctx: ClientContext, case: tasks.Case, release: ReleaseRow, step: str, hidden: Collection[str]
+) -> str | None:
+    """The details of `step` an open request still asks for, and of whom, in a sentence for someone
+    who may not see the fields `hidden`."""
     async with ctx.db.connect() as conn:
         rows = await _rows(conn, f"d.case_id = :c and {ASKS}", {"c": case.id})
         values = (await recheck.records(conn, [case.id]))[case.id].values if rows else {}
@@ -794,7 +802,7 @@ async def owed(ctx: ClientContext, case: tasks.Case, release: ReleaseRow, step: 
     mine = fields_of(release.workflow, step)
     mine -= hidden_fields(form["schema"], values) if form else set()  # not asked of this case
     hit = [(r, f) for r in rows for f in r.fields if r.step == step or f in mine]
-    return await _fill_first(ctx, case, release.workflow, hit) if hit else None
+    return await _fill_first(ctx, case, release.workflow, hit, hidden) if hit else None
 
 
 def fields_of(workflow: Mapping[str, Any], step: str) -> set[str]:
@@ -809,11 +817,19 @@ def fields_of(workflow: Mapping[str, Any], step: str) -> set[str]:
     return set()
 
 
+def _home(workflow: Mapping[str, Any], flow: Mapping[str, Any], step: str) -> str | None:
+    """The department of the step's stage, by name."""
+    at = (s for s in flow["stages"] if any(t["id"] == step for t in tasks_in(stage_steps(s))))
+    key = next(at, {}).get("department")
+    return next((d["name"] for d in workflow["org"]["departments"] if d["key"] == key), None)
+
+
 async def _fill_first(
     ctx: ClientContext,
     case: tasks.Case,
     workflow: Mapping[str, Any],
     hit: Sequence[tuple[Row[Any], str]],
+    hidden: Collection[str],
 ) -> str:
     async with ctx.db.connect() as conn:
         live = await releases.active_release(conn)
@@ -824,6 +840,10 @@ async def _fill_first(
         for r, f in hit:
             who = asked(now, r.flow, r.step, values, r.created_by, r.assignee)
             of = _label(now, who, await _names(conn, who.users))
+            flow = tasks._flow(now, r.flow)
+            if flow and r.step != START and r.assignee is None:  # a field may name them
+                if holders.offer_is_secret(now, flow, r.step, hidden):
+                    of = _home(now, flow, r.step)
             owing.setdefault(of, []).append(labels.get(f, {}).get("label", f))
     return "Fill in the missing details first: " + "; ".join(
         f"{', '.join(dict.fromkeys(fields))} ({f'asked of {of}' if of else 'ask your admin'})"

@@ -1,6 +1,7 @@
 """Ways a site could slip past a missing approval, wait for good, or be given to the wrong person
 (issue 844), each as one story on the real engine. Needs the local stack (`-m integration`)."""
 
+import asyncio
 import copy
 import time
 from typing import Any
@@ -9,6 +10,8 @@ import pytest
 
 from zm_api import approval_requests, corrections, migration, missing_approvals
 from zm_api.approval_requests import NEVER_DONE
+from zm_api.errors import NotFound
+from zm_api.operaton import OperatonClient
 
 from .conftest import eventually
 from .test_migration import (
@@ -52,6 +55,9 @@ from .test_publish import engine_client, vault_sql
 from .test_publish_flow import Site, env, site  # noqa: F401
 
 pytestmark = pytest.mark.integration
+
+
+ROWS = [{"label": x, "amount": 1} for x in "ab"]
 
 
 def statuses() -> dict[str, str]:
@@ -292,19 +298,110 @@ def test_a_moved_sites_rule_reads_an_answer_the_old_release_kept_to_itself(launc
     assert eventually(lambda: status(low) == "completed")
 
 
-def test_an_answer_given_while_the_site_moves_reaches_the_new_rules(launch: Site) -> None:  # noqa: F811
-    """v1 sends the rent nowhere, and the move read it before it was corrected."""
+@pytest.mark.parametrize(
+    ("name", "value", "rule"),
+    [
+        ("rent", 50, {"field": "rent", "op": "gt", "value": 10}),
+        ("fees", ROWS, {"count": "fees", "op": "gt", "value": 1}),
+    ],
+)
+@pytest.mark.parametrize("when", ["as it moves", "as the move is recorded"])
+def test_an_answer_given_while_the_site_moves_reaches_the_new_rules(
+    launch: Site,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    when: str,
+    name: str,
+    value: Any,
+    rule: dict[str, Any],
+) -> None:
+    """v1 sends it nowhere, and the move read it before it was corrected."""
+    s = launch
+    doc = flow_doc()
+    doc["fields"]["fees"] = {"type": "line_items", "label": "Fees"}
+    doc["forms"]["hunt"] = form("rent", "fees")
+    draft(doc)
+    s.publish()
+    code = checked(s)
+    new = copy.deepcopy(doc)
+    stage(new, "fitout")["run_if"] = rule
+    draft(new)
+    publish_with(s, {"move_running": True})
+    assert worker_pass(s)["release_change_moving"] == 1
+    if when == "as it moves":
+        corrected(s, code, name, value)
+    else:  # once its answers were read, before the new release counts
+        real, late = migration.keep_undoable, [value]
+
+        async def then_corrected(*a: Any) -> None:
+            await real(*a)
+            if late:
+                await asyncio.to_thread(corrected, s, code, name, late.pop())
+
+        monkeypatch.setattr(migration, "keep_undoable", then_corrected)
+    assert eventually(lambda: not worker_pass(s)["move_running"])
+    do(s, "paul", "draw", code)
+    builds(s, code)
+
+
+def test_a_stage_that_ends_as_its_move_starts_is_looked_at_again(
+    launch: Site,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     s = launch
     s.publish()
     code = checked(s)
     new = flow_doc()
-    stage(new, "fitout")["run_if"] = {"field": "rent", "op": "gt", "value": 10}
+    stage(new, "fitout")["run_if"] = {"field": "rent", "op": "is_set"}
     draft(new)
     publish_with(s, {"move_running": True})
+
+    async def gone(*_: Any) -> None:
+        raise NotFound("Not found")
+
+    with monkeypatch.context() as m:
+        m.setattr(OperatonClient, "set_variables", gone)
+        assert worker_pass(s) == {"release_change_waiting": 1}
     assert worker_pass(s)["release_change_moving"] == 1
-    corrected(s, code, "rent", 50)
     assert eventually(lambda: not worker_pass(s)["move_running"])
     do(s, "paul", "draw", code)
+    builds(s, code)
+
+
+def test_an_approval_by_a_button_the_site_never_had_is_still_asked_for(launch: Site) -> None:  # noqa: F811
+    """Nobody can tell whether it was needed: the engine's null for that button is no answer."""
+    s = launch
+    s.publish()
+    code = checked(s)
+    new = approved(flow_doc(), {**NEEDED, "when": {"outcome": {"task": "hunt", "is": "high"}}})
+    buttons = [{"id": "high", "label": "High"}, {"id": "low", "label": "Low"}]
+    stage(new, "find")["tasks"][0]["outcomes"] = buttons
+    release(s, new)
+    assert statuses() == {CHECK: "watching"}
+    do(s, "paul", "draw", code)
+    assert eventually(lambda: "hold_fitout" in stands_at(code))
+    sweep(s)
+    assert statuses() == {CHECK: "to_choose"}
+    assert asks(s, code) is None
+    do(s, "lara", "?", code, outcome="approve")
+    builds(s, code)
+
+
+def test_an_approval_by_a_detail_still_to_fill_in_is_asked_for_once_it_is(launch: Site) -> None:  # noqa: F811
+    s = launch
+    s.publish()
+    code = checked(s)
+    new = approved(flow_doc(), {**NEEDED, "when": {"field": "permit", "op": "eq", "value": "big"}})
+    new["forms"]["check"] = form("clean", "permit")
+    release(s, new)
+    assert statuses() == {CHECK: "watching"}
+    [[detail]] = vault_sql("pilot", "select id from app.missing_details")
+    body = {"values": {"permit": "big"}}
+    url = f"/app/missing-details/{detail}"
+    assert s.http.post(url, json=body, headers=s.as_user("lena")).status_code == 204
+    assert statuses() == {CHECK: "to_choose"}
+    assert asks(s, code) is None
+    do(s, "paul", "draw", code)
+    do(s, "lara", "?", code, outcome="approve")
     builds(s, code)
 
 
@@ -571,6 +668,35 @@ def test_details_kept_under_two_steps_name_both_who_owe_them(launch: Site) -> No
     assert first == "Fill in the missing details first"
     people = {"Permit number (asked of BD · L1)", "Stamp (asked of Legal · L1)"}
     assert set(both.split("; ")) == people
+
+
+def test_who_owes_a_detail_isnt_told_when_a_hidden_field_names_them(launch: Site) -> None:  # noqa: F811
+    s = launch
+    doc = flow_doc()
+    doc["fields"]["handler"] = {"type": "user", "label": "Handler", "required": True}
+    rows = [[{"field": "handler"}]]
+    doc["forms"]["pick"] = {
+        "sections": [{"key": "p", "title": "P", "rows": rows, "visible_to": ["legal"]}]
+    }
+    check_of(doc)["performer"] = {"from_field": "handler"}
+    stage(doc, "legal")["tasks"].insert(0, step("pick", who("legal"), form="pick"))
+    draft(doc)
+    s.publish()
+    code = started(s)
+    do(s, "lena", "pick", code, values={"handler": str(s.users["lars"])})
+    do(s, "lars", "check", code, values={"clean": True})
+    new = approved(doc, {**NEEDED, "approver": who("bd", 1)})
+    new["forms"]["check"] = form("clean", "permit")
+    release(s, new)
+    vault_sql("pilot", "update app.users set is_client_admin = true where id = %s", s.users["lara"])
+    assert asks(s, code) is None
+    [item] = asked_of(s, "bd1", code)
+    said = "Fill in the missing details first: Permit number (asked of Legal)"
+    link = f"/app/missing-approvals/{id_of(code)}"
+    assert s.http.get(link, headers=s.as_user("bd1")).json()["owed"] == said
+    refused = submit(s, "bd1", item.id, outcome="approve")
+    assert refused.status_code == 409 and said in refused.text
+    assert "asked of lars" in s.http.get(link, headers=s.as_user("lara")).json()["owed"]
 
 
 def test_a_detail_the_steps_form_hides_for_this_site_isnt_waited_for(launch: Site) -> None:  # noqa: F811

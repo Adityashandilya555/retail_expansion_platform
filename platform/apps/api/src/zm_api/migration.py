@@ -1806,8 +1806,12 @@ async def start(
             for instance in r.instances if r.ups or r.counts else ():
                 kept = r.saved.get(instance, set())
                 sets = {k: v for k, v in r.counts.items() if k not in kept}
-                if r.ups or sets:
+                if not (r.ups or sets):
+                    continue
+                try:
                     await ctx.operaton.set_variables(instance, {**r.ups, **sets})
+                except NotFound:  # that stage ended since it was looked at; nothing has moved yet
+                    raise Conflict(f"Someone is finishing a step in {r.code}: look again") from None
         batches = []
         error: Exception | None = None
         try:
@@ -1924,13 +1928,10 @@ async def _send_answers(
         ),
         {"m": move, "c": case.id},
     )
-    sent = tasks.routing_values(
-        names,
-        {r.field: r.value for r in rows},
-        encode=tasks.encodes_lists(new.workflow),
-        counts=tasks.count_names(new.workflow),
-    )
-    if sent:
+    late = {r.field: r.value for r in rows}
+    sent = tasks.routing_values(names, late, encode=tasks.encodes_lists(new.workflow))
+    counts = (await tasks.case_counts(conn, [case.id], new.workflow))[case.id]
+    if sent := sent | {k: v for k, v in counts.items() if k in names}:
         for i in await ctx.operaton.find_instances({"businessKey": case.code}):
             try:
                 await ctx.operaton.set_variables(i["id"], sent)
@@ -2096,6 +2097,13 @@ async def refresh(ctx: ClientContext, move: Move) -> Move:
             )
     if row is None:  # another read finished it first
         return await _get(ctx, move.id)
+    try:  # again: what came while the other cases were read still went by the old release
+        async with ctx.db.connect() as conn:
+            for r in rows:
+                if r.process_instance_id in here:
+                    await _send_answers(ctx, conn, old, new, move.id, r)
+    except Exception:  # the move is recorded either way
+        log.exception("late answers after move %s failed", move.id)
     if codes:
         # #422: a step created under the old release before the move still carries its group
         # names, and the worker's pass looks only at cases on older releases: once, here

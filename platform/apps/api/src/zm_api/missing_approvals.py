@@ -248,9 +248,15 @@ async def read(
         return {}
     busy, unknown = await _busy(ctx, case, rules)
     ahead = {p.point for p in now.points}
+    first = old
+    if case.started_version not in (None, old.version):
+        async with ctx.db.connect() as conn:
+            first = await migration._release(conn, case.started_version)
+    # a move gave the engine null for what only a later release sends: nobody said so
+    added = migration._new_names(first, new, case.flow)
     facts = recheck.Facts(
         values={
-            **now.values,
+            **{k: v for k, v in now.values.items() if v is not None or k not in added},
             **known.rec.values,
             **known.counts,
             "initiator_groups": now.values.get("initiator_groups"),
@@ -767,8 +773,10 @@ async def to_open(
                 if r is not None and (status is None or ahead and not half):
                     continue
                 it = Passed(rule, _imported(rule, k))
-                own = change is None or case.code in sites  # a move by hand is one site's choice
-                choice = _choice(it, choices.get(case.code), changed, own)
+                chosen = choices.get(case.code)
+                # a move by hand is this site's choice too
+                own = chosen if change is None else sites.get(case.code)
+                choice = _choice(it, chosen, changed, (own or {}).get("choice"))
                 runs = _runs(r.verdict) if r is not None else []
                 if r is None or ahead:
                     if choice != "keep":
@@ -799,19 +807,19 @@ def _choice(
     passed: Passed,
     chosen: Mapping[str, Any] | None,
     changed: Mapping[str, Mapping[str, Any]],
-    own: bool = False,
+    own: str | None = None,
 ) -> str:
-    """`ask`, `keep` or `reopen` for one approval of one case. `own`: `chosen` was picked for the
-    case itself, which beats its rule groups (`changed`)."""
+    """`ask`, `keep` or `reopen` for one approval of one case. `own`: what was picked for the case
+    itself, which beats its rule groups (`changed`)."""
     rule = passed.rule.id
     mine = [x for x in (chosen or {}).get("rechecks", ()) if x["rule"] == rule]
     default = "keep" if passed.imported else "ask"  # as `release_change.default_choice`
-    group = changed.get(passed.key, {}).get("choice", default)
+    group = own or changed.get(passed.key, {}).get("choice", default)
     if chosen is None or not mine:  # it finished the step after the choice was made
         return "keep" if group == "keep" else "ask"
     if chosen["choice"] == "ask":
         return "ask" if rule in chosen.get("asks", ()) else "keep"
-    if group == "keep" and not own:
+    if group == "keep":
         return "keep"  # its stage is redone for another approval, chosen apart from this one
     return str(chosen["choice"])
 
