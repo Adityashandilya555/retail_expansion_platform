@@ -572,12 +572,6 @@ async def submit(ctx: ClientContext, user_id: UUID, md_id: UUID, values: Mapping
     async with ctx.db.connect() as conn:
         case = (await tasks._cases_by_code(conn, [r.code]))[r.code]
         tasks.refuse_archived(case)
-        mine = (
-            await conn.execute(
-                text("select workflow, routing_vars, forms from app.releases where version = :v"),
-                {"v": case.release_version},
-            )
-        ).one()
     flow = tasks._flow(workflow, r.flow)
     merged = tasks.without_computed(form, dict(values))
     merged |= found.starting()[1]  # issue 475: whatever was sent for a locked field, as `check`
@@ -601,12 +595,22 @@ async def submit(ctx: ClientContext, user_id: UUID, md_id: UUID, values: Mapping
         people=await tasks.people_for(ctx, flow, form, merged, case.id) if flow else None,
         given=given,
     )
-    # the case runs its own release's definitions: its routing names, not the live release's
-    case_flow = tasks._flow(mine.workflow, r.flow)
-    names = tasks.flow_routing_names(mine.routing_vars, case_flow) if case_flow else set()
     # one change of the case at a time (issue 477): a step under way is saved first
     async with reassign.moving(ctx, case.id) as held, uniques.reserving(held, case.id):
         ctx = handovers.on(ctx, held)
+        async with ctx.db.connect() as conn:  # now: a move may have been recorded meanwhile
+            case = (await tasks._cases_by_code(conn, [r.code]))[r.code]
+            mine = (
+                await conn.execute(
+                    text(
+                        "select workflow, routing_vars, forms from app.releases where version = :v"
+                    ),
+                    {"v": case.release_version},
+                )
+            ).one()
+        # the case runs its own release's definitions: its routing names, not the live release's
+        case_flow = tasks._flow(mine.workflow, r.flow)
+        names = tasks.flow_routing_names(mine.routing_vars, case_flow) if case_flow else set()
         async with uniques.said(ctx, user_id, merged):
             async with ctx.db.begin() as conn:  # what may refuse it, before the engine is touched
                 await _still_open(conn, case.id, md_id)

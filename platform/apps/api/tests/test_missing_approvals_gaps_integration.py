@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from zm_api import approval_requests, corrections, migration, missing_approvals
+from zm_api import approval_requests, corrections, migration, missing_approvals, reassign
 from zm_api.approval_requests import NEVER_DONE
 from zm_api.errors import NotFound
 from zm_api.operaton import OperatonClient
@@ -330,14 +330,14 @@ def test_an_answer_given_while_the_site_moves_reaches_the_new_rules(
     if when == "as it moves":
         corrected(s, code, name, value)
     else:  # once its answers were read, before the new release counts
-        real, late = migration.keep_undoable, [value]
+        real, late = reassign.hold, [value]
 
-        async def then_corrected(*a: Any) -> None:
-            await real(*a)
+        async def corrected_first(*a: Any) -> None:
             if late:
                 await asyncio.to_thread(corrected, s, code, name, late.pop())
+            await real(*a)
 
-        monkeypatch.setattr(migration, "keep_undoable", then_corrected)
+        monkeypatch.setattr(reassign, "hold", corrected_first)
     assert eventually(lambda: not worker_pass(s)["move_running"])
     do(s, "paul", "draw", code)
     builds(s, code)

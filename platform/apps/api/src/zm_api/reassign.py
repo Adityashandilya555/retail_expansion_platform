@@ -846,6 +846,23 @@ async def moving(ctx: ClientContext, case_id: UUID) -> AsyncIterator[AsyncConnec
         wait = min(wait * 2, 0.25)
 
 
+async def hold(conn: AsyncConnection, case_ids: Collection[UUID]) -> None:
+    """`moving` for many cases at once, until the transaction of `conn` ends: for one that is
+    nearly over, as everyone at those cases waits for it."""
+    left, until = list(case_ids), time.monotonic() + LOCK_WAIT
+    while left:
+        rows = await conn.execute(
+            text(
+                "select id from unnest(cast(:ids as uuid[])) as id"
+                " where not pg_try_advisory_xact_lock(hashtext('zm_reassign:' || id))"
+            ),
+            {"ids": left},
+        )
+        if (left := list(rows.scalars())) and time.monotonic() >= until:
+            raise Busy
+        await asyncio.sleep(0.05 if left else 0)
+
+
 async def take(ctx: ClientContext, view: tasks.TaskView, user_id: UUID) -> None:
     """Claim the step nobody held when `view` was read, within `moving`: 409 when it was handed on
     since (issue 506), so it is offered to others now."""

@@ -2724,12 +2724,25 @@ class Submission:
     def engine_values(
         self, names: Iterable[str], *, encode: bool = True, counts: Collection[str] = ()
     ) -> dict[str, Any]:
+        return routing_values(names, self.answers(), encode=encode, counts=counts)
+
+    def answers(self) -> dict[str, Any]:
+        """Its values, with its button and comment by their own names."""
         merged = dict(self.values)
         if self.outcome is not None:
             merged[f"{self.form_key}_outcome"] = self.outcome
         if self.comment is not None:
             merged[f"{self.form_key}_comment"] = self.comment
-        return routing_values(names, merged, encode=encode, counts=counts)
+        return merged
+
+    async def more(self, ctx: ClientContext) -> dict[str, Any]:
+        """What the engine must get besides, when the case is on its way to a later release."""
+        from zm_api import migration  # it reads this module
+
+        did = (self.form_key, self.submitted_by)
+        return await migration.on_the_way(
+            ctx, self.case_id, self.release_version, self.answers(), did
+        )
 
 
 _SUB_COLUMNS = (
@@ -3429,7 +3442,8 @@ async def _send(
         counts=count_names(view.release.workflow),
     )
     both = one_value.shared(view.release.routing_vars, view.release.workflow)
-    shared = {k: v for k, v in values.items() if k in both}
+    more = await sub.more(ctx)
+    shared = {k: v for k, v in values.items() if k in both} | more
     if not await _still_pending(held, sub.id):
         raise handovers.HandedOn(HANDED_ON)
     if view.task.get("assignee") is not None:
@@ -3443,7 +3457,7 @@ async def _send(
         nested = bool(view.release.workflow.get("subflows"))
         root = view.case.process_instance_id
         await one_value.tell_case(ctx.operaton, root, own, shared, told, nested=nested)
-        await _complete(ctx, sub, values)
+        await _complete(ctx, sub, values | await one_value.unlike(ctx.operaton, [own], more))
     except ApiError as e:
         if refused(e):
             await one_value.put_back(ctx.operaton, told)
@@ -3918,11 +3932,13 @@ async def _retry(
                     return "cancelled", ""
                 raise
         (_, root), shared = await one_value.of_submission(ctx, sub, values)
-        own = task["processInstanceId"]
+        own, more = task["processInstanceId"], await sub.more(ctx)
         await _tell_engine(ctx, sub, own, bosses, counted=counted)
+        shared |= more
         await one_value.tell_case(ctx.operaton, root, own, shared, one_value.Told(), nested=True)
+        more = await one_value.unlike(ctx.operaton, [own], more)
         await _bump_attempts(held, sub.id)  # only now: all before it can be told again
-        await _complete(ctx, sub, values)
+        await _complete(ctx, sub, {**values, **more})
     except ApiError as e:
         if not refused(e):
             return "retried", ""  # no clear answer again: the next pass reads the task's history

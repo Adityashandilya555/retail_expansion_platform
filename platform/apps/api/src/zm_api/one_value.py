@@ -144,6 +144,15 @@ async def _tell(
             await _tell(engine, code, instance, {name: value})
 
 
+async def unlike(
+    engine: OperatonClient, instances: Collection[str], values: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Those of `values` that one of `instances` doesn't have: setting one it has would open a
+    watch's step again."""
+    has = [await engine.values(i) for i in instances] if values else []
+    return {k: v for k, v in values.items() if any(k not in h or h[k] != v for h in has)}
+
+
 async def tell_others(engine: OperatonClient, code: str, values: Mapping[str, Any]) -> None:
     """Once the engine completed the step: every running instance of the case (a held one too) that
     has other values gets these. One that ended meanwhile is skipped: what an earlier one was told
@@ -184,8 +193,13 @@ async def everywhere(
     table's, an event's), whose values are saved: it sends `Told.values`, what the case has now of
     `values`, as a retry may come after someone saved a newer one. `own`: the instances the step is
     in. When the call is refused the case's process has its own values back."""
+    from zm_api import migration  # it reads this module
+
     told = Told(values=await current(ctx, case.id, case.release_version, values))
     both, nested = await shared_of(ctx, case.release_version, told.values)
+    more = await migration.on_the_way(ctx, case.id, case.release_version, {})
+    both |= more
+    told.values |= await unlike(ctx.operaton, own, more)
     try:
         for instance in own:
             root = case.process_instance_id

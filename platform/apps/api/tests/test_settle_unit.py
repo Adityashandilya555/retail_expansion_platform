@@ -13,6 +13,7 @@ import pytest
 from zm_api import cases, cases_routes, migration, recheck, repair
 from zm_api.errors import Conflict
 
+from .conftest import lock_free
 from .test_auto_move_unit import FLOW, FinishingVault, LockVault, v1
 
 CHANGED = recheck.Recheck("decision", "ca_route", "legal", "Finance L3", "Otherwise")
@@ -135,6 +136,7 @@ def test_a_finished_move_leaves_the_reopens_to_the_worker(
 ) -> None:
     """The read that finishes a move reopens nothing (a dropped request would lose it): it marks
     the cases Operaton didn't move, and leaves the others pending for `finish_reopens`."""
+    lock_free(monkeypatch)
     owner = uuid.uuid4()
     ids = [uuid.uuid4() for _ in range(3)]
     row = {

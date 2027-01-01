@@ -20,7 +20,7 @@ from zm_api import migration, publish
 from zm_api.errors import Conflict
 from zm_api.registry import Client
 
-from .conftest import bearer, token
+from .conftest import bearer, lock_free, token
 from .test_draft import live
 from .test_migration_unit import STAGE, FakeOperaton, act, assess, release, tree
 from .test_org_moves_unit import Platform, Result, publishing  # noqa: F401 - the fixture
@@ -341,6 +341,7 @@ async def no_follow(_ctx: Any, codes: list[str]) -> Counter[str]:
 def test_a_finished_move_keeps_the_skipped_steps_of_the_cases_that_moved_only(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    lock_free(monkeypatch)
     step = {"stage": "legal", "stage_name": "Legal", "task": "fire_noc", "name": "Fire NOC upload"}
     row = {
         "id": uuid.uuid4(),
@@ -400,6 +401,7 @@ def test_a_site_that_moved_then_closed_before_the_pass_keeps_its_skipped_steps(
 ) -> None:
     """Running instances only come back while they run: one that moved and then ended is read
     from the history, by the definition it ended on."""
+    lock_free(monkeypatch)
     step = {"stage": "legal", "stage_name": "Legal", "task": "fire_noc", "name": "Fire NOC upload"}
     ids = [uuid.uuid4(), uuid.uuid4(), uuid.uuid4()]
     row = {

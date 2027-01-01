@@ -128,10 +128,16 @@ def launch(moving: Site) -> Iterator[Site]:  # noqa: F811
         for k, (d, n) in PEOPLE.items()
     ]
     draft(flow_doc())
+    # whoever an earlier test file left in the shared database could decide too
+    ours = ("%@publish-flow.test",)
+    aside = "update app.users set status = 'deactivated' where status = 'active' and not is_system"
+    strangers = vault_sql("pilot", f"{aside} and email not like %s returning id", *ours)
     for one in as_app(s, lambda ctx: seed_users(ctx, people)):
         s.users[one.email.split("@")[0]] = one.id
     vault_sql("pilot", "update app.users set is_client_admin = true where id = %s", s.users["boss"])
     yield s
+    back = "update app.users set status = 'active' where id = any(%s)"
+    vault_sql("pilot", back, [i for (i,) in strangers])
 
 
 def draft(doc: dict[str, Any]) -> None:
