@@ -231,3 +231,30 @@ test("an open change: progress, a redo rule read-only, edits saved with PATCH, a
   await waitFor(() => expect(screen.queryByText("12 moved · 2 moving · 3 move later")).toBeNull());
   expect(screen.getByRole("button", { name: "Review" })).toBeDefined(); // still on v3: it can be moved again
 });
+
+test("issue 844: sites that miss an added approval are asked for it unless the admin says otherwise", async () => {
+  const missed = { ...group(FINANCE, "Agreement check: Legal L3 approval", "Legal", ["MX-0008", "MX-0009"], "Not asked", "Asked"), choice: "ask", can_ask: true };
+  const calls = adminApi({
+    "GET /app/admin/release-change": () => json(OLDER),
+    "POST /app/admin/release-change/preview": () => json({ ...PREVIEW, counts: { ...PREVIEW.counts, stays: 0, moves_asking: 2 }, groups: [missed, { ...missed, key: `${FINANCE}:imported`, imported: true, choice: "keep" }] }),
+    "POST /app/admin/release-change": () => json(OLDER, 201),
+  });
+  renderAttention();
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Review" }));
+  expect(await screen.findByText("Agreement check: Legal L3 approval: 2 sites passed the step before this approval was added. Ask for it now?")).toBeDefined();
+  expect(screen.getByText("Agreement check: Legal L3 approval: 2 sites passed the step before the import. Ask for it now?")).toBeDefined();
+  // what the API does by default is what is ticked, and nothing is sent until someone changes it
+  const asks = screen.getAllByRole("radio", { name: "Move them and ask for the approval" }) as HTMLInputElement[];
+  const only = screen.getAllByRole("radio", { name: "Move them, only from now on" }) as HTMLInputElement[];
+  expect([asks[0]?.checked, asks[1]?.checked, only[1]?.checked]).toEqual([true, false, true]);
+  await user.click(screen.getAllByRole("radio", { name: "Leave them on their release" })[0] as HTMLElement);
+  await user.click(asks[1] as HTMLElement);
+  const changed = { [FINANCE]: "leave", [`${FINANCE}:imported`]: "ask" };
+  await waitFor(() => expect(of(calls, "POST /app/admin/release-change/preview").at(-1)?.body).toEqual({ codes: null, changed, sites: {} }));
+  await user.click(screen.getByRole("button", { name: "Move sites" }));
+  const dialog = within(await screen.findByRole("dialog", { name: "Move sites" }));
+  expect(dialog.getByText(/9 sites move to v5 now/)).toBeDefined(); // the asked ones move too
+  await user.click(dialog.getByRole("button", { name: "Move sites" }));
+  await waitFor(() => expect(of(calls, "POST /app/admin/release-change").map((c) => c.body)).toEqual([{ codes: null, changed, sites: {} }]));
+});

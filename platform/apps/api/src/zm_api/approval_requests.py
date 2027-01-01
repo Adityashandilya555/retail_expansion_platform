@@ -621,7 +621,7 @@ class _In(BaseModel):
 Ids = Annotated[list[UUID], Field(min_length=1, max_length=MANY)]
 
 
-class AskOf(_In):
+class ApproverIn(_In):
     """One level of a department, a role, or a person."""
 
     department: str | None = None
@@ -632,7 +632,7 @@ class AskOf(_In):
     user: UUID | None = None
 
     @model_validator(mode="after")
-    def _one(self) -> "AskOf":
+    def _one(self) -> "ApproverIn":
         if (self.department is None) != (self.level is None):
             raise ValueError("name a department with one of its levels")
         if [self.department, self.role, self.user].count(None) != 2:
@@ -642,26 +642,26 @@ class AskOf(_In):
         return self
 
 
-class AskIn(_In):
+class AskApprovalsIn(_In):
     ids: Ids
-    to: AskOf | None = None
+    to: ApproverIn | None = None
     """Null: whoever the release asks."""
 
 
-class WaiveIn(_In):
+class WaiveApprovalsIn(_In):
     ids: Ids
     reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
     """Shown on the case."""
 
 
-class AnsweredOut(_Model):
+class ApprovalAnsweredOut(_Model):
     id: UUID
     case_code: str | None
     problem: str | None
     """Why nothing changed for this site; null: it is done."""
 
 
-class EntryOut(_Model):
+class MissedOut(_Model):
     """One time the step was done without the approval."""
 
     label: str | None
@@ -674,7 +674,7 @@ class EntryOut(_Model):
     """Its answers, read-only, by field; those the reader may see."""
 
 
-class SaidOut(_Model):
+class ApprovalSaidOut(_Model):
     status: str
     at: datetime
     by_name: str | None
@@ -704,18 +704,21 @@ class MissingApprovalOut(_Model):
     waits_before: list[str]
     """The stages the site can't start without it; it can't end without it either."""
     since: datetime
-    entries: list[EntryOut]
+    entries: list[MissedOut]
     labels: dict[str, str]
     types: dict[str, str]
     units: dict[str, str]
-    log: list[SaidOut]
+    log: list[ApprovalSaidOut]
     """What was said and done about it, oldest first."""
+    owed: str | None = None
+    """The details of the step that are missing too, and of whom they are asked: it can be refused
+    meanwhile, not approved. Null: none, or not read (a list)."""
 
 
 Cause = Literal["to_choose", "refused", "nobody", "late", "stuck"]
 
 
-class AttentionOut(_Model):
+class MissingApprovalAttention(_Model):
     request: MissingApprovalOut
     cause: Cause
     """`nobody`: no active person may decide it; `late`: open more than five working days; `stuck`:
@@ -723,7 +726,7 @@ class AttentionOut(_Model):
     working_days: int
 
 
-class PersonOut(_Model):
+class ApproverOut(_Model):
     id: UUID
     name: str
     email: str
@@ -731,7 +734,7 @@ class PersonOut(_Model):
     """Why they can't be asked; null: they can."""
 
 
-class ChoiceOut(_Model):
+class ApproverGroupOut(_Model):
     """A level or a role someone who may decide holds."""
 
     department: str | None = None
@@ -742,9 +745,9 @@ class ChoiceOut(_Model):
     """How many of its people may decide for every site chosen."""
 
 
-class ChoicesOut(_Model):
-    groups: list[ChoiceOut]
-    people: list[PersonOut]
+class ApproverChoicesOut(_Model):
+    groups: list[ApproverGroupOut]
+    people: list[ApproverOut]
 
 
 def _asked_words(found: Found, names: Mapping[str, str]) -> list[str]:
@@ -752,7 +755,7 @@ def _asked_words(found: Found, names: Mapping[str, str]) -> list[str]:
     return said + [names.get(u, tasks.UNKNOWN_PERSON) for u in sorted(found.users)]
 
 
-class BeforeOut(_Model):
+class StageWaitsOut(_Model):
     """A stage that can't start without the approval."""
 
     stage: str
@@ -773,11 +776,11 @@ def _stages(found: Found) -> list[dict[str, Any]]:
     return list(flow["stages"]) if flow else []
 
 
-def _waits_before(found: Found) -> list[BeforeOut]:
+def _waits_before(found: Found) -> list[StageWaitsOut]:
     """The stages that wait for it, by the release the case runs on."""
     need = {p for p, steps in _points(found).items() if found.step in steps}
     return [
-        BeforeOut(stage=s["key"], name=s["name"], after=after_keys(s.get("after", [])))
+        StageWaitsOut(stage=s["key"], name=s["name"], after=after_keys(s.get("after", [])))
         for s in _stages(found)
         if s["key"] in need
     ]
@@ -841,7 +844,7 @@ async def _out(
         for run in r.runs:
             sub = sent.get(run["submission"])
             entries.append(
-                EntryOut(
+                MissedOut(
                     label=item_label(f, run["item"]),
                     need=run["need"],
                     by_name=names.get(str(sub.submitted_by)) if sub else None,
@@ -869,7 +872,7 @@ async def _out(
                 types=tasks.field_types(workflow, fields),
                 units=tasks.field_units(workflow, fields),
                 log=[
-                    SaidOut(
+                    ApprovalSaidOut(
                         status=x["status"],
                         at=x["at"],
                         by_name=names.get(x["by"], tasks.UNKNOWN_PERSON) if x.get("by") else None,
@@ -894,8 +897,15 @@ async def view(ctx: ClientContext, user_id: UUID, request: UUID) -> MissingAppro
         if active is not None:
             hidden[found.release.version] |= tasks.hidden_fields(active.workflow, me.levels)
         [out] = await _out(conn, [found], hidden)
+        case = (await tasks._cases_by_code(conn, [out.case_code]))[out.case_code]
     codes = await business_codes.seen_by(ctx, user_id, {(out.case_code, out.flow)})
-    return out.model_copy(update={"business_code": codes.get(out.case_code)})
+    owed = await missing_details.owed(ctx, case, found.release.workflow, found.rule.item["id"])
+    return out.model_copy(
+        update={
+            "business_code": codes.get(out.case_code),
+            "owed": owed if out.status in HOLDS else None,
+        }
+    )
 
 
 class CaseApprovalOut(_Model):
@@ -908,7 +918,7 @@ class CaseApprovalOut(_Model):
     asked: list[str]
     since: datetime
     """When it was last asked, refused or waived."""
-    waits_before: list[BeforeOut]
+    waits_before: list[StageWaitsOut]
     waiting: list[str]
     """Where the case stands and waits for it now: a stage's name, or "Finish"."""
     by_name: str | None
@@ -959,7 +969,7 @@ async def of_case(ctx: ClientContext, user_id: UUID, code: str) -> list[CaseAppr
     return out
 
 
-class WaitingOut(_Model):
+class WaitingStepOut(_Model):
     """A step that is next for the reader and hasn't opened: its case waits for an approval."""
 
     case_code: str
@@ -985,7 +995,7 @@ def _first_steps(items: Iterable[Mapping[str, Any]]) -> list[str]:
     return [first["id"]]
 
 
-async def waiting(ctx: ClientContext, user_id: UUID) -> list[WaitingOut]:
+async def waiting(ctx: ClientContext, user_id: UUID) -> list[WaitingStepOut]:
     """What would be in the reader's inbox if its case didn't wait for an approval it missed: shown
     locked, with whom it waits for. The longest-waiting first."""
     async with ctx.db.connect() as conn:
@@ -999,7 +1009,7 @@ async def waiting(ctx: ClientContext, user_id: UUID) -> list[WaitingOut]:
             conn, [f.row.case_id for f in found], found[0].release.workflow
         )
         names = await tasks.names_of(conn, {UUID(u) for f in found for u in f.users})
-    out: dict[tuple[str, str], WaitingOut] = {}
+    out: dict[tuple[str, str], WaitingStepOut] = {}
     for f in found:
         need = {p for p, steps in _points(f).items() if f.step in steps}
         mine = known[f.row.case_id]
@@ -1017,7 +1027,7 @@ async def waiting(ctx: ClientContext, user_id: UUID) -> list[WaitingOut]:
                 )
                 if not (who.groups & me.groups or str(user_id) in who.users):
                     continue
-                out[f.row.code, s["key"]] = WaitingOut(
+                out[f.row.code, s["key"]] = WaitingStepOut(
                     case_code=f.row.code,
                     flow=f.row.flow,
                     stage=s["name"],
@@ -1040,7 +1050,9 @@ async def _is_admin(conn: AsyncConnection, user_id: UUID) -> bool:
     return bool(found.scalar_one_or_none())
 
 
-async def attention(ctx: ClientContext, now: datetime | None = None) -> list[AttentionOut]:
+async def attention(
+    ctx: ClientContext, now: datetime | None = None
+) -> list[MissingApprovalAttention]:
     """What a client admin has to do something about: whom to ask, what was refused, what nobody
     may decide, and what waits for more than five working days. The oldest first."""
     async with ctx.db.connect() as conn:
@@ -1080,7 +1092,7 @@ async def attention(ctx: ClientContext, now: datetime | None = None) -> list[Att
             cause = "late"
         else:
             continue
-        out.append(AttentionOut(request=request, cause=cause, working_days=days))
+        out.append(MissingApprovalAttention(request=request, cause=cause, working_days=days))
     return out
 
 
@@ -1089,7 +1101,7 @@ async def announce(ctx: ClientContext) -> Counter[str]:
     the client admins' bell and mail (`attention.announce`)."""
     from zm_api.attention import STUCK as KIND  # the other causes, told the same way
 
-    causes: dict[tuple[str, str], list[AttentionOut]] = {}
+    causes: dict[tuple[str, str], list[MissingApprovalAttention]] = {}
     for a in await attention(ctx):
         causes.setdefault((a.request.step, a.cause), []).append(a)
     counts: Counter[str] = Counter()
@@ -1157,7 +1169,7 @@ async def _why_not(
     return out
 
 
-async def choices(ctx: ClientContext, ids: Collection[UUID]) -> ChoicesOut:
+async def choices(ctx: ClientContext, ids: Collection[UUID]) -> ApproverChoicesOut:
     """Whom a client admin can ask about all of `ids`: levels and roles with someone who may
     decide each, and every active person, with why one can't."""
     everyone = await reassign.people(ctx)
@@ -1183,15 +1195,17 @@ async def choices(ctx: ClientContext, ids: Collection[UUID]) -> ChoicesOut:
                 if level.get("name"):
                     label += f" ({level['name']})"
                 out.append(
-                    ChoiceOut(department=d["key"], level=level["n"], label=label, people=len(who))
+                    ApproverGroupOut(
+                        department=d["key"], level=level["n"], label=label, people=len(who)
+                    )
                 )
     for r in org.get("roles") or []:
         if who := groups.get(role_group(r["key"]), set()) - why.keys():
-            out.append(ChoiceOut(role=r["key"], label=r["name"], people=len(who)))
-    return ChoicesOut(
+            out.append(ApproverGroupOut(role=r["key"], label=r["name"], people=len(who)))
+    return ApproverChoicesOut(
         groups=out,
         people=[
-            PersonOut(id=uid, name=who.name, email=who.email, why_not=why.get(uid))
+            ApproverOut(id=uid, name=who.name, email=who.email, why_not=why.get(uid))
             for uid, (who, *_) in everyone.items()
         ],
     )
@@ -1201,14 +1215,16 @@ def _problem(e: ApiError) -> str:
     return str(e.detail)
 
 
-async def _for_each(ctx: ClientContext, ids: Collection[UUID], one: Any) -> list[AnsweredOut]:
+async def _for_each(
+    ctx: ClientContext, ids: Collection[UUID], one: Any
+) -> list[ApprovalAnsweredOut]:
     """`one(ctx, found, case)` for each request within its case's lock; what one site refuses
     doesn't stop the others."""
     found = {f.row.id: (f, case) for f, case in await _each(ctx, ids)}
     out = []
     for i in dict.fromkeys(ids):
         if i not in found:
-            out.append(AnsweredOut(id=i, case_code=None, problem="No such request"))
+            out.append(ApprovalAnsweredOut(id=i, case_code=None, problem="No such request"))
             continue
         _, case = found[i]
         try:
@@ -1218,10 +1234,10 @@ async def _for_each(ctx: ClientContext, ids: Collection[UUID], one: Any) -> list
                     now = await _one(conn, i)
                 await one(within, now, case)
         except ApiError as e:
-            out.append(AnsweredOut(id=i, case_code=case.code, problem=_problem(e)))
+            out.append(ApprovalAnsweredOut(id=i, case_code=case.code, problem=_problem(e)))
             continue
         await missing_approvals.after(ctx, case)
-        out.append(AnsweredOut(id=i, case_code=case.code, problem=None))
+        out.append(ApprovalAnsweredOut(id=i, case_code=case.code, problem=None))
     return out
 
 
@@ -1230,7 +1246,7 @@ def _refuse_closed(found: Found, *but: str) -> None:
         raise Conflict(ENDED.get(found.row.status, NOT_ASKED))
 
 
-async def ask(ctx: ClientContext, admin: UUID, body: AskIn) -> list[AnsweredOut]:
+async def ask(ctx: ClientContext, admin: UUID, body: AskApprovalsIn) -> list[ApprovalAnsweredOut]:
     """Asks for each of `ids`: of `to`, or whoever the release names."""
     everyone = await reassign.people(ctx)
     async with ctx.db.connect() as conn:
@@ -1279,7 +1295,9 @@ async def ask(ctx: ClientContext, admin: UUID, body: AskIn) -> list[AnsweredOut]
     return await _for_each(ctx, body.ids, one)
 
 
-async def waive(ctx: ClientContext, admin: UUID, body: WaiveIn) -> list[AnsweredOut]:
+async def waive(
+    ctx: ClientContext, admin: UUID, body: WaiveApprovalsIn
+) -> list[ApprovalAnsweredOut]:
     """Lets each site go on without the approval, for a reason kept with it."""
 
     async def one(ctx: ClientContext, found: Found, case: tasks.Case) -> None:
@@ -1309,7 +1327,7 @@ async def get_case_approvals(code: str, ctx: ClientCtx, uid: UserId) -> list[Cas
 
 
 @routes.get("/missing-approvals/waiting")
-async def get_waiting(ctx: ClientCtx, uid: UserId) -> list[WaitingOut]:
+async def get_waiting(ctx: ClientCtx, uid: UserId) -> list[WaitingStepOut]:
     """The steps that are next for you, in cases that wait for a missing approval. They can't be
     opened yet."""
     return await waiting(ctx, uid)
@@ -1323,7 +1341,7 @@ async def get_missing_approval(request: UUID, ctx: ClientCtx, uid: UserId) -> Mi
 
 
 @routes.get("/admin/attention/missing-approvals", dependencies=[Depends(client_admin)])
-async def get_attention(ctx: ClientCtx, uid: UserId) -> list[AttentionOut]:
+async def get_attention(ctx: ClientCtx, uid: UserId) -> list[MissingApprovalAttention]:
     """Missing approvals a client admin has to do something about."""
     found = await attention(ctx)
     pairs = {(a.request.case_code, a.request.flow) for a in found}
@@ -1340,23 +1358,25 @@ async def get_attention(ctx: ClientCtx, uid: UserId) -> list[AttentionOut]:
     ]
 
 
-class IdsIn(_In):
+class ApprovalIdsIn(_In):
     ids: Ids
 
 
 @routes.post("/admin/missing-approvals/choices", dependencies=[Depends(client_admin)])
-async def post_choices(body: IdsIn, ctx: ClientCtx) -> ChoicesOut:
+async def post_choices(body: ApprovalIdsIn, ctx: ClientCtx) -> ApproverChoicesOut:
     """Whom these requests can be asked of, and why not the others."""
     return await choices(ctx, body.ids)
 
 
 @routes.post("/admin/missing-approvals/ask")
-async def post_ask(body: AskIn, ctx: ClientCtx, uid: Admin) -> list[AnsweredOut]:
+async def post_ask(body: AskApprovalsIn, ctx: ClientCtx, uid: Admin) -> list[ApprovalAnsweredOut]:
     """Ask for these approvals: of whoever the release names, or of `to`. One answer per site."""
     return await ask(ctx, uid, body)
 
 
 @routes.post("/admin/missing-approvals/waive")
-async def post_waive(body: WaiveIn, ctx: ClientCtx, uid: Admin) -> list[AnsweredOut]:
+async def post_waive(
+    body: WaiveApprovalsIn, ctx: ClientCtx, uid: Admin
+) -> list[ApprovalAnsweredOut]:
     """Let these sites go on without the approval, with a reason. One answer per site."""
     return await waive(ctx, uid, body)

@@ -773,7 +773,7 @@ async def refuse_if_missing(
     ahead = set().union(*(names for k, names in reads.items() if k not in finished))
     hit = [(r, f) for r in rows for f in r.fields if _read_by(f, ahead)]
     if hit:
-        raise await _fill_first(ctx, case, workflow, hit)
+        raise Conflict(await _fill_first(ctx, case, workflow, hit))
 
 
 async def refuse_if_owed(
@@ -781,12 +781,21 @@ async def refuse_if_owed(
 ) -> None:
     """409 while an open request asks for a detail of `step`: nobody approves that step without it
     (issue 844)."""
+    if said := await owed(ctx, case, workflow, step):
+        raise Conflict(said)
+
+
+async def owed(
+    ctx: ClientContext, case: tasks.Case, workflow: Mapping[str, Any], step: str
+) -> str | None:
+    """The details of `step` an open request still asks for, and of whom, in a sentence."""
     async with ctx.db.connect() as conn:
         rows = await _rows(
             conn, f"d.case_id = :c and d.step = :s and {ASKS}", {"c": case.id, "s": step}
         )
-    if rows:
-        raise await _fill_first(ctx, case, workflow, [(r, f) for r in rows for f in r.fields])
+    if not rows:
+        return None
+    return await _fill_first(ctx, case, workflow, [(r, f) for r in rows for f in r.fields])
 
 
 async def _fill_first(
@@ -794,7 +803,7 @@ async def _fill_first(
     case: tasks.Case,
     workflow: Mapping[str, Any],
     hit: Sequence[tuple[Row[Any], str]],
-) -> Conflict:
+) -> str:
     async with ctx.db.connect() as conn:
         live = await releases.active_release(conn)
         values = (await recheck.records(conn, [case.id]))[case.id].values
@@ -805,9 +814,8 @@ async def _fill_first(
     labels = workflow.get("fields", {})
     fields = ", ".join(dict.fromkeys(labels.get(f, {}).get("label", f) for _, f in hit))
     of = _label(now, who, names)
-    return Conflict(
-        f"Fill in the missing details first: {fields}"
-        + (f" (asked of {of})" if of else " (ask your admin)")
+    return f"Fill in the missing details first: {fields}" + (
+        f" (asked of {of})" if of else " (ask your admin)"
     )
 
 

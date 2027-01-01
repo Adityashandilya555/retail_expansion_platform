@@ -302,6 +302,8 @@ def test_a_detail_missing_too_is_named_and_comes_first(launch: Site) -> None:
     task = mine(s, "lara", code)["?"]
     early = submit(s, "lara", task, outcome="approve")
     assert early.status_code == 409 and "Permit number" in early.text
+    page = s.http.get(f"/app/missing-approvals/{id_of(code)}", headers=s.as_user("lara")).json()
+    assert page["owed"] in early.text and "asked of Legal · L1" in page["owed"]
     assert submit(s, "lara", task, outcome="refuse", comment="No permit").status_code == 200
 
 

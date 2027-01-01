@@ -539,7 +539,7 @@ class PublishIn(BaseModel):
     """Issue 531: why this one Publish may go on if the sandbox engine can't check the release,
     kept on the release (`ReleaseOut.engine_check_skipped`). Ignored when the check runs. Without
     it a live client's Publish is a 503 with code `no_engine_check`."""
-    changed: dict[release_change.Group, release_change.Choice] = Field({}, max_length=200)
+    changed: dict[release_change.Group, release_change.Choice] | None = Field(None, max_length=200)
     """With `move_running`: what to do with the sites that missed an approval this release adds
     (issue 844), by the `key` `GET …/publish/missing-approvals` gave it. One not named: `ask`, or
     `keep` for sites that did the step before they were imported."""
