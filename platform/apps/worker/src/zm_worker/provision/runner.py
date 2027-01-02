@@ -197,6 +197,29 @@ def _exec(conn: psycopg.Connection, query: Any, params: Sequence[Any]) -> tuple[
         return cur.fetchone() if cur.description else None
 
 
+_GONE = (
+    # its last line in the log, which stays (issue 704), then a mail to every owner, then the row
+    "insert into platform.client_log (client_id, name, slug, what, by_name, detail)"
+    " select c.id, c.name, c.slug, 'deleted', 'The platform',"
+    "  coalesce('Asked for by ' || d.by_name || ': ' || d.reason, a.by_name || ': ' || a.detail)"
+    " from platform.clients c left join platform.client_deletions d on d.client_id = c.id"
+    " left join lateral (select by_name, detail from platform.client_log l where"
+    "  l.client_id = c.id and l.what = 'delete_asked' order by l.id desc limit 1) a on true"
+    " where c.id = %s",
+    "insert into platform.owner_mail (owner_id, kind, detail)"
+    " select o.id, 'client_deleted', jsonb_build_object('client', c.name)"
+    " from platform.clients c cross join platform.owners o"
+    " where c.id = %s and o.status = 'active'",
+    "delete from platform.clients where id = %s",
+)
+
+
+def _forget(conn: psycopg.Connection, client_id: Any) -> None:
+    with conn.transaction():
+        for statement in _GONE:
+            conn.execute(statement, (client_id,))
+
+
 def claim(
     conn: psycopg.Connection, known: Sequence[str], client: Any = None
 ) -> tuple[Any, str, int, datetime] | None:
@@ -376,7 +399,7 @@ def open_context(
         ),
         heartbeat=heartbeat,
         sleep=sleep,
-        forget=lambda: _exec(conn, "delete from platform.clients where id = %s", (client_id,)),
+        forget=lambda: _forget(conn, client_id),
         client=client,
         go_live=go_live,
         held=held,

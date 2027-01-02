@@ -19,6 +19,39 @@ from zm_worker import invites
 log = logging.getLogger("zm_worker.owner_mail")
 
 
+_KEPT = (
+    " Until then nothing of theirs is lost, and any of you can cancel it on the client's page: it"
+    " then goes on as it was.\n"
+)
+CLIENT = {  # issue 704: every owner hears of each step
+    "client_delete_asked": (
+        "{client} is going to be deleted on {due}",
+        "{by} asked to delete {client}, with the reason: {reason}\n\nNobody there can sign in now,"
+        " and their cases stand still. On {due} its engine, database and files are removed."
+        + _KEPT,
+    ),
+    "client_delete_now": (
+        "{client} is being deleted",
+        "{by} asked to delete {client}, with the reason: {reason}\n\nIt was never live, so its"
+        " engine, database and files are removed now. This can't be cancelled.\n",
+    ),
+    "client_delete_tomorrow": (
+        "{client} is deleted tomorrow",
+        "{client} is removed for good on {due}. {by} asked for it, with the reason: {reason}\n\n"
+        "This is the last day to cancel it." + _KEPT,
+    ),
+    "client_delete_cancelled": (
+        "{client} stays",
+        "{by} cancelled the deletion of {client}. It goes on as it was before.\n",
+    ),
+    "client_deleted": (
+        "{client} was deleted",
+        "{client} is gone: its engine, its database and its files. Who asked for it, when and why"
+        " stays in the console, under Our team.\n",
+    ),
+}
+
+
 def words(row: Any) -> tuple[str, str] | None:
     """Subject and text; None for one that can't be written (any more)."""
     hello = f"Hello {row.name},\n\n"
@@ -56,6 +89,12 @@ def words(row: Any) -> tuple[str, str] | None:
             " You set up a new one at your next sign-in.\n\nIf you didn't ask for this, tell them"
             " now.\n"
         )
+    if row.kind in CLIENT:
+        said = {"by": "Someone", "reason": "", "client": "A client", **(row.detail or {})}
+        due = str(said.get("due") or "")[:10]  # the day, as the console says it
+        subject, body = CLIENT[row.kind]
+        said |= {"due": due}
+        return subject.format(**said), hello + body.format(**said)
     if row.kind == "sign_in_limit":
         return "Too many sign-ins to your Z-Matrix console account", (
             f"{hello}Someone tried to sign in to your account so often that it is closed for new"

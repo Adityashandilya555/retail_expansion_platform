@@ -3163,6 +3163,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/owner/client-log": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Client Log
+         * @description The newest first, of one client or of all, deleted ones too; `before`: older than a line.
+         */
+        get: operations["list_client_log_owner_client_log_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/owner/client-proposals": {
         parameters: {
             query?: never;
@@ -3829,12 +3849,33 @@ export interface paths {
         put?: never;
         /**
          * Delete Client
-         * @description Queue the client's deletion: access off at once, then the worker's `delete` step removes its
-         *     Railway service and Supabase project (vault, files, users) and last its registry row, which
-         *     cascades to everything the platform keeps about it. Refused while a provisioning step runs,
-         *     so nothing is created after the delete has passed it.
+         * @description Deletes the client: access off at once. One that is or was live is kept a week, in which any
+         *     owner may cancel (`client_deletion`, issue 704). One that never was goes now: the worker's
+         *     `delete` step removes its Railway service and Supabase project (vault, files, users) and last
+         *     its registry row, which cascades to everything the platform keeps about it but the log.
          */
         post: operations["delete_client_owner_clients__client_id__delete_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/delete/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancel Delete
+         * @description Keeps a client that was going to be deleted: it goes on as it was before, once the worker
+         *     has moved its dates by the days it stood still. 409 once the removal began.
+         */
+        post: operations["cancel_delete_owner_clients__client_id__delete_cancel_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -6911,6 +6952,7 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+            deletion?: components["schemas"]["DeletionOut"] | null;
             engine_history?: components["schemas"]["EngineHistory"] | null;
             /**
              * Id
@@ -7499,6 +7541,31 @@ export interface components {
              * @enum {string}
              */
             state: "deleting" | "done";
+        };
+        /**
+         * DeletionOut
+         * @description A client that is going to be deleted.
+         */
+        DeletionOut: {
+            /**
+             * Asked At
+             * Format: date-time
+             */
+            asked_at: string;
+            /** By Name */
+            by_name: string;
+            /**
+             * Due At
+             * Format: date-time
+             */
+            due_at: string;
+            /** Reason */
+            reason: string;
+            /**
+             * Waits For
+             * @description Why it is still there though it is due.
+             */
+            waits_for: string | null;
         };
         /** DeliveryOut */
         DeliveryOut: {
@@ -9266,6 +9333,42 @@ export interface components {
             status?: string | null;
             /** Text */
             text: string;
+        };
+        /** LogLine */
+        LogLine: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /**
+             * By Name
+             * @description An owner's name as it was, or "The platform".
+             */
+            by_name: string;
+            /**
+             * Client Id
+             * Format: uuid
+             */
+            client_id: string;
+            /** Detail */
+            detail: string | null;
+            /**
+             * Here
+             * @description The client still exists.
+             */
+            here: boolean;
+            /** Id */
+            id: number;
+            /** Name */
+            name: string;
+            /** Slug */
+            slug: string;
+            /**
+             * What
+             * @enum {string}
+             */
+            what: "created" | "paused" | "resumed" | "released" | "published" | "delete_asked" | "delete_cancelled" | "deleted";
         };
         /** LoginIn */
         LoginIn: {
@@ -13769,6 +13872,8 @@ export interface components {
         zm_api__clients__DeleteIn: {
             /** Confirm */
             confirm: string;
+            /** Reason */
+            reason: string;
         };
         /** AskedOut */
         zm_api__junk__AskedOut: {
@@ -19191,6 +19296,39 @@ export interface operations {
             };
         };
     };
+    list_client_log_owner_client_log_get: {
+        parameters: {
+            query?: {
+                client_id?: string | null;
+                limit?: number;
+                before?: number | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LogLine"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     list_client_proposals_owner_client_proposals_get: {
         parameters: {
             query?: never;
@@ -20333,6 +20471,37 @@ export interface operations {
                 "application/json": components["schemas"]["zm_api__clients__DeleteIn"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClientDetail"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    cancel_delete_owner_clients__client_id__delete_cancel_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             202: {

@@ -60,6 +60,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from zm_api import (
     checks,
+    client_log,
     cr_review,
     decisions,
     drafts,
@@ -456,6 +457,11 @@ async def publish(
 
         async with platform.begin() as conn:
             await cr_review.ship(conn, ctx.client.id, shipping)
+            # only now is the release in the client's own database; a retry adds it if this fails
+            await client_log.add(
+                conn, ctx.client.id, "published", row.published_by, f"v{row.version}",
+                at=row.published_at,
+            )  # fmt: skip
     except (SQLAlchemyError, OSError) as e:
         # Operaton may already hold the deployment; publishing again is safe and completes it.
         raise ServiceUnavailable("Couldn't record the release; publish again to retry") from e

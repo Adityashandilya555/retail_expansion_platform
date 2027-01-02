@@ -58,7 +58,14 @@ export function TeamPage() {
 
   return (
     <Stack gap="lg">
-      <PageHeader title="Our team" description="Everyone with an account here reaches every client." actions={<Button onClick={() => setInviting(true)}>Invite a colleague</Button>} />
+      <PageHeader title="Our team" description="Everyone with an account here reaches every client." actions={
+          <Group gap="sm">
+            <Anchor component={Link} to="/team/log" size="sm">
+              What was done to clients
+            </Anchor>
+            <Button onClick={() => setInviting(true)}>Invite a colleague</Button>
+          </Group>
+        } />
       <DataTable<Owner>
         caption="Our team"
         rows={team.data ?? []}

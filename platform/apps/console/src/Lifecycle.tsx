@@ -3,7 +3,7 @@
 import { Button, Group, List, Modal, Stack, Text, Textarea, TextInput, Title } from "@mantine/core";
 import { useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
-import { Notice, notifyError, notifyInfo } from "@zm/ui";
+import { dayText, Notice, notifyError, notifyInfo } from "@zm/ui";
 import { useState, type FormEvent, type ReactNode } from "react";
 import { useNavigate } from "react-router";
 import { useCodeAgain } from "./SecondStep";
@@ -19,6 +19,8 @@ export function Lifecycle({ client }: { client: ClientDetail }) {
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const code = useCodeAgain();
+  const waits = client.stage === "live"; // one that was live is kept a week first (issue 704)
+  const deletion = client.deletion;
   const path = { params: { path: { client_id: client.id } } };
 
   async function run(call: () => Promise<unknown>, failure: string, after: () => void) {
@@ -56,15 +58,41 @@ export function Lifecycle({ client }: { client: ClientDetail }) {
 
   function remove(e: FormEvent) {
     e.preventDefault();
-    if (typed !== client.slug) return;
+    if (typed !== client.slug || !reason.trim()) return;
     void run(
-      () => must(code.run((header) => api.POST("/owner/clients/{client_id}/delete", { params: { ...path.params, header }, body: { confirm: typed } }))),
+      () => must(code.run((header) => api.POST("/owner/clients/{client_id}/delete", { params: { ...path.params, header }, body: { confirm: typed, reason: reason.trim() } }))),
       "Couldn't delete this client.",
       () => {
         close();
+        if (waits) return notifyInfo(`${client.name} is going to be deleted`, "In seven days. Until then any of us can cancel it here.");
         notifyInfo(`Deleting ${client.name}`, "Its engine, database and files are being removed. It leaves the list when that's done.");
         navigate("/");
       },
+    );
+  }
+
+  if (deletion && client.status !== "deleting") {
+    return (
+      <Notice tone="error" title={`${client.name} is deleted on ${dayText(deletion.due_at)}`}>
+        <Text size="sm">
+          {deletion.by_name} asked for it on {dayText(deletion.asked_at)}: {deletion.reason}
+        </Text>
+        <Text size="sm">Until then everything is kept, nobody there can sign in, and its cases stand still.</Text>
+        {deletion.waits_for && <Text size="sm">It is due, and waits: {deletion.waits_for}.</Text>}
+        <Button
+          mt="sm"
+          loading={busy}
+          onClick={() =>
+            void run(
+              () => must(api.POST("/owner/clients/{client_id}/delete/cancel", path)),
+              "Couldn't cancel the deletion.",
+              () => notifyInfo(`${client.name} stays`, "It goes on as it was before."),
+            )
+          }
+        >
+          Keep this client
+        </Button>
+      </Notice>
     );
   }
 
@@ -110,7 +138,8 @@ export function Lifecycle({ client }: { client: ClientDetail }) {
       )}
       <Group justify="space-between" wrap="nowrap" align="flex-start">
         <Text size="sm" maw={560}>
-          Delete removes the client from everywhere: its engine, its database with every case, user and file, and its record here. It can't be undone.
+          Delete removes the client from everywhere: its engine, its database with every case, user and file, and its record here.
+          {waits ? " It happens after seven days, in which any of us can cancel it." : " It can't be undone."}
         </Text>
         <Button color="red" variant="light" onClick={() => setOpen("delete")}>
           Delete client
@@ -140,20 +169,21 @@ export function Lifecycle({ client }: { client: ClientDetail }) {
       <Modal opened={open === "delete"} onClose={close} title={`Delete ${client.name}?`}>
         <form onSubmit={remove}>
           <Stack gap="sm">
-            <Text size="sm">This removes, for good:</Text>
+            <Text size="sm">{waits ? "Nobody there can sign in from now on. In seven days this removes, for good:" : "This removes, for good:"}</Text>
             <List size="sm" spacing={4}>
               <List.Item>its process engine on Railway;</List.Item>
               <List.Item>its Supabase project: every case, user, answer and file;</List.Item>
               <List.Item>its record here: releases, change requests, tokens and history.</List.Item>
             </List>
             <Text size="sm">To keep the data, pause the client instead.</Text>
+            <Textarea label="Reason" description="For us: the client doesn't see it" required maxLength={1000} autosize value={reason} onChange={(e) => setReason(e.currentTarget.value)} />
             <TextInput label={`Type ${client.slug} to confirm`} value={typed} onChange={(e) => setTyped(e.currentTarget.value)} autoComplete="off" data-autofocus />
             <Group justify="flex-end">
               <Button variant="default" onClick={close}>
                 Cancel
               </Button>
-              <Button type="submit" color="red" loading={busy} disabled={typed !== client.slug}>
-                Delete for good
+              <Button type="submit" color="red" loading={busy} disabled={typed !== client.slug || !reason.trim()}>
+                {waits ? "Delete in seven days" : "Delete for good"}
               </Button>
             </Group>
           </Stack>

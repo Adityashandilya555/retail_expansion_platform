@@ -170,3 +170,13 @@ test("the code is asked again for what can't be undone; without one nothing is d
   expect(await screen.findByText("Their second step is off")).toBeDefined();
   expect(codes).toEqual([null, null, "111111", "222222"]);
 });
+
+test("what was done to clients keeps the name of one that is gone", async () => {
+  const line = { at: AT, client_id: "x1", name: "Example Retail", slug: "example", by_name: "Ben", detail: "They closed" };
+  open("/team/log", { "GET /owner/client-log": () => json([{ ...line, id: 2, what: "deleted", by_name: "The platform", here: false }, { ...line, id: 1, what: "delete_asked", here: false }, { ...line, id: 0, client_id: "x2", name: "Other", what: "published", detail: "v3", here: true }]) });
+  const table = within(await screen.findByRole("table", { name: "What was done to clients" }));
+  expect(await table.findByText("Deleted for good")).toBeDefined();
+  expect(table.getAllByText("(example, gone)")).toHaveLength(2);
+  expect(table.getByRole("link", { name: "Other" }).getAttribute("href")).toBe("/clients/x2");
+  await expectNoAxeViolations(document.body);
+});
