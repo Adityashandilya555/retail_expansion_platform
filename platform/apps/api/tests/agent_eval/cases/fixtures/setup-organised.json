@@ -51,6 +51,14 @@
         "refs": []
       },
       {
+        "id": "roles_named",
+        "part": "roles",
+        "ask": "Which people act by position and not by level (a CFO, a Legal Head), and for what?",
+        "state": "not_needed",
+        "answer": "Levels are enough",
+        "refs": []
+      },
+      {
         "id": "org_people",
         "part": "organisation",
         "ask": "Who works at each level: their names and work emails?",

@@ -2796,6 +2796,9 @@ class BriefItem(_Model):
     """The owner's words, or the default they accepted."""
     refs: list[Annotated[str, StringConstraints(min_length=1, max_length=300)]] = []
     """Paths in this document the answer became, e.g. `flows[0].stages[2]`."""
+    process: str | None = None
+    """The process a yes was given to, by its fingerprint (`zm_schema.process`): the told case is
+    asked again once how a case moves has changed (issue 742). The tool writes it."""
     people: list[BriefPerson] = []
     """People the answer says hold several department levels or roles at once (#528): only those
     the owner stated, never guessed."""

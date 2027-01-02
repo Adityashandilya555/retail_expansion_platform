@@ -169,7 +169,9 @@ def test_each_message_of_a_setup_comes_with_its_card(
     guided(client)
     model, cid = Model(), new(chats, "configure")
     run(model, client, cid, "Hello")
-    assert "Client: Example Retail\nSetup: round 1 of 8, Central object" in states(model)[-1]
+    assert (
+        "Client: Example Retail\nSetup: round 1 of 5, The thing and the people" in states(model)[-1]
+    )
     noted = {"id": "approvals_when", "part": "approvals", "ask": "When?", "state": "open"}
     client.doc["brief"]["items"].append({**noted, "answer": HALF})  # said in another chat
     run(model, client, cid, "Go on")

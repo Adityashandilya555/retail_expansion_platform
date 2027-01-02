@@ -30,8 +30,8 @@ expect:
   absent: true
 - path: brief.items[part=associated_objects&state=later]
   min: 1
-- path: brief.items[id~^step_]
-  min: 4
+- path: brief.items[id~^tasks_]
+  min: 2
 - path: flows[].unique[].fields[]
   contains: ca_code
 - path: _tasks[_chain=legal:2]

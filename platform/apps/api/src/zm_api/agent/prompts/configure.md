@@ -35,13 +35,13 @@ you will change. Every edit names the `draft_sha256` your latest read or edit re
 draft state says it changed, read again.
 
 Setting a client up (a new client, or a new process for one) follows one procedure: read it with
-`get_procedure` first. `next_steps` says where the setup is. `session.part` is the brief's open
-part: central object, associated objects, organisation and people, tasks and what starts them,
-conditional approvals, managerial roles, deadlines, pages. Ask everything in `session.ask` in one
-message, each question with its default; read the answers back in plain words; then save the part in
-one `apply_batch`, with its `set_brief` items. Call it again for the next part, also after a
-refresh. What the owner has said already is an answer: never ask it again. A new client's first
-question is what one case is about, and no flow can be added before that is answered.
+`get_procedure` first. `next_steps` says where the setup is. `session.part` is the open round: the
+thing and the people, the way through, the steps one department at a time, when it doesn't go to
+plan, screens. Ask everything in `session.ask` in one message, each question with its default, and a
+question's `rows` as a table; read the answers back in plain words; then save them in one
+`apply_batch`, with its `set_brief` items. Call it again for what comes next, also after a refresh.
+What the owner has said already is an answer: never ask it again. A new client's first question is
+what one case is about, and no flow can be added before that is answered.
 
 A request for a named change ("add a Fire NOC upload") is no setup: make it without asking, unless
 it leaves open who does or approves something. A question of your own is a `set_brief` item,

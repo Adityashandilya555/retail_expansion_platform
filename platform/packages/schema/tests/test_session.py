@@ -7,9 +7,25 @@ from typing import Any, get_args
 
 import pytest
 
-from zm_schema import coverage, validate
-from zm_schema.models import BriefPart
-from zm_schema.session import OLDER, PARTS, QUESTIONS, object_unsettled, session
+from zm_schema import coverage, process, validate
+from zm_schema.coverage import RULES
+from zm_schema.models import BriefPart, RuleStep, WorkflowV1
+from zm_schema.reach import _walk
+from zm_schema.session import (
+    ANSWERS,
+    FIGURE,
+    NONE_SAID,
+    OLDER,
+    PART_ROUND,
+    PARTS,
+    QUESTIONS,
+    ROUNDS,
+    TOLD,
+    _Around,
+    object_unsettled,
+    round_of,
+    session,
+)
 
 TEMPLATES = Path(__file__).resolve().parents[2] / "templates"
 
@@ -51,9 +67,16 @@ def four_and_five(**a1: Any) -> dict[str, Any]:
 
 
 def asked(doc: dict[str, Any]) -> dict[str, Any]:
-    found = session(doc)
-    assert found.part == "tasks"
-    return {q.id: q for q in found.ask}
+    """What would be asked of each step in words, whether the draft can decide it or not."""
+    wf = WorkflowV1.model_validate(doc, context={"structural_only": True})
+    found: dict[str, Any] = {}
+    for flow in wf.flows:
+        around = _Around(wf, flow)
+        for st in around.stages.values():
+            for step in _walk(st.tasks):
+                if not isinstance(step, RuleStep):
+                    found.setdefault(f"step_{step.id}", around._question(st, step))
+    return found
 
 
 def reviewed(on_reject: Any) -> dict[str, Any]:
@@ -328,38 +351,239 @@ def test_a_step_nobody_does_is_asked_about_too() -> None:
     assert "waits until the Audit case ends" in found["step_s"].default
 
 
-def test_every_question_has_an_id_an_answer_can_be_saved_under() -> None:
-    long = "a" * 60
-    doc = one_stage(task(f"{long}_one", "One"), task(f"{long}_two", "Two"))
+def settle(doc: dict[str, Any], *ids: str, state: str = "answered") -> None:
+    """These questions answered, or all that are asked now."""
+    parts = {q.id: q.part for q in QUESTIONS}
+    for i in ids or [q.id for q in session(doc).ask]:
+        doc["brief"]["items"].append(item(i, parts.get(i, "tasks"), state))
+
+
+def offices(*more: str, **changes: Any) -> dict[str, Any]:
+    """Legal checks a title while Projects surveys; then Projects fits out. Nothing of the steps is
+    agreed yet."""
+    doc = template("blank")
     dept = doc["org"]["departments"][0]
-    doc["org"]["departments"] += [dept | {"key": "legal-ops"}, dept | {"key": "legal_ops"}]
-    first = asked(doc)
-    assert len(first) == 2 and "tasks_legal_ops" in first
-    doc["brief"]["items"] += [item(i, "tasks") for i in first]
-    steps = asked(doc)
-    assert len(steps) == 2
-    doc["brief"]["items"] += [item(i, "tasks") for i in steps]
+    doc["org"]["departments"] += [
+        dept | {"key": k, "name": k.title()} for k in ("legal", "projects", *more)
+    ]
+    doc["org"]["roles"] = [{"key": "cfo", "name": "CFO"}]
+
+    def by(who: str, i: str, name: str, **own: Any) -> dict[str, Any]:
+        return task(i, name, **own) | {"performer": {"department": who, "level": 1}}
+
+    doc["flows"][0]["stages"] = [
+        stage("legal", [], by("legal", "title", "Title check", **changes), department="legal"),
+        stage("survey", [], by("projects", "survey", "Site survey"), department="projects"),
+        stage("fit_out", ["survey"], by("projects", "fit", "Fit-out"), department="projects"),
+    ]
+    early = [q for q in QUESTIONS if round_of({"id": q.id}) in ("people", "way")]
+    doc["brief"] = {"items": [item(q.id, q.part) for q in early]}
+    assert validate(doc) == []
+    return doc
+
+
+def test_the_rounds_ask_people_then_the_way_then_steps_then_trouble_then_screens() -> None:
+    doc = template("blank")
+    doc["brief"]["items"] = []
+    settle(doc, "central_name")
+    seen = []
+    while (found := session(doc)).part is not None:
+        seen.append((found.part, [q.id for q in found.ask]))
+        settle(doc)
+    assert [p for p, _ in seen if p != "steps"] == ["people", "way", "exceptions", "screens"]
+    asked_in = dict(seen)
+    assert {"roles_named", "associated_objects", "org_starters"} <= set(asked_in["people"])
+    assert asked_in["way"] == ["way_normal", "pages_home"]  # figures before any form
+    assert [ids for p, ids in seen if p == "steps"] == [
+        ["tasks_admin"], ["approvals_who", "approvals_when"]
+    ]  # fmt: skip
+    assert "roles_repair" in asked_in["exceptions"] and "pages_home" not in asked_in["screens"]
+
+
+def test_a_flow_of_54_steps_in_6_departments_is_one_department_at_a_time() -> None:
+    doc = offices("finance", "design", "stores")
+    doc["flows"][0]["stages"] = [
+        stage(key, [], *(
+            task(f"{key}_{n}", f"{key.title()} {n}", performer={"department": key, "level": 1})
+            for n in range(9)
+        )) | {"department": key}
+        for key in ("admin", "legal", "projects", "finance", "design", "stores")
+    ]  # fmt: skip
+    assert validate(doc) == []
+    for key in ("admin", "legal", "projects", "finance", "design", "stores"):
+        found = session(doc)
+        [only] = found.ask
+        assert only.id == f"tasks_{key}" and len(only.rows) == 9
+        assert {r["who"].split()[0] for r in only.rows} == {key.title()}
+        assert len(json.dumps(found.as_dict())) < 8000  # it was 31,000 characters
+        settle(doc)  # one yes
+    assert [q.id for q in session(doc).ask] == ["approvals_who", "approvals_when"]
+
+
+def test_a_row_says_who_what_from_when_and_what_a_no_does() -> None:
+    doc = offices()
+    doc["flows"][0]["stages"][0]["tasks"][0] |= dict(
+        form="title",
+        sla={"due": "P3D"},
+        approval={"chain": [
+            {"approver": {"department": "legal", "level": 1}},
+            {"approver": {"role": "cfo"}, "when": {"field": "rent", "op": "gt", "value": 1000000}},
+        ], "on_reject": "end_stage"},
+    )  # fmt: skip
+    doc["fields"] |= {
+        "rent": {"type": "number", "label": "Rent"},
+        "deed": {"type": "document", "label": "Title deed", "document": {"accept": ["pdf"]}},
+    }
+    rows = [[{"field": "rent"}], [{"field": "deed"}]]
+    doc["forms"]["title"] = {"sections": [{"key": "a", "title": "A", "rows": rows}]}
+    assert validate(doc) == []
+    settle(doc, "tasks_admin")
+    [legal] = session(doc).ask
+    assert legal.as_dict()["rows"] == [
+        {
+            "step": "Title check",
+            "stage": "Legal",
+            "waits_for": "the case's start",
+            "who": f"Legal {doc['org']['departments'][1]['levels'][0]['name']}",
+            "fills_in": ["Rent"],
+            "uploads": ["Title deed"],
+            "approval": "Legal L1, then CFO when 'Rent' is above 1000000",
+            "time": "3 days",
+            "a_no": "Rejected, it ends its stage and the case goes on.",
+        }
+    ]
+
+
+def test_words_are_asked_for_only_where_the_draft_cant_decide() -> None:
+    doc = offices()
+    settle(doc, "tasks_admin", "tasks_legal")
+    assert [q.id for q in session(doc).ask] == ["tasks_projects"]  # nothing can be skipped
+    survey = doc["flows"][0]["stages"][1]["tasks"][0]
+    survey["skip_if"] = {"initiator_at_least": {"department": "admin", "level": 1}}
+    doc["flows"][0]["stages"][2]["after"] = [{"stage": "survey", "step": "survey"}]
+    ask = {q.id: q for q in session(doc).ask}
+    assert list(ask) == ["tasks_projects", "step_fit"]
+    assert "what happens to 'Fit-out' if 'Site survey' is skipped" in ask["step_fit"].ask
+    doc["flows"][0]["stages"][2]["if_not_met"] = "skip"  # said
+    assert [q.id for q in session(doc).ask] == ["tasks_projects"]
+
+
+@pytest.mark.parametrize("on_reject", ["reject_case", "end_stage"])
+def test_a_no_that_stops_another_departments_work_is_asked_about(on_reject: str) -> None:
+    doc = offices(approval=reviewed(on_reject))
+    settle(doc, "tasks_admin")
+    found = {q.id: q for q in session(doc).ask}
+    if on_reject == "end_stage":
+        assert list(found) == ["tasks_legal"]
+        return
+    assert list(found) == ["tasks_legal", "step_title"]
+    assert "ends the whole case, also while Projects still works on it" in found["step_title"].ask
+
+
+def test_a_figure_no_form_collects_is_said_before_the_forms_are_settled() -> None:
+    doc = offices()
+    rent = item(f"{FIGURE}rent", "pages") | {"answer": "total rent agreed", "refs": ["fields.rent"]}
+    doc["brief"]["items"].append(rent)
+    says = ("The figure 'total rent agreed' needs 'rent', which no form asks for",)
+    found = session(doc)
+    assert found.part == "steps" and found.figures == says
+    assert [g.message for g in coverage(doc) if g.rule == "figure_source"][0].startswith(says[0])
+    doc["fields"]["rent"] = {"type": "number", "label": "Rent"}
+    assert session(doc).figures == says  # a detail nobody is asked for
+    start = doc["forms"][doc["flows"][0]["start"]["form"]]
+    start["sections"][0]["rows"].append([{"field": "rent"}])
+    assert session(doc).figures == ()
+    rent["refs"] = []  # a count of cases
+    assert session(doc).figures == ()
+
+
+ABOUT_WHAT_IS_THERE = {
+    "condition_matrix": "several rules somebody gave, better as one table",
+    "case_told": "the next thing asked, once every round is settled",
+}
+
+
+def test_everything_that_can_be_missing_has_a_question() -> None:
+    """Issue 742: with every question settled, five things were missing nobody was asked about."""
+    ids = {q.id for q in QUESTIONS}
+    assert set(ANSWERS.values()) <= ids and set(ANSWERS) <= set(RULES)
+    for rule in (r for r, x in RULES.items() if x.phase in (4, 5, 6)):
+        assert rule in ANSWERS or rule in ABOUT_WHAT_IS_THERE or rule == "page_name", rule
+
+
+def test_a_client_that_took_every_default_misses_only_what_it_agreed_to_have_built() -> None:
+    doc = offices()
+    while session(doc).part is not None:
+        settle(doc, state="default")
+    rules = {g.rule for g in coverage(doc)} - {"case_told"}
+    assert not rules & set(NONE_SAID)
+    assert rules <= set(ANSWERS)
+    # somebody was named, and it isn't built yet: that is missing
+    for i in doc["brief"]["items"]:
+        i["state"] = "answered"
+    assert set(NONE_SAID) <= {g.rule for g in coverage(doc)}
+
+
+def test_the_told_case_is_asked_again_only_when_a_case_moves_otherwise() -> None:
+    doc = offices()
+
+    def told() -> list[str]:
+        return [g.message for g in coverage(doc) if g.rule == "case_told"]
+
+    assert told() == []  # not before the rounds are over
+    while session(doc).part is not None:
+        settle(doc, state="default")
+    assert "hasn't heard one case" in told()[0]
+    yes = item(TOLD, "pages") | {"process": process.digest(doc)}
+    doc["brief"]["items"].append(yes)
+    assert validate(doc) == [] and told() == []
+    doc["apps"]["nav"][0]["label"] = "Start"
+    doc["flows"][0]["stages"][0]["tasks"][0]["name"] = "Check of the title"
+    assert told() == []
+    doc["flows"][0]["stages"][0]["tasks"][0]["approval"] = reviewed("end_stage")
+    assert "has changed since the owner agreed" in told()[0]
+    rule = RULES["case_told"]
+    assert (rule.stop, rule.release_only, rule.passable) == ("release", True, True)
+    assert rule.phase < RULES["paths_proved"].phase  # told before it is proved
+
+
+def test_a_setup_half_done_before_the_rounds_keeps_its_answers() -> None:
+    doc = offices()
+    old = ("central_object", "associated_objects", "organisation")
+    doc["brief"]["items"] = [item(q.id, q.part) for q in QUESTIONS if q.part in old]
+    doc["brief"]["items"] += [item(f"tasks_{d}", "tasks") for d in ("admin", "legal", "projects")]
+    before = {i["id"] for i in doc["brief"]["items"]}
+    again: set[str] = set()
+    while session(doc).part is not None:
+        again |= {q.id for q in session(doc).ask}
+        settle(doc)
+    assert not again & before and "way_normal" not in again  # the steps were told already
+    assert {"roles_named", "pages_statuses", "roles_repair"} <= again
+
+
+def test_a_setup_finished_before_the_rounds_stays_finished() -> None:
+    doc = offices()
+    new = ("way_normal", "roles_repair", "pages_statuses")
+    doc["brief"]["items"] = [item(q.id, q.part) for q in QUESTIONS if q.id not in new]
+    doc["brief"]["items"] += [item(f"tasks_{d}", "tasks") for d in ("admin", "legal", "projects")]
+    assert session(doc).part is None
+
+
+def test_every_question_has_an_id_an_answer_can_be_saved_under() -> None:
+    doc = offices("legal-ops", "legal_ops", "l" * 40)
+    ids = []
+    while session(doc).part == "steps":
+        ids += [q.id for q in session(doc).ask]
+        settle(doc)
+    assert "tasks_legal_ops" in ids and len(set(ids)) == len(ids)
     assert validate(doc) == []  # each is a brief item's id
-    assert session(doc).part == "approvals"
-
-
-def test_a_step_with_an_answer_isnt_asked_again() -> None:
-    doc = four_and_five()
-    doc["brief"]["items"] += [item(f"step_{s}", "tasks") for s in ("a1", "a2", "a3", "a4", "b1")]
-    assert list(asked(doc)) == ["step_b2", "step_b3", "step_b4", "step_b5"]
-
-
-def test_steps_are_asked_about_only_once_each_department_is() -> None:
-    doc = four_and_five()
-    doc["brief"]["items"] = [i for i in doc["brief"]["items"] if i["id"] != "tasks_admin"]
-    assert list(asked(doc)) == ["tasks_admin"]
 
 
 def test_a_question_asked_already_keeps_its_words() -> None:
     doc = template("blank")
     doc["brief"]["items"][0] |= {"state": "open", "ask": "What do you open: a shop?"}
     assert session(doc).ask[0].ask == "What do you open: a shop?"
-    assert session(doc).part == "central_object"
+    assert session(doc).part == "people"
 
 
 def test_an_older_brief_counts_its_own_items_and_gates_nothing() -> None:
@@ -367,10 +591,9 @@ def test_an_older_brief_counts_its_own_items_and_gates_nothing() -> None:
         doc = template(key)
         found = session(doc)
         assert not found.guided and object_unsettled(doc) == []
-        assert found.part == "associated_objects"  # its case, starters and stages are said
-        assert found.settled["central_object"] and found.settled["tasks"]
+        assert found.settled["people"] and found.settled["steps"]  # its own items say them
     empty = template("qsr") | {"brief": {"items": []}}
-    assert session(empty).part == "central_object" and object_unsettled(empty) == []
+    assert session(empty).part == "people" and object_unsettled(empty) == []
 
 
 def test_the_blank_template_is_unsettled_and_still_publishes() -> None:
@@ -385,7 +608,7 @@ def test_later_stops_nothing_but_a_compulsory_answer_cant_be_later() -> None:
         *(item(q.id, q.part) for q in QUESTIONS if q.part == "central_object"),
         item("associated_objects", "associated_objects", "later"),
     ]
-    assert session(doc).part == "organisation"
+    assert [q.id for q in session(doc).ask][0] == "org_departments"
     assert not [g for g in coverage(doc) if g.severity == "error"]
     doc["brief"]["items"][0]["state"] = "later"
     assert object_unsettled(doc) == ["central_name"]
@@ -402,13 +625,15 @@ def test_later_stops_nothing_but_a_compulsory_answer_cant_be_later() -> None:
 )
 def test_a_draft_that_isnt_valid_yet_still_has_a_session(broken: dict[str, Any]) -> None:
     doc = copy.deepcopy(four_and_five()) | broken
-    assert session(doc).as_dict()["parts"][0]["part"] == "central_object"
+    assert session(doc).as_dict()["parts"][0]["part"] == "people"
 
 
 def test_every_part_of_the_schema_belongs_to_one_of_the_session() -> None:
     assert set(PARTS) | set(OLDER) == set(get_args(BriefPart))
     assert set(OLDER.values()) <= set(PARTS) and not set(PARTS) & set(OLDER)
     assert list(get_args(BriefPart))[: len(PARTS)] == list(PARTS)
+    assert set(PART_ROUND) == set(PARTS)
+    assert {round_of({"id": q.id}) for q in QUESTIONS} == set(ROUNDS)
     ids = [q.id for q in QUESTIONS]
     assert len(set(ids)) == len(ids) and all(q.ask and q.default for q in QUESTIONS)
 

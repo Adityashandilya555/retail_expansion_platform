@@ -11,7 +11,7 @@ nobody agreed to yet are never cut: they are in no other place."""
 from collections.abc import Iterator, Mapping, Sequence
 from typing import Any
 
-from zm_schema.session import PARTS, Question, Session, items_of, part_of, session
+from zm_schema.session import PARTS, ROUNDS, Question, Session, items_of, part_of, round_of, session
 
 SIZE = 6000
 LINE = 160
@@ -57,7 +57,7 @@ def _own(found: Session, items: Mapping[str, Mapping[str, Any]]) -> list[Questio
     return [
         Question(k, part_of(i) or "", str(i.get("ask") or k), "", said=_words(i))
         for k, i in items.items()
-        if is_open(i) and k not in asked and (found.part is None or part_of(i) == found.part)
+        if is_open(i) and k not in asked and (found.part is None or round_of(i) == found.part)
     ]
 
 
@@ -87,19 +87,19 @@ def _lines(
         yield "Setup: every round is settled. Work on `phase`."
     else:
         at = list(found.settled).index(found.part) + 1
-        where = f"round {at} of {len(found.settled)}, {PARTS[found.part]}"
+        where = f"round {at} of {len(found.settled)}, {ROUNDS[found.part]}"
         yield f"Setup: {where}. {len(done)} settled."
     agreed = {
-        p: [i for i in items.values() if part_of(i) == p and i.get("state") in AGREED]
-        for p in PARTS
+        p: [i for i in items.values() if round_of(i) == p and i.get("state") in AGREED]
+        for p in ROUNDS
     }
     if any(agreed.values()):
         yield "Agreed (never ask again):"
         for part, mine in agreed.items():
             if mine and shorter and (part in done or shorter == FULLEST):
-                yield f"- {PARTS[part]}: {len(mine)} answers, in `get_brief`"
+                yield f"- {ROUNDS[part]}: {len(mine)} answers, in `get_brief`"
             elif mine:
-                yield f"- {PARTS[part]}:"
+                yield f"- {ROUNDS[part]}:"
                 for i in mine:
                     yield f"  - {i['id']}: {_short(_words(i) or 'nothing')}{AGREED[i['state']]}"
     if noted:
@@ -113,12 +113,14 @@ def _lines(
     elif later:
         yield "For later:"
         yield from (f"- {i['id']}: {_short(_words(i) or str(i.get('ask') or ''))}" for i in later)
+    yield from (f"Missing: {said}." for said in found.figures)
     if asks:
         yield "Ask now:"
         for q in asks[:shown]:
             heard = " (they said something: ask only for what is missing)" if q.said else ""
             default = f" Default: {q.default}" if q.default and shorter < 3 else ""
-            yield f"- {q.id}: {q.ask}{heard}{default}"
+            table = f" (show its {len(q.rows)} rows, in `session.ask`)" if q.rows else ""
+            yield f"- {q.id}: {q.ask}{table}{heard}{default}"
         if shown is not None and shown < len(asks):
             yield f"- and {len(asks) - shown} more, in `session.ask`"
 

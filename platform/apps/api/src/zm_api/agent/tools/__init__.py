@@ -147,7 +147,7 @@ from zm_schema.models import (
     after_words,
 )
 from zm_schema.semantics import reserved_names
-from zm_schema.session import PARTS, object_unsettled, session
+from zm_schema.session import ROUNDS, TOLD, object_unsettled, session
 from zm_schema.versioning import dated_slas, upgrade
 
 log = logging.getLogger("zm_api.agent.tools")
@@ -3059,6 +3059,8 @@ def set_brief(doc: Doc, a: BriefItems) -> Patch:
     at = {item["id"]: n for n, item in enumerate(items)}
     for item in a.items:
         value = item.model_dump(exclude_none=True)
+        if item.id == TOLD and item.state == "answered":
+            value["process"] = process.digest(doc)  # issue 742: what they said yes to
         if item.id in at:
             items[at[item.id]] = value
         else:
@@ -5673,7 +5675,7 @@ def _next(doc: Doc) -> Doc | None:
     found, asks = to_ask(doc)
     if not found.guided or found.part is None or not asks:
         return None
-    return {"part": PARTS[found.part], "left": len(asks), "ask": asks[0].as_dict()}
+    return {"part": ROUNDS[found.part], "left": len(asks), "ask": asks[0].as_dict()}
 
 
 def _in_short(found: Sequence[checks.Check]) -> list[Doc]:
@@ -5702,7 +5704,7 @@ def _brief_changes(doc: Doc, a: BriefItems) -> str:
 
 def _open_part(found: Doc) -> str:
     n, part = next((n, p) for n, p in enumerate(found["parts"], 1) if p["state"] == "open")
-    said = f"Setup is at part {n} of {len(found['parts'])}, {part['title']}"
+    said = f"Setup is at round {n} of {len(found['parts'])}, {part['title']}"
     asks = len(found["ask"])
     return f"{said}: ask its {asks} questions (`session.ask`) in one message" if asks else said
 

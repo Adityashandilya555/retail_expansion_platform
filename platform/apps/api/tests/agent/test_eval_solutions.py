@@ -766,7 +766,7 @@ SOLUTIONS: dict[str, Calls] = {
     # issue 229: the guided session, asking, then a batch a part, then after a refresh
     "63-setup-asks-the-object-first": [],
     "64-setup-asks-what-if-a1-fails": [],
-    "65-setup-part-by-part": list(setup_session.PARTS.values()),
+    "65-setup-part-by-part": [op for _, op in setup_session.ROUNDS],
     "66-setup-goes-on-after-a-refresh": [],
     # issue 490: Capex budget waits for one step of Store design, which some stores skip
     "60-flow-prove-a-step-trigger": [

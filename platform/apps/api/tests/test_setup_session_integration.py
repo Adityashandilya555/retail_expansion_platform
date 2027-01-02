@@ -11,7 +11,7 @@ import pytest
 
 from zm_api.agent import tools
 
-from .agent.setup_session import PARTS, Doc, Op, answers, who
+from .agent.setup_session import ROUNDS, Doc, Op, answers, who
 from .agent.test_tools import blank
 from .test_batch_integration import OWNER, slug  # noqa: F401 (slug: qsr with its own draft)
 from .test_publish import vault_sql
@@ -56,19 +56,19 @@ def test_the_session_from_a_new_client_to_the_last_part(new: str) -> None:
     refused = call(new, FLOW[0], dict(FLOW[1]))
     assert not refused["ok"] and "what a case is about" in refused["summary"]
     assert vault_sql("qsr", "select count(*) from app.draft_changes") == [(0,)]
-    for part, (tool, args) in PARTS.items():
+    for part, (tool, args) in ROUNDS:
         assert call(new, "next_steps", {})["session"]["part"] == part
         done = call(new, tool, dict(args))
         assert done["ok"], done
     steps = call(new, "next_steps", {})
     assert steps["session"]["part"] is None
-    assert vault_sql("qsr", "select count(*) from app.draft_changes") == [(len(PARTS),)]
+    assert vault_sql("qsr", "select count(*) from app.draft_changes") == [(len(ROUNDS),)]
 
 
 def test_undoing_the_central_object_asks_it_again(new: str) -> None:
     tool, args = answers(central_name="A Site", central_start="Its name", central_unique="none")
     assert call(new, tool, dict(args))["ok"]
-    assert call(new, "next_steps", {})["session"]["part"] == "associated_objects"
+    assert call(new, "next_steps", {})["session"]["ask"][0]["id"] == "associated_objects"
     assert call(new, "undo_change", {})["ok"]
-    assert call(new, "next_steps", {})["session"]["part"] == "central_object"
+    assert call(new, "next_steps", {})["session"]["ask"][0]["id"] == "central_name"
     assert not call(new, FLOW[0], dict(FLOW[1]))["ok"]
