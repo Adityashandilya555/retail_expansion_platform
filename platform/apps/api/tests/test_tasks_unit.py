@@ -402,7 +402,7 @@ def submission(**changes: Any) -> tasks.Submission:
         "submitted_by": uuid.uuid4(),
         "idempotency_key": "k",
         "assignment": {"assignee": None, "offered": [["finance__L1", ""]]},
-        "last_error": tasks.BEGUN,
+        "last_error": "no answer",
     }
     return tasks.Submission(**{**base, **changes})
 

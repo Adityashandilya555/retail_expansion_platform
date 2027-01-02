@@ -431,7 +431,7 @@ def event_saves(code: str, area: int) -> None:
 
 
 @pytest.mark.parametrize("area", [1500, 1200])
-@pytest.mark.parametrize("by", ["api", "worker"])
+@pytest.mark.parametrize("by", ["api", "worker", "worker, as the API stopped while sending"])
 def test_what_an_event_saved_meanwhile_is_not_overwritten(
     world: World, monkeypatch: pytest.MonkeyPatch, by: str, area: int
 ) -> None:
@@ -439,7 +439,14 @@ def test_what_an_event_saved_meanwhile_is_not_overwritten(
 
     async def event(_: httpx.AsyncClient, ctx: ClientContext) -> None:
         event_saves(w.code, area)
-        if by == "worker":  # as after a stop: the API finds it settled
+        if "stopped" in by:
+            vault_sql(
+                "pilot",
+                "update app.submissions set last_error = %s where operaton_task_id = %s",
+                tasks.BEGUN,
+                w.id,
+            )
+        if by != "api":  # as after a stop: the API finds it settled
             assert sum((await tasks.reconcile(ctx, older_than=0)).values()) == 1
 
     w.run(event)

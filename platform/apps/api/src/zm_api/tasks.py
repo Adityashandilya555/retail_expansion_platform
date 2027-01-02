@@ -4189,13 +4189,17 @@ async def _view_of(ctx: ClientContext, sub: Submission, task_key: str) -> TaskVi
             {"k": sub.form_key, "v": sub.release_version},
         )
         r = release.one()
+        levels = await conn.execute(  # not `person`: who has left has no answer any more
+            text("select department, level from app.memberships where user_id = :u"),
+            {"u": sub.submitted_by},
+        )
         seen = SimpleNamespace(
             case=Case(**case.mappings().one()),
             task={"taskDefinitionKey": task_key},
             release=SimpleNamespace(workflow=r.workflow),
             form_key=sub.form_key,
             form=r.form,
-            hidden=frozenset(),
+            hidden=await hidden_now(conn, r.workflow, {m.department: m.level for m in levels}),
         )
     return cast(TaskView, seen)
 
@@ -4271,7 +4275,8 @@ async def _retry(
         return "failed", "the task is still open after a retried completion"
     try:  # before the step is taken: nothing to undo
         bosses, counted = await _of_first_try(ctx, sub, task["taskDefinitionKey"])
-        if sub.last_error is None:  # the engine hears of it only now
+        # the engine hears of it only now, or the API stopped as it was telling it
+        if sub.last_error in (None, BEGUN):
             await refuse_if_overtaken(ctx, await _view_of(ctx, sub, task["taskDefinitionKey"]), sub)
     except (UnprocessableContent, Conflict) as e:
         return "unsendable", e.detail
