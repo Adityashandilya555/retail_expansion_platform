@@ -1679,6 +1679,7 @@ describe("issue 740: a live preview", () => {
     vi.spyOn(navigator.clipboard, "writeText").mockImplementation(copied);
     await user.click(await screen.findByRole("switch", { name: "Show block names" }));
     const [first] = await screen.findAllByRole("button", { name: /^Copy the name of / });
+    expect((first as HTMLElement).parentElement?.querySelector("[inert]")).not.toBeNull(); // what it covers takes no key either
     await expectNoAxeViolations();
     await user.click(first as HTMLElement);
     expect(copied).toHaveBeenCalledWith(expect.stringMatching(/^Legal page, (top|main|side), 1st: /));
@@ -1729,6 +1730,26 @@ test("issue 740: a preview in the console's frame says what it shows, once it is
   await waitFor(() => expect(post).toHaveBeenLastCalledWith({ type: "zm:preview-at", screen: "page:legal", as: expect.any(String) as string, draft: "d1" }, "http://localhost:5174"));
   cleanup();
   parent.mockRestore();
+});
+
+test("issue 740: a link opened while the draft can't be read says so, and opens once it can", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const task = { ...sampleTask.task, id: "dd~MX-0001", case_code: "MX-0001" };
+    let broken = true;
+    const { calls } = drafted(() => digested("d1"), {
+      "GET /app/tasks": () => (broken ? json({ type: "about:blank", title: "x", status: 422, detail: "stage 'empty_one' has no steps", request_id: "r", errors: null }, 422) : json([task])),
+      "GET /app/tasks/dd~MX-0001": () => json(sampleTask),
+    });
+    renderAt("/preview?as=legal:1&open=step:dd#p1");
+    expect(await screen.findByText(/It opens here once the draft can be drawn: stage 'empty_one' has no steps/)).toBeDefined();
+    expect(screen.queryByText(/doesn't do this step/)).toBeNull();
+    broken = false; // undone: the same draft as before, so nothing else asks again
+    await lettime(3500);
+    await waitFor(() => expect(calls).toContain("GET /app/cases/MX-0001"));
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test("issue 740: a mistyped console address is no address, and the app starts all the same", async () => {

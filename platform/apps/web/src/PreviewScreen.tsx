@@ -5,6 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { StartCase } from "@zm/blocks";
 import { Notice } from "@zm/ui";
 import { Navigate, useParams } from "react-router";
+import { PREVIEW_POLL_MS } from "./livePreview";
 import { api, askPreview, type AppUi } from "./session";
 
 /** The address of a sample case where the persona has the step open. The sample data gets one more case, which has it open
@@ -12,7 +13,8 @@ import { api, askPreview, type AppUi } from "./session";
 async function stepAddress(step: string): Promise<string | null> {
   askPreview({ step });
   for (const scope of ["mine", "team"] as const) {
-    const { data } = await api.GET("/app/tasks", { params: { query: { scope } } });
+    const { data, error, response } = await api.GET("/app/tasks", { params: { query: { scope } } });
+    if (!data && response.status !== 403) throw new Error(error?.detail ?? "The preview can't be read."); // 403: a level without a team
     const found = data?.find((t) => t.id.split("~")[0] === step);
     if (found) return `/app/cases/${encodeURIComponent(found.case_code)}?tab=tasks&task=${encodeURIComponent(found.id)}`;
   }
@@ -20,8 +22,9 @@ async function stepAddress(step: string): Promise<string | null> {
 }
 
 async function caseAddress(flow: string): Promise<string | null> {
-  const { data } = await api.GET("/app/cases", { params: { query: { flow } } });
-  const [row] = data ?? [];
+  const { data, error } = await api.GET("/app/cases", { params: { query: { flow } } });
+  if (!data) throw new Error(error?.detail ?? "The preview can't be read.");
+  const [row] = data;
   return row ? `/app/cases/${encodeURIComponent(row.code)}` : null;
 }
 
@@ -33,6 +36,8 @@ export default function PreviewScreen({ ui }: { ui: AppUi }) {
     queryFn: () => (kind === "step" ? stepAddress(key) : caseAddress(key)),
     enabled: kind !== "start",
     staleTime: Infinity,
+    retry: false,
+    refetchInterval: (q) => (q.state.status === "error" ? PREVIEW_POLL_MS : false), // the draft can't be drawn just now: an undo brings it back
   });
   if (kind === "start") {
     if (!flow?.start_form) return <Notice tone="warning" title="This role can't start one, so it doesn't see this form. Pick another persona above." />;
@@ -45,6 +50,7 @@ export default function PreviewScreen({ ui }: { ui: AppUi }) {
   }
   if (at.isPending) return <Loader aria-label="Finding a sample to open" />;
   if (at.data) return <Navigate to={at.data} replace />;
+  if (at.isError) return <Notice tone="warning" title={`It opens here once the draft can be drawn: ${at.error.message}`} />;
   return (
     <Notice tone="warning" title={kind === "step" ? "This role doesn't do this step" : "This role sees no sample case of this kind"}>
       <Text size="sm">{`Pick another persona above${kind === "step" ? "" : ", or other sample data,"} and open the link again.`}</Text>
