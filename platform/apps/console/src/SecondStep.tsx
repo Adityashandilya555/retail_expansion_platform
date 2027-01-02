@@ -95,6 +95,7 @@ export function useCodeAgain(): { run: <T>(call: (header: { "X-Owner-Code"?: str
   const [code, setCode] = useState("");
   const [wrong, setWrong] = useState<string | null>(null);
   const waiting = useRef<((code: string | null) => void) | null>(null);
+  const turn = useRef<Promise<unknown>>(Promise.resolve()); // one question at a time: a second call's waits for it
   const answer = (given: string | null) => {
     setOpen(false);
     setCode("");
@@ -105,11 +106,17 @@ export function useCodeAgain(): { run: <T>(call: (header: { "X-Owner-Code"?: str
   async function run<T>(call: (header: { "X-Owner-Code"?: string }) => Promise<Answer<T>>): Promise<Answer<T>> {
     let got = await call({});
     for (let tries = 0; got.error?.code === "code_needed"; tries++) {
-      setWrong(tries > 0 ? (got.error.detail ?? "That code isn't right.") : null);
-      const given = await new Promise<string | null>((done) => {
-        waiting.current = done;
-        setOpen(true);
-      });
+      const why = tries > 0 ? (got.error.detail ?? "That code isn't right.") : null;
+      const asked = turn.current.then(
+        () =>
+          new Promise<string | null>((done) => {
+            waiting.current = done;
+            setWrong(why);
+            setOpen(true);
+          }),
+      );
+      turn.current = asked;
+      const given = await asked;
       if (given === null) return { error: { detail: NOT_GIVEN } };
       got = await call({ "X-Owner-Code": given });
     }
