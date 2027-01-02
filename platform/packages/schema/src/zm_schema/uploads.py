@@ -76,16 +76,32 @@ def _slot(key: str, field: Mapping[str, Any]) -> Slot:
     )
 
 
+def _used(value: Any) -> Iterator[str]:
+    """The forms somebody fills in: those a flow's start or a step names, wherever it is."""
+    if isinstance(value, Mapping):
+        if isinstance(form := value.get("form"), str):
+            yield form
+        value = list(value.values())
+    for part in _list(value):
+        yield from _used(part)
+
+
 def by_form(doc: Doc) -> dict[str, list[Slot]]:
-    """The slots on each form that has some, each where it is placed first."""
+    """The slots on each form that has some, each where it is placed first. Not a removed one,
+    which the draft keeps as `hidden`, nor those of a form no step has any more."""
     fields, seen = _dict(doc.get("fields")), set()
+    used = {*_used(doc.get("flows")), *_used(doc.get("subflows"))}
     out: dict[str, list[Slot]] = {}
     for key, form in _dict(doc.get("forms")).items():
+        if key not in used:
+            continue
         for section in _list(_dict(form).get("sections")):
             for row in _list(_dict(section).get("rows")):
                 for cell in _list(row):
                     name = _dict(cell).get("field")
                     field = _dict(fields.get(name)) if isinstance(name, str) else {}
+                    if field.get("hidden"):
+                        continue
                     if field.get("type") == "document" and name not in seen:
                         seen.add(name)
                         out.setdefault(key, []).append(_slot(name, field))
