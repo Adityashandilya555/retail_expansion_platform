@@ -6,7 +6,6 @@ import { DataTable, Notice, notifyError, notifyInfo, StatusPill, timeText } from
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentType, type RefObject } from "react";
 import { Link, Navigate, useSearchParams } from "react-router";
 import { fileApi, peopleLoader, picksLoader, uniqueChecker, useBlocksApi } from "../../src/api";
-import { CommentThread } from "../../src/CommentThread";
 import { Failed, FieldValue, flowOf, GONE, HiddenValue, holderText, Loading, UNSEEN, WithCase, type CaseDetail } from "../../src/cases";
 import type { BlockProps } from "../../src/registry";
 import { TakenSteps } from "../../src/Taken";
@@ -25,6 +24,7 @@ const MoreTimeForm = lazy(() => forms().then((m) => ({ default: m.MoreTimeForm }
 const AnswerForm = lazy(() => forms().then((m) => ({ default: m.AnswerForm })));
 const TimeLine = lazy(() => forms().then((m) => ({ default: m.TimeLine })));
 const MissedApproval = lazy(() => forms().then((m) => ({ default: m.MissedApproval })));
+const CommentThread = lazy(() => forms().then((m) => ({ default: m.CommentThread })));
 const WaitsAfter = lazy(() => forms().then((m) => ({ default: m.WaitsAfter })));
 
 type Decision = CaseDetail["history"][number];
@@ -606,7 +606,11 @@ export function CaseTasks({ props, ui, page }: BlockProps) {
                               )}
                             </Suspense>
                             {/* above the form: its Submit stays the panel's last button */}
-                            {t.kind !== "missing_approval" && <CommentThread code={c.code} taskId={t.id} title="Task comments" />}
+                            {t.kind !== "missing_approval" && (
+                              <Suspense fallback={<Loading />}>
+                                <CommentThread code={c.code} taskId={t.id} title="Task comments" />
+                              </Suspense>
+                            )}
                             {t.kind === "missing_approval" ? (
                               <Suspense fallback={<Loading />}>
                                 <MissedApproval id={t.id}>
