@@ -1,6 +1,6 @@
 import { Button, Center, Paper, PasswordInput, Stack, Text, TextInput, Title } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { TONE_COLORS } from "./theme";
 
 /** The centred card each sign-in step sits in, in the client app and the owner console (#22). */
@@ -39,6 +39,32 @@ export function AuthCard({
         </Stack>
       </Paper>
     </Center>
+  );
+}
+
+let muted = false; // while SignedInElsewhere shows
+
+/** What replaces the page once someone else signed in on this browser in another tab (issue 688). The link loads the
+ * app afresh, as them; notifications may name the first person's data, so open ones go and a save that finishes late shows none. */
+export function SignedInElsewhere({ href, action }: { href: string; action: string }) {
+  useEffect(() => {
+    muted = true;
+    notifications.clean();
+    return () => {
+      muted = false;
+    };
+  }, []);
+  return (
+    <div role="alert">
+      <AuthCard
+        title="Someone else signed in"
+        description="Another person or workspace signed in on this browser in another tab, so this tab has stopped."
+      >
+        <Button component="a" href={href} fullWidth>
+          {action}
+        </Button>
+      </AuthCard>
+    </div>
   );
 }
 
@@ -96,10 +122,12 @@ const DISMISS = { "aria-label": "Dismiss" };
 
 /** An error the person can act on, as a Mantine notification (inside ZmProvider). */
 export function notifyError(message: string) {
+  if (muted) return;
   notifications.show({ color: TONE_COLORS.error, title: "Couldn't continue", message, closeButtonProps: DISMISS });
 }
 
 /** News that isn't a failure, e.g. "nothing to publish", as a Mantine notification. */
 export function notifyInfo(title: string, message: string) {
+  if (muted) return;
   notifications.show({ color: TONE_COLORS.neutral, title, message, closeButtonProps: DISMISS });
 }

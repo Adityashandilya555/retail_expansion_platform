@@ -3,15 +3,15 @@
 import { ActionIcon, Alert, Anchor, Box, Button, Center, Group, Indicator, Loader, Menu, Popover, Stack, Switch, Text, Title } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { BlocksApi, PageRenderer, casePageFor, caseQuery, tasksQuery } from "@zm/blocks";
-import { AppFrame, ZmProvider, iconFor, setLocale } from "@zm/ui";
+import { AppFrame, SignedInElsewhere, ZmProvider, iconFor, setLocale } from "@zm/ui";
 import { setCaseNouns } from "./nouns";
 import { Archive as ArchiveIcon, Bell, Bot, CalendarOff, CircleAlert, FilePen, Gauge, Layers, ListTree, LogOut, UsersRound, Users, Workflow as FlowIcon } from "lucide-react";
-import { lazy, Suspense, useEffect, useState, type ComponentType } from "react";
+import { lazy, Suspense, useEffect, useState, useSyncExternalStore, type ComponentType } from "react";
 import { Link, Navigate, Route, Routes, useLocation, useNavigate, useParams } from "react-router";
 import { Team } from "./Team";
 
 import { applyPreferences, savePreferences } from "./preferences";
-import { api, askPreview, brandLook, currentUser, forget, loadUi, previewAsked, signOut, type AppUi, type Me, type Workspace } from "./session";
+import { api, askPreview, brandLook, currentUser, forget, loadUi, previewAsked, signOut, tabStopped, watchStopped, type AppUi, type Me, type Workspace } from "./session";
 
 const PreviewBanner = lazy(() => import("./PreviewBanner"));
 const MissingDetailsPage = lazy(() => import("./MissingDetails")); // #424: a request asked of the user
@@ -227,7 +227,22 @@ function useFavicon(href: string | null | undefined) {
   }, [href]);
 }
 
+/** The app, until someone else signs in on this browser in another tab (#688): then nothing of this person's stays. */
 export function Shell({ workspace }: { workspace: Workspace | null }) {
+  const queries = useQueryClient();
+  const stopped = useSyncExternalStore(watchStopped, tabStopped);
+  useEffect(() => {
+    if (stopped) queries.clear();
+  }, [stopped, queries]);
+  if (!stopped) return <SignedInShell workspace={workspace} />;
+  return (
+    <ZmProvider>
+      <SignedInElsewhere href="/app" action="Open the app" />
+    </ZmProvider>
+  );
+}
+
+function SignedInShell({ workspace }: { workspace: Workspace | null }) {
   const navigate = useNavigate();
   const queries = useQueryClient();
   // the preview studio's look (S3-42): this preview's only, never saved

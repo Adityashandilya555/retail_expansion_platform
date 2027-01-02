@@ -1,5 +1,5 @@
 import { afterEach, expect, expectTypeOf, test, vi } from "vitest";
-import { createApiClient, type Problem } from "./index";
+import { createApiClient, tokenOwner, type Problem } from "./index";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -43,4 +43,15 @@ test("errors come back as problem+json, typed from the generated Problem", async
   expect(error).toEqual(problem);
   // checked by tsc: the generated `default` response types the error as exactly Problem
   expectTypeOf(error).toEqualTypeOf<Problem | undefined>();
+});
+
+test("tokenOwner tells people and clients apart, and a token that can't be read from both", () => {
+  // base64url without padding, as the API's JWT library writes it
+  const token = (claims: object) => `e30.${btoa(JSON.stringify(claims)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")}.sig`;
+  const bd = tokenOwner(token({ sub: "bd", client: "pilot", exp: 1, note: "?>~" }));
+  expect(bd).not.toBeNull();
+  expect(tokenOwner(token({ sub: "bd", client: "pilot", exp: 2 }))).toBe(bd);
+  expect(tokenOwner(token({ sub: "legal", client: "pilot" }))).not.toBe(bd);
+  expect(tokenOwner(token({ sub: "bd", client: "qsr" }))).not.toBe(bd);
+  for (const unreadable of ["", "t1", "a.b.c", token({}), token({ sub: 1 })]) expect(tokenOwner(unreadable)).toBeNull();
 });
