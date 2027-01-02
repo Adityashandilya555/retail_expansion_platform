@@ -6,27 +6,33 @@ none of this.
 
 ## How a session goes
 
-`next_steps` reads the saved draft and says where the setup is. `session.part` is the open part of
-the brief, `session.ask` what is left to ask in it. Nothing is kept anywhere else, so after a
-refresh, or in a new conversation, call it and go on from there: never start over, and never ask
-again what is settled.
+`next_steps` reads the saved draft and says where the setup is. Its `card` is that in short: the
+round, what is agreed, what the owner said and nobody agreed to yet, and what to ask now.
+`session.part` is the open part of the brief, `session.ask` what is left to ask in it. Nothing is
+kept anywhere else, so after a refresh, or in a new conversation, call it and go on from there:
+never start over, and never ask again what the card holds.
 
 For each part, in order:
 
 1. **Ask** everything in `session.ask` in one message, numbered, each with its `default`, so that
-   "yes" settles it. Put it in the client's words, and make the default fit what you know. Save
-   nothing yet: `session.ask` still has the questions after a refresh. Only a question of your own,
-   which it doesn't have, is recorded as `open`.
-2. **Read the answers back** in plain words: what will be built, which defaults were taken, and
+   "yes" settles it. Put it in the client's words, and make the default fit what you know. A
+   question of your own, which `session.ask` doesn't have, is recorded as `open`.
+2. **Note what they say at once**, before you reply: one `set_brief`, under each question's `id`, as
+   `open` with their own words as the `answer`. Half an answer too ("CFO above 10 lakh, for Mumbai
+   not sure"), and one to a part still to come ("later the CFO should see those"). Nothing is built
+   yet. A question with `said` was answered in part: say those words back and ask only for the rest.
+3. **Read the answers back** in plain words: what will be built, which defaults were taken, and
    anything that would be removed. Ask again only where an answer is unclear. Wait for a yes when
-   something would be removed or you had to guess; else go on.
-3. **Save one batch**: one `apply_batch` with the part's edits and one `set_brief`, each answer
+   something would be removed or you had to guess; else go on. Words that go against something
+   agreed are named with it ("Earlier you said Legal approves alone. Change it?"), and nothing
+   changes before a yes.
+4. **Save one batch**: one `apply_batch` with the part's edits and one `set_brief`, each answer
    under its question's `id`: `answered` or `default`, or `not_needed` where it isn't compulsory,
    with the owner's words and the draft paths it became in `refs`.
-4. Call `next_steps` again. The next part opens.
+5. Go on from the `next` question the save answers with, or call `next_steps`.
 
-What the owner has said already is an answer: hold their first message against every part, record
-what it settles, and ask only for the rest. When their words settle a part, go straight to the next
+What the owner has said already is an answer: hold their first message against every part, note
+what it says to each, and ask only for the rest. When their words settle a part, go straight to the next
 one, and say what you took from them. "Yes" takes every default you offered. "That's everything" or
 "build it" takes the defaults of all parts that are left: record them as `default`, and say which.
 

@@ -68,6 +68,7 @@ from zm_api.context import VAULT_POOL, ClientContext, OwnerCtx, PlatformRegistry
 from zm_api.drafts import OwnedClient
 from zm_api.errors import Conflict, NotFound, ServiceUnavailable
 from zm_api.sources import PlatformSources
+from zm_schema.card import card
 from zm_schema.models import FieldType, Unit
 from zm_schema.versioning import SchemaVersionError, upgrade
 
@@ -202,6 +203,26 @@ def _told(rows: list[Doc]) -> bool:
     return False
 
 
+CARD = "The setup's card, from the saved draft:\n"
+SAME_CARD = "The setup's card is as it was last given above."
+
+
+def _card_given(rows: list[Doc]) -> str | None:
+    """The last card the history holds: as `_told`, one given to a turn no reply answered isn't
+    sent again, and is no card the model has."""
+    given = last = None
+    for r in rows:
+        if not r["content"]:
+            continue
+        if _opens(r):
+            given = None
+        elif r["role"] == "system" and CARD in r["content"]:
+            given = r["content"].partition(CARD)[2]
+        elif r["role"] == "assistant" and given is not None:
+            last = given
+    return last
+
+
 def _state(
     doc: Doc,
     sha: str,
@@ -211,6 +232,7 @@ def _state(
     status: str | None = None,
     since: int = 0,
     cut: int = 0,
+    client: str = "",
 ) -> Doc:
     """The turn's system message: the conversation's mode, the draft as it is now, in brief
     (configuration only), and whether it changed since the model's last read. `template` names
@@ -222,7 +244,9 @@ def _state(
     only its id and summary (its payload can run to hundreds of KB, and every turn's state stays
     in the history); once the owner decided it (`status` no longer open), it says so instead. What
     the model read or was told counts from `since` on, where the history it is sent begins
-    (`_history`); when that leaves earlier turns out, each turn says so until a reply is stored."""
+    (`_history`); when that leaves earlier turns out, each turn says so until a reply is stored.
+    The setup's card (issue 689) comes with it, so the model never depends on what it remembers:
+    whole when it changed since it was last given, else by name."""
     o = tools.overview(doc)
     seen = rows[since:]
     read = _last_read(seen)
@@ -249,6 +273,8 @@ def _state(
     elif request is not None:
         told = cr_review.recall(request) if _told(seen) else cr_review.describe(request)
         said += f"\n\n{told}"
+    elif mode == "configure" and (now := card(current, client)) is not None:
+        said += f"\n\n{SAME_CARD if _card_given(seen) == now else CARD + now}"
     return {"role": "system", "content": said}
 
 
@@ -501,7 +527,7 @@ async def load(
     async with ctx.db.connect() as conn:
         doc, sha = await drafts.read(conn)
     since, cut = _history(rows)
-    state = _state(doc, sha, rows, mode, request, status, since, cut)
+    state = _state(doc, sha, rows, mode, request, status, since, cut, ctx.client.name)
     applying = request if status in cr_review.OPEN else None
     return Conversation(conversation_id, mode, rows, state, applying, since, cut)
 
