@@ -108,7 +108,7 @@ def test_a_change_is_tried_on_a_copy_and_then_released_as_it_was_tried(
     refused = post(w, "publish")
     assert (refused.status_code, refused.json()["code"]) == (409, "try_first")
 
-    started = post(w, "try", lists=False)
+    started = post(w, "try", lists=True)
     assert started.status_code == 202, started.text
     assert started.json()["trial"]["state"] == "making"
     assert post(w, "try", lists=False).status_code == 409  # one at a time

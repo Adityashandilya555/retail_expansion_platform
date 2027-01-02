@@ -24,6 +24,7 @@ from uuid import UUID
 from fastapi import Request
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from zm_api import (
@@ -40,7 +41,6 @@ from zm_api import (
 from zm_api import publish as publishing
 from zm_api.context import ClientContext, OwnerCtx, owner_router
 from zm_api.errors import ApiError, Conflict, NotFound
-from zm_api.operaton import OperatonError
 from zm_api.registry import get_client
 from zm_schema.versioning import upgrade
 
@@ -156,11 +156,10 @@ def _words(node: Any) -> Iterator[str]:
 def _reached(doc: Doc, flow: Doc) -> str:
     """The flow with everything of the document it names, however far: its forms, their fields, its
     sub-flows and rule tables. Two that read the same run the same."""
-    shared = {
-        part: held
-        for part in ("forms", "fields", "subflows", "rule_tables", "lists")
-        if isinstance(held := doc.get(part), Mapping)
+    shared: dict[str, Mapping[str, Any]] = {
+        part: doc.get(part) or {} for part in ("forms", "fields", "subflows", "rules")
     }
+    shared["lists"] = {item["key"]: item for item in doc.get("lists") or []}
     found: dict[str, Any] = {}
     left = [flow]
     while left:
@@ -212,15 +211,16 @@ async def refusals(
         live = await releases.active_release(conn)
         draft, _ = await drafts.read(conn)
     changed = changed_flows(upgrade(live.workflow), draft) if live else {}
-    copy = await _context(request, trial["copy_id"])
     out = []
     try:
+        copy = await _context(request, trial["copy_id"])
         async with copy.db.connect() as conn:
             for key, name in changed.items():
                 if not await ready.full_case(conn, copy, trial["tried_version"], key):
                     out.append(f"No case of {name} was started on the copy and run to its end")
-    except OperatonError:
-        return ["The copy's engine didn't answer, so its cases can't be seen now"]
+    except (ApiError, SQLAlchemyError, OSError):  # an urgent fix may go out all the same
+        log.exception("couldn't read a copy", extra={"client": ctx.client.slug})
+        return ["The copy didn't answer, so its cases can't be seen now"]
     return out
 
 
@@ -250,19 +250,19 @@ class Let(BaseModel):
 async def let(request: Request, ctx: ClientContext, sha: str | None, urgent: str | None) -> Let:
     """409 `try_first` for a live client's change that wasn't tried, unless there is a reason not
     to. The Publish is then of exactly this draft."""
-    asked = await needed(ctx)
     engine = request.app.state.platform.engine()
-    if not asked:
-        if ctx.client.stage != "rehearsal":
-            return Let(sha=sha)
+    if ctx.client.stage != "live":
         async with engine.connect() as conn:
             if await copy_of(conn, ctx.client.id) is None:
                 return Let(sha=sha)
+    elif not settings.try_before_release():
+        return Let(sha=sha)
+    # read before anything is decided: an edit that comes in from here on is another draft
     async with ctx.db.connect() as conn:
         _, now = await drafts.read(conn)
     if sha is not None and sha != now:
         raise Conflict(drafts.STALE)
-    if not asked:  # the copy: what is published on it is what was tried
+    if not await needed(ctx):  # nothing new; or the copy, where publishing is the try
         return Let(sha=now)
     async with engine.connect() as conn:
         trial = await _open(conn, ctx.client.id)
@@ -277,7 +277,8 @@ async def let(request: Request, ctx: ClientContext, sha: str | None, urgent: str
 async def after(
     platform: AsyncEngine, client_id: UUID, allowed: Let, version: int, by: UUID
 ) -> None:
-    """A Publish went through: on a copy, that is the try; on a live client, its release."""
+    """A Publish went through: on a copy, that is the try; on a live client, its release, which
+    has who tried it, or the reason, already (`publish`)."""
     who = "coalesce((select name from platform.owners where id = :by), 'An owner')"
     async with platform.begin() as conn:
         tried = await conn.execute(
@@ -292,14 +293,6 @@ async def after(
             return
         if allowed.tried_at is None and allowed.urgent is None:
             return
-        await conn.execute(
-            text(
-                "update platform.releases set tried_by = :t, tried_at = :at, urgent_reason = :u"
-                " where client_id = :c and version = :v"
-            ),
-            {"t": allowed.tried_by, "at": allowed.tried_at, "u": allowed.urgent, "c": client_id,
-             "v": version},
-        )  # fmt: skip
         if allowed.urgent is not None:
             await client_log.add(conn, client_id, "urgent", by, f"v{version}: {allowed.urgent}")
             return  # what is being tried goes on
@@ -462,6 +455,8 @@ async def _rows(source: ClientContext, copy: ClientContext, table: str) -> None:
     async with source.db.connect() as conn:
         found = await conn.execute(text(f"select to_jsonb(t)::text from app.{table} t"))
         rows = [{"r": row} for row in found.scalars()]
+    if table == "list_rows":  # the import a row came with isn't on the copy
+        rows = [{"r": json.dumps({**json.loads(r["r"]), "import_id": None})} for r in rows]
     async with copy.db.begin() as conn:
         await conn.execute(text(f"delete from app.{table}"))
         if rows:

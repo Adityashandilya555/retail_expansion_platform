@@ -49,6 +49,7 @@ import logging
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Annotated, Any
 from uuid import UUID
 
@@ -326,10 +327,13 @@ def _index_conflict_sql() -> str:
     # writing it, with that attempt's check (#531)
     return (
         "insert into platform.releases (client_id, version, deployment_id, published_by,"
-        " workflow_sha256, engine_check_skipped) values (:c, :v, :d, :by, :sha, :skipped)"
+        " workflow_sha256, engine_check_skipped, tried_by, tried_at, urgent_reason)"
+        " values (:c, :v, :d, :by, :sha, :skipped, :tried_by, :tried_at, :urgent)"
         " on conflict (client_id, version) do update set deployment_id = excluded.deployment_id,"
         " published_by = excluded.published_by, workflow_sha256 = excluded.workflow_sha256,"
         " engine_check_skipped = excluded.engine_check_skipped, checks_passed = '[]',"
+        " tried_by = excluded.tried_by, tried_at = excluded.tried_at,"
+        " urgent_reason = excluded.urgent_reason,"
         " published_at = now()"
         " where platform.releases.deployment_id <> excluded.deployment_id or :created"
     )
@@ -345,10 +349,13 @@ async def publish(
     *,
     changed: Mapping[str, release_change.Choice] | None = None,
     draft_sha256: str | None = None,
+    tried: tuple[str | None, datetime | None] = (None, None),
+    urgent: str | None = None,
 ) -> PublishResult:
     """`changed` and `draft_sha256` as in `PublishIn`. `pass_reason`: the command line's, which
     passes every check that stops a local stack's first Publish; a person passes them one by one in
-    the console (`zm_api.checks`)."""
+    the console (`zm_api.checks`). `tried`: who tried it on a copy and when, or `urgent`, why
+    nobody did (issue 748): in the release's record before the client has the release."""
     from zm_api import junk  # which imports this module
 
     slug = ctx.client.slug
@@ -451,6 +458,9 @@ async def publish(
                         "sha": row.sha256,
                         "skipped": skipped,
                         "created": created,
+                        "tried_by": tried[0],
+                        "tried_at": tried[1],
+                        "urgent": urgent,
                     },
                 )
                 await checks.log(log, ctx.client.id, row.version, "publish", checked)
@@ -651,6 +661,8 @@ async def publish_client(
         asked.without_sandbox,
         changed=asked.changed,
         draft_sha256=allowed.sha,  # what was tried, and nothing that came in since
+        tried=(allowed.tried_by, allowed.tried_at),
+        urgent=allowed.urgent,
     )
     await trials.after(platform, client_id, allowed, result.version, owner.owner_id)
     forget_overview(request)  # the dashboard shows the new release

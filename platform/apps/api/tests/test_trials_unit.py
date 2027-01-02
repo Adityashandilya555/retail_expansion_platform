@@ -42,6 +42,18 @@ def test_a_flow_changed_when_anything_it_reaches_did() -> None:
     label["fields"][field]["label"] = "Another label"
     assert flow["key"] in trials.changed_flows(live, label)
 
+    for part, held in (
+        ("rules", {"limits": {"rows": [1]}}),
+        ("lists", [{"key": "limits", "x": 1}]),
+    ):
+        uses, other = copy.deepcopy(live), copy.deepcopy(live)
+        for doc in (uses, other):
+            doc["flows"][0]["stages"][0]["tasks"][0]["reads"] = "limits"
+            doc[part] = copy.deepcopy(held)
+        assert trials.changed_flows(uses, other) == {}
+        (other[part]["limits"] if part == "rules" else other[part][0])["more"] = 2
+        assert flow["key"] in trials.changed_flows(uses, other), part
+
     more = copy.deepcopy(live)
     more["flows"].append({**copy.deepcopy(flow), "key": "second", "name": "Second"})
     assert trials.changed_flows(live, more) == {"second": "Second"}
@@ -132,9 +144,22 @@ def test_what_was_tried_whole_is_released_and_only_that(world: Any) -> None:
 
 def test_nothing_is_asked_where_nothing_changed_or_it_is_off(world: Any) -> None:
     world.unpublished = False
-    assert let(world, sha="x") == trials.Let(sha="x")
+    assert let(world) == trials.Let(sha="now")  # this draft and no later one
     world.unpublished, world.on = True, False
     assert let(world) == trials.Let(sha=None)
+
+
+def test_a_copy_that_is_away_doesnt_stop_an_urgent_fix(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def away(*_: Any) -> Any:
+        raise OSError("down")
+
+    world.trial = trial()
+    monkeypatch.setattr(trials, "_context", away)
+    with pytest.raises(Conflict, match="didn't answer"):
+        let(world)
+    assert let(world, urgent="Nobody can submit").urgent == "Nobody can submit"
 
 
 def test_what_the_console_hears() -> None:
