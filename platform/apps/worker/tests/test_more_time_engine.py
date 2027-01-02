@@ -2,6 +2,8 @@
 time, asked about, refused, held, and ended too early."""
 
 import asyncio
+import copy
+import json
 import uuid
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterator
@@ -11,6 +13,7 @@ from typing import Any
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
+import httpx
 import pytest
 
 from zm_api import (
@@ -26,10 +29,12 @@ from zm_api import (
 from zm_api import more_time_routes as routes
 from zm_api.errors import Conflict, Forbidden, NotFound, UnprocessableContent
 from zm_api.more_time import Answer, Ask
+from zm_compiler import compile
+from zm_schema import WorkflowV1
 from zm_worker import notify
 from zm_worker import working_days as wd
 
-from .test_hold_clock_engine import DAY, L1, World, _with_case, workflow
+from .test_hold_clock_engine import AUTH, DAY, L1, REST, World, _with_case, workflow
 from .test_working_days import doc
 from .test_working_days_engine import _at
 
@@ -307,7 +312,7 @@ def test_a_request_holds_the_ending_back_until_it_is_answered() -> None:
             and told(w, "more_time_asked") == [{str(p.meena), str(p.ravi)}]
         )
         waits = (await w.dues())["plain_breach/DURATION"]
-        assert abs(waits - max(ending, row.answer_by)) < SAME
+        assert abs(waits - max(ending, row.answer_by + more_time.ROUND)) < SAME
         assert abs((await w.dues())["plain"] - _at(t["due"])) < SAME  # the due date stands
         with pytest.raises(Conflict, match="already"):
             await more_time.give(w.ctx, p.meena, t["id"], Ask(False, days=3), WHY)
@@ -341,20 +346,25 @@ def test_no_answer_goes_up_once_and_then_the_step_ends() -> None:
         row, _ = await more_time.give(w.ctx, p.omar, t["id"], Ask(False, days=3), WHY)
         silent = "update app.deadline_extensions set answer_by = now() - interval '1 second'"
         assert (await more_time.follow(w.ctx))["time_asked_on"] == 0
-        w.vault.execute(f"{silent} where id = %s", [row.id])
+        # the last moment to answer goes by, and the engine's own clock with it
+        away = row.answer_by - datetime.now(UTC) + timedelta(seconds=1)
+        days_pass(w, away)
+        ending -= away
+        await asyncio.sleep(3)  # the worker comes round a little later
         assert (await more_time.follow(w.ctx))["time_asked_on"] == 1
         assert told(w, "more_time_asked")[1] == {str(p.admin)}  # Ravi was asked with Meena
         (rung, by) = w.vault.execute(
             "select rung, answer_by from app.deadline_extensions where id = %s", [row.id]
         ).fetchone()
-        assert rung == 2 and abs((await w.dues())["plain_breach/DURATION"] - max(ending, by)) < SAME
+        waits = (await w.dues())["plain_breach/DURATION"]
+        assert rung == 2 and abs(waits - max(ending, by + more_time.ROUND)) < SAME
         w.vault.execute(f"{silent} where id = %s", [row.id])
         await more_time.follow(w.ctx)
-        assert abs((await w.dues())["plain_breach/DURATION"] - ending) < SAME
+        if (left := ending - datetime.now(UTC)) > timedelta(0):
+            assert abs((await w.dues())["plain_breach/DURATION"] - ending) < SAME
+            days_pass(w, left)
         assert len(told(w, "more_time_asked")) == 2
         # the ending's time comes: it wins, and the asker is told
-        job = next(j for j in await w.jobs() if abs(_at(j["dueDate"]) - ending) < SAME)
-        await w.op.set_job_due(job["id"], datetime.now(UTC) - DAY)
         for _ in range(60):
             if await cases.status_of(w.ctx, w.case) == "closed":
                 break
@@ -678,9 +688,10 @@ def test_the_notices() -> None:
     run(flow(extend=LIMITS, plain=sla), check)
 
 
-def days_pass(w: World, days: int) -> None:
-    """Everything of the case so far lies `days` further back, and the clock reads the same."""
-    shift = {"n": timedelta(days=days), "c": w.case.id, "code": w.case.code}
+def days_pass(w: World, days: int | timedelta) -> None:
+    """Everything of the case so far lies so much further back, and the clock reads the same."""
+    time = days if isinstance(days, timedelta) else timedelta(days=days)
+    shift = {"n": time, "c": w.case.id, "code": w.case.code}
     of = (
         " where proc_inst_id_ in (select e.proc_inst_id_ from operaton.act_ru_execution e"
         " join operaton.act_ru_execution r on r.id_ = e.root_proc_inst_id_"
@@ -874,3 +885,122 @@ def test_nothing_tells_of_a_field_someone_may_not_see() -> None:
             assert e.task_name == ("Visit (Acme)" if item else "Visit")
 
     run(raw, check, shops_count="1")
+
+
+def test_a_lead_cant_refuse_what_only_someone_higher_up_can_give() -> None:
+    async def check(w: World, p: People) -> None:
+        t = await task(w, "plain")
+        row, _ = await more_time.give(w.ctx, p.omar, t["id"], Ask(False, days=12), WHY)
+        assert told(w, "more_time_asked") == [{str(p.ravi)}]
+        with pytest.raises(Forbidden, match="higher up"):
+            await more_time.answer(w.ctx, p.meena, row.id, Answer(False, note="no"))
+        no = await more_time.answer(w.ctx, p.ravi, row.id, Answer(False, note="no"))
+        assert no.state == "refused"
+
+    run(flow(extend=LIMITS), check)
+
+
+def test_the_placeholder_of_a_step_that_just_opened_is_never_used() -> None:
+    sla = {
+        "due": "P2D",
+        "count": "working",
+        "on_breach": {"after": "PT0S", "from": "due", "do": "close_case"},
+    }
+
+    async def check(w: World, p: People) -> None:
+        t, was = await task(w, "worked"), await w.dues()
+        far = datetime.now(UTC) + 3650 * DAY  # as the engine opens it, before the worker's pass
+        await w.op.set_task_due(t["id"], far)
+        job = next(j for j in await w.jobs() if abs(_at(j["dueDate"]) - was["worked"]) < SAME)
+        await w.op.set_job_due(job["id"], far)
+        seen = await routes.get_more_time(w.ctx, p.meena, t["id"])
+        assert abs(seen.due - was["worked"]) < SAME and abs(seen.ending - was["worked"]) < SAME
+        row, _ = await more_time.give(w.ctx, p.meena, t["id"], Ask(False, days=20), WHY)
+        assert abs(row.first_due - was["worked"]) < SAME
+        now = await w.dues()
+        assert abs(now["worked"] - row.new_due) < SAME
+        assert abs(now["worked_breach/DURATION"] - row.new_due) < SAME
+
+    run(flow(worked=sla), check)
+
+
+def test_an_ending_a_new_release_adds_is_never_before_the_agreed_date() -> None:
+    ends_it = {"after": "P2D", "from": "created", "do": "close_case"}
+    later = flow(plain={"due": "P1D", "on_breach": ends_it})
+
+    async def check(w: World, p: People) -> None:
+        t = await task(w, "plain")
+        row, _ = await more_time.give(w.ctx, p.meena, t["id"], Ask(False, days=9), WHY)
+        assert not any("plain_breach" in k for k in await w.dues())
+        slug, version = w.ctx.client.slug, w.case.release_version + 1
+        built = compile(WorkflowV1.model_validate(copy.deepcopy(later)), slug)
+        files = {n: (n, xml, "application/xml") for n, xml in built.bpmn.items()}
+        async with httpx.AsyncClient(base_url=REST, auth=AUTH, timeout=30) as rest:
+            made = await rest.post(
+                "/deployment/create", data={"deployment-name": slug}, files=files
+            )
+            assert made.status_code == 200, made.text
+            deployed = made.json()
+            try:
+                w.vault.execute(
+                    "insert into app.releases (version, deployment_id, workflow, forms, ui,"
+                    " routing_vars, process_keys, sha256)"
+                    " values (%s, %s, %s, '{}', '{}', '{}', '{}', 'x')",
+                    [version, deployed["id"], json.dumps(later)],
+                )
+                now_on = {
+                    d["key"]: d["id"] for d in deployed["deployedProcessDefinitions"].values()
+                }
+                for i in await w.op.find_instances({"businessKey": w.case.code}):
+                    target = now_on[i["definitionId"].split(":")[0]]
+                    plan = await w.op.generate_migration(i["definitionId"], target)
+                    await rest.post(
+                        "/migration/execute",
+                        json={"migrationPlan": plan, "processInstanceIds": [i["id"]]},
+                    )
+                w.vault.execute(
+                    "update app.cases set release_version = %s where id = %s", [version, w.case.id]
+                )
+                moved = (await w.dues())["plain_breach/DURATION"]
+                assert moved < row.new_due - DAY  # where the new release alone puts it
+                await more_time.follow(w.ctx)
+                dues = await w.dues()
+                assert abs(dues["plain_breach/DURATION"] - row.new_due) < SAME
+                assert abs(dues["plain"] - row.new_due) < SAME
+            finally:
+                w.vault.execute(
+                    "update app.cases set release_version = %s where id = %s",
+                    [w.case.release_version, w.case.id],
+                )
+                w.vault.execute("delete from app.releases where version = %s", [version])
+                await rest.delete(f"/deployment/{deployed['id']}", params={"cascade": "true"})
+
+    run(flow(plain={"due": "P1D"}), check)
+
+
+def test_a_long_list_of_requests_is_read_in_one_go() -> None:
+    """Everybody's menu counts them: the engine is asked as often for five as for one."""
+
+    async def check(w: World, p: People) -> None:
+        async def calls() -> tuple[int, int]:
+            seen, every = 0, type(w.op).__getattr__
+
+            def counted(self: Any, name: str) -> Any:
+                nonlocal seen
+                seen += 1
+                return every(self, name)
+
+            with pytest.MonkeyPatch.context() as patch:
+                patch.setattr(type(w.op), "__getattr__", counted)
+                found = await my_attention._requests(w.ctx, p.meena, [])
+            return len(found), seen
+
+        await more_time.give(w.ctx, p.omar, (await task(w, "plain"))["id"], Ask(False, days=3), WHY)
+        one = await calls()
+        await more_time.give(
+            w.ctx, p.omar, (await task(w, "worked"))["id"], Ask(False, days=12), WHY
+        )
+        two = await calls()
+        assert (one[0], two[0]) == (1, 2) and two[1] == one[1]
+
+    run(flow(), check)

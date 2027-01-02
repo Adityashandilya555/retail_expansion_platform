@@ -14,15 +14,16 @@ from uuid import UUID
 
 from sqlalchemy import text
 
-from zm_api import deadlines, more_time, tasks, team, workdays
+from zm_api import cases, deadlines, more_time, reassign, scope, tasks, team, workdays
 from zm_api.context import ClientContext
-from zm_api.errors import NotFound
 from zm_api.more_time import Extension
 
 Kind = Literal["decide", "ending", "late", "not_taken", "asked"]
 ORDER: tuple[Kind, ...] = ("decide", "ending", "late", "not_taken", "asked")
 NEAR = timedelta(days=1)
 """An ending this near is worth saying."""
+MOST = 200
+"""As many as one person is shown, the most pressing first."""
 UNTAKEN = "P1D"
 """A working day, as for a step given to several people (`zm_worker.untaken`)."""
 
@@ -42,41 +43,70 @@ class Item:
 
 async def items(ctx: ClientContext, user_id: UUID, now: datetime | None = None) -> list[Item]:
     now = now or datetime.now(UTC)
-    found = await _requests(ctx, user_id) + await _steps(ctx, user_id, now)
-    return sorted(found, key=lambda i: (ORDER.index(i.kind), i.ending or i.task.due or now))
+    mine = await tasks.list_tasks(ctx, user_id, "mine")
+    found = await _requests(ctx, user_id, mine) + await _steps(ctx, user_id, mine, now)
+    found.sort(key=lambda i: (ORDER.index(i.kind), i.ending or i.task.due or now))
+    return found[:MOST]
 
 
-async def _requests(ctx: ClientContext, user_id: UUID) -> list[Item]:
+async def _requests(ctx: ClientContext, user_id: UUID, mine: list[tasks.TaskItem]) -> list[Item]:
+    """In as many reads for a hundred requests as for one: everybody's menu counts them."""
     async with ctx.db.connect() as conn:
         rows = [
             x
             for x in await more_time.open_rows(conn)
             if x.state == "asked" and (user_id in x.told or x.asked_by == user_id)
-        ]
+        ][:MOST]
+        if not rows:
+            return []
         names = await more_time.names(conn, {x.asked_by for x in rows})
+        person, me = await more_time.who_is(conn, user_id)
+    ids = sorted({t for x in rows for t in x.task_ids})
+    raw = {t["id"]: t for t in await ctx.operaton.all_tasks({"taskIdIn": ids})}
+    found = {i.id: (i, c) for i, c, _ in await tasks._items(ctx, list(raw.values()), None)}
+    async with ctx.db.connect() as conn:
+        workflows = await tasks._workflows(conn, [c.release_version for _, c in found.values()])
+        holders = {u for t in raw.values() if (u := reassign._uuid(t.get("assignee")))}
+        levels: dict[UUID, dict[str, int]] = {u: {} for u in holders}
+        for r in await conn.execute(
+            text("select user_id, department, level from app.memberships where user_id = any(:u)"),
+            {"u": sorted(holders)},
+        ):
+            levels[r.user_id][r.department] = r.level
+        sees = await scope.viewer(conn, user_id, person.levels, {t.case_code for t in mine})
     out = []
     for x in rows:
-        try:
-            seen = await more_time.look_any(ctx, user_id, x.task_ids)
-        except NotFound:  # it ended, or they don't see the case any more
+        open_ = [raw[t] for t in x.task_ids if t in found]
+        if not open_:  # it ended
             continue
-        if await more_time.may_answer(seen):
-            kind: Kind = "decide"
-        elif x.asked_by == user_id:
-            kind = "asked"
+        item, case = found[open_[0]["id"]]
+        workflow, holder = workflows[case.release_version], reassign._uuid(open_[0].get("assignee"))
+        stage = tasks.stage_of(workflow, open_[0]["taskDefinitionKey"]) or {}
+        # as `team.in_scope`: a step that is open has reached its department
+        near = sees.admits(case.code) or stage.get("department") in sees.departments
+        if not near and not await cases.visible(ctx, user_id, case, person.levels):
+            continue
+        steps = more_time.ladder_of(
+            ctx, workflow, case, open_, bool(open_[0].get("suspended")), levels.get(holder, {})
+        )
+        if x.asked_by == user_id:
+            kind: Kind = "asked"
+        elif await more_time.decides(steps, me, x):
+            kind = "decide"
         else:
             continue
-        mine = user_id in seen.step.holders
-        item = seen.item
-        if tasks.for_each_field(seen.workflow, seen.step.key) in seen.hidden:
+        hidden = tasks.hidden_fields(workflow, me.levels)
+        if tasks.for_each_field(workflow, steps.step.key) in hidden:
             item = replace(item, item=None)
-        out.append(Item(kind, item, mine, request=x, asker=names.get(x.asked_by)))
+        own = user_id in steps.step.holders
+        out.append(Item(kind, item, own, request=x, asker=names.get(x.asked_by)))
     return out
 
 
-async def _steps(ctx: ClientContext, user_id: UUID, now: datetime) -> list[Item]:
-    mine = [t for t in await tasks.list_tasks(ctx, user_id, "mine") if t.kind == "step"]
-    found = {t.id: t for t in mine}
+async def _steps(
+    ctx: ClientContext, user_id: UUID, mine: list[tasks.TaskItem], now: datetime
+) -> list[Item]:
+    found = {t.id: t for t in mine if t.kind == "step"}
     if (led := await team.find(ctx, user_id)) is not None:
         for s in await team.in_scope(ctx, led.me, led.steps):
             if s.may or s.takes:

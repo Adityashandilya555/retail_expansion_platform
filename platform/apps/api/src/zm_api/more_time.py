@@ -30,6 +30,7 @@ from contextlib import asynccontextmanager
 from copy import copy
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
+from types import MappingProxyType
 from typing import Any, Literal
 from uuid import UUID
 
@@ -57,6 +58,9 @@ FURTHEST = timedelta(days=730)
 ON_A_DATE = "This step is due on the date “{}”. Correct that date instead"
 NO_DUE = "This step has no due date, so there is nothing to extend"
 ENDED = "This step has ended already"
+ROUND = timedelta(hours=1)
+"""How long after `answer_by` the ending still waits: the worker sends the request on, or lets the
+ending go, on its next pass, a minute or so later."""
 SECRET_DATE = "This step's deadline is a date on the case. That date is corrected instead"
 CHANGED = "This step changed just now. Look at it again"
 
@@ -317,7 +321,8 @@ class Step:
                         own = moment(self.sla, x, time_of(job["createTime"]), due_, self.cal)
                         at = max(at, own) if own is not None else at
                 if at is not None and self.asked.waits and self.asked.answer_by is not None:
-                    at = max(at, self.later(self.asked.answer_by, self.asked.rung_at))
+                    until = self.later(self.asked.answer_by, self.asked.rung_at)
+                    at = max(at, until + ROUND)
             if at is not None:
                 out[job_id] = at
         return out
@@ -760,6 +765,21 @@ async def ladder(ctx: ClientContext, workflow: Mapping[str, Any], step: Step) ->
     return Ladder(ctx, workflow, step, rungs_of(workflow, step), levels, step.holders)
 
 
+def ladder_of(
+    ctx: ClientContext,
+    workflow: Mapping[str, Any],
+    case: tasks.Case,
+    open_: list[Json],
+    on_hold: bool,
+    levels: Mapping[str, int] = MappingProxyType({}),
+) -> Ladder:
+    """`ladder` for the lists: of a step whose dates aren't asked for, so nothing is read. `levels`:
+    its holder's."""
+    now, cals = datetime.now(UTC), Calendars(ctx)
+    step = Step(case, open_, {}, None, None, WorkCalendar(), cals, now, on_hold=on_hold)
+    return Ladder(ctx, workflow, step, rungs_of(workflow, step), levels, step.holders)
+
+
 async def offered(
     ctx: ClientContext,
     case: tasks.Case,
@@ -775,11 +795,7 @@ async def offered(
         if line.due is None:
             continue
         task = {"id": line.id, "taskDefinitionKey": line.key, "assignee": line.holder.user_id}
-        cals = Calendars(ctx)
-        step = Step(
-            case, [task], {}, None, None, WorkCalendar(), cals, datetime.now(UTC), on_hold=on_hold
-        )
-        steps = Ladder(ctx, workflow, step, rungs_of(workflow, step), {}, step.holders)
+        steps = ladder_of(ctx, workflow, case, [task], on_hold)
         # who may reassign the step (no name on the rung) may act on it, and is offered it already
         if any([await steps.on(r, who) for r in steps.rungs if r["who"] is not None]):
             out.add(line.id)
@@ -1119,10 +1135,13 @@ class Answer:
 
 async def may_answer(seen: Open) -> bool:
     """Whether the person may answer the step's open request."""
-    asked = seen.step.asked
-    if asked is None or asked.asked_by == seen.me.id or seen.me.id in seen.ladder.barred:
+    return seen.step.asked is not None and await decides(seen.ladder, seen.me, seen.step.asked)
+
+
+async def decides(steps: Ladder, me: Who, asked: Extension) -> bool:
+    if asked.asked_by == me.id or me.id in steps.barred:
         return False
-    return bool(seen.rungs) or (seen.me.admin and asked.rung >= len(seen.ladder.rungs))
+    return bool(await steps.of(me)) or (me.admin and asked.rung >= len(steps.rungs))
 
 
 async def answer(ctx: ClientContext, user_id: UUID, row: UUID, said: Answer) -> Extension:
@@ -1153,6 +1172,10 @@ async def answer(ctx: ClientContext, user_id: UUID, row: UUID, said: Answer) -> 
         if not said.note:
             why = "Say why"
             raise UnprocessableContent(why, errors=[FieldError(path="/note", message=why)])
+        last = seen.me.admin and asked.rung >= len(seen.ladder.rungs)
+        wanted = seen.step.used + asked.days
+        if not last and not any(seen.ladder.covers(i, wanted) for i in seen.rungs):
+            raise Forbidden("So many days are for someone higher up to refuse. Give fewer instead")
         return await _refuse(ctx, seen, asked, user_id, said.note)
     fits = seen.due is not None and asked.new_due > max(seen.step.now, seen.due)
     ask = said.ask or Ask(

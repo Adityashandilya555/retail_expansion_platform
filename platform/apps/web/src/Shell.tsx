@@ -126,6 +126,8 @@ function CaseRoute({ ui }: { ui: AppUi }) {
 }
 
 const BELL_POLL_MS = 60_000;
+/** The bell says what is new within a minute; this only keeps the count right. */
+const ATTENTION_POLL_MS = 5 * 60_000;
 
 /** The bell (S3-33): the unread count, polled every minute; opened, the last 50 with a link each,
  * "Mark all read" and the switch for notification mail. Preview sessions have none. */
@@ -254,7 +256,7 @@ export function Shell({ workspace }: { workspace: Workspace | null }) {
       return data;
     },
     enabled: Boolean(ui.data && me.data && !me.data.preview), // nothing runs before the first publish
-    refetchInterval: BELL_POLL_MS,
+    refetchInterval: ATTENTION_POLL_MS,
   });
   const due = waiting.data?.filter((i) => i.kind !== "asked").length;
   const path = useParams()["*"] ?? "";
