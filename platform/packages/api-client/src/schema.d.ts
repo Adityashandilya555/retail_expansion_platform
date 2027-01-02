@@ -4873,7 +4873,7 @@ export interface paths {
         put?: never;
         /**
          * Resume Client
-         * @description Access back on for a revoked client, exactly as it was.
+         * @description The worker moves every date by the length of the pause, then turns access back on.
          */
         post: operations["resume_client_owner_clients__client_id__resume_post"];
         delete?: never;
@@ -4893,9 +4893,9 @@ export interface paths {
         put?: never;
         /**
          * Revoke Client
-         * @description Access off, data kept: nobody signs in, open sessions and assistant tokens are refused, the
-         *     worker's jobs (reminders, notifications, connectors) skip it. Its vault and engine keep
-         *     running and keep everything; `resume` turns it back on as it was.
+         * @description Pause: nobody signs in, open sessions and assistant tokens are refused, the worker's jobs
+         *     (reminders, notifications, connectors) skip it. The worker then holds every running case
+         *     (`zm_worker.client_pauses`, issue 732), so no deadline passes; `resume` lets them go on.
          */
         post: operations["revoke_client_owner_clients__client_id__revoke_post"];
         delete?: never;
@@ -6921,6 +6921,7 @@ export interface components {
             last_release: number | null;
             /** Name */
             name: string;
+            pause?: components["schemas"]["PauseOut"] | null;
             /** Releases */
             releases: components["schemas"]["ReleaseOut"][];
             /** Slug */
@@ -10660,6 +10661,33 @@ export interface components {
             target: string | null;
             /** Total */
             total: number;
+        };
+        /** PauseIn */
+        PauseIn: {
+            /** Reason */
+            reason: string;
+        };
+        /**
+         * PauseOut
+         * @description A paused client (issue 732), and how far the worker is with holding its cases, or, once
+         *     `resume_at` is set, with letting them go on.
+         */
+        PauseOut: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /** Done */
+            done: number;
+            /** Error */
+            error: string | null;
+            /** Reason */
+            reason: string;
+            /** Resume At */
+            resume_at: string | null;
+            /** Total */
+            total: number | null;
         };
         /** PeopleOut */
         PeopleOut: {
@@ -22144,7 +22172,7 @@ export interface operations {
         requestBody?: never;
         responses: {
             /** @description Successful Response */
-            200: {
+            202: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -22172,7 +22200,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PauseIn"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

@@ -3605,6 +3605,16 @@
             "title": "Name",
             "type": "string"
           },
+          "pause": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PauseOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "releases": {
             "items": {
               "$ref": "#/components/schemas/ReleaseOut"
@@ -12480,6 +12490,83 @@
           "created_at"
         ],
         "title": "PastImport",
+        "type": "object"
+      },
+      "PauseIn": {
+        "properties": {
+          "reason": {
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "title": "PauseIn",
+        "type": "object"
+      },
+      "PauseOut": {
+        "description": "A paused client (issue 732), and how far the worker is with holding its cases, or, once\n`resume_at` is set, with letting them go on.",
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "done": {
+            "title": "Done",
+            "type": "integer"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "resume_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resume At"
+          },
+          "total": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total"
+          }
+        },
+        "required": [
+          "reason",
+          "at",
+          "resume_at",
+          "total",
+          "done",
+          "error"
+        ],
+        "title": "PauseOut",
         "type": "object"
       },
       "PeopleOut": {
@@ -32783,7 +32870,7 @@
     },
     "/owner/clients/{client_id}/resume": {
       "post": {
-        "description": "Access back on for a revoked client, exactly as it was.",
+        "description": "The worker moves every date by the length of the pause, then turns access back on.",
         "operationId": "resume_client_owner_clients__client_id__resume_post",
         "parameters": [
           {
@@ -32798,7 +32885,7 @@
           }
         ],
         "responses": {
-          "200": {
+          "202": {
             "content": {
               "application/json": {
                 "schema": {
@@ -32827,7 +32914,7 @@
     },
     "/owner/clients/{client_id}/revoke": {
       "post": {
-        "description": "Access off, data kept: nobody signs in, open sessions and assistant tokens are refused, the\nworker's jobs (reminders, notifications, connectors) skip it. Its vault and engine keep\nrunning and keep everything; `resume` turns it back on as it was.",
+        "description": "Pause: nobody signs in, open sessions and assistant tokens are refused, the worker's jobs\n(reminders, notifications, connectors) skip it. The worker then holds every running case\n(`zm_worker.client_pauses`, issue 732), so no deadline passes; `resume` lets them go on.",
         "operationId": "revoke_client_owner_clients__client_id__revoke_post",
         "parameters": [
           {
@@ -32841,6 +32928,16 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PauseIn"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "content": {

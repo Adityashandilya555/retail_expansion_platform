@@ -171,14 +171,24 @@ async def _record(
     reason: str | None,
     user_id: UUID | None,
     clock: str | None = None,
+    owner: bool = False,
+    since: datetime | None = None,
 ) -> None:
     # when it is written, not when the transaction began: that may have waited for the case's lock
     await conn.execute(
         text(
-            "insert into app.case_controls (case_id, action, reason, by_user, clock, at)"
-            " values (:c, :a, :r, :u, :k, clock_timestamp())"
+            "insert into app.case_controls (case_id, action, reason, by_user, clock, by_kind, at)"
+            " values (:c, :a, :r, :u, :k, :b, coalesce(:s, clock_timestamp()))"
         ),
-        {"c": case.id, "a": action, "r": reason, "u": user_id, "k": clock},
+        {
+            "c": case.id,
+            "a": action,
+            "r": reason,
+            "u": user_id,
+            "k": clock,
+            "b": "owner" if owner else "client",
+            "s": since,
+        },
     )
 
 
@@ -453,22 +463,73 @@ async def _withdraw(
     return ControlOut(code=case.code, status="withdrawn")
 
 
+async def _recorded(conn: AsyncConnection, case: tasks.Case) -> bool:
+    """The case's hold is written down; not so when the process died right after suspending it. A
+    held case that changed flow is still on hold (`dropped`)."""
+    last = await conn.execute(
+        text(
+            "select action from app.case_controls where case_id = :c"
+            " and action in ('hold', 'resume', 'withdraw', 'close')"
+            " order by at desc, id desc limit 1"
+        ),
+        {"c": case.id},
+    )
+    return last.scalar_one_or_none() == "hold"
+
+
+async def _stopped_at(conn: AsyncConnection, case: tasks.Case) -> datetime | None:
+    """When a hold that was never written down stopped the case, as the engine remembers it:
+    `suspend_case` sets the flag first, and so does each retry. None when that hold was undone.
+    Never before the last resume, which the database's clock dated: the hold came after it."""
+    first = await conn.execute(
+        text(
+            "with d as (select long_, time_ from operaton.act_hi_detail"
+            " where proc_inst_id_ = :i and name_ = :n)"
+            " select case when min(time_) is not null then greatest(min(time_) at time zone 'UTC',"
+            " (select max(at) + interval '1 microsecond' from app.case_controls"
+            " where case_id = :c and action = 'resume')) end from d where long_ = 1"
+            " and time_ > coalesce((select max(time_) from d where long_ = 0), '-infinity')"
+        ),
+        {"i": case.process_instance_id, "n": ON_HOLD, "c": case.id},
+    )
+    return first.scalar_one()
+
+
 async def hold_case(
-    ctx: ClientContext, case: tasks.Case, reason: str | None, by: UUID | None
+    ctx: ClientContext,
+    case: tasks.Case,
+    reason: str | None,
+    by: UUID | None,
+    *,
+    owner: bool = False,
 ) -> ControlOut:
     """Pause the case, without a permission check (`by` None: the system). 409 when it is already
-    on hold or has ended."""
+    on hold or has ended. A hold cut short before it was recorded is finished. `owner`: the whole
+    client is paused (issue 732), so a case in its cleanup is held too, the clock always stops, and
+    a hold that lets its clock run gets this one on top."""
     held = False
     try:
         async with _alone(ctx, case.code) as conn:
             instances = await _running(ctx, case)
-            await _not_closing(ctx, case)
-            if instances[0].get("suspended"):
+            if not owner:
+                await _not_closing(ctx, case)
+            recorded = await _recorded(conn, case)
+            on_hold = bool(instances[0].get("suspended")) and recorded
+            stopped = await _paused(conn, case)
+            if on_hold and not (owner and stopped is None):
                 raise Conflict("The case is already on hold")
-            clock = hold_clock(await _workflow(conn, case), case.flow)
-            await suspend_case(ctx.operaton, case.code, case.process_instance_id, instances)
-            held = True
-            await _record(conn, case, "hold", reason, by, clock)
+            if not on_hold and stopped is not None and stopped.dues is not None:
+                # its resume was cut short: a new hold would lose the dates that one kept
+                raise Conflict("The case is being resumed: try again in a minute")
+            if recorded and not on_hold:  # it runs: see `resume_case`
+                await _record(conn, case, "resume", None, None, owner=owner)
+            clock = "pause" if owner else hold_clock(await _workflow(conn, case), case.flow)
+            cut = not recorded and any(i.get("suspended") for i in instances)
+            since = await _stopped_at(conn, case) if cut else None  # before the flag is set again
+            if not on_hold:
+                await suspend_case(ctx.operaton, case.code, case.process_instance_id, instances)
+                held = not cut  # that one stood still already: the next try finishes it
+            await _record(conn, case, "hold", reason, by, clock, owner, since)
     except BaseException:  # nothing would say since when it is held
         if held:
             found = [{**i, "suspended": True} for i in await _running(ctx, case)]
@@ -490,7 +551,12 @@ async def resume(ctx: ClientContext, user_id: UUID, code: str, body: HoldIn) -> 
 
 
 async def resume_case(
-    ctx: ClientContext, case: tasks.Case, reason: str | None, by: UUID | None
+    ctx: ClientContext,
+    case: tasks.Case,
+    reason: str | None,
+    by: UUID | None,
+    *,
+    owner: bool = False,
 ) -> ControlOut:
     """Go on with a held case, without a permission check. 409 when it isn't on hold or has
     ended. Deadlines first, unless the hold let the clock run; see the module. Whatever fails puts
@@ -509,7 +575,11 @@ async def resume_case(
         hold = await _paused(conn, case)
         began = hold is not None and hold.dues is not None  # maybe a resume that was cut short
         if not instances[0].get("suspended") and not began:
-            raise Conflict("The case isn't on hold")
+            if not await _recorded(conn, case):
+                raise Conflict("The case isn't on hold")
+            # it runs, unrecorded: its hold was undone just as it was saved, or it let the clock run
+            # and the process died on its resume (issue 732). No date has to move
+            hold = None
         if hold is not None:
             await move_timers(ctx.operaton, instances, hold.held, _kept(hold), extended)
             await more_time.settle(here, case)  # issue 720: before any of them may fire
@@ -518,7 +588,7 @@ async def resume_case(
             if hold is not None:
                 await _move_tasks(ctx, conn, case, hold, extended)
             await more_time.settle(here, case)  # the due dates: a suspended task takes none
-            await _record(conn, case, "resume", reason, by)
+            await _record(conn, case, "resume", reason, by, owner=owner)
         except BaseException:
             active = [{**i, "suspended": False} for i in instances]
             await suspend_case(ctx.operaton, case.code, case.process_instance_id, active)

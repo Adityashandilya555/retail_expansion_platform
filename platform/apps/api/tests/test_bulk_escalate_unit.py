@@ -97,7 +97,7 @@ class FakeDb:
                 if "select workflow from app.releases" in sql:
                     return SimpleNamespace(scalar_one=workflow)
                 if "from app.case_controls" in sql:  # held before issue 521 recorded why
-                    return SimpleNamespace(all=lambda: [])
+                    return SimpleNamespace(all=lambda: [], scalar_one_or_none=lambda: None)
                 raise AssertionError(sql)
 
         yield Conn()
@@ -761,7 +761,15 @@ def test_a_bulk_hold_of_five_cases_suspends_every_main_and_stage_instance(
     assert len(rows) == 5 and all("app.case_controls" in sql for sql, _ in ctx.db.writes)
     assert rows == sorted(
         (
-            {"c": c.id, "a": "hold", "r": "City launch freeze", "u": ASHA, "k": "pause"}
+            {
+                "c": c.id,
+                "a": "hold",
+                "r": "City launch freeze",
+                "u": ASHA,
+                "k": "pause",
+                "b": "client",
+                "s": None,
+            }
             for c in five
         ),
         key=lambda r: str(r["c"]),

@@ -58,7 +58,7 @@ export const CLIENT_STATUS: Record<ClientOut["status"], [StatusTone, string]> = 
   ready: ["done", "Ready"],
   failed: ["closed", "Failed"],
   suspended: ["closed", "Suspended"],
-  revoked: ["warning", "Revoked"],
+  revoked: ["warning", "Paused"],
   deleting: ["closed", "Deleting"],
 };
 /** #358: shown only before the client is live. */
@@ -496,10 +496,10 @@ export function ClientPage() {
   const client = useQuery({
     queryKey: ["client", id],
     queryFn: () => must(api.GET("/owner/clients/{client_id}", { params: { path: { client_id: id } } })),
-    // provisioning, deleting and releasing (#363) move on their own; publish and the lifecycle buttons refetch it
+    // provisioning, deleting, releasing (#363), pausing and resuming (#732) move on their own; publish and the lifecycle buttons refetch it
     refetchInterval: (q) => {
       const c = q.state.data;
-      return c && (c.status === "ready" || c.status === "revoked") && c.stage !== "releasing" ? false : 5000;
+      return c?.status === "ready" && c.stage !== "releasing" ? false : 5000;
     },
   });
   const [confirming, setConfirming] = useState(false);
