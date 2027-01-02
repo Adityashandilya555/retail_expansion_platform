@@ -172,18 +172,22 @@ def _unpublished(
 # --- the rehearsal --------------------------------------------------------------------------------
 
 
-async def full_case(conn: AsyncConnection, ctx: ClientContext, version: int) -> bool:
+async def full_case(
+    conn: AsyncConnection, ctx: ClientContext, version: int, flow: str | None = None
+) -> bool:
+    """Whether a case was started on `version` and run to its end, of `flow` or of any."""
     rows = await conn.execute(
         text(
             "select c.process_instance_id from app.cases c"
             " where c.release_version = :v and c.started_version = :v"
+            " and (cast(:flow as text) is null or c.flow_key = :flow)"
             " and c.import_id is null and c.imported_ref is null"
             " and not exists (select 1 from app.case_repairs r where r.case_id = c.id)"
             " and not exists (select 1 from app.case_links l where l.child_case_id = c.id)"
             " and not exists (select 1 from app.users u where u.id = c.created_by and u.is_system)"
             " order by c.created_at"
         ),
-        {"v": version},
+        {"v": version, "flow": flow},
     )
     ids = [str(i) for i in rows.scalars()]
     for at in range(0, len(ids), BATCH):

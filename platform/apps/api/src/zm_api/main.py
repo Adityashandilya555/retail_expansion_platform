@@ -65,6 +65,7 @@ from zm_api import (
     settings,
     signup_page,
     tasks_routes,
+    trials,
     ui,
     uniques,
 )
@@ -166,6 +167,7 @@ def create_app(resolver: Resolver | None = None) -> FastAPI:
         owner_team.routes,
         client_log.routes,
         copies.routes,
+        trials.routes,
         owner_team.public,
         second_step.routes,
         second_step.public,

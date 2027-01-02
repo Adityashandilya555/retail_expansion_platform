@@ -373,6 +373,9 @@ async def run(now: datetime | None = None, only: str | None = None) -> None:
                     f" (select case when :night or k.error is not null then interval '{DUE}'"
                     " else interval '30 hours' end"
                     " as due) i where c.status in ('ready', 'revoked') and c.stage <> 'releasing'"
+                    # a live client's copy holds nothing of its own (issue 748)
+                    " and not exists (select 1 from platform.client_trials t"
+                    "  where t.copy_id = c.id)"
                     " and c.secrets is not null and c.operaton_url is not null"
                     " and (cast(:only as text) is null or c.slug = :only) order by c.slug"
                 ),

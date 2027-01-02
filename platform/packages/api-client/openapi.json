@@ -8550,6 +8550,19 @@
         "title": "JunkedOut",
         "type": "object"
       },
+      "KeepIn": {
+        "properties": {
+          "keep": {
+            "title": "Keep",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "keep"
+        ],
+        "title": "KeepIn",
+        "type": "object"
+      },
       "KeyChanges": {
         "properties": {
           "added": {
@@ -9488,7 +9501,10 @@
               "delete_cancelled",
               "deleted",
               "cleanup_allowed",
-              "restored"
+              "restored",
+              "try_started",
+              "try_given_up",
+              "urgent"
             ],
             "title": "What",
             "type": "string"
@@ -13893,6 +13909,20 @@
             "title": "Move Running",
             "type": "boolean"
           },
+          "urgent": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Issue 748: why a live client's change goes out though nobody tried it on a copy, kept on the\nrelease. Without it that is a 409 with code `try_first`.",
+            "title": "Urgent"
+          },
           "without_sandbox": {
             "anyOf": [
               {
@@ -14660,6 +14690,40 @@
               }
             ],
             "title": "Published By"
+          },
+          "tried_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tried At"
+          },
+          "tried_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tried By"
+          },
+          "urgent_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Urgent Reason"
           },
           "version": {
             "title": "Version",
@@ -18421,6 +18485,121 @@
         "title": "Transcript",
         "type": "object"
       },
+      "TrialOut": {
+        "properties": {
+          "copy_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Copy Id"
+          },
+          "copy_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Copy Name"
+          },
+          "ends_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the copy is removed; null while it is kept.",
+            "title": "Ends At"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The step that failed, in its own words.",
+            "title": "Error"
+          },
+          "keep": {
+            "title": "Keep",
+            "type": "boolean"
+          },
+          "lists": {
+            "title": "Lists",
+            "type": "boolean"
+          },
+          "state": {
+            "enum": [
+              "making",
+              "failed",
+              "ready"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "steps": {
+            "title": "Steps",
+            "type": "integer"
+          },
+          "steps_done": {
+            "title": "Steps Done",
+            "type": "integer"
+          },
+          "tried_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tried At"
+          },
+          "tried_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tried By"
+          }
+        },
+        "required": [
+          "copy_id",
+          "copy_name",
+          "state",
+          "steps_done",
+          "steps",
+          "error",
+          "tried_by",
+          "tried_at",
+          "lists",
+          "keep",
+          "ends_at"
+        ],
+        "title": "TrialOut",
+        "type": "object"
+      },
       "TriggerOut": {
         "description": "One thing a stage waits for before it starts.",
         "properties": {
@@ -18475,6 +18654,57 @@
           "full"
         ],
         "title": "TriggerOut",
+        "type": "object"
+      },
+      "TryIn": {
+        "properties": {
+          "lists": {
+            "default": false,
+            "title": "Lists",
+            "type": "boolean"
+          }
+        },
+        "title": "TryIn",
+        "type": "object"
+      },
+      "TryOut": {
+        "properties": {
+          "copies": {
+            "description": "How many copies there are of all clients: each costs a database project and an engine.",
+            "title": "Copies",
+            "type": "integer"
+          },
+          "missing": {
+            "description": "What Release still waits for; empty when it may go out.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Missing",
+            "type": "array"
+          },
+          "needed": {
+            "description": "A change of this client is tried before it is released.",
+            "title": "Needed",
+            "type": "boolean"
+          },
+          "trial": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TrialOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "needed",
+          "trial",
+          "missing",
+          "copies"
+        ],
+        "title": "TryOut",
         "type": "object"
       },
       "UiClient": {
@@ -33433,6 +33663,244 @@
           }
         },
         "summary": "Save Template",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/try": {
+      "get": {
+        "description": "Whether the client's change has to be tried, and how its try is going.",
+        "operationId": "get_try_owner_clients__client_id__try_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TryOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Try",
+        "tags": [
+          "owner"
+        ]
+      },
+      "post": {
+        "description": "Makes the copy. The worker does the work; real people go on with the live version.",
+        "operationId": "start_try_owner_clients__client_id__try_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TryIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TryOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Start Try",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/try/draft": {
+      "post": {
+        "description": "The live client's draft, as it is now, in place of the copy's. Publish it there next.",
+        "operationId": "take_draft_owner_clients__client_id__try_draft_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TryOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Take Draft",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/try/end": {
+      "post": {
+        "description": "Gives the try up: the worker removes the copy. The draft stays as it is.",
+        "operationId": "end_try_owner_clients__client_id__try_end_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TryOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "End Try",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/try/keep": {
+      "post": {
+        "description": "Keeps the copy after its week, or no longer.",
+        "operationId": "keep_try_owner_clients__client_id__try_keep_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KeepIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TryOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Keep Try",
         "tags": [
           "owner"
         ]

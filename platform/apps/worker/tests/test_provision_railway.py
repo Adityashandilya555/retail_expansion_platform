@@ -12,6 +12,7 @@ from cryptography.fernet import Fernet
 
 import zm_worker.__main__ as worker_main
 from zm_api import clients as api_clients
+from zm_api import trials
 from zm_api.db_tls import first_ca
 from zm_worker import provision
 from zm_worker.provision import STEPS, railway, runner
@@ -739,7 +740,10 @@ def test_deprovision_asks_for_the_full_name_and_says_what_goes_with_it(monkeypat
 
 def test_worker_knows_every_step_the_api_queues_in_order() -> None:
     # delete: queued alone; release (issue 363): after the client's own steps
-    assert list(STEPS) == [*api_clients.STEPS, api_clients.DELETE_STEP, api_clients.RELEASE_STEP]
+    # trial_begin (issue 748): after those of a live client's copy
+    assert list(STEPS) == [
+        *api_clients.STEPS, api_clients.DELETE_STEP, api_clients.RELEASE_STEP, trials.STEP
+    ]  # fmt: skip
 
 
 def test_railway_settings_from_env(monkeypatch) -> None:

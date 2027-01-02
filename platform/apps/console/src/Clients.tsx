@@ -679,6 +679,10 @@ export function ClientPage() {
                     ...(c.releases.some((r) => r.engine_check_skipped)
                       ? [{ key: "engine_check", header: "Engine check", render: (r: ReleaseOut) => (r.engine_check_skipped ? `Not run: ${r.engine_check_skipped}` : "") }]
                       : []),
+                    // issue 748: who tried it on a copy first, or why nobody did
+                    ...(c.releases.some((r) => r.tried_by || r.urgent_reason)
+                      ? [{ key: "tried", header: "Tried", render: (r: ReleaseOut) => (r.urgent_reason ? `Not tried: ${r.urgent_reason}` : r.tried_by && r.tried_at ? `${r.tried_by}, ${timeText(r.tried_at)}` : "") }]
+                      : []),
                     // issue 539: the build checks a person passed to let it through, and why
                     ...(c.releases.some((r) => r.checks_passed?.length)
                       ? [

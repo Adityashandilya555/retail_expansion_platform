@@ -15,6 +15,7 @@ import { ENGINE, Reason, StepChecks, useChecks } from "./Checks";
 import { DroppedFlows } from "./DroppedFlows";
 import { AsksUnknown, MissedApprovals, type MissedChoice } from "./MissedApprovals";
 import { api, must } from "./session";
+import { TryFirst, useTry } from "./Trial";
 import { CASES, cap, nounsOf, useCaseNouns, type CaseNouns } from "./nouns";
 
 type DraftDiff = components["schemas"]["DraftDiff"];
@@ -286,10 +287,15 @@ export function PublishDialog({
   const [warnings, setWarnings] = useState<string[]>([]);
   const [published, setPublished] = useState<{ version: number; created: boolean } | null>(null);
   const live = next - 1;
+  // a live client's change is tried on a copy first (issue 748); a reason lets an urgent fix out without
+  const trying = useTry(clientId, opened && next > 1);
+  const first = trying.data?.needed ? trying.data : undefined;
+  const untried = (first?.missing.length ?? 0) > 0;
+  const [urgent, setUrgent] = useState("");
   // a check that failed doesn't block: publishing checks the draft again; a cached one waits for its
   // refetch, so the summary on screen is the one that gets published
   const blocked =
-    asks.isFetching || problems.isFetching || diff.isFetching || decisions.isFetching || clashes.isFetching || moves.isFetching || dropped.isFetching || checks.isFetching || found.some((c) => c.stops && c.passable) || (problems.data?.length ?? 0) > 0 || stuck.length > 0 || (dropped.data?.flows.length ?? 0) > 0;
+    trying.isLoading || (untried && !urgent.trim()) || asks.isFetching || problems.isFetching || diff.isFetching || decisions.isFetching || clashes.isFetching || moves.isFetching || dropped.isFetching || checks.isFetching || found.some((c) => c.stops && c.passable) || (problems.data?.length ?? 0) > 0 || stuck.length > 0 || (dropped.data?.flows.length ?? 0) > 0;
   // a type change waiting for the owner is asked for above, not listed again as a problem
   const asked = new Set((decisions.data ?? []).filter((d) => d.kind === "type").map((d) => `fields.${d.field}.type`));
   for (const c of clashes.data ?? []) asked.add(`unique.${c.rule}`);
@@ -302,6 +308,7 @@ export function PublishDialog({
     setEngine([]);
     setUnchecked(false);
     setReason("");
+    setUrgent("");
     setWarnings([]);
     setPublished(null);
     onClose();
@@ -315,7 +322,7 @@ export function PublishDialog({
       const why = askEngine && reason.trim();
       // the answers hold for the draft they were asked about: the API refuses them for another one
       const answers = missed.length > 0 ? { changed: Object.fromEntries(missed.map((a) => [a.key, choices[a.key] ?? a.choice])), draft_sha256: asks.data?.draft_sha256 } : {};
-      const body = { move_running: live > 0 && moveRunning, ...answers, ...(why ? { without_sandbox: why } : {}) };
+      const body = { move_running: live > 0 && moveRunning, ...answers, ...(why ? { without_sandbox: why } : {}), ...(untried && urgent.trim() ? { urgent: urgent.trim() } : {}) };
       const { data: done, error } = await api.POST("/owner/clients/{client_id}/publish", { ...path, body });
       if (done === undefined) {
         setEngine(error?.engine ?? []);
@@ -323,6 +330,7 @@ export function PublishDialog({
         // the draft changed since the dialog looked (an agent's edit): show what stops it now
         if (error?.code === "checks") await queries.invalidateQueries({ queryKey: ["checks", clientId] });
         if (missed.length > 0) void queries.invalidateQueries({ queryKey: ["publish-asks", clientId] });
+        if (error?.code === "try_first") void queries.invalidateQueries({ queryKey: ["try", clientId] });
         throw new Error(error?.detail ?? "Request failed");
       }
       await Promise.all(
@@ -363,8 +371,10 @@ export function PublishDialog({
     );
 
   return (
-    <Modal opened={opened} onClose={close} title={`Publish v${next}?`}>
+    <Modal opened={opened} onClose={close} title={first ? `Release v${next} to ${clientName}?` : `Publish v${next}?`}>
       <Stack>
+        {first && <TryFirst clientId={clientId} clientName={clientName} now={first} />}
+        {untried && <Reason label="Urgent? Why it goes out without a try" description="Kept with the release, with your name. Leave it empty to try the change first." value={urgent} onChange={setUrgent} />}
         <Text size="sm">The draft is compiled and deployed to {clientName}'s own Operaton as release v{next}.</Text>
         {live > 0 ? (
           <Checkbox
@@ -496,7 +506,7 @@ export function PublishDialog({
             Cancel
           </Button>
           <Button loading={busy} disabled={blocked} onClick={() => void publish()}>
-            Publish
+            {first ? `Release v${next} to client` : "Publish"}
           </Button>
         </Group>
       </Stack>

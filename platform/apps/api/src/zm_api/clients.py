@@ -156,6 +156,11 @@ class ReleaseOut(BaseModel):
     client); null when the check ran, or for a release older than this record."""
     checks_passed: list[PassedCheck] | None = None
     """Issue 539: the build checks a person let it through with, oldest first."""
+    tried_by: str | None = None
+    """Issue 748: who published it on a copy of the client first, and when."""
+    tried_at: datetime | None = None
+    urgent_reason: str | None = None
+    """Why it went out to a live client without a try."""
 
 
 class ClientOut(BaseModel):
@@ -336,7 +341,7 @@ async def _detail(conn: AsyncConnection, client_id: UUID) -> ClientDetail:
     releases = await conn.execute(
         text(
             "select version, deployment_id, published_at, published_by, engine_check_skipped,"
-            " checks_passed from platform.releases"
+            " checks_passed, tried_by, tried_at, urgent_reason from platform.releases"
             " where client_id = :id order by version desc"
         ),
         {"id": client_id},
@@ -1052,6 +1057,11 @@ async def _release(
             raise NotFound("No such client")
         if row["stage"] == "live":
             raise Conflict("This client is already live")
+        copied = await conn.execute(
+            text("select 1 from platform.client_trials where copy_id = :id"), {"id": client_id}
+        )
+        if copied.first() is not None:
+            raise Conflict("This is a copy to try a change on: release the change on the client")
         if row["status"] != "ready":
             raise Conflict("Only a ready client can be released")
         if gate is None and row["stage"] == "rehearsal" and row["vault"]:
