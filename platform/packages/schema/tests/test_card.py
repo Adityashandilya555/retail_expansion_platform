@@ -93,6 +93,22 @@ def test_a_long_setup_keeps_to_its_size_and_cuts_no_word_nobody_agreed_to() -> N
     assert 0 < shown < 40 and f"- and {40 - shown} more, in `session.ask`" in text
 
 
+def test_a_long_round_half_answered_keeps_to_its_size_too() -> None:
+    doc = four_and_five()
+    lanes = [[{"id": f"s{n}", "name": f"Step {n}",
+               "performer": {"department": "admin", "level": 1}}] for n in range(41)]  # fmt: skip
+    doc["flows"][0]["stages"] = [
+        {"key": "all", "name": "All", "department": "admin", "after": [],
+         "tasks": [{"key": "together", "lanes": lanes}]}
+    ]  # fmt: skip
+    doc["brief"]["items"] += [
+        item(f"step_s{n}", "tasks") | {"answer": "A long answer. " * 20} for n in range(40)
+    ]
+    text = card(doc, "Example Retail")
+    assert text is not None and len(text) <= SIZE
+    assert "- step_s40: " in text and "answers, in `get_brief`" in text
+
+
 def test_a_question_of_the_assistants_own_is_asked_with_its_part() -> None:
     doc = settled("central_object", "associated_objects")
     own = {"id": "org_night", "part": "organisation", "ask": "Who works at night?", "state": "open"}

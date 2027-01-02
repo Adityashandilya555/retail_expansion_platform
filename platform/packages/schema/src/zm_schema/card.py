@@ -3,8 +3,9 @@
 A chat may be forgotten at any moment, so every reply starts from this: the client, the round, what
 is agreed, what was said and isn't agreed yet, in the owner's words, what is left for later and what
 to ask now. It has a size (`SIZE`), for it is given again and again. What goes first when it grows:
-the answers of finished rounds (each round then has one line), what is left for later, and the
-defaults and then the last of the questions, which `session.ask` has whole. The owner's words that
+the answers of finished rounds (each round then has one line), what is left for later, the
+defaults, the answers of this round, and then the last of the questions, which `session.ask` has
+whole. The owner's words that
 nobody agreed to yet are never cut: they are in no other place."""
 
 from collections.abc import Iterator, Mapping, Sequence
@@ -19,6 +20,8 @@ SAID = (
     "Said, not agreed yet (the owner's words: read them back, and build nothing of them before"
     " a yes):"
 )
+FULLEST = 4
+"""How short a card can get (`_lines`)."""
 AGREED = {"answered": "", "default": " (the default)", "not_needed": " (doesn't apply)"}
 
 
@@ -31,7 +34,7 @@ def card(doc: Mapping[str, Any], client: str) -> str | None:
     if not found.guided and not noted and not own:
         return None
     asks = [*found.ask, *own]
-    for shorter in range(4):
+    for shorter in range(FULLEST + 1):
         text = "\n".join(_lines(client, found, items, noted, asks, shorter))
         if len(text) <= SIZE:
             return text
@@ -40,6 +43,12 @@ def card(doc: Mapping[str, Any], client: str) -> str | None:
 
 def is_open(item: Mapping[str, Any]) -> bool:
     return item.get("state", "open") == "open"
+
+
+def to_ask(doc: Mapping[str, Any]) -> tuple[Session, list[Question]]:
+    """The setup, and all there is to ask in its open part: the assistant's own questions too."""
+    found = session(doc)
+    return found, [*found.ask, *_own(found, items_of(doc))]
 
 
 def _own(found: Session, items: Mapping[str, Mapping[str, Any]]) -> list[Question]:
@@ -69,7 +78,8 @@ def _lines(
     shorter: int,
     shown: int | None = None,
 ) -> Iterator[str]:
-    """`shorter`: 1, a finished round in one line; 2, what is for later too; 3, no defaults.
+    """`shorter`: 1, a finished round in one line; 2, what is for later too; 3, no defaults; 4, this
+    round's answers in one line.
     `shown`: so many of the questions, when they don't all fit."""
     done = [p for p, settled in found.settled.items() if settled]
     yield f"Client: {client}"
@@ -86,7 +96,7 @@ def _lines(
     if any(agreed.values()):
         yield "Agreed (never ask again):"
         for part, mine in agreed.items():
-            if mine and shorter and part in done:
+            if mine and shorter and (part in done or shorter == FULLEST):
                 yield f"- {PARTS[part]}: {len(mine)} answers, in `get_brief`"
             elif mine:
                 yield f"- {PARTS[part]}:"
@@ -123,7 +133,7 @@ def _fitted(
     """As many questions as fit, one at least: a flow has one for each of its steps."""
     text = ""
     for shown in range(len(asks), 0, -1):
-        text = "\n".join(_lines(client, found, items, noted, asks, 3, shown))
+        text = "\n".join(_lines(client, found, items, noted, asks, FULLEST, shown))
         if len(text) <= SIZE:
             break
     return text

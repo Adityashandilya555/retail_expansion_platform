@@ -6850,6 +6850,12 @@ def test_half_an_answer_is_noted_and_the_next_call_has_it(held: SimpleNamespace)
     assert f"central_name was {half!r}" in done["summary"]  # the change log keeps the words
     assert done["next"]["ask"]["id"] == "central_start" and "said" not in done["next"]["ask"]
 
+    # a question of the assistant's own holds the part up as well, and is the last one left
+    own = {**noted, "id": "central_night", "ask": "And at night?", "answer": None}
+    rest = [{**agreed, "id": q["id"]} for q in call(held, "next_steps", {})["session"]["ask"]]
+    left = call(held, "set_brief", sent("set_brief", {"items": [*rest, own]}))["next"]
+    assert (left["left"], left["ask"]["id"]) == (1, "central_night"), left
+
 
 def test_an_edit_outside_a_guided_setup_names_no_next_question(held: SimpleNamespace) -> None:
     result = call(held, "set_brief", sent("set_brief", ARGS["set_brief"]))

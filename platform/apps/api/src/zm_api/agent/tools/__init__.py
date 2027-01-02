@@ -97,7 +97,7 @@ from zm_schema.blocks import (
     tasks_in,
     waiting_steps,
 )
-from zm_schema.card import card
+from zm_schema.card import card, to_ask
 from zm_schema.conditions import (
     FieldLeaf,
     evaluate,
@@ -5599,10 +5599,10 @@ def _session(doc: Doc) -> Doc:
 def _next(doc: Doc) -> Doc | None:
     """What a save leaves to ask next (issue 689); None for a client nobody guides, or when every
     part is settled."""
-    found = session(doc)
-    if not found.guided or found.part is None or not found.ask:
+    found, asks = to_ask(doc)
+    if not found.guided or found.part is None or not asks:
         return None
-    return {"part": PARTS[found.part], "left": len(found.ask), "ask": found.ask[0].as_dict()}
+    return {"part": PARTS[found.part], "left": len(asks), "ask": asks[0].as_dict()}
 
 
 def _in_short(found: Sequence[checks.Check]) -> list[Doc]:

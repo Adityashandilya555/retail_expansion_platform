@@ -193,6 +193,8 @@ def test_a_card_that_didnt_change_isnt_sent_again(client: SimpleNamespace) -> No
     first = said([])
     assert loop.CARD in first and loop.SAME_CARD not in first
     rows = [{"role": "user", "content": [text("Hi")]}, {"role": "system", "content": first}]
+    assert loop.CARD in said(rows)  # no reply answered that turn: it isn't sent again
+    rows.append({"role": "assistant", "content": [text("Hello")]})
     assert loop.SAME_CARD in said(rows) and loop.CARD not in said(rows)
     client.doc["brief"]["items"][0].update(state="answered", answer="A store")
     assert loop.CARD in said(rows)

@@ -207,6 +207,22 @@ CARD = "The setup's card, from the saved draft:\n"
 SAME_CARD = "The setup's card is as it was last given above."
 
 
+def _card_given(rows: list[Doc]) -> str | None:
+    """The last card the history holds: as `_told`, one given to a turn no reply answered isn't
+    sent again, and is no card the model has."""
+    given = last = None
+    for r in rows:
+        if not r["content"]:
+            continue
+        if _opens(r):
+            given = None
+        elif r["role"] == "system" and CARD in r["content"]:
+            given = r["content"].partition(CARD)[2]
+        elif r["role"] == "assistant" and given is not None:
+            last = given
+    return last
+
+
 def _state(
     doc: Doc,
     sha: str,
@@ -258,8 +274,7 @@ def _state(
         told = cr_review.recall(request) if _told(seen) else cr_review.describe(request)
         said += f"\n\n{told}"
     elif mode == "configure" and (now := card(current, client)) is not None:
-        given = any(r["role"] == "system" and now in str(r["content"]) for r in seen)
-        said += f"\n\n{SAME_CARD if given else CARD + now}"
+        said += f"\n\n{SAME_CARD if _card_given(seen) == now else CARD + now}"
     return {"role": "system", "content": said}
 
 
