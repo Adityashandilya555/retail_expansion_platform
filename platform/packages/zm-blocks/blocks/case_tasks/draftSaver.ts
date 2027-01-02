@@ -109,6 +109,23 @@ export class DraftSaver {
     this.schedule();
   }
 
+  /** `work` with no save on its way: a reply that came after it would undo what it brings. */
+  async apart(work: () => Promise<void>) {
+    clearTimeout(this.timer);
+    while (this.running) await this.running;
+    const done = work();
+    this.running = done.then(
+      () => true,
+      () => false,
+    );
+    try {
+      await done;
+    } finally {
+      this.running = null;
+      this.schedule();
+    }
+  }
+
   /** Before a submit names the version: a save nobody knows the end of is sent again, and what was typed since when the
    * submit leaves something out (`all`). Throws while there is no reply. */
   async settle(all = false) {

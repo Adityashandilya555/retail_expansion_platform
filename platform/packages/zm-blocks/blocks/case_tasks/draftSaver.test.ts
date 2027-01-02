@@ -70,6 +70,35 @@ test("typing in a field whose saved value is still to be chosen doesn't save ove
   expect(s.unsaved).toBe(false);
 });
 
+test("Sync waits for a save on its way, whose late reply can't undo it, and holds the next one back", async () => {
+  const { s, sent } = saver();
+  s.allow(true);
+  s.change({ a: 1, b: "" }, { a: "", b: "" });
+  await vi.advanceTimersByTimeAsync(AUTOSAVE_MS + 50); // sent, not answered
+  const order: string[] = [];
+  const synced = s.apart(async () => {
+    order.push(`from version ${s.version}`);
+    await new Promise((r) => setTimeout(r, AUTOSAVE_MS * 3));
+    s.rebase(7, { a: 5 }, { a: 5, b: "x" }, {});
+  });
+  s.change({ a: 1, b: "x" }, { a: 1, b: "" });
+  await vi.advanceTimersByTimeAsync(AUTOSAVE_MS * 3);
+  expect([order, sent.length]).toEqual([["from version 1"], 1]);
+  s.change({ a: 5, b: "x" }, { a: 1, b: "x" });
+  await vi.advanceTimersByTimeAsync(AUTOSAVE_MS * 3);
+  await synced;
+  expect(sent.slice(1)).toEqual([{ changes: { b: "x" }, version: 7 }]);
+});
+
+test("a Sync that fails leaves what was typed to be saved", async () => {
+  const { s, sent } = saver();
+  s.allow(true);
+  s.change({ a: 1 }, {});
+  await expect(s.apart(() => Promise.reject(new Error("no")))).rejects.toThrow("no");
+  await vi.advanceTimersByTimeAsync(AUTOSAVE_MS + 200);
+  expect(sent).toEqual([{ changes: { a: 1 }, version: 0 }]);
+});
+
 test("a choice against a value that isn't in the saved answers is saved as typed", async () => {
   const { s, sent } = saver();
   s.allow(true);

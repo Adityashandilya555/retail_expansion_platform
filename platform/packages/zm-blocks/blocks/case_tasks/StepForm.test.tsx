@@ -167,6 +167,54 @@ test("a value the page shows changed: it says so, stays as it was until Sync, an
   await waitFor(() => expect(bodies.map((b) => b.watched)).toEqual([{ monthly_rent: 1 }, { monthly_rent: 2 }]));
 });
 
+test("a field locked to another's value opens with Sync once that is empty, and locks again once it isn't", async () => {
+  const own = sampleTask.form.schema.properties as Record<string, object>;
+  const from = { ...own.dd_title_doc, "x-zm-default-from": { field: "title_ok", edit: "locked" } };
+  const at = (id: number, value: boolean | null) => {
+    const properties = { ...own, dd_title_doc: { ...from, ...(value !== null && { readOnly: true }) } };
+    return held({ prefill: value === null ? {} : { dd_title_doc: value }, form: { ...sampleTask.form, schema: { ...sampleTask.form.schema, properties } }, watched: { title_ok: row(id, value) }, show_labels: { title_ok: "Title OK" } });
+  };
+  let now = at(1, true);
+  drawPage(page, { path, routes: { "GET /app/cases/MX-0001": () => sampleCase(), "GET /app/tasks/t-dd": () => now, "PATCH /app/tasks/t-dd/draft": () => problem(409, null, "draft_changed") } });
+  const user = userEvent.setup();
+  const radio = async (name: string) => (await titleClear()).getByRole<HTMLInputElement>("radio", { name });
+  const sync = async () => {
+    await user.click(screen.getAllByRole("radio", { name: "Yes" }).at(-1) as HTMLElement); // something typed, whose save finds the step changed
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await user.click(await screen.findByRole("button", { name: "Sync" }));
+  };
+  const locked = () => screen.queryByText("From an earlier step") !== null;
+  expect([(await radio("Yes")).checked, locked()]).toEqual([true, true]);
+  now = at(2, null);
+  await sync();
+  await waitFor(() => expect(locked()).toBe(false));
+  expect((await radio("Yes")).checked).toBe(false);
+  await user.click(await radio("Yes"));
+  expect((await radio("Yes")).checked).toBe(true); // it takes an answer now
+  now = at(3, false);
+  await sync();
+  await waitFor(() => expect(locked()).toBe(true));
+  expect((await radio("No")).checked).toBe(true);
+});
+
+test("Submit while Sync is still bringing the new values waits for the person to see them", async () => {
+  let now: unknown = held();
+  let arrive = (): void => {};
+  const calls = drawPage(page, { path, routes: { "GET /app/cases/MX-0001": () => sampleCase(), "GET /app/tasks/t-dd": () => now, "PATCH /app/tasks/t-dd/draft": () => problem(409, null, "draft_changed"), "POST /app/tasks/t-dd/submit": () => problem(500) } });
+  const user = userEvent.setup();
+  await titleClear();
+  for (const g of screen.getAllByRole("radiogroup")) await user.click(within(g).getAllByRole("radio")[0] as HTMLElement);
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  const newer = held({ prefill: { dd_title_doc: false }, draft: draft({ version: 2, fields: { dd_title_doc: { by: "u-b", by_name: "Bina", at: AT } } }) });
+  now = new Promise((done) => (arrive = () => done(newer)));
+  await user.click(await screen.findByRole("button", { name: "Sync" }));
+  await user.click(screen.getByRole("button", { name: "Submit" }));
+  expect(await screen.findByText(/new values are still on their way/)).toBeDefined();
+  arrive();
+  expect(await screen.findByRole("group", { name: "Choose Title document clear" })).toBeDefined();
+  expect(calls.filter((r) => r.url.endsWith("/submit"))).toHaveLength(0);
+});
+
 test("a form whose answers changed elsewhere isn't submitted over them", async () => {
   const calls = drawPage(page, {
     path,

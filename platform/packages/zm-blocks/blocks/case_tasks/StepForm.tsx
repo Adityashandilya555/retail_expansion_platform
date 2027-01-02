@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
 import { ZmForm, type FormHandle, type FormSchema, type ZmFormProps } from "@zm/forms";
 import { Notice, notifyError, timeText } from "@zm/ui";
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useBlocksApi } from "../../src/api";
 import { GONE } from "../../src/cases";
 import { senderOf } from "../../src/sender";
@@ -71,6 +71,8 @@ export function StepForm({ detail: t, gone, onSubmit, saverRef, files, ...form }
     gcTime: 0,
     refetchInterval: (q) => (q.state.error?.message === GONE ? false : every),
   });
+  // which fields are locked goes with the values on the page, so it changes as they do: with Sync
+  const schema = useMemo(() => lockedAs(t.form.schema as FormSchema, page.form.schema as FormSchema), [t.form.schema, page.form.schema]);
   const newer = t.editable ? ([t, now.data].map((d) => changedOn(page, d, props)).find((c) => c.length > 0) ?? []) : [];
   const [saver] = useState(() => {
     if (closed) return closed.saver;
@@ -129,6 +131,7 @@ export function StepForm({ detail: t, gone, onSubmit, saverRef, files, ...form }
 
   /** Before it is sent: why it can't be. */
   const ready = async () => {
+    if (syncing) return [{ path: "", message: "The new values are still on their way. Look at them, then submit." }];
     await saver.pause(true);
     // a colleague's answer leaves out what is empty (issue 554): what they cleared is saved as cleared first
     if (asked) await saver.settle(true).catch(() => {}); // without a reply it goes with the answer, which is sent until it has one
@@ -154,9 +157,12 @@ export function StepForm({ detail: t, gone, onSubmit, saverRef, files, ...form }
   /** The page takes the values saved since it was opened. Of the form's own fields one the person changed too stays as they
    * typed it until they choose; nothing else they typed is touched. */
   const sync = async () => {
+    if (sender.get(id)?.busy) return; // its own saves don't wait for this
     setSyncing(true);
+    await saver.apart(take).finally(() => setSyncing(false));
+  };
+  const take = async () => {
     const { data, isSuccess } = await now.refetch(); // `data` of a failed one is the read before
-    setSyncing(false);
     const form = answers.current;
     if (!isSuccess || !form) return notifyError("Couldn't get the new values. Try again.");
     const typed = form.values();
@@ -184,7 +190,7 @@ export function StepForm({ detail: t, gone, onSubmit, saverRef, files, ...form }
   return (
     <Stack gap="sm">
       {ended && <Notice tone="warning" title={GONE} />}
-      <SyncBar changed={newer} conflict={state === CONFLICT} news={news} choices={choices} busy={syncing} onSync={() => void sync()} onChoose={choose} />
+      <SyncBar changed={newer} conflict={state === CONFLICT} news={news} choices={choices} busy={syncing || !!sender.get(id)?.busy} onSync={() => void sync()} onChoose={choose} />
       {state !== CONFLICT && (
         <Group gap="sm">
           {holds && (
@@ -214,7 +220,7 @@ export function StepForm({ detail: t, gone, onSubmit, saverRef, files, ...form }
         caseData={caseData}
         handle={answers}
         files={files}
-        schema={t.form.schema as FormSchema}
+        schema={schema}
         layout={t.form.layout as ZmFormProps["layout"]}
         readOnly={!t.editable || waiting}
         // a line items list seeded from the case's earlier one, to fill (S2-12), the answers of a step that came back
@@ -230,6 +236,11 @@ export function StepForm({ detail: t, gone, onSubmit, saverRef, files, ...form }
     </Stack>
   );
 }
+
+const lockedAs = (schema: FormSchema, shown: FormSchema): FormSchema => ({
+  ...schema,
+  properties: Object.fromEntries(Object.entries(schema.properties).map(([k, p]) => [k, { ...p, readOnly: (shown.properties[k] ?? p).readOnly }])),
+});
 
 function saidOf(draft: Draft | null, editable: boolean, holds: boolean): string {
   if (draft && !draft.visible) return "Take this step to open its saved answers";

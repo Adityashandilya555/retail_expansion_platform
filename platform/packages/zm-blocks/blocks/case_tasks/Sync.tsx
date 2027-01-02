@@ -2,7 +2,7 @@
 // what they see, and someone typing loses nothing.
 import { Button, Group, Stack, Text } from "@mantine/core";
 import type { components } from "@zm/api-client";
-import type { FieldSchema } from "@zm/forms";
+import type { FieldSchema, FormSchema } from "@zm/forms";
 import { Notice, numberFormat, timeText } from "@zm/ui";
 import { FieldValue, UNSEEN } from "../../src/cases";
 import { same } from "./draftSaver";
@@ -83,11 +83,12 @@ export function merged({ page, now, props, typed, base, version }: Merge) {
   // not one that is as this form last saw it saved: there only the person has changed it, or nobody
   const elsewhere = Object.keys(answers).filter((k) => own(props, k) && !same(asked(props[k], now.prefill[k]), base[k]));
   for (const [field, f] of Object.entries(answers)) if (elsewhere.includes(field)) one(field, now.prefill[field], base[field], true, f.by_name, f.at, now.seen[field]);
-  // nobody types a locked one: it follows the field it takes its value from
+  const was = (page.form.schema as FormSchema).properties;
+  // nobody types a locked one: it follows the field it takes its value from, also when that is empty now
   for (const [field, p] of Object.entries(props)) {
     const from = p["x-zm-default-from"] as { edit?: string } | undefined;
     const held = asked(p, now.prefill[field]);
-    if (from?.edit === "locked" && !same(held, undefined) && !same(typed[field], held)) take[field] = held;
+    if (from?.edit === "locked" && (!same(held, undefined) || was[field]?.readOnly === true) && !same(typed[field], held)) take[field] = held ?? "";
   }
   for (const c of changed) if (own(props, c.field) && !elsewhere.includes(c.field)) one(c.field, c.now, asked(c.property, c.was), false, c.by, c.at, now.watched?.[c.field]?.id);
   return { take, saved, seen, choices, news };

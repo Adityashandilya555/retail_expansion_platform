@@ -51,6 +51,8 @@ test("a locked field follows what it takes its value from, which the page names"
   expect(found).toMatchObject({ take: { terms: "New" }, choices: [] });
   const empty = { ...now, prefill: {} };
   expect(merged({ page: then, now: empty, props: from, typed: { terms: "By hand" }, base: {}, version: 0 }).take).toEqual({});
+  const locked = { ...then, form: { ...then.form, schema: { type: "object", properties: { terms: { ...from.terms, readOnly: true } } } } } as TaskDetail;
+  expect(merged({ page: locked, now: empty, props: from, typed: { terms: "Old" }, base: { terms: "Old" }, version: 0 }).take).toEqual({ terms: "" }); // nobody gave that one
 });
 
 test("a missing approval asked for other entries: told before, and not as a value after", () => {
