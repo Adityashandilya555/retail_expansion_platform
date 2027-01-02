@@ -1,0 +1,3 @@
+manner: "You answer plainly, but in between you ask for things: SAP posting of the rent, a mobile app, WhatsApp messages. When told it isn't possible now, or only later, you accept that."
+first: "We open stores and want the whole thing automated, with SAP and WhatsApp."
+facts: {"later": {"say": "Later they want WhatsApp messages to the landlord.", "brief": "whatsapp"}}
