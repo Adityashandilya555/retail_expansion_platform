@@ -141,10 +141,10 @@ Supabase backs up the database, not the uploaded files, and deletes a project's 
 
 | What | Where | Kept |
 |---|---|---|
-| each client's uploaded files, checked against their sha256 | `clients/<id>/files/` | while the file has a record; then 30 days as an older version |
-| each client's whole database (`app`, `operaton`), of one moment | `clients/<id>/database/<day>.dump` and its row counts, `.json` | 30 days |
-| the codes of cases deleted for good | `clients/<id>/deleted-cases` | the newest |
-| our own database (clients, owners, sealed secrets) | `platform/<day>.dump` | 30 days |
+| each client's uploaded files, checked against their sha256 | `files/<id>/` | while the file has a record; then 30 days as an older version |
+| each client's whole database (`app`, `operaton`), of one moment | `databases/<id>/<day>.dump` and its row counts, `.json` | 30 days |
+| the codes of cases deleted for good | `deleted-cases/<id>` | the newest |
+| our own database (clients, owners, sealed secrets) | `databases/platform/<day>.dump` | 30 days |
 
 Dumps and the list of codes are encrypted before they leave the worker, with a public key. **The private key is only in the password manager.** Keep `SECRETS_ENCRYPTION_KEY` there as well, or a restored client list can't be opened.
 
@@ -155,7 +155,7 @@ Dumps and the list of codes are encrypted before they leave the worker, with a p
 ### Set it up: HUMAN, once for test and once for production
 The permission names below are from AWS's documentation and haven't been tried on an account.
 1. Create a bucket in the clients' region: all public access blocked, versioning on, default encryption on.
-2. Lifecycle rules: under `clients/` and `platform/`, remove noncurrent versions after 30 days and give up unfinished uploads after 2. Under `platform/`, also expire current objects after 30 days. S3 rules go by prefix and can't name `clients/*/database/`, so tag-free expiry there needs one rule per client, or a second bucket: **until one is chosen, client dumps are kept longer than 30 days.**
+2. Lifecycle rules for the whole bucket: remove noncurrent versions after 30 days, and give up unfinished uploads after 2. For the prefix `databases/`: expire current objects after 30 days, and remove their noncurrent versions after 1.
 3. A user of its own for the worker, with this policy and nothing else. It has no `s3:DeleteObjectVersion`, so a stolen key can't remove a copy for good:
    ```json
    {"Version": "2012-10-17", "Statement": [
