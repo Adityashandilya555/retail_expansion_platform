@@ -11,9 +11,10 @@ import type { BlockProps } from "../../src/registry";
 
 // what few cases need, in the page's on-demand chunk (the initial JS budget): the Start menu of a flow with
 // start rules (issue 394), closing (issue 526), its priority (issue 558), archiving and an archived case's notice
-// (issue 555)
+// (issue 555), going on without a late team (issue 775)
 const StartMenu = lazy(() => import("../../src/onDemand").then((m) => ({ default: m.StartMenu })));
 const CloseCase = lazy(() => import("../../src/onDemand").then((m) => ({ default: m.CloseCase })));
+const GoOn = lazy(() => import("../../src/onDemand").then((m) => ({ default: m.GoOn })));
 const ArchiveCase = lazy(() => import("../../src/onDemand").then((m) => ({ default: m.ArchiveCase })));
 const SetPriority = lazy(() => import("../../src/onDemand").then((m) => ({ default: m.SetPriority })));
 const Overwritten = lazy(() => import("../../src/onDemand").then((m) => ({ default: m.Overwritten }))); // issue 644
@@ -375,6 +376,11 @@ export function CaseHeader({ props, ui, page }: BlockProps) {
               )}
               {c.can_repair && c.status !== "closing" && <Repair c={c} />}
               <Received c={c} />
+              {c.go_on.length > 0 && (
+                <Suspense fallback={null}>
+                  <GoOn c={c} />
+                </Suspense>
+              )}
               {c.start_rules && c.status === "open" && !c.on_hold && (
                 <Suspense fallback={null}>
                   <StartMenu c={c} />

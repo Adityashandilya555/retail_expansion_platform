@@ -223,6 +223,7 @@ LABELS: dict[str, str] = {
     "forms": "forms",
     "formula": "formula",
     "from_": "from",
+    "go_on_without": "who may let the case go on without it",
     "help": "help text",
     "hidden": "hidden",
     "hidden_below_level": "hidden below",

@@ -196,6 +196,9 @@ def test_explain_reads_run_if_and_on_reject() -> None:
     assert "BD L1 (2 of 3, each a different person)" in sandbox.explain(wf, "f")
     approval["chain"] = [{"approver": who, "mode": "at_least", "of": 3}]
     assert "(? of 3, each a different person) (its count is missing)" in sandbox.explain(wf, "f")
+    may = copy.deepcopy(wf)  # issue 775
+    may["flows"][0]["stages"][1]["tasks"][0]["go_on_without"] = [{"department": "bd", "level": 1}]
+    assert "may go on without it, if allowed by BD L1 or above" in sandbox.explain(may, "f")
     flow["stages"][1]["tasks"][0] |= {"holds_stage": False, "at_stage_end": "move_to_case"}
     beside = "doesn't hold the stage: the case completes only once it is done"  # issue 507
     assert beside in sandbox.explain(wf, "f")

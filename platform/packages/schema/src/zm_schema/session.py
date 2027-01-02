@@ -19,6 +19,7 @@ from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from zm_schema.blocks import blocks_in, is_block, sequences, tasks_in
 from zm_schema.models import (
     AnyTrigger,
     Approval,
@@ -298,7 +299,8 @@ def _answered(q: Question, item: Mapping[str, Any] | None) -> bool:
 
 def _questions(doc: Doc, items: Mapping[str, Any], part: str) -> list[Question]:
     if part != "tasks":
-        return [q for q in QUESTIONS if q.part == part]
+        found = [q for q in QUESTIONS if q.part == part]
+        return found + _lanes(doc) if part == "deadlines" else found
     found = list(_departments(doc))
     if all(_answered(q, items.get(q.id)) for q in found):
         # what each department does is known, so the draft may hold its steps
@@ -330,6 +332,38 @@ def _departments(doc: Doc) -> Iterator[Question]:
             " what do they fill in or upload, and what must be done before it can start?",
             "Nothing of its own: it only approves.",
         )
+
+
+def _lanes(doc: Doc) -> list[Question]:
+    """One question for each block where teams work at once and the case could go on without one of
+    them (issue 775); none while the draft can't be read."""
+    try:
+        WorkflowV1.model_validate(doc, context={"structural_only": True})
+    except (ValueError, TypeError, RecursionError):
+        return []
+    out = []
+    for flow in doc["flows"]:
+        for stage in (s for s in flow["stages"] if "use" not in s):
+            for block in blocks_in(stage["tasks"]):
+                # the only step of a lane, and a person's: what `go_on_without` takes
+                lanes = [x for x in sequences(block) if len(x) == 1 and not is_block(x[0])]
+                alone = [t for x in lanes for t in tasks_in(x)]
+                if "lanes" not in block or not alone:
+                    continue
+                now = [f"“{t['name']}”" for t in alone if t.get("go_on_without")]
+                names = ", ".join(f"“{t['name']}”" for t in alone)
+                out.append(
+                    Question(
+                        _id("go_on", f"{flow['key']}_{stage['key']}_{block['key']}"),
+                        "deadlines",
+                        f"In {stage['name']} several steps run at once. When one of them is late"
+                        f" ({names}), may the case go on without it, and who decides that?",
+                        f"As the draft has it: it may go on without {_all(now)}."
+                        if now
+                        else "No: the case waits for all of them.",
+                    )
+                )
+    return out
 
 
 # --- a question per step ---------------------------------------------------------------------

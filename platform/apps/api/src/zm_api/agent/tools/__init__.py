@@ -1014,6 +1014,15 @@ class HoldsStage(_Edit):
     stays open and the case completes only once it is done."""
 
 
+class GoOnWithout(_Edit):
+    flow: str
+    task: str
+    """The only step of a lane of `add_parallel`, in one of the flow's own stages."""
+    who: list[LevelPerformer | RolePerformer]
+    """Who may let a case go on without it: a level (and those above it) or a role, replacing any
+    it has; empty: nobody, every lane is waited for."""
+
+
 class Statuses(_Edit):
     flow: str
     statuses: list[StatusDef]
@@ -3524,6 +3533,11 @@ def set_holds_stage(doc: Doc, a: HoldsStage) -> Patch:
     return out
 
 
+def set_go_on_without(doc: Doc, a: GoOnWithout) -> Patch:
+    at, task = _task_of(doc, a.flow, a.task)
+    return _set(at, task, {"go_on_without": [w.model_dump(exclude_defaults=True) for w in a.who]})
+
+
 def _subflow(doc: Doc, key: str) -> str:
     if key not in doc.get("subflows", {}):
         raise NotFound(f"No sub-flow '{key}'")
@@ -5296,6 +5310,7 @@ def brief(t: Doc) -> Doc:
         "route" if t.get("route") else "",
         "sla" if t.get("sla") or any(x.get("sla") for x in _approval_holders(t)) else "",
         "" if t.get("holds_stage", True) else f"side:{t.get('at_stage_end', 'stay_open')}",
+        "may_go_on_without" if t.get("go_on_without") else "",
     ]
     waits = {k: t[k] for k in ("after", "if_not_met") if t.get(k)}  # issue 548
     flags = ",".join(p for p in parts if p)
@@ -7071,6 +7086,16 @@ TOOLS: dict[str, Tool] = {
             f"Its stage waits for {a.task}"
             if a.holds_stage
             else f"{a.task} doesn't hold its stage; when it ends: {a.at_stage_end}"
+        ),
+        strict=False,
+    ),
+    "set_go_on_without": Tool(
+        "Set who may let a case go on without one task that works beside others, when its team is"
+        " late: a button on the case, with a reason. The task stays open and may still be done.",
+        GoOnWithout,
+        edit=set_go_on_without,
+        summary=lambda a: (
+            f"The case may go on without {a.task}" if a.who else f"The case waits for {a.task}"
         ),
         strict=False,
     ),

@@ -1234,6 +1234,9 @@ def _task(
         out.append(f"{pad}  skipped if {rule_words(t['skip_if'], fields, names, steps)}")
     if not t.get("holds_stage", True):  # issue 507
         out.append(f"{pad}  doesn't hold the stage: {AT_STAGE_END[t.get('at_stage_end')]}")
+    if may := t.get("go_on_without"):  # issue 775; an entry admits its level and those above
+        by = [who_words({**p, "or_above": "department" in p}, fields, names) for p in may]
+        out.append(f"{pad}  the case may go on without it, if allowed by {', '.join(by)}")
 
     def goes(to: Any) -> str:
         return {

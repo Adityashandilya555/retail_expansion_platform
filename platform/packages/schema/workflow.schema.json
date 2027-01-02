@@ -1800,6 +1800,21 @@
           ],
           "type": "string"
         },
+        "go_on_without": {
+          "default": [],
+          "description": "Who may let a case go on without this step when its team is late (issue 775): a user in the\ndepartment of a level entry at its level or above, or a role entry's holders. Empty: nobody.\nThe step stays open beside the case, and may still be done until the case ends. Only on the\none step of a parallel block's lane; it can't end or move its stage, or the case.",
+          "items": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/LevelPerformer"
+              },
+              {
+                "$ref": "#/$defs/RolePerformer"
+              }
+            ]
+          },
+          "type": "array"
+        },
         "undoes": {
           "anyOf": [
             {
@@ -8489,6 +8504,21 @@
             "move_to_case"
           ],
           "type": "string"
+        },
+        "go_on_without": {
+          "default": [],
+          "description": "Who may let a case go on without this step when its team is late (issue 775): a user in the\ndepartment of a level entry at its level or above, or a role entry's holders. Empty: nobody.\nThe step stays open beside the case, and may still be done until the case ends. Only on the\none step of a parallel block's lane; it can't end or move its stage, or the case.",
+          "items": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/LevelPerformer"
+              },
+              {
+                "$ref": "#/$defs/RolePerformer"
+              }
+            ]
+          },
+          "type": "array"
         }
       },
       "required": [

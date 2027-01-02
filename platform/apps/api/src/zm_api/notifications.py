@@ -44,6 +44,9 @@ TIME_REFUSED, TIME_TOO_LATE = "more_time_refused", "more_time_too_late"
 MORE_TIME = (TIME_ASKED, TIME_GIVEN, TIME_REFUSED, TIME_TOO_LATE)
 """More time for a step (issue 720): `payload.tell` names who hears of it, whatever the flow's
 rules, and `performer` adds whoever may do the step, when nobody holds it."""
+WENT_ON = "went_on"
+"""The case went on without a step that is open still (issue 775): `actor` let it, `payload.reason`
+says why. The case's activity reads it too."""
 HELP = ("help_asked", "help_answered")
 """A colleague was asked, or answered (issue 500): `payload.user` is the one to tell."""
 

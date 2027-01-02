@@ -647,6 +647,16 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         [False, "close"],
     ),  # fmt: skip
     (
+        "set_go_on_without",
+        {
+            "flow": "store_launch",
+            "task": "nso_signoff",
+            "who": [{"department": "nso", "level": 2, "or_above": True}],
+        },
+        lambda d: task(d, "nso_signoff")["go_on_without"],
+        [{"department": "nso", "level": 2, "or_above": True}],
+    ),
+    (
         "set_statuses",
         {
             "flow": "store_launch",
@@ -4388,6 +4398,26 @@ def test_set_holds_stage(held: SimpleNamespace) -> None:
     assert call(held, "set_holds_stage", holds)["ok"]
     assert "holds_stage" not in task(held.doc, "nso_comms")
     assert call(held, "set_holds_stage", holds)["summary"] == "Nothing changed"
+
+
+def test_set_go_on_without(held: SimpleNamespace) -> None:
+    """Issue 775: only the one step of a lane takes it, and nobody named takes it away."""
+    who = {"department": "legal", "level": 1, "or_above": True}
+    args = {"flow": "store_launch", "who": [who]}
+    alone = next(
+        lane[0]["id"]
+        for s in held.doc["flows"][0]["stages"]
+        for b in s.get("tasks", [])
+        for lane in b.get("lanes", [])
+        if len(lane) == 1
+    )
+    given = call(held, "set_go_on_without", sent("set_go_on_without", {**args, "task": alone}))
+    assert given["ok"], given
+    assert task(held.doc, alone)["go_on_without"] == [who]
+    assert "may_go_on_without" in tools.brief(task(held.doc, alone))["flags"]
+    none = {"flow": "store_launch", "task": alone, "who": []}
+    assert call(held, "set_go_on_without", sent("set_go_on_without", none))["ok"]
+    assert "go_on_without" not in task(held.doc, alone)
 
 
 def two_flows_with_kyc(held: SimpleNamespace) -> None:

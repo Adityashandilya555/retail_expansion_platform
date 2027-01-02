@@ -1468,6 +1468,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/app/cases/{code}/go-on": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Go On
+         * @description Let the case go on without a step that is late (issue 775), with a reason its activity
+         *     shows; the step stays open for its team. 403 unless the step's `go_on_without` names the user,
+         *     409 when the case doesn't wait for the step, is on hold or has ended, or when a later rule,
+         *     assignee or approver needs what the step fills.
+         */
+        post: operations["post_go_on_app_cases__code__go_on_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/app/cases/{code}/history": {
         parameters: {
             query?: never;
@@ -6041,6 +6064,13 @@ export interface components {
             /** Flow */
             flow: string;
             /**
+             * Go On
+             * @description The late steps the user can let the case go on without now (issue 775): `POST
+             *     /app/cases/{code}/go-on`.
+             * @default []
+             */
+            go_on: components["schemas"]["GoOnOffer"][];
+            /**
              * Hidden
              * @description The fields those pages name that the user may not see on this case, whether or not it has a
              *     value: show them as hidden, and never search, sort or filter by them.
@@ -7748,7 +7778,7 @@ export interface components {
              *     `deadline_notice` (issue 516): a deadline told `to_name` that `task_name` is still open.
              * @enum {string}
              */
-            kind: "created" | "stage_started" | "stage_done" | "stage_closed" | "cleanup_started" | "cleanup_done" | "submitted" | "reassigned" | "repaired" | "corrected" | "sla_breach" | "deadline_notice" | "rejected" | "withdrawn" | "closed" | "flow_changed" | "archived" | "restored" | "junked" | "unjunked" | "held" | "resumed" | "escalated" | "broadcast" | "settled" | "details" | "help_asked" | "help_answered" | "priority" | "more_time";
+            kind: "created" | "stage_started" | "stage_done" | "stage_closed" | "cleanup_started" | "cleanup_done" | "submitted" | "reassigned" | "repaired" | "corrected" | "sla_breach" | "deadline_notice" | "rejected" | "withdrawn" | "closed" | "flow_changed" | "archived" | "restored" | "junked" | "unjunked" | "held" | "resumed" | "escalated" | "broadcast" | "settled" | "details" | "help_asked" | "help_answered" | "priority" | "more_time" | "went_on";
             /** Label */
             label?: string | null;
             new?: components["schemas"]["JsonValue"] | null;
@@ -8145,6 +8175,32 @@ export interface components {
              * Format: uuid
              */
             user_id: string;
+        };
+        /** GoOnIn */
+        GoOnIn: {
+            /** Reason */
+            reason: string;
+            /** Step */
+            step: string;
+        };
+        /** GoOnOffer */
+        GoOnOffer: {
+            /** Name */
+            name: string;
+            /** Step */
+            step: string;
+            /**
+             * Team
+             * @description Who is late: the department, or the role, that does the step.
+             */
+            team: string;
+        };
+        /** GoOnOut */
+        GoOnOut: {
+            /** Code */
+            code: string;
+            /** Step */
+            step: string;
         };
         /**
          * GroupOut
@@ -15996,6 +16052,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FileOut"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    post_go_on_app_cases__code__go_on_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                code: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GoOnIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GoOnOut"];
                 };
             };
             /** @description Problem details (RFC 9457) */

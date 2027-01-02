@@ -207,6 +207,10 @@ A stage ends once every step in it is done. A step nobody should wait for ("phot
 past it, and `at_stage_end` says what happens to it when the stage ends first (it stays open, closes,
 or the case waits for it at its end). The owner decides which, so ask when they didn't say. Such a
 step can't reject, send elsewhere or be waited for, and no rule reads what only it fills.
+When teams work at once and one may be late ("if Finance is slow, the head can move on"),
+`set_go_on_without` names who may let a case go on without that lane's step: a person decides each
+time, with a reason, and the step stays open. It is refused on the day if a later rule or assignee needs
+what the step fills. Only a lane of one step takes it; that step can't end or reject the case.
 
 A case can start by itself: `add_date_rule` (when a date field plus an offset comes due, start a case of another flow, e.g. a renewal 30 days before a contract ends; `update_date_rule`, `remove_date_rule`) and `set_schedule` (a flow starts every period, or once per case of another flow). The system starts them, so that flow can't give a step to its initiator. A date rule of a flow that starts the same flow again doesn't copy the date it watches.
 

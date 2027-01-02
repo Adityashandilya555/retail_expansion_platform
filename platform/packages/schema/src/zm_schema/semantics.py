@@ -271,7 +271,7 @@ RESERVED_KEY_PARTS = (
     "__ends_",
     WATCH_PREFIX,
 )
-STEP_GATE_ENDS = ("__after", "__met", "__unmet")
+STEP_GATE_ENDS = ("__after", "__met", "__unmet", "__go_on")
 """Issue 548: the nodes of a step's own trigger: its gate, what the gate asks, its reject."""
 
 
@@ -2298,6 +2298,12 @@ def semantic_errors(
             )
             if task is None:
                 err(join(at, "step"), f"stage '{a.stage}' has no step '{a.step}'")
+            elif task.holds_stage and task.beside:  # issue 775
+                err(
+                    join(at, "step"),
+                    f"the case may go on without '{a.step}', so nothing can wait for the step"
+                    " itself: wait for its stage, or take `go_on_without` off the step",
+                )
             elif not task.holds_stage:  # issue 507
                 err(
                     join(at, "step"),
@@ -2389,8 +2395,9 @@ def semantic_errors(
                 return is_cleanup(tp)
             if (there, op) in over.get((at, tp), ()):
                 return True
-            # what follows a step that doesn't hold its stage may find it open still (issue 507)
-            return there == at and o.holds_stage and comes_after(tp, place, op, oplace)
+            # what follows a step that doesn't hold its stage may find it open still (issue 507),
+            # and so may what follows one the case may go on without (issue 775)
+            return there == at and not o.beside and comes_after(tp, place, op, oplace)
 
         for one in mine:
             _, t, tp, _ = one
@@ -2437,20 +2444,35 @@ def semantic_errors(
 
     def check_side_step(stage: Stage, t: Task, tp: str, flow: Flow | Subflow) -> None:
         """Issue 507: a step that doesn't hold its stage runs in the case's main process, beside
-        every stage: it opens and is done, and leads nowhere."""
+        every stage: it opens and is done, and leads nowhere. So does one the case may go on
+        without (issue 775), which its stage waits for until someone says so."""
         at = join(tp, "holds_stage")
-        items = stage_items(stage.tasks, "", Place(()))
+        items = list(stage_items(stage.tasks, "", Place(())))
         blocks = [b for b, _, _ in items if isinstance(b, ForEachBlock)]
-        if not isinstance(flow, Flow):
+        what = "a step that doesn't hold its stage"
+        if t.go_on_without:
+            at, what = join(tp, "go_on_without"), "a step the case may go on without"
+            lanes = [lane for b, _, _ in items if isinstance(b, Parallel) for lane in b.lanes]
+            if not t.holds_stage:
+                err(at, "a step that doesn't hold its stage holds nothing up: leave"
+                        " `go_on_without` out")  # fmt: skip
+            elif not isinstance(flow, Flow):
+                err(at, "a case can't go on without a step of a sub-flow")
+            elif not any(len(lane) == 1 and lane[0] is t for lane in lanes) or any(
+                x is t for b in blocks for x in _walk_steps(b.steps)
+            ):
+                err(at, "a case can go on without only the one step of a lane: put the step in a"
+                        " parallel block, in a lane of its own")  # fmt: skip
+        elif not isinstance(flow, Flow):
             err(at, "a step of a sub-flow always holds its stage")
         elif is_cleanup(tp):
             err(at, "a cleanup step always holds: the case ends once the cleanup is done")
         elif any(x is t for b in blocks for x in _walk_steps(b.steps)):
             err(at, "a step in a for-each always holds its stage: put it outside the block")
         if t.after:
-            err(join(tp, "after"), "a step that doesn't hold its stage can't have a trigger of its"
-                                   " own: it opens when the case gets to it")  # fmt: skip
-        ends = "a step that doesn't hold its stage can't end or move it, or the case: "
+            err(join(tp, "after"), f"{what} can't have a trigger of its own: it opens when the"
+                                   " case gets to it")  # fmt: skip
+        ends = f"{what} can't end or move {'its stage' if t.holds_stage else 'it'}, or the case: "
         if any(o.to is not None for o in t.outcomes) or t.route:
             err(tp, ends + "take `to` off its buttons, and its routes")
         if t.approval and t.approval.allow_reject:
@@ -2681,6 +2703,8 @@ def semantic_errors(
                 err(join(tp, "route"), "a broadcast step takes no route")
             if not t.holds_stage:
                 err(join(tp, "holds_stage"), "a broadcast step always holds its stage")
+            if t.go_on_without:
+                err(join(tp, "go_on_without"), "a case can't go on without a broadcast step")
             for oi, o in enumerate(t.outcomes):
                 if o.to is not None or o.sets_status is not None:
                     err(
@@ -2948,9 +2972,11 @@ def semantic_errors(
                 if t.after:
                     check_step_after(stage, t, tp, dict(own), flow)
                     check_after(t, tp, keys, label, status_keys)
-                if not t.holds_stage:
+                for gi, perf in enumerate(t.go_on_without):
+                    check_performer(perf, join(tp, "go_on_without", gi))
+                if t.beside:
                     check_side_step(stage, t, tp, flow)
-                elif t.at_stage_end != "stay_open":
+                if t.holds_stage and t.at_stage_end != "stay_open":
                     err(join(tp, "at_stage_end"), "only a step with `holds_stage: false` takes it")
                 for oi, o in enumerate(t.outcomes):
                     check_status(

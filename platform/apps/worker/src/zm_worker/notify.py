@@ -853,6 +853,9 @@ def title(
         return _late_words(workflow, case, event)
     if kind in notifications.MORE_TIME:
         return _time_words(workflow, f"{name} ({code})", kind, event["payload"])
+    if kind == notifications.WENT_ON:
+        why = event["payload"]["reason"]
+        return f"{code} went on without {name}, which you can still do: {why}"
     if kind == notifications.STEP_REOPENED:
         did, why = event["payload"], REOPENED[event["payload"]["how"]]
         return f"{did['of']} was reopened: {did['reason']}. {name} ({code}) {why}"
@@ -1093,6 +1096,8 @@ async def _wanted(
         pairs = [(to, "in_app"), (to, "email")]
     elif kind == notifications.STEP_REOPENED:  # issue 550: whoever has the step it touches
         pairs = [("performer", "in_app")]
+    elif kind == notifications.WENT_ON:  # issue 775: whoever is late
+        pairs = [("performer", "in_app"), ("performer", "email")]
     elif kind in notifications.MORE_TIME:  # issue 720: whom it concerns, by name
         concerned: list[Any] = [{"users": payload["tell"]}]
         concerned += ["performer"] if payload.get("performer") else []

@@ -156,7 +156,16 @@ def may_repair(
     flow: some entry of its `repair_by` is met (a level entry: same department, level at least the
     entry's, as `reassign.may_reassign`; a role entry: they hold the role). Unset, nobody: only
     platform owners, through the console (#511: no department name is special)."""
-    entries = (tasks._flow(workflow, flow_key) or {}).get("repair_by") or []
+    return admits(
+        (tasks._flow(workflow, flow_key) or {}).get("repair_by") or [], memberships, roles
+    )
+
+
+def admits(
+    entries: Iterable[Mapping[str, Any]], memberships: Mapping[str, int], roles: Iterable[str]
+) -> bool:
+    """Whether some entry of a policy names them: a department's level or one above it, or a role
+    they hold."""
     held = set(roles)
     return any(
         e["role"] in held if "role" in e else memberships.get(e["department"], 0) >= e["level"]
@@ -469,9 +478,16 @@ def _again(
 
 
 def _side_steps(stage: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """The steps the stage doesn't wait for (issue 507): they run in the case's main process."""
+    """The steps the stage doesn't wait for (issue 507), or the case may go on without (issue 775):
+    they run in the case's main process."""
     steps = tasks_in(tasks.stage_steps(stage)) if "tasks" in stage else []
-    return [t for t in steps if t.get("holds_stage") is False]
+    return [t for t in steps if t.get("holds_stage") is False or t.get("go_on_without")]
+
+
+def _closes(step: Mapping[str, Any]) -> bool:
+    """Whether a side step goes as its stage is cut short. One the case may go on without does
+    (issue 775), also once it did: it opens again with the stage."""
+    return step.get("at_stage_end") == "close" or bool(step.get("go_on_without"))
 
 
 def _with_sides(
@@ -481,11 +497,7 @@ def _with_sides(
     runs a stage's end listener, but the event it raises for them isn't seen."""
     keys = {k for _, k in cut}
     closing = {
-        side_node(t["id"])
-        for s in stages
-        if s["key"] in keys
-        for t in _side_steps(s)
-        if t.get("at_stage_end") == "close"
+        side_node(t["id"]) for s in stages if s["key"] in keys for t in _side_steps(s) if _closes(t)
     }
     return [
         _cancel(str(a["id"]), set())
@@ -501,7 +513,7 @@ def _by_stage(workflow: Mapping[str, Any], open_tasks: list[Json]) -> dict[str, 
     for t in open_tasks:
         found = tasks.stage_of(workflow, t["taskDefinitionKey"]) or {}
         own = t["taskDefinitionKey"].split("__appr_", 1)[0]
-        if any(s["id"] == own and s.get("at_stage_end") != "close" for s in _side_steps(found)):
+        if any(s["id"] == own and not _closes(s) for s in _side_steps(found)):
             continue
         out.setdefault(found.get("via") or found.get("key") or "", []).append(t)
     return out
@@ -715,8 +727,9 @@ async def _plan_step(
             "No such step", errors=[FieldError(path="/step", message="Not a step of this stage")]
         )
     if side := next((t for t in _side_steps(found) if t["id"] == step), None):
+        why = "The case may go on without" if side.get("go_on_without") else "No stage waits for"
         raise Conflict(
-            f"{side['name']} doesn't hold its stage, so it can't be reopened on its own: move the"
+            f"{why} {side['name']}, so it can't be reopened on its own: move the"
             " case back to its stage, and it opens again"
         )
     if await cases.status_of(ctx, case) != "open":

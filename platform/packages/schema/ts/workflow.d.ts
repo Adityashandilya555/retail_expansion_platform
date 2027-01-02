@@ -1145,6 +1145,13 @@ export interface Task {
    * (`move_to_case`).
    */
   at_stage_end?: "stay_open" | "close" | "move_to_case";
+  /**
+   * Who may let a case go on without this step when its team is late (issue 775): a user in the
+   * department of a level entry at its level or above, or a role entry's holders. Empty: nobody.
+   * The step stays open beside the case, and may still be done until the case ends. Only on the
+   * one step of a parallel block's lane; it can't end or move its stage, or the case.
+   */
+  go_on_without?: (LevelPerformer1 | RolePerformer)[];
 }
 export interface Outcome {
   id: string;
@@ -1943,6 +1950,13 @@ export interface CleanupTask {
    */
   at_stage_end?: "stay_open" | "close" | "move_to_case";
   /**
+   * Who may let a case go on without this step when its team is late (issue 775): a user in the
+   * department of a level entry at its level or above, or a role entry's holders. Empty: nobody.
+   * The step stays open beside the case, and may still be done until the case ends. Only on the
+   * one step of a parallel block's lane; it can't end or move its stage, or the case.
+   */
+  go_on_without?: (LevelPerformer1 | RolePerformer)[];
+  /**
    * The step of the stage it undoes, e.g. the payment its refund gives back (issue 525): it
    * opens if that step was done, whether or not the stage had finished. Done: it went its normal
    * way on (its approval passed); in a for-each, for any item. Null: it opens if the stage had
@@ -2490,6 +2504,13 @@ export interface Task1 {
    * (`move_to_case`).
    */
   at_stage_end?: "stay_open" | "close" | "move_to_case";
+  /**
+   * Who may let a case go on without this step when its team is late (issue 775): a user in the
+   * department of a level entry at its level or above, or a role entry's holders. Empty: nobody.
+   * The step stays open beside the case, and may still be done until the case ends. Only on the
+   * one step of a parallel block's lane; it can't end or move its stage, or the case.
+   */
+  go_on_without?: (LevelPerformer1 | RolePerformer)[];
 }
 /**
  * Who may start work out of the normal order on one case, and when (#394): an on-demand
