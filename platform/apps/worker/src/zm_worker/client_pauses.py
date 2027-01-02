@@ -166,8 +166,11 @@ async def run_client(platform: AsyncEngine, client: registry.Client) -> None:
                 {"c": client.id},
             )
             pause = found.one_or_none()
-        if pause is None:
+            # as it is now: a restore (issue 701) may have moved it since the caller listed it
+            now = await registry.get_client(conn, "id", client.id)
+        if pause is None or now is None:
             return
+        client = now
         try:
             async with AsyncExitStack() as stack:
                 ctx = open_context(client)

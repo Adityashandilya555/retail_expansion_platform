@@ -39,7 +39,8 @@ class Restored:
     cases: int
     """Open cases in the restored database."""
     missing: int
-    """Of those, the ones whose process isn't in the engine's tables: the copy is torn."""
+    """Of those, the ones whose process isn't in the engine's tables: the copy is torn. A case the
+    engine knows nothing of counts as open, and as missing."""
     mails: int
     calls: int
 
@@ -51,12 +52,15 @@ QUIET = (
     "update app.invites set sent_at = now(), sealed = null where sent_at is null",
     # one ended since the restored moment (a lost phone, somebody who left) would work again
     "delete from app.refresh_tokens",
+    # its password may be an older one, and the engine makes the account only when it is missing
+    f"delete from operaton.act_id_membership where user_id_ = '{railway.SERVICE_ACCOUNT}'",
+    f"delete from operaton.act_id_user where id_ = '{railway.SERVICE_ACCOUNT}'",
     # no timer fires before the worker holds its case; the resume of a case starts its timers
     "update operaton.act_ru_job set suspension_state_ = 2 where process_instance_id_ is not null",
 )
 COUNT = """
     select count(*), count(*) filter (where e.id_ is null)
-    from app.cases c join operaton.act_hi_procinst h on h.id_ = c.process_instance_id
+    from app.cases c left join operaton.act_hi_procinst h on h.id_ = c.process_instance_id
     left join operaton.act_ru_execution e on e.id_ = c.process_instance_id
     where c.archived_at is null and h.end_time_ is null
 """
@@ -162,7 +166,8 @@ def _switch(
     with conn.transaction():
         conn.execute(
             "update platform.clients set secrets = %s, supabase_ref = %s, bucket = %s,"
-            " operaton_url = %s, railway_service_id = %s, status = 'revoked', updated_at = now()"
+            " operaton_url = %s, railway_service_id = %s, status = 'revoked', updated_at = now(),"
+            " sessions_from = now()"
             " where id = %s",
             (
                 sealed.seal(secrets), secrets["supabase_ref"], supabase.BUCKET,

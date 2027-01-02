@@ -5,7 +5,7 @@ import base64
 import re
 from contextlib import asynccontextmanager
 from dataclasses import replace
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import httpx
@@ -140,6 +140,18 @@ def test_bad_tokens_are_401_problem(api: TestClient, headers: dict[str, str]) ->
 def test_token_signed_with_another_secret_is_401(api: TestClient) -> None:
     forged = jwt.encode({"kind": "client", "client": "pilot-local", "sub": "x"}, "other", "HS256")
     assert api.get("/app/probe/sites/MX-0001", headers=bearer(forged)).status_code == 401
+
+
+def test_a_token_from_before_the_clients_database_was_restored_is_401(
+    registry: FakeRegistry, api: TestClient
+) -> None:
+    """Issue 701: the restored database doesn't know who was signed out since."""
+    row = registry.rows["pilot-local"]
+    since = datetime(2027, 1, 3, 9, tzinfo=UTC)
+    registry.rows["pilot-local"] = replace(row, sessions_from=since)
+    at = since.timestamp()
+    for made, status in (({"made": at - 1}, 401), ({}, 401), ({"made": at + 1}, 200)):
+        assert api.get("/app/probe/open", headers=bearer(token(**made))).status_code == status, made
 
 
 def test_client_not_ready_is_503(registry: FakeRegistry, api: TestClient) -> None:

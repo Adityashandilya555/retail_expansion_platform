@@ -168,7 +168,12 @@ def load_copy(dump: Path, dsn: str, passwords: dict[str, str] | None = None) -> 
     with psycopg.connect(libpq(dsn), autocommit=True) as conn:
         found = conn.execute("select to_regclass('app.releases') is not null").fetchone()
         if found and found[0]:
-            row = conn.execute("select count(*) from app.releases").fetchone()
+            # what somebody made, published or not; a load that failed left only our empty tables
+            row = conn.execute(
+                "select exists (select from app.releases) or exists (select from app.drafts)"
+                " or exists (select from app.cases)"
+                " or exists (select from app.users where not is_system)"
+            ).fetchone()
             if row and row[0]:
                 sys.exit("there is a client in that database already: give a new project")
     vault_migrate.apply(dsn, given)
