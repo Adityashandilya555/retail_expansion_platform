@@ -42,6 +42,7 @@ from zm_api import (
     approvals,
     attention,
     cases,
+    handovers,
     holders,
     missing_approvals,
     missing_details,
@@ -502,7 +503,8 @@ async def _escalated(ctx: ClientContext, now: datetime, out: Counter[str]) -> No
             for esc in (sla or {}).get("escalate", []):
                 if esc.get("action") == "notify":  # the worker's own (issue 516)
                     continue
-                g, u = await _target_users(ctx, case, esc["to"], task_def, link)
+                within = handovers.reading(ctx, conn)
+                g, u = await _target_users(within, case, esc["to"], task_def, link)
                 if e.get("groupId") in g or e.get("userId") in u:
                     fits.append(esc)
             if not fits:
@@ -609,10 +611,16 @@ async def _breached(ctx: ClientContext, now: datetime, out: Counter[str]) -> Non
             and abs(time_of(x["endTime"]) - at) <= FIRST_ACTIVITY
             for x in ends
         )
+        # an N-of-M step's, or several items', end together
+        late = [
+            t for t in held if abs(time_of(t["endTime"]) - at) <= FIRST_ACTIVITY and not _done(t)
+        ]
+        for t in late:  # before the transaction: `missed` asks `cals` the same
+            if (plan := await cals.plan(t["processDefinitionId"])) is not None:
+                await cals.of(plan, t["processInstanceId"])
         async with ctx.db.begin() as conn:
-            for t in held:  # an N-of-M step's, or several items', end together
-                if abs(time_of(t["endTime"]) - at) <= FIRST_ACTIVITY and not _done(t):
-                    out["events"] += await reminders.missed(ctx, cals, conn, case["id"], t)
+            for t in late:
+                out["events"] += await reminders.missed(ctx, cals, conn, case["id"], t)
             if not await notifications.emit(
                 conn,
                 "deadline_action",

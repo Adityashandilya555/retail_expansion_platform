@@ -24,7 +24,7 @@ import httpx
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import deadlines, notifications, pauses
+from zm_api import deadlines, handovers, notifications, pauses
 from zm_api.context import ClientContext
 from zm_api.words import deadline_words
 from zm_schema.models import DEFAULT_TIMEZONE, Calendar, Escalation, Sla
@@ -182,7 +182,8 @@ async def missed(
 ) -> int:
     """What people were still to be told of `task` (of the engine's history) when its deadline
     ended it: its `notify` escalations and its `overdue` event that came due since the last pass,
-    which reads open tasks only. One sent before is there already. The number of new events."""
+    which reads open tasks only. One sent before is there already. The number of new events. In the
+    transaction of `conn`: what `cals` is asked here, it has read already (#749)."""
     plan = await cals.plan(task["processDefinitionId"])
     key = task["taskDefinitionKey"]
     if plan is None or (sla := plan.slas.get(key)) is None:
@@ -212,7 +213,7 @@ async def missed(
             links[who] = x
         elif x.get("type") == "candidate" and _time(x["time"]) < ended:
             links.pop(who, None)
-    told = await people(ctx, task, list(links.values()))
+    told = await people(handovers.reading(ctx, conn), task, list(links.values()))
     new = int(overdue and await _emit_overdue(conn, case_id, task, told))
     for i in late:
         did = _did(sla, sla.escalate[i], task) | {"ended_since": True}
@@ -442,10 +443,11 @@ async def escalate_to_managers(ctx: ClientContext, now: datetime | None = None) 
                 if claimed is None:
                     continue
                 if e.action == "notify":  # with its claim: told once, or tried again
+                    within = handovers.reading(ctx, conn)
                     if e.to == "performer":
-                        did["users"] = [uid for uid, _ in await people(ctx, task)]
+                        did["users"] = [uid for uid, _ in await people(within, task)]
                     if cases is None:
-                        cases = await _cases_of(ctx, found)
+                        cases = await _cases_of(within, found)
                     if (case := cases.get(task["id"])) is not None:
                         await notifications.emit(
                             conn, "deadline_action", case.id, acted, **step, payload=did
