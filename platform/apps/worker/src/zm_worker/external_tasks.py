@@ -51,7 +51,7 @@ from zm_compiler.compile import (
 )
 from zm_schema.blocks import steps_in
 from zm_worker import connectors
-from zm_worker.connectors import Busy, DataRefused, Refused
+from zm_worker.connectors import Busy, DataRefused, Refused, Unsaved
 
 log = logging.getLogger("zm_worker.external_tasks")
 
@@ -68,6 +68,8 @@ RETRIES = 3
 RETRY_TIMEOUT_MS = 60_000
 CONNECTOR_WAITS_MS = {2: 60_000, 1: 600_000}
 """#245: a connector's tries left -> how long until the next one: 1 minute, then 10."""
+WAIT_MS = 30_000
+"""How long a step is put off while an answer it reads isn't saved (issue 694)."""
 LINK_KEY = "zm-link:"
 
 
@@ -174,11 +176,9 @@ async def _initiator(ctx: ClientContext, parent: Parent) -> UUID:
 
 
 async def _values(ctx: ClientContext, parent: Parent, mapping: Mapping[str, str]) -> dict[str, Any]:
-    """The child's start values: each mapped parent field's latest value, those set only."""
-    if not mapping:
-        return {}
-    async with ctx.db.connect() as conn:
-        have = await tasks.latest_values(conn, parent.id, list(mapping.values()))
+    """The child's start values: each mapped parent field's latest value, those set only; `Unsaved`
+    while one is on its way."""
+    have = await connectors.saved_values(ctx, parent.id, list(mapping.values()))
     return {child: have[src] for child, src in mapping.items() if have.get(src) is not None}
 
 
@@ -244,7 +244,8 @@ async def _record(
 async def handle_start_case(ctx: ClientContext, task: Mapping[str, Any]) -> str:
     """Open the child case of a start-case step and complete the task with its id. Returns what
     happened: `started`, `resumed` (already linked: only completed), `limited` (its `limit` is
-    reached: none is opened), `refused` or `retry`."""
+    reached: none is opened), `waiting` (a value it hands over isn't saved yet), `refused` or
+    `retry`."""
     step = str(task["activityId"])
     try:
         child = await _linked_child(ctx, task["id"])
@@ -283,8 +284,20 @@ async def handle_start_case(ctx: ClientContext, task: Mapping[str, Any]) -> str:
                     await link(conn, opened)
         await ctx.operaton.complete_external(task["id"], WORKER_ID, {f"{step}_child": str(child)})
         return outcome
+    except Unsaved:
+        return await _wait(ctx, task)
     except Exception as e:
         return await _failed(ctx, task, e)
+
+
+async def _wait(ctx: ClientContext, task: Mapping[str, Any]) -> str:
+    """Put a step off untried: an answer it reads isn't saved yet (issue 694). One that can't be
+    saved is on Needs attention itself. By its lock, as each unlock is an entry in the history."""
+    try:
+        await ctx.operaton.extend_external(task["id"], WORKER_ID, WAIT_MS)
+    except Exception:  # the lock runs out and the task comes back, as in `_fail`
+        log.exception("could not put off task %s", task["id"])
+    return "waiting"
 
 
 async def _failed(
@@ -328,9 +341,9 @@ async def handle_connector(ctx: ClientContext, task: Mapping[str, Any]) -> str:
     after a crash only completes. While the client isn't live (#364) a connector that reaches
     another system never runs: `connectors.stand_in` answers in its place. Returns `ran`,
     `stood_in`, `resumed` (an earlier try had saved it), `sent_back` (to the step's `on_error`),
-    `refused` (an incident), `retry`, or `away`: the case moved or was archived meanwhile. Nothing
-    is reported then, as the engine has the task paused or gone; a restore brings it back with every
-    try it had."""
+    `waiting` (an answer it reads isn't saved yet), `refused` (an incident), `retry`, or `away`:
+    the case moved or was archived meanwhile. Nothing is reported then, as the engine has the task
+    paused or gone; a restore brings it back with every try it had."""
     try:
         step, run = await connectors.load(ctx, task)
         it = step.integration
@@ -374,6 +387,8 @@ async def handle_connector(ctx: ClientContext, task: Mapping[str, Any]) -> str:
     except connections.Away as e:
         log.info("step %s: %s", task["activityId"], e, extra={"client": ctx.client.slug})
         return "away"
+    except Unsaved:
+        return await _wait(ctx, task)
     except Exception as e:
         return await _failed(ctx, task, e, CONNECTOR_WAITS_MS)
 
@@ -552,9 +567,9 @@ async def run_client(ctx: ClientContext) -> Counter[str]:
 
 
 async def run_all() -> dict[str, Counter[str]]:
-    """Client slug → counts (`started`, `ran`, `filled`, `resumed`, `sent_back`, `refused`, `retry`,
-    `resulted`, `notified`, `unreceived`, `over`, or `error`). Clients run side by side; one
-    failing is logged and doesn't stop the others."""
+    """Client slug → counts (`started`, `ran`, `filled`, `resumed`, `sent_back`, `waiting`,
+    `refused`, `retry`, `resulted`, `notified`, `unreceived`, `over`, or `error`). Clients run side
+    by side; one failing is logged and doesn't stop the others."""
     registry = PlatformRegistry()
     resolver = Resolver(registry)
     out: dict[str, Counter[str]] = {}

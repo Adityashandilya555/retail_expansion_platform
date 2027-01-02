@@ -682,6 +682,15 @@ class OperatonClient:
         body = {"workerId": worker_id, "lockDuration": lock_ms}
         await self._call("lock_external", "POST", f"external-task/{_id(task_id)}/lock", json=body)
 
+    async def extend_external(self, task_id: str, worker_id: str, lock_ms: int) -> None:
+        """`POST /external-task/{id}/extendLock`: ours for `lock_ms` from now, then any worker may
+        fetch it. No try is used and, unlike `unlock`, nothing is written to the operation log
+        (ExtendLockOnExternalTaskCmd.java, HandleExternalTaskCmd.java at v2.1.5 and v2.2.2)."""
+        body = {"workerId": worker_id, "newDuration": lock_ms}
+        await self._call(
+            "extend_external", "POST", f"external-task/{_id(task_id)}/extendLock", json=body
+        )
+
     async def unlock_external(self, task_id: str) -> None:
         """`POST /external-task/{id}/unlock`: any worker may fetch it now."""
         await self._call("unlock_external", "POST", f"external-task/{_id(task_id)}/unlock")
