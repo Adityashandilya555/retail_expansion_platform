@@ -54,8 +54,23 @@ def loop(
         conn.close()
 
 
+def named(platform_dsn: str, slug: str) -> tuple[str, str]:
+    """The client's full name, and when each half of it was last copied (issue 701)."""
+    with psycopg.connect(libpq(platform_dsn), autocommit=True) as conn:
+        row = conn.execute(
+            "select c.name, to_char(k.files_at, 'YYYY-MM-DD HH24:MI TZ'),"
+            " to_char(k.dump_at, 'YYYY-MM-DD HH24:MI TZ')"
+            " from platform.clients c left join platform.client_copies k on k.client_id = c.id"
+            " where c.slug = %s",
+            (slug,),
+        ).fetchone()
+    if row is None:
+        raise LookupError(f"no client {slug!r}")
+    return row[0], f"files {row[1] or 'NEVER'}, database {row[2] or 'NEVER'}"
+
+
 def deprovision(platform_dsn: str, settings: Settings, slug: str) -> list[str]:
-    """`zm-worker deprovision <slug> --yes` (test clients): what was deleted."""
+    """`zm-worker deprovision <slug>` (test clients): what was deleted."""
     with (
         psycopg.connect(libpq(platform_dsn), autocommit=True) as conn,
         _mgmt(settings) as mgmt,

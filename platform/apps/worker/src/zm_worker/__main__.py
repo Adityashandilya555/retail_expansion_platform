@@ -15,6 +15,7 @@ RECONCILE_EVERY = 60.0  # seconds between reconciler passes (#26)
 RELAY_EVERY = 3600.0  # seconds between warehouse relay passes (#50)
 RELAY_FULL_EVERY = 24  # every 24th pass (and the first) reads every row, not only the changed
 SCHEDULE_EVERY = 3600.0  # seconds between date rule and schedule passes (issue 246)
+COPIES_EVERY = 3600.0  # seconds between looks for clients due a copy (issue 701)
 OWNER_MAIL_EVERY = 60.0  # seconds between passes of mail to our own people (issue 727)
 EXTERNAL_EVERY = 5.0  # seconds between external task passes (#223)
 PAUSES_EVERY = 5.0  # seconds between passes over the clients being paused or resumed (issue 732)
@@ -207,6 +208,36 @@ def external_pass() -> None:
         log.exception("external tasks pass failed")
 
 
+def copies_loop(stop: threading.Event, every: float = COPIES_EVERY) -> None:
+    """The nightly copies (issue 701), in their own thread: a dump can take long. One pass at a
+    time, and none of the other work waits for it."""
+    while not stop.is_set():
+        try:
+            from zm_worker.copies import nightly
+
+            nightly.run_once()
+        except Exception:
+            log.exception("copies pass failed")
+        stop.wait(every)
+
+
+def start_copies(stop: threading.Event) -> threading.Thread | None:
+    """None until the bucket, its user and the public key are all set."""
+    from zm_worker.copies import nightly
+
+    if any(not os.environ.get(v) for v in RECONCILE_ENV):
+        return None
+    if unset := nightly.missing():
+        if len(unset) < len(nightly.ENV):  # half set up: nobody should think there are copies
+            log.error("no copies are made: set %s", " and ".join(unset))
+        else:
+            log.warning("no copies of clients' files and databases are made (docs/SECURITY.md)")
+        return None
+    thread = threading.Thread(target=copies_loop, args=(stop,), name="copies", daemon=True)
+    thread.start()
+    return thread
+
+
 def owner_mail_loop(stop: threading.Event, every: float = OWNER_MAIL_EVERY) -> None:
     """Mail to our own people (issue 727), a pass a minute."""
     while not stop.is_set():
@@ -272,11 +303,12 @@ def run(stop: threading.Event, interval: float) -> None:
     history = start_history(stop)
     owner_mail = start_owner_mail(stop)
     pauses = start_pauses(stop)
+    copies = start_copies(stop)
     while not stop.is_set():
         tick()
         stop.wait(interval)
     # each hands itself back at its next wait or call
-    for thread in (provisioner, relay, external, history, owner_mail, pauses):
+    for thread in (provisioner, relay, external, history, owner_mail, pauses, copies):
         if thread is not None:
             thread.join(timeout=30)
     log.info("worker stopped")
@@ -372,11 +404,12 @@ def provision_local(argv: list[str]) -> None:
 
 
 def deprovision(argv: list[str]) -> None:
-    """`zm-worker deprovision <slug> --yes`: delete a test client's Railway service and Supabase
-    project (S2-02b). Never called automatically; the registry row stays, as `suspended`."""
+    """`zm-worker deprovision <slug> --name "<its full name>"`: delete a test client's Railway
+    service and Supabase project (S2-02b). Never called automatically; the registry row stays, as
+    `suspended`."""
     parser = argparse.ArgumentParser(prog="zm-worker deprovision")
     parser.add_argument("slug")
-    parser.add_argument("--yes", action="store_true", help="really delete")
+    parser.add_argument("--name", help="the client's full name, typed to really delete it")
     args = parser.parse_args(argv)
     from zm_worker import provision
     from zm_worker.provision.runner import Settings
@@ -384,9 +417,12 @@ def deprovision(argv: list[str]) -> None:
     settings, dsn = Settings.from_env(), os.environ.get("PLATFORM_DATABASE_URL")
     if settings is None or not dsn:
         parser.error("set PLATFORM_DATABASE_URL, SUPABASE_ACCESS_TOKEN and SUPABASE_ORG_ID")
-    if not args.yes:
+    name, copied = provision.named(dsn, args.slug)
+    if args.name != name:
         parser.error(
-            f"this deletes operaton-{args.slug} on Railway and its Supabase project; add --yes"
+            f"this deletes operaton-{args.slug} on Railway and its Supabase project, and with the"
+            f" project every backup Supabase has of it. Our own last copy: {copied}."
+            " To go on, add --name with the client's full name"
         )
     deleted = provision.deprovision(dsn, settings, args.slug)
     log.info("deprovisioned %s: %s", args.slug, ", ".join(deleted) or "nothing left to delete")
@@ -447,6 +483,11 @@ def main(argv: list[str] | None = None) -> None:
         from zm_worker import storage_cleanup
 
         storage_cleanup.main(args[1:])
+        return
+    if args[:1] and args[0] in ("copy-key", "copy-now", "restore-files", "open-copy", "check-copy"):
+        from zm_worker.copies import commands  # issue 701
+
+        commands.main(args[0], args[1:])
         return
     if args[:1] == ["history-report"]:  # the readings, summed up for the retention ADR (#259)
         from zm_worker import history_report

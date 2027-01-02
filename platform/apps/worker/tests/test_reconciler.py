@@ -128,6 +128,10 @@ def notified(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     async def fake_reminders(ctx: SimpleNamespace, mail: object) -> Counter[str]:
         return Counter()  # reminders have their own tests
 
+    async def fake_look(_ctx: SimpleNamespace, _platform: object) -> None:
+        return None  # issue 701: test_copies_integration
+
+    monkeypatch.setattr(reconcile.marks, "look", fake_look)
     monkeypatch.setattr(reconcile.notify, "send", fake_notify)
     monkeypatch.setattr(reconcile.reminders, "send", fake_reminders)
     monkeypatch.setattr(reconcile.reminders, "escalate_to_managers", _no_escalations)

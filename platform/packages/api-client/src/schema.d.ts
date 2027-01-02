@@ -3374,6 +3374,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/owner/clients/{client_id}/allow-cleanup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Allow Cleanup
+         * @description The daily cleanup may go on for a client that was restored: what had to come back is back.
+         *     From then on a file with no record is deleted again, as before.
+         */
+        post: operations["allow_cleanup_owner_clients__client_id__allow_cleanup_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/owner/clients/{client_id}/attention": {
         parameters: {
             query?: never;
@@ -4960,6 +4981,23 @@ export interface paths {
          *     isn't a valid workflow, 409 when the key is taken (disk or client).
          */
         post: operations["save_template_owner_clients__client_id__templates_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/copies": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Copies */
+        get: operations["list_copies_owner_copies_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -7314,6 +7352,49 @@ export interface components {
              */
             started_at: string;
         };
+        /** CopiesOut */
+        CopiesOut: {
+            /**
+             * Clients
+             * @description Only those somebody has to look at.
+             */
+            clients: components["schemas"]["CopyOut"][];
+            /**
+             * Made
+             * @description One was ever tried, well or not: false while nobody has set them up.
+             */
+            made: boolean;
+            /** Platform Error */
+            platform_error: string | null;
+            /** Platform Late */
+            platform_late: boolean;
+        };
+        /** CopyOut */
+        CopyOut: {
+            /**
+             * Client Id
+             * Format: uuid
+             */
+            client_id: string;
+            /** Dump At */
+            dump_at: string | null;
+            /** Error */
+            error: string | null;
+            /** Files At */
+            files_at: string | null;
+            /**
+             * Held Since
+             * @description Its database went back in time then: nothing is cleaned up until a person allows it.
+             */
+            held_since: string | null;
+            /**
+             * Late
+             * @description Live, and no whole copy in two days.
+             */
+            late: boolean;
+            /** Name */
+            name: string;
+        };
         /** CorrectionIn */
         CorrectionIn: {
             /** Reason */
@@ -9368,7 +9449,7 @@ export interface components {
              * What
              * @enum {string}
              */
-            what: "created" | "paused" | "resumed" | "released" | "published" | "delete_asked" | "delete_cancelled" | "deleted";
+            what: "created" | "paused" | "resumed" | "released" | "published" | "delete_asked" | "delete_cancelled" | "deleted" | "cleanup_allowed";
         };
         /** LoginIn */
         LoginIn: {
@@ -19678,6 +19759,35 @@ export interface operations {
             };
         };
     };
+    allow_cleanup_owner_clients__client_id__allow_cleanup_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     owner_attention_owner_clients__client_id__attention_get: {
         parameters: {
             query?: never;
@@ -22417,6 +22527,35 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TemplateOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    list_copies_owner_copies_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CopiesOut"];
                 };
             };
             /** @description Problem details (RFC 9457) */

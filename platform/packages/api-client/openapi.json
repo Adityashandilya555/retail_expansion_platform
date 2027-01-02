@@ -4525,6 +4525,123 @@
         "title": "ConversationOut",
         "type": "object"
       },
+      "CopiesOut": {
+        "properties": {
+          "clients": {
+            "description": "Only those somebody has to look at.",
+            "items": {
+              "$ref": "#/components/schemas/CopyOut"
+            },
+            "title": "Clients",
+            "type": "array"
+          },
+          "made": {
+            "description": "One was ever tried, well or not: false while nobody has set them up.",
+            "title": "Made",
+            "type": "boolean"
+          },
+          "platform_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Platform Error"
+          },
+          "platform_late": {
+            "title": "Platform Late",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "made",
+          "platform_late",
+          "platform_error",
+          "clients"
+        ],
+        "title": "CopiesOut",
+        "type": "object"
+      },
+      "CopyOut": {
+        "properties": {
+          "client_id": {
+            "format": "uuid",
+            "title": "Client Id",
+            "type": "string"
+          },
+          "dump_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dump At"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "files_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Files At"
+          },
+          "held_since": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its database went back in time then: nothing is cleaned up until a person allows it.",
+            "title": "Held Since"
+          },
+          "late": {
+            "description": "Live, and no whole copy in two days.",
+            "title": "Late",
+            "type": "boolean"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "client_id",
+          "name",
+          "files_at",
+          "dump_at",
+          "error",
+          "late",
+          "held_since"
+        ],
+        "title": "CopyOut",
+        "type": "object"
+      },
       "CorrectionIn": {
         "properties": {
           "reason": {
@@ -9369,7 +9486,8 @@
               "published",
               "delete_asked",
               "delete_cancelled",
-              "deleted"
+              "deleted",
+              "cleanup_allowed"
             ],
             "title": "What",
             "type": "string"
@@ -28707,6 +28825,43 @@
         ]
       }
     },
+    "/owner/clients/{client_id}/allow-cleanup": {
+      "post": {
+        "description": "The daily cleanup may go on for a client that was restored: what had to come back is back.\nFrom then on a file with no record is deleted again, as before.",
+        "operationId": "allow_cleanup_owner_clients__client_id__allow_cleanup_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Allow Cleanup",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
     "/owner/clients/{client_id}/attention": {
       "get": {
         "description": "The client's cases a failed step holds up, with the engine's message.",
@@ -33277,6 +33432,37 @@
           }
         },
         "summary": "Save Template",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/copies": {
+      "get": {
+        "operationId": "list_copies_owner_copies_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CopiesOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "List Copies",
         "tags": [
           "owner"
         ]

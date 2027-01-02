@@ -42,6 +42,7 @@ from zm_api import (
 from zm_api.context import PlatformRegistry, Resolver
 from zm_api.registry import ready_clients
 from zm_worker import invites, notify, reminders, untaken, working_days
+from zm_worker.copies import marks
 
 log = logging.getLogger("zm_worker.reconcile")
 
@@ -67,6 +68,7 @@ async def reconcile_all(older_than: float = 120.0) -> dict[str, Counter[str]]:
                 scope.set_tag("client", row.slug)
                 try:
                     ctx = await resolver.context(row)
+                    await marks.look(ctx, registry.engine())  # issue 701: was it restored?
                     # issue 556: first, so that nothing below that fails can hold a deletion up
                     gone = await junk.carry_on(ctx)
                     await invites.report(ctx)  # #472: before the engine is asked for anything

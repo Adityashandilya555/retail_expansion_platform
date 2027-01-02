@@ -23,6 +23,22 @@ OPS = ("pending", "rejected", "unclaimed", "objects", "orphans")
 
 
 @pytest.fixture(autouse=True)
+def restored(monkeypatch: pytest.MonkeyPatch) -> dict[str, set[str]]:
+    """The clients whose database went back in time (issue 701): seen before, or seen just now."""
+    found: dict[str, set[str]] = {"before": set(), "now": set()}
+
+    async def held(_platform: Any) -> set[str]:
+        return found["before"]
+
+    async def watch(ctx: Any, _platform: Any) -> bool:
+        return getattr(getattr(ctx, "client", None), "slug", "") in found["now"]
+
+    monkeypatch.setattr(storage_cleanup.marks, "held", held)
+    monkeypatch.setattr(storage_cleanup.marks, "watch", watch)
+    return found
+
+
+@pytest.fixture(autouse=True)
 def ended(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
     """The clients whose drafts of ended steps a pass ended (issue 478)."""
     seen: list[Any] = []
@@ -513,3 +529,27 @@ def test_the_command_needs_a_ready_client_and_the_registry(
     with pytest.raises(SystemExit) as unset:
         worker_main.main(["cleanup-storage"])
     assert unset.value.code == 2
+
+
+@pytest.mark.parametrize("seen", ["before", "now"])
+def test_a_client_that_was_restored_is_left_alone(
+    clients: dict[str, Any], restored: dict[str, set[str]], seen: str
+) -> None:
+    """Issue 701: every file uploaded after the restore point would be an orphan."""
+    clients["pilot"].client = SimpleNamespace(slug="pilot")
+    restored[seen].add("pilot")
+    out = storage_cleanup.run_once()
+    assert out["pilot"] == Counter(held=1)
+    assert set(clients["pilot"].storage.objects) == {SECRET, STRAY}
+
+
+def test_nothing_is_deleted_while_nobody_can_say_whether_it_was_restored(
+    clients: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def down(_ctx: Any, _platform: Any) -> bool:
+        raise OSError("vault down")
+
+    clients["pilot"].client = SimpleNamespace(slug="pilot")
+    monkeypatch.setattr(storage_cleanup.marks, "watch", down)
+    assert storage_cleanup.run_once()["pilot"] == Counter(held=1)
+    assert set(clients["pilot"].storage.objects) == {SECRET, STRAY}

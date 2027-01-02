@@ -18,6 +18,8 @@ For each ready client with Storage (qsr-local has none, D11), in its vault and i
    (`orphans`): a deleted case's (its rows go with it, `on delete cascade`), an object whose
    delete above failed, anything written outside the API. Skipped while another ready client
    uses the same bucket (local clients share the Supabase CLI's): its objects have no row here.
+A client whose database was restored to an earlier moment is left alone until a person allows it
+(`zm_worker.copies.marks`, issue 701): every file uploaded since would be an orphan.
 A row with a version is committed and never touched (S3-D1). Rows go first, in the one statement
 that skips versioned ones, so a start claiming an upload at that moment either keeps it or
 fails, and never versions a deleted object. That statement runs under `tasks.FILES_LOCK`, so a
@@ -41,6 +43,7 @@ from zm_api.context import ClientContext, PlatformRegistry, open_context
 from zm_api.registry import ready_clients
 from zm_api.storage import Storage
 from zm_api.tasks import FILES_LOCK, file_in
+from zm_worker.copies import marks
 
 log = logging.getLogger("zm_worker.storage_cleanup")
 
@@ -105,6 +108,15 @@ def _places(storage: Storage) -> list[tuple[str, str]]:
     return [(str(http.base_url), storage.bucket), (http.headers["apikey"], storage.bucket)]
 
 
+async def _went_back(ctx: ClientContext, registry: PlatformRegistry) -> bool:
+    """A client whose mark can't be read is left alone too: nothing is deleted on a guess."""
+    try:
+        return await marks.watch(ctx, registry.engine())
+    except Exception:
+        log.exception("couldn't see whether it was restored", extra={"client": ctx.client.slug})
+        return True
+
+
 async def clean_all(only: str | None = None, now: datetime | None = None) -> dict[str, Counter]:
     """Client slug → what its pass deleted: every ready client, or only the one with slug
     `only`. A client without Storage is skipped (nothing deleted); one that fails (vault or
@@ -125,6 +137,7 @@ async def clean_all(only: str | None = None, now: datetime | None = None) -> dic
                 if only in (None, row.slug):
                     log.exception("storage cleanup failed", extra={"client": row.slug})
                     out[row.slug] = Counter(error=1)
+        waits = await marks.held(registry.engine())
         users = Counter(p for c in opened.values() if c.storage for p in _places(c.storage))
         for slug, ctx in opened.items():
             if only not in (None, slug):
@@ -132,6 +145,13 @@ async def clean_all(only: str | None = None, now: datetime | None = None) -> dic
             if ctx.storage is None:
                 log.info("storage cleanup skipped: no Storage", extra={"client": slug})
                 out[slug] = Counter()
+                continue
+            # asked once more, now: it may have been restored since the last pass noticed anything
+            if slug in waits or await _went_back(ctx, registry):
+                log.warning(
+                    "storage cleanup held: restored, or nobody can say", extra={"client": slug}
+                )
+                out[slug] = Counter(held=1)
                 continue
             sweep = all(users[p] == 1 for p in _places(ctx.storage))
             if not sweep:
