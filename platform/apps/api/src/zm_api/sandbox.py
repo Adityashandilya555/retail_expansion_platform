@@ -458,6 +458,9 @@ def _first_outcome(workflow: Mapping[str, Any], task_def_key: str) -> str | None
     return None
 
 
+SOMEONE = "00000000-0000-4000-8000-000000000000"
+
+
 class _Case:
     def __init__(
         self,
@@ -531,7 +534,11 @@ class _Case:
         """The script fills `form` in (`start:<flow>`, or a step's id), and the engine is `told`
         so: its move begins. The form is kept as the client app sends it, with its button."""
         button = {} if outcome is None else {f"{form}_outcome": outcome}
-        self.sent.append((form, {**values, **button}))
+        # a person is a place here (`with_places`), and an id in the form the app sends
+        people = {
+            k: SOMEONE for k in person_inputs(self.workflow) if isinstance(values.get(k), dict)
+        }
+        self.sent.append((form, {**values, **people, **button}))
         self.learns(told)
         self.begins(form, outcome)
 

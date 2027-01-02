@@ -685,6 +685,19 @@ def test_a_script_the_form_refuses_breaks_nothing() -> None:
     assert not isinstance(e.value, sandbox.EngineFailed) and "city: Required" in str(e.value)
 
 
+def test_a_person_named_by_their_place_is_no_wrong_script(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The form takes a person's id; a script has only their place to give (issue 498)."""
+    workflow = migrate(matrix_retail()).model_dump(mode="json", by_alias=True, exclude_unset=True)
+    who = {"type": "object", "properties": {"buyer": {"type": "string", "format": "uuid"}}}
+    built = replace(release(), forms={"a": SimpleNamespace(schema=who)})
+    monkeypatch.setattr(sandbox, "person_inputs", lambda _: {"buyer"})
+    case = sandbox._Case(FakeEngine(), workflow, built, "k", "m", "store_launch")  # type: ignore[arg-type]
+    case.fills("a", {"buyer": {"department": "finance", "level": 3}}, {})
+    assert case.wrong() is None
+    case.fills("a", {"buyer": 7}, {})
+    assert "buyer" in (case.wrong() or "")
+
+
 def test_the_same_step_with_other_values_is_another_move() -> None:
     workflow = migrate(matrix_retail()).model_dump(mode="json", by_alias=True, exclude_unset=True)
     case = sandbox._Case(FakeEngine(), workflow, release(), "k", "m", "store_launch")  # type: ignore[arg-type]
