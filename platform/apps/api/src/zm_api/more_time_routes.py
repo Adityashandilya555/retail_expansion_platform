@@ -185,9 +185,8 @@ async def get_more_time(ctx: ClientCtx, user: UserId, task_id: str) -> MoreTimeO
     async with ctx.db.connect() as conn:
         who = {u for x in (given, step.asked) if x for u in (x.asked_by, x.decided_by) if u}
         names = await more_time.names(conn, who)
-    may_answer = await more_time.may_answer(seen)
-    for x in (given, step.asked):  # whoever asked may hold it
-        if x and seen.unnamed and not may_answer and x.asked_by != user:
+    for x in (given, step.asked):
+        if x and not seen.names_asker and x.asked_by != user:
             names.pop(x.asked_by, None)
     agreed = given and MoreTimeAgreed(
         due=seen.due or given.new_due,
@@ -210,7 +209,7 @@ async def get_more_time(ctx: ClientCtx, user: UserId, task_id: str) -> MoreTimeO
             replace(step.asked, answer_by=step.answer_by()),
             user,
             names.get(step.asked.asked_by),
-            may_answer,
+            await more_time.may_answer(seen),
         )
         if step.asked
         else None,

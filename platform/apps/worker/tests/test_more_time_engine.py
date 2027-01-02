@@ -600,8 +600,10 @@ def test_given_as_someone_reassigns_it_both_stand() -> None:
     run(flow(), check)
 
 
-def test_who_asked_isnt_told_when_a_hidden_field_says_who_holds_the_step() -> None:
-    """The step's own dialog; the activity: `test_taken_unit`."""
+@pytest.mark.parametrize("by", ["every form", "the start form"])
+def test_who_asked_isnt_told_when_a_hidden_field_says_who_holds_the_step(by: str) -> None:
+    """The step's own dialog and Needs attention, also to who decides on the time but may not hand
+    the step on; the activity: `test_taken_unit`."""
     raw = flow(plain={"due": "P2D"}, extend=LIMITS)
     raw["fields"]["payer"] = {"type": "user", "label": "Payer", "required": True}
     raw["forms"]["start"]["sections"].append(
@@ -616,6 +618,10 @@ def test_who_asked_isnt_told_when_a_hidden_field_says_who_holds_the_step() -> No
         s for (s,) in raw["flows"][0]["stages"][0]["tasks"][0]["lanes"] if s["id"] == "plain"
     ]
     plain["performer"] = {"from_field": "payer"}
+    if by == "the start form":  # the step's own shows it to everybody
+        shown = {"key": "who", "title": "Who", "rows": [[{"field": "payer"}]]}
+        raw["forms"]["plain"] = {"sections": [shown]}
+        plain["form"] = "plain"
 
     async def check(w: World, p: People) -> None:
         t = await task(w, "plain")
@@ -629,10 +635,14 @@ def test_who_asked_isnt_told_when_a_hidden_field_says_who_holds_the_step() -> No
         w.vault.execute(
             "insert into app.memberships (user_id, department, level) values (%s, 'bd', 1)", [bina]
         )
-        await more_time.give(w.ctx, p.omar, t["id"], Ask(False, days=9), WHY)
-        for who, name in ((bina, None), (p.omar, "Omar"), (p.meena, "Omar"), (p.ravi, "Omar")):
+        await more_time.give(w.ctx, p.omar, t["id"], Ask(False, days=20), WHY)
+        people = ((bina, None), (p.admin, None), (p.omar, "Omar"), (p.meena, "Omar"))
+        for who, name in people:
             request = (await routes.get_more_time(w.ctx, who, t["id"])).request
             assert request and request.by_name == name, who
+        for who, kind, name in ((p.admin, "decide", None), (p.omar, "asked", "Omar")):
+            (waits,) = await routes.my_needs_attention(w.ctx, who)
+            assert waits.request and (waits.kind, waits.request.by_name) == (kind, name)
 
     for level in raw["org"]["departments"][0]["levels"]:
         level["scope"] = "department"
