@@ -5099,9 +5099,7 @@ def object_views(doc: Doc, flow_key: str) -> Patch:
             "overview": [{"block": "case_fields"}] if flow.get("correct_by") else [],
         }
         lacking = {k: [b for b in v if b["block"] not in has] for k, v in wanted.items()}
-        lacking["overview"] += [
-            b for b in owned if b["props"] not in [t.get("props") for t in there]
-        ]
+        lacking["overview"] += [b for b in owned if b not in there]
         for region, blocks in lacking.items():
             if blocks:
                 value = [*(placed.get(region) or []), *blocks]

@@ -24,8 +24,7 @@ from zm_schema.owned import Owned, owned_flows
 OWNED_SQL = f"""
 select {tasks._CASE_COLUMNS}, p.field from app.cases join (
   select v.case_id, v.field from app.case_values v
-  where v.value ->> 'source' like 'flow:%' and v.value ->> 'source' = :source
-    and v.value ->> 'id' = :code and v.field = any(:fields)
+  where v.value ->> 'source' like 'flow:%' and v.value ->> 'id' = :code and v.field = any(:fields)
     and not exists (select 1 from app.case_values l where l.case_id = v.case_id
       and l.field = v.field and (l.at, l.id) > (v.at, v.id))
 ) p on p.case_id = cases.id
@@ -35,8 +34,10 @@ where (flow_key, p.field) in
 order by created_at desc, code desc
 """
 """The cases whose latest pick is the owner: a corrected one belongs to the new owner alone.
-shortcut: every one is read before the newest `cases.MAX_CASES` are kept, as the viewer may see only
-some; page it when one case owns tens of thousands."""
+Found by its code, unique in the client, not by the flow the pick names: it may have moved since.
+shortcut: every one is read and checked before the newest `cases.MAX_CASES` are kept, as the viewer
+may see only some; fix when one case owns thousands: where a stage of their department is inside a
+sub-flow, `cases._reach_of` asks the engine once for each case (2,000 took 2.4 s)."""
 
 STATE_SQL = f"""
 select c.code, cs.v as status,
@@ -125,7 +126,6 @@ async def _owned(conn: AsyncConnection, owner: tasks.Case, flows: list[Owned]) -
     rows = await conn.execute(
         text(OWNED_SQL),
         {
-            "source": f"flow:{owner.flow}",
             "code": owner.code,
             "flows": [o.flow for o in flows],
             "fields": [o.field for o in flows],

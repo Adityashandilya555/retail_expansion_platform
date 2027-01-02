@@ -368,6 +368,19 @@ def test_a_contract_from_before_the_rule_counts(world: World, earlier: tuple[str
     assert (found["code"], found["title"]) == (code, "Old terms")
 
 
+def test_a_vendor_moved_to_another_flow_keeps_its_contracts(world: World, vendor: str) -> None:
+    """A case can move to another flow (`dropped.change_flow`); the picks saved before it still
+    name the flow it was in."""
+    code = world.contract(vendor, "Lease")
+    vault_sql(
+        "pilot",
+        'update app.case_values set value = value || \'{"source": "flow:supplier"}\''
+        " where field = 'vendor' and value ->> 'id' = %s",
+        vendor,
+    )
+    assert world.codes(vendor) == [code]
+
+
 def test_archived_and_junked_ones_are_left_out(world: World, vendor: str) -> None:
     kept, archived, junked = (world.contract(vendor, n) for n in ("kept", "archived", "junked"))
     gone = "update app.cases set archived_at = now() where code = any(%s)"
@@ -412,7 +425,7 @@ async def plan(vendor: str) -> str:
     engine = create_async_engine(
         f"postgresql+asyncpg://postgres:postgres@localhost:{VAULTS['pilot']}/postgres"
     )
-    picks = {"source": "flow:vendor", "code": vendor, "flows": ["contract"], "fields": ["vendor"]}
+    picks = {"code": vendor, "flows": ["contract"], "fields": ["vendor"]}
     try:
         async with engine.connect() as conn:
             await conn.execute(text("analyze app.case_values"))

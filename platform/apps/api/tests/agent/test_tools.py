@@ -7288,6 +7288,19 @@ def test_a_flow_belongs_to_another_and_its_page_lists_it(vendors: SimpleNamespac
     assert "belongs_to" not in vendors.doc["flows"][0] and owned_lists(vendors.doc) == []
 
 
+def test_another_block_of_the_flow_isnt_taken_for_its_list(vendors: SimpleNamespace) -> None:
+    """A flow_map of the same flow has the same props as the list."""
+    assert belongs(vendors, "vendor")["ok"]
+    page = next(
+        p for p in vendors.doc["apps"]["pages"]
+        if p.get("flow") == "vendor" and p["layout"] == "case"
+    )  # fmt: skip
+    page["regions"]["overview"] = [{"block": "flow_map", "props": {"flow": "store_launch"}}]
+    views = sent("add_object_views", {"flow": "vendor"})
+    assert call(vendors, "add_object_views", views)["ok"]
+    assert owned_lists(vendors.doc) == [SITES]
+
+
 def test_an_empty_owner_page_is_filled_with_its_list(vendors: SimpleNamespace) -> None:
     assert belongs(vendors, "vendor")["ok"]
     page = next(
