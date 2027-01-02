@@ -140,6 +140,8 @@ def decide(gaps: Sequence[Gap], kept: Kept, stage: str) -> list[Check]:
     """Each gap with what it stops, those stopping Publish first."""
     found = []
     for gap in gaps:
+        if RULES[gap.rule].release_only and stage == "live":
+            continue  # about going live, which it has (issue 742: `coverage` finds one of these)
         passed = kept.passes.get(gap.id) if RULES[gap.rule].passable else None
         stops, relaxed = stops_at(gap.rule, kept, stage), None
         at, by = stops_at(gap.rule, Kept(), stage), kept.relaxed.get(gap.rule)
@@ -413,7 +415,11 @@ async def of_draft(ctx: ClientContext, doc: Any, sha: str) -> list[Check]:
     show. A client admin's private copy (`ctx.working`) is never published, so only what the
     document itself says counts, without the brief it doesn't show."""
     if ctx.working is not None:
-        gaps = [g for g in coverage(_read(doc)[0]) if not g.rule.startswith("brief_")]
+        gaps = [
+            g
+            for g in coverage(_read(doc)[0])
+            if not g.rule.startswith("brief_") and not RULES[g.rule].release_only
+        ]
         return decide(gaps, Kept(), "live")
     stage = ctx.client.stage
     found = _invalid(await drafts.findings(ctx))

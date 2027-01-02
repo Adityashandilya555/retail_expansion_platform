@@ -248,3 +248,11 @@ def test_only_a_silent_overwrite_holds_up_going_live(
     assert found.stops == stops
     [set_to_stop] = decide([gap], Kept({"value_overwrite": "stop"}), stage)
     assert set_to_stop.stops == stops
+
+
+def test_what_is_asked_only_before_going_live_is_not_asked_of_a_live_client() -> None:
+    """Issue 742: the told case is found in the draft, whatever the client's stage."""
+    told = [gap("case_told")]
+    [asked] = decide(told, Kept(), "rehearsal")
+    assert asked.stop("release") and not asked.stop("publish")
+    assert decide(told, Kept(), "live") == []

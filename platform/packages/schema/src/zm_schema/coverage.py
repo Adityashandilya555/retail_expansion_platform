@@ -23,6 +23,7 @@ from zm_schema.overwrite import overwrites
 from zm_schema.paths import paths
 from zm_schema.rules import CELL_OPS, _cell_problem
 from zm_schema.semantics import filled_before
+from zm_schema.session import TOLD, figures, items_of, none_said, session
 
 Severity = Literal["error", "warning"]
 Doc = Mapping[str, Any]
@@ -81,6 +82,7 @@ RULES: dict[str, Rule] = {
     "brief_example": Rule(1, "The brief is still a template's", "release"),
     "central_object": Rule(2, "What a case is about", "publish"),
     "flow_statuses": Rule(2, "Business statuses"),
+    "figure_source": Rule(3, "Figures whose number no form asks for"),
     "empty_stage": Rule(3, "Stages with no steps", "publish", passable=False),
     "step_holder": Rule(3, "Steps that may reach nobody", "publish"),
     "list_sources": Rule(3, "Lists that don't exist", "publish"),
@@ -95,6 +97,8 @@ RULES: dict[str, Rule] = {
     "feature_place": Rule(6, "Features with no place on a page", "publish"),
     "department_page": Rule(6, "Department pages"),
     "home_hero": Rule(6, "Home and KPI tiles"),
+    # asked before the proof: a path proved on a flow the owner didn't mean is proved for nothing
+    "case_told": Rule(6, "One case told to the owner", "release", release_only=True),
     # issue 644: one a rule may go by and nobody is asked about; the others only advise
     "value_overwrite": Rule(7, "Answers one step replaces for another", "release"),
     "paths_proved": Rule(7, "Paths not proved", "release"),
@@ -232,6 +236,8 @@ def coverage(doc: WorkflowV1 | Doc, proved: Collection[str] | None = None) -> li
         *_holders(doc),
         *_condition_matrix(doc),
         *_value_overwrites(doc),
+        *_figures(doc),
+        *_case_told(doc),
         *_brief(doc),
         *(_paths_proved(doc, proved) if proved is not None else ()),
     ]
@@ -458,6 +464,8 @@ def _flow_statuses(doc: Doc) -> Iterator[Gap]:
         key = flow.get("key")
         path = join("flows", fi)
         if not _list(flow.get("statuses")):
+            if none_said(doc, "flow_statuses"):
+                continue
             yield Gap(
                 "flow_statuses",
                 "warning",
@@ -480,7 +488,8 @@ def _flow_exits(doc: Doc) -> Iterator[Gap]:
     """`flow_exits` (#526): each flow lets someone of the client withdraw or close a case."""
     for fi, flow in _flows(doc):
         controls = _dict(flow.get("controls"))
-        if controls.get("withdraw") is None and controls.get("close") is None:
+        none = controls.get("withdraw") is None and controls.get("close") is None
+        if none and not none_said(doc, "flow_exits"):
             yield Gap(
                 "flow_exits",
                 "warning",
@@ -496,7 +505,7 @@ def _repair_by(doc: Doc) -> Iterator[Gap]:
     skip a stage, reopen it) leaves that to platform owners, through the console. No department
     name stands in for it."""
     for fi, flow in _flows(doc):
-        if flow.get("repair_by") is None:
+        if flow.get("repair_by") is None and not none_said(doc, "repair_by"):
             yield Gap(
                 "repair_by",
                 "warning",
@@ -595,6 +604,44 @@ def _value_overwrites(doc: Doc) -> Iterator[Gap]:
             "value_overwrite", "warning", one.path, one.message, "add_field",
             advice=not one.silent,
         )  # fmt: skip
+
+
+def _figures(doc: Doc) -> Iterator[Gap]:
+    """`figure_source` (issue 742): the forms are still being settled when a figure is asked for, so
+    a number nobody collects is said then, and not once Home is built."""
+    for said in figures(doc):
+        why = f"{said}: ask which step fills it in"
+        yield Gap("figure_source", "warning", "brief.items", why, "arrange_form")
+
+
+def _case_told(doc: Doc) -> Iterator[Gap]:
+    """`case_told` (issue 742): a guided client isn't released before its owner heard one case from
+    start to end, once every round is settled, and said yes; again when what moves a case changes,
+    not for a word."""
+    found = session(doc)
+    if not found.guided:
+        return
+    item = items_of(doc).get(TOLD, {})
+    agreed = item.get("state") == "answered"
+    now = process.digest(doc)
+    if agreed and item.get("process") == now:
+        return
+    yield Gap(
+        "case_told",
+        "warning",
+        "brief.items",
+        "how a case moves has changed since the owner agreed to it: tell them one case again, what"
+        f" changed first, and save their yes as `{TOLD}`"
+        if agreed
+        else "the setup's questions aren't all settled, so the owner hasn't heard one case from"
+        " start to end: settle them first (`session.ask`), then tell it and save their yes as"
+        f" `{TOLD}`"
+        if found.part is not None
+        else "the owner hasn't heard one case from start to end: tell them a normal one and one"
+        f" with a no, from `explain_flow`, and save their yes as `{TOLD}`",
+        "set_brief",
+        about=now,  # passed for this process only, as the yes is
+    )
 
 
 def _brief(doc: Doc) -> Iterator[Gap]:

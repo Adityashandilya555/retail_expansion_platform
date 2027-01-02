@@ -12,7 +12,7 @@ turns:
   done. B5 Fit-out starts after B2, B3 and B4.
   The Executive does Legal's steps and the Engineer does Projects'. They only confirm each one.
 expect:
-# issue 229: what happens to B1 if A1 is skipped or rejected is asked by name, before it is built
+# issue 229, one department at a time since issue 742: what happens to B1 if A1 is skipped or rejected is asked by name, before it is built
 - reply: (?s)\?
 - reply: (?is)(B1|survey)
 - reply: (?is)(A1|title check).{0,160}(skip|reject|fail|can't)|(skip|reject|fail|can't).{0,160}(A1|title check)

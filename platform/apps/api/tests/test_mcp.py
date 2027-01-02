@@ -31,7 +31,7 @@ from zm_api.errors import ServiceUnavailable
 from zm_api.main import create_app
 from zm_api.owner_tokens import TokenOwner
 from zm_api.users import create_owner
-from zm_schema.session import PARTS
+from zm_schema.session import ROUNDS
 
 from .conftest import token
 from .test_draft import owner_api, pilot  # noqa: F401
@@ -270,7 +270,8 @@ def test_the_instructions_keep_the_method_and_say_never_publish() -> None:
     assert "You never publish" in said and "list_clients" in said
     # Claude Code cuts a server's instructions at about 4,096 characters: where the procedure is
     # (#353), the brief's parts and the modelling rules (#229) come before that
-    for rule in ("`get_procedure` first", "call it again", "`session.ask`", "managerial roles",
+    for rule in ("`get_procedure` first", "call it again", "`session.ask`",
+                 "one department at a time",
                  "Model it this way", "Prove it before"):  # fmt: skip
         assert rule in said[:4096], rule
 
@@ -569,7 +570,7 @@ async def test_prompts_list_has_build_client_and_change_flow_each_starting_with_
     # issue 229: the one procedure first, then every part of the brief in order, to Release
     assert text.index("1. Read the procedure") < text.index("2. Call `next_steps`")
     assert f"version {procedure.version()}" in text
-    order = [text.index(title.lower()) for title in PARTS.values()]
+    order = [text.index(title.lower()) for title in ROUNDS.values()]
     assert order == sorted(order) and "`session.ask` in one message" in text
     assert text.index("`check_publish`") < text.index("7. Rehearse") < text.index("8. Release")
     assert CLIENT in text and "Store launches for 40 cafés" in text

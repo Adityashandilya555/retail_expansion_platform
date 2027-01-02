@@ -120,7 +120,9 @@ First rules (since #539 every rule, its phase and what it stops by default are i
 | no step replaces another's answer unseen: open at once, items of a for-each, or after a rule went by it (`zm_schema/overwrite.py`, #644) | stops Release to client, and a live client's Publish, where nobody is asked and a rule reads it; else a warning |
 | every department that owns a stage has its department page and nav item (recipe `configure.md:160`) | warning |
 | a home page with a hero; every KPI shown by some tile | warning |
-| every flow has business statuses, and something sets them | warning |
+| every flow has business statuses, and something sets them | warning, unless the owner agreed to have none (#742) |
+| every figure the owner wants has its number on some form (`figures` in `zm_schema/session.py`) | warning, phase 3 (#742) |
+| the owner heard one case from start to end and said yes, for how cases move now (`told_case`) | stops Release to client, never a Publish (#742) |
 | every lookup's source and every `options_from` list exists | error (#539) |
 | every connector step's connection is set in the console, and its last test worked (`connections.py`, #533) | stops Release to client (a rehearsal never calls out, C2), and a live client's Publish (#539) |
 | every event's secret is set in the console (`hooks.py`) | stops Release to client, never a Publish (#542) |

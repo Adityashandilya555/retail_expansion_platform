@@ -1,5 +1,6 @@
-"""One client set up by the guided session (issue 229), a batch for each part, as the agent's own
-calls. The eval cases 64 to 66 and `test_setup_session` use it, from whichever part they start."""
+"""One client set up by the guided session (issue 229), a batch or a few for each round, as the
+agent's own calls. The eval cases 64 to 66 and `test_setup_session` use it, from whichever round
+they start."""
 
 from typing import Any
 
@@ -84,15 +85,11 @@ CENTRAL: Op = batch(
     form("start", "title", "city", "ca_code"),
     ("set_unique", {"flow": "main", "rules": [{"key": "ca_code", "fields": ["ca_code"]}]}),
 )  # fmt: skip
-ASSOCIATED: Op = batch(
-    "Associated objects",
+PEOPLE: Op = batch(
+    "The people",
     answers(
-        associated_objects=("later", "The contractor is a case of its own, in a later release")
-    ),
-)
-ORGANISATION: Op = batch(
-    "Organisation",
-    answers(
+        associated_objects=("later", "The contractor is a case of its own, in a later release"),
+        roles_named=("not_needed", "Levels are enough"),
         org_departments="Legal (Executive, Head) and Projects (Engineer, Head)",
         org_starters="Legal Executives",
         org_people=("default", "Later: the admin adds them on People"),
@@ -105,15 +102,12 @@ ORGANISATION: Op = batch(
     ("remove_department", {"key": "admin"}),
 )
 A = {"stage": "legal", "step": "a1"}
-TASKS: Op = batch(
-    "Tasks",
+WAY: Op = batch(
+    "The way through",
     answers(
-        tasks_legal="A1 Title check, then A2 Sign the agreement",
-        tasks_projects="B1 Site survey once A1 is approved, B2 Fit-out once Legal is over",
-        step_a1="Starts with the case. A reject closes it. 3 days",
-        step_a2=("default", "After A1; no deadline"),
-        step_b1=("default", "Once A1 is approved; if it is skipped it starts when Legal ends"),
-        step_b2=("default", "Once Legal and the survey are over"),
+        way_normal="Legal checks the title and signs; Projects surveys once the title is approved,"
+        " and fits out once Legal is over",
+        pages_home=("default", "The usual figures"),
         survey_waits=("later", "If A1 is ever skipped, ask the Projects Head whether B1 starts"),
     ),
     (
@@ -133,13 +127,9 @@ TASKS: Op = batch(
            step("b2", "Fit-out", who("projects"))),
     ("remove_stage", {"flow": "main", "stage": "work"}),
 )  # fmt: skip
-APPROVALS: Op = batch(
-    "Approvals",
-    answers(
-        approvals_who="The Legal Head approves the title check",
-        approvals_when=("default", "Always"),
-        approvals_reject="The case closes",
-    ),
+LEGAL: Op = batch(
+    "Legal's steps",
+    answers(tasks_legal="As the table, and the Legal Head approves the title check within 3 days"),
     (
         "set_approval_chain",
         {
@@ -150,12 +140,27 @@ APPROVALS: Op = batch(
             "on_reject": "close_case",
         },
     ),
+    ("set_sla", {"task_id": "a1", "on": "task", "sla": {"due": "P3D"}}),
 )  # fmt: skip
-ROLES: Op = batch(
-    "Roles",
+PROJECTS: Op = batch(
+    "Projects' steps", answers(tasks_projects=("default", "Yes, as the table has them"))
+)
+APPROVALS: Op = batch(
+    "Approvals",
     answers(
-        roles_named=("not_needed", "Levels are enough"),
+        approvals_who=("default", "No others"),
+        approvals_when=("default", "Always"),
+    ),
+)
+EXCEPTIONS: Op = batch(
+    "When it doesn't go to plan",
+    answers(
+        approvals_reject="The case closes",
         roles_oversee="The Legal Head may withdraw a site, with a reason",
+        roles_repair=("default", "Nobody of ours"),
+        deadlines_late=("default", "Only the person who has it sees it is late"),
+        deadlines_told=("default", "The usual notifications"),
+        deadlines_more_time=("default", "Whoever may reassign the step"),
     ),
     (
         "set_flow_controls",
@@ -163,31 +168,23 @@ ROLES: Op = batch(
          "hold": None, "close": None},
     ),
 )  # fmt: skip
-DEADLINES: Op = batch(
-    "Deadlines",
+SCREENS: Op = batch(
+    "Screens",
     answers(
-        deadlines_late=("default", "Only the person who has it sees it is late"),
-        deadlines_more_time=("default", "Whoever may reassign the step, with a reason"),
-        deadlines_told=("default", "The usual notifications"),
-    ),
-    ("set_sla", {"task_id": "a1", "on": "task", "sla": {"due": "P3D"}}),
-)
-PAGES: Op = batch(
-    "Pages",
-    answers(
+        pages_statuses=("default", "None"),
         pages_departments=("default", "The list, the case page and a page per department"),
-        pages_home=("default", "The usual figures"),
     ),
     ("add_department_page", {"key": "legal"}),
     ("add_department_page", {"key": "projects"}),
 )
-PARTS: dict[str, Op] = {
-    "central_object": CENTRAL,
-    "associated_objects": ASSOCIATED,
-    "organisation": ORGANISATION,
-    "tasks": TASKS,
-    "approvals": APPROVALS,
-    "roles": ROLES,
-    "deadlines": DEADLINES,
-    "pages": PAGES,
-}
+ROUNDS: list[tuple[str, Op]] = [
+    ("people", CENTRAL),
+    ("people", PEOPLE),
+    ("way", WAY),
+    ("steps", LEGAL),
+    ("steps", PROJECTS),
+    ("steps", APPROVALS),
+    ("exceptions", EXCEPTIONS),
+    ("screens", SCREENS),
+]
+"""Each batch with the round that is open when it is saved."""

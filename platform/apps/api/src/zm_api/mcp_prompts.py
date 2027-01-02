@@ -13,7 +13,7 @@ import mcp_types as types
 from mcp.shared.exceptions import MCPError
 
 from zm_api import procedure
-from zm_schema.session import PARTS
+from zm_schema.session import ROUNDS
 
 
 @dataclass(frozen=True)
@@ -34,20 +34,23 @@ def _for_client(args: dict[str, str]) -> str:
 
 def _build_client(args: dict[str, str]) -> str:
     brief = args.get("brief", "").strip()
-    parts = ", ".join(title.lower() for title in PARTS.values())
+    parts = ", ".join(title.lower() for title in ROUNDS.values())
     return (
         f"Set this client up{_for_client(args)}, from its central object to Release.\n\n"
         "1. Read the procedure with `get_procedure` (version"
         f" {procedure.version()}): it says what to ask and what each answer becomes.\n"
-        "2. Call `next_steps`. `session.part` is the part of the brief to work on; they go in this"
-        f" order: {parts}.\n"
-        "3. Hold what the owner has said against the part. Ask what is left of `session.ask` in one"
-        " message, each question with its default; read the answers back in plain words; then save"
-        " the part in one `apply_batch`, with its `set_brief` items.\n"
+        "2. Call `next_steps`. `session.part` is the round to work on; they go in this order:"
+        f" {parts}.\n"
+        "3. Hold what the owner has said against the round. Ask what is left of `session.ask` in"
+        " one message, each question with its default, and a department's `rows` as a table; read"
+        " the answers back in plain words; then save them in one `apply_batch`, with its"
+        " `set_brief` items.\n"
         "4. Call `next_steps` again, and repeat until `session.part` is null. After a refresh, go"
-        " on from the part it names.\n"
+        " on from the round it names.\n"
         "5. Close the gaps of its `phase` with the tool each names, until `phase` is null (nothing"
         " stops Publish).\n"
+        "   Before the proof, tell the owner one normal case and one with a no, from"
+        " `explain_flow`, and save their yes as `told_case`.\n"
         "6. Prove it: `validate_draft`, `check_publish`, and every script `next_steps` gives, with"
         " `simulate_case` or `test_rule_table`.\n"
         "7. Rehearse: ask the owner to publish it in the owner console and try it with test users."

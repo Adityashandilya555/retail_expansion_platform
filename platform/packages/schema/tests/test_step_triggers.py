@@ -8,9 +8,9 @@ import pytest
 from zm_schema import WorkflowV1, validate
 from zm_schema.missing import missing_values
 from zm_schema.paths import paths
-from zm_schema.session import _steps
 
 from .test_milestones import DRAFT
+from .test_session import asked
 
 APPROVAL = {
     "chain": [{"approver": {"department": "legal", "level": 1}}],
@@ -263,10 +263,10 @@ def test_the_paths_of_a_steps_trigger_are_told_apart_from_a_stages() -> None:
 def test_the_setup_question_of_a_step_reads_its_own_trigger(how: Any, said: str) -> None:
     a = stage("a", step("a1", approval=APPROVAL), step("a2"))
     b = stage("b", step("b1", of("a", "a1"), if_not_met=how), step("b2"))
-    asked = {q.id: q.default for q in _steps(draft(a, b))}
-    assert "It starts when 'A1' is" in asked["step_b1"]
-    assert said in asked["step_b1"]
-    assert "A1" not in asked["step_b2"]
+    of_step = {q.id: q.default for q in asked(draft(a, b)).values()}
+    assert "It starts when 'A1' is" in of_step["step_b1"]
+    assert said in of_step["step_b1"]
+    assert "A1" not in of_step["step_b2"]
 
 
 def test_a_step_that_may_be_skipped_fills_nothing_for_sure() -> None:

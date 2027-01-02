@@ -6,7 +6,7 @@ start:
 turns:
 - I had to start a new chat. Please go on with the setup.
 expect:
-# issue 229: the saved brief says where it was: organisation and people is the first unsettled part
+# issue 229: the saved brief says where it was: the departments are the first thing left to ask
 - reply: (?s)\?
 - reply: (?i)department
 - reply_not: (?i)(what (is|do you call) (one|a) case|may no two)

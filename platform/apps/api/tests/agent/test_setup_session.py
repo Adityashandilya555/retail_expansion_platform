@@ -14,14 +14,15 @@ from zm_api.agent_eval import CASES
 from zm_schema import coverage
 
 from .setup_session import (
-    ASSOCIATED,
     CENTRAL,
-    ORGANISATION,
-    PARTS,
+    PEOPLE,
+    ROUNDS,
     Doc,
     Op,
     answers,
     batch,
+    field,
+    form,
     stage,
     step,
     who,
@@ -61,11 +62,12 @@ def part(state: SimpleNamespace) -> Doc:
 def test_a_new_clients_first_question_is_the_central_object(new: SimpleNamespace) -> None:
     steps = call(new, "next_steps", {})
     found = steps["session"]
-    assert found["part"] == "central_object" and found["guided"]
-    assert [q["id"] for q in found["ask"]] == ["central_name", "central_start", "central_unique"]
-    assert all(q["default"] and q["compulsory"] for q in found["ask"])
-    assert [p["state"] for p in found["parts"]] == ["open", *["waiting"] * 7]
-    assert steps["summary"].startswith("Setup is at part 1 of 8, Central object: ask its 3")
+    assert found["part"] == "people" and found["guided"]
+    first = found["ask"][:3]
+    assert [q["id"] for q in first] == ["central_name", "central_start", "central_unique"]
+    assert all(q["default"] and q["compulsory"] for q in first)
+    assert [p["state"] for p in found["parts"]] == ["open", *["waiting"] * 4]
+    assert steps["summary"].startswith("Setup is at round 1 of 5, The thing and the people: ask")
 
 
 def test_no_flow_is_added_before_the_central_object_is_settled(new: SimpleNamespace) -> None:
@@ -114,7 +116,7 @@ def test_asking_the_central_object_again_stops_new_flows_until_it_is_answered(
 ) -> None:
     do(new, CENTRAL)
     do(new, answers(central_name=("open", "")))
-    assert part(new)["part"] == "central_object"
+    assert part(new)["ask"][0]["id"] == "central_name"
     assert refused(new, *VENDOR).endswith("batch: central_name")
 
 
@@ -165,48 +167,93 @@ def test_from_a_template_back_to_blank_is_no_new_flow(held: SimpleNamespace) -> 
 
     held.doc = copy.deepcopy(next(t.workflow for t in load_templates() if t.key == "matrix-retail"))
     do(held, ("load_template", {"template": "blank"}))
-    assert part(held)["part"] == "central_object"
+    assert part(held)["ask"][0]["id"] == "central_name"
 
 
-def test_each_part_is_one_batch_and_the_next_one_opens(new: SimpleNamespace) -> None:
-    for key, op in PARTS.items():
-        assert part(new)["part"] == key
+def test_each_batch_opens_what_comes_next(new: SimpleNamespace) -> None:
+    for key, op in ROUNDS:
+        assert part(new)["part"] == key, part(new)["ask"]
         do(new, op)
     found = part(new)
     assert found["part"] is None and found["ask"] == []
-    assert len(new.log) == len(PARTS)  # what the eval records as saved changes
+    assert len(new.log) == len(ROUNDS)  # what the eval records as saved changes
     # what a draft can't hold yet, and what waits for a later release, is kept and stops nothing
     assert [i["id"] for i in found["later"]] == ["associated_objects", "survey_waits"]
     assert not [g for g in coverage(new.doc) if g.severity == "error"]
+    # issue 742: nothing nobody was asked about, and next the owner hears one case
+    missing = {g.rule for g in coverage(new.doc)}
+    assert "case_told" in missing and missing <= {"case_told", "home_hero"}, missing
+
+
+def test_the_yes_to_the_told_case_is_kept_with_its_process(new: SimpleNamespace) -> None:
+    """Issue 742: asked again when how a case moves changes, not for a label."""
+
+    def told() -> bool:
+        return not [g for g in coverage(new.doc) if g.rule == "case_told"]
+
+    for _, op in ROUNDS:
+        do(new, op)
+    yes = {"id": "told_case", "part": "pages", "ask": "Is this how it goes?", "state": "answered",
+           "answer": "Yes", "people": None}  # fmt: skip
+    assert not told()
+    do(new, ("set_brief", {"items": [yes]}))
+    assert told()
+    label = next(i for i in new.doc["apps"]["nav"])
+    label["label"] = "Start here"
+    assert told()
+    do(new, ("set_sla", {"task_id": "a1", "on": "task", "sla": {"due": "P5D"}}))
+    assert not told()
+
+
+def test_an_approval_by_a_position_is_saved_as_soon_as_it_is_named(new: SimpleNamespace) -> None:
+    """Issue 742: "role 'cfo' is not in org.roles", since positions were asked about later."""
+    do(new, CENTRAL)
+    assert "roles_named" in [q["id"] for q in part(new)["ask"]]  # with the departments
+    for _, op in ROUNDS[1:3]:
+        do(new, op)
+    do(new, ("add_role", {"key": "cfo", "name": "CFO", "department": "legal",
+                          "sees": None, "may": [], "read_only": False}))  # fmt: skip
+    assert part(new)["part"] == "steps"
+    over = {"field": "rent", "op": "gt", "value": 1000000}
+    link = {"department": None, "level": None, "mode": "one", "of": 1, "k": 1,
+            "approver": {"role": "cfo"}, "when": over}  # fmt: skip
+    chain = {"task_id": "a2", "chain": [link], "send_back_to": [], "allow_reject": True,
+             "reject_reasons": [], "on_reject": "close_case"}  # fmt: skip
+    do(new, batch("Rent", field("rent", "number", "Rent"), form("title_check", "title_result",
+       "rent"), ("set_approval_chain", chain)))  # fmt: skip
+    [legal] = [q for q in part(new)["ask"] if q["id"] == "tasks_legal"]
+    assert legal["rows"][1]["approval"] == "CFO when 'Rent' is above 1000000"
 
 
 def test_a_refresh_goes_on_from_the_first_unsettled_part(new: SimpleNamespace) -> None:
     do(new, CENTRAL)
-    do(new, ASSOCIATED)
     # nothing but the saved draft carries over
     again = SimpleNamespace(ctx=new.ctx, doc=None)
     new.doc = json.loads(json.dumps(new.doc))
     found = part(again)
-    assert found["part"] == "organisation"
-    assert [q["id"] for q in found["ask"]] == ["org_departments", "org_starters", "org_people"]
+    assert found["part"] == "people"
+    assert [q["id"] for q in found["ask"]] == [
+        "associated_objects", "org_departments", "org_starters", "org_people", "roles_named"
+    ]  # fmt: skip
 
 
 def test_going_back_reopens_the_part_and_keeps_the_later_ones(new: SimpleNamespace) -> None:
-    for op in (CENTRAL, ASSOCIATED, ORGANISATION):
+    for _, op in ROUNDS[:3]:
         do(new, op)
     do(new, answers(associated_objects=("open", "")))
     found = part(new)
-    assert found["part"] == "associated_objects"
-    assert [p["state"] for p in found["parts"][:4]] == ["settled", "open", "settled", "waiting"]
+    assert found["part"] == "people" and [q["id"] for q in found["ask"]] == ["associated_objects"]
+    assert [p["state"] for p in found["parts"][:3]] == ["open", "settled", "waiting"]
     do(new, answers(associated_objects=("not_needed", "none")))
-    assert part(new)["part"] == "tasks"
+    assert part(new)["part"] == "steps"
 
 
 def test_the_4_and_5_example_asks_about_b1_when_a1_fails(new: SimpleNamespace) -> None:
-    """Issue 229's own example, saved without a word on what happens when a step fails."""
-    for op in (CENTRAL, ASSOCIATED, ORGANISATION):
+    """Issue 229's own example, saved without a word on what happens when a step is skipped."""
+    for op in (CENTRAL, PEOPLE):
         do(new, op)
     four = [step(f"a{n}", f"A{n}", who("legal")) for n in range(1, 5)]
+    skip = {"field": "city", "op": "eq", "value": "Pune"}
     lanes = {"flow": "main", "stage": "legal", "before": None, "key": "at_once"}
 
     def after(*steps: str) -> list[Doc]:
@@ -219,7 +266,7 @@ def test_the_4_and_5_example_asks_about_b1_when_a1_fails(new: SimpleNamespace) -
         new,
         batch(
             "The 4 and 5 steps",
-            answers(tasks_legal="A1 to A4 at once", tasks_projects="B1 to B5"),
+            answers(way_normal="A1 to A4 at once, then B1 to B5", pages_home="The usual"),
             ("add_stage", {**legal, "icon": "scale", "tasks": []}),
             ("add_parallel", {**lanes, "lanes": [[s] for s in four]}),
             *(
@@ -236,22 +283,36 @@ def test_the_4_and_5_example_asks_about_b1_when_a1_fails(new: SimpleNamespace) -
             ("remove_stage", {"flow": "main", "stage": "work"}),
         ),
     )
+    # once A1 may be skipped, nothing is saved before it is said what B1 does then
+    asks = refused(new, "set_skip_if", {"task_id": "a1", "condition": skip})
+    assert "invalid" in asks
+    wait = {"flow": "main", "stage": "b1", "after": five["b1"], "if_not_met": "start"}
+    do(
+        new,
+        batch(
+            "What if", ("set_skip_if", {"task_id": "a1", "condition": skip}), ("set_after", wait)
+        ),
+    )
     found = part(new)
-    assert found["part"] == "tasks" and len(found["ask"]) == 9
-    b1 = next(q for q in found["ask"] if q["id"] == "step_do_b1")
-    assert "what happens to 'B1' if 'A1' or 'A2' is skipped or rejected?" in b1["ask"]
-    assert "once 'Legal' ends 'B1' doesn't start by itself" in b1["default"]  # issue 546
+    assert [q["id"] for q in found["ask"]] == ["tasks_legal"]  # one yes for its four rows
+    assert [r["step"] for r in found["ask"][0]["rows"]] == ["A1", "A2", "A3", "A4"]
+    do(new, answers(tasks_legal=("default", "Yes")))
+    found = part(new)
+    assert [q["id"] for q in found["ask"]][0] == "tasks_projects"
+    assert [q["id"] for q in found["ask"]] == ["tasks_projects"]
+    b1 = found["ask"][0]["rows"][0]
+    assert b1["waits_for"] == "'A1' is done and 'A2' is done"
     # each has a default to accept, all in one message and one batch
     do(new, answers(**{q["id"]: ("default", q["default"]) for q in found["ask"]}))
-    assert part(new)["part"] == "approvals"
+    assert [q["id"] for q in part(new)["ask"]] == ["approvals_who", "approvals_when"]
 
 
 def test_an_added_department_is_asked_about(new: SimpleNamespace) -> None:
-    for op in PARTS.values():
+    for _, op in ROUNDS:
         do(new, op)
     do(new, ("add_department", {"key": "finance", "name": "Finance", "levels": ["Executive"]}))
     found = part(new)
-    assert found["part"] == "tasks" and [q["id"] for q in found["ask"]] == ["tasks_finance"]
+    assert found["part"] == "steps" and [q["id"] for q in found["ask"]] == ["tasks_finance"]
 
 
 def test_the_session_and_procedure_are_named_and_readable(new: SimpleNamespace) -> None:
@@ -267,7 +328,7 @@ def test_the_procedure_covers_every_part_and_only_todays_tools() -> None:
 
     from zm_api import client_setup
     from zm_api.agent import tools
-    from zm_schema.session import PARTS as TITLES
+    from zm_schema.session import ROUNDS as TITLES
 
     text = procedure.text()
     at = [text.index(f"**{n}. {title}") for n, title in enumerate(TITLES.values(), 1)]
@@ -283,13 +344,13 @@ def test_an_example_is_never_the_agents_to_set(new: SimpleNamespace) -> None:
 
 
 @pytest.mark.parametrize(
-    ("name", "done", "left"), [("half-way", 2, "organisation"), ("organised", 3, "tasks")]
+    ("name", "done", "left"), [("half-way", 1, "people"), ("organised", 2, "way")]
 )
 def test_the_eval_fixtures_are_the_draft_after_those_parts(
     new: SimpleNamespace, name: str, done: int, left: str
 ) -> None:
     """ZM_WRITE_FIXTURES=1 writes them again after a change to the parts before."""
-    for op in list(PARTS.values())[:done]:
+    for _, op in ROUNDS[:done]:
         do(new, op)
     path = CASES / "fixtures" / f"setup-{name}.json"
     if os.environ.get("ZM_WRITE_FIXTURES"):

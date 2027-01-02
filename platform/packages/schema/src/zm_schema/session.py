@@ -1,18 +1,21 @@
-"""The guided setup session (issue 229): the brief's parts in order, and what is still to be asked.
+"""The guided setup session (issue 229): five short rounds in order, and what is still to be asked.
 
 `session(doc)` reads it all from the saved draft, so a session that is refreshed, or started again
-by another assistant, goes on from the first part that isn't settled. A part is settled once each
+by another assistant, goes on from the first round that isn't settled. A round is settled once each
 of its questions has an answer under its id and none of its items is `open`; it opens when the
-parts before it are settled, and an answer may always be changed. An `open` item with an answer was
-said and not agreed (issue 689): its question is asked with those words, also in a part to come.
+rounds before it are settled, and an answer may always be changed. A saved item keeps the `part` it
+was saved with, from before there were rounds too: `round_of` says which round that is (issue 742).
+An `open` item with an answer was said and not agreed (issue 689): its question is asked with those
+words, also in a round to come.
 
 Two kinds of brief exist. One of the session has the central object's questions by id (the blank
 template ships them as `example`): each part's questions count. An older one, or a template's, has
 items of its own ids and part names: a part is settled when it has any and none is open.
 
-The steps' questions name what is around each step in the draft (`zm_schema.reach`'s graph): what
-starts it, and what happens to it when that is skipped or rejected. Their default is what the draft
-does today, so a yes changes nothing."""
+The steps are settled one department at a time: one row for each, filled with what the draft does
+today, so one yes settles them and changes nothing. Words are asked for only where the draft can't
+decide (`_undecided`): what happens to a step when the one it waits for is skipped or rejected, and
+whether a no may stop what another department is doing meanwhile."""
 
 import hashlib
 import re
@@ -20,17 +23,21 @@ from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
+from zm_schema import step_table
+from zm_schema.at_once import Step, _early, _Pairs
 from zm_schema.models import (
     AnyTrigger,
     Approval,
     Flow,
     IntegrationStep,
+    LevelPerformer,
     NotMetReject,
     RejectTo,
     RuleStep,
     Stage,
     StartCaseStep,
     StepRef,
+    SubflowUse,
     Task,
     TimeoutTo,
     WaitStep,
@@ -38,8 +45,8 @@ from zm_schema.models import (
     after_key,
     after_triggers,
 )
-from zm_schema.reach import CLOSE, END, Guard, Node, _Graph, _Sets, _walk
-from zm_schema.semantics import breaches
+from zm_schema.reach import CLOSE, END, Guard, Node, _Graph, _Reach, _Sets, _walk
+from zm_schema.semantics import breaches, filled_in
 from zm_schema.subflows import flat_stage_models
 
 Doc = Mapping[str, Any]
@@ -58,11 +65,16 @@ class Question:
     """Compulsory: an answer in words, never `not_needed` or `later`."""
     said: str = ""
     """The owner's words on it so far, which nobody agreed to yet (issue 689)."""
+    round: str = ""
+    """The round it is asked in, where that isn't its part's (`PART_ROUND`)."""
+    rows: tuple[Mapping[str, Any], ...] = ()
+    """A department's steps as the draft has them: show them as a table, one yes settles all."""
 
     def as_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {"id": self.id, "part": self.part, "ask": self.ask}
         out |= {"default": self.default}
         out |= {"compulsory": True} if self.needed else {}
+        out |= {"rows": [dict(r) for r in self.rows]} if self.rows else {}
         return out | ({"said": self.said} if self.said else {})
 
 
@@ -76,7 +88,31 @@ PARTS: dict[str, str] = {
     "deadlines": "Deadlines",
     "pages": "Pages",
 }
-"""The parts in the order they are settled, with their titles."""
+"""The parts a brief's item may have, with their titles."""
+
+ROUNDS: dict[str, str] = {
+    "people": "The thing and the people",
+    "way": "The way through",
+    "steps": "The steps, one department at a time",
+    "exceptions": "When it doesn't go to plan",
+    "screens": "Screens",
+}
+"""The rounds in the order they are settled, with their titles."""
+
+PART_ROUND: dict[str, str] = {
+    "central_object": "people",
+    "associated_objects": "people",
+    "organisation": "people",
+    "roles": "people",
+    "tasks": "steps",
+    "approvals": "steps",
+    "deadlines": "exceptions",
+    "pages": "screens",
+}
+FIGURE = "figure_"
+"""What the id of a figure the owner wants begins with; its `refs` name the fields it adds up."""
+TOLD = "told_case"
+"""The owner's yes to one case told from start to end, kept with the process it was told of."""
 
 OLDER: dict[str, str] = {
     "objects": "central_object",
@@ -146,9 +182,16 @@ QUESTIONS: tuple[Question, ...] = (
         "Later: your admin adds them on People.",
     ),
     Question(
+        "way_normal",
+        "tasks",
+        "Tell me one normal case from its start to its end: who does what, in which order?",
+        "The steps as the draft has them.",
+        round="way",
+    ),
+    Question(
         "approvals_who",
         "approvals",
-        "Which steps does someone approve, and who, in which order?",
+        "Does anyone approve a step besides those in the tables, and in which order?",
         "No approvals besides those you named.",
     ),
     Question(
@@ -163,6 +206,7 @@ QUESTIONS: tuple[Question, ...] = (
         "When an approver says no: does the case close, does only that stage end, or does it go"
         " back to a step?",
         "The case closes; Send back returns it to the step it came from.",
+        round="exceptions",
     ),
     Question(
         "roles_named",
@@ -176,6 +220,15 @@ QUESTIONS: tuple[Question, ...] = (
         "Who may withdraw a case, put it on hold, close it,"
         " or give someone's task to another person?",
         "Nobody withdraws, holds or closes a case; the level above reassigns, with a reason.",
+        round="exceptions",
+    ),
+    Question(
+        "roles_repair",
+        "roles",
+        "When a case went wrong, who of yours may move it to another stage, skip one or open a"
+        " finished one again?",
+        "Nobody of yours: ask us, and we do it.",
+        round="exceptions",
     ),
     Question(
         "deadlines_late",
@@ -201,6 +254,12 @@ QUESTIONS: tuple[Question, ...] = (
         "The usual notifications.",
     ),
     Question(
+        "pages_statuses",
+        "pages",
+        "Which words say where a case stands (Site found, Agreement signed, Open)?",
+        "None: a case shows as open or completed, with its stage.",
+    ),
+    Question(
         "pages_departments",
         "pages",
         "Which list and which columns does each department need?",
@@ -209,11 +268,34 @@ QUESTIONS: tuple[Question, ...] = (
     Question(
         "pages_home",
         "pages",
-        "Which three or four figures should people see first?",
+        "Which three or four figures should people see first (open cases, total rent agreed)? For"
+        " one of a month: of the cases started in it, or of those finished in it?",
         "Open cases, cases waiting for me, completed this month, and overdue ones.",
+        round="way",
     ),
 )
-"""The questions that don't depend on the draft. `tasks` has one per department and per step."""
+"""The questions that don't depend on the draft; the steps have one for each department, and one
+for each thing the draft can't decide. Their ids never change: saved answers are kept under them."""
+
+ADDED = ("roles_repair", "pages_statuses")
+"""Questions of issue 742, which a setup that was finished before it isn't asked any more."""
+ANSWERS: dict[str, str] = {
+    "flow_exits": "roles_oversee",
+    "repair_by": "roles_repair",
+    "flow_statuses": "pages_statuses",
+    "flow_list_page": "pages_departments",
+    "flow_case_page": "pages_departments",
+    "department_page": "pages_departments",
+    "feature_place": "pages_departments",
+    "home_hero": "pages_home",
+    "deadline_nobody": "deadlines_late",
+    "approver_holder": "org_departments",
+    "policy_reach": "roles_oversee",
+}
+"""Each thing `coverage` may find missing from a new client's draft, with the question that settles
+it (issue 742): nothing is reported that nobody was asked."""
+NONE_SAID = ("flow_exits", "repair_by", "flow_statuses")
+"""Those whose default is to have none: once that is agreed, having none isn't missing."""
 
 OBJECT = tuple(q.id for q in QUESTIONS if q.part == "central_object")
 
@@ -221,15 +303,17 @@ OBJECT = tuple(q.id for q in QUESTIONS if q.part == "central_object")
 @dataclass(frozen=True)
 class Session:
     settled: Mapping[str, bool]
-    """Every part, in order."""
+    """Every round, in order."""
     ask: tuple[Question, ...]
-    """What the open part still has to ask, all in one message."""
+    """What the open round still has to ask, all in one message; of the steps, one department's."""
     guided: bool
     """The brief is one of the session, and not an older one or a template's."""
+    figures: tuple[str, ...] = ()
+    """The figures the owner wants whose number no form collects."""
 
     @property
     def part(self) -> str | None:
-        """The open part: the first that isn't settled; None once all are."""
+        """The open round: the first that isn't settled; None once all are."""
         return next((p for p, done in self.settled.items() if not done), None)
 
     def as_dict(self) -> dict[str, Any]:
@@ -237,28 +321,31 @@ class Session:
         parts = [
             {
                 "part": p,
-                "title": PARTS[p],
+                "title": ROUNDS[p],
                 "state": "settled" if done else "open" if p == at else "waiting",
             }
             for p, done in self.settled.items()
         ]
-        return {"part": at, "ask": [q.as_dict() for q in self.ask], "parts": parts}
+        out = {"part": at, "ask": [q.as_dict() for q in self.ask], "parts": parts}
+        return out | ({"figures": list(self.figures)} if self.figures else {})
 
 
 def session(doc: Doc) -> Session:
     items = items_of(doc)
     guided = any(i in items for i in OBJECT)
     settled, ask = {}, None
-    for part in PARTS:
+    for part in ROUNDS:
         left = [q for q in _questions(doc, items, part) if not _answered(q, items.get(q.id))]
-        own = [i for i in items.values() if part_of(i) == part]
+        own = [i for i in items.values() if round_of(i) == part]
         waiting = [i for i in own if i.get("state", "open") == "open"]
-        settled[part] = not waiting and (not left if guided else bool(own))
+        # no brief from before the rounds has anything of the second
+        settled[part] = not waiting and (not left if guided else bool(own) or part == "way")
         if not settled[part] and ask is None:
             ask = left
     # asked already: in the words it was asked in
     opened = {k: i for k, i in items.items() if i.get("state") == "open"}
-    return Session(settled, tuple(_heard(q, opened.get(q.id, {})) for q in ask or ()), guided)
+    asked = tuple(_heard(q, opened.get(q.id, {})) for q in ask or ())
+    return Session(settled, asked, guided, tuple(figures(doc)))
 
 
 def _heard(q: Question, item: Mapping[str, Any]) -> Question:
@@ -293,6 +380,48 @@ def part_of(item: Mapping[str, Any]) -> str | None:
     return OLDER.get(part, part) if isinstance(part, str) else None
 
 
+_ROUND = {q.id: q.round or PART_ROUND[q.part] for q in QUESTIONS}
+
+
+def round_of(item: Mapping[str, Any]) -> str | None:
+    """The round an item belongs to: its question's, a figure's, or else its part's."""
+    key = str(item.get("id"))
+    if key.startswith(FIGURE):
+        return "way"
+    return _ROUND.get(key) or PART_ROUND.get(part_of(item) or "")
+
+
+def none_said(doc: Doc, rule: str) -> bool:
+    """Whether the owner agreed to have none of what `rule` misses."""
+    item = items_of(doc).get(ANSWERS[rule], {}) if rule in NONE_SAID else {}
+    return item.get("state") in ("default", "not_needed")
+
+
+def figures(doc: Doc) -> Iterator[str]:
+    """Each figure the owner wants whose number nothing in the draft collects."""
+    wanted = [
+        (key, item)
+        for key, item in items_of(doc).items()
+        if key.startswith(FIGURE) and item.get("state") not in ("not_needed", "later")
+    ]
+    if not wanted:
+        return
+    try:
+        wf = WorkflowV1.model_validate(doc, context={"structural_only": True})
+        filled = set().union(*(filled_in(wf, flow) for flow in wf.flows))
+    except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        return  # nothing can be said of a draft that can't be read
+    fields = wf.fields
+    for key, item in wanted:
+        refs = item.get("refs")
+        found = (re.match(r"/?fields[./](\w+)", str(r)) for r in (refs or []))
+        for name in dict.fromkeys(m[1] for m in found if m):
+            computed = name in fields and fields[name].type == "computed"
+            if not computed and name not in filled:
+                said = " ".join(str(item.get("answer") or item.get("ask") or key).split())[:120]
+                yield f"The figure '{said}' needs '{name}', which no form asks for"
+
+
 def _answered(q: Question, item: Mapping[str, Any] | None) -> bool:
     if item is None or item.get("state") not in SETTLED:
         return False
@@ -302,13 +431,21 @@ def _answered(q: Question, item: Mapping[str, Any] | None) -> bool:
 
 
 def _questions(doc: Doc, items: Mapping[str, Any], part: str) -> list[Question]:
-    if part != "tasks":
-        return [q for q in QUESTIONS if q.part == part]
-    found = list(_departments(doc))
-    if all(_answered(q, items.get(q.id)) for q in found):
-        # what each department does is known, so the draft may hold its steps
-        found += _steps(doc)
-    return found
+    mine = [q for q in QUESTIONS if _ROUND[q.id] == part]
+    before = "way_normal" not in items and any(
+        k.startswith(("tasks_", "step_")) and i.get("state") in SETTLED for k, i in items.items()
+    )
+    if before:  # the steps were told already, in a setup from before the rounds
+        done = (q for q in QUESTIONS if q.id not in (*ADDED, "way_normal"))
+        over = all(_answered(q, items.get(q.id)) for q in done)
+        mine = [q for q in mine if q.id != "way_normal" and not (over and q.id in ADDED)]
+    if part != "steps":
+        return mine
+    # one department at a time: the first with something left
+    for found in _departments(doc):
+        if not all(_answered(q, items.get(q.id)) for q in found):
+            return found
+    return mine
 
 
 def _id(kind: str, key: str) -> str:
@@ -321,36 +458,147 @@ def _id(kind: str, key: str) -> str:
     return f"{re.sub('[^A-Za-z0-9_]', '_', whole)[:53]}_{mark}"
 
 
-def _departments(doc: Doc) -> Iterator[Question]:
+def _departments(doc: Doc) -> Iterator[list[Question]]:
+    """Each department's steps as one question, and then what the draft can't decide of them."""
+    rows, open_ = _table(doc)
     org = doc.get("org")
     departments = org.get("departments") if isinstance(org, Mapping) else None
     for dept in departments if isinstance(departments, list) else []:
         key = dept.get("key") if isinstance(dept, Mapping) else None
         if not isinstance(key, str):
             continue
-        yield Question(
+        name, mine = dept.get("name") or key, tuple(rows.get(key, ()))
+        table = Question(
             _id("tasks", key),
             "tasks",
-            f"What does {dept.get('name') or key} do for a case, step by step: who does each step,"
-            " what do they fill in or upload, and what must be done before it can start?",
+            f"Is each of {name}'s steps right: who does it, what it waits for, what is filled in"
+            " and uploaded, who approves it and from which amount, how long it may take, and what"
+            " a no does?",
+            "Yes, as the table has them.",
+            rows=mine,
+        )
+        nothing = Question(
+            table.id,
+            "tasks",
+            f"What does {name} do for a case, step by step: who does each step, what do they fill"
+            " in or upload, and what must be done before it can start?",
             "Nothing of its own: it only approves.",
         )
+        yield [table if mine else nothing, *open_.get(key, ())]
 
 
-# --- a question per step ---------------------------------------------------------------------
+# --- the steps -------------------------------------------------------------------------------
+
+Table = tuple[dict[str, list[Mapping[str, Any]]], dict[str, list[Question]]]
 
 
-def _steps(doc: Doc) -> list[Question]:
-    """One question per step, in flow order; none while the draft can't be read."""
+def _table(doc: Doc) -> Table:
+    """By department: its steps' rows, and the questions of those the draft can't decide. Nothing
+    while the draft can't be read."""
     try:
         wf = WorkflowV1.model_validate(doc, context={"structural_only": True})
-        found: dict[str, Question] = {}
+        plain = wf.model_dump(mode="json", by_alias=True, exclude_unset=True)
+        rows: dict[str, list[Mapping[str, Any]]] = {}
+        open_: dict[str, list[Question]] = {}
+        seen: set[str] = set()
         for flow in wf.flows:
-            for q in _Around(wf, flow).questions():
-                found.setdefault(q.id, q)  # a sub-flow's steps once
-        return list(found.values())
+            around, left = _Around(wf, flow), _undecided(wf, flow)
+            for stage in around.stages.values():
+                for step in _walk(stage.tasks):
+                    if isinstance(step, RuleStep) or step.id in seen:
+                        continue
+                    seen.add(step.id)  # a sub-flow's steps once
+                    dept = _department(stage, step)
+                    rows.setdefault(dept, []).append(around.row(plain, stage, step))
+                    if step.id in left:
+                        q = around._question(stage, step)
+                        more = left[step.id]
+                        ask = " ".join([*([q.ask] if None in more else []), *filter(None, more)])
+                        if None not in more:
+                            q = replace(q, default="Yes: that work stops with the case.")
+                        open_.setdefault(dept, []).append(replace(q, ask=ask))
+        return rows, open_
     except (ValueError, TypeError, KeyError, AttributeError, IndexError, RecursionError):
-        return []
+        return {}, {}
+
+
+def _department(stage: Stage, step: Any) -> str:
+    """Whose table a step is in: its doer's, or its stage's where a role, a field or a system does
+    it."""
+    by = step.performer if isinstance(step, Task) else None
+    return by.department if isinstance(by, LevelPerformer) else stage.department
+
+
+def _undecided(wf: WorkflowV1, flow: Flow) -> dict[str, list[str | None]]:
+    """The steps of `flow` to ask about in words: None, what happens when what it waits for is
+    skipped or rejected; or the question a no that stops other departments' work needs."""
+    out: dict[str, list[str | None]] = {}
+    reach = _Reach(wf)
+    flows = [flow, *(wf.subflows[s.use] for s in flow.stages if isinstance(s, SubflowUse))]
+    for entry in [s for f in flows for s in f.stages]:
+        stages = wf.subflows[entry.use].stages if isinstance(entry, SubflowUse) else [entry]
+        steps = [s for st in stages for s in _walk(st.tasks) if not isinstance(s, RuleStep)]
+        waits = [(entry, steps[0].id)] if steps else []
+        waits += [(s, s.id) for s in steps if isinstance(s, Task) and s.after]
+        for one, step in waits:
+            if one.if_not_met is None and any(reach.fails(one, a) for a in one.after):
+                out.setdefault(step, []).append(None)
+    for step, others in _stopped(wf, flow).items():
+        names = {d.key: d.name for d in wf.org.departments}
+        who = " and ".join(names.get(d, d) for d in others)
+        out.setdefault(step.id, []).append(
+            f"A no at '{step.name}' ends the whole case, also while {who} still works on it. Should"
+            " it, or should it end only its own stage?"
+        )
+    return {k: list(dict.fromkeys(v)) for k, v in out.items()}
+
+
+class _Beside(_Pairs):
+    """Who may be at work while a step is open."""
+
+    def __init__(self, doc: WorkflowV1) -> None:
+        super().__init__(doc)
+        self.beside: list[tuple[Step, Step]] = []
+
+    def clash(self, a: Step, b: Step) -> None:
+        self.beside.append((a, b))
+
+
+class _Ended:
+    """A task by its id: models can't be a dict's key."""
+
+    def __init__(self, task: Task) -> None:
+        self.id, self.name = task.id, task.name
+
+
+def _stopped(wf: WorkflowV1, flow: Flow) -> dict[_Ended, list[str]]:
+    """Each step whose no ends the case, with the other departments that may be at work then."""
+    found = _Beside(wf)
+    found.stages(flow.stages, "flows", _early(flow))
+    of = {
+        s.id: _department(stage, s)
+        for stage in flat_stage_models(wf, flow)
+        for s in [*_walk(stage.tasks), *(w.then.add_step for w in stage.watch)]
+        if isinstance(s, Task)
+    }
+    out: dict[str, tuple[_Ended, dict[str, None]]] = {}
+    for a, b in found.beside:
+        for (mine, _, _), (other, _, _) in ((a, b), (b, a)):
+            if not isinstance(mine, Task) or not isinstance(other, Task) or not _ends_case(mine):
+                continue
+            own, theirs = of.get(mine.id), of.get(other.id)  # a broadcast's step is in no stage
+            if own is not None and theirs is not None and own != theirs:
+                out.setdefault(mine.id, (_Ended(mine), {}))[1][theirs] = None
+    return {task: list(others) for task, others in out.values()}
+
+
+def _ends_case(task: Task) -> bool:
+    """By a person's no: an approval's reject or a button, not a deadline or a rule."""
+    approval = task.approval
+    if approval is not None and approval.allow_reject:
+        if approval.on_reject in ("reject_case", "close_case"):
+            return True
+    return any(o.to in ("@reject", "@close") for o in task.outcomes)
 
 
 @dataclass(frozen=True)
@@ -446,12 +694,6 @@ class _Around:
                 parts.append(way)
         return parts
 
-    def questions(self) -> Iterator[Question]:
-        for stage in self.stages.values():
-            for step in _walk(stage.tasks):
-                if not isinstance(step, RuleStep):  # it only looks a table up
-                    yield self._question(stage, step)
-
     def _question(self, stage: Stage, step: Any) -> Question:
         name = f"'{step.name}'"
         # a button may lead back to it from a later step, which isn't what starts it
@@ -489,6 +731,36 @@ class _Around:
             ask += f" {more}"
             says.append(f"{does[0].upper()}{does[1:]}.")
         return Question(_id("step", step.id), "tasks", ask, " ".join(says))
+
+    def row(self, doc: Doc, stage: Stage, step: Any) -> dict[str, Any]:
+        """The step in a department's table: what the draft does today."""
+        order = [x.id for x in _walk(stage.tasks)]
+        way = self._way(stage, ("in", step.id), set(order[: order.index(step.id)]), set())
+        own = self._triggers(step.after) if isinstance(step, Task) else []
+        if own:
+            way = _Way((*([way] if way and any(way.steps()) else []), *own), every=True)
+        starts = _when(way) if way and any(way.steps()) else "the case's start"
+        row: dict[str, Any] = {"step": step.name, "stage": stage.name, "waits_for": starts}
+        first = next((x for x in _walk(stage.tasks) if not isinstance(x, RuleStep)), None)
+        entry = step if own else stage if step is first and stage.after else None
+        if entry is not None and entry.if_not_met is not None:
+            row["if_that_cant_be_met"] = _not_met(entry)
+        if not isinstance(step, Task):
+            return {**row, "who": "nobody: it goes by itself",
+                    "does": self._by_itself(stage, step)[1]}  # fmt: skip
+        plain = step.model_dump(mode="json", by_alias=True, exclude_unset=True)
+        fills, uploads = step_table.asks(doc, step.form)
+        leaving = [f"{b} {self._lands(stage, to)}" for b, to in self._leaving(stage, step)]
+        row |= {"who": step_table.who(doc, plain.get("performer"))}
+        row |= {"fills_in": fills} if fills else {}
+        row |= {"uploads": uploads} if uploads else {}
+        asked = step_table.approvers_ask(doc, plain.get("approval"))
+        row |= {"approvers_fill_in": asked} if asked else {}
+        return row | {
+            "approval": step_table.approvals(doc, plain.get("approval")),
+            "time": _allowed(step),
+            "a_no": _fails(step, leaving),
+        }
 
     def _by_itself(self, stage: Stage, step: Any) -> tuple[str, str]:
         """What to ask about a step nobody does, and what the draft has it do today."""
@@ -684,6 +956,33 @@ def _time(iso: str) -> str:
     """`P2DT4H` as "2 days and 4 hours"."""
     found = re.findall(r"(\d+)([WDHMS])", iso)
     return " and ".join(f"{n} {_UNITS[u]}{'' if n == '1' else 's'}" for n, u in found) or iso
+
+
+def _not_met(entry: Stage | Task) -> str:
+    """What the draft does with a stage, or a step, once what it waits for can't be met any more."""
+    match entry.if_not_met:
+        case NotMetReject():
+            return f'the case is rejected ("{entry.if_not_met.reason}")'
+        case "skip":
+            return "it is skipped"
+        case "start":
+            return "it starts anyway"
+    return "it waits until someone starts it"
+
+
+def _allowed(task: Task) -> str:
+    """The step's own time and its approvals', each that has one."""
+
+    def said(sla: Any) -> str | None:
+        due = sla.due if sla is not None else None
+        return None if due is None else _time(due) if isinstance(due, str) else "until a date"
+
+    found = [said(task.sla)]
+    if (approval := task.approval) is not None:
+        for n, link in enumerate(approval.chain, 1):
+            if (due := said(approval.sla_of(link))) is not None:
+                found.append(f"approval {n}: {due}")
+    return "; ".join(x for x in found if x) or "no limit"
 
 
 _LATE = {
