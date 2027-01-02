@@ -1,4 +1,5 @@
 import argparse
+import asyncio
 import logging
 import os
 import signal
@@ -15,6 +16,7 @@ RELAY_EVERY = 3600.0  # seconds between warehouse relay passes (#50)
 RELAY_FULL_EVERY = 24  # every 24th pass (and the first) reads every row, not only the changed
 SCHEDULE_EVERY = 3600.0  # seconds between date rule and schedule passes (issue 246)
 EXTERNAL_EVERY = 5.0  # seconds between external task passes (#223)
+PAUSES_EVERY = 5.0  # seconds between passes over the clients being paused or resumed (issue 732)
 RECONCILE_ENV = ("PLATFORM_DATABASE_URL", "SECRETS_ENCRYPTION_KEY")
 # all set (and PLATFORM_DATABASE_URL, SECRETS_ENCRYPTION_KEY), or no provisioning, e.g. in compose
 PROVISION_ENV = ("SUPABASE_ACCESS_TOKEN", "SUPABASE_ORG_ID", "SUPABASE_PROJECT_PREFIX")
@@ -214,17 +216,39 @@ def start_external(stop: threading.Event) -> threading.Thread | None:
     return thread
 
 
+def pauses_loop(stop: threading.Event, every: float = PAUSES_EVERY) -> None:
+    """Clients being paused or resumed (issue 732), in their own thread: 500 cases take a while."""
+    while not stop.is_set():
+        try:
+            from zm_worker import client_pauses
+
+            asyncio.run(client_pauses.watch(stop, every))
+        except Exception:
+            log.exception("client pauses failed")
+            stop.wait(every)
+
+
+def start_pauses(stop: threading.Event) -> threading.Thread | None:
+    """None until PLATFORM_DATABASE_URL and SECRETS_ENCRYPTION_KEY are set (as the reconciler)."""
+    if not all(os.environ.get(v) for v in RECONCILE_ENV):
+        return None
+    thread = threading.Thread(target=pauses_loop, args=(stop,), name="pauses", daemon=True)
+    thread.start()
+    return thread
+
+
 def run(stop: threading.Event, interval: float) -> None:
     log.info("worker started")
     provisioner = start_provisioner(stop, interval)
     relay = start_relay(stop)
     external = start_external(stop)
     history = start_history(stop)
+    pauses = start_pauses(stop)
     while not stop.is_set():
         tick()
         stop.wait(interval)
     # each hands itself back at its next wait or call
-    for thread in (provisioner, relay, external, history):
+    for thread in (provisioner, relay, external, history, pauses):
         if thread is not None:
             thread.join(timeout=30)
     log.info("worker stopped")

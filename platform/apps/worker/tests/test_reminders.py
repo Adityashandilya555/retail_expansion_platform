@@ -350,6 +350,19 @@ def test_a_reminder_after_due_is_sent_once_as_overdue(monkeypatch: pytest.Monkey
     assert run(Db(), [task(due=due_in(hours=-23), processDefinitionId="d")])[0] == Counter()
 
 
+def test_a_typed_date_is_still_reminded_of_after_a_client_pause(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue 732: a resume doesn't move it, and the reminder's moment passed while paused."""
+    wf = reminding("PT4H", due={"field": "opening"})
+    monkeypatch.setattr(releases, "release_for_task", release_of({"d": (2, wf)}))
+    db = Db()
+    ahead = [task(due=due_in(hours=3), processDefinitionId="d")]
+    assert run(db, ahead)[0] == Counter(reminded=1)
+    assert run(db, ahead) == (Counter(), [])
+    assert run(Db(), [task(due=due_in(hours=-1), processDefinitionId="d")])[0] == Counter()
+
+
 def test_a_reminder_from_the_opening_needs_no_due(monkeypatch: pytest.MonkeyPatch) -> None:
     wf = reminding({"after": "P1D", "from": "created"}, due=None)
     monkeypatch.setattr(releases, "release_for_task", release_of({"d": (2, wf)}))

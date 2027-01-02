@@ -414,22 +414,26 @@ def ready(client_id: str) -> None:
 
 
 @pytest.mark.integration
-def test_revoke_turns_access_off_and_resume_turns_it_back_on(api: TestClient) -> None:
+def test_a_pause_keeps_its_reason_and_a_resume_waits_for_the_worker(api: TestClient) -> None:
     client = create(api, name=f"Unpaid {RUN}").json()
     url = f"/owner/clients/{client['id']}"
-    assert api.post(f"{url}/revoke").status_code == 409  # still provisioning
+    why = {"reason": "unpaid bill"}
+    assert api.post(f"{url}/revoke", json=why).status_code == 409  # still provisioning
     ready(client["id"])
 
     cache = cache_overview(api)
-    revoked = api.post(f"{url}/revoke")
+    revoked = api.post(f"{url}/revoke", json=why)
     assert revoked.status_code == 200, revoked.text
     assert revoked.json()["status"] == "revoked" and cache.answer is None
     assert [s["status"] for s in revoked.json()["steps"]] == ["done"] * len(clients.STEPS)
-    assert api.post(f"{url}/revoke").status_code == 409
+    pause = revoked.json()["pause"]
+    assert (pause["reason"], pause["resume_at"], pause["total"]) == ("unpaid bill", None, None)
+    assert api.post(f"{url}/revoke", json=why).status_code == 409
 
     resumed = api.post(f"{url}/resume")
-    assert resumed.status_code == 200 and resumed.json()["status"] == "ready"
-    assert api.post(f"{url}/resume").status_code == 409  # not revoked any more
+    assert resumed.status_code == 202 and resumed.json()["pause"]["resume_at"]
+    assert resumed.json()["status"] == "revoked"  # the worker moves the deadlines first (issue 732)
+    assert api.post(f"{url}/resume").status_code == 409
 
 
 @pytest.mark.integration
@@ -480,7 +484,7 @@ def test_delete_needs_the_slug_typed_and_queues_the_delete_step_alone(api: TestC
     assert [(s["step"], s["status"]) for s in body["steps"]] == [("delete", "pending")]
     again = api.post(f"{url}/delete", json={"confirm": client["slug"]})
     assert again.status_code == 409
-    assert api.post(f"{url}/revoke").status_code == 409  # a delete is final
+    assert api.post(f"{url}/revoke", json={"reason": "x"}).status_code == 409  # a delete is final
 
 
 @pytest.mark.integration
@@ -501,6 +505,6 @@ def test_delete_waits_for_a_running_provisioning_step(api: TestClient) -> None:
 @pytest.mark.integration
 def test_lifecycle_routes_404_for_an_unknown_client(api: TestClient) -> None:
     url = f"/owner/clients/{uuid.uuid4()}"
-    assert api.post(f"{url}/revoke").status_code == 404
+    assert api.post(f"{url}/revoke", json={"reason": "x"}).status_code == 404
     assert api.post(f"{url}/resume").status_code == 404
     assert api.post(f"{url}/delete", json={"confirm": "x"}).status_code == 404
