@@ -115,3 +115,12 @@ def no_schedules(monkeypatch: pytest.MonkeyPatch) -> None:
     in these tests (test_schedules.py calls `date_rules` and `schedules` itself)."""
     monkeypatch.setattr(schedules, "run_once", lambda now=None: {})
     monkeypatch.setattr(worker_main, "_last_schedule", None)
+
+
+@pytest.fixture(autouse=True)
+def no_deletions(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The tick's look for clients whose week is over (issue 704) needs a real platform database:
+    apps/api/tests/test_client_deletion.py has it."""
+    from zm_worker import deletions
+
+    monkeypatch.setattr(deletions, "run_once", lambda: None)
