@@ -297,6 +297,9 @@ its start form. A name that doesn't exist is refused with the nearest one: check
 one the owner meant before you use it. `remove_field` is refused while a page shows the field: take
 it off the blocks it lists with `update_block` first.
 
+- Before you build a page, call `suggest_page`: it gives one of five, filled from this draft, with the
+  reason for each block. Tell the owner the page and why in a sentence or two, and build it after their
+  yes. Keep a hero to four figures.
 - Every page that isn't a case page gets a hero or metric block. A page that is one table and
   nothing else is not finished.
 - `set_backdrop` puts one moving background behind every page (`light_rays` suits most), the same on

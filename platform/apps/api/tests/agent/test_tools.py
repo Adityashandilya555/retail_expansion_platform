@@ -1433,6 +1433,16 @@ READS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
             "standard": ["hero", "main", "aside", "below"],
         },
     ),
+    (
+        "suggest_page",  # issue 731: test_page_suggestions.py has the rest
+        {"page": None, "department": "legal", "flow": None},
+        lambda r: (
+            r["data"]["suggestion"],
+            r["data"]["page"]["department"],
+            len(r["data"]["others"]),
+        ),
+        ("department", "legal", 2),
+    ),
 ]
 
 ARGS = {tool: sent(tool, args) for tool, args, *_ in EDITS + READS}
