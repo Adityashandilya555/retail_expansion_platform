@@ -1626,8 +1626,11 @@ def settled_events(moves: Iterable[Any]) -> list[Event]:
     ]
 
 
-async def more_time_events(conn: AsyncConnection, case_id: UUID) -> list[Event]:
-    """Issue 720: who asked for more time for which step, and what came of it."""
+async def more_time_events(
+    conn: AsyncConnection, case_id: UUID, workflow: Mapping[str, Any], hidden: Collection[str]
+) -> list[Event]:
+    """Issue 720: who asked for more time for which step, and what came of it; no item of a field
+    the viewer may not see (`hidden`)."""
     rows = await conn.execute(
         text(
             "select x.*, a.name as asker, d.name as decider from app.deadline_extensions x"
@@ -1638,28 +1641,30 @@ async def more_time_events(conn: AsyncConnection, case_id: UUID) -> list[Event]:
     )
     out: list[Event] = []
     for x in rows:
+        shown = x.item and tasks.for_each_field(workflow, x.task_key) not in hidden
         every = Event(
             "more_time",
             x.asked_at,
             task=x.task_ids[0],
-            task_name=f"{x.step_name} ({x.item})" if x.item else x.step_name,
+            task_name=f"{x.step_name} ({x.item})" if shown else x.step_name,
             by=x.asked_by,
             by_name=x.asker,
             action="asked",
             reason=x.reason,
             old=x.old_due.isoformat(),
-            new=x.new_due.isoformat(),
+            new=x.asked_due.isoformat(),
         )
+        given = replace(every, new=x.new_due.isoformat())
         direct = x.decided_by == x.asked_by  # given without asking anyone
         if not direct:
             out.append(every)
         if x.decided_at is not None:
             action = "refused" if x.state == "refused" else "given"
             by = {"at": x.decided_at, "by": x.decided_by, "by_name": x.decider, "action": action}
-            out.append(replace(every, **by, reason=x.reason if direct else x.answer))
+            out.append(replace(given, **by, reason=x.reason if direct else x.answer))
         if x.state == "too_late" and x.closed_at is not None:
             ended = {"at": x.closed_at, "by": None, "by_name": None, "reason": None}
-            out.append(replace(every, **ended, action="too_late"))
+            out.append(replace(given, **ended, action="too_late"))
     return out
 
 
@@ -2338,7 +2343,8 @@ async def get_case(
             )
         ).one()
         still = (await pauses.of_cases(conn, [case.id])).get(case.id, [])
-        longer = await more_time_events(conn, case.id)
+        unseen_now = tasks.hidden_fields(release.workflow, me.levels) | newly
+        longer = await more_time_events(conn, case.id, release.workflow, unseen_now)
         targets = await Targets.read(conn, active.workflow if active is not None else {})
         latest = await uniques._current(conn, case.id)
         rated = {case.release_version: release.workflow}

@@ -57,6 +57,7 @@ FURTHEST = timedelta(days=730)
 ON_A_DATE = "This step is due on the date “{}”. Correct that date instead"
 NO_DUE = "This step has no due date, so there is nothing to extend"
 ENDED = "This step has ended already"
+SECRET_DATE = "This step's deadline is a date on the case. That date is corrected instead"
 CHANGED = "This step changed just now. Look at it again"
 
 State = Literal["asked", "agreed", "done", "refused", "too_late"]
@@ -234,6 +235,13 @@ class Step:
         found = {reassign._uuid(t.get(k)) for t in self.tasks for k in ("assignee", "owner")}
         return {u for u in found if u is not None}
 
+    @property
+    def stood(self) -> timedelta:
+        """How long the hold it is in has stopped its clock by now."""
+        if not self.stops:
+            return timedelta(0)
+        return self.now - max(p.start for p in self.cals.stood[self.instance])
+
     def later(self, at: datetime, since: datetime) -> datetime:
         """`at`, moved on by the time the case stood still after `since`."""
         return self.cals.later(at, since, self.instance, "calendar", self.cal)
@@ -299,12 +307,15 @@ class Step:
                 if ends:
                     at = max(at, due) if at is not None else due
             if self.asked is not None and ends:
-                if at is None:
-                    at = (
-                        self.later(self.asked.ending_at, self.asked.asked_at)
-                        if self.asked.ending_at
-                        else await self._own_time(key, job)
-                    )
+                if at is None and self.asked.ending_at is None:
+                    at = await self._own_time(key, job)
+                elif at is None and self.asked.ending_at is not None:
+                    at = self.later(self.asked.ending_at, self.asked.asked_at)
+                    # a holiday added since moved the due date: never before what counts from it
+                    if x is not None and self.sla is not None and x.from_ == "due":
+                        due_ = await self.due()
+                        own = moment(self.sla, x, time_of(job["createTime"]), due_, self.cal)
+                        at = max(at, own) if own is not None else at
                 if at is not None and self.asked.waits and self.asked.answer_by is not None:
                     at = max(at, self.later(self.asked.answer_by, self.asked.rung_at))
             if at is not None:
@@ -387,9 +398,11 @@ async def endings_by(
 ) -> dict[str, datetime]:
     """Task -> when its `on_breach` happens, of those that do by `by` and aren't suspended."""
     timers = await _timers(conn, ids)
-    breaches = {
-        j: t for t, found in timers.items() for j, k in found.items() if k.endswith("_breach")
-    }
+    # one for all the tasks of an approval several people give at once
+    breaches: dict[str, list[str]] = {}
+    for t, jobs in timers.items():
+        for j in (j for j, k in jobs.items() if k.endswith("_breach")):
+            breaches.setdefault(j, []).append(t)
     rows = await conn.execute(
         text(
             "select id_, duedate_ at time zone 'UTC' as at from operaton.act_ru_job"
@@ -397,7 +410,7 @@ async def endings_by(
         ),
         {"jobs": sorted(breaches), "by": by.astimezone(UTC).replace(tzinfo=None)},
     )
-    return {breaches[r.id_]: r.at for r in rows}
+    return {t: r.at for r in rows for t in breaches[r.id_]}
 
 
 _TOGETHER = """
@@ -482,13 +495,21 @@ async def forget_sent(conn: AsyncConnection, task_id: str, sla: Sla) -> None:
     )
 
 
-async def _set(ctx: ClientContext, conn: AsyncConnection, step: Step) -> datetime | None:
+async def _set(
+    ctx: ClientContext,
+    conn: AsyncConnection,
+    step: Step,
+    *,
+    back: timedelta = timedelta(0),
+    timers: bool = True,
+) -> datetime | None:
     """Puts a step's timers and due date where they belong: the timers first, as an ending must not
-    come before the new date. Returns when its ending was about to happen, if that was moved."""
+    come before the new date; `back`: each so much earlier. Returns when its ending was about to
+    happen, if that was moved. `timers` False: only its due date."""
     was: datetime | None = None
-    for job_id, at in (await step.times()).items():
+    for job_id, at in (await step.times()).items() if timers else ():
         key, job = step.jobs[job_id]
-        is_at = time_of(job["dueDate"])
+        at, is_at = at - back, time_of(job["dueDate"])
         if abs(at - is_at) <= SAME:
             continue
         try:
@@ -500,10 +521,13 @@ async def _set(ctx: ClientContext, conn: AsyncConnection, step: Step) -> datetim
     due = step.agreed_due()
     for t in step.tasks if due is not None else []:
         is_due = tasks.time_or_none(t.get("due"))
-        if t.get("suspended") or (is_due is not None and abs(due - is_due) <= SAME):
-            continue  # the engine refuses a suspended one: on the resume
-        if step.sla is not None:
+        if is_due is not None and abs(due - is_due) <= SAME:
+            continue
+        # a new date: what was sent for the old one may be sent again. Not for one a hold moved on
+        if step.sla is not None and step.agreed is not None and step.agreed.state == "agreed":
             await forget_sent(conn, t["id"], step.sla)
+        if t.get("suspended"):
+            continue  # the engine refuses a suspended one: on the resume
         try:
             await ctx.operaton.set_task_due(t["id"], due)
         except NotFound:
@@ -511,9 +535,10 @@ async def _set(ctx: ClientContext, conn: AsyncConnection, step: Step) -> datetim
     return was
 
 
-async def settle(ctx: ClientContext, case: tasks.Case) -> Counter[str]:
+async def settle(ctx: ClientContext, case: tasks.Case, *, timers: bool = True) -> Counter[str]:
     """The engine follows the case's open rows, and each row says what became of it. Safe to repeat.
-    `ctx` is `within` the transaction of whoever holds the case's repair lock."""
+    `ctx` is `within` the transaction of whoever holds the case's repair lock. `timers` False: only
+    the due dates, of a case that is awake for a moment."""
     out: Counter[str] = Counter()
     async with ctx.db.connect() as conn:
         rows = await open_rows(conn, case.id)
@@ -531,9 +556,9 @@ async def settle(ctx: ClientContext, case: tasks.Case) -> Counter[str]:
             else:
                 out += await _ended(ctx, conn, case, x)
         for step in await _steps(ctx, conn, case, list(groups.values()), rows, now):
-            was = await _set(ctx, conn, step)
+            was = await _set(ctx, conn, step, timers=timers)
             out["time_set"] += was is not None
-            if step.agreed is None or step.agreed.state != "agreed":
+            if not timers or step.agreed is None or step.agreed.state != "agreed":
                 continue
             sure = step.tasks[0].get("suspended")  # nothing of a held case fires
             if was is None:
@@ -844,6 +869,8 @@ class Open:
     due: datetime | None
     why_not: str | None
     may_ask: bool
+    hidden: set[str]
+    """The fields they may not see."""
     rungs: list[int] = field(default_factory=list)
     """Those the person is on."""
 
@@ -880,7 +907,13 @@ async def look(ctx: ClientContext, user_id: UUID, task_id: str) -> Open:
         one = within(ctx, conn)
         step = await read_step(one, conn, case, task_id)
         steps = await ladder(one, workflow, step)
+        hidden = tasks.hidden_fields(workflow, me.levels)
         due = await step.due()
+        why = why_not(step, due, workflow.get("fields") or {})
+        # issue 463: when a step is due on a date they may not see is a secret too
+        if step.agreed is None and step.sla and isinstance(step.sla.due, DueField):
+            if step.sla.due.field in hidden:
+                due, why = None, SECRET_DATE
         out = Open(
             step,
             item,
@@ -888,8 +921,9 @@ async def look(ctx: ClientContext, user_id: UUID, task_id: str) -> Open:
             me,
             steps,
             due,
-            why_not(step, due, workflow.get("fields") or {}),
+            why,
             False,
+            hidden,
             await steps.of(me),
         )
     steps.ctx = ctx
@@ -989,10 +1023,10 @@ async def _again(ctx: ClientContext, seen: Open, decides: bool) -> Step:
 
 _ADD = text(
     "insert into app.deadline_extensions (case_id, task_ids, task_key, step_name, item, state,"
-    " first_due, old_due, new_due, days, skip_days_off, ending_at, asked_by, reason, on_hold, rung,"
-    " answer_by, waits, told, decided_by, decided_at)"
-    " values (:case, :tasks, :key, :name, :item, :state, :first, :old, :new, :days, :skip, :ending,"
-    " :by, :reason, :held, :rung, :answer_by, :waits, :told, :decided_by,"
+    " first_due, old_due, asked_due, new_due, days, skip_days_off, ending_at, asked_by,"
+    " reason, on_hold, rung, answer_by, waits, told, decided_by, decided_at)"
+    " values (:case, :tasks, :key, :name, :item, :state, :first, :old, :new, :new, :days, :skip,"
+    " :ending, :by, :reason, :held, :rung, :answer_by, :waits, :told, :decided_by,"
     " case when cast(:decided_by as uuid) is not null then now() end) returning id"
 )
 
@@ -1185,8 +1219,10 @@ async def _refuse(
     async with _locked(ctx, case) as held:
         step = await _again(held, seen, True)
         async with held.db.connect() as conn:
-            # not waited for any more, its row still holds where the ending was
-            await _set(held, conn, replace(step, asked=replace(asked, waits=False)))
+            # not waited for any more, its row still holds where the ending was. Of a held case
+            # without this hold: the resume moves it on by all of it
+            alone = replace(step, asked=replace(step.asked or asked, waits=False))
+            await _set(held, conn, alone, back=step.stood if step.agreed is None else timedelta(0))
             await conn.execute(
                 text(
                     "update app.deadline_extensions set state = 'refused', answer = :note,"

@@ -7,7 +7,7 @@ case on hold is left out: its clock stands still, or its steps wait anyway. Each
 once dealt with. The client admins' own list of stuck cases is `zm_api.attention`.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 from uuid import UUID
@@ -67,7 +67,10 @@ async def _requests(ctx: ClientContext, user_id: UUID) -> list[Item]:
         else:
             continue
         mine = user_id in seen.step.holders
-        out.append(Item(kind, seen.item, mine, request=x, asker=names.get(x.asked_by)))
+        item = seen.item
+        if tasks.for_each_field(seen.workflow, seen.step.key) in seen.hidden:
+            item = replace(item, item=None)
+        out.append(Item(kind, item, mine, request=x, asker=names.get(x.asked_by)))
     return out
 
 

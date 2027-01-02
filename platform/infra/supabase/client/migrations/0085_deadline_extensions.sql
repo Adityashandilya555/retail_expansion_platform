@@ -15,7 +15,8 @@ create table app.deadline_extensions (
   state         text not null check (state in ('asked', 'agreed', 'done', 'refused', 'too_late')),
   first_due     timestamptz not null,  -- before any extension of the step
   old_due       timestamptz not null,  -- before this one
-  new_due       timestamptz not null,  -- asked for, then agreed
+  asked_due     timestamptz not null,  -- what was asked for
+  new_due       timestamptz not null,  -- the same, until another date is agreed
   days          int not null check (days > 0),
   skip_days_off boolean not null,
   ending_at     timestamptz,       -- when the step's `on_breach` was to happen as it was asked

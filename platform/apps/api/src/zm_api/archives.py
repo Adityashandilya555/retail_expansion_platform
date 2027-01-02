@@ -486,14 +486,20 @@ async def _wake(
     await more_time.settle(here, case)
     if held and not dues:
         return
+    if held:  # issue 720: those of an agreed date too
+        extended = await more_time.owned(here, conn, case.id)
+        for j in await _timers(ctx, case.code):
+            if j["id"] in extended and time_of(j["dueDate"]) < now + PARKED:
+                await _set_job(ctx, j["id"], now + PARKED)
     await case_controls.activate_case(engine, main, instances)
     for task, due in dues.items():
         await engine.set_task_due(task, due)
-    await more_time.settle(here, case)  # a suspended task took no due date
+    await more_time.settle(here, case, timers=not held)  # a suspended task took no due date
     if held:
         await case_controls.suspend_case(engine, case.code, main, await _running(ctx, case.code))
         for job, due in jobs.items():
             await _set_job(ctx, job, due)
+        await more_time.settle(here, case)
 
 
 async def _write_down(ctx: ClientContext, code: str) -> None:

@@ -88,7 +88,7 @@ ATTENTION = "/app/admin/attention"
 TO_ADMINS = (unreachable.KIND, attention.STUCK)
 """For the client admins, whatever the flow's rules: steps no one can take (#423), and cases a
 failure holds up (issue 756)."""
-MY_ATTENTION = "/app/attention"
+MY_ATTENTION = "/app/needs-attention"
 """Everyone's own, where a request for more time is answered (issue 720)."""
 ASKED = (missing_details.OPENED, missing_approvals.OPENED)
 """For the people a request names, whatever the flow's rules (#424, issue 844)."""
@@ -1293,7 +1293,7 @@ async def mail_out(ctx: ClientContext, mail: httpx.AsyncClient | None, out: Coun
             await invites.email(
                 mail,
                 row["email"],
-                row["title"],
+                " ".join(row["title"].split()),  # a subject is one line; a reason may be several
                 f"{row['title']}\n\nOpen it: {base}{row['link']}\n",
                 f"zm-notify:{row['id']}",
             )

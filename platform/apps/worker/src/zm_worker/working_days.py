@@ -263,12 +263,11 @@ async def follow_holidays(ctx: ClientContext, now: datetime | None = None) -> Co
         rows = found.all()
     if not rows:
         return out
+    # an agreed date, or a request that waits: recounted once it is over, so its row stays as it is
     extended = await _extended(ctx)
-    old = {
-        r.operaton_id: _read(r.holidays)
-        for r in rows
-        if r.holidays is not None and r.operaton_id not in extended
-    }
+    if not (rows := [r for r in rows if r.operaton_id not in extended]):
+        return out
+    old = {r.operaton_id: _read(r.holidays) for r in rows if r.holidays is not None}
     await cals.read_pauses()
     tasks = await ctx.operaton.all_tasks({})
     jobs = await ctx.operaton.all_jobs({"timers": "true"})

@@ -231,7 +231,7 @@ class Calendars:
         if mixed or isinstance(sla.due, DueField):  # the due date has its pauses in it
             due = await self.due(sla, opened, instance, cal)
         else:
-            due = add(opened, sla.due, cal) if sla.due else None
+            due = _plus(opened, sla.due, sla.count, cal) if sla.due else None
         at = moment(sla, x, opened, due, cal)
         if at is not None and (
             x.from_ == "created" or not (mixed or isinstance(sla.due, DueField))

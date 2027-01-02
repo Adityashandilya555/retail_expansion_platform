@@ -121,10 +121,16 @@ function WhenPicker({ value, set, error }: { value: When; set: (w: When) => void
   );
 }
 
-/** What the choice does, in words, before anyone confirms. */
-function Says({ preview }: { preview: Preview }) {
+/** What the choice does, in words, before anyone confirms. Its region is there from the start, so a screen reader says what comes into it. */
+function Says({ preview }: { preview: Preview | undefined }) {
   return (
-    <Stack gap={2} role="status">
+    <div role="status">{preview && <Dates preview={preview} />}</div>
+  );
+}
+
+function Dates({ preview }: { preview: Preview }) {
+  return (
+    <Stack gap={2}>
       <Text size="sm">
         New due date: {timeText(preview.due)} ({days(preview.days)} more)
       </Text>
@@ -175,7 +181,7 @@ function Give({ task, time, busy, setBusy, done }: StepDialogForm & { time: Time
       {time.due && <Text size="sm">Due {timeText(time.due)} now.</Text>}
       {time.left !== null && time.left > 0 && <Text size="sm">You can give {days(time.left)} more yourself. For more than that it is asked higher up.</Text>}
       <WhenPicker value={when} set={setWhen} error={error} />
-      {preview && <Says preview={preview} />}
+      <Says preview={preview} />
       {preview && !preview.gives && <Text size="sm">{or(preview.deciders)} will be asked to decide.</Text>}
       <Textarea label="Why" required value={reason} maxLength={500} onChange={(e) => setReason(e.currentTarget.value)} autosize minRows={2} />
       <Group justify="flex-end">
@@ -223,7 +229,7 @@ function Answer({ request, time, task, busy, setBusy, done }: StepDialogForm & {
       <Text size="sm">{asked(request)}</Text>
       <Text size="sm">
         {time.due && `Due ${timeText(time.due)} now. `}
-        {request.answer_by && `Answer by ${timeText(request.answer_by)}: after that it goes higher up, once.`}
+        {request.answer_by && `Answer by ${timeText(request.answer_by)}.`}
       </Text>
       <SegmentedControl
         aria-label="Your answer"
@@ -236,7 +242,7 @@ function Answer({ request, time, task, busy, setBusy, done }: StepDialogForm & {
         onChange={(v) => setSay(v === "other" || v === "no" ? v : "yes")}
       />
       {say === "other" && <WhenPicker value={when} set={setWhen} error={error} />}
-      {say === "other" && preview && <Says preview={preview} />}
+      {say === "other" && <Says preview={preview} />}
       <Textarea label={say === "no" ? "Why not" : "Note (optional)"} required={say === "no"} value={note} maxLength={500} onChange={(e) => setNote(e.currentTarget.value)} autosize minRows={2} />
       <Group justify="flex-end">
         <Button onClick={() => void send()} disabled={!ready} loading={busy}>

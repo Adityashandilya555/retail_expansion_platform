@@ -518,6 +518,9 @@ def test_an_approval_by_two_people_moves_for_both() -> None:
         assert all(abs(_at(t["due"]) - row.new_due) < SAME for t in await step())
         (breach,) = [v for k, v in (await w.dues()).items() if "_breach/" in k and "appr" in k]
         assert abs(breach - row.new_due - DAY) < SAME
+        async with w.ctx.db.connect() as conn:  # both end then
+            both = await more_time.endings_by(conn, row.task_ids, breach + DAY)
+        assert both.keys() == {one["id"], other["id"]}
         await w.op.complete(one["id"], {f"{one['taskDefinitionKey']}_outcome": "approve"})
         assert await more_time.follow(w.ctx) == {}  # the other half still has it
 
@@ -611,8 +614,10 @@ def test_what_each_person_is_shown() -> None:
         assert ("ending", "plain") in await attention(p.omar, line.due + DAY)
         assert ("not_taken", "worked") in await attention(p.meena, datetime.now(UTC) + 9 * DAY)
         async with w.ctx.db.connect() as conn:
-            told_ = [(e.action, e.by_name) for e in await cases.more_time_events(conn, w.case.id)]
-        assert told_ == [("asked", "Omar"), ("given", "Meena")]
+            events = await cases.more_time_events(conn, w.case.id, flow(), ())
+        assert [(e.action, e.by_name) for e in events] == [("asked", "Omar"), ("given", "Meena")]
+        dates = [datetime.fromisoformat(e.new) for e in events]
+        assert dates == [ends(today() + 3 * DAY, w), line.due]  # what was asked for, and given
         found = await cases.get_case(w.ctx, p.meena, w.case.code)
         assert sum(e.kind == "more_time" for e in found.events) == 2
 
@@ -661,7 +666,7 @@ def test_the_notices() -> None:
         asked = f"More time asked for {step}, until {day.day} {day:%b}: {WHY}"
         for name in ("Meena", "Ravi"):
             for channel in ("in_app", "email"):
-                assert by[name, channel, "more_time_asked"] == (asked, "/app/attention")
+                assert by[name, channel, "more_time_asked"] == (asked, "/app/needs-attention")
         assert by["Omar", "email", "more_time_refused"][0] == (
             f"No more time for {step}: ask legal first"
         )
@@ -671,3 +676,201 @@ def test_the_notices() -> None:
         assert by["Omar", "in_app", "more_time_given"][1] == f"/app/cases/{w.case.code}"
 
     run(flow(extend=LIMITS, plain=sla), check)
+
+
+def days_pass(w: World, days: int) -> None:
+    """Everything of the case so far lies `days` further back, and the clock reads the same."""
+    shift = {"n": timedelta(days=days), "c": w.case.id, "code": w.case.code}
+    of = (
+        " where proc_inst_id_ in (select e.proc_inst_id_ from operaton.act_ru_execution e"
+        " join operaton.act_ru_execution r on r.id_ = e.root_proc_inst_id_"
+        " where r.business_key_ = %(code)s)"
+    )
+    mine = of.replace("proc_inst_id_ in", "process_instance_id_ in", 1)
+    for table, names, where in (
+        ("operaton.act_ru_task", ("create_time_", "due_date_"), of),
+        ("operaton.act_ru_job", ("create_time_", "duedate_"), mine),
+        ("app.case_controls", ("at",), " where case_id = %(c)s"),
+        (
+            "app.deadline_extensions",
+            ("asked_at", "decided_at", "rung_at", "answer_by", "ending_at", "new_due", "old_due"),
+            " where case_id = %(c)s",
+        ),
+    ):
+        sets = ", ".join(f"{x} = {x} - %(n)s" for x in names)
+        w.vault.execute(f"update {table} set {sets}{where}", shift)
+
+
+@pytest.mark.parametrize("held_first", [True, False])
+def test_a_no_on_hold_leaves_the_ending_where_the_hold_alone_puts_it(held_first: bool) -> None:
+    """The time held counts once, in calendar days for a step that counts those."""
+    sla = {"due": "P20D", "on_breach": {"after": "P3D", "from": "due", "do": "close_case"}}
+
+    async def check(w: World, p: People) -> None:
+        t, ending = await task(w, "plain"), (await w.dues())["plain_breach/DURATION"]
+
+        async def hold() -> None:
+            await case_controls.hold_case(w.ctx, w.case, "landlord", None)
+            days_pass(w, 5)
+
+        if held_first:
+            await hold()
+        row, given = await more_time.give(w.ctx, p.omar, t["id"], Ask(False, days=90), WHY)
+        assert not given and abs(row.ending_at - ending) < SAME  # as if it went on now
+        if not held_first:
+            await hold()
+            await more_time.follow(w.ctx)
+        no = await more_time.answer(w.ctx, p.admin, row.id, Answer(False, note="no"))
+        assert no.state == "refused"
+        seen = await routes.get_more_time(w.ctx, p.omar, t["id"])
+        assert abs(seen.ending - ending) < SAME
+        days_pass(w, 3)
+        await case_controls.resume_case(w.ctx, w.case, None, None)
+        dues = await w.dues()
+        assert abs(dues["plain_breach/DURATION"] - ending) < SAME
+        assert abs(dues["plain"] - ending + 3 * DAY) < SAME
+
+    run(flow(plain=sla), check)
+
+
+def test_what_was_sent_is_forgotten_for_a_new_date_not_for_a_hold() -> None:
+    sla = {"due": "P9D", "remind": [{"before": "P3D"}]}
+
+    async def check(w: World, p: People) -> None:
+        t = await task(w, "plain")
+        found = (await more_time.look(w.ctx, p.meena, t["id"])).step.sla
+        kind = f"remind:{more_time.remind_key(found, found.reminders[0])}"
+
+        async def sent(again: bool = False) -> int:
+            if again:
+                add = "insert into app.sla_notices (operaton_task_id, kind) values (%s, %s)"
+                w.vault.execute(add, [t["id"], kind])
+            count = "select count(*) from app.sla_notices where operaton_task_id = %s"
+            return w.vault.execute(count, [t["id"]]).fetchone()[0]
+
+        try:
+            assert await sent(again=True) == 1
+            await more_time.give(w.ctx, p.meena, t["id"], Ask(False, days=20), WHY)
+            assert await sent() == 0
+            assert await sent(again=True) == 1
+            days_pass(w, 2)  # sure by now
+            await more_time.follow(w.ctx)
+            await case_controls.hold_case(w.ctx, w.case, "landlord", None)
+            days_pass(w, 2)
+            await case_controls.resume_case(w.ctx, w.case, None, None)
+            assert await sent() == 1
+            await case_controls.hold_case(w.ctx, w.case, "landlord", None)
+            await more_time.give(w.ctx, p.admin, t["id"], Ask(False, days=40), WHY)
+            await case_controls.resume_case(w.ctx, w.case, None, None)
+            assert await sent() == 0  # one given on hold is a new date as well
+        finally:
+            w.vault.execute("delete from app.sla_notices where operaton_task_id = %s", [t["id"]])
+
+    run(flow(plain=sla), check)
+
+
+def test_a_holiday_added_while_a_request_waits_counts_once_it_is_refused() -> None:
+    sla = {
+        "due": "P2D",
+        "count": "working",
+        "on_breach": {"after": "PT0S", "from": "due", "do": "close_case"},
+    }
+
+    async def check(w: World, p: People) -> None:
+        await wd.adjust(w.ctx)
+        t = await task(w, "worked")
+        row, _ = await more_time.give(w.ctx, p.omar, t["id"], Ask(False, days=20), WHY)
+        with holiday(w, _at(t["due"]).astimezone(UTC).date()):
+            await wd.follow_holidays(w.ctx)
+            due = (await w.dues())["worked"]
+            assert due - _at(t["due"]) > DAY / 2
+            await more_time.answer(w.ctx, p.meena, row.id, Answer(False, note="no"))
+            assert (await w.dues())["worked_breach/DURATION"] >= due - SAME  # never before it
+            await wd.follow_holidays(w.ctx)
+            assert abs((await w.dues())["worked_breach/DURATION"] - due) < SAME
+
+    run(flow(worked=sla), check)
+
+
+def test_no_ending_can_fire_while_a_held_case_is_restored() -> None:
+    """It is awake for a moment, and the ending of an agreed date went by during the hold."""
+    sla = {"due": "P20D", "on_breach": {"after": "PT0S", "from": "due", "do": "close_case"}}
+
+    async def check(w: World, p: People) -> None:
+        t = await task(w, "plain")
+        await more_time.give(w.ctx, p.meena, t["id"], Ask(False, days=30), WHY)
+        await case_controls.hold_case(w.ctx, w.case, "landlord", None)
+        days_pass(w, 40)
+        awake: list[datetime] = []
+        wakes = case_controls.activate_case
+
+        async def watched(*args: Any) -> None:
+            awake.append(min([v for k, v in (await w.dues()).items() if "_breach" in k]))
+            await wakes(*args)
+
+        async def may(*_: Any, **__: Any) -> dict[str, Any]:
+            return {"open": True}
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(archives, "allowed", may)
+            patch.setattr(case_controls, "activate_case", watched)
+            await archives.archive_case(w.ctx, w.case.code, "on ice", by=uuid.uuid4())
+            await archives.restore_case(w.ctx, w.case.code, None, by=None)
+        assert len(awake) == 1 and awake[0] > datetime.now(UTC)
+        assert (await w.dues())["plain_breach/DURATION"] < datetime.now(UTC)  # when it resumes
+        found = await w.op.find_instances({"businessKey": w.case.code})
+        assert found and all(i["suspended"] for i in found)
+
+    other = {"due": "P60D", "on_breach": {"after": "PT0S", "from": "due", "do": "close_case"}}
+    run(flow("keep_running", plain=sla, worked=other), check)
+
+
+def test_nothing_tells_of_a_field_someone_may_not_see() -> None:
+    raw = flow()
+    raw["fields"]["shops"] = {
+        "type": "multi_select",
+        "label": "Shops",
+        "options": [{"id": "a", "label": "Acme"}],
+    }
+    start = raw["forms"]["start"]["sections"]
+    (day_row,) = [
+        r
+        for s in start
+        for r in s["rows"]
+        if any(raw["fields"][c["field"]]["label"] == "Inspection" for c in r)
+    ]
+    for s in start:
+        s["rows"] = [r for r in s["rows"] if r is not day_row]
+    raw["forms"]["start"]["sections"] = [s for s in start if s["rows"]] + [
+        {
+            "key": "heads",
+            "title": "Heads",
+            "rows": [day_row, [{"field": "shops"}]],
+            "hidden_below_level": {"department": "bd", "level": 2},
+        }
+    ]
+    sla = {"due": "P2D"}
+    visit = {"id": "visit", "name": "Visit", "performer": L1, "sla": sla}
+    stage = raw["flows"][0]["stages"][0]
+    stage["tasks"][0]["lanes"][0] = [{"key": "each", "for_each": "shops", "steps": [visit]}]
+
+    async def check(w: World, p: People) -> None:
+        w.vault.execute(
+            "insert into app.case_values (case_id, field, value, release_version)"
+            " values (%s, 'shops', '[\"a\"]', %s)",
+            [w.case.id, w.case.release_version],
+        )
+        dated, t = await task(w, "dated"), await task(w, "visit")
+        low = await routes.get_more_time(w.ctx, p.omar, dated["id"])
+        assert low.due is None and low.ending is None and "Inspection" not in (low.why_not or "")
+        high = await routes.get_more_time(w.ctx, p.meena, dated["id"])
+        assert high.due is not None and "Inspection" in (high.why_not or "")
+        await more_time.give(w.ctx, p.omar, t["id"], Ask(False, days=9), WHY)
+        for who, item in ((p.omar, None), (p.meena, "Acme")):
+            (i,) = [i for i in await my_attention.items(w.ctx, who) if i.request]
+            assert i.task.item == item
+            events = (await cases.get_case(w.ctx, who, w.case.code)).events
+            (e,) = [e for e in events if e.kind == "more_time"]
+            assert e.task_name == ("Visit (Acme)" if item else "Visit")
+
+    run(raw, check, shops_count="1")

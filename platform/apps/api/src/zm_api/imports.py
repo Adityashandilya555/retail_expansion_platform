@@ -1454,7 +1454,14 @@ async def run_batch(ctx: ClientContext, uid: UUID, batch: Batch) -> ProgressOut:
     )
 
 
-WORK = ("submissions", "comments", "value_corrections", "files", "task_reassignments")
+WORK = (
+    "submissions",
+    "comments",
+    "value_corrections",
+    "files",
+    "task_reassignments",
+    "deadline_extensions",
+)
 """Tables whose rows on a case mean someone worked on it: undo refuses then (deleting the case
 would delete them too)."""
 

@@ -1,6 +1,6 @@
 // Needs attention for everyone (issue 720): the requests for more time that wait for my decision, the steps I hold or may act on
 // that are late, about to end by themselves or not taken, and what I asked. Each leaves the list once dealt with. Its own page
-// (`/app/attention`) for everyone; the client admin's Attention.tsx shows it above the stuck cases.
+// (`/app/needs-attention`) for everyone; the client admin's Attention.tsx shows it above the stuck cases.
 import { Anchor, Stack, Text } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
 import { AnswerMoreTime, BlocksApi, MoreTime } from "@zm/blocks";
@@ -55,7 +55,7 @@ export function MyAttentionList() {
               </>
             ),
           },
-          { key: "why", header: "Why", render: (i) => (i.mine ? `${said(i)} · Yours` : said(i)) },
+          { key: "why", header: "Why", render: (i) => (i.mine && i.kind !== "asked" ? `${said(i)} · Yours` : said(i)) },
           { key: "due", header: "Due", render: (i) => (i.due ? timeText(i.due) : "—") },
           {
             key: "action",

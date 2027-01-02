@@ -52,7 +52,7 @@ const LIMITS = "admin/limits";
 const BULK = "admin/bulk";
 const IMPORT = "admin/import";
 // everyone's own (issue 720); the client admin's page shows it above theirs
-const MY_ATTENTION = "attention";
+const MY_ATTENTION = "needs-attention"; // a page's key has no "-": no client page is hidden by it
 const MY_ATTENTION_NAV = { key: MY_ATTENTION, label: "Needs attention", icon: CircleAlert };
 // the lead's page (S3-34): level 2 and above anywhere
 const TEAM = "team";

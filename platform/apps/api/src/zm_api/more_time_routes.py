@@ -191,7 +191,7 @@ async def get_more_time(ctx: ClientCtx, user: UserId, task_id: str) -> MoreTimeO
     )
     return MoreTimeOut(
         due=seen.due,
-        ending=await step.ending(),
+        ending=None if seen.why_not == more_time.SECRET_DATE else await step.ending(),
         ending_does=_does(step),
         why_not=seen.why_not,
         may=seen.may_ask,

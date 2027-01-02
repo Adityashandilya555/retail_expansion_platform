@@ -51,7 +51,8 @@ test("the exact date and ending show before anyone confirms; then the step says 
   await user.type(within(dialog).getByRole("textbox", { name: "Why" }), "landlord is travelling");
   expect((give as HTMLButtonElement).disabled).toBe(true); // no date yet
   await user.type(within(dialog).getByRole("spinbutton", { name: "Days from today" }), "3");
-  const says = await within(dialog).findByRole("status");
+  await within(dialog).findByText(/New due date/);
+  const says = within(dialog).getByRole("status");
   expect(says.textContent).toMatch(/New due date: .*23.* \(3 days more\)/);
   expect(says.textContent).toMatch(/If it isn't done by .*(25|26).*, the case is closed/);
   expect(asked.at(-1)).toBe("?days=3&skip_days_off=true");
