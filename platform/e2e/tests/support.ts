@@ -190,7 +190,8 @@ export async function complete(page: Page, code: string, task: string, button: s
   await panel.getByRole("button", { name: button, exact: true }).click();
   const answer = await sent;
   expect(answer.ok(), `${task}: ${answer.status()} ${await answer.text()}`).toBe(true);
-  await expect(page.getByText(`${task} is done.`)).toBeVisible();
+  // on a slow runner it is saved first and sent a moment later (issue 747)
+  await expect(page.getByText(answer.status() === 202 ? "It's being sent to the next step" : `${task} is done.`)).toBeVisible();
 }
 
 export type TaskRow = { id: string; case_code: string; name: string };

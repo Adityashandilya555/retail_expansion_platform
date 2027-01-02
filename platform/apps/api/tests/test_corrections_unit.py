@@ -167,7 +167,9 @@ class FakeConn:
             self.db.locked = True
             return Result([None])  # not archived (#555)
         if "from app.submissions" in sql:
-            return Result([SimpleNamespace(values=v) for v in self.db.on_the_way])
+            return Result(
+                [SimpleNamespace(status="completed", values=v) for v in self.db.on_the_way]
+            )
         if "insert into app.case_values" in sql:
             if self.db.fail_write:
                 raise RuntimeError("write failed")

@@ -470,7 +470,7 @@ async def submit(
         found = await _one(conn, request)
     view, _ = await _view(ctx, found, user_id)
     async with (
-        reassign.moving(ctx, view.case.id) as held,
+        reassign.moving(ctx, view.case.id, in_line=reassign.SUBMIT_IN_LINE) as held,
         uniques.reserving(held, view.case.id),
     ):
         within = handovers.on(ctx, held)

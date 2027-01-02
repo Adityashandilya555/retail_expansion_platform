@@ -529,10 +529,10 @@ def test_an_event_waits_for_a_correction_to_end(
             await asyncio.wait({event, delivery}, timeout=20, return_when=asyncio.FIRST_COMPLETED)
             event.cancel()
 
-        def locks(ctx: ClientContext, case_id: uuid.UUID) -> Any:
+        def locks(ctx: ClientContext, case_id: uuid.UUID, **how: Any) -> Any:
             if saving.is_set():
                 waits.set()
-            return moving(ctx, case_id)
+            return moving(ctx, case_id, **how)
 
         async def after() -> Any:
             await asyncio.wait_for(saving.wait(), 20)
@@ -738,7 +738,7 @@ def test_a_value_stays_taken_while_its_cancelled_submission_may_still_land(
     task, theirs = world.task("asha", code), world.task("asha", other)
     with monkeypatch.context() as mp:
         mp.setattr(OperatonClient, "complete", queued)
-        world.submit("asha", task, 503, values={"ca_code": "CA-900"})
+        world.submit("asha", task, 202, values={"ca_code": "CA-900"})
     world.call("asha", "POST", f"/app/tasks/{task}/unclaim", 200)
     problem = world.submit("asha", theirs, 422, values={"ca_code": "ca 900"})
     assert problem["errors"][0]["message"] == f"CA code is already used by {code}"
@@ -767,7 +767,7 @@ def test_a_step_handed_on_again_and_again_can_still_be_submitted(
     for n in range(5):
         with monkeypatch.context() as mp:
             mp.setattr(OperatonClient, "complete", lost)
-            world.submit("asha", task, 503, values={"ca_code": f"CA-70{n}"})
+            world.submit("asha", task, 202, values={"ca_code": f"CA-70{n}"})
         world.call("asha", "POST", f"/app/tasks/{task}/unclaim", 200)
     world.start(422, ca_code="CA-703")  # each may still land
     world.submit("asha", task, values={"ca_code": "CA-709"})

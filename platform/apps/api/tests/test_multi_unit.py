@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from zm_api import errors, reassign, tasks
+from zm_api import errors, reassign, sending, tasks
 from zm_api.context import Resolver
 from zm_api.main import create_app
 from zm_api.operaton import OperatonError
@@ -518,12 +518,17 @@ def test_a_for_each_approval_never_shows_another_items_answer(
     monkeypatch.setattr(step_drafts, "for_view", no_delegation)  # issue 478: nothing saved
     monkeypatch.setattr(returned, "for_view", first_round)  # issue 474: nothing earlier
     monkeypatch.setattr(tasks, "unsaved", _nothing_unsaved)  # issue 446
+    monkeypatch.setattr(sending, "marked", _none_marked)  # issue 747
     with TestClient(create_app(Resolver(FakeRegistry(rows)))) as http:
         detail = http.get("/app/tasks/t1", headers=bearer(token())).json()
     assert asked == [["site_name"]]
     assert detail["show"] == {"site_name": 1}
     assert detail["watched"].keys() == {"site_name"}
     assert tasks.on_page(view).judged == ["site_name"]  # nor does it stop the decision
+
+
+async def _none_marked(ctx: Any, uid: Any, items: Any) -> Any:
+    return items
 
 
 async def _nothing_unsaved(*_: Any) -> bool:

@@ -11,7 +11,6 @@ from typing import Any
 import pytest
 
 from zm_api import hooks, one_value, tasks
-from zm_api.errors import ServiceUnavailable
 from zm_api.operaton import OperatonClient, OperatonError
 
 from . import test_at_once_integration as _once
@@ -291,8 +290,8 @@ def test_a_step_the_engine_gave_no_answer_for(
             ctx = await stack.ctx(world.slug)
             with monkeypatch.context() as mp:
                 mp.setattr(OperatonClient, "complete", silent)
-                with pytest.raises(ServiceUnavailable):
-                    await sent(ctx, world, "finn", {**photo, "seen": {}}, shots=5)
+                took = await sent(ctx, world, "finn", {**photo, "seen": {}}, shots=5)
+                assert took.status == "pending"
                 if not lands:
                     out += await tasks.reconcile(ctx, older_than=0)
                     out += await tasks.reconcile(ctx, older_than=0)

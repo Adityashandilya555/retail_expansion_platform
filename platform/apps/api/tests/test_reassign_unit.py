@@ -125,7 +125,7 @@ class FakeConn:
         self.open = True
         text_ = str(sql)
         self.db.log.append(("sql", text_.split("(")[0].split(" from ")[0][:40], params))
-        if text_.startswith("select values from app.submissions"):
+        if text_.startswith("select status, values from app.submissions"):
             return self.db.on_the_way
         # `scalar_one`: the case's lock, free
         return SimpleNamespace(
@@ -309,12 +309,13 @@ def test_whoever_waits_too_long_for_a_case_is_told_to_try_again(
 
         async def commit(self) -> None: ...
 
-    @asynccontextmanager
-    async def connect() -> Any:
-        yield Held()
+    class Db:
+        @asynccontextmanager
+        async def connect(self) -> Any:
+            yield Held()
 
     async def wait() -> None:
-        ctx: Any = SimpleNamespace(db=SimpleNamespace(connect=connect))
+        ctx: Any = SimpleNamespace(db=Db())
         async with reassign.moving(ctx, uuid.UUID(int=1)):
             raise AssertionError("got a lock someone else holds")
 

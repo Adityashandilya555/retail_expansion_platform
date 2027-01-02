@@ -170,4 +170,29 @@ for (const [device, viewport] of [["desktop", { width: 1280, height: 900 }], ["p
       await page.getByRole("button", { name: "Approve" }).click();
       await expect.poll(() => sent.at(-1)).toMatchObject({ key: `POST /app/tasks/${MINE.id}/submit`, body: { values: { ok_outcome: "approve" } } });
     });
+
+    // issue 747: a step that was submitted and waits to be sent on
+    test(`a submit on its way · ${device} · ${scheme}`, async ({ page }, info) => {
+      await page.setViewportSize(viewport);
+      await page.emulateMedia({ colorScheme: scheme });
+      const said = "Saved. It's being sent to the next step, so you can close this page";
+      const task = { ...DETAIL.task, id: "t1", name: "Rent check", kind: "step", sending: "waiting" };
+      const answers: Record<string, unknown> = {
+        "GET /app/tasks": [task],
+        "GET /app/missing-approvals/waiting": [],
+        [`GET /app/cases/${CODE}`]: { ...CASE, tasks: [{ ...MINE, id: "t1", name: "Rent check", kind: "step" }] },
+        "GET /app/tasks/t1": { ...DETAIL, task, editable: false, read_only_reason: said },
+      };
+      const sent = await answer(page, answers);
+      await page.goto("/app");
+      await expect(page.getByText("Sending…")).toBeVisible();
+      await page.getByText("Rent check").first().click();
+      await expect(page.getByText(said)).toBeVisible();
+      await expect(page.getByRole("button", { name: "Approve" })).toHaveCount(0);
+      await check(page, "sending", info.outputPath(`sending-${device}-${scheme}.png`));
+      answers["GET /app/tasks/t1"] = { ...DETAIL, task: { ...task, sending: null }, prefill: { ok_comment: "Checked with the landlord" } };
+      await page.getByRole("button", { name: "Edit" }).click();
+      await expect(page.getByRole("textbox", { name: "Comment", exact: true })).toHaveValue("Checked with the landlord");
+      expect(sent.at(-1)?.key).toBe("POST /app/tasks/t1/take-back");
+    });
   }

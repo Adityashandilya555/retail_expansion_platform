@@ -14,12 +14,13 @@ from typing import Any
 import psycopg
 import pytest
 
-from zm_api import delegation, tasks
+from zm_api import delegation, sending, tasks
 from zm_api.operaton import OperatonClient, OperatonError
 
 from .conftest import eventually
 from .test_at_once_integration import PEOPLE, World, env, released, workflow
 from .test_publish import VAULTS, vault_sql
+from .test_sending_integration import event_saves
 from .test_tasks import Stack
 
 pytestmark = pytest.mark.integration
@@ -110,6 +111,32 @@ def test_the_same_value_saved_again_stops_no_approval(world: World) -> None:
     assert send(world, "sup", page, outcome="approve", watched=ids(page)).status_code == 200
 
 
+@pytest.mark.parametrize("hidden", [True, False])
+def test_the_worker_sends_an_approval_back_only_for_what_its_sender_saw(
+    world: World, monkeypatch: pytest.MonkeyPatch, hidden: bool
+) -> None:
+    """Issue 747: saved, and the API stopped before it was sent. An event then changed the area."""
+    with monkeypatch.context() as mp:
+        if hidden:
+            mp.setattr(tasks, "hidden_fields", lambda *_: {"area"})
+        code = world.start()
+        assert world.submit("asha", world.step("asha", code), {}, area=1200).status_code == 200
+        page = world.step("sup", code)
+        assert ("area" in page["show"]) is not hidden
+        mp.setattr(sending, "put", lambda *_: None)
+        mp.setattr(sending, "ANSWER_IN", 0.2)
+        answer = send(world, "sup", page, outcome="approve", watched=ids(page))
+        assert answer.status_code == 202, answer.text
+        event_saves(code, 1500)
+
+        async def worker() -> Any:
+            async with Stack() as stack:
+                return await tasks.reconcile(await stack.ctx(world.slug), older_than=0)
+
+        asyncio.run(worker())
+    assert decided(code) == (1 if hidden else 0)
+
+
 def test_a_page_from_before_this_still_approves(world: World) -> None:
     code, page = to_approve(world)
     finn = world.step("finn", code)
@@ -169,7 +196,7 @@ def test_a_repeat_after_the_engine_gave_no_answer_says_it_is_saved(
 
     with monkeypatch.context() as mp:
         mp.setattr(OperatonClient, "complete", silent)
-        assert send(world, "sup", page, key, outcome="approve").status_code == 503
+        assert send(world, "sup", page, key, outcome="approve").status_code == 202
         again = send(world, "sup", page, key, outcome="approve")
     assert (again.status_code, again.json()["status"]) == (202, "pending"), again.text
     assert again.json()["message"] == tasks.SENDING
@@ -193,11 +220,9 @@ def test_a_repeat_hears_what_the_engine_says_to_the_first(
         first = pool.submit(send, world, "sup", page, key, outcome="approve")
         eventually(lambda: decided(code) == 1)
         again = send(world, "sup", page, key, outcome="approve")
-        assert (first.result().status_code, first.result().json()["detail"]) == (
-            502,
-            tasks.CANT_GO_ON,
-        )
-    assert (again.status_code, again.json()["detail"]) == (409, tasks.CANT_GO_ON)
+        for answer in (first.result(), again, send(world, "sup", page, key, outcome="approve")):
+            assert answer.status_code in (502, 409), answer.text
+            assert answer.json()["detail"] == tasks.CANT_GO_ON
 
 
 def test_a_save_repeated_after_a_lost_reply(world: World) -> None:

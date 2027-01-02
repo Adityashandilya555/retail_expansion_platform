@@ -350,27 +350,36 @@ async def handing(
 
 
 async def cancel(
-    conn: AsyncConnection, task_ids: Iterable[str], only: UUID | None = None
+    conn: AsyncConnection,
+    task_ids: Iterable[str],
+    only: UUID | None = None,
+    why: str | None = tasks.HANDED_ON,
 ) -> list[str]:
     """Cancel the unsettled submissions of the tasks and keep their answers as drafts, in the
     caller's transaction, once the engine handed the steps on (or did so by itself). `only`: that
     submission, for one that finds its own step handed on: the new holder may have sent theirs.
+    `why`: for the senders, who may have been told it is saved (issue 747); None when they needn't
+    hear.
     Returns the steps' keys."""
     rows = (
         await conn.execute(
             text(
-                "update app.submissions set status = 'failed', last_error = :why,"
+                "update app.submissions set status = 'failed',"
+                # issue 747: without an error the engine never heard of it, so nothing can land
+                " last_error = case when last_error is null then :ended else :why end,"
                 " updated_at = now() where operaton_task_id = any(:ids) and status = 'pending'"
                 " and (cast(:only as uuid) is null or id = cast(:only as uuid))"
                 " returning id, case_id, task_def_key, operaton_task_id, form_key,"
                 ' release_version, "values", comment, submitted_by, created_at'
             ),
-            {"ids": list(task_ids), "why": HANDED_ON, "only": only},
+            {"ids": list(task_ids), "why": HANDED_ON, "ended": ENDED, "only": only},
         )
     ).all()
     for row in rows:
         await uniques.release(conn, row.id)  # what it accepted; its own values while it may land
         await step_drafts.keep(conn, row)
+        if why is not None:
+            await tasks._tell_sender(conn, row, row.task_def_key, why)
     return [row.task_def_key for row in rows]
 
 
