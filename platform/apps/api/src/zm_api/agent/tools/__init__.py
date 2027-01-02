@@ -82,13 +82,13 @@ from zm_schema import (
     migrate,
     models,
     page_names,
+    pages,
     paths,
     phases,
     picks,
     process,
 )
 from zm_schema import approvals as policy
-from zm_schema import pages
 from zm_schema import rules as rule_tables
 from zm_schema.blocks import (
     blocks_in,

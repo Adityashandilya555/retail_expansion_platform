@@ -1434,7 +1434,7 @@ READS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         },
     ),
     (
-        "suggest_page",  # issue 731: packages/schema/tests/test_page_suggestions.py has what is in it
+        "suggest_page",  # issue 731: test_page_suggestions.py has the rest
         {"page": None, "department": "legal", "flow": None},
         lambda r: (
             r["data"]["suggestion"],
