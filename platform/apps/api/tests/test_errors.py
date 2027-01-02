@@ -196,6 +196,7 @@ def test_no_free_connection_is_503_busy_and_a_failing_database_is_not(
     r = api.get("/app/probe/busy", headers=bearer(token()))
     assert r.status_code == 503 and r.headers["content-type"] == "application/problem+json"
     assert (r.json()["detail"], r.json()["code"]) == ("Busy, try again", "busy")
+    assert r.headers["Retry-After"] == "5"
     [line] = request_lines(caplog)
     assert line["status"] == 503 and "QueuePool limit" in json.dumps(line)
     assert api.get("/app/probe/down", headers=bearer(token())).status_code == 500

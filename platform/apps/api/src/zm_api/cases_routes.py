@@ -21,6 +21,7 @@ from zm_api import (
     overwrite_reviews,
     preview,
     repair,
+    sending,
     start_rules,
 )
 from zm_api.context import ClientCtx, Preview, UserId, Viewer, client_router
@@ -193,6 +194,8 @@ class OpenTaskOut(_Model):
     kind: Literal["step", "missing_details", "missing_approval"] = "step"
     """`missing_details`: not a step but a request with its own page,
     `/app/missing-details/{id}` (issue 718). `missing_approval` (issue 844) opens as a task."""
+    sending: Literal["waiting", "begun"] | None = None
+    """I submitted it, and it is saved but not at the next step yet (issue 747)."""
 
 
 class OpenStepOut(_Model):
@@ -473,10 +476,12 @@ async def find_case(
 async def get_case(code: str, ctx: ClientCtx, uid: Viewer) -> CaseDetail:
     """One case: its stages with times, values by section, open tasks, decisions and activity.
     `code` is its case code, or its business code (issue 482): the answer has the case code."""
+    way: dict[str, Literal["waiting", "begun"]] = {}
     if isinstance(uid, Preview):
         detail = preview.get_case(await preview.open_view(ctx, uid), code)
     else:
         detail = await cases.get_case(ctx, uid, code)
+        way = await sending.on_the_way(ctx, uid, [t.id for t in detail.open_tasks])
     return CaseDetail(
         **_row(detail.row),
         can_repair=detail.can_repair,
@@ -498,7 +503,7 @@ async def get_case(code: str, ctx: ClientCtx, uid: Viewer) -> CaseDetail:
         start_rules=detail.start_rules,
         receivable=detail.receivable,
         sections=[s.__dict__ for s in detail.sections],
-        tasks=[t.__dict__ for t in detail.open_tasks],
+        tasks=[{**t.__dict__, "sending": way.get(t.id)} for t in detail.open_tasks],
         open_steps=_steps(detail),
         overwrites=detail.overwrites,
         history=[d.__dict__ for d in detail.history],

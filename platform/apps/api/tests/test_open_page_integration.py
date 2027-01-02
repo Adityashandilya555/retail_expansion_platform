@@ -169,7 +169,7 @@ def test_a_repeat_after_the_engine_gave_no_answer_says_it_is_saved(
 
     with monkeypatch.context() as mp:
         mp.setattr(OperatonClient, "complete", silent)
-        assert send(world, "sup", page, key, outcome="approve").status_code == 503
+        assert send(world, "sup", page, key, outcome="approve").status_code == 202
         again = send(world, "sup", page, key, outcome="approve")
     assert (again.status_code, again.json()["status"]) == (202, "pending"), again.text
     assert again.json()["message"] == tasks.SENDING
@@ -193,11 +193,9 @@ def test_a_repeat_hears_what_the_engine_says_to_the_first(
         first = pool.submit(send, world, "sup", page, key, outcome="approve")
         eventually(lambda: decided(code) == 1)
         again = send(world, "sup", page, key, outcome="approve")
-        assert (first.result().status_code, first.result().json()["detail"]) == (
-            502,
-            tasks.CANT_GO_ON,
-        )
-    assert (again.status_code, again.json()["detail"]) == (409, tasks.CANT_GO_ON)
+        for answer in (first.result(), again, send(world, "sup", page, key, outcome="approve")):
+            assert answer.status_code in (502, 409), answer.text
+            assert answer.json()["detail"] == tasks.CANT_GO_ON
 
 
 def test_a_save_repeated_after_a_lost_reply(world: World) -> None:

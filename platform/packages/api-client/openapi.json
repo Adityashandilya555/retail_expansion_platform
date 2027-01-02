@@ -11467,6 +11467,22 @@
             "title": "Name",
             "type": "string"
           },
+          "sending": {
+            "anyOf": [
+              {
+                "enum": [
+                  "waiting",
+                  "begun"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "I submitted it, and it is saved but not at the next step yet (issue 747).",
+            "title": "Sending"
+          },
           "stage": {
             "anyOf": [
               {
@@ -17309,6 +17325,22 @@
             "description": "A missing-details request's: the release that asked for them.",
             "title": "Release Version"
           },
+          "sending": {
+            "anyOf": [
+              {
+                "enum": [
+                  "waiting",
+                  "begun"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "I submitted it, and it is saved but not at the next step yet (issue 747): `waiting` for its\nturn, when I can still take it back to change it, or `begun`.",
+            "title": "Sending"
+          },
           "stage": {
             "anyOf": [
               {
@@ -17509,6 +17541,22 @@
             ],
             "description": "A missing-details request's: the release that asked for them.",
             "title": "Release Version"
+          },
+          "sending": {
+            "anyOf": [
+              {
+                "enum": [
+                  "waiting",
+                  "begun"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "I submitted it, and it is saved but not at the next step yet (issue 747): `waiting` for its\nturn, when I can still take it back to change it, or `begun`.",
+            "title": "Sending"
           },
           "stage": {
             "anyOf": [
@@ -26334,7 +26382,7 @@
     },
     "/app/tasks/{task_id}/submit": {
       "post": {
-        "description": "Submit a task. Send a fresh `Idempotency-Key` per submission; repeating a key returns the\nfirst result instead of submitting again, so keep the key until an answer comes. 202\n\"Taken; its details are being saved\" when the\nengine took the step but its values aren't written yet (issue 446); 409 \"The previous step's\ndetails are still being saved\" while another step of the case is in that state.",
+        "description": "Submit a task. Send a fresh `Idempotency-Key` per submission; repeating a key returns the\nfirst result instead of submitting again, so keep the key until an answer comes. 202 with\n`pending` when it is saved and takes longer than a few seconds to send: if it can't be sent\nafter all, the answers are the step's draft again and the sender gets a notice (issue 747). 202\n\"Taken; its details are being saved\" when the\nengine took the step but its values aren't written yet (issue 446); 409 \"The previous step's\ndetails are still being saved\" while another step of the case is in that state.",
         "operationId": "submit_task_app_tasks__task_id__submit_post",
         "parameters": [
           {
@@ -26396,6 +26444,42 @@
           }
         },
         "summary": "Submit Task",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/tasks/{task_id}/take-back": {
+      "post": {
+        "description": "Change a submission of mine that is saved and not sent yet (`sending: \"waiting\"` on the\nstep): its answers are the step's draft again. 409 once it is being sent.",
+        "operationId": "take_back_app_tasks__task_id__take_back_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Take Back",
         "tags": [
           "app"
         ]

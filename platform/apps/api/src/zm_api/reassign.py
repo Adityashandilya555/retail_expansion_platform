@@ -51,16 +51,18 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
-from contextlib import asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from datetime import UTC, date, datetime
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID
+from weakref import WeakKeyDictionary
 
 from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.ext.asyncio import AsyncConnection
+from sqlalchemy.exc import TimeoutError as PoolTimeout
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from zm_api import approvals, notifications, scope, takeover, tasks
 from zm_api.context import ClientContext
@@ -88,6 +90,25 @@ ONE_EACH = "One person can decide only one of this step's approvals"
 LOCK_WAIT = 10.0
 """Seconds to wait for someone else's change of the same case: as long as one engine call may take
 (`OperatonClient`'s timeout)."""
+AT_ONCE = 3
+"""Changes of a client's cases at the same time, in each API process (issue 747). Each keeps one of
+the vault's `VAULT_POOL` connections while the engine answers: the others stay free for everyone
+else. Raise it with the engine's own pool (`infra/operaton/default.yml`)."""
+TURN_WAIT = 240.0
+"""Seconds to wait in that line, then 503: Railway ends a request after 5 minutes without an answer,
+and whoever got an error must not have their change made later.
+shortcut: counted for each case, and work on many cases can outlast it; one deadline for the whole
+request when that happens (issue 747, part 2)."""
+SUBMIT_IN_LINE = 20.0
+"""The same for a submit: the page waits 30 seconds (`ANSWER_MS`) and then sends it again with its
+key, and one that nobody waits for any more only keeps the others waiting."""
+_turns: WeakKeyDictionary[AsyncEngine, asyncio.Semaphore] = WeakKeyDictionary()
+_saves: WeakKeyDictionary[AsyncEngine, asyncio.Semaphore] = WeakKeyDictionary()
+"""One more for saving a submit, which hardly ever asks the engine: it waits for no sending."""
+
+
+BUSY = "case_busy"
+"""The page that gets it with a 409 sends the same again by itself (`untilAnswered.ts`)."""
 
 
 class Busy(Conflict):
@@ -95,7 +116,7 @@ class Busy(Conflict):
 
     def __init__(self) -> None:
         super().__init__(
-            "Someone else is changing this case right now. Try again in a moment", code="case_busy"
+            "Someone else is changing this case right now. Try again in a moment", code=BUSY
         )
 
 
@@ -823,6 +844,8 @@ async def moving(
     up_to: float | None = None,
     *,
     on: AsyncConnection | None = None,
+    in_line: float | None = None,
+    saving: bool = False,
 ) -> AsyncIterator[AsyncConnection]:
     """One change of who holds a case's steps, or submission of one, at a time: two at once would
     split its steps between people, or submit one just handed on (issue 506). Whoever waits holds no
@@ -833,7 +856,9 @@ async def moving(
     `LOCK_WAIT`, or `up_to` seconds: the lock is held across engine calls, and an engine that hangs
     would hang everyone else on the case too. `on`: the connection the caller holds already, for
     another lock: this one is taken on it too, and not on a second (#749), and its open transaction
-    goes on."""
+    goes on. Without it, `AT_ONCE` of a client's run at once and the others wait in line, up to
+    `TURN_WAIT`, or `in_line` seconds: that is no wait for the case. `saving`: in the line of those
+    that only save (`_saves`)."""
     lock = f"zm_reassign:{case_id}"
     wait, until = 0.02, time.monotonic() + (LOCK_WAIT if up_to is None else up_to)
     while on is not None:
@@ -848,8 +873,12 @@ async def moving(
             raise Busy
         await asyncio.sleep(wait)
         wait = min(wait * 2, 0.25)
+    last = time.monotonic() + (TURN_WAIT if in_line is None else in_line)
     while True:
-        async with ctx.db.connect() as held:
+        asked = time.monotonic()
+        # given back between two tries, so those waiting for one busy case hold up no other
+        async with _turn(ctx.db, last - asked, saving), ctx.db.connect() as held:
+            until += time.monotonic() - asked
             got = await _try_lock(held, lock)
             await held.commit()  # the lock outlives the transaction that took it
             if got:
@@ -864,6 +893,37 @@ async def moving(
             raise Busy
         await asyncio.sleep(wait)
         wait = min(wait * 2, 0.25)
+
+
+def _line(db: AsyncEngine, saving: bool = False) -> asyncio.Semaphore:
+    if saving:
+        return _saves.setdefault(db, asyncio.Semaphore(1))
+    return _turns.setdefault(db, asyncio.Semaphore(AT_ONCE))
+
+
+def full(ctx: ClientContext) -> bool:
+    """Whether a change of a case would wait in line now."""
+    return _line(ctx.db).locked()
+
+
+def turn(ctx: ClientContext) -> AbstractAsyncContextManager[None]:
+    """A turn for a change of a case that takes another lock than `moving`'s."""
+    return _turn(ctx.db, TURN_WAIT, False)
+
+
+@asynccontextmanager
+async def _turn(db: AsyncEngine, up_to: float, saving: bool) -> AsyncIterator[None]:
+    """One of the client's `AT_ONCE` turns; no turn in time is answered as no connection is."""
+    turns = _line(db, saving)
+    try:
+        async with asyncio.timeout(up_to):
+            await turns.acquire()
+    except TimeoutError:
+        raise PoolTimeout("no turn to change a case came free") from None
+    try:
+        yield
+    finally:
+        turns.release()
 
 
 async def _try_lock(conn: AsyncConnection, lock: str) -> bool:
@@ -896,12 +956,15 @@ async def hold(conn: AsyncConnection, case_ids: Collection[UUID]) -> None:
 async def take(ctx: ClientContext, view: tasks.TaskView, user_id: UUID) -> None:
     """Claim the step nobody held when `view` was read, within `moving`: 409 when it was handed on
     since (issue 506), so it is offered to others now."""
+    await refuse_if_offered_anew(ctx, view)
+    await ctx.operaton.claim(view.task["id"], str(user_id))
+
+
+async def refuse_if_offered_anew(ctx: ClientContext, view: tasks.TaskView) -> None:
     from zm_api import handovers  # it reads this module
 
-    task_id = view.task["id"]
-    if tasks.offered_to(await ctx.operaton.identity_links(task_id)) != view.offered:
+    if tasks.offered_to(await ctx.operaton.identity_links(view.task["id"])) != view.offered:
         raise handovers.HandedOn(handovers.CHANGED)
-    await ctx.operaton.claim(task_id, str(user_id))
 
 
 @dataclass

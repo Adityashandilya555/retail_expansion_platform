@@ -78,6 +78,7 @@ const headers = (table: HTMLElement) => within(table).getAllByRole("columnheader
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -175,6 +176,20 @@ test("group_by none is one table with the columns asked for, and flow filters th
     ["MX-0003", "Site survey", "Assigned"],
   ]);
   expect(queries).toEqual(["scope=mine&flow=store_launch"]);
+});
+
+test("issue 747: a step on its way says so, and leaves the list by itself once it was sent", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  let sending: "waiting" | null = "waiting";
+  const queries = tasksApi(() => json(sending ? [task({ sending })] : []));
+  draw({});
+  expect(await screen.findByText("Sending…")).toBeDefined();
+  sending = null;
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(await screen.findByText("Nothing waiting for you")).toBeDefined();
+  const asked = queries.length;
+  await vi.advanceTimersByTimeAsync(20000);
+  expect(queries.length).toBe(asked); // and the list is left alone again
 });
 
 test("without the shell's API the block becomes a placeholder; the rest of the page keeps working", () => {

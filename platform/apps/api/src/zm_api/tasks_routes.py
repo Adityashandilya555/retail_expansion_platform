@@ -17,6 +17,7 @@ from zm_api import (
     reassign,
     returned,
     rework,
+    sending,
     step_drafts,
     taken,
     tasks,
@@ -86,6 +87,9 @@ class TaskItem(_Model):
     """Its case is on hold: the step can't be submitted until it resumes."""
     held: bool = False
     """Someone has it whom I may not know (issue 712): no `assignee` then."""
+    sending: Literal["waiting", "begun"] | None = None
+    """I submitted it, and it is saved but not at the next step yet (issue 747): `waiting` for its
+    turn, when I can still take it back to change it, or `begun`."""
 
 
 class FormOut(_Model):
@@ -405,7 +409,7 @@ async def list_tasks(
     if isinstance(uid, Preview):
         view = await preview.open_view(ctx, uid)
         return [_task(t) for t in preview.list_tasks(view, scope, flow, case)]
-    found = await tasks.list_tasks(ctx, uid, scope, flow, case)
+    found = await sending.marked(ctx, uid, await tasks.list_tasks(ctx, uid, scope, flow, case))
     return [_task(t) for t in await business_codes.on_tasks(ctx, uid, found)]
 
 
@@ -449,7 +453,10 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
         if made_up is None and view.editable
         else None
     )
-    editable = view.editable and not saving and paused is None
+    item = (
+        view.item if isinstance(uid, Preview) else (await sending.marked(ctx, uid, [view.item]))[0]
+    )
+    editable = view.editable and not saving and paused is None and item.sending is None
     # the task's release's rules and the active one's (#56), read once with the task
     hidden = (
         view.hidden
@@ -580,10 +587,14 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
     kept_from = view.read_only_reason is not None and not saving and paused is None
     drawable = list(dict.fromkeys([*fields, *page.judged]))  # a change of any is told by its name
     return TaskDetail(
-        task=_task(view.item),
+        task=_task(item),
         case=CaseOut(**view.case.__dict__),
         editable=editable,
-        read_only_reason=tasks.UNSAVED if saving else paused or view.read_only_reason,
+        read_only_reason=tasks.SENDING
+        if item.sending
+        else tasks.UNSAVED
+        if saving
+        else paused or view.read_only_reason,
         # one assigned from a field has no group to go back to
         can_release=kept_from
         and view.task.get("assignee") == str(uid)
@@ -679,7 +690,9 @@ async def submit_task(
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ) -> SubmitOut:
     """Submit a task. Send a fresh `Idempotency-Key` per submission; repeating a key returns the
-    first result instead of submitting again, so keep the key until an answer comes. 202
+    first result instead of submitting again, so keep the key until an answer comes. 202 with
+    `pending` when it is saved and takes longer than a few seconds to send: if it can't be sent
+    after all, the answers are the step's draft again and the sender gets a notice (issue 747). 202
     "Taken; its details are being saved" when the
     engine took the step but its values aren't written yet (issue 446); 409 "The previous step's
     details are still being saved" while another step of the case is in that state."""
@@ -712,8 +725,9 @@ async def submit_task(
         watched=body.watched,
         replace_reason=body.replace_reason,
     )
-    await delegation.covered(ctx, uid, task_id)
-    # `pending`: a repeat whose first is still on its way to the engine, or got no clear answer
+    if sub.status != "pending":  # else `sending` does it, or the worker's `sweep_away`
+        await delegation.covered(ctx, uid, task_id)
+    # `pending`: saved and still on its way to the engine, or it got no clear answer
     taken = sub.status in ("pending", "completed")
     if taken:
         response.status_code = 202
@@ -724,6 +738,13 @@ async def submit_task(
         release_version=sub.release_version,
         message={"pending": tasks.SENDING, "completed": tasks.TAKEN}.get(sub.status),
     )
+
+
+@routes.post("/tasks/{task_id}/take-back", status_code=204)
+async def take_back(task_id: str, ctx: ClientCtx, uid: UserId) -> None:
+    """Change a submission of mine that is saved and not sent yet (`sending: "waiting"` on the
+    step): its answers are the step's draft again. 409 once it is being sent."""
+    await sending.take_back(ctx, uid, task_id)
 
 
 class ReassignIn(_Model):

@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 
 from zm_api import (
     business_codes,
@@ -28,6 +29,7 @@ from zm_api import (
     uniques,
 )
 from zm_api.auth import RateLimit
+from zm_api.context import POOL_WAIT
 from zm_api.errors import Conflict, Forbidden, FormInvalid, NotFound
 from zm_api.main import create_app
 from zm_api.operaton import OperatonError
@@ -224,7 +226,7 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> None:
         return {c: CASE for c in codes if c == CASE.code}
 
     @asynccontextmanager
-    async def moving(ctx: Any, case_id: uuid.UUID) -> Any:
+    async def moving(ctx: Any, case_id: uuid.UUID, **_: Any) -> Any:
         yield None  # nobody else is changing the case
 
     monkeypatch.setattr(releases, "active_release", active)
@@ -316,12 +318,29 @@ def test_a_delivery_for_a_case_being_changed_is_to_be_sent_again(
     """Issue 477: 503, which senders try again, and not a duplicate when they do."""
     ctx, moving = context(HMAC), reassign.moving
 
-    def busy(ctx: Any, case_id: uuid.UUID) -> Any:
+    def busy(ctx: Any, case_id: uuid.UUID, **_: Any) -> Any:
         raise reassign.Busy
 
     monkeypatch.setattr(reassign, "moving", busy)
     refused = post(ctx, SIGNED, **{"X-Zm-Delivery": "d1"})
     assert refused.status_code == 503 and "Try again" in refused.json()["detail"]
+    assert ctx.db.inbox == {} and ctx.db.submissions == {} and ctx.operaton.calls == []
+    monkeypatch.setattr(reassign, "moving", moving)
+    assert post(ctx, SIGNED, **{"X-Zm-Delivery": "d1"}).json() == {"status": "matched"}
+
+
+def test_a_delivery_waits_in_no_long_line(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Issue 747: 503 before its sender gives up and sends it again, and then no duplicate."""
+    ctx, moving = context(HMAC), reassign.moving
+    waited: list[float | None] = []
+
+    def full(ctx: Any, case_id: uuid.UUID, in_line: float | None = None) -> Any:
+        waited.append(in_line)
+        raise PoolTimeout("no turn to change a case came free")
+
+    monkeypatch.setattr(reassign, "moving", full)
+    refused = post(ctx, SIGNED, **{"X-Zm-Delivery": "d1"})
+    assert refused.status_code == 503 and waited == [POOL_WAIT]
     assert ctx.db.inbox == {} and ctx.db.submissions == {} and ctx.operaton.calls == []
     monkeypatch.setattr(reassign, "moving", moving)
     assert post(ctx, SIGNED, **{"X-Zm-Delivery": "d1"}).json() == {"status": "matched"}

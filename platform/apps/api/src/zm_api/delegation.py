@@ -24,6 +24,7 @@ call.
 """
 
 import logging
+import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -89,6 +90,8 @@ async def claim(ctx: ClientContext, user_id: UUID, task_id: str) -> Held:
         raise Forbidden(view.read_only_reason or "You can't take this step")
     name = await _name(ctx, user_id)  # before it is theirs: nothing may fail after that (#749)
     async with reassign.moving(ctx, view.case.id) as conn:
+        if await handovers._live(conn, [task_id]):  # issue 747: it may wait for its turn
+            raise Conflict(handovers.SUBMITTED)
         try:
             await reassign.take(ctx, view, user_id)
         except ApiError as e:
@@ -398,13 +401,14 @@ async def submit_as_delegate(
     reaches `case_values` or the engine's variables. `key`: the request's Idempotency-Key, which
     tells an answer sent again because the first reply was lost. `draft_version`: of the saved
     answers on their page, 409 when they saved newer ones on another."""
+    until = time.monotonic() + reassign.SUBMIT_IN_LINE  # for both waits together
     async with ctx.db.connect() as conn:  # the DB first: a replay must not need the engine's task
         if await _answered(conn, task_id, user_id, key):  # before a later question to them
             return Resolved(task_id)
         waiting = await pending(conn, task_id)
         if waiting is None or waiting.delegate != user_id:
             return None
-    if waiting.answer_key == key and await _took_back(ctx, waiting, task_id, key):
+    if waiting.answer_key == key and await _took_back(ctx, waiting, task_id, key, until):
         return Resolved(task_id)
     try:
         view = await tasks.open_task(ctx, user_id, task_id)
@@ -413,11 +417,11 @@ async def submit_as_delegate(
         if waiting.kind == "away":
             return None  # the normal submit knows a repeat of its own, and refuses as this would
         # sent twice at once: the first may have given it back since this one looked
-        if await _took_back(ctx, waiting, task_id, key):
+        if await _took_back(ctx, waiting, task_id, key, until):
             return Resolved(task_id)
         raise
     if not theirs_still:
-        return Resolved(task_id) if await _took_back(ctx, waiting, task_id, key) else None
+        return Resolved(task_id) if await _took_back(ctx, waiting, task_id, key, until) else None
     if waiting.kind == "away":  # a cover does the step itself: the normal submit, then `covered`
         return None
     came = await returned.for_view(ctx, user_id, view)  # issue 474: what the form opened with
@@ -449,7 +453,7 @@ async def submit_as_delegate(
         "update app.task_delegations set values = :v, answer_key = :key where id = :id"
     ).bindparams(bindparam("v", type_=JSONB))
     # `resolve` gives the step to its owner whoever has it by then, so not once it was handed on
-    async with reassign.moving(ctx, waiting.case_id) as held:
+    async with reassign.moving(ctx, waiting.case_id, in_line=until - time.monotonic()) as held:
         db = handovers.on(ctx, held).db
         async with db.connect() as conn:  # sent twice at once: the other had the lock first
             if await _answered(conn, task_id, user_id, key):
@@ -491,12 +495,15 @@ async def covered(ctx: ClientContext, user_id: UUID, task_id: str) -> None:
         )
 
 
-async def _took_back(ctx: ClientContext, asked: Pending, task_id: str, key: str | None) -> bool:
+async def _took_back(
+    ctx: ClientContext, asked: Pending, task_id: str, key: str | None, until: float
+) -> bool:
     """Whether the engine gave the step back to its owner with the answer to `asked` sent with
-    `key`, though its reply was lost: then the rest is done here."""
+    `key`, though its reply was lost: then the rest is done here. It waits in line no longer than
+    `until`."""
     if key is None:
         return False
-    async with reassign.moving(ctx, asked.case_id) as held:
+    async with reassign.moving(ctx, asked.case_id, in_line=until - time.monotonic()) as held:
         db = handovers.on(ctx, held).db
         async with db.connect() as conn:
             now = await pending(conn, task_id)

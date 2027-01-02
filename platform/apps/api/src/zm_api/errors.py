@@ -202,11 +202,14 @@ async def _api_error(_: Request, exc: Exception) -> JSONResponse:
     )
 
 
+BUSY = "Busy, try again"
+
+
 async def _busy(request: Request, exc: Exception) -> JSONResponse:
     """No database connection came free in time (#749). SQLAlchemy raises this only while waiting
     for its pool; a database that fails or refuses is another error, and stays a 500."""
     request.state.error = exc  # for the request log line
-    return problem(503, "Busy, try again", code="busy")
+    return problem(503, BUSY, {"Retry-After": "5"}, code="busy")
 
 
 async def _http_error(_: Request, exc: Exception) -> JSONResponse:

@@ -469,9 +469,11 @@ async def for_view(ctx: ClientContext, user_id: UUID, view: tasks.TaskView) -> S
     if found is None or found.ended_at is not None:
         return None
     if not await may_see(ctx, user_id, view):
-        if view.editable and view.task.get("assignee") is None:
+        if not view.editable or view.task.get("assignee") is not None:
+            return None
+        if any(s["by"] != str(user_id) for s in found.saved.values()):
             return Shown(found.version, False, {})
-        return None
+        # only their own answers: a submit of theirs that came back (issue 747)
     return await _shown(ctx, user_id, view, _row(found))
 
 

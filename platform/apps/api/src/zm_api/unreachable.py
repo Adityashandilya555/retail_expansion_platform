@@ -24,6 +24,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import text
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from zm_api import (
@@ -39,7 +40,7 @@ from zm_api import (
     users,
 )
 from zm_api.context import ClientContext
-from zm_api.errors import Conflict, FieldError, UnprocessableContent
+from zm_api.errors import BUSY, Conflict, FieldError, UnprocessableContent
 from zm_api.operaton import Json
 from zm_schema import group_id
 
@@ -294,26 +295,28 @@ async def give(
         raise _unprocessable("Choose someone active", "/user_id")
     listed, refused = await _listed(ctx, task_ids)
     done = []
-    for task_id, (out, case) in listed.items():
-        key = out.task["taskDefinitionKey"]
-        workflow = (await releases.release_for_task(ctx, out.task["processDefinitionId"])).workflow
-        if to in await tasks._barred(ctx, workflow, key, case):
-            why = (
-                f"{name} filled in, helped with or corrected this, or approved an earlier step;"
-                " someone else must approve"
-            )
-            if approvals.kept_apart(workflow, key) or approvals.standing_on(
-                workflow, case.flow, key
-            ):  # issue 504
-                why = tasks.bar_reason(workflow, key)
-            refused.append(UnreachableRefusal(task_id=task_id, reason=why))
-            continue
-        if (await tasks._deciders(ctx, workflow, key, case))[to]:
-            refused.append(
-                UnreachableRefusal(task_id=task_id, reason=f"{name} already decided this step")
-            )
-            continue
+    todo = iter(listed.items())
+    for task_id, (out, case) in todo:
         try:
+            key = out.task["taskDefinitionKey"]
+            release = await releases.release_for_task(ctx, out.task["processDefinitionId"])
+            workflow = release.workflow
+            if to in await tasks._barred(ctx, workflow, key, case):
+                why = (
+                    f"{name} filled in, helped with or corrected this, or approved an earlier step;"
+                    " someone else must approve"
+                )
+                if approvals.kept_apart(workflow, key) or approvals.standing_on(
+                    workflow, case.flow, key
+                ):  # issue 504
+                    why = tasks.bar_reason(workflow, key)
+                refused.append(UnreachableRefusal(task_id=task_id, reason=why))
+                continue
+            if (await tasks._deciders(ctx, workflow, key, case))[to]:
+                refused.append(
+                    UnreachableRefusal(task_id=task_id, reason=f"{name} already decided this step")
+                )
+                continue
             async with handovers.handing(ctx, case.id, [task_id]) as conn:
                 await handovers.refuse_if_moved(ctx, out.task, out.offered)
                 await handovers.hand_to_one(ctx, task_id, str(to))
@@ -333,6 +336,10 @@ async def give(
         except Conflict as e:  # submitted, or handed on, meanwhile
             refused.append(UnreachableRefusal(task_id=task_id, reason=e.detail or NOT_LISTED))
             continue
+        except PoolTimeout:  # the rest would wait as long; what is done counts
+            left = [task_id, *(t for t, _ in todo)]
+            refused += [UnreachableRefusal(task_id=t, reason=BUSY) for t in left]
+            break
         done.append(task_id)
     _log.info(
         "%d steps given, %d refused", len(done), len(refused), extra={"client": ctx.client.slug}
@@ -365,7 +372,8 @@ async def offer(
         )
     listed, refused = await _listed(ctx, task_ids)
     done = []
-    for task_id, (out, case) in listed.items():
+    todo = iter(listed.items())
+    for task_id, (out, case) in todo:
         holder = tasks._person_uuid(out.task.get("assignee"))
         try:
             async with handovers.handing(ctx, case.id, [task_id]) as conn:
@@ -388,6 +396,10 @@ async def offer(
         except Conflict as e:  # submitted, or handed on, meanwhile
             refused.append(UnreachableRefusal(task_id=task_id, reason=e.detail or NOT_LISTED))
             continue
+        except PoolTimeout:  # the rest would wait as long; what is done counts
+            left = [task_id, *(t for t, _ in todo)]
+            refused += [UnreachableRefusal(task_id=t, reason=BUSY) for t in left]
+            break
         done.append(task_id)
     return UnreachableDone(done=done, refused=refused)
 

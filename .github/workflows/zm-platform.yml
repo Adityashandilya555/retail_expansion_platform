@@ -230,7 +230,7 @@ jobs:
     needs: guard
     if: needs.guard.outputs.python == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:

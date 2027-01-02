@@ -23,7 +23,8 @@ export const byUrgency = (a: TaskItem, b: TaskItem) =>
 export const taskName = (t: TaskItem) => (t.item ? `${t.name} · ${t.item}` : t.name);
 /** issue 424: details a newer release requires of a moved case, asked apart from its steps. */
 export const missing = (t: TaskItem) => t.kind === "missing_details";
-/** What a newer release asks of a moved case apart from its steps, as its pill says; null for a step. */
-export const askedApart = (t: TaskItem) => (missing(t) ? "Missing details" : t.kind === "missing_approval" ? "Approval missing" : null); // issue 844
+/** What a newer release asks of a moved case apart from its steps, or that my step is on its way (issue 747), as its pill
+ * says; null for any other step. */
+export const askedApart = (t: TaskItem) => (missing(t) ? "Missing details" : t.kind === "missing_approval" ? "Approval missing" : t.sending ? "Sending…" : null); // issue 844
 export const taskPath = (t: TaskItem) =>
   missing(t) ? `/app/missing-details/${encodeURIComponent(t.id)}` : `/app/cases/${encodeURIComponent(t.case_code)}?tab=tasks&task=${encodeURIComponent(t.id)}`;

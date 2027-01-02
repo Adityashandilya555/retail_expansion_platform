@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from zm_api import business_codes, delegation, reassign, returned, step_drafts, tasks
+from zm_api import business_codes, delegation, reassign, returned, sending, step_drafts, tasks
 from zm_api.context import Resolver
 from zm_api.main import create_app
 from zm_api.registry import Client
@@ -256,6 +256,7 @@ def test_the_task_detail_carries_the_delegation_and_prefills_the_owners_form(
 
     monkeypatch.setattr(tasks, "open_task", open_task)
     monkeypatch.setattr(tasks, "unsaved", _nothing_unsaved)  # issue 446
+    monkeypatch.setattr(sending, "marked", _none_marked)  # issue 747
     detail = api.get("/app/tasks/t1", headers=bearer(token())).json()
     assert detail["prefill"] == {"note": "ok"}  # not a field of the form, not a hidden one
     assert detail["delegation"]["by_name"] == "Bob"
@@ -295,6 +296,10 @@ def test_the_colleagues_route_lists_people_by_name(
     monkeypatch.setattr(delegation, "colleagues", colleagues)
     found = api.get("/app/tasks/t1/colleagues", headers=bearer(token())).json()
     assert found == [{"id": str(BOB), "name": "Bob", "email": "b@x"}]
+
+
+async def _none_marked(ctx: Any, uid: Any, items: Any) -> Any:
+    return items
 
 
 async def _nothing_unsaved(*_: Any) -> bool:
