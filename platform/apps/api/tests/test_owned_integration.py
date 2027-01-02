@@ -400,6 +400,7 @@ def test_hundreds_of_contracts(world: World, vendor: str) -> None:
     all of them, is still found; and the pick's index finds them."""
     old = world.contract(vendor, "Old")
     many = world.start("vendor", vendor_name="Many")
+    vault_sql("pilot", "analyze app.cases")  # what Postgres believes of it is now out of date
     vault_sql(
         "pilot",
         "with c as (insert into app.cases (flow_key, code, release_version, process_instance_id,"
