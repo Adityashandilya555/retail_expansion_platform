@@ -10,12 +10,17 @@ none of this.
 round, what is agreed, what the owner said and nobody agreed to yet, and what to ask now.
 `session.part` is the open round, `session.ask` what is left to ask in it. Nothing is
 kept anywhere else, so after a refresh, or in a new conversation, call it and go on from there:
-never start over, and never ask again what the card holds.
+never start over, and never ask again what the card holds. The first message of a new chat says
+where the setup is and what was said and isn't agreed yet, then asks one thing. A "yes" there agrees
+to nothing: nothing was read back in that chat.
+
+Once a round is saved, the chat before it is no longer sent to you. All of it is in the draft and on
+the card.
 
 There are five rounds, each one or a few messages. In each:
 
-1. **Ask** everything in `session.ask` in one message, numbered, each with its `default`, so that
-   "yes" settles it. Put it in the client's words, and make the default fit what you know. A
+1. **Ask** what `session.ask` has, one topic in a message and at most five questions, numbered,
+   each with its `default`, so that "yes" settles it. Put it in the client's words, and make the default fit what you know. A
    question of your own, which `session.ask` doesn't have, is recorded as `open`. A question with
    `rows` is shown as a table, one line for each step, and one "yes" settles them all.
 2. **Note what they say at once**, before you reply: one `set_brief`, under each question's `id`, as

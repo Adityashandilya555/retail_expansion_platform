@@ -12,6 +12,7 @@ import pytest
 from zm_api import procedure, releases, uniques
 from zm_api.agent_eval import CASES
 from zm_schema import coverage
+from zm_schema.session import ROUNDS as TITLES
 
 from .setup_session import (
     CENTRAL,
@@ -173,7 +174,8 @@ def test_from_a_template_back_to_blank_is_no_new_flow(held: SimpleNamespace) -> 
 def test_each_batch_opens_what_comes_next(new: SimpleNamespace) -> None:
     for key, op in ROUNDS:
         assert part(new)["part"] == key, part(new)["ask"]
-        do(new, op)
+        over = do(new, op).get("round_over")
+        assert (over == TITLES[key]) is (part(new)["part"] != key), (key, over)  # issue 689
     found = part(new)
     assert found["part"] is None and found["ask"] == []
     assert len(new.log) == len(ROUNDS)  # what the eval records as saved changes
@@ -328,7 +330,6 @@ def test_the_procedure_covers_every_part_and_only_todays_tools() -> None:
 
     from zm_api import client_setup
     from zm_api.agent import tools
-    from zm_schema.session import ROUNDS as TITLES
 
     text = procedure.text()
     at = [text.index(f"**{n}. {title}") for n, title in enumerate(TITLES.values(), 1)]

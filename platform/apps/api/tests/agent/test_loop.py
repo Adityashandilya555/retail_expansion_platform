@@ -1570,7 +1570,7 @@ def test_the_system_block_is_the_prompt_file_then_the_reference() -> None:
     # #353, issue 229: the method is next_steps' procedure and the one document it names
     method = " ".join(prompt.split("## Method", 1)[1].split("## Pages", 1)[0].split())
     for rule in ("read it with `get_procedure` first", "`session.part`",
-                 "Ask everything in `session.ask` in one message", "no flow can be added before",
+                 "`session.ask` what is left to ask in it", "no flow can be added before",
                  "call it again", "`set_brief`", "until `phase` is null",
                  "nothing stops Publish"):  # fmt: skip
         assert rule in method, rule

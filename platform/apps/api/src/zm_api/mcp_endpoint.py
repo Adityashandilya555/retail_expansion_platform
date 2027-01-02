@@ -50,7 +50,6 @@ from zm_api.sources import PlatformSources
 from zm_schema import catalogue
 from zm_schema.models import FieldType
 
-_ON_PROMPTS = mcp_prompts.handlers(mcp_prompts.OWNER)
 log = logging.getLogger("zm_api.mcp")
 
 PATH = "/mcp"
@@ -168,9 +167,9 @@ def _refused(summary: str) -> types.CallToolResult:
 async def list_clients(request: Request) -> dict[str, Any]:
     async with request.app.state.platform.engine().connect() as conn:
         rows = await conn.execute(
-            text("select id, name, slug, status from platform.clients order by name, slug")
+            text("select id, name, slug, status, stage from platform.clients order by name, slug")
         )
-        found = [{**r, "id": str(r["id"]), "status": str(r["status"])} for r in rows.mappings()]
+        found = [{k: str(v) for k, v in r.items()} for r in rows.mappings()]
         waiting = await client_setup.proposed_clients(conn)
     said = f"{len(found)} clients"
     if waiting:
@@ -287,6 +286,14 @@ def _mime(contents: Any) -> str:
 
 def _request(ctx: Any) -> Request:
     return ctx.request  # the HTTP request this message came in (stateless: one per call)
+
+
+async def _clients(ctx: Any) -> list[dict[str, Any]]:
+    found: list[dict[str, Any]] = (await list_clients(_request(ctx)))["data"]
+    return found
+
+
+_ON_PROMPTS = mcp_prompts.handlers(mcp_prompts.OWNER, _clients)
 
 
 async def _on_list_tools(ctx: Any, _params: Any) -> types.ListToolsResult:

@@ -206,6 +206,39 @@ def test_a_card_that_didnt_change_isnt_sent_again(client: SimpleNamespace) -> No
     assert loop.CARD in later["content"]
 
 
+def test_a_new_chat_reads_back_before_a_yes_counts(
+    client: SimpleNamespace,
+    chats: dict[uuid.UUID, Doc],  # noqa: F811
+) -> None:
+    guided(client)
+    model, cid = Model(), new(chats, "configure")
+    run(model, client, cid, "yes")
+    assert loop.NEW_CHAT in states(model)[0]
+    run(model, client, cid, "Go on")
+    assert loop.NEW_CHAT not in states(model)[-1]
+
+
+def test_a_finished_round_leaves_what_is_sent_and_stays_stored() -> None:
+    """Issue 689: the turn that settled it stays whole, since it asks what the owner answers."""
+
+    def saved(**more: Any) -> Doc:
+        said = json.dumps({"ok": True, **more})
+        result = {"type": "tool_result", "tool_use_id": "t", "content": said}
+        return {"role": "user", "content": [result]}
+
+    first, second = turns(text("One")), turns(text("Two"))
+    rows = [*first, saved(), *second, saved(round_over="The thing and the people"), second[-1]]
+    begins = len(first) + 1
+    assert loop._history(rows) == (begins, len(rows))
+    assert loop._history([*first, saved(), *second])[0] == 0
+    sent = said(rows, loop._history(rows))
+    assert "Two" in sent and "One" not in sent and "thinking" not in sent
+    for r in rows:
+        if r.get("usage"):
+            r["usage"]["since"] = begins
+    assert loop._history(rows)[0] == begins  # once
+
+
 def test_a_guided_setup_of_60_messages_reaches_the_end_with_its_cards(
     client: SimpleNamespace,
     chats: dict[uuid.UUID, Doc],  # noqa: F811
