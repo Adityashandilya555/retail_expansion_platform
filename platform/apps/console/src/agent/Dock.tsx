@@ -75,8 +75,19 @@ function inWords({ op, path, value }: Op): string {
   return `${DID[String(op)] ?? "Changed"} ${where || "the whole draft"}${typeof what === "string" || typeof what === "number" || typeof what === "boolean" ? `: ${what}${unit}` : ""}`;
 }
 
-/** `onResend` sends an unanswered message again; null while a turn runs. */
-function Line({ entry, onOpen, onResend }: { entry: Entry; onOpen: (changeId: number) => void; onResend: ((text: string) => void) | null }) {
+/** `onResend` sends an unanswered message again; null while a turn runs. `onGoOn` goes on past a
+ * limit; null but on the last entry. */
+function Line({
+  entry,
+  onOpen,
+  onResend,
+  onGoOn,
+}: {
+  entry: Entry;
+  onOpen: (changeId: number) => void;
+  onResend: ((text: string) => void) | null;
+  onGoOn: (() => void) | null;
+}) {
   switch (entry.kind) {
     case "owner":
     case "agent":
@@ -123,7 +134,15 @@ function Line({ entry, onOpen, onResend }: { entry: Entry; onOpen: (changeId: nu
         </Notice>
       );
     case "error":
-      return <Notice tone="error" title={entry.message} />;
+      return (
+        <Notice tone={entry.go_on === undefined ? "error" : "warning"} title={entry.message}>
+          {entry.go_on !== undefined && onGoOn && (
+            <Button mt="sm" variant="default" onClick={onGoOn}>
+              Go on
+            </Button>
+          )}
+        </Notice>
+      );
   }
 }
 
@@ -241,8 +260,9 @@ export function Dock({
     }
   }
 
-  /** Sends the message box, or `again`: an unanswered message, the box left as it is. */
-  async function send(again?: string) {
+  /** Sends the message box, or `again`: an unanswered message, the box left as it is. `goOn` allows
+   * the client as many tokens again. */
+  async function send(again?: string, goOn = false) {
     const typed = (again ?? said).trim();
     if (!typed || running !== null || sending.current) return;
     const text = again === undefined && mentions.length > 0 ? `${typed}\n\nAbout ${mentions.map((m) => m.about).join(", ")}.` : typed;
@@ -261,7 +281,8 @@ export function Dock({
       }
       const { data, error } = await api.POST("/owner/clients/{client_id}/agent/conversations/{conversation_id}/messages", {
         params: { path: { client_id: clientId, conversation_id: id } },
-        body: { text },
+        // only when true: an older API refuses a field it doesn't know
+        body: { text, ...(goOn && { go_on: true }) } as components["schemas"]["MessageIn"],
         parseAs: "stream",
       });
       if (!data) return add({ kind: "error", message: error?.detail ?? "Couldn't send the message." }); // 409: busy or crowded
@@ -297,6 +318,14 @@ export function Dock({
       void refresh();
     }
   }
+
+  /** Past a limit: the message again if no reply to it was saved (the agent won't see it), else the rest of its turn. */
+  const goOn = () => {
+    const stopped = chat.entries.at(-1);
+    if (stopped?.kind !== "error") return;
+    const asked = chat.entries.findLast((e) => e.kind === "owner");
+    void send(asked && !stopped.answered ? asked.text : "Go on.", stopped.go_on);
+  };
 
   const undone = new Set((changes.data ?? []).flatMap((c) => (c.undoes === null ? [] : [c.undoes])));
   // this conversation's last change; without one, the draft's, once the owner has seen whose it is (issue 534)
@@ -456,6 +485,7 @@ export function Dock({
                 entry={entry}
                 onOpen={setShown}
                 onResend={turning ? null : (text) => void send(text)}
+                onGoOn={turning || i < chat.entries.length - 1 ? null : goOn}
               />
             ))}
           </Stack>
@@ -467,6 +497,11 @@ export function Dock({
           )}
         </Stack>
       </ScrollArea>
+      {chat.budget && chat.budget.used >= 0.8 * chat.budget.limit && (
+        <Notice tone="warning" title={`The assistant has used ${Math.floor((100 * chat.budget.used) / chat.budget.limit)}% of the tokens set aside for this client.`}>
+          <Text size="sm">At the limit it stops and asks you whether to go on.</Text>
+        </Notice>
+      )}
       <Composer ref={box} label="Message" placeholder="Describe a change" value={said} onChange={setSaid} mentions={mentions} onMentions={setMentions} busy={turning} onSend={() => void send()} />
       <Text size="xs" c="dimmed" px="md" pb="xs">
         Tokens: {chat.last && `last turn ${tokens(chat.last)}; `}this conversation {tokens(chat.usage)}.

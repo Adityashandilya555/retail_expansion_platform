@@ -140,13 +140,19 @@ def test_a_refusal_fails_the_case_without_grading(dock: SimpleNamespace) -> None
 
 
 def test_a_loop_error_fails_the_case_and_still_counts_what_it_spent(
+    dock: SimpleNamespace,
+) -> None:
+    result = dock.drive(Fake(reply(stop="max_tokens")), case("04-publish-it"))
+    assert result.error == f"loop: {loop.CUT_OFF}"
+    assert result.cost == pytest.approx((1200 * 4 + 300 * 20) / 1e6)
+
+
+def test_the_runs_own_cost_cap_holds_not_the_clients_limit(
     dock: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("AGENT_MAX_TOKENS_PER_CONVERSATION", "1000")
-    fake = Fake()
-    result = dock.drive(fake, case("04-publish-it"))
-    assert result.error == f"loop: {loop.OVER_BUDGET}" and not fake.requests
-    assert result.cost == 0.0
+    monkeypatch.setenv("AGENT_MAX_TOKENS_PER_CLIENT", "1000")  # every run adds up in the vault
+    result = dock.drive(Fake(reply(text(PUBLISH))), case("04-publish-it"))
+    assert result.passed, result.error or result.failures
 
 
 def test_a_turn_that_raises_fails_that_case_only(

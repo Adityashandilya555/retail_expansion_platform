@@ -673,6 +673,61 @@ test("refusals, errors and a busy conversation show in the conversation; the mes
   expect(screen.getByLabelText<HTMLTextAreaElement>("Message").value).toBe("");
 });
 
+test("the owner sees the client's token limit coming at 80%, and goes on past it in the same conversation", async () => {
+  const LIMIT = "The assistant has used the tokens set aside for this client.";
+  const sent: unknown[] = [];
+  let turn = sse();
+  const calls = dockApi({
+    [`POST ${AGENT}/${CID}/messages`]: async (r) => {
+      sent.push(await r.json());
+      turn = sse();
+      return turn.response();
+    },
+  });
+  const user = renderDock();
+  const done = (used: number) => {
+    turn.send("done", { usage: USAGE, budget: { used, limit: 1000 } });
+    turn.end();
+  };
+  await say(user, "Add a GST number");
+  await waitFor(() => expect(sent).toHaveLength(1));
+  turn.send("text_delta", { text: "Added." });
+  done(799);
+  await waitFor(() => expect(screen.queryByText("The agent is working…")).toBeNull());
+  expect(screen.queryByText(/of the tokens set aside/)).toBeNull();
+
+  await say(user, "And a PAN");
+  await waitFor(() => expect(sent).toHaveLength(2));
+  turn.send("error", { message: LIMIT, go_on: true, answered: false });
+  done(996);
+  expect(await screen.findByText("The assistant has used 99% of the tokens set aside for this client.")).toBeDefined();
+
+  // no reply was saved, so the agent won't see the message: it goes again
+  const goOn = async () => user.click(await log().findByRole("button", { name: "Go on" }));
+  await goOn();
+  await waitFor(() => expect(sent).toHaveLength(3));
+  expect(sent[2]).toEqual({ text: "And a PAN", go_on: true });
+  expect(log().queryByRole("button", { name: "Go on" })).toBeNull();
+  // nor was this one's, though its text shows
+  turn.send("text_delta", { text: "Let me look." });
+  turn.send("error", { message: LIMIT, go_on: true, answered: false });
+  done(996);
+  await goOn();
+  await waitFor(() => expect(sent[3]).toEqual({ text: "And a PAN", go_on: true }));
+  // saved, though the turn showed nothing: the message isn't sent twice
+  turn.send("tool_call", { name: "get_overview" });
+  turn.send("error", { message: LIMIT, go_on: true, answered: true });
+  done(996);
+  await goOn();
+  await waitFor(() => expect(sent[4]).toEqual({ text: "Go on.", go_on: true }));
+  // the limit on one message's calls: going on allows no more of the client's tokens
+  turn.send("error", { message: "Many calls.", go_on: false, answered: true });
+  done(996);
+  await goOn();
+  await waitFor(() => expect(sent[5]).toEqual({ text: "Go on." }));
+  expect(calls.filter((c) => c === `POST ${AGENT}`)).toHaveLength(1);
+});
+
 test("the conversation list opens a stored conversation; the mode toggle starts a new one in that mode", async () => {
   const turn = sse();
   const modes: unknown[] = [];

@@ -68,10 +68,11 @@ def agent_model() -> str:
     return os.environ.get("AGENT_MODEL", "claude-opus-5-5")
 
 
-def agent_max_tokens_per_conversation() -> int:
-    """`AGENT_MAX_TOKENS_PER_CONVERSATION`: the agent's budget per conversation, in tokens read
-    fresh or written (default 200000; `zm_api.agent.loop`)."""
-    return int(os.environ.get("AGENT_MAX_TOKENS_PER_CONVERSATION", "200000"))
+def agent_max_tokens_per_client() -> int:
+    """`AGENT_MAX_TOKENS_PER_CLIENT`: what the agent's conversations on one client may use before
+    the owner is asked to go on, in tokens read fresh or written (default 10000000;
+    `zm_api.agent.loop`)."""
+    return int(os.environ.get("AGENT_MAX_TOKENS_PER_CLIENT", "10000000"))
 
 
 def log_level() -> str:
