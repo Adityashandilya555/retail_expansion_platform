@@ -18,6 +18,7 @@ from pydantic import ValidationError
 
 from zm_schema.errors import join
 from zm_schema.models import FieldDef, RuleCell, WorkflowV1
+from zm_schema.overwrite import overwrites
 from zm_schema.paths import paths
 from zm_schema.rules import CELL_OPS, _cell_problem
 from zm_schema.semantics import filled_before
@@ -93,6 +94,8 @@ RULES: dict[str, Rule] = {
     "feature_place": Rule(6, "Features with no place on a page", "publish"),
     "department_page": Rule(6, "Department pages"),
     "home_hero": Rule(6, "Home and KPI tiles"),
+    # issue 644: one a rule may go by and nobody is asked about; the others only advise
+    "value_overwrite": Rule(7, "Answers one step replaces for another", "release"),
     "paths_proved": Rule(7, "Paths not proved", "release"),
     # made by the API: the engine that proves a draft, and the client's own database
     "sandbox_engine": Rule(7, "The engine check can't run", "live"),
@@ -155,6 +158,8 @@ class Gap:
     """A short name for a list of many (a path's id); empty: the message."""
     about: str = ""
     """A fingerprint of what the message doesn't say but the gap depends on."""
+    advice: bool = False
+    """It stops nothing, whatever its rule does (issue 644)."""
 
     @property
     def id(self) -> str:
@@ -169,7 +174,7 @@ class Gap:
         return RULE_PHASE.get(self.rule, BEFORE_PUBLISH)
 
     def as_dict(self) -> dict[str, Any]:
-        own = {k: v for k, v in asdict(self).items() if k not in ("name", "about")}
+        own = {k: v for k, v in asdict(self).items() if k not in ("name", "about", "advice")}
         return {**own, "phase": self.phase}
 
 
@@ -222,6 +227,7 @@ def coverage(doc: WorkflowV1 | Doc, proved: Collection[str] | None = None) -> li
         *_empty_stages(doc),
         *_holders(doc),
         *_condition_matrix(doc),
+        *_value_overwrites(doc),
         *_brief(doc),
         *(_paths_proved(doc, proved) if proved is not None else ()),
     ]
@@ -570,6 +576,21 @@ def _no_steps(path: str, stage: Mapping[str, Any], tool: str) -> Gap:
 
 def _names(keys: list[Any]) -> str:
     return ", ".join(f"'{k}'" for k in dict.fromkeys(keys))
+
+
+def _value_overwrites(doc: Doc) -> Iterator[Gap]:
+    """`value_overwrite` (issue 644, `zm_schema.overwrite`); nothing for a draft that isn't valid:
+    its errors come first."""
+    try:
+        wf = WorkflowV1.model_validate(doc, context={"draft": True})
+        found = overwrites(wf)
+    except (ValueError, TypeError, KeyError, AttributeError, IndexError, RecursionError):
+        return
+    for one in found:
+        yield Gap(
+            "value_overwrite", "warning", one.path, one.message, "add_field",
+            advice=not one.silent,
+        )  # fmt: skip
 
 
 def _brief(doc: Doc) -> Iterator[Gap]:

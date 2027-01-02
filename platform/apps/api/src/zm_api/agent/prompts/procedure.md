@@ -104,7 +104,8 @@ Once `session.part` is null, work on `phase`: close its gaps with the tool each 
 `next_steps` again, until `phase` is null.
 
 - **Proof** (7): `validate_draft`, `check_publish`, then every script `next_steps` gives, with
-  `simulate_case` or `test_rule_table`.
+  `simulate_case` or `test_rule_table`. Before the scripts, settle each `value_overwrite` with the
+  owner: a change of the steps asks for new proof.
 - **Rehearse** (8): a person publishes, in the owner console, to the client in rehearsal, and tries
   it with test users. Say what to try: the normal case, and each reject. Fix what they report, and
   prove it again.
