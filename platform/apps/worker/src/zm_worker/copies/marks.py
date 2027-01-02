@@ -18,9 +18,14 @@ log = logging.getLogger("zm_worker.copies")
 async def watch(ctx: ClientContext, platform: AsyncEngine) -> bool:
     """Whether the client is held: now, or from before."""
     client = ctx.client
-    async with ctx.db.connect() as conn:
-        mine = (await conn.execute(text("select mark from app.time_mark"))).scalar_one()
     async with platform.begin() as conn:
+        # one at a time: the reconciler and a cleanup that overlap would compare an old number
+        await conn.execute(
+            text("select pg_advisory_xact_lock(hashtext('time_mark:' || :c))"),
+            {"c": str(client.id)},
+        )
+        async with ctx.db.connect() as own:
+            mine = (await own.execute(text("select mark from app.time_mark"))).scalar_one()
         found = await conn.execute(
             text(
                 "insert into platform.client_copies as k (client_id, mark) values (:c, :m)"
@@ -38,16 +43,13 @@ async def watch(ctx: ClientContext, platform: AsyncEngine) -> bool:
                 {"c": client.id},
             )
             await tell(conn, "client_went_back", client=client.name)
-            log.warning(
-                "its database went back in time: cleanup held", extra={"client": client.slug}
-            )
+            log.warning("its database went back: cleanup held", extra={"client": client.slug})
             return True
-    # the client's own first: cut short here, its number is the newer one, which means nothing
-    async with ctx.db.begin() as conn:
-        await conn.execute(text("update app.time_mark set mark = :m"), {"m": mine + 1})
-    async with platform.begin() as conn:
+        # the client's own first: cut short here, its number is the newer one, which means nothing
+        async with ctx.db.begin() as own:
+            await own.execute(text("update app.time_mark set mark = :m"), {"m": mine + 1})
         await conn.execute(
-            text("update platform.client_copies set mark = :m where client_id = :c and mark < :m"),
+            text("update platform.client_copies set mark = :m where client_id = :c"),
             {"c": client.id, "m": mine + 1},
         )
     return False

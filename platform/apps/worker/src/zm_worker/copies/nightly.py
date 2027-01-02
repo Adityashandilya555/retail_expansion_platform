@@ -336,6 +336,14 @@ async def retire(platform: AsyncEngine, to: Bucket) -> int:
     return deleted
 
 
+# Our own, with no good copy for two days: said once a day
+_OWN_LATE = f"""
+update platform.own_copy set told_at = now()
+where error is not null and (told_at is null or told_at < now() - interval '1 day')
+  and coalesce(dump_at, '-infinity') < now() - interval '{LATE}'
+returning error
+"""
+
 _LATE = f"""
 update platform.client_copies k set told_at = now() from platform.clients c
 where c.id = k.client_id and c.stage = 'live' and c.status in ('ready', 'revoked')
@@ -360,8 +368,10 @@ async def run(now: datetime | None = None, only: str | None = None) -> None:
                     "select c.*, coalesce(k.files_at < now() - i.due, true) as files,"
                     " coalesce(k.dump_at < now() - i.due, true) as dump"
                     " from platform.clients c left join platform.client_copies k"
-                    " on k.client_id = c.id cross join"
-                    f" (select case when :night then interval '{DUE}' else interval '30 hours' end"
+                    " on k.client_id = c.id cross join lateral"
+                    # one that failed is tried each hour, whatever the hour, until it works
+                    f" (select case when :night or k.error is not null then interval '{DUE}'"
+                    " else interval '30 hours' end"
                     " as due) i where c.status in ('ready', 'revoked') and c.stage <> 'releasing'"
                     " and c.secrets is not null and c.operaton_url is not null"
                     " and (cast(:only as text) is null or c.slug = :only) order by c.slug"
@@ -387,6 +397,8 @@ async def run(now: datetime | None = None, only: str | None = None) -> None:
         async with engine.begin() as conn:
             for name in (await conn.execute(text(_LATE))).scalars():
                 await tell(conn, "copy_late", client=name)
+            for why in (await conn.execute(text(_OWN_LATE))).scalars():
+                await tell(conn, "own_copy_late", client="Our own database", why=why)
     finally:
         await platform.aclose()
 

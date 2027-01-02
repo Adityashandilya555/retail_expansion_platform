@@ -24,6 +24,7 @@ from zm_api.context import PlatformRegistry, open_context
 from zm_api.registry import get_client
 from zm_worker.copies import box, nightly
 from zm_worker.copies.s3 import Bucket, CopyFailed, NotThere
+from zm_worker.dsn import libpq
 
 
 def _need(parser: argparse.ArgumentParser, *names: str) -> None:
@@ -124,6 +125,7 @@ async def open_copy(at: str, day: str, private: str, out: Path, *, dump: bool = 
 
 def check_copy(dump: Path, counts: Path, dsn: str) -> list[str]:
     """What is wrong with the restored database, each in a line."""
+    dsn = libpq(dsn)  # a hosted one must prove who it is before it gets what is in the dump
     with psycopg.connect(dsn) as conn:
         found = conn.execute(
             "select count(*) from information_schema.tables"
