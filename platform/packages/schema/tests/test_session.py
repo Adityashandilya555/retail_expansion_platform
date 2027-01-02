@@ -517,6 +517,16 @@ def test_a_no_that_stops_another_departments_work_is_asked_about(on_reject: str)
     title = doc["flows"][0]["stages"][0]["tasks"][0]
     title["performer"] = {"role": "cfo"}  # by position: its stage says whose work it is
     assert says in {q.id: q for q in session(doc).ask}["step_title"].ask
+    # the only work beside it is a step a watch adds
+    survey = doc["flows"][0]["stages"].pop(1)
+    doc["flows"][0]["stages"][1]["after"] = ["legal"]
+    settle(doc, "tasks_projects")
+    doc["fields"]["rent"] = {"type": "number", "label": "Rent"}
+    doc["flows"][0]["stages"][0]["watch"] = [
+        {"key": "dear", "when": {"field": "rent", "op": "gt", "value": 5},
+         "then": {"add_step": survey["tasks"][0]}}
+    ]  # fmt: skip
+    assert says in {q.id: q for q in session(doc).ask}["step_title"].ask
 
 
 def test_a_figure_no_form_collects_is_said_before_the_forms_are_settled() -> None:
