@@ -149,12 +149,16 @@ async def _requests(ctx: ClientContext, user_id: UUID) -> list[Item]:
     items = {i.id: i for i, _, _ in await tasks._items(ctx, raw, None)}
     async with ctx.db.connect() as conn:
         names = await more_time.names(conn, {w.request.asked_by for w in found})
+    steps = await more_time.steps_of(ctx, [w.request for w in found])
     out = []
     for w in found:
-        if (item := items.get(w.task)) is not None:
+        step = steps.get(w.request.id)
+        if (item := items.get(w.task)) is not None and step is not None:  # open still
             item = replace(item, item=None) if w.hides_item else item
             by = names.get(w.request.asked_by)
-            out.append(Item(w.kind, item, w.mine, request=w.request, asker=by))
+            request = replace(w.request, answer_by=step.answer_by())
+            ending = await step.ending()
+            out.append(Item(w.kind, item, w.mine, ending, step.does, request, by))
     return out
 
 

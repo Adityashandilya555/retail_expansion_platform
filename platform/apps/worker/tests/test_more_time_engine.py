@@ -32,6 +32,7 @@ from zm_api import (
     workdays,
 )
 from zm_api import more_time_routes as routes
+from zm_api.deadlines import Calendars
 from zm_api.errors import Conflict, Forbidden, NotFound, UnprocessableContent
 from zm_api.more_time import Answer, Ask
 from zm_api.operaton import OperatonError
@@ -318,7 +319,7 @@ def test_a_request_holds_the_ending_back_until_it_is_answered() -> None:
             and told(w, "more_time_asked") == [{str(p.meena), str(p.ravi)}]
         )
         waits = (await w.dues())["plain_breach/DURATION"]
-        assert abs(waits - max(ending, row.answer_by + more_time.ROUND)) < SAME
+        assert abs(waits - max(ending, row.answer_by + more_time.OUTAGE)) < SAME
         assert abs((await w.dues())["plain"] - _at(t["due"])) < SAME  # the due date stands
         with pytest.raises(Conflict, match="already"):
             await more_time.give(w.ctx, p.meena, t["id"], Ask(False, days=3), WHY)
@@ -351,9 +352,10 @@ def test_no_answer_goes_up_once_and_then_the_step_ends() -> None:
         ending = (await w.dues())["plain_breach/DURATION"]
         row, _ = await more_time.give(w.ctx, p.omar, t["id"], Ask(False, days=3), WHY)
         silent = "update app.deadline_extensions set answer_by = now() - interval '1 second'"
+        await tell(w)
         assert (await more_time.follow(w.ctx))["time_asked_on"] == 0
         # the last moment to answer goes by, and the engine's own clock with it
-        away = row.answer_by - datetime.now(UTC) + timedelta(seconds=1)
+        away = request(w, row.id)[1] - datetime.now(UTC) + timedelta(seconds=1)
         days_pass(w, away)
         ending -= away
         await asyncio.sleep(3)  # the worker comes round a little later
@@ -363,7 +365,8 @@ def test_no_answer_goes_up_once_and_then_the_step_ends() -> None:
             "select rung, answer_by from app.deadline_extensions where id = %s", [row.id]
         ).fetchone()
         waits = (await w.dues())["plain_breach/DURATION"]
-        assert rung == 2 and abs(waits - max(ending, by + more_time.ROUND)) < SAME
+        assert rung == 2 and abs(waits - max(ending, by + more_time.OUTAGE)) < SAME
+        await tell(w)
         w.vault.execute(f"{silent} where id = %s", [row.id])
         await more_time.follow(w.ctx)
         if (left := ending - datetime.now(UTC)) > timedelta(0):
@@ -713,6 +716,7 @@ def days_pass(w: World, days: int | timedelta) -> None:
             ("asked_at", "decided_at", "rung_at", "answer_by", "ending_at", "new_due", "old_due"),
             " where case_id = %(c)s",
         ),
+        ("app.events", ("processed_at",), " where case_id = %(c)s"),
     ):
         sets = ", ".join(f"{x} = {x} - %(n)s" for x in names)
         w.vault.execute(f"update {table} set {sets}{where}", shift)
@@ -803,6 +807,7 @@ def test_a_holiday_added_while_a_request_waits_counts_once_it_is_refused() -> No
             assert due - _at(t["due"]) > DAY / 2
             await more_time.answer(w.ctx, p.meena, row.id, Answer(False, note="no"))
             assert (await w.dues())["worked_breach/DURATION"] >= due - SAME  # never before it
+            await wd.adjust(w.ctx)
             await wd.follow_holidays(w.ctx)
             assert abs((await w.dues())["worked_breach/DURATION"] - due) < SAME
 
@@ -930,14 +935,17 @@ def test_the_placeholder_of_a_step_that_just_opened_is_never_used() -> None:
     run(flow(worked=sla), check)
 
 
-def test_an_ending_a_new_release_adds_is_never_before_the_agreed_date() -> None:
+@pytest.mark.parametrize("waits", [False, True])
+def test_an_ending_a_new_release_adds_is_never_before_the_agreed_date(waits: bool) -> None:
+    """Nor does it happen while a request waits for an answer (issue 856)."""
     ends_it = {"after": "P2D", "from": "created", "do": "close_case"}
     later = flow(plain={"due": "P1D", "on_breach": ends_it})
 
     async def check(w: World, p: People) -> None:
         t = await task(w, "plain")
-        row, _ = await more_time.give(w.ctx, p.meena, t["id"], Ask(False, days=9), WHY)
-        assert not any("plain_breach" in k for k in await w.dues())
+        who = p.omar if waits else p.meena
+        row, given = await more_time.give(w.ctx, who, t["id"], Ask(False, days=9), WHY)
+        assert given is not waits and not any("plain_breach" in k for k in await w.dues())
         slug, version = w.ctx.client.slug, w.case.release_version + 1
         built = compile(WorkflowV1.model_validate(copy.deepcopy(later)), slug)
         files = {n: (n, xml, "application/xml") for n, xml in built.bpmn.items()}
@@ -971,6 +979,14 @@ def test_an_ending_a_new_release_adds_is_never_before_the_agreed_date() -> None:
                 assert moved < row.new_due - DAY  # where the new release alone puts it
                 await more_time.follow(w.ctx)
                 dues = await w.dues()
+                if waits:
+                    until = request(w, row.id)[1] + more_time.OUTAGE
+                    assert abs(dues["plain_breach/DURATION"] - until) < SAME
+                    seen = await routes.get_more_time(w.ctx, p.omar, t["id"])
+                    assert seen.request is not None and abs(seen.ending - moved) < SAME
+                    await more_time.answer(w.ctx, p.meena, row.id, Answer(False, note="no"))
+                    assert abs((await w.dues())["plain_breach/DURATION"] - moved) < SAME
+                    return
                 assert abs(dues["plain_breach/DURATION"] - row.new_due) < SAME
                 assert abs(dues["plain"] - row.new_due) < SAME
             finally:
@@ -1246,3 +1262,303 @@ def test_an_engine_that_is_away_is_asked_once_a_pass(monkeypatch: pytest.MonkeyP
         assert (await more_time.follow(w.ctx))["time_failed"] == tried == 2
 
     run(flow(), check)
+
+
+# --- issue 856: the worker was away -------------------------------------------------------------
+
+ENDS = {"due": "P1D", "on_breach": {"after": "PT1H", "from": "due", "do": "close_case"}}
+
+
+async def tell(w: World) -> None:
+    """The bells are made, and the worker's next pass counts from then."""
+    await notify.fan_out(w.ctx, Counter())
+    await more_time.follow(w.ctx)
+
+
+def request(w: World, row: UUID) -> Any:
+    return w.vault.execute(
+        "select rung, answer_by, waits, state from app.deadline_extensions where id = %s", [row]
+    ).fetchone()
+
+
+async def a_working_day(w: World, row: UUID) -> None:
+    """Whoever was asked has all of one from now."""
+    by = workdays.add(datetime.now(UTC), "P1D", workdays.WorkCalendar.of(doc(flow()).org.calendar))
+    assert abs(request(w, row)[1] - by) < SAME
+
+
+async def stays_open(w: World) -> None:
+    """The engine has nothing of it to do for a while, whether or not it has looked already."""
+    assert (await w.dues())["plain_breach/DURATION"] - datetime.now(UTC) > DAY
+    assert await cases.status_of(w.ctx, w.case) == "open"
+
+
+async def closes(w: World) -> None:
+    for _ in range(60):
+        if await cases.status_of(w.ctx, w.case) == "closed":
+            return
+        await asyncio.sleep(0.5)
+    raise AssertionError("the step did not end")
+
+
+def test_a_worker_that_was_away_ends_nothing_and_asks_whoever_is_next() -> None:
+    async def check(w: World, p: People) -> None:
+        t = await task(w, "plain")
+        row, _ = await more_time.give(w.ctx, p.omar, t["id"], Ask(False, days=3), WHY)
+        await tell(w)
+        days_pass(w, 5)
+        await stays_open(w)
+        assert (await more_time.follow(w.ctx))["time_asked_on"] == 1
+        assert told(w, "more_time_asked")[1] == {str(p.admin)}
+        # the next one's time doesn't run before they are told either
+        w.vault.execute(
+            "update app.deadline_extensions set answer_by = now() - interval '1 second'"
+            " where id = %s",
+            [row.id],
+        )
+        assert (await more_time.follow(w.ctx))["time_asked_on"] == 0
+        assert request(w, row.id)[2]
+        await tell(w)
+        await a_working_day(w, row.id)
+        await stays_open(w)
+
+    run(flow(extend=LIMITS, plain=ENDS), check)
+
+
+@pytest.mark.parametrize("rungs", [LIMITS["rungs"], [{"who": "client_admins"}]])
+def test_who_was_never_told_has_a_full_working_day_from_then(rungs: list[Any]) -> None:
+    """Not the next one asked, nor the ending at once when there is nobody else."""
+
+    async def check(w: World, p: People) -> None:
+        t = await task(w, "plain")
+        row, _ = await more_time.give(w.ctx, p.omar, t["id"], Ask(False, days=3), WHY)
+        days_pass(w, 5)
+        await stays_open(w)
+        assert (await more_time.follow(w.ctx))["time_asked_on"] == 0
+        await stays_open(w)
+        seen = await routes.get_more_time(w.ctx, p.omar, t["id"])
+        assert seen.request.answer_by is None  # not a time that has gone by
+        await tell(w)
+        bells = w.vault.execute(
+            "select distinct user_id from app.notifications where case_id = %s", [w.case.id]
+        ).fetchall()
+        last = len(rungs) == 1
+        assert ((p.ravi,) in bells, (p.admin,) in bells) == (not last, last)
+        await a_working_day(w, row.id)
+        assert request(w, row.id)[0] == row.rung
+        if not last:
+            return
+        # told now, and nobody answers: it ends as set, on the next pass
+        days_pass(w, 5)
+        await more_time.follow(w.ctx)
+        await closes(w)
+
+    run(flow(extend={"rungs": rungs}, plain=ENDS), check)
+
+
+def test_no_screen_shows_how_long_the_ending_waits_for_the_worker() -> None:
+    async def check(w: World, p: People) -> None:
+        t, ending = await task(w, "plain"), (await w.dues())["plain_breach/DURATION"]
+        row, _ = await more_time.give(w.ctx, p.omar, t["id"], Ask(False, days=3), WHY)
+        await tell(w)
+        assert (await w.dues())["plain_breach/DURATION"] - ending > 5 * DAY
+        by = request(w, row.id)[1]
+        for who, kind in ((p.meena, "decide"), (p.omar, "asked")):
+            seen = await routes.get_more_time(w.ctx, who, t["id"])
+            assert abs(seen.ending - ending) < SAME and seen.request.answer_by == by
+            (item,) = [
+                i for i in await routes.my_needs_attention(w.ctx, who) if i.request is not None
+            ]
+            assert item.kind == kind and item.request.answer_by == by
+            assert abs(item.ending - ending) < SAME and item.ending_does == "close_case"
+        would = await routes.preview_more_time(w.ctx, p.meena, t["id"], days=3)
+        assert abs(would.ending - would.due - DAY / 24) < SAME
+
+    run(flow(extend=LIMITS, plain=ENDS), check)
+
+
+def test_one_case_whose_release_cant_be_read_stops_no_other() -> None:
+    """Neither the requests, nor the worker's checks before them, which leave its timers alone."""
+    raw = flow(extend=LIMITS, plain=ENDS)
+
+    async def check(w: World, p: People) -> None:
+        async def other(w2: World) -> None:
+            rows = []
+            for x in (w, w2):
+                t = await task(x, "plain")
+                rows.append(
+                    (await more_time.give(x.ctx, p.omar, t["id"], Ask(False, days=3), WHY))[0]
+                )
+            await tell(w)
+            for x in (w, w2):
+                days_pass(x, 2)
+            broken, every = (await task(w2, "plain"))["processDefinitionId"], Calendars.plan
+
+            async def plan(self: Any, definition: str) -> Any:
+                if definition == broken:
+                    raise ValueError("this release can't be read")
+                return await every(self, definition)
+
+            with pytest.MonkeyPatch.context() as patch:
+                patch.setattr(Calendars, "plan", plan)
+                done = await more_time.follow(w.ctx)
+                assert (done["time_asked_on"], done["time_failed"]) == (1, 1)
+                async with w.ctx.db.connect() as conn:
+                    owned = await more_time.owned(more_time.within(w.ctx, conn), conn)
+            for x in (w, w2):
+                ending = next(
+                    j["id"]
+                    for j in await x.jobs()
+                    if _at(j["dueDate"]) - datetime.now(UTC) > DAY and j["id"] in owned
+                )
+                assert ending
+            assert [request(w, r.id)[0] for r in rows] == [2, 0]
+
+        await _with_case(raw, other)
+
+    run(raw, check)
+
+
+def test_a_step_without_a_request_ends_at_its_time_while_the_worker_is_away() -> None:
+    async def check(w: World, p: People) -> None:
+        days_pass(w, (await w.dues())["plain_breach/DURATION"] - datetime.now(UTC))
+        await closes(w)
+
+    run(flow(extend=LIMITS, plain=ENDS), check)
+
+
+@pytest.mark.parametrize("how", ["hold", "archive"])
+def test_while_a_request_waits_a_pause_moves_its_ending_by_as_much(how: str) -> None:
+    async def check(w: World, p: People) -> None:
+        t, ending = await task(w, "plain"), (await w.dues())["plain_breach/DURATION"]
+        row, _ = await more_time.give(w.ctx, p.omar, t["id"], Ask(False, days=90), WHY)
+        await tell(w)
+        if how == "hold":
+            await case_controls.hold_case(w.ctx, w.case, "landlord", None)
+            days_pass(w, 4)
+            await more_time.follow(w.ctx)
+            await case_controls.resume_case(w.ctx, w.case, None, None)
+            moved = timedelta(0)  # `days_pass` took the rest back by as much
+        else:
+            moved = 4 * DAY
+            with pytest.MonkeyPatch.context() as patch:
+
+                async def may(*_: Any, **__: Any) -> dict[str, Any]:
+                    return {"open": True}
+
+                patch.setattr(archives, "allowed", may)
+                await archives.archive_case(w.ctx, w.case.code, "on ice", by=uuid.uuid4())
+                for sql in (
+                    "update app.cases set archived_at = archived_at - interval '4 days'"
+                    " where id = %s",
+                    "update app.deadline_extensions set asked_at = asked_at - interval '5 days',"
+                    " rung_at = rung_at - interval '5 days' where case_id = %s",
+                ):
+                    w.vault.execute(sql, [w.case.id])
+                await archives.restore_case(w.ctx, w.case.code, None, by=None)
+        await more_time.follow(w.ctx)
+        seen = await routes.get_more_time(w.ctx, p.omar, t["id"])
+        assert abs(seen.ending - ending - moved) < SAME
+        assert (await w.dues())["plain_breach/DURATION"] - datetime.now(UTC) > 5 * DAY
+        await more_time.answer(w.ctx, p.ravi, row.id, Answer(False, note="no"))
+        assert abs((await w.dues())["plain_breach/DURATION"] - ending - moved) < SAME
+
+    run(flow(plain=ENDS | {"due": "P3D"}), check)
+
+
+# --- the engine and the saved row come apart ------------------------------------------------------
+
+
+def test_what_was_sent_is_forgotten_though_the_engines_answer_is_lost() -> None:
+    """It took the new date, so nothing about the date itself says that it is new."""
+    sla = {"due": "P9D", "remind": [{"before": "P3D"}]}
+
+    async def check(w: World, p: People) -> None:
+        t, every = await task(w, "plain"), type(w.op).__getattr__
+        found = (await more_time.look(w.ctx, p.meena, t["id"])).step.sla
+        w.vault.execute(
+            "insert into app.sla_notices (operaton_task_id, kind) values (%s, %s)",
+            [t["id"], f"remind:{more_time.remind_key(found, found.reminders[0])}"],
+        )
+
+        def lost(self: Any, name: str) -> Any:
+            call = every(self, name)
+            if name != "set_task_due":
+                return call
+
+            async def unheard(*args: Any) -> None:
+                await call(*args)
+                raise OperatonError(name, None, None)
+
+            return unheard
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(type(w.op), "__getattr__", lost)
+            row, _ = await more_time.give(w.ctx, p.meena, t["id"], Ask(False, days=20), WHY)
+        assert row.state == "agreed"
+        await more_time.follow(w.ctx)
+        assert request(w, row.id)[3] == "done"
+        count = "select count(*) from app.sla_notices where operaton_task_id = %s"
+        assert w.vault.execute(count, [t["id"]]).fetchone() == (0,)
+
+    run(flow(plain=sla), check)
+
+
+@pytest.mark.parametrize("held", [False, True])
+def test_an_ending_refused_before_the_workers_first_pass_follows_a_holiday(held: bool) -> None:
+    sla = {
+        "due": "P2D",
+        "count": "working",
+        "on_breach": {"after": "PT0S", "from": "due", "do": "close_case"},
+    }
+
+    async def check(w: World, p: People) -> None:
+        t = await task(w, "worked")
+        row, _ = await more_time.give(w.ctx, p.omar, t["id"], Ask(False, days=20), WHY)
+        if held:
+            await case_controls.hold_case(w.ctx, w.case, "landlord", None)
+            await more_time.follow(w.ctx)
+        who = p.admin if held else p.meena
+        await more_time.answer(w.ctx, who, row.id, Answer(False, note="no"))
+        if held:
+            await case_controls.resume_case(w.ctx, w.case, None, None)
+        await wd.adjust(w.ctx)
+        due = (await w.dues())["worked"]
+        assert abs((await w.dues())["worked_breach/DURATION"] - due) < SAME
+        with holiday(w, due.astimezone(UTC).date()):
+            await wd.follow_holidays(w.ctx)
+            dues = await w.dues()
+            assert dues["worked"] - due > DAY / 2
+            assert abs(dues["worked_breach/DURATION"] - dues["worked"]) < SAME
+
+    run(flow(worked=sla), check, adjusted=False)
+
+
+@pytest.mark.parametrize("held", [False, True])
+def test_an_ending_that_isnt_found_is_never_taken_as_moved(
+    held: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The engine's table may read otherwise after an upgrade."""
+
+    async def check(w: World, p: People) -> None:
+        t = await task(w, "plain")
+        if held:
+            await case_controls.hold_case(w.ctx, w.case, "landlord", None)
+        with pytest.MonkeyPatch.context() as patch:
+
+            async def none(*_: Any) -> dict[str, Any]:
+                return {}
+
+            patch.setattr(more_time, "_timers", none)
+            who = p.admin if held else p.meena
+            row, _ = await more_time.give(w.ctx, who, t["id"], Ask(False, days=20), WHY)
+            await more_time.follow(w.ctx)
+        assert request(w, row.id)[3] == "agreed"
+        assert "ending not found" in caplog.text
+        if held:
+            return
+        await more_time.follow(w.ctx)
+        assert request(w, row.id)[3] == "done"
+        assert (await w.dues())["plain_breach/DURATION"] >= row.new_due
+
+    run(flow(plain=ENDS), check)

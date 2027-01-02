@@ -26,7 +26,7 @@ seen open with its new date (`done`), or gone (`too_late`, and they are told).
 import logging
 from collections import Counter
 from collections.abc import AsyncIterator, Collection, Iterable, Mapping, Sequence
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from copy import copy
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
@@ -76,9 +76,9 @@ FURTHEST = timedelta(days=730)
 ON_A_DATE = "This step is due on the date “{}”. Correct that date instead"
 NO_DUE = "This step has no due date, so there is nothing to extend"
 ENDED = "This step has ended already"
-ROUND = timedelta(hours=1)
-"""How long after `answer_by` the ending still waits: the worker sends the request on, or lets the
-ending go, on its next pass, a minute or so later."""
+OUTAGE = timedelta(days=7)
+"""How long after `answer_by` the engine still waits with the ending. The worker sends the request
+on, or lets the ending go, a minute or so after it: this is for when it is down (issue 856)."""
 SECRET_DATE = "This step's deadline is a date on the case. That date is corrected instead"
 CHANGED = "This step changed just now. Look at it again"
 
@@ -346,6 +346,22 @@ class Step:
             return None
         return await self.cals.due(self.sla, self.tasks[0].opened, self.instance, self.cal)
 
+    def answer_by(self) -> datetime | None:
+        """Until when the request waits for those asked last."""
+        x = self.asked
+        return self.later(x.answer_by, x.rung_at) if x and x.answer_by else None
+
+    @property
+    def does(self) -> str | None:
+        """What its ending does, a `Breach.do`."""
+        found = self.ending_timer()
+        return getattr(self._sets(found[1]), "do", None) if found else None
+
+    def ending_missing(self) -> bool:
+        """Whether its release gives it an ending that wasn't found in the engine."""
+        ends = self.plan is not None and f"{self.key}_breach" in self.plan.timers
+        return ends and self.ending_timer() is None
+
     def _sets(self, timer: Timer) -> Escalation | Breach | None:
         """What of the step's SLA the timer carries out."""
         found = self.plan.timers.get(timer.key) if self.plan else None
@@ -353,6 +369,13 @@ class Step:
 
     def ending_timer(self) -> tuple[str, Timer] | None:
         return next(((job, t) for job, t in self.timers.items() if t.ends), None)
+
+    def ending_by_worker(self) -> str | None:
+        """The job of its ending, when working days decide when that is (`Sla.set_by_worker`)."""
+        found = self.ending_timer()
+        x = self._sets(found[1]) if found else None
+        by_worker = x is not None and self.sla is not None and self.sla.set_by_worker(x)
+        return found[0] if found and by_worker else None
 
     async def _by_sla(self, timer: Timer) -> datetime | None:
         x = self._sets(timer)
@@ -391,16 +414,16 @@ class Step:
                     at = max(at, due) if at is not None else due
             if self.asked is not None and timer.ends:
                 if at is None and self.asked.ending_at is None:
-                    at = await self._own_time(timer)
+                    # a new release added it meanwhile: the timer may have this wait in it already
+                    at = await self._by_sla(timer) or await self._own_time(timer)
                 elif at is None and self.asked.ending_at is not None:
                     at = self.later(self.asked.ending_at, self.asked.asked_at)
                     # a holiday added since moved the due date: never before what counts from it
                     if x is not None and self.sla is not None and x.from_ == "due":
                         own = moment(self.sla, x, timer.opened, await self.due(), self.cal)
                         at = max(at, own) if own is not None else at
-                if at is not None and self.asked.waits and self.asked.answer_by is not None:
-                    until = self.later(self.asked.answer_by, self.asked.rung_at)
-                    at = max(at, until + ROUND)
+                if at is not None and self.asked.waits and (until := self.answer_by()):
+                    at = max(at, until + OUTAGE)
             if at is not None:
                 out[job] = at
         return out
@@ -517,10 +540,21 @@ async def read_step(ctx: ClientContext, case: tasks.Case, task_id: str) -> Step:
     return found[0]
 
 
+async def steps_of(ctx: ClientContext, asked: Collection[Extension]) -> dict[UUID, Step]:
+    """The open steps of these requests, by the request's id."""
+    async with ctx.db.connect() as conn:
+        rows = await open_rows(conn)
+        found = await cases_of(conn, asked)
+    groups = [(found[x.case_id], x.task_ids) for x in asked if x.case_id in found]
+    steps = await _steps(ctx, groups, rows, datetime.now(UTC))
+    return {s.asked.id: s for s in steps if s.asked is not None}
+
+
 async def owned(
     ctx: ClientContext, conn: AsyncConnection, case_id: UUID | None = None
 ) -> frozenset[str]:
-    """The tasks and timer jobs whose dates are `settle`'s to set: no other pass touches them."""
+    """The tasks and timer jobs whose dates are `settle`'s to set: no other pass touches them. Of
+    all cases, one whose release can't be read has all its timers left alone."""
     rows = await open_rows(conn, case_id)
     if not rows:
         return frozenset()
@@ -528,7 +562,14 @@ async def owned(
     found = await open_tasks(conn, {t for x in rows for t in x.task_ids})
     cals, out = Calendars(ctx), set(given)
     for task, timers in (await _timers(conn, found)).items():
-        plan = await cals.plan(found[task].definition)
+        try:
+            plan = await cals.plan(found[task].definition)
+        except Exception:
+            if case_id is not None:
+                raise
+            _log.warning("release not read (task %s)", task, exc_info=True)
+            out |= timers.keys()
+            continue
         for job, timer in timers.items():
             x = plan.timers.get(timer.key) if plan else None
             if timer.ends or (task in given and x is not None and x[1].from_ == "due"):
@@ -571,7 +612,6 @@ async def forget_sent(conn: AsyncConnection, task_id: str, sla: Sla) -> None:
 
 async def _set(
     ctx: ClientContext,
-    conn: AsyncConnection,
     step: Step,
     *,
     back: timedelta = timedelta(0),
@@ -589,9 +629,6 @@ async def _set(
         if step.timers[job].ends:
             was = step.timers[job].due
     for t in step.dues_off():
-        # a new date: what was sent for the old one may be sent again. Not for one a hold moved on
-        if step.sla is not None and step.agreed is not None and step.agreed.state == "agreed":
-            await forget_sent(conn, t.id, step.sla)
         if t.suspended:
             continue  # the engine refuses a suspended one: on the resume
         try:
@@ -617,9 +654,12 @@ async def settle(ctx: ClientContext, case: tasks.Case, *, timers: bool = True) -
             if not open_ & set(x.task_ids):
                 out += await _ended(ctx, conn, case, x)
         for step in steps:
-            was = await _set(ctx, conn, step, timers=timers)
+            was = await _set(ctx, step, timers=timers)
             out["time_set"] += was is not None
             if not timers or step.agreed is None or step.agreed.state != "agreed":
+                continue
+            if step.ending_missing():  # it just happened, or the engine's tables read otherwise
+                _log.warning("more time: ending not found (%s, %s)", case.code, step.key)
                 continue
             sure = step.tasks[0].suspended  # nothing of a held case fires
             if was is None:
@@ -628,6 +668,10 @@ async def settle(ctx: ClientContext, case: tasks.Case, *, timers: bool = True) -
             else:
                 sure = sure or was - now > CLOSE
             if sure:
+                # a new date: what was sent for the old one may be sent again. Not where the
+                # engine is told, whose answer may be lost; nor for a date a hold moves on later
+                for t in step.tasks if step.sla is not None else ():
+                    await forget_sent(conn, t.id, step.sla)
                 await _close(conn, step.agreed.id, "done", ended=False)
                 out["time_done"] += 1
     return out
@@ -677,13 +721,13 @@ async def _tell(
     actor: UUID | None,
     *,
     performer: bool = False,
-    again: str = "",
+    dedupe: str | None = None,
 ) -> None:
     await notifications.emit(
         conn,
         kind,
         case.id,
-        f"{kind}:{x.id}{again}",
+        dedupe or f"{kind}:{x.id}",
         task_id=x.task_ids[0],
         task_key=x.task_key,
         actor=actor,
@@ -1325,10 +1369,16 @@ async def _refuse(
     async with _locked(ctx, case) as held:
         step = await _again(held, seen, True)
         async with held.db.connect() as conn:
-            # not waited for any more, its row still holds where the ending was. Of a held case
-            # without this hold: the resume moves it on by all of it
-            alone = replace(step, asked=replace(step.asked or asked, waits=False))
-            await _set(held, conn, alone, back=step.stood if step.agreed is None else timedelta(0))
+            if step.agreed is None and (job := step.ending_by_worker()) is not None:
+                # dormant again: `adjust` sets it and records with which holidays, to follow them
+                with suppress(NotFound):  # it fired meanwhile
+                    await held.operaton.recalculate_due(job)
+            else:
+                # not waited for any more, its row still holds where the ending was. Of a held case
+                # without this hold: the resume moves it on by all of it
+                alone = replace(step, asked=replace(step.asked or asked, waits=False))
+                back = step.stood if step.agreed is None else timedelta(0)
+                await _set(held, alone, back=back)
             await conn.execute(
                 text(
                     "update app.deadline_extensions set state = 'refused', answer = :note,"
@@ -1357,15 +1407,33 @@ async def follow(ctx: ClientContext) -> Counter[str]:
             return out
         found = await cases_of(conn, rows)
         holds = await pauses.holds(conn, list(found))
+        told = await _told(conn, rows)
     rows = [x for x in rows if x.case_id in found]
     now = datetime.now(UTC)
-    steps = await _steps(ctx, [(found[x.case_id], x.task_ids) for x in rows], rows, now)
+    try:
+        steps = await _steps(ctx, [(found[x.case_id], x.task_ids) for x in rows], rows, now)
+    except Exception as exc:
+        if _away(exc):
+            raise
+        steps = []
+        # shortcut: each case read on its own, every pass until the fault is gone; read by release
+        # if a client with hundreds of requests has one that can't be read for long
+        for case in list(found.values()):
+            mine = [x for x in rows if x.case_id == case.id]
+            try:
+                steps += await _steps(ctx, [(case, x.task_ids) for x in mine], mine, now)
+            except Exception as exc:
+                if _away(exc):
+                    raise
+                _log.warning("more time not followed (%s)", case.code, exc_info=True)
+                out["time_failed"] += 1
+                del found[case.id]
     open_ = {t for step in steps for t in step.ids}
     ended = {x.case_id for x in rows if not open_ & set(x.task_ids)}
     for case in found.values():
         mine, stopped = [x for x in steps if x.case.id == case.id], case.code in holds
         try:
-            moved = [x for s in mine if (x := await _ask_on(ctx, s, stopped)) is not None]
+            moved = [x for s in mine if (x := await _ask_on(ctx, s, stopped, told)) is not None]
             out.update(["time_asked_on"] * sum(moved))
             # of a case whose clock stands still nothing fires: the resume sets its dates
             if stopped or not (
@@ -1377,9 +1445,32 @@ async def follow(ctx: ClientContext) -> Counter[str]:
         except Exception as exc:
             _log.warning("more time not followed (%s)", case.code, exc_info=True)
             out["time_failed"] += 1
-            if isinstance(exc, OperatonError) and exc.upstream_status is None:
+            if _away(exc):
                 break  # the engine is away: each other case would wait for it too
     return out
+
+
+def _away(exc: Exception) -> bool:
+    """Whether the engine doesn't answer at all."""
+    return isinstance(exc, OperatonError) and exc.upstream_status is None
+
+
+def _asks(x: Extension, since: datetime) -> str:
+    """The `dedupe` key of the event that asks the next ones, as of `since`."""
+    return f"{notifications.TIME_ASKED}:{x.id}:{since.isoformat()}"
+
+
+async def _told(conn: AsyncConnection, rows: Sequence[Extension]) -> dict[UUID, datetime | None]:
+    """Of each request, when the bells of those asked last were made; None: not yet (issue 856)."""
+    keys = {f"{notifications.TIME_ASKED}:{x.id}": x for x in rows if x.state == "asked"}
+    keys |= {_asks(x, x.rung_at): x for x in keys.values()}
+    if not keys:
+        return {}
+    found = await conn.execute(
+        text("select dedupe, processed_at from app.events where dedupe = any(:k) order by id"),
+        {"k": sorted(keys)},
+    )
+    return {keys[r.dedupe].id: r.processed_at for r in found}  # the last one asked wins
 
 
 async def _unsettled(step: Step) -> bool:
@@ -1389,16 +1480,34 @@ async def _unsettled(step: Step) -> bool:
     return any(not t.suspended for t in step.dues_off()) or bool(await step.timers_off())
 
 
-async def _ask_on(ctx: ClientContext, step: Step, stopped: bool) -> bool | None:
+async def _ask_on(
+    ctx: ClientContext, step: Step, stopped: bool, told: Mapping[UUID, datetime | None]
+) -> bool | None:
     """A request goes to the next who decide, once, when its first ones didn't answer in time; after
-    that the step ends as its SLA says. To others at once when the case was held or resumed. Whether
-    anybody was asked; None when nothing changed."""
+    that the step ends as its SLA says. To others at once when the case was held or resumed. Their
+    time to answer starts when their bell is made (`told`). Whether anybody was asked; None when
+    nothing changed."""
     case, x = step.case, step.asked
     if x is None:
         return None
     other = step.on_hold != x.on_hold
-    by = step.later(x.answer_by, x.rung_at) if x.answer_by else None
-    late = by is not None and by <= step.now and not stopped
+    since, by = told.get(x.id), step.answer_by()
+    if by is not None and since is not None and since > x.rung_at and not other:
+        async with _locked(ctx, case) as held, held.db.connect() as conn:
+            await conn.execute(
+                text(
+                    "update app.deadline_extensions set rung_at = :told, answer_by = :by"
+                    " where id = :i and state = 'asked' and rung_at = :was"
+                ),
+                {
+                    "told": since,
+                    "by": workdays.add(since, "P1D", step.cal),
+                    "i": x.id,
+                    "was": x.rung_at,
+                },
+            )
+        return False
+    late = by is not None and by <= step.now and not stopped and since is not None
     if not other and not late:
         return None
     async with ctx.db.connect() as conn:
@@ -1415,7 +1524,7 @@ async def _ask_on(ctx: ClientContext, step: Step, stopped: bool) -> bool | None:
                 "update app.deadline_extensions set rung = :rung, rung_at = now(), on_hold = :held,"
                 " raised = raised or :late, waits = waits and :asks, told = told || :who,"
                 " answer_by = :by where id = :i and state = 'asked' and rung_at = :was"
-                " returning id"
+                " returning rung_at"
             ),
             {
                 "rung": rung if who else x.rung,
@@ -1428,9 +1537,10 @@ async def _ask_on(ctx: ClientContext, step: Step, stopped: bool) -> bool | None:
                 "was": x.rung_at,
             },
         )
-        if changed.scalar_one_or_none() is None:  # answered meanwhile
+        if (at := changed.scalar_one_or_none()) is None:  # answered meanwhile
             return None
         if who:
-            again = f":{step.now.isoformat()}"
-            await _tell(conn, notifications.TIME_ASKED, case, x, who, x.asked_by, again=again)
+            await _tell(
+                conn, notifications.TIME_ASKED, case, x, who, x.asked_by, dedupe=_asks(x, at)
+            )
     return bool(who)

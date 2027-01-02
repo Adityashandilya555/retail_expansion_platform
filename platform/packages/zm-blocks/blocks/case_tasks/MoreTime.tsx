@@ -41,6 +41,17 @@ function useMoreTime(task: string) {
 
 const asked = (r: Request) => `${r.mine ? "You" : (r.by_name ?? "Someone")} asked for more time, until ${day(r.due)}: ${r.reason}`;
 
+/** Until when its request is waited for, and what happens to the step if nobody gives more time. */
+function Waits({ time }: { time: Time }) {
+  const ends = ENDS[time.ending_does ?? "close_case"];
+  return (
+    <Text size="sm">
+      {time.request?.answer_by && `Waits for an answer until ${timeText(time.request.answer_by)}. `}
+      {time.ending && `Without more time, ${ends}${new Date(time.ending) > new Date() ? ` ${timeText(time.ending)}` : ""}.`}
+    </Text>
+  );
+}
+
 /** Issue 720: on an opened step, its agreed date and who gave it, and a request that waits. `give` and `answer` are the
  * buttons for whoever may. */
 export function TimeLine({ task, give, answer }: { task: string; give: ReactNode; answer: ReactNode }) {
@@ -56,6 +67,7 @@ export function TimeLine({ task, give, answer }: { task: string; give: ReactNode
           </Text>
         )}
         {time.request && <Text size="sm">{asked(time.request)}</Text>}
+        {time.request && <Waits time={time} />}
       </Stack>
       {time.request ? time.request.may_answer && answer : time.may && !time.why_not && give}
     </Group>
@@ -153,7 +165,13 @@ export function MoreTimeForm({ task, busy, setBusy, done }: StepDialogForm) {
   if (time.isError) return <Failed message={time.error.message} onRetry={() => void time.refetch()} />;
   if (time.isPending) return <Loading />;
   if (time.data.why_not) return <Text size="sm">{time.data.why_not}.</Text>;
-  if (time.data.request) return <Text size="sm">{asked(time.data.request)}. That is answered first.</Text>;
+  if (time.data.request)
+    return (
+      <>
+        <Text size="sm">{asked(time.data.request)}. That is answered first.</Text>
+        <Waits time={time.data} />
+      </>
+    );
   if (!time.data.may) return <Text size="sm">You can't ask for more time on this step.</Text>;
   return <Give task={task} time={time.data} busy={busy} setBusy={setBusy} done={done} />;
 }
@@ -230,10 +248,8 @@ function Answer({ request, time, task, busy, setBusy, done }: StepDialogForm & {
   return (
     <>
       <Text size="sm">{asked(request)}</Text>
-      <Text size="sm">
-        {time.due && `Due ${timeText(time.due)} now. `}
-        {request.answer_by && `Answer by ${timeText(request.answer_by)}.`}
-      </Text>
+      {time.due && <Text size="sm">Due {timeText(time.due)} now.</Text>}
+      <Waits time={time} />
       <SegmentedControl
         aria-label="Your answer"
         data={[

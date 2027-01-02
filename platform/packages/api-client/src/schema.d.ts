@@ -9449,6 +9449,7 @@ export interface components {
             /**
              * Answer By
              * @description Who was asked has until then; after that the next in line, and then the step's own ending.
+             *     Null: nobody is waited for, or the worker is behind and hasn't asked the next one yet.
              */
             answer_by: string | null;
             /** By Name */
@@ -9630,7 +9631,10 @@ export interface components {
             case_code: string;
             /** Due */
             due: string | null;
-            /** Ending */
+            /**
+             * Ending
+             * @description When the step ends by itself; of a request: if nobody gives more time.
+             */
             ending: string | null;
             /** Ending Does */
             ending_does?: ("approve" | "reject" | "send_back" | "outcome" | "end_stage" | "reject_case" | "close_case") | null;

@@ -2141,7 +2141,7 @@ test("S3-58: with regions the Holidays page shows a region column and picks a re
 
 test("issue 720: everyone's Needs attention lists what waits for them, and a request is answered there", async () => {
   let items = [
-    { kind: "decide", task_id: "t1", name: "Sign lease", item: null, case_code: "MX-0007", flow: "store_launch", stage: "legal", mine: false, due: "2026-12-18T18:29:00Z", ending: null, request: { id: "r1", by_name: "Omar", mine: false, reason: "landlord is travelling", due: "2026-12-23T18:29:00Z", days: 5, answer_by: null, may_answer: true } },
+    { kind: "decide", task_id: "t1", name: "Sign lease", item: null, case_code: "MX-0007", flow: "store_launch", stage: "legal", mine: false, due: "2026-12-18T18:29:00Z", ending: "2099-12-20T18:29:00Z", request: { id: "r1", by_name: "Omar", mine: false, reason: "landlord is travelling", due: "2026-12-23T18:29:00Z", days: 5, answer_by: "2099-12-18T09:00:00Z", may_answer: true } },
     { kind: "late", task_id: "t2", name: "Recce", item: null, case_code: "MX-0008", flow: "store_launch", stage: "bd", mine: true, due: "2026-12-10T18:29:00Z", ending: null, request: null },
     { kind: "asked", task_id: "t3", name: "Budget", item: null, case_code: "MX-0009", flow: "store_launch", stage: "bd", mine: true, due: "2026-12-10T18:29:00Z", ending: null, request: { id: "r3", by_name: "Me", mine: true, reason: "x", due: "2026-12-23T18:29:00Z", days: 5, answer_by: null, may_answer: false } },
   ];
@@ -2163,6 +2163,7 @@ test("issue 720: everyone's Needs attention lists what waits for them, and a req
   await user.click(await nav().findByRole("button", { name: /Needs attention.*1/ })); // only what I decide
   const table = await screen.findByRole("table", { name: "Waiting for you" });
   expect(await within(table).findByText(/Omar asks for more time, until .*: landlord is travelling/)).toBeDefined();
+  expect(within(table).getByText(/Waits for an answer until .*18 Dec.*\. Without more time it ends by itself .*20 Dec/)).toBeDefined();
   expect(within(table).getByText("Late · Yours")).toBeDefined();
   // who may do nothing about a step's time is told so, without a form
   await user.click(within(table).getByRole("button", { name: "More time for Recce" }));

@@ -1,9 +1,10 @@
 """`/app/tasks/{id}/more-time`, `/app/more-time/{id}/answer` and `/app/attention` (issue 720): the
 HTTP side of `zm_api.more_time` and `zm_api.my_attention`."""
 
+from dataclasses import replace
+from datetime import UTC, datetime
 from datetime import date as day
-from datetime import datetime
-from typing import Annotated, Any, Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import Depends, Query
@@ -85,7 +86,8 @@ class MoreTimeRequest(_Model):
     due: datetime
     days: int
     answer_by: datetime | None
-    """Who was asked has until then; after that the next in line, and then the step's own ending."""
+    """Who was asked has until then; after that the next in line, and then the step's own ending.
+    Null: nobody is waited for, or the worker is behind and hasn't asked the next one yet."""
     may_answer: bool
 
 
@@ -145,6 +147,7 @@ class MyAttentionItem(_Model):
     """I hold it."""
     due: datetime | None
     ending: datetime | None
+    """When the step ends by itself; of a request: if nobody gives more time."""
     ending_does: Does | None = None
     request: MoreTimeRequest | None
 
@@ -161,11 +164,6 @@ class MoreTimeCount(_Model):
     """Steps given more time in the last 30 days."""
 
 
-def _does(step: more_time.Step) -> Any:
-    found = step.plan.timers.get(f"{step.key}_breach") if step.plan else None
-    return getattr(found[1], "do", None) if found and step.ending_timer() else None
-
-
 def _request(x: more_time.Extension, me: UUID, by: str | None, may: bool) -> MoreTimeRequest:
     return MoreTimeRequest(
         id=x.id,
@@ -174,7 +172,7 @@ def _request(x: more_time.Extension, me: UUID, by: str | None, may: bool) -> Mor
         reason=x.reason,
         due=x.new_due,
         days=x.days,
-        answer_by=x.answer_by,
+        answer_by=x.answer_by if x.answer_by and x.answer_by > datetime.now(UTC) else None,
         may_answer=may,
     )
 
@@ -197,7 +195,7 @@ async def get_more_time(ctx: ClientCtx, user: UserId, task_id: str) -> MoreTimeO
     return MoreTimeOut(
         due=seen.due,
         ending=None if seen.why_not == more_time.SECRET_DATE else await step.ending(),
-        ending_does=_does(step),
+        ending_does=step.does,  # type: ignore[arg-type]
         why_not=seen.why_not,
         may=seen.may_ask,
         left=seen.left,
@@ -205,7 +203,7 @@ async def get_more_time(ctx: ClientCtx, user: UserId, task_id: str) -> MoreTimeO
         on_hold=step.on_hold,
         agreed=agreed or None,
         request=_request(
-            step.asked,
+            replace(step.asked, answer_by=step.answer_by()),
             user,
             names.get(step.asked.asked_by),
             await more_time.may_answer(seen),
@@ -239,7 +237,7 @@ async def preview_more_time(
         due=chosen.new.due,
         days=chosen.new.days,
         ending=chosen.new.ending,
-        ending_does=_does(seen.step),
+        ending_does=seen.step.does,  # type: ignore[arg-type]
         gives=chosen.gives,
         deciders=sorted(names.values()),
         handed_on=seen.due is not None and seen.step.handed_on(seen.due),

@@ -10325,7 +10325,7 @@
                 "type": "null"
               }
             ],
-            "description": "Who was asked has until then; after that the next in line, and then the step's own ending.",
+            "description": "Who was asked has until then; after that the next in line, and then the step's own ending.\nNull: nobody is waited for, or the worker is behind and hasn't asked the next one yet.",
             "title": "Answer By"
           },
           "by_name": {
@@ -10702,6 +10702,7 @@
                 "type": "null"
               }
             ],
+            "description": "When the step ends by itself; of a request: if nobody gives more time.",
             "title": "Ending"
           },
           "ending_does": {

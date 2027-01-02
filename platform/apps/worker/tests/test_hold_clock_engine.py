@@ -105,8 +105,13 @@ class World:
 
 
 async def _with_case(
-    raw: dict[str, Any], check: Callable[[World], Awaitable[None]], steps: int = 3, **values: str
+    raw: dict[str, Any],
+    check: Callable[[World], Awaitable[None]],
+    steps: int = 3,
+    adjusted: bool = True,
+    **values: str,
 ) -> None:
+    """`adjusted` False: as a case is until the worker's first pass."""
     slug, code = f"t{uuid.uuid4().hex[:6]}", f"T-{uuid.uuid4().hex[:6]}"
     version = uuid.uuid4().int % 10**9
     release = compile(WorkflowV1.model_validate(copy.deepcopy(raw)), slug)
@@ -173,7 +178,8 @@ async def _with_case(
                     if len(await op.all_tasks({"processInstanceBusinessKey": code})) == steps:
                         break
                     await asyncio.sleep(0.2)
-                await wd.adjust(ctx)
+                if adjusted:
+                    await wd.adjust(ctx)
                 await check(World(ctx, case, vault))
             finally:
                 vault.execute("delete from app.cases where code = %s", [code])

@@ -96,6 +96,8 @@ test("a request is answered from the step; a no needs a reason", async () => {
   });
   const user = userEvent.setup();
   expect(await screen.findByText(/Omar asked for more time, until .*: landlord is travelling/)).toBeDefined();
+  // its real ending has gone by while the step waits: no date then
+  expect(screen.getByText(/^Waits for an answer until .*18 Dec.*\. Without more time, the case is closed\.$/)).toBeDefined();
   await user.click(screen.getByRole("button", { name: "Answer about more time for Fill DD checklist" }));
   const dialog = await screen.findByRole("dialog");
   await user.click(await within(dialog).findByText("No"));
