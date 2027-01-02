@@ -108,6 +108,19 @@ test("a request is answered from the step; a no needs a reason", async () => {
   await waitFor(() => expect(sent).toEqual([{ yes: false, note: "the offer ends Friday" }]));
 });
 
+test("who decides on a step they can't open answers it from the case page", async () => {
+  drawPage(page, {
+    path: "/app/cases/MX-0001?tab=tasks",
+    routes: { [CASE]: () => sampleCase({ open_steps: [{ ...line, task: null }] } as unknown as Parameters<typeof sampleCase>[0]), [TIME]: () => ({ ...time, request }) } as NonNullable<Parameters<typeof drawPage>[1]>["routes"],
+  });
+  const user = userEvent.setup();
+  const others = await screen.findByRole("table", { name: "Other open steps" });
+  await user.click(within(others).getByRole("button", { name: "More time for Fill DD checklist" }));
+  const dialog = await screen.findByRole("dialog");
+  expect(await within(dialog).findByRole("button", { name: "Send answer" })).toBeDefined();
+  expect(within(dialog).queryByText(/That is answered first/)).toBeNull();
+});
+
 test("another date beyond what I may give can't be sent", async () => {
   let gives = false;
   drawPage(page, { path: PATH, routes: routes({ [TIME]: () => ({ ...time, request }), [PREVIEW]: () => ({ ...preview, gives }) }) });

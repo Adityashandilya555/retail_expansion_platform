@@ -165,6 +165,8 @@ export function MoreTimeForm({ task, busy, setBusy, done }: StepDialogForm) {
   if (time.isError) return <Failed message={time.error.message} onRetry={() => void time.refetch()} />;
   if (time.isPending) return <Loading />;
   if (time.data.why_not) return <Text size="sm">{time.data.why_not}.</Text>;
+  // who decides may come here from the case page: they can't open the step itself
+  if (time.data.request?.may_answer) return <Answer request={time.data.request} time={time.data} task={task} busy={busy} setBusy={setBusy} done={done} />;
   if (time.data.request)
     return (
       <>

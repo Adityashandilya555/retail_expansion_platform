@@ -2251,7 +2251,7 @@ export interface HoldControl {
   clock?: "pause" | "keep_running";
   /**
    * Who may give a step more time while the case is held (issue 720): only they, however many
-   * days. Unset: client admins.
+   * days. Unset, or nobody of them can (the only one holds the step): client admins.
    */
   extend_by?: [LevelPerformer1 | RolePerformer, ...(LevelPerformer1 | RolePerformer)[]] | null;
 }

@@ -253,6 +253,24 @@ def test_past_the_last_rung_the_client_admins_are_asked() -> None:
     asyncio.run(check())
 
 
+def test_an_admin_asked_before_a_hold_has_no_say_during_it() -> None:
+    """The worker asks the hold's own people within a minute; if it is down, much later."""
+
+    async def check() -> None:
+        before = row("asked", rung=2)
+        assert more_time.last_word(ladder({"rungs": RUNGS[:2]}), DEV, before)
+        held = ladder({"rungs": RUNGS[:2]}, held="top_level", on_hold=True)
+        assert not more_time.last_word(held, DEV, before)
+        assert not await more_time.decides(held, DEV, before)
+        assert await more_time.decides(held, RAVI, before)
+        # nobody else of the hold's people: the client admins (#720, point 4)
+        nobody = ladder(None, held="top_level", on_hold=True, holder=RAVI)
+        assert await nobody.first(5) == (1, {DEV.id})
+        assert more_time.last_word(nobody, DEV, row("asked", rung=1, on_hold=True))
+
+    asyncio.run(check())
+
+
 def test_a_steps_own_exception_wins_over_its_stages_and_a_hold_over_both() -> None:
     top, above = {"rungs": [{"who": "top_level"}]}, {"rungs": [{"who": "level_above"}]}
     policy = {"rungs": RUNGS, "exceptions": [{"stage": "papers_stage", **above}]}

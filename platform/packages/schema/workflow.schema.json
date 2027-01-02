@@ -4176,7 +4176,7 @@
             }
           ],
           "default": null,
-          "description": "Who may give a step more time while the case is held (issue 720): only they, however many\ndays. Unset: client admins."
+          "description": "Who may give a step more time while the case is held (issue 720): only they, however many\ndays. Unset, or nobody of them can (the only one holds the step): client admins."
         }
       },
       "required": [

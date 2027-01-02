@@ -1118,6 +1118,18 @@ def test_a_date_a_newer_release_hides_is_no_longer_told() -> None:
             return [(i.kind, i.task.due, i.ending) for i in found if i.task.name == "plain"]
 
         assert [k for k, *_ in await told_of(p.meena)] == ["ending"]
+        # asked while an older release still gave the step a duration
+        w.vault.execute(
+            "insert into app.deadline_extensions (case_id, task_ids, task_key, step_name, state,"
+            " first_due, old_due, asked_due, new_due, days, skip_days_off, asked_by, reason,"
+            " on_hold, rung, answer_by, waits, told) values (%s, %s, 'plain', 'plain', 'asked',"
+            " now(), now(), now() + interval '9 days', now() + interval '9 days', 3, false, %s,"
+            " 'x', false, 0, now() + interval '1 day', true, %s)",
+            [w.case.id, [t["id"]], p.omar, [p.meena]],
+        )
+        for who, kind in ((p.meena, "decide"), (p.omar, "asked")):
+            (i,) = [x for x in await told_of(who) if x[0] == kind]
+            assert None not in i
 
         def hides(workflow: dict[str, Any], levels: Any) -> set[str]:
             return {"inspection_date"} if workflow.get("newer") else set()
@@ -1136,7 +1148,9 @@ def test_a_date_a_newer_release_hides_is_no_longer_told() -> None:
                 seen = await routes.get_more_time(w.ctx, p.meena, t["id"])
                 assert (seen.due, seen.ending) == (None, None)
                 assert "nspection" not in (seen.why_not or "")
-                assert all(due is None and at is None for _, due, at in await told_of(p.meena))
+                for who in (p.meena, p.omar):
+                    found = await told_of(who)
+                    assert found and all(due is None and at is None for _, due, at in found)
         finally:
             w.vault.execute("delete from app.releases where version = %s", [version])
 

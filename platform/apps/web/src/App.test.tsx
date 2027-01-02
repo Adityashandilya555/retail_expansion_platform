@@ -2178,6 +2178,21 @@ test("issue 720: everyone's Needs attention lists what waits for them, and a req
   await vi.waitFor(() => expect(nav().getByRole("button", { name: "Needs attention" })).toBeDefined()); // and the count
 });
 
+test("issue 720: a request that arrives while Needs attention is open shows by itself", async () => {
+  let items: unknown[] = [];
+  signedInApi(sampleUi, { "GET /app/attention": () => json(items), "GET /app/attention/count": () => json({ decide: items.length }) });
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    renderAt("/app/needs-attention");
+    expect(await screen.findByText("Nothing waits for you")).toBeDefined();
+    items = [{ kind: "late", task_id: "t2", name: "Recce", item: null, case_code: "MX-0008", flow: "store_launch", stage: "bd", mine: true, due: null, ending: null, request: null }];
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(await screen.findByText("Recce")).toBeDefined();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test("#245: an admin's nav counts the stuck cases; the page says where each stopped, and Retry tries it again", async () => {
   let stuck = [
     { id: "i1", case_code: "MX-0007", flow: "store_launch", stage: "Legal", step: null, since: "2026-12-13T08:00:00Z", message: null },

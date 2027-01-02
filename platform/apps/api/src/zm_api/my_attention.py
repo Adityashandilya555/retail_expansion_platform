@@ -72,6 +72,8 @@ class Waiting:
     task: str
     mine: bool
     hides_item: bool
+    hidden: Collection[str]
+    """The fields they may not see."""
 
 
 async def waiting(ctx: ClientContext, user_id: UUID) -> list[Waiting]:
@@ -118,7 +120,7 @@ async def waiting(ctx: ClientContext, user_id: UUID) -> list[Waiting]:
         hidden = newly | tasks.hidden_fields(workflow, me.levels)
         secret = tasks.for_each_field(workflow, x.task_key) in hidden
         kind: Literal["decide", "asked"] = "asked" if x.asked_by == user_id else "decide"
-        out.append(Waiting(kind, x, group[0].id, mine, secret))
+        out.append(Waiting(kind, x, group[0].id, mine, secret, hidden))
     return out
 
 
@@ -158,6 +160,10 @@ async def _requests(ctx: ClientContext, user_id: UUID) -> list[Item]:
             by = names.get(w.request.asked_by)
             request = replace(w.request, answer_by=step.answer_by())
             ending = await step.ending()
+            # asked before a new release made the step due on a date they may not see
+            dated = step.sla.due if step.sla and isinstance(step.sla.due, DueField) else None
+            if dated is not None and step.agreed is None and dated.field in w.hidden:
+                item, ending = replace(item, due=None), None
             out.append(Item(w.kind, item, w.mine, ending, step.does, request, by))
     return out
 

@@ -18,6 +18,7 @@ const myAttention = {
     if (!data) throw new Error("attention");
     return data;
   },
+  refetchInterval: 60_000, // a request may arrive while the page is open
 };
 
 const said = (i: Item) => {

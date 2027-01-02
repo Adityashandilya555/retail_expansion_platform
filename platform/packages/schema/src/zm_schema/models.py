@@ -396,7 +396,7 @@ class HoldControl(_Model):
     meanwhile happens on resume."""
     extend_by: list[PolicyPerformer] | None = Field(default=None, min_length=1)
     """Who may give a step more time while the case is held (issue 720): only they, however many
-    days. Unset: client admins."""
+    days. Unset, or nobody of them can (the only one holds the step): client admins."""
 
 
 class CloseControl(_Model):

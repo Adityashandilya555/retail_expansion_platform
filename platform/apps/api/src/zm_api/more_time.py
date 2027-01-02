@@ -1269,8 +1269,9 @@ async def may_answer(seen: Open) -> bool:
 
 
 def last_word(steps: Ladder, me: Who, asked: Extension) -> bool:
-    """Whether the request went past every rung, to the client admins."""
-    return me.admin and asked.rung >= len(steps.rungs)
+    """Whether the request went past every rung, to the client admins. Not one asked before the
+    case was held, or resumed: whoever decides now is asked anew."""
+    return me.admin and asked.on_hold == steps.step.on_hold and asked.rung >= len(steps.rungs)
 
 
 async def decides(steps: Ladder, me: Who, asked: Extension) -> bool:
