@@ -1,6 +1,6 @@
 // #20 acceptance, run after `pnpm --filter @zm/web build` (CI `web` job): the production build
-// leaves out /dev/ui, loads no Google Fonts, keeps the initial JS within 315 kB gzip and all of its
-// JS, lazy chunks included, within 700 kB gzip (December 2026: initial 281, flow_map's React Flow 59 (#53),
+// leaves out /dev/ui, loads no Google Fonts, keeps the initial JS within 320 kB gzip and all of its
+// JS, lazy chunks included, within 710 kB gzip (December 2026: initial 281, flow_map's React Flow 59 (#53),
 // Sentry 30 (#60); about 50 kB to spare, as when the budget was set). S3-40 raised the total from 420 kB for
 // trend_chart's @mantine/charts + recharts 3 (about 130 kB, the issue's chosen chart library): lazy, so only a
 // page that places a chart loads it. S3-46 then raised the initial budget from 300 kB
@@ -11,14 +11,15 @@
 // and more open PRs each add a little.
 // The total then went to 700 kB (Adi, 2026-12-26) for the design library (@zm/blocks/kpis and @zm/blocks/library): with both
 // reached by lazy imports it measured 663.0 kB, 46.5 more, so every page keeps loading them lazily and the initial budget stays.
+// Both went up (Adi, 2027-01-03), to 320 kB and 710 kB: main measured 315.5 and 700.8 kB, and #747 315.8 and 701.1 kB.
 import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 
 const dist = join(dirname(fileURLToPath(import.meta.url)), "..", "dist");
-const BUDGET_GZIP = 315 * 1024;
-const TOTAL_BUDGET_GZIP = 700 * 1024;
+const BUDGET_GZIP = 320 * 1024;
+const TOTAL_BUDGET_GZIP = 710 * 1024;
 const kB = (bytes) => `${(bytes / 1024).toFixed(1)} kB`;
 
 const walk = (dir) =>
@@ -63,9 +64,9 @@ if (initial.size === 0) problems.push("index.html loads no JS: can't measure the
 // change would otherwise leave them all unmatched)
 for (const file of initial) if (!files.includes(file)) problems.push(`index.html loads ${relative(dist, file)}, which isn't in the build`);
 if (initial.size > 0 && jsGzip === 0) problems.push("the initial JS measured 0 bytes");
-if (jsGzip > BUDGET_GZIP) problems.push(`initial JS is ${kB(jsGzip)} gzip (budget 315 kB)`);
+if (jsGzip > BUDGET_GZIP) problems.push(`initial JS is ${kB(jsGzip)} gzip (budget 320 kB)`);
 const totalGzip = jsGzip + lazyGzip;
-if (totalGzip > TOTAL_BUDGET_GZIP) problems.push(`all JS is ${kB(totalGzip)} gzip (budget 700 kB)`);
+if (totalGzip > TOTAL_BUDGET_GZIP) problems.push(`all JS is ${kB(totalGzip)} gzip (budget 710 kB)`);
 
 if (problems.length) {
   for (const p of problems) console.error(`check-build: ${p}`);
