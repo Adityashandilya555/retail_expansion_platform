@@ -117,7 +117,8 @@ QUESTIONS: tuple[Question, ...] = (
         "associated_objects",
         "associated_objects",
         "Which other things with a life of their own belong to it (a vendor, a purchase order, a"
-        " contract)? For each: its own cases now, or in a later release?",
+        " contract)? For each: its own cases now, or in a later release? And does each belong to"
+        " the case, listed on its page (a vendor's contracts), or does the case only use it?",
         "None now: they are fields and documents of the case.",
     ),
     Question(

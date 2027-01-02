@@ -194,6 +194,43 @@ def test_a_preview_never_calls_operaton(
     assert calls == []
 
 
+def test_a_mock_case_lists_mock_cases_that_belong_to_it(
+    api: TestClient, state: dict[str, Any]
+) -> None:
+    """Issue 728: a made-up pick names no case, so a few mock sites stand for the vendor's own."""
+    draft = state["draft"]
+    draft["fields"]["vendor_name"] = {"type": "text", "label": "Name"}
+    draft["fields"]["vendor"] = {
+        "type": "lookup", "label": "Vendor", "required": True,
+        "source": {"flow": "vendor"}, "show": ["vendor_name"],
+    }  # fmt: skip
+    sites = draft["flows"][0]
+    draft["forms"][sites["start"]["form"]]["sections"][0]["rows"].append([{"field": "vendor"}])
+    sites["belongs_to"] = {"field": "vendor"}
+    draft["forms"]["vendor_start"] = {
+        "sections": [{"key": "s", "title": "S", "rows": [[{"field": "vendor_name"}]]}]
+    }
+    step = {"id": "vet", "name": "Vet", "performer": {"department": "legal", "level": 1}}
+    draft["flows"].append(
+        {
+            "key": "vendor",
+            "name": "Vendor",
+            "case_label": "Vendor",
+            "case_code": {"pattern": "V-{seq:4}"},
+            "start": {"performers": [{"department": "bd", "level": 1}], "form": "vendor_start"},
+            "stages": [{"key": "vet", "name": "Vet", "department": "legal", "tasks": [step]}],
+        }
+    )
+    who = bearer(preview_token())
+    vendor = api.get("/app/cases", params={"flow": "vendor"}, headers=who).json()[0]["code"]
+    answer = api.get(f"/app/cases/{vendor}/owned", headers=who)
+    assert answer.status_code == 200, answer.text
+    [owned] = answer.json()
+    assert owned["flow"] == "store_launch" and 0 < len(owned["cases"]) <= preview.OWNED
+    assert all(c["title"] and c["status"] for c in owned["cases"])
+    assert api.get("/app/cases/NOPE/owned", headers=who).status_code == 404
+
+
 # --- criterion 1: the draft's field shows, and the diff lists it -------------------------------
 
 

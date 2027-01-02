@@ -55,6 +55,7 @@ PREVIEW_ROUTES = frozenset(
         "/app/tasks/{task_id}",
         "/app/cases",
         "/app/cases/{code}",
+        "/app/cases/{code}/owned",
         "/app/kpis",
         "/app/activity",
         "/app/search",

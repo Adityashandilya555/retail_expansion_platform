@@ -153,6 +153,7 @@ LABELS: dict[str, str] = {
     "ask": "question",
     "at_stage_end": "when its stage ends",
     "before": "before",
+    "belongs_to": "belongs to the case picked in",
     "block": "block",
     "branches": "branches",
     "brand": "brand",

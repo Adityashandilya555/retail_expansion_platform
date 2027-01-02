@@ -12,7 +12,7 @@ from zm_api.agent import fragments
 from zm_compiler import compile as compile_release
 from zm_schema import migrate
 
-from .test_tools import WATCH, FakeSources, call, held, qsr, stage  # noqa: F401
+from .test_tools import WATCH, FakeSources, call, held, qsr, stage, vendors  # noqa: F401
 
 Doc = dict[str, Any]
 
@@ -601,6 +601,20 @@ def test_an_imported_flow_keeps_its_unique_rules_on_its_renamed_fields(
     assert held.doc["flows"][1]["case_code"]["field"] == rule["fields"][0]
     form = held.doc["forms"][held.doc["flows"][1]["start"]["form"]]
     assert rule["fields"][0] in str(form)
+
+
+def test_an_imported_flow_still_belongs_by_its_renamed_field(
+    vendors: SimpleNamespace,  # noqa: F811
+) -> None:
+    """Issue 728."""
+    vendors.doc["flows"][0]["belongs_to"] = {"field": "vendor"}
+    given = args({"draft": True}, {"flow": "store_launch"}, {"flow": "second"}, "two")
+    done = call(vendors, "import_fragment", given)
+    assert done["ok"], done
+    copy = next(f for f in vendors.doc["flows"] if f["key"] == "second")
+    field = copy["belongs_to"]["field"]
+    form = vendors.doc["forms"][copy["start"]["form"]]
+    assert field in [c["field"] for s in form["sections"] for row in s["rows"] for c in row]
 
 
 def test_a_person_fields_limit_brings_what_it_names_and_follows_the_rename() -> None:

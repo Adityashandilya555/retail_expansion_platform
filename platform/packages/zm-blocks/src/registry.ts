@@ -36,6 +36,8 @@ import kpiStripManifest from "../blocks/kpi_strip/manifest.json";
 import kpiStripManifestV2 from "../blocks/kpi_strip/manifest.v2.json";
 import kpiStripManifestV3 from "../blocks/kpi_strip/manifest.v3.json";
 import kpiStripManifestV4 from "../blocks/kpi_strip/manifest.v4.json";
+import { OwnedCases } from "../blocks/owned_cases/Block";
+import ownedCasesManifest from "../blocks/owned_cases/manifest.json";
 import { StagePipeline } from "../blocks/stage_pipeline/Block";
 import stagePipelineManifest from "../blocks/stage_pipeline/manifest.json";
 import { TaskInbox } from "../blocks/task_inbox/Block";
@@ -126,6 +128,8 @@ export const blocks: BlockRegistry = {
   stage_pipeline: { 1: { manifest: stagePipelineManifest, Block: StagePipeline } },
   flow_map: { 1: { manifest: flowMapManifest, Block: FlowMap } },
   document_checklist: { 1: { manifest: documentChecklistManifest, Block: DocumentChecklist } },
+  // the cases that belong to the open one (issue 728)
+  owned_cases: { 1: { manifest: ownedCasesManifest, Block: OwnedCases } },
   // presentation blocks (S3-40); trend_chart's chart library loads only on a page that places it
   // welcome_hero v2 adds `behind`, `pattern`, `ground` and `start`
   welcome_hero: { 1: { manifest: welcomeHeroManifest, Block: WelcomeHero }, 2: { manifest: welcomeHeroManifestV2, Block: WelcomeHero }, 3: { manifest: welcomeHeroManifestV3, Block: WelcomeHero } },
