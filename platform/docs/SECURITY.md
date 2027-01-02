@@ -171,6 +171,26 @@ The permission names below are from AWS's documentation and haven't been tried o
 - **A database restored in Supabase to an earlier moment:** the worker sees it within a minute and stops the daily cleanup for that client, since every file uploaded after that moment has no record any more. Bring back what is missing, delete again the cases in `deleted-cases` that came back, then press **Everything is back: allow the cleanup** above the clients.
 - **A dump:** `zm-worker open-copy <slug> --day YYYY-MM-DD --private-key private.pem --out client.dump` (`--platform` for ours, `--id` for a client that is gone).
 
+### A client on a restored project: HUMAN
+For a database that has to go back to an earlier moment, or a project that is gone. The client is closed from step 1 to step 7.
+1. **Pause the client** in the console, and wait until every case is held.
+2. **Restore.** Choose one:
+   - *In place:* Dashboard → project → Database → Backups → Point in time. The reference stays the same.
+   - *Into a new project,* when Supabase offers it. Its name must start with our prefix (`zm-`).
+   - *From our own dump,* when the project or its backups are gone: create an empty project in the same region, with a name that starts with our prefix. On your own computer run `open-copy`, then `zm-worker load-copy client.dump --dsn <the new project's session pooler address, as postgres>`. Delete the opened dump.
+3. **On the worker** (`railway ssh`): `zm-worker restore-client <slug> --ref <the project's reference>`. It sets new database passwords, turns the Data API off, makes the bucket, starts the engine on the restored database and proves that it answers, and only then changes the client list. Last it puts the files back from the copy.
+   - If it stops, the client stays closed on its old project and the console shows it as Suspended. Solve what it says and run it again. With the old project's reference it goes back to that one.
+4. If it says **ATTENTION**, don't resume: the engine's tables and ours are of two moments. Use another restore point or dump.
+5. **Look at what the restored moment doesn't know:**
+   - people who left or changed roles since: take their access away again;
+   - cases deleted for good since: delete them again. The list is `deleted-cases/<id>` in the bucket, closed like a dump;
+   - what people did since then is lost. Tell the client from which moment they go on.
+6. **Resume** in the console. Then, above the clients, allow the cleanup once nothing is missing.
+7. **Connector calls** that were open at that moment stand as stopped steps. For each, look in the other system whether it arrived, then try it again or settle it.
+8. Delete the old project by hand once the client has worked on the new one for a week. Its backups go with it.
+
+What isn't sent again: mail that waited at that moment, and invites. What can be: a reminder or an overdue mail, when its deadline passed between the restored moment and the pause and the case is still open. Everybody signs in again.
+
 ### Monthly check: HUMAN
 Open one dump, then `zm-worker check-copy client.dump --counts client.json --dsn <an empty database of the same Postgres version>`. It restores the dump and compares the rows. Delete the database and both files afterwards.
 

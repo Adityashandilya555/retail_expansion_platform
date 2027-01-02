@@ -15,6 +15,10 @@ RECONCILE_EVERY = 60.0  # seconds between reconciler passes (#26)
 RELAY_EVERY = 3600.0  # seconds between warehouse relay passes (#50)
 RELAY_FULL_EVERY = 24  # every 24th pass (and the first) reads every row, not only the changed
 SCHEDULE_EVERY = 3600.0  # seconds between date rule and schedule passes (issue 246)
+COPY_COMMANDS = (
+    "copy-key", "copy-now", "restore-files", "open-copy", "check-copy", "load-copy",
+    "restore-client",
+)  # fmt: skip
 COPIES_EVERY = 3600.0  # seconds between looks for clients due a copy (issue 701)
 OWNER_MAIL_EVERY = 60.0  # seconds between passes of mail to our own people (issue 727)
 EXTERNAL_EVERY = 5.0  # seconds between external task passes (#223)
@@ -484,7 +488,7 @@ def main(argv: list[str] | None = None) -> None:
 
         storage_cleanup.main(args[1:])
         return
-    if args[:1] and args[0] in ("copy-key", "copy-now", "restore-files", "open-copy", "check-copy"):
+    if args[:1] and args[0] in COPY_COMMANDS:
         from zm_worker.copies import commands  # issue 701
 
         commands.main(args[0], args[1:])

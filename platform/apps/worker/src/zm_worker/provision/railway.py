@@ -256,6 +256,34 @@ def engine_tls(ctx: Context) -> bool:
         return False
     ctx.seal(deploy_pending=True)
     set_variables(ctx, wanted)
+    _deploy_and_wait(ctx, service)
+    operaton_health(ctx)
+    ctx.seal(deploy_pending=False)  # last: a check that failed is made again by the next run
+    return True
+
+
+def engine_moved(ctx: Context) -> None:
+    """The client's engine on the database of `ctx.secrets`, another than before (issue 701). Its
+    new deployment must come up: until it has, the old one answers, on the old database."""
+    _, env, auth = _railway(ctx.settings)
+    service = _find(ctx.http, auth, env, _service_name(ctx))
+    if service is None:
+        raise RuntimeError(f"{_service_name(ctx)} isn't in this Railway environment")
+    set_variables(
+        ctx,
+        {
+            **database_variables(ctx.secrets),
+            "DB_USERNAME": f"zm_engine.{ctx.secrets['supabase_ref']}",
+            "DB_PASSWORD": ctx.secrets["zm_engine_password"],
+        },
+    )
+    _deploy_and_wait(ctx, service)
+    operaton_health(ctx)
+    ctx.register(railway_service_id=service)
+
+
+def _deploy_and_wait(ctx: Context, service: str) -> None:
+    _, env, auth = _railway(ctx.settings)
     deployed = gql(ctx.http, auth, DEPLOY, s=service, e=env)["serviceInstanceDeployV2"]
     deadline = ctx.clock() + STARTUP_TIMEOUT
     while True:
@@ -272,9 +300,6 @@ def engine_tls(ctx: Context) -> bool:
                 f"\n{_log_tail(ctx)}"
             )
         ctx.sleep(POLL_SECONDS)
-    operaton_health(ctx)
-    ctx.seal(deploy_pending=False)  # last: a check that failed is made again by the next run
-    return True
 
 
 def _log_tail(ctx: Context) -> str:

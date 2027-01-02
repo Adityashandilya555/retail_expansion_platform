@@ -5,6 +5,8 @@ the private key from the password manager in a file: it never goes to the worker
 - `copy-now <slug>`: this client's copy, now and whole.
 - `restore-files <slug> [--key KEY …] [--check]`: puts back what Storage lost.
 - `open-copy <slug | --platform> --day YYYY-MM-DD --private-key FILE --out FILE`: a dump, opened.
+- `load-copy FILE --dsn URL`: an opened dump into a new Supabase project.
+- `restore-client <slug> --ref REF`: a paused client goes on with that project; on the worker.
 - `check-copy FILE --counts FILE --dsn URL`: restores it into an empty database and counts."""
 
 import argparse
@@ -118,10 +120,9 @@ def check_copy(dump: Path, counts: Path, dsn: str) -> list[str]:
         if found and found[0]:
             sys.exit("that database isn't empty: give a new one, which is thrown away after")
     env = {"PATH": os.environ.get("PATH", ""), **nightly.pg_env(dsn)}
-    done = subprocess.run(  # noqa: S603
-        ["pg_restore", "--no-owner", "--no-privileges", "--dbname", env["PGDATABASE"], str(dump)],  # noqa: S607
-        env=env, check=False,
-    )  # fmt: skip
+    args = ["pg_restore", "--no-owner", "--no-privileges", "--dbname", env["PGDATABASE"]]
+    with dump.open("rb") as file:
+        done = subprocess.run(args, stdin=file, env=env, check=False)  # noqa: S603
     wrong = [] if done.returncode == 0 else [f"pg_restore ended with {done.returncode}"]
     with psycopg.connect(dsn) as conn:
         for table, n in json.loads(counts.read_text())["rows"].items():
@@ -136,6 +137,65 @@ def check_copy(dump: Path, counts: Path, dsn: str) -> list[str]:
             if row is None or row[0] != n:
                 wrong.append(f"{table}: {row[0] if row else 0} rows, and the copy was made of {n}")
     return wrong
+
+
+def load_copy(dump: Path, dsn: str, passwords: dict[str, str] | None = None) -> None:
+    """A client's opened dump into a new, empty Supabase project. Our migrations first, for what a
+    dump of two schemas lacks (the roles and extensions); then the two schemas as they were in the
+    dump; then the migrations made since. `restore-client` gives the roles their real passwords."""
+    from zm_worker import vault_migrate
+    from zm_worker.dsn import libpq
+    from zm_worker.provision.runner import password
+
+    given = passwords or {role: password() for role in vault_migrate.ROLES}
+    with psycopg.connect(libpq(dsn), autocommit=True) as conn:
+        found = conn.execute("select to_regclass('app.releases') is not null").fetchone()
+        if found and found[0]:
+            row = conn.execute("select count(*) from app.releases").fetchone()
+            if row and row[0]:
+                sys.exit("there is a client in that database already: give a new project")
+    vault_migrate.apply(dsn, given)
+    with psycopg.connect(libpq(dsn), autocommit=True) as conn:
+        conn.execute("drop schema app, operaton cascade")
+    env = {"PATH": os.environ.get("PATH", ""), **nightly.pg_env(libpq(dsn))}
+    args = ["pg_restore", "--exit-on-error", "--single-transaction", "--dbname", env["PGDATABASE"]]
+    with dump.open("rb") as file:
+        done = subprocess.run(args, stdin=file, env=env, check=False)  # noqa: S603
+    if done.returncode:
+        sys.exit("pg_restore stopped, and changed nothing: run this again once that is solved")
+    vault_migrate.apply(dsn, given)
+
+
+def restore_client(slug: str, ref: str) -> None:
+    from zm_worker import provision
+    from zm_worker.dsn import libpq
+    from zm_worker.provision.restore import CantRestore, restore
+    from zm_worker.provision.runner import Settings
+
+    settings = Settings.from_env()
+    if settings is None:
+        sys.exit("set SUPABASE_ACCESS_TOKEN, SUPABASE_ORG_ID and SUPABASE_PROJECT_PREFIX")
+    with (
+        psycopg.connect(libpq(os.environ["PLATFORM_DATABASE_URL"]), autocommit=True) as conn,
+        provision._mgmt(settings) as mgmt,
+        httpx.Client(timeout=30) as http,
+    ):
+        try:
+            done = restore(conn, settings, mgmt, http, slug, ref)
+        except CantRestore as e:
+            sys.exit(str(e))
+    print(f"{slug} is on project {ref}, and still paused. {done.cases} open cases.")
+    if done.missing:
+        print(f"ATTENTION: {done.missing} of them have no process in the engine: don't resume.")
+    print(f"{done.mails} waiting mails won't be sent, {done.calls} connector calls wait for a try.")
+    if nightly.missing():
+        print("No copies are set up here: the files have to come from elsewhere.")
+        return
+    back, left = asyncio.run(restore_files(slug, [], False))
+    print(f"{back} files are back from the copy.")
+    if left:
+        print("These are not:", *left, sep="\n")
+    print("Next: docs/SECURITY.md, A client on a restored project, from step 5.")
 
 
 def main(command: str, argv: list[str]) -> None:
@@ -180,7 +240,20 @@ def main(command: str, argv: list[str]) -> None:
             sys.exit(str(e))
         print(f"{args.out} and {args.out.with_suffix('.json')}: delete both once you are done.")
         return
+    if command == "load-copy":
+        parser.add_argument("dump", type=Path, help="opened with open-copy")
+        parser.add_argument("--dsn", required=True, help="the new project's, as postgres")
+        args = parser.parse_args(argv)
+        load_copy(args.dump, args.dsn)
+        print("Loaded. Next: restore-client, on the worker.")
+        return
     parser.add_argument("slug")
+    if command == "restore-client":
+        parser.add_argument("--ref", required=True, help="the restored project's reference")
+        args = parser.parse_args(argv)
+        _need(parser, *registry_env)
+        restore_client(args.slug, args.ref)
+        return
     if command == "restore-files":
         parser.add_argument("--key", action="append", default=[], help="only this file, repeatable")
         parser.add_argument("--check", action="store_true", help="say what is missing, do nothing")
