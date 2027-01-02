@@ -170,7 +170,8 @@ class TestOnTheDatabase:
         phone, asha, _ = set_up(on, "asha")
         ben_phone, _, _ = set_up(on, "ben")
         old = on.sign_in("ben").json()["ticket"]
-        url = on.do(asha, "ben", "link").json()["url"]
+        assert on.do(asha, "ben", "link").status_code == 403
+        url = on.do({**asha, "X-Owner-Code": phone.code()}, "ben", "link").json()["url"]
         taken = on.take(url)
         assert taken.json()["step"] == "code" and "zm_owner_refresh" not in on.api.cookies
         assert give(on, old, ben_phone.code()).status_code == 401  # for the password he had
