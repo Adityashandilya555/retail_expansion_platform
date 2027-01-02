@@ -1,0 +1,129 @@
+"""The card of a guided setup (issue 689): where it stands, from the saved draft alone.
+
+A chat may be forgotten at any moment, so every reply starts from this: the client, the round, what
+is agreed, what was said and isn't agreed yet, in the owner's words, what is left for later and what
+to ask now. It has a size (`SIZE`), for it is given again and again. What goes first when it grows:
+the answers of finished rounds (each round then has one line), what is left for later, and the
+defaults and then the last of the questions, which `session.ask` has whole. The owner's words that
+nobody agreed to yet are never cut: they are in no other place."""
+
+from collections.abc import Iterator, Mapping, Sequence
+from typing import Any
+
+from zm_schema.session import PARTS, Question, Session, items_of, part_of, session
+
+SIZE = 6000
+LINE = 160
+"""A settled answer's characters in the card; the brief has it whole (`get_brief`)."""
+SAID = (
+    "Said, not agreed yet (the owner's words: read them back, and build nothing of them before"
+    " a yes):"
+)
+AGREED = {"answered": "", "default": " (the default)", "not_needed": " (doesn't apply)"}
+
+
+def card(doc: Mapping[str, Any], client: str) -> str | None:
+    """The card of `doc`; None when nobody guides its setup and nothing in its brief is open."""
+    found = session(doc)
+    items = items_of(doc)
+    noted = [i for i in items.values() if is_open(i) and _words(i)]
+    own = _own(found, items)
+    if not found.guided and not noted and not own:
+        return None
+    asks = [*found.ask, *own]
+    for shorter in range(4):
+        text = "\n".join(_lines(client, found, items, noted, asks, shorter))
+        if len(text) <= SIZE:
+            return text
+    return _fitted(client, found, items, noted, asks)
+
+
+def is_open(item: Mapping[str, Any]) -> bool:
+    return item.get("state", "open") == "open"
+
+
+def _own(found: Session, items: Mapping[str, Mapping[str, Any]]) -> list[Question]:
+    """The open questions of the assistant's own: those of the open part, or all once none is."""
+    asked = {q.id for q in found.ask}
+    return [
+        Question(k, part_of(i) or "", str(i.get("ask") or k), "", said=_words(i))
+        for k, i in items.items()
+        if is_open(i) and k not in asked and (found.part is None or part_of(i) == found.part)
+    ]
+
+
+def _words(item: Mapping[str, Any]) -> str:
+    return " ".join(str(item.get("answer") or "").split())
+
+
+def _short(text: str, size: int = LINE) -> str:
+    return text if len(text) <= size else f"{text[: size - 1].rstrip()}…"
+
+
+def _lines(
+    client: str,
+    found: Session,
+    items: Mapping[str, Mapping[str, Any]],
+    noted: Sequence[Mapping[str, Any]],
+    asks: Sequence[Question],
+    shorter: int,
+    shown: int | None = None,
+) -> Iterator[str]:
+    """`shorter`: 1, a finished round in one line; 2, what is for later too; 3, no defaults.
+    `shown`: so many of the questions, when they don't all fit."""
+    done = [p for p, settled in found.settled.items() if settled]
+    yield f"Client: {client}"
+    if found.part is None:
+        yield "Setup: every round is settled. Work on `phase`."
+    else:
+        at = list(found.settled).index(found.part) + 1
+        where = f"round {at} of {len(found.settled)}, {PARTS[found.part]}"
+        yield f"Setup: {where}. {len(done)} settled."
+    agreed = {
+        p: [i for i in items.values() if part_of(i) == p and i.get("state") in AGREED]
+        for p in PARTS
+    }
+    if any(agreed.values()):
+        yield "Agreed (never ask again):"
+        for part, mine in agreed.items():
+            if mine and shorter and part in done:
+                yield f"- {PARTS[part]}: {len(mine)} answers, in `get_brief`"
+            elif mine:
+                yield f"- {PARTS[part]}:"
+                for i in mine:
+                    yield f"  - {i['id']}: {_short(_words(i) or 'nothing')}{AGREED[i['state']]}"
+    if noted:
+        yield SAID
+        for i in noted:
+            part = PARTS.get(part_of(i) or "", "")
+            yield f'- {i["id"]}{f" ({part})" if part else ""}: "{_words(i)}"'
+    later = [i for i in items.values() if i.get("state") == "later"]
+    if later and shorter > 1:
+        yield f"For later: {len(later)} items, in `get_brief`"
+    elif later:
+        yield "For later:"
+        yield from (f"- {i['id']}: {_short(_words(i) or str(i.get('ask') or ''))}" for i in later)
+    if asks:
+        yield "Ask now:"
+        for q in asks[:shown]:
+            heard = " (they said something: ask only for what is missing)" if q.said else ""
+            default = f" Default: {q.default}" if q.default and shorter < 3 else ""
+            yield f"- {q.id}: {q.ask}{heard}{default}"
+        if shown is not None and shown < len(asks):
+            yield f"- and {len(asks) - shown} more, in `session.ask`"
+
+
+def _fitted(
+    client: str,
+    found: Session,
+    items: Mapping[str, Mapping[str, Any]],
+    noted: Sequence[Mapping[str, Any]],
+    asks: Sequence[Question],
+) -> str:
+    """As many questions as fit, one at least: a flow has one for each of its steps."""
+    text = ""
+    for shown in range(len(asks), 0, -1):
+        text = "\n".join(_lines(client, found, items, noted, asks, 3, shown))
+        if len(text) <= SIZE:
+            break
+    return text

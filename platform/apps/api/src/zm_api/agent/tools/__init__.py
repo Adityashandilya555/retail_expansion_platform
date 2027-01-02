@@ -97,6 +97,7 @@ from zm_schema.blocks import (
     tasks_in,
     waiting_steps,
 )
+from zm_schema.card import card
 from zm_schema.conditions import (
     FieldLeaf,
     evaluate,
@@ -144,7 +145,7 @@ from zm_schema.models import (
     after_words,
 )
 from zm_schema.semantics import reserved_names
-from zm_schema.session import object_unsettled, session
+from zm_schema.session import PARTS, object_unsettled, session
 from zm_schema.versioning import dated_slas, upgrade
 
 log = logging.getLogger("zm_api.agent.tools")
@@ -1176,11 +1177,12 @@ class BriefItemIn(_Args):
     ask: str
     """The question, as you asked it."""
     state: Literal["open", "answered", "default", "not_needed", "later"]
-    """`open` until the owner answers (`answered`), accepts your default (`default`) or says it
-    doesn't apply (`not_needed`). An open item stops Publish. `later`: wanted, but in a later
-    release, or not something a draft can hold yet; it stops nothing."""
+    """`open` until the owner agreed: to what you read back (`answered`), to your default
+    (`default`) or that it doesn't apply (`not_needed`). An open item stops Publish. `later`:
+    wanted, but in a later release, or not something a draft can hold yet; it stops nothing."""
     answer: str | None = None
-    """The owner's words, or the default they accepted; null while open."""
+    """The owner's words, or the default they accepted. With `open`: what they said so far and
+    nobody agreed to yet, half an answer too; null when nothing was said."""
     refs: list[str] = []
     """Paths in the draft the answer became, e.g. `flows[0].stages[2]`; [] for none yet."""
     people: list[BriefPersonIn] | None
@@ -5571,6 +5573,7 @@ def _open_items(doc: Doc) -> list[Doc]:
     items = brief.get("items") if isinstance(brief, dict) else None
     return [
         {k: i.get(k) for k in ("id", "part", "ask")}
+        | ({"said": i["answer"]} if i.get("answer") else {})
         for i in (items if isinstance(items, list) else [])
         if isinstance(i, dict) and i.get("state", "open") == "open"
     ]
@@ -5591,6 +5594,39 @@ def _session(doc: Doc) -> Doc:
         "session": {**found.as_dict(), "guided": found.guided, "later": later, **note},
         "procedure": procedure.named(),
     }
+
+
+def _next(doc: Doc) -> Doc | None:
+    """What a save leaves to ask next (issue 689); None for a client nobody guides, or when every
+    part is settled."""
+    found = session(doc)
+    if not found.guided or found.part is None or not found.ask:
+        return None
+    return {"part": PARTS[found.part], "left": len(found.ask), "ask": found.ask[0].as_dict()}
+
+
+def _in_short(found: Sequence[checks.Check]) -> list[Doc]:
+    """The gaps by rule, while the brief is still being settled: building comes after."""
+    out: dict[str, Doc] = {}
+    for c in found:
+        one = out.setdefault(
+            c.gap.rule,
+            {"rule": c.gap.rule, "phase": c.phase, "stops": c.stops, "count": 0, "first": ""},
+        )
+        one["count"] += 1
+        one["first"] = one["first"] or c.gap.message
+    return list(out.values())
+
+
+def _brief_changes(doc: Doc, a: BriefItems) -> str:
+    """The words a new answer takes the place of: the change log keeps them, and who did it."""
+    had = {i["id"]: i for i in doc.get("brief", {}).get("items", [])}
+    was = [
+        f"{i.id} was {words[:80]!r}"
+        for i in a.items
+        if (words := str(had.get(i.id, {}).get("answer") or "")) and words != (i.answer or "")
+    ]
+    return "; ".join(was)
 
 
 def _open_part(found: Doc) -> str:
@@ -5628,9 +5664,11 @@ async def next_steps(ctx: ClientContext, _: NoArgs) -> Result:
         )
     if ask:
         summary += f"; ask the owner {len(ask)} open questions in one message"
+    told = card(doc, ctx.client.name) if ctx.working is None else None
     out: Result = {
         "ok": True,
         "summary": summary,
+        **({"card": told} if told else {}),
         "phase": phase,
         "release_phase": before_release,
         "phases": phases(found),
@@ -5642,6 +5680,8 @@ async def next_steps(ctx: ClientContext, _: NoArgs) -> Result:
         out |= _session(doc)
         if out["session"]["part"] and out["session"]["guided"]:
             out["summary"] = f"{_open_part(out['session'])}. Then: {summary}"
+            out["gaps"] = _in_short(found)  # building, and proving, come after the questions
+            return out
         # no run is recorded on a client admin's copy
         # #354: a skeleton script per path not proved yet, to fill in and run
         left = {c.gap.name for c in found if c.gap.rule == "paths_proved"}
@@ -6566,14 +6606,16 @@ TOOLS: dict[str, Tool] = {
     ),
     "set_brief": Tool(
         "Add or replace brief items by id: each question you ask the owner (`part` names what it"
-        " is about), its state and the answer, and the draft paths it became (`refs`). A question"
-        " of next_steps' `session.ask` is recorded under its `id` once it is answered; one of your"
-        " own as `open` when you ask it, and again when answered. An open item stops"
+        " is about), its state and the answer, and the draft paths it became (`refs`). Note what"
+        " the owner says at once, before you reply: under the question's `id` as `open` with their"
+        " words, half an answer and one to a later part too; once they agreed to what you read"
+        " back, save it again as `answered` with what it became. An open item stops"
         " Publish. A new client's flows can't be added before its `central_object` items are"
         " answered; both may be in one batch.",
         BriefItems,
         edit=set_brief,
         summary=lambda a: "Brief: " + ", ".join(f"{i.id} {i.state}" for i in a.items),
+        explain=_brief_changes,
         strict=False,
     ),
     "update_flow": Tool(
@@ -7743,9 +7785,13 @@ async def _call(
         return {"ok": False, "summary": e.detail or "Refused", **found}
     if change is None:  # the draft is still the one the agent read
         return {"ok": True, "summary": "Nothing changed", "draft_sha256": a.draft_sha256}
-    return {
+    done: Result = {
         "ok": True,
         "summary": summary + "".join(dict.fromkeys(notes)),
         "draft_sha256": change.after_sha256,
         "change_id": change.id,
     }
+    if ctx.working is None and name in ("set_brief", "apply_batch"):
+        if then := _next((await _draft(ctx))[0]):
+            done["next"] = then
+    return done

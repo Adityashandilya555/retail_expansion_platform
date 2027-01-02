@@ -3,7 +3,8 @@
 `session(doc)` reads it all from the saved draft, so a session that is refreshed, or started again
 by another assistant, goes on from the first part that isn't settled. A part is settled once each
 of its questions has an answer under its id and none of its items is `open`; it opens when the
-parts before it are settled, and an answer may always be changed.
+parts before it are settled, and an answer may always be changed. An `open` item with an answer was
+said and not agreed (issue 689): its question is asked with those words, also in a part to come.
 
 Two kinds of brief exist. One of the session has the central object's questions by id (the blank
 template ships them as `example`): each part's questions count. An older one, or a template's, has
@@ -16,7 +17,7 @@ does today, so a yes changes nothing."""
 import hashlib
 import re
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from zm_schema.models import (
@@ -55,10 +56,14 @@ class Question:
     """What to offer: a yes settles it."""
     needed: bool = False
     """Compulsory: an answer in words, never `not_needed` or `later`."""
+    said: str = ""
+    """The owner's words on it so far, which nobody agreed to yet (issue 689)."""
 
     def as_dict(self) -> dict[str, Any]:
-        out = {"id": self.id, "part": self.part, "ask": self.ask, "default": self.default}
-        return out | ({"compulsory": True} if self.needed else {})
+        out: dict[str, Any] = {"id": self.id, "part": self.part, "ask": self.ask}
+        out |= {"default": self.default}
+        out |= {"compulsory": True} if self.needed else {}
+        return out | ({"said": self.said} if self.said else {})
 
 
 PARTS: dict[str, str] = {
@@ -233,30 +238,31 @@ class Session:
 
 
 def session(doc: Doc) -> Session:
-    items = _items(doc)
+    items = items_of(doc)
     guided = any(i in items for i in OBJECT)
     settled, ask = {}, None
     for part in PARTS:
         left = [q for q in _questions(doc, items, part) if not _answered(q, items.get(q.id))]
-        own = [i for i in items.values() if _part(i) == part]
+        own = [i for i in items.values() if part_of(i) == part]
         waiting = [i for i in own if i.get("state", "open") == "open"]
         settled[part] = not waiting and (not left if guided else bool(own))
         if not settled[part] and ask is None:
             ask = left
     # asked already: in the words it was asked in
-    said = {k: str(i["ask"]) for k, i in items.items() if i.get("state") == "open" and i.get("ask")}
-    return Session(
-        settled,
-        tuple(Question(q.id, q.part, said.get(q.id, q.ask), q.default, q.needed)
-              for q in ask or ()),
-        guided,
-    )  # fmt: skip
+    opened = {k: i for k, i in items.items() if i.get("state") == "open"}
+    return Session(settled, tuple(_heard(q, opened.get(q.id, {})) for q in ask or ()), guided)
+
+
+def _heard(q: Question, item: Mapping[str, Any]) -> Question:
+    """`q` in the words it was asked in, with what the owner said to it."""
+    said = str(item.get("answer") or "").strip()
+    return replace(q, ask=str(item.get("ask") or q.ask), said=said)
 
 
 def object_unsettled(doc: Doc) -> list[str]:
     """The central object's questions the brief holds and nobody has answered. A brief without
     them (a template's, one from before the session) has none."""
-    items = _items(doc)
+    items = items_of(doc)
     return [
         q.id
         for q in QUESTIONS
@@ -264,7 +270,7 @@ def object_unsettled(doc: Doc) -> list[str]:
     ]
 
 
-def _items(doc: Doc) -> dict[str, Mapping[str, Any]]:
+def items_of(doc: Doc) -> dict[str, Mapping[str, Any]]:
     brief = doc.get("brief")
     items = brief.get("items") if isinstance(brief, Mapping) else None
     return {
@@ -274,7 +280,7 @@ def _items(doc: Doc) -> dict[str, Mapping[str, Any]]:
     }
 
 
-def _part(item: Mapping[str, Any]) -> str | None:
+def part_of(item: Mapping[str, Any]) -> str | None:
     part = item.get("part")
     return OLDER.get(part, part) if isinstance(part, str) else None
 

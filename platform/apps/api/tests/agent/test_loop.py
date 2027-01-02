@@ -246,7 +246,7 @@ def chats(held: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> dict[uuid.U
     claims (the vault's advisory locks) as a set; `held.ctx` gets a client."""
     found: dict[uuid.UUID, Doc] = {}
     busy: set[uuid.UUID] = set()
-    held.ctx.client = SimpleNamespace(slug="pilot-local")
+    held.ctx.client = SimpleNamespace(slug="pilot-local", name="Pilot")
 
     @asynccontextmanager
     async def claimed(_ctx: Any, cid: uuid.UUID) -> AsyncIterator[None]:
@@ -293,7 +293,7 @@ def chats(held: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> dict[uuid.U
         assert client == held.ctx.client.id  # read for the conversation's client only
         return held.statuses.get(str(cr), "in_review")
 
-    held.ctx.client = SimpleNamespace(slug="pilot-local", id=uuid.uuid4())
+    held.ctx.client = SimpleNamespace(slug="pilot-local", name="Pilot", id=uuid.uuid4())
     held.statuses = {}  # a change request's status in the control plane, by id (in_review)
     monkeypatch.setattr(loop, "_status", status)
 

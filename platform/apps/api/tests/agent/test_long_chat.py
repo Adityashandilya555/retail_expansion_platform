@@ -2,6 +2,7 @@
 against a pretend model that reports the usage a request of that size has. test_loop's fake gives
 the same small usage for any request, so it can't notice a chat that no longer fits."""
 
+import copy
 import hashlib
 import json
 import uuid
@@ -13,6 +14,7 @@ import pytest
 
 from zm_api import settings, uniques
 from zm_api.agent import loop
+from zm_api.templates import load_templates
 
 from .test_loop import (  # noqa: F401 (chats: the conversation store fixture)
     Fake,
@@ -143,6 +145,76 @@ def test_a_setup_of_60_messages_reaches_the_end_with_the_default_settings(
     notes = [m["content"] for m in model.requests[-1]["messages"] if m["role"] == "system"]
     assert sum("earlier_turns" in n for n in notes) == 1
     assert max(loop._prompt(r["usage"]) for r in chats[cid]["rows"] if r.get("usage")) < 200_000
+
+
+HALF = "CFO above 10 lakh, for Mumbai not sure"
+
+
+def guided(client: SimpleNamespace) -> None:
+    """A new client's draft, which the guided setup starts from."""
+    client.doc = copy.deepcopy(next(t.workflow for t in load_templates() if t.key == "blank"))
+    client.ctx.client.name, client.ctx.client.stage = "Example Retail", "rehearsal"
+
+
+def states(model: Model) -> list[str]:
+    """The system message of each of the owner's messages, as the last call sent them."""
+    return [m["content"] for m in model.requests[-1]["messages"] if m["role"] == "system"]
+
+
+def test_each_message_of_a_setup_comes_with_its_card(
+    client: SimpleNamespace,
+    chats: dict[uuid.UUID, Doc],  # noqa: F811
+) -> None:
+    """Issue 689: from the draft, so it holds what another chat or another owner saved."""
+    guided(client)
+    model, cid = Model(), new(chats, "configure")
+    run(model, client, cid, "Hello")
+    assert "Client: Example Retail\nSetup: round 1 of 8, Central object" in states(model)[-1]
+    noted = {"id": "approvals_when", "part": "approvals", "ask": "When?", "state": "open"}
+    client.doc["brief"]["items"].append({**noted, "answer": HALF})  # said in another chat
+    run(model, client, cid, "Go on")
+    assert HALF in states(model)[-1]
+
+    other = new(chats, "configure")  # the browser was closed: a new chat has those words too
+    fresh = Model()
+    run(fresh, client, other, "Hi")
+    assert HALF in states(fresh)[0]
+    edit = new(chats, "edit")  # a named change is no setup
+    run(other_model := Model(), client, edit, "Rename a field")
+    assert "card" not in states(other_model)[0]
+
+
+def test_a_card_that_didnt_change_isnt_sent_again(client: SimpleNamespace) -> None:
+    guided(client)
+
+    def said(rows: list[Doc]) -> str:
+        return loop._state(client.doc, "s", rows, "configure", client="Example Retail")["content"]
+
+    first = said([])
+    assert loop.CARD in first and loop.SAME_CARD not in first
+    rows = [{"role": "user", "content": [text("Hi")]}, {"role": "system", "content": first}]
+    assert loop.SAME_CARD in said(rows) and loop.CARD not in said(rows)
+    client.doc["brief"]["items"][0].update(state="answered", answer="A store")
+    assert loop.CARD in said(rows)
+    # the turn that had it was left out of what is sent: it comes whole again
+    client.doc["brief"]["items"][0].update(state="example")
+    later = loop._state(client.doc, "s", rows, "configure", since=2, client="Example Retail")
+    assert loop.CARD in later["content"]
+
+
+def test_a_guided_setup_of_60_messages_reaches_the_end_with_its_cards(
+    client: SimpleNamespace,
+    chats: dict[uuid.UUID, Doc],  # noqa: F811
+) -> None:
+    guided(client)
+    model, cid = Model(), new(chats, "configure")
+    for n in range(60):
+        events = run(model, client, cid, f"Answer {n}: Legal does it, the CFO approves.")
+        assert [d for name, d in events if name == "error"] == [], f"message {n}"
+    budget = events[-1][1]["budget"]
+    assert budget["used"] < 0.8 * budget["limit"]
+    assert max(loop._prompt(r["usage"]) for r in chats[cid]["rows"] if r.get("usage")) < 200_000
+    assert all(len(x) < 8_000 for x in states(model))
 
 
 def test_a_call_sends_at_most_40000_tokens_before_the_owners_words() -> None:

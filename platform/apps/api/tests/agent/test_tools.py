@@ -1747,7 +1747,7 @@ def held(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     state.ctx = SimpleNamespace(
         working=None,
         db=FakeDb(),
-        client=SimpleNamespace(slug="held", stage="live"),
+        client=SimpleNamespace(slug="held", name="Held", stage="live"),
         sources=None,
         operaton=SimpleNamespace(count_instances=count_instances, all_tasks=all_tasks),
     )
@@ -6821,6 +6821,39 @@ def test_an_open_brief_item_stops_publish_and_an_answered_one_doesnt(held: Simpl
 
 
 # --- #353: phases -----------------------------------------------------------------------------
+
+
+def test_half_an_answer_is_noted_and_the_next_call_has_it(held: SimpleNamespace) -> None:
+    """Issue 689: closing the browser lost it, and a new chat asked as if nothing was said."""
+    held.doc = blank()
+    held.ctx.client.name = "Example Retail"
+    half = "Stores, and the code I'm not sure"
+    noted = {
+        "id": "central_name", "part": "central_object", "ask": "What is one case?",
+        "state": "open", "answer": half, "refs": [], "people": None,
+    }  # fmt: skip
+    saved = call(held, "set_brief", sent("set_brief", {"items": [noted]}))
+    assert saved["ok"], saved
+    assert saved["next"]["part"] == "Central object" and saved["next"]["left"] == 3
+    assert saved["next"]["ask"]["id"] == "central_name" and saved["next"]["ask"]["said"] == half
+
+    steps = call(held, "next_steps", {})  # as a new chat would
+    assert list(steps)[2] == "card" and "Client: Example Retail" in steps["card"]
+    assert half in steps["card"]
+    assert [q["said"] for q in steps["session"]["ask"] if "said" in q] == [half]
+    assert steps["ask"][0]["said"] == half
+    assert "scripts" not in steps  # proving comes later, and building: the gaps are counted
+    assert all(set(g) == {"rule", "phase", "stops", "count", "first"} for g in steps["gaps"])
+
+    agreed = {**noted, "state": "answered", "answer": "Stores, coded ST-0001"}
+    done = call(held, "set_brief", sent("set_brief", {"items": [agreed]}))
+    assert f"central_name was {half!r}" in done["summary"]  # the change log keeps the words
+    assert done["next"]["ask"]["id"] == "central_start" and "said" not in done["next"]["ask"]
+
+
+def test_an_edit_outside_a_guided_setup_names_no_next_question(held: SimpleNamespace) -> None:
+    result = call(held, "set_brief", sent("set_brief", ARGS["set_brief"]))
+    assert result["ok"] and "next" not in result
 
 
 def test_next_steps_on_a_blank_draft_with_open_brief_items_is_phase_1_asking_them(
