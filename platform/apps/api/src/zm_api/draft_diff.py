@@ -127,6 +127,7 @@ IGNORED = {
     (m.WorkflowV1, "schema_version"),  # the platform's, not the draft's
     (m.FieldDef, "since"),  # publish stamps both (S2-25)
     (m.FieldDef, "required_from_version"),
+    (m.BriefItem, "process"),  # a digest of the process a told case is about, for no eyes
     (m.FlowControls, "delete"),  # told in full, a new flow's too: `_deletes`
 }
 
