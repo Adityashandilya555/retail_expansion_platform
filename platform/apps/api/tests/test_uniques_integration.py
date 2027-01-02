@@ -22,7 +22,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import text
 
 from zm_api import corrections, hooks, locks, reassign, tasks, uniques
-from zm_api.context import ClientContext
+from zm_api.context import VAULT_POOL, ClientContext
 from zm_api.errors import Conflict, UnprocessableContent
 from zm_api.main import create_app
 from zm_api.operaton import OperatonClient, OperatonError
@@ -320,9 +320,9 @@ def test_two_starts_at_once_make_one_case(world: World, keyed: bool) -> None:
 def test_a_start_holds_one_connection_and_one_that_waits_none(
     world: World, monkeypatch: pytest.MonkeyPatch, same: bool
 ) -> None:
-    """#749: the client's five are everyone's. Four starts wait for Operaton (`same`: one does, and
-    five more wait for its CA code): whoever opens a page meanwhile gets a connection at once."""
-    real, going = OperatonClient.start, 1 if same else 4
+    """#749: the client's five are everyone's. Five starts at once all get to Operaton; while one is
+    there and five more wait for its CA code (`same`), whoever opens a page gets a connection."""
+    real, going = OperatonClient.start, 1 if same else VAULT_POOL
 
     async def work(ctx: ClientContext, _: Stack) -> list[Any]:
         arrived, answer = asyncio.Semaphore(0), asyncio.Event()
@@ -346,8 +346,8 @@ def test_a_start_holds_one_connection_and_one_that_waits_none(
                 if same:
                     starts += [group.create_task(_caught(start(n))) for n in range(1, 6)]
                     await asyncio.sleep(0.5)
-                async with ctx.db.connect() as conn:
-                    await conn.execute(text("select 1"))
+                    async with ctx.db.connect() as conn:
+                        await conn.execute(text("select 1"))
             answer.set()
         return [t.result() for t in starts]
 
