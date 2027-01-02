@@ -220,12 +220,12 @@ function TaskList({ props, ui }: BlockProps) {
     if (tasks.isError) return <Failed message="Couldn't load your tasks." onRetry={() => void tasks.refetch()} />;
     if (rows.length === 0)
       return (
-        <Stack align="center" gap="xs" py="lg">
-          {!nothing && <CaughtUp />}
+        <Group gap="xs" wrap="nowrap">
+          {!nothing && <CaughtUp height={28} />}
           <Text c={nothing ? "dimmed" : undefined} fw={nothing ? undefined : 600}>
             {nothing ?? "You're all caught up"}
           </Text>
-        </Stack>
+        </Group>
       );
     return (grouped ? [...byCase] : [["", rows] as const]).map(([code, items]) => (
       <Paper withBorder key={code} style={{ overflow: "hidden" }}>

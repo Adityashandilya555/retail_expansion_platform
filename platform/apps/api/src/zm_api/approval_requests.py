@@ -14,6 +14,7 @@ Who may not decide: whoever did the work or decided another step of it, as for a
 (`tasks._kept`), whoever filled in a missing detail of it, and whoever approved it already.
 """
 
+import hashlib
 import json
 import logging
 from collections import Counter
@@ -300,6 +301,12 @@ async def standing(ctx: ClientContext, found: Found, case: tasks.Case, user: UUI
     return Standing(left, f"{barred.WHY}. {barred.ASK_ADMIN}")
 
 
+def _entries(runs: list[dict[str, Any]]) -> int:
+    """The entries asked about and the answers each was done with, as one number."""
+    of = json.dumps(sorted([str(r["submission"]), str(r["item"])] for r in runs))
+    return int(hashlib.sha256(of.encode()).hexdigest()[:12], 16)  # exact in a browser's number
+
+
 def _asked_at(row: Row[Any]) -> str:
     """When it was last opened for an answer, as an engine's task has it: one of several approvers
     deciding leaves it open, and doesn't count."""
@@ -354,6 +361,7 @@ async def _view(ctx: ClientContext, found: Found, user_id: UUID) -> tuple[tasks.
         may.why_not,
         tuple(rules_for(active.workflow, case.flow)) if active is not None else (),
         own_work=may.with_reason,
+        entries=_entries(found.row.runs),
     )
     return view, may
 
@@ -379,23 +387,43 @@ def _refuse_ended(row: Row[Any]) -> None:
 async def _repeated(
     conn: AsyncConnection, user_id: UUID, task_id: str, key: str
 ) -> tasks.Submission | None:
+    """What was answered before with `key`, whatever became of the request since."""
     prior = await tasks._submission(conn, "idempotency_key = :v", key)
     if prior is not None and (
         prior.submitted_by != user_id or not prior.operaton_task_id.startswith(f"{task_id}:")
     ):
         raise Conflict("This Idempotency-Key was used for another submission")
-    return prior
+    if prior is not None:
+        return prior
+    refused = await conn.execute(
+        text(
+            "select a.id, a.case_id, a.step, a.release_version, x ->> 'text' as said"
+            " from app.missing_approvals a cross join jsonb_array_elements(a.log) x"
+            " where a.id::text = :id and x ->> 'key' = :key and x ->> 'by' = :me"
+        ),
+        {"id": task_id.removeprefix(PREFIX), "key": key, "me": str(user_id)},
+    )
+    if (r := refused.first()) is None:
+        return None
+    return _refusal(r, r.step, r.release_version, user_id, task_id, r.said, key)
 
 
-def _refusal(found: Found, user_id: UUID, task_id: str, comment: str | None, key: str) -> Any:
+def _refusal(
+    request: Row[Any],
+    step: str,
+    version: int,
+    user_id: UUID,
+    task_id: str,
+    comment: str | None,
+    key: str,
+) -> tasks.Submission:
     """What a refusal answers with: it is kept on the request, and is no approval of the step."""
-    r = found.row
     return tasks.Submission(
-        r.id,
-        r.case_id,
+        request.id,
+        request.case_id,
         task_id,
-        found.step,
-        found.release.version,
+        step,
+        version,
         {},
         REFUSE,
         comment,
@@ -430,6 +458,7 @@ async def submit(
     clash_reason: str | None,
     idempotency_key: str,
     seen: Mapping[str, int] | None,
+    watched: Mapping[str, int | None] | None,
     replace_reason: str | None,
 ) -> tasks.Submission:
     """`tasks.submit` for a request: 404 as `open_task`, 409 once someone decided it, 403 for
@@ -449,9 +478,6 @@ async def submit(
             if (prior := await _repeated(conn, user_id, task_id, idempotency_key)) is not None:
                 return prior  # sent twice at once: the other had the lock first
             found = await _one(conn, request)
-        last = found.row.log[-1]
-        if found.row.status == "refused" and last.get("by") == str(user_id) and outcome == REFUSE:
-            return _refusal(found, user_id, task_id, last.get("text"), idempotency_key)
         _refuse_ended(found.row)
         view, may = await _view(within, found, user_id)
         if view.item.on_hold:
@@ -465,8 +491,13 @@ async def submit(
         if outcome == REFUSE:
             async with within.db.begin() as conn:
                 row = await _still_open(conn, found)
-                await missing_approvals._put(conn, row, "refused", by=user_id, said=comment or "")
-            sub = _refusal(found, user_id, task_id, comment, idempotency_key)
+                if watched is not None:
+                    await tasks.refuse_if_outdated(conn, view, watched)
+                await missing_approvals._put(
+                    conn, row, "refused", by=user_id, said=comment or "", key=idempotency_key
+                )
+            version = found.release.version
+            sub = _refusal(row, found.step, version, user_id, task_id, comment, idempotency_key)
         else:
             sub = await _approve(
                 within,
@@ -480,6 +511,7 @@ async def submit(
                 clash_reason,
                 idempotency_key,
                 seen,
+                watched,
                 replace_reason,
             )
     await missing_approvals.after(ctx, view.case)
@@ -498,6 +530,7 @@ async def _approve(
     clash_reason: str | None,
     key: str,
     seen: Mapping[str, int] | None,
+    watched: Mapping[str, int | None] | None,
     replace_reason: str | None,
 ) -> tasks.Submission:
     """Within the case's lock: what may refuse it, then the engine, then the record of it."""
@@ -516,6 +549,8 @@ async def _approve(
         async with ctx.db.begin() as conn:
             await _still_open(conn, found)
             replaced = await overwrite_reviews.check(conn, view, values, seen, replace_reason)
+            if watched is not None:
+                await tasks.refuse_if_outdated(conn, view, watched)
             await tasks._hold(conn, uploads)
             await uniques.claim(conn, case.id, values)
         sent = tasks.routing_values(

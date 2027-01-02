@@ -1,13 +1,13 @@
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { blocks, type AppUi, type UiPage } from "@zm/blocks";
+import { blocks, senderOf, type AppUi, type UiPage } from "@zm/blocks";
 import { sampleCase, sampleCases, sampleUi, startableUi, testBlocks } from "@zm/blocks/test";
 import { accentStorageKey, DEFAULT_SCHEME_KEY, PRESETS, schemeStorageKey } from "@zm/ui";
 import { expectNoAxeViolations } from "@zm/ui/test";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
 import { ClientApp } from "./App";
-import { forget, refresh, signedIn, signOut } from "./session";
+import { api as client, forget, refresh, signedIn, signOut } from "./session";
 
 type Handler = (request: Request) => Response | Promise<Response>;
 const json = (body: unknown, status = 200) =>
@@ -620,6 +620,36 @@ test("before the first publish the shell says so, and the user can still sign ou
   await user.click(await screen.findByRole("menuitem", { name: "Sign out" }));
   expect(await screen.findByLabelText(/Workspace code/)).toBeDefined();
   expect(calls).toEqual(["POST /auth/refresh", "GET /app/me", "GET /app/ui", "GET /app/notifications/count", "POST /auth/logout"]); // no silent re-sign-in
+});
+
+test("issue 693: signing out stops what was still being sent", async () => {
+  signedInApi(sampleUi, { "POST /auth/logout": () => new Response(null, { status: 204 }) });
+  renderAt("/app");
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Account: Legal Executive" }));
+  const sender = senderOf(client);
+  await user.click(await screen.findByRole("menuitem", { name: "Sign out" }));
+  await waitFor(() => expect(sender.ended.aborted).toBe(true));
+});
+
+test.each(["no answer", "502"])("issue 693: the app stays when only reading it again fails: %s", async (how) => {
+  let down = false;
+  const calls = signedInApi(sampleUi, {
+    "GET /app/me": () => {
+      if (down && how === "502") return problem(502, "Bad gateway");
+      if (down) throw new TypeError("Failed to fetch");
+      return json(ME);
+    },
+    "GET /app/ui": () => (down ? problem(502, "Bad gateway") : json(sampleUi)),
+  });
+  renderAt("/app");
+  await screen.findByRole("region", { name: "task_inbox" });
+  down = true;
+  const before = calls.length;
+  window.dispatchEvent(new Event("visibilitychange"));
+  await waitFor(() => expect(calls.slice(before)).toEqual(expect.arrayContaining(["GET /app/me", "GET /app/ui"])));
+  await new Promise((done) => setTimeout(done, 50));
+  expect(screen.getByRole("region", { name: "task_inbox" })).toBeDefined();
 });
 
 test("a failing GET /app/ui shows an error with Retry", async () => {

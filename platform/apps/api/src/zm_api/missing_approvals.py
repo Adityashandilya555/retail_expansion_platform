@@ -892,11 +892,14 @@ async def _put(
     *,
     by: UUID | None = None,
     said: str = "",
+    key: str | None = None,
     **sets: Any,
 ) -> bool:
     """Moves a request to `status` with what else changed of it; False when someone was first. Its
-    log says what happened to it, so nothing when only its `runs` were read anew."""
+    log says what happened to it, so nothing when only its `runs` were read anew. `key`: the
+    Idempotency-Key it was answered with, which no reader of the log is told."""
     entry = {"status": status, "text": said} | ({"by": str(by)} if by else {})
+    entry |= {"key": key} if key else {}
     names = {"step", "release_version", "chosen"} & sets.keys()
     also = "".join(f", {k} = :{k}" for k in sorted(names))
     also += "".join(f", {k} = cast(:{k} as jsonb)" for k in ("runs", "asked") if k in sets)
@@ -1078,7 +1081,7 @@ async def go_on(ctx: ClientContext, case: tasks.Case) -> int:
         except OperatonError as e:
             if e.upstream_status is None:
                 raise
-            _log.error("%s can't be let on at %s: %s", case.code, p.point, e.upstream_message)
+            _log.error("%s can't be let on at %s: %s", case.code, p.point, e.fault)
     return opened
 
 
@@ -1119,7 +1122,7 @@ async def let_past(
         except OperatonError as e:
             if e.upstream_status is None:
                 raise
-            _log.error("%s can't be let on to move: %s", code, e.upstream_message)
+            _log.error("%s can't be let on to move: %s", code, e.fault)
     return done
 
 

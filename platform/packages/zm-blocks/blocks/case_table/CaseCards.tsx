@@ -2,7 +2,7 @@ import { Badge, Button, Group, Paper, Select, SimpleGrid, Stack, Text } from "@m
 import { sortRows, StageTracker, type Column, type Sort } from "@zm/ui";
 import { useState } from "react";
 import { useNavigate } from "react-router";
-import { CaseStatus, currentStage, Failed, fieldOf, isHidden, Loading, PriorityMark, shortName, startFieldText, trackerStages, type CaseRow, type FlowOf } from "../../src/cases";
+import { CaseStatus, currentStage, Failed, fieldOf, isHidden, Loading, placeText, PriorityMark, startFieldText, trackerStages, type CaseRow, type FlowOf } from "../../src/cases";
 
 type Flow = NonNullable<FlowOf>;
 
@@ -57,7 +57,7 @@ function CaseCard({ c, flow, stages, subtitleFields, details, onLeave }: { c: Ca
         </div>
         <div>
           <Group justify="space-between" wrap="nowrap" gap="xs">
-            <Text size="sm">{at ? `At ${shortName(flow, at.key)}` : "Not started"}</Text>
+            <Text size="sm">{placeText(flow, c.status, at)}</Text>
             {n > 0 && (
               <Text size="xs" c="dimmed" style={{ whiteSpace: "nowrap" }}>
                 {`${n} of ${flow.stages.length}`}

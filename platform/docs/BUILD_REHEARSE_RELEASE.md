@@ -155,9 +155,11 @@ the same behaviour with no prompt changes, since it is a tool. MCP `prompts` (`b
 ### A4. Proof is a record, not a claim
 
 Today "simulate each branch and each reject" (`configure.md:68-70`) is something the agent says it
-did. Instead, every `simulate_case` and `test_rule_table` run is recorded against the
-`draft_sha256` it ran on (client table `app.draft_checks`). Coverage then lists the paths no
-recorded run took on the current draft:
+did. Instead, every `simulate_case` and `test_rule_table` run is recorded against the process it
+ran on (client table `app.draft_checks`): `zm_schema.process.digest`, a fingerprint of the draft
+without what people only read (names, labels, help texts, icons, pages, KPIs, the brief; issue 735).
+So renaming a KPI keeps every proof, and changing an approval, a required field or a deadline undoes
+them. Coverage then lists the paths no recorded run took on the current process:
 
 - the normal path;
 - each decision branch;

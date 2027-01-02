@@ -12,6 +12,7 @@ import time
 import uuid
 from collections.abc import Coroutine, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
@@ -135,6 +136,13 @@ class World:
 
 @pytest.fixture(scope="module")
 def world() -> Iterator[World]:
+    with released(workflow(), PEOPLE) as w:
+        yield w
+
+
+@contextmanager
+def released(doc: dict[str, Any], people: dict[str, tuple[str, int]]) -> Iterator[World]:
+    """`doc` published on the pilot stack, with its people; all gone again at the end."""
     with pytest.MonkeyPatch.context() as mp:
         for k, v in env_vars().items():
             mp.setenv(k, v)
@@ -144,7 +152,7 @@ def world() -> Iterator[World]:
         clear_vault()
         cache_clear()
         ids: dict[str, str] = {}
-        for key, (department, level) in PEOPLE.items():
+        for key, (department, level) in people.items():
             ((uid,),) = vault_sql(
                 "pilot",
                 "insert into app.users (email, name, status) values (%s, %s, 'active')"
@@ -168,7 +176,7 @@ def world() -> Iterator[World]:
                     "pilot",
                     "insert into app.drafts (id, workflow, template_key)"
                     " values (1, %s::jsonb, 'x')",
-                    json.dumps(workflow()),
+                    json.dumps(doc),
                 )
                 async with Stack() as stack:
                     ctx = await stack.ctx(slug)

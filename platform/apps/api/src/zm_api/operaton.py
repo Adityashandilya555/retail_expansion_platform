@@ -65,6 +65,11 @@ def operaton_time(at: datetime) -> str:
     return at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.000+0000")
 
 
+def _fault(kind: str | None, status: int | None, code: int | None) -> str:
+    said = [kind or "no type", f"answered {status}"] if status is not None else ["no answer"]
+    return ", ".join(said + ([f"code {code}"] if code is not None else []))
+
+
 class OperatonError(ApiError):
     """Operaton refused or failed: 400 when it rejected the values, else 502.
     `upstream_status` is None when it was unreachable or didn't answer JSON."""
@@ -89,10 +94,16 @@ class OperatonError(ApiError):
         self.details = details
         self.upstream_message: str | None = None
         """What the engine said (`message`), set where the answer was read; for callers that show
-        it to a person (a refused repair, #243)."""
+        it to a person (a refused repair, #243). It can quote what someone typed, so a log line
+        has `fault` instead (issue 703)."""
         self.upstream_code: int | None = None
         """The engine's error `code`, set with the message: a RestException's is its cause's
         (rest/exception/ExceptionHandlerHelper.java:58-72 at v2.2.2)."""
+
+    @property
+    def fault(self) -> str:
+        """What a log line says of it: its type, status and code, never the engine's own words."""
+        return _fault(self.upstream_type, self.upstream_status, self.upstream_code)
 
     @property
     def locked(self) -> bool:
@@ -181,7 +192,8 @@ class OperatonClient:
                 body = _json(response)
                 upstream = body if isinstance(body, dict) else {}
                 kind, message = upstream.get("type"), str(upstream.get("message") or "")
-                error = f"{kind}: {message}"
+                code = upstream.get("code") if isinstance(upstream.get("code"), int) else None
+                error = _fault(kind, status, code)  # its words may quote a value (issue 703)
                 if status == 404 or (status == 500 and _NOT_FOUND.search(message)):
                     raise NotFound("Not found")
                 details = upstream.get("details")
@@ -189,8 +201,7 @@ class OperatonClient:
                     op, status, kind, details if isinstance(details, dict) else None
                 )
                 refused.upstream_message = message or None
-                code = upstream.get("code")
-                refused.upstream_code = code if isinstance(code, int) else None
+                refused.upstream_code = code
                 raise refused
             if not response.content:
                 return None

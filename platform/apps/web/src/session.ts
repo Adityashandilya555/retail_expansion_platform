@@ -229,7 +229,7 @@ export async function signOut() {
 
 export async function loadMe(): Promise<Me | null> {
   const { data, response } = await api.GET("/app/me");
-  if (response.status === 503) throw new Error("GET /app/me answered 503"); // busy, not signed out
+  if (response.status >= 500 || response.status === 429) throw new Error(`GET /app/me answered ${response.status}`); // says nothing about the session
   if (data) setSentryTag("client", data.client.slug); // errors from here on name the client (#60)
   return data ?? null;
 }

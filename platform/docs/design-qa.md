@@ -52,7 +52,7 @@ This PR's own CI runs the gate on batch 1 only: those screens aren't on its base
 | 9 | ApprovalBar comment hint (#199) | all | "Required to send back to statutory licences or send back to due diligence or reject" | P3 | **Fixed in PR #199**: "Required to send back or reject". |
 | 10 | `/dev/layouts` | all | A red "x" under each file slot: the fixture didn't answer the file versions request | P3 (preview only) | **Fixed**: the fixtures answer it. |
 | 11 | `/dev/ui` show panels | all | Raw keys (`fssai_no`) as labels; the API always sends labels, so the sample data was at fault | P3 (preview only) | **Fixed**: the samples carry labels as the API does. |
-| 12 | `case_table` with 7 columns beside an `aside` column (the `/dev/layouts` Sites page) | all · 1280 px | The table scrolls sideways by about 15 px; the "Days in stage" header wraps to three lines | P3 | **Open.** The table scrolls inside its own box, so the page doesn't. It's a configuration choice: fewer columns, or no aside. |
+| 12 | `case_table` with 7 columns beside an `aside` column (the `/dev/layouts` Sites page) | all · 1280 px | The table scrolls sideways by about 15 px; the "Days in stage" header wraps to three lines | P3 | **Fixed (#731).** `standard` has a region `below`, across the page: a wide table goes there instead of beside an aside. A page that keeps it in `main` scrolls as before. |
 | 13 | `flow_map` on a `standard` page with many stages | all | `fitView` zooms out, so stage names get small | P3 | **Open.** The text list beside it says the same for screen readers. |
 
 ## Signed-off list

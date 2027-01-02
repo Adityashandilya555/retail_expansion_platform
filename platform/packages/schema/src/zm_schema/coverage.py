@@ -16,6 +16,7 @@ from typing import Any, Literal, Protocol
 
 from pydantic import ValidationError
 
+from zm_schema import process
 from zm_schema.errors import join
 from zm_schema.models import FieldDef, RuleCell, WorkflowV1
 from zm_schema.overwrite import overwrites
@@ -165,7 +166,10 @@ class Gap:
     def id(self) -> str:
         """Names exactly this problem: an owner who passed it (issue 539) is asked again once it
         reads or means something else, but not because a list position moved."""
-        body = json.dumps([self.rule, self.message, self.about])
+        # a path is its id, since a label may be in its message; elsewhere the message says how bad
+        # it is, e.g. how many people are left
+        said = (self.rule == "paths_proved" and self.name) or self.message
+        body = json.dumps([self.rule, said, self.about])
         return hashlib.sha256(body.encode()).hexdigest()
 
     @property
@@ -208,7 +212,7 @@ def current_phase(gaps: Sequence[Found]) -> int | None:
 
 def coverage(doc: WorkflowV1 | Doc, proved: Collection[str] | None = None) -> list[Gap]:
     """Every gap in `doc`, errors first (each in the rules' order). `proved`: the path ids the
-    sandbox runs recorded on this draft took (#354); None leaves `paths_proved` out."""
+    sandbox runs recorded on its process took (#354, issue 735); None leaves `paths_proved` out."""
     if isinstance(doc, WorkflowV1):
         doc = doc.model_dump(mode="json", by_alias=True, exclude_none=True)
     if not isinstance(doc, Mapping):
@@ -626,31 +630,14 @@ def _brief(doc: Doc) -> Iterator[Gap]:
         )
 
 
-NOT_PROCESS = ("apps", "brief", "checks", "kpis", "kpi_scope", "schema_version")
-"""The parts of a document that change nothing about how a case moves."""
-
-
-def _process(doc: Doc) -> str:
-    """A fingerprint of all that decides how cases move: a path passed unproved is asked about
-    again once any of it changes, as its proof would be. Publish's own stamps on fields and the
-    org moves it carries out are left out, so a release reads as the draft it came from."""
-    kept = {k: v for k, v in doc.items() if k not in NOT_PROCESS and v not in ({}, [], None)}
-    kept["org"] = {k: v for k, v in _dict(doc.get("org")).items() if k != "moves"}
-    kept["fields"] = {
-        k: {n: v for n, v in _dict(f).items() if n not in ("since", "required_from_version")}
-        for k, f in _dict(doc.get("fields")).items()
-    }
-    return hashlib.sha256(json.dumps(kept, sort_keys=True, default=str).encode()).hexdigest()
-
-
 def _paths_proved(doc: Doc, proved: Collection[str]) -> Iterator[Gap]:
-    """`paths_proved` (#354): each path no sandbox run recorded on this draft took, a rule
+    """`paths_proved` (#354): each path no sandbox run recorded on this process took, a rule
     table's row (#389) included. Its tool is the one that proves the path."""
     try:
         found = paths(doc)
     except (AttributeError, KeyError, TypeError, ValueError):
         return
-    process = _process(doc)
+    now = process.digest(doc)
     for p in found:
         if p.id not in proved:
             yield Gap(
@@ -661,7 +648,7 @@ def _paths_proved(doc: Doc, proved: Collection[str]) -> Iterator[Gap]:
                 " on this draft",
                 p.tool,
                 name=p.id,
-                about=process,
+                about=now,
             )
 
 
