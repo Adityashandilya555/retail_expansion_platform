@@ -5713,6 +5713,17 @@ async def next_steps(ctx: ClientContext, _: NoArgs) -> Result:
         out |= _session(doc)
         if out["session"]["part"] and out["session"]["guided"]:
             out["summary"] = f"{_open_part(out['session'])}. Then: {summary}"
+        # issue 740: once the pages are placed, a person looks at each screen, by department
+        rules = {c.gap.rule for c in found if c.phase <= 6 and c.stop("publish")}
+        rehearsed = any(c.gap.rule == "screens_rehearsed" and c.stop("release") for c in found)
+        if rules == {"screens_seen"} or (phase is None and rehearsed):
+            from zm_api import screens, settings  # it draws the draft, which imports these tools
+
+            async with ctx.db.connect() as conn:
+                seen = await screens.listed(conn, ctx.client, doc)
+            base = settings.console_base_url()
+            if ask := screens.to_ask(doc, seen, ctx.client.id, base):
+                out["screens"] = ask
         # no run is recorded on a client admin's copy
         # #354: a skeleton script per path not proved yet, to fill in and run
         left = {c.gap.name for c in found if c.gap.rule == "paths_proved"}
@@ -7421,7 +7432,9 @@ TOOLS: dict[str, Tool] = {
         " on People) and `stops`: `publish`, `release` (only Release to client, while the client"
         " is in rehearsal; most of phases 8 and 9 are a person's to close) or null. Publish and"
         " Release decide these the same way. A gap with `passed` was let through by a person, for"
-        " the reason it gives; only a person can, in the console."
+        " the reason it gives; only a person can, in the console. `screens`: once only screens"
+        " nobody looked at hold up phase 6, those of one department with a link each, to ask the"
+        " owner to look at in one message; Looks right in the preview passes one, nothing you do."
         " `paths_proved` gaps (phase 7) name the paths (branches, routes, buttons that jump, skip"
         " rules, conditional stages, rejects, send-backs, waits, events, watches, broadcasts,"
         " connectors, a stage started by another's step and what happens when that step can't,"

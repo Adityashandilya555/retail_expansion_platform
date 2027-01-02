@@ -48,8 +48,8 @@ def site(make: Callable[[str], Site]) -> Site:  # noqa: F811
     doc["brief"] = copy.deepcopy(s.doc["brief"])
     s.doc = doc
     s.save()
-    # the pages and paths are issue 539's to test
-    for rule in {c for c in s.stopping()} | {"paths_proved"}:
+    # the pages and paths are issue 539's to test, the screens issue 740's
+    for rule in {c for c in s.stopping()} | {"paths_proved", "screens_rehearsed"}:
         said = {"mode": "warn", "reason": "Not tested here"}
         s.call("PUT", f"/checks/{rule}/setting", 204, json=said)
     return s

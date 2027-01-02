@@ -95,6 +95,9 @@ RULES: dict[str, Rule] = {
     "feature_place": Rule(6, "Features with no place on a page", "publish"),
     "department_page": Rule(6, "Department pages"),
     "home_hero": Rule(6, "Home and KPI tiles"),
+    # made by the API: a person looks at each screen before it is published (issue 740)
+    "screens_seen": Rule(6, "Screens nobody looked at", "publish"),
+    "screens_rehearsed": Rule(9, "Screens only the rehearsal had", "release"),
     # issue 644: one a rule may go by and nobody is asked about; the others only advise
     "value_overwrite": Rule(7, "Answers one step replaces for another", "release"),
     "paths_proved": Rule(7, "Paths not proved", "release"),

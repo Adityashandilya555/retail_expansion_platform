@@ -118,6 +118,7 @@ def world(make: Callable[..., Site]) -> Iterator[Callable[..., World]]:  # noqa:
                     "main": [{"block": "case_table", "props": {"flow": flow["key"]}}]
                 }
         s.save()
+        s.look()  # issue 740
         for rule_ in ("value_overwrite", "home_hero"):
             if rule_ in s.stopping():
                 s.pass_(rule_, "Tried here")

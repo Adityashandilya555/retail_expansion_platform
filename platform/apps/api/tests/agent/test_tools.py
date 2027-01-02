@@ -1348,7 +1348,11 @@ READS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
     (  # #350: the template misses nothing but its proof, which a live client's Publish needs
         "next_steps",
         {},
-        lambda r: (r["ok"], {g["rule"] for g in r["gaps"] if g["severity"] == "error"}),
+        # and in a real vault that nobody looked at its screens yet (issue 740)
+        lambda r: (
+            r["ok"],
+            {g["rule"] for g in r["gaps"] if g["severity"] == "error"} - {"screens_seen"},
+        ),
         (True, {"paths_proved", "brief_example"}),
     ),
     ("list_overwritten", {}, lambda r: r["data"], []),  # nothing is published
@@ -7113,6 +7117,42 @@ def quiet(monkeypatch: pytest.MonkeyPatch, kept: Any = None) -> None:
 
     monkeypatch.setattr(checks, "load", lambda _conn: asyncio.sleep(0, kept or checks.Kept()))
     monkeypatch.setattr(checks, "SOURCES", ())
+
+
+CLIENT_740 = "0c9f7a52-3b1e-4c8d-9f6a-2e5b7d1c4a90"
+
+
+@pytest.mark.usefixtures("real_checks")
+def test_once_only_unseen_screens_are_left_next_steps_gives_one_departments_links(
+    held: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue 740: they come before any proof."""
+    from zm_api import checks, preview, screens
+
+    state: list[screens.State] = ["not yet"]
+
+    async def seen(_conn: Any, client: Any, doc: dict[str, Any]) -> list[screens.Seen]:
+        drawn = preview.build(client.slug, doc)
+        return [screens.Seen(x, state[0], "d") for x in screens.looks(drawn)]
+
+    async def gaps(conn: Any, at: Any) -> Any:
+        return await screens.gaps(conn, at)
+
+    quiet(monkeypatch)
+    monkeypatch.setattr(checks, "SOURCES", (gaps,))
+    monkeypatch.setattr(screens, "listed", seen)
+    held.ctx.client.stage, held.ctx.client.id = "rehearsal", CLIENT_740
+    brief, held.doc["brief"] = held.doc["brief"], {"items": []}
+    assert "screens" not in call(held, "next_steps", {})  # an empty brief comes first
+    held.doc["brief"] = brief
+    steps = call(held, "next_steps", {})
+    assert steps["phase"] == 6
+    asked = steps["screens"]
+    assert asked["department"] == "Everyone" and asked["left"] == asked["of"]
+    assert all(f"/clients/{CLIENT_740}/preview?open=" in x["link"] for x in asked["ask"])
+    state[0] = "rehearsed"  # Publish goes on, and the links are given for Release to client
+    steps = call(held, "next_steps", {})
+    assert steps["phase"] is None and steps["screens"]["left"] == asked["of"]
 
 
 def test_with_nothing_stopping_publish_the_phase_is_null(held: SimpleNamespace) -> None:

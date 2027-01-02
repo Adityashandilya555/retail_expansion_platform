@@ -20,7 +20,6 @@ from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, get_args
-from urllib.parse import urlencode
 
 import mcp_types as types
 from mcp.server.lowlevel import Server
@@ -272,10 +271,10 @@ async def preview_link(ctx: ClientContext, a: PreviewLink) -> dict[str, Any]:
     except UnprocessableContent as e:
         # the address is right all the same: the preview says why until the draft can be drawn
         said, late = role or "", f". It can't be drawn yet: {e.detail}"
-    asked = {"open": screen.key if screen else None, "as": role}
-    query = urlencode({k: v for k, v in asked.items() if v})
     what = f"{screen.name if screen else 'The live preview'}{f', as {said}' if said else ''}"
-    url = client_setup.console_page(f"{at}/preview?{query}")
+    url = client_setup.console_page(
+        screens.path_of(ctx.client.id, screen.key if screen else None, role)
+    )
     return {"ok": True, "summary": f"{what}{late}", "url": url}
 
 

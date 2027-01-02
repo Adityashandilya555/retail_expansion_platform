@@ -520,7 +520,7 @@ def _manager(group: dict[Group, list[Person]], person: Person, up: int) -> Perso
     return group[(person.department, levels[i])][0] if i < len(levels) else None
 
 
-def _approval_steps(workflow: Mapping[str, Any], task: Mapping[str, Any]) -> list[dict[str, Any]]:
+def approval_steps(workflow: Mapping[str, Any], task: Mapping[str, Any]) -> list[dict[str, Any]]:
     """The steps of `task`'s approval chain, as the compiler makes them: id, name and approver."""
     chain = (task.get("approval") or {}).get("chain") or []
     levels = _levels(workflow)
@@ -688,7 +688,7 @@ def _activity(
         steps = [
             step
             for t in tasks_in(stage_steps(s))
-            for step in (t, *_approval_steps(cast.workflow, t))
+            for step in (t, *approval_steps(cast.workflow, t))
         ]
         chosen = at[1]["id"] if at is not None and at[0] == k else None
         if chosen and all(t["id"] != chosen for t in steps):  # a broadcast's: none of the stage's
@@ -745,7 +745,7 @@ def _statuses(
         at = plan.at(plan.start[k])
         sets.append((at, own, edges.get("start")))
         steps = [
-            step for t in tasks_in(s.get("tasks")) for step in (t, *_approval_steps(workflow, t))
+            step for t in tasks_in(s.get("tasks")) for step in (t, *approval_steps(workflow, t))
         ]
         ids = [step["id"] for step in steps]
         chosen = [
@@ -918,7 +918,7 @@ def step_at(
     for flow in tasks.flat_flows(workflow):
         for s in flow["stages"]:
             for t in tasks_in(stage_steps(s)):
-                for step in (t, *_approval_steps(workflow, t)):
+                for step in (t, *approval_steps(workflow, t)):
                     if step["id"] == step_id:
                         return flow, s["key"], step
         for b in flow.get("broadcasts") or []:

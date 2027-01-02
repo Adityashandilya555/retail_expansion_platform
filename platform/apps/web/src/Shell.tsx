@@ -8,7 +8,6 @@ import { setCaseNouns } from "./nouns";
 import { Archive as ArchiveIcon, Bell, Bot, CalendarOff, CircleAlert, FilePen, Gauge, Layers, ListTree, LogOut, UsersRound, Users, Workflow as FlowIcon } from "lucide-react";
 import { lazy, Suspense, useEffect, useRef, useState, type ComponentType } from "react";
 import { Link, Navigate, Route, Routes, useLocation, useNavigate, useParams } from "react-router";
-import { Team } from "./Team";
 
 import { PREVIEW_POLL_MS, useLivePreview } from "./livePreview";
 import { applyPreferences, savePreferences } from "./preferences";
@@ -17,7 +16,9 @@ import { api, askPreview, brandLook, currentUser, forget, loadUi, previewAsked, 
 type PressBlock = typeof import("./pointed").copyName;
 const LINKS_MS = 30 * 60_000;
 const PreviewBanner = lazy(() => import("./PreviewBanner"));
+const Team = lazy(() => import("./Team").then((m) => ({ default: m.Team }))); // a department's lead alone opens it
 const PreviewEnded = lazy(() => import("./PreviewEnded"));
+const PreviewAt = lazy(() => import("./PreviewAt"));
 const PreviewScreen = lazy(() => import("./PreviewScreen")); // a preview's link to one screen (issue 740)
 const MissingDetailsPage = lazy(() => import("./MissingDetails")); // #424: a request asked of the user
 
@@ -399,7 +400,7 @@ export function Shell({ workspace }: { workspace: Workspace | null }) {
         )}
         {lead && path === TEAM ? (
           <BlocksApi value={api}>
-            <Team />
+            <Suspense fallback={<Loader aria-label="Loading the page" />}><Team /></Suspense>
           </BlocksApi>
         ) : release?.archive && path === ARCHIVE ? (
           <BlocksApi value={api}>
@@ -444,6 +445,11 @@ export function Shell({ workspace }: { workspace: Workspace | null }) {
         ) : (
           <BlocksApi value={api}>
             <PointAtBlocks value={live && naming ? (at) => naming.press(at, release) : null}>
+            {live && me.data.preview_as && (
+              <Suspense fallback={null}>
+                <PreviewAt ui={release} as={me.data.preview_as.persona} home={home} />
+              </Suspense>
+            )}
             <Routes>
               <Route index element={<PageRoute ui={release} pageKey={home} />} />
               {live && (

@@ -3,14 +3,17 @@
 // before the old one ends and handed to the frame, as long as this view is open and its owner signed in. The token can't
 // renew itself. Each side takes a message only from the other's address and window (apps/web livePreview.ts).
 import { Anchor, Box, Group, SegmentedControl, Stack, Text } from "@mantine/core";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
 import { onWeb, personaAs } from "./Preview";
 import { DEVICES, type Device } from "./PreviewGrid";
+import { ScreenBar, type At } from "./Screens";
 import { api } from "./session";
 
 const TOKEN_MESSAGE = "zm:preview-token";
 const ENDED_MESSAGE = "zm:preview-ended";
+const BLOCK_MESSAGE = "zm:preview-block";
+const AT_MESSAGE = "zm:preview-at";
 const TAKEN_MESSAGE = "zm:preview-token-taken";
 const EARLY_S = 120; // a new token this long before the old one ends
 const AGAIN_MS = 5000; // after one that couldn't be had
@@ -19,11 +22,23 @@ const NOT_TAKEN = `The client app doesn't take this preview's next token, so it 
 
 type Width = "fit" | Device;
 
+/** The frame's word on what it shows, taken apart: it is another app's message. */
+function atOf(data: unknown): At {
+  const { screen, as, draft } = data as Record<string, unknown>;
+  const text = (v: unknown) => (typeof v === "string" ? v : null);
+  return { screen: text(screen), as: text(as), draft: text(draft) };
+}
+
 /** `/clients/:id/preview?open=<screen>&as=<persona>`: what the assistant's `preview_link` gives. */
 export function LivePreview() {
   const { id = "" } = useParams();
-  const [params] = useSearchParams();
-  const [asked] = useState(() => ({ open: params.get("open"), as: params.get("as") }));
+  const [params, setParams] = useSearchParams();
+  // the screen of the link, then each the screen check goes on to: the address says which, so a reload keeps it
+  const [open, as] = [params.get("open"), params.get("as")];
+  const [turn, setTurn] = useState(0); // Next screen loads the frame again, also for the screen it was opened on
+  const asked = useMemo(() => ({ open, as, turn }), [open, as, turn]);
+  const [at, setAt] = useState<At | null>(null); // what the frame says it shows now
+  const [block, setBlock] = useState<string | null>(null); // the one last pressed under "Show block names"
   const [src, setSrc] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [width, setWidth] = useState<Width>("fit");
@@ -33,24 +48,25 @@ export function LivePreview() {
   const renewNow = useRef<() => void>(() => undefined);
   const unanswered = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
-  const chosen = useRef<{ token: string; shows: string } | null>(null);
+  const chosen = useRef<{ token: string; shows: string; open: string | null } | null>(null);
 
   /** Whom to ask the token for, and what the frame then shows. "Initiator only" has no seat of its own, so its token is
    * the first persona's, as in the client page's Preview. */
   const who = useCallback(async () => {
     if (asked.as && asked.as !== "initiator") return { token: asked.as, shows: asked.as };
-    if (chosen.current) return chosen.current; // the draft can't name anybody while it can't be drawn
+    const had = chosen.current; // the draft can't name anybody while it can't be drawn
+    if (had && (asked.as || had.open === asked.open)) return { token: had.token, shows: asked.as ?? had.shows };
     const { data, error } = await api.GET("/owner/clients/{client_id}/preview/personas", { params: { path: { client_id: id }, query: asked.open ? { screen: asked.open } : {} } });
     const first = data?.find((p) => p.key !== "initiator")?.key;
     if (!first) throw new Error(error?.detail ?? "The draft has nobody to preview it as yet.");
-    chosen.current = { token: first, shows: asked.as ?? (asked.open ? data?.[0]?.key : null) ?? first };
-    return chosen.current;
+    chosen.current = { token: first, shows: (asked.open ? data?.[0]?.key : null) ?? first, open: asked.open }; // who sees that screen comes first
+    return { token: first, shows: asked.as ?? chosen.current.shows };
   }, [asked, id]);
 
   useEffect(() => {
     let open = true;
     let asking = false;
-    let started = false;
+    let started = false; // another screen starts another frame, with a token of its own
     let timer: ReturnType<typeof setTimeout> | undefined;
     async function renew() {
       if (asking) return;
@@ -69,6 +85,7 @@ export function LivePreview() {
           unanswered.current = setTimeout(() => setProblem(NOT_TAKEN), ANSWER_MS);
         } else {
           started = true;
+          setAt(null); // until the new frame says what it shows
           const q = new URLSearchParams({ as: shows, ...(asked.open ? { open: asked.open } : {}) });
           setSrc(onWeb(`/preview?${q.toString()}#${data.access_token}`));
         }
@@ -99,12 +116,14 @@ export function LivePreview() {
   useEffect(() => {
     function hear(e: MessageEvent<unknown>) {
       if (e.origin !== new URL(onWeb("/")).origin || e.source !== frame.current?.contentWindow) return;
-      const type = (e.data as { type?: unknown } | null)?.type;
+      const { type, said } = (e.data ?? {}) as { type?: unknown; said?: unknown };
       if (type === ENDED_MESSAGE) renewNow.current();
       if (type === TAKEN_MESSAGE) {
         clearTimeout(unanswered.current);
         setProblem((was) => (was === NOT_TAKEN ? null : was)); // a slow one
       }
+      if (type === AT_MESSAGE) setAt(atOf(e.data));
+      if (type === BLOCK_MESSAGE && typeof said === "string") setBlock(said.slice(0, 300));
     }
     window.addEventListener("message", hear);
     return () => window.removeEventListener("message", hear);
@@ -139,10 +158,23 @@ export function LivePreview() {
           ]}
         />
       </Group>
+      <ScreenBar
+        clientId={id}
+        asked={{ screen: open, as }}
+        at={at}
+        block={block}
+        onGo={(next) => {
+          setBlock(null);
+          setAt(null);
+          setTurn((n) => n + 1);
+          setParams({ open: next.screen, as: next.as });
+        }}
+      />
       <Box ref={room} flex={1} mih={0} style={{ overflow: "hidden", display: "flex", justifyContent: "center" }}>
         {src ? (
           <Box w={drawn * scale} h={h}>
             <iframe
+              key={src}
               ref={frame}
               title="Live preview"
               src={src}
