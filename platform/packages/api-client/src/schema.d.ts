@@ -4280,6 +4280,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/owner/clients/{client_id}/overwritten": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Overwritten
+         * @description Where one step replaced another's answer in this client's cases, most often first. Names and
+         *     counts only, never a value.
+         */
+        get: operations["get_overwritten_owner_clients__client_id__overwritten_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/owner/clients/{client_id}/people-proposals": {
         parameters: {
             query?: never;
@@ -9991,6 +10012,43 @@ export interface components {
              * @description The active release; null before the first publish.
              */
             to_version: number | null;
+        };
+        /** Overwritten */
+        Overwritten: {
+            /** Cases */
+            cases: number;
+            /** Field */
+            field: string;
+            /**
+             * First
+             * @description The step whose answer was replaced; `start`: the case's start form.
+             */
+            first: string;
+            /** First Name */
+            first_name: string;
+            /** Flow */
+            flow: string;
+            /** Label */
+            label: string;
+            /**
+             * Last At
+             * Format: date-time
+             */
+            last_at: string;
+            /**
+             * Rules
+             * @description The rules of the live release that read the field, in words; empty: none does.
+             */
+            rules: string[];
+            /**
+             * Then
+             * @description The step that replaced it.
+             */
+            then: string;
+            /** Then Name */
+            then_name: string;
+            /** Times */
+            times: number;
         };
         /** OwnerLoginIn */
         OwnerLoginIn: {
@@ -20497,6 +20555,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MoveOut"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_overwritten_owner_clients__client_id__overwritten_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Overwritten"][];
                 };
             };
             /** @description Problem details (RFC 9457) */

@@ -40,16 +40,20 @@ import json
 import logging
 import re
 from collections import Counter
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import case_controls, more_time
+from zm_api import case_controls, more_time, reassign
 from zm_api.context import ClientContext
 from zm_api.deadlines import Calendars, moment, timer_key
 from zm_api.workdays import Holidays
 from zm_schema.models import DueField
+from zm_worker.reminders import _cases_of
 
 log = logging.getLogger("zm_worker.working_days")
 
@@ -93,6 +97,20 @@ async def _extended(ctx: ClientContext) -> frozenset[str]:
         return await more_time.owned(more_time.within(ctx, conn), conn)
 
 
+@asynccontextmanager
+async def _unmoved(ctx: ClientContext, task: dict[str, Any]) -> AsyncIterator[AsyncConnection]:
+    """To write the due date worked out for `task` while nobody hands the step on: the engine takes
+    its holder with it (issue 858). `Busy` at once, for the next pass, when somebody is changing the
+    case, or when it was held or its date changed since `task` was read. Yields the one connection
+    to use within."""
+    case = (await _cases_of(ctx, [task])).get(task["id"])
+    async with reassign.moving(ctx, case.id, 0) if case else ctx.db.connect() as held:
+        now = await ctx.operaton.get_task(task["id"])
+        if now.get("suspended") or now.get("due") != task.get("due"):
+            raise reassign.Busy
+        yield held
+
+
 async def _known_dues(ctx: ClientContext, tasks: list[str]) -> dict[str, Any]:
     """Task id -> the due date the worker last counted for it, and the holidays it counted with."""
     async with ctx.db.connect() as conn:
@@ -113,7 +131,7 @@ async def follow_dates(ctx: ClientContext) -> Counter[str]:
     manager escalations already sent go out again for the new date. The due date is set last, so
     whatever fails is tried again next pass. A timer that already fired isn't undone. A date that
     is due on another day only because a holiday was added or removed is left to `follow_holidays`.
-    Counts `date_followed` and `date_failed`."""
+    Counts `date_followed`, `date_failed` and `busy` (the next pass does it)."""
     out: Counter[str] = Counter()
     cals = Calendars(ctx)
     # shortcut: one variable read per open step due on a date, each pass; a bulk
@@ -135,29 +153,32 @@ async def follow_dates(ctx: ClientContext) -> Counter[str]:
             by_holidays = sla.count == "working" and due is not None
             if by_holidays and (row := known.get(task["id"])) is not None:
                 then = await cals.of(found, instance, _read(row.holidays or []))
-                if row.due_at == await cals.date(instance, sla.due.field, sla, then) and is_due:
+                if row.due_at == is_due == await cals.date(instance, sla.due.field, sla, then):
                     continue  # the same date as when it was set
             if due == is_due:
                 if by_holidays and due is not None:
                     await _record(ctx, task["id"], "due", due, await cals.off())
                 continue
-            for activity in (key, f"{key}_breach"):
-                query = {"processInstanceId": instance, "activityId": activity, "timers": "true"}
-                for job in await ctx.operaton.all_jobs(query):
-                    jd = await ctx.operaton.job_definition(job["jobDefinitionId"])
-                    after = _FROM_DATE.search(jd.get("jobConfiguration") or "")
-                    if due is not None and after:
-                        # not recalculated: a release published before issue 515 reads midnight UTC
-                        at = due + timedelta(seconds=int(after["s"]))
-                        await ctx.operaton.set_job_due(job["id"], at)
-                    elif case_controls.reset_on_recalculate(jd):
-                        await ctx.operaton.recalculate_due(job["id"], from_creation=True)
-            async with ctx.db.begin() as conn:  # undone when the due date can't be set
-                await more_time.forget_sent(conn, task["id"], sla)
-                await ctx.operaton.set_task_due(task["id"], due)
+            async with _unmoved(ctx, task) as held:
+                for activity in (key, f"{key}_breach"):
+                    query = {"processInstanceId": instance, "activityId": activity}
+                    for job in await ctx.operaton.all_jobs({**query, "timers": "true"}):
+                        jd = await ctx.operaton.job_definition(job["jobDefinitionId"])
+                        after = _FROM_DATE.search(jd.get("jobConfiguration") or "")
+                        if due is not None and after:
+                            # not recalculated: a release from before issue 515 reads midnight UTC
+                            at = due + timedelta(seconds=int(after["s"]))
+                            await ctx.operaton.set_job_due(job["id"], at)
+                        elif case_controls.reset_on_recalculate(jd):
+                            await ctx.operaton.recalculate_due(job["id"], from_creation=True)
+                async with held.begin():  # undone when the due date can't be set
+                    await more_time.forget_sent(held, task["id"], sla)
+                    await ctx.operaton.set_task_due(task["id"], due)
             if by_holidays and due is not None:
                 await _record(ctx, task["id"], "due", due, await cals.off())
             out["date_followed"] += 1
+        except reassign.Busy:
+            out["busy"] += 1
         except Exception:
             log.warning(
                 "due date not followed (task %s)",
@@ -171,7 +192,8 @@ async def follow_dates(ctx: ClientContext) -> Counter[str]:
 
 async def adjust(ctx: ClientContext, now: datetime | None = None) -> Counter[str]:
     """Set the real due date of every dormant working-day timer and task: counts
-    `timer_adjusted`, `due_adjusted` and `adjust_failed` (retried next pass: still dormant)."""
+    `timer_adjusted`, `due_adjusted`, `adjust_failed` and `busy` (retried next pass: still
+    dormant)."""
     now = now or datetime.now(UTC)
     out: Counter[str] = Counter()
     dormant = (now + DORMANT_AFTER).astimezone(UTC).strftime(_STAMP)
@@ -230,8 +252,11 @@ async def adjust(ctx: ClientContext, now: datetime | None = None) -> Counter[str
             if due is None:  # never: a duration's
                 continue
             await _record(ctx, task["id"], "due", due, await cals.off())
-            await ctx.operaton.set_task_due(task["id"], due)
+            async with _unmoved(ctx, task):
+                await ctx.operaton.set_task_due(task["id"], due)
             out["due_adjusted"] += 1
+        except reassign.Busy:
+            out["busy"] += 1
         except Exception:
             log.warning("working-day due not adjusted", extra={"client": ctx.client.slug})
             out["adjust_failed"] += 1
@@ -247,7 +272,7 @@ async def follow_holidays(ctx: ClientContext, now: datetime | None = None) -> Co
     (what is still to come counts from it as it stands), and so does one that a holiday taken back,
     or `date_on_day_off: previous`, would put before now. Reminders already sent aren't sent again.
     A paused case waits for its resume or restore, and a suspended task for its resume. Counts
-    `holiday_moved` and `holiday_failed` (tried again next pass)."""
+    `holiday_moved`, `holiday_failed` and `busy` (tried again next pass)."""
     now = now or datetime.now(UTC)
     out: Counter[str] = Counter()
     cals = Calendars(ctx)
@@ -358,6 +383,8 @@ async def _recount(
         return done
     then = await cals.of(found, instance, old[task["id"]])
     was = await cals.due(sla, _time(task["created"]), instance, then)
+    if isinstance(sla.due, DueField) and is_due != was:  # corrected, and not set yet: that first
+        return done - {task["id"]}
     if was != due and stays and isinstance(sla.due, DueField):
         # shortcut: its row keeps the holidays of the date that stands, for `follow_dates` to tell a
         # corrected field by, so every pass comes here until the step is done; keep the field's
@@ -366,7 +393,12 @@ async def _recount(
     if was != due and not stays:
         if task.get("suspended"):  # the engine refuses: on its resume
             return done - {task["id"]}
-        await ctx.operaton.set_task_due(task["id"], due)
+        try:
+            async with _unmoved(ctx, task):
+                await ctx.operaton.set_task_due(task["id"], due)
+        except reassign.Busy:
+            out["busy"] += 1
+            return done - {task["id"]}
         out["holiday_moved"] += 1
     await _record(ctx, task["id"], "due", due, await cals.off())
     return done

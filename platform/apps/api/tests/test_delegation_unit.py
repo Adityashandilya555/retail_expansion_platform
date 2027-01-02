@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 
 from zm_api import delegation, handovers, reassign, releases, scope, tasks
 from zm_api.errors import (
@@ -313,6 +314,25 @@ def test_claim_takes_an_unassigned_step_and_records_it(
     assert (done.assignee, done.assignee_name) == (str(ASHA), "Asha")
     row = db.ran("insert into app.task_reassignments")[0]
     assert row["k"] == "claim" and row["to"] == ASHA and row["by"] == ASHA
+
+
+def test_taking_and_asking_read_nothing_from_the_pool_once_done(
+    monkeypatch: pytest.MonkeyPatch, people: dict
+) -> None:
+    """#749: a full pool then would say "Busy, try again" about a step that did change hands."""
+    engine, name = Engine(), delegation._name
+
+    async def reading(ctx: Any, user_id: uuid.UUID) -> str:
+        if engine.calls:
+            raise PoolTimeout("QueuePool limit of size 5")
+        return await name(ctx, user_id)
+
+    monkeypatch.setattr(delegation, "_name", reading)
+    ctx = ctx_of(Db(), engine)
+    opens(monkeypatch, view())
+    assert run(delegation.claim(ctx, ASHA, "t1")).assignee_name == "Asha"
+    opens(monkeypatch, view(assignee=ASHA))
+    assert run(delegation.delegate(ctx, ASHA, "t1", BOB)).assignee_name == "Bob"
 
 
 def test_claim_is_409_with_another_403_when_unable_and_a_no_op_for_the_holder(

@@ -117,6 +117,7 @@ First rules (since #539 every rule, its phase and what it stops by default are i
 | every flow has a **case page** (`layout: case`, `flow` set) | **error** |
 | every flow has a stage and every stage a step (#536: a draft may hold an empty one, nothing that runs may) | **error**, phase 3 |
 | every brief item is `answered`, `default` or `not_needed` | error before Publish |
+| no step replaces another's answer unseen: open at once, items of a for-each, or after a rule went by it (`zm_schema/overwrite.py`, #644) | stops Release to client, and a live client's Publish, where nobody is asked and a rule reads it; else a warning |
 | every department that owns a stage has its department page and nav item (recipe `configure.md:160`) | warning |
 | a home page with a hero; every KPI shown by some tile | warning |
 | every flow has business statuses, and something sets them | warning |

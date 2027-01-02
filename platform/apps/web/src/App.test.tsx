@@ -168,6 +168,54 @@ test("the shell hands the signed-in API to the blocks: Home's task_inbox loads t
   }
 });
 
+const busy = () => json({ type: "about:blank", title: "x", status: 503, detail: "Busy, try again", request_id: "r", errors: null, code: "busy" }, 503);
+
+test("a list the busy API didn't answer says so, once for the whole page (#749)", async () => {
+  Object.assign(blocks, { task_inbox: realBlocks.task_inbox });
+  try {
+    signedInApi(sampleUi, { "GET /app/tasks": busy, "GET /app/notifications/count": busy });
+    renderAt("/app");
+    expect(await screen.findByText("Couldn't load your tasks.")).toBeDefined();
+    expect(await screen.findAllByText("Busy, try again")).toHaveLength(1);
+  } finally {
+    Object.assign(blocks, { task_inbox: testBlocks.task_inbox });
+  }
+});
+
+test("a busy API doesn't sign anyone out, and the renewal is tried again (#749)", async () => {
+  signedInApi(sampleUi, { "GET /app/me": busy });
+  const { unmount } = renderAt("/app");
+  expect(await screen.findByText("Can't reach Z-Matrix right now.")).toBeDefined();
+  unmount();
+
+  vi.useFakeTimers();
+  try {
+    let answer = busy;
+    const calls = api({ "POST /auth/refresh": () => answer() });
+    await refresh();
+    expect(signedIn()).toBe(true);
+    await vi.advanceTimersByTimeAsync(20_000); // still busy
+    expect(calls.length).toBe(2);
+    answer = () => json(TOKEN);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(calls.length).toBe(3);
+    await vi.advanceTimersByTimeAsync(60_000); // renewed: the next one is due before the token ends
+    expect(calls.length).toBe(3);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a reload while the API is busy offers Retry, not the sign-in page (#749)", async () => {
+  let answer = busy;
+  signedInApi(sampleUi, { "POST /auth/refresh": () => answer() });
+  renderAt("/app");
+  expect(await screen.findByText("Can't reach Z-Matrix right now.")).toBeDefined();
+  answer = () => json(TOKEN);
+  await userEvent.setup().click(screen.getByRole("button", { name: "Retry" }));
+  expect(await screen.findByRole("button", { name: "Account: Legal Executive" })).toBeDefined();
+});
+
 test("the app signs in silently with the refresh cookie", async () => {
   signedInApi(sampleUi);
   renderAt("/app");

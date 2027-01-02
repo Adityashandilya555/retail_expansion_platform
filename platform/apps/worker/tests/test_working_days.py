@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from zm_api import deadlines, pauses, releases, workdays
+from zm_api import deadlines, pauses, reassign, releases, workdays
 from zm_api.errors import NotFound
 from zm_schema import WorkflowV1
 from zm_schema.approvals import step_ids
@@ -257,6 +257,8 @@ class Db:
             return SimpleNamespace()
         if "app.case_pauses" in sql:  # issue 555: no case was ever archived
             return SimpleNamespace(all=list)
+        if "from app.cases where code" in sql:  # test_working_days_engine.py: a step of no case
+            return SimpleNamespace(mappings=lambda: iter([]))
         if "from app.sla_adjusted" in sql:
             found = [r for r in self.rows.values() if "ids" not in p or r.operaton_id in p["ids"]]
             if "ids" in p:
@@ -314,6 +316,9 @@ class Engine:
 
     async def all_tasks(self, query: dict[str, Any]) -> list[dict[str, Any]]:
         return [t for t in self.tasks.values() if t["due"] > query.get("dueAfter", "")]
+
+    async def get_task(self, task_id: str) -> dict[str, Any]:
+        return self.tasks[task_id]
 
     async def process_instances(self, ids: list[str]) -> list[dict[str, Any]]:
         return [{"id": i, "businessKey": "T-1"} for i in ids]
@@ -409,6 +414,36 @@ def test_an_engine_failure_is_retried_next_pass() -> None:
     first = run(db, engine, FRIDAY)
     assert first["adjust_failed"] == 1 and first["timer_adjusted"] == 1
     assert run(db, engine, FRIDAY) == Counter(timer_adjusted=1)
+
+
+def test_a_busy_case_holds_up_no_other_and_no_lock_is_taken_for_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue 858: somebody is handing on a step of the first case."""
+    db, engine, free = Db(), Engine(FRIDAY), reassign.moving
+    engine.tasks["t2"] = engine.tasks["t1"] | {"id": "t2", "processInstanceId": "p2"}
+    asked, busy = list[tuple[str, float]](), {"p1"}
+
+    def moving(ctx: Any, case: Any, up_to: float) -> Any:
+        asked.append((case, up_to))
+        if case in busy:
+            raise reassign.Busy
+        return free(ctx, case)
+
+    monkeypatch.setattr(reassign, "moving", moving)
+    dormant, due = engine.tasks["t1"]["due"], stamp(ist(2026, 12, 15, 17, 0))
+    assert run(db, engine, FRIDAY) == Counter(timer_adjusted=2, due_adjusted=1, busy=1)
+    assert [engine.tasks[t]["due"] for t in ("t1", "t2")] == [dormant, due]
+    busy.clear()
+    assert run(db, engine, FRIDAY) == Counter(due_adjusted=1)
+    assert engine.tasks["t1"]["due"] == due
+    assert asked == [("p1", 0), ("p2", 0), ("p1", 0)]  # it never waits
+    ctx: Any = SimpleNamespace(db=db, operaton=engine, client=SimpleNamespace(slug="p"))
+    for again in (wd.follow_dates, wd.adjust, wd.follow_holidays):
+        assert asyncio.run(again(ctx)) == Counter()
+    db.holidays = [(date(2027, 1, 26), None)]  # it changes neither
+    asyncio.run(wd.follow_holidays(ctx, FRIDAY))
+    assert len(asked) == 3
 
 
 def test_nothing_dormant_reads_no_holidays() -> None:
@@ -529,6 +564,20 @@ def test_moving_the_date_a_week_moves_the_due_and_its_timers(
     assert engine.jobs["j_esc"]["dueDate"] == stamp(ist(2026, 12, 25, 23, 59))
     assert engine.jobs["j_breach"]["dueDate"] == breach  # counted from the opening: as it was
     assert follow(engine) == Counter()
+
+
+def test_a_date_written_down_that_the_engine_never_got_is_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue 858: a holiday's pass recorded the corrected date before this one had set it."""
+    engine, db = dated(monkeypatch, "2026-12-17"), Db()
+    ctx: Any = SimpleNamespace(db=db, operaton=engine, client=SimpleNamespace(slug="p"))
+    assert asyncio.run(wd.follow_dates(ctx)) == Counter()
+    engine.day = "2026-12-24"
+    db.rows["t1", "due"].due_at = ist(2026, 12, 24, 23, 59)
+    assert asyncio.run(wd.follow_dates(ctx)) == Counter(date_followed=1)
+    assert engine.tasks["t1"]["due"] == stamp(ist(2026, 12, 24, 23, 59))
+    assert asyncio.run(wd.follow_dates(ctx)) == Counter()
 
 
 def test_the_pass_moves_a_date_on_a_sunday_to_monday(monkeypatch: pytest.MonkeyPatch) -> None:

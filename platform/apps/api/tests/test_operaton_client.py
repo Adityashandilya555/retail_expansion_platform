@@ -132,7 +132,10 @@ def test_working_day_due_dates_jobs_and_tasks(op: OperatonClient) -> None:
     )
     respx.get(f"{BASE}/job-definition/d1").respond(200, json={"activityId": "a"})
     job = respx.put(f"{BASE}/job/j1/duedate").respond(204)
-    respx.get(f"{BASE}/task/t1").respond(200, json={"id": "t1", "name": "Check", "due": None})
+    respx.get(f"{BASE}/task/t1").respond(
+        200,
+        json={"id": "t1", "name": "Check", "due": None, "followUp": "later", "assignee": "asha"},
+    )
     task = respx.put(f"{BASE}/task/t1").respond(204)
     at = datetime(2026, 12, 15, 11, 30, tzinfo=UTC)
 
@@ -148,6 +151,7 @@ def test_working_day_due_dates_jobs_and_tasks(op: OperatonClient) -> None:
     assert sent(pages).url.params["firstResult"] == "2"
     assert body(job) == {"duedate": "2026-12-15T11:30:00.000+0000", "cascade": False}
     assert body(task)["due"] == "2026-12-15T11:30:00.000+0000" and body(task)["name"] == "Check"
+    assert (body(task)["followUp"], body(task)["assignee"]) == ("later", "asha")
 
 
 @respx.mock

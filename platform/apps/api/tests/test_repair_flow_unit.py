@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 
 from zm_api import cases, repair, tasks
 from zm_api.errors import Conflict, Forbidden, NotFound, UnprocessableContent
@@ -47,6 +48,12 @@ class Result:
 class FakeConn:
     def __init__(self, repairs: list[Any], log: list[str]) -> None:
         self.repairs, self.log = repairs, log
+
+    @asynccontextmanager
+    async def begin(self) -> Any:
+        yield self
+
+    async def rollback(self) -> None: ...
 
     async def execute(self, stmt: Any, params: dict[str, Any] | None = None) -> Result:
         sql = str(stmt)
@@ -518,6 +525,59 @@ def test_the_relink_is_written_before_the_variables_are_set() -> None:
         run(repair.repair(c, uuid.uuid4(), "client", "MX-0001", body("reopen", "legal")))
     assert any("update app.cases set process_instance_id" in line for line in c.db.log)
     assert not any("insert into app.case_repairs" in line for line in c.db.log)
+
+
+class FullPool(FakeDb):
+    """One connection is free, and none once a repair is saved (#749)."""
+
+    held = 0
+
+    @asynccontextmanager
+    async def connect(self) -> Any:
+        if self.held or any("insert into app.case_repairs" in line for line in self.log):
+            raise PoolTimeout("QueuePool limit")
+        self.held += 1
+        try:
+            yield FakeConn(self.repairs, self.log)
+        finally:
+            self.held -= 1
+
+    begin = connect
+
+
+def test_a_reopen_without_a_second_connection_changes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#749: else the engine runs a process the case doesn't point at, and a retry is refused."""
+
+    async def take_back(ctx: Any, case: Any, names: Any, had: dict[str, Any]) -> None:
+        had["pi-1"] = {"m_legal": "done"}
+
+    monkeypatch.setattr(repair, "_take_back", take_back)
+    engine = Engine(status="closed:legal", history=CLOSED)
+    c = ctx(engine)
+    c.db = FullPool()
+    with pytest.raises(PoolTimeout):
+        run(repair.repair(c, uuid.uuid4(), "client", "MX-0001", body("reopen", "legal")))
+    assert "restart" not in [x[0] for x in engine.calls]
+    assert ("vars", "pi-1", {"m_legal": "done"}) in engine.calls  # its marks are back
+    c.db = FakeDb()
+    out = run(repair.repair(c, uuid.uuid4(), "client", "MX-0001", body("reopen", "legal")))
+    assert out.process_instance_id == "pi-2"
+
+
+def test_a_saved_repair_needs_no_connection_to_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#749: the waiting steps are woken with what was read before; a full pool can't say 503."""
+    woken: list[Any] = []
+
+    async def wake(operaton: Any, workflow: Any, *_: Any) -> None:
+        woken.append(workflow)
+
+    monkeypatch.setattr(repair.step_gates, "wake", wake)
+    c = ctx(Engine())
+    c.db = FullPool()
+    assert run(repair.repair(c, uuid.uuid4(), "client", "MX-0001", body("skip", "legal"))).id == 7
+    assert woken == [DOC]
 
 
 def test_a_blank_reason_is_refused() -> None:

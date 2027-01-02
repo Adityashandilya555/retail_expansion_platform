@@ -51,6 +51,7 @@ from zm_api import (
     connections,
     draft_diff,
     drafts,
+    overwritten,
     procedure,
     releases,
     sandbox,
@@ -5337,6 +5338,17 @@ async def get_flow(ctx: ClientContext, a: FlowName) -> Result:
     return _ok(f"Flow {a.flow}", _dated(doc)["flows"][_flow(doc, a.flow)], draft_sha256=sha)
 
 
+async def list_overwritten(ctx: ClientContext, _: NoArgs) -> Result:
+    async with ctx.db.connect() as conn:
+        found = await overwritten.listed(conn)
+    said = (
+        f"{len(found)} places where one step replaced another's answer"
+        if found
+        else ("No step has replaced another's answer in the client's cases")
+    )
+    return _ok(said, [x.model_dump(mode="json") for x in found])
+
+
 async def list_changes(ctx: ClientContext, a: ChangeCount) -> Result:
     async with ctx.db.connect() as conn:
         found = await drafts.changes(conn, a.limit)
@@ -6221,6 +6233,14 @@ TOOLS: dict[str, Tool] = {
         " conversation_id (null outside the console) and undoes.",
         ChangeCount,
         read=list_changes,
+    ),
+    "list_overwritten": Tool(
+        "Where one step really replaced another's answer in the client's cases, rehearsal and live,"
+        " most often first: `field`, the steps (`first`, `then`), how many `times` and `cases`,"
+        " `last_at`, and the `rules` that read it. Never the answers themselves. `value_overwrite`"
+        " gaps say where it may happen; this says which of them do.",
+        NoArgs,
+        read=list_overwritten,
     ),
     "get_form": Tool(
         "One form: its sections, rows and cells, and the definitions of the fields on it.",
