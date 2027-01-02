@@ -54,8 +54,8 @@ async def watch(ctx: ClientContext, platform: AsyncEngine) -> bool:
 
 
 async def look(ctx: ClientContext, platform: AsyncEngine) -> None:
-    """`watch` in the reconciler's pass, which goes on whatever becomes of it: the cleanup asks again
-    itself, and deletes nothing while there is no answer."""
+    """`watch` in the reconciler's pass, which goes on whatever becomes of it: the cleanup asks
+    again itself, and deletes nothing while there is no answer."""
     try:
         await watch(ctx, platform)
     except Exception:

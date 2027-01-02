@@ -290,7 +290,8 @@ async def _copy_platform(platform: AsyncEngine, to: Bucket, public: str) -> None
     try:
         dsn = libpq(os.environ["PLATFORM_DATABASE_URL"])
         await copy_database(
-            dsn, ("platform", "wh"), ("platform.clients", "platform.owners"), to, dumps_at("platform"),
+            dsn, ("platform", "wh"), ("platform.clients", "platform.owners"),
+            to, dumps_at("platform"),
             public,
         )  # fmt: skip
     except Exception as e:
