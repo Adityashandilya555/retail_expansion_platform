@@ -22,6 +22,7 @@ import logging
 import secrets as random
 import struct
 import time
+from collections.abc import Mapping
 from typing import Annotated, Any
 from urllib.parse import quote, urlencode
 from uuid import UUID
@@ -273,12 +274,25 @@ async def confirmed(
 
 
 async def check(request: Request, owner_id: UUID, code: str) -> None:
-    auth._count(request.app.state.code_limit, str(owner_id))
     async with request.app.state.platform.engine().begin() as conn:
-        owner = await auth._one(conn, ROW, id=owner_id)
-        sealed = owner and owner["step_secret"]
-        if not sealed or not await _spend(conn, owner_id, sealed, code):
-            raise Forbidden(WRONG, code=NEEDED)
+        await _checked(conn, request, owner_id, code)
+
+
+async def _checked(
+    conn: AsyncConnection, request: Request, owner_id: UUID, code: str
+) -> Mapping[str, Any]:
+    """The owner's row as it was when the code was right, locked: a colleague who turns their
+    second step off at this moment does it before, and the code is wrong, or after, and what this
+    gave is worthless."""
+    auth._count(request.app.state.code_limit, str(owner_id))
+    owner = await auth._one(conn, ROW + " for update", id=owner_id)
+    if (
+        owner is None
+        or not owner["step_secret"]
+        or not await _spend(conn, owner_id, owner["step_secret"], code)
+    ):
+        raise Forbidden(WRONG, code=NEEDED)
+    return owner
 
 
 Confirmed = Depends(confirmed)
@@ -301,9 +315,9 @@ async def new_recovery_codes(
     body: AgainIn, owner: OwnerCtx, request: Request, response: Response
 ) -> RecoveryOut:
     """Ten new ones in place of those left."""
-    await check(request, owner.owner_id, body.code)
     response.headers["Cache-Control"] = "no-store"
     async with request.app.state.platform.engine().begin() as conn:
+        await _checked(conn, request, owner.owner_id, body.code)
         return RecoveryOut(recovery_codes=await _new_recovery(conn, owner.owner_id))
 
 
@@ -313,13 +327,10 @@ async def another_phone(
 ) -> auth.SignInStep:
     """A new authenticator in place of the one they have, whose code (or a recovery code) is asked
     for first. Nothing changes until `/owner/auth/code` gets the new one's code."""
-    await check(request, owner.owner_id, body.code)
     response.headers["Cache-Control"] = "no-store"
-    async with request.app.state.platform.engine().connect() as conn:
-        row = await auth._one(conn, ROW, id=owner.owner_id)
-    if row is None:
-        raise Unauthorized()
-    return ask(row, again=True)
+    async with request.app.state.platform.engine().begin() as conn:
+        # the ticket names the phone whose code this was: reset since, it opens nothing
+        return ask(await _checked(conn, request, owner.owner_id, body.code), again=True)
 
 
 @routes.post("/team/{owner_id}/second-step/off", status_code=204, dependencies=[Confirmed])

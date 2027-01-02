@@ -279,6 +279,9 @@ export function Welcome() {
     return (
       <AuthCard title={step.step === "setup" ? "Set up your second step" : "Your code"} description="Your password is set.">
         <GiveCode step={step} onIn={go} />
+        <Anchor component={Link} to="/login" size="sm" mt="md" display="block">
+          Start again with your new password
+        </Anchor>
       </AuthCard>
     );
   }

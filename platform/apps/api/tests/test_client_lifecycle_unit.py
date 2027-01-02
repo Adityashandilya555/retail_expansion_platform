@@ -53,6 +53,11 @@ class Db:
         if sql.startswith("insert into platform.client_log"):
             self.log.append((p["what"], p["detail"]))
             return SimpleNamespace()
+        if sql.startswith("select name from platform.owners"):
+            return SimpleNamespace(scalar_one_or_none=lambda: "Asha")
+        if sql.startswith("select 1 from platform.client_pauses"):
+            going_on = bool(self.pauses) and self.pauses[-1]["resumed"]
+            return SimpleNamespace(first=lambda: (1,) if going_on else None)
         if sql.startswith("insert into platform.client_deletions"):
             self.deletion = {"by_name": "Asha", "due_at": AT, "reason": p["r"]}
             found = self.deletion

@@ -53,6 +53,7 @@ UPGRADE = [
         )
     """,
     "create index on platform.client_log (client_id, id desc)",
+    "create unique index on platform.client_log (client_id, detail) where what = 'published'",
     """
         create function platform.client_log_stays() returns trigger language plpgsql as $$
         begin

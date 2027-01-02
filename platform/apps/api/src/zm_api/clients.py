@@ -1116,8 +1116,7 @@ async def delete_client(
         if row["stage"] == "live":
             await client_deletion.ask(conn, row, body.reason, owner.owner_id)
         else:
-            await client_deletion.queue(conn, client_id)
-            await client_log.add(conn, client_id, "delete_asked", owner.owner_id, body.reason)
+            await client_deletion.at_once(conn, row, body.reason, owner.owner_id)
         detail = await _detail(conn, client_id)
     request.app.state.resolver.forget(row["slug"])
     forget_overview(request)

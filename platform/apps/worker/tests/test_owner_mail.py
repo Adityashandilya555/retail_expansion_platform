@@ -73,9 +73,10 @@ def test_every_step_of_a_deletion_is_told_in_words() -> None:
     """Issue 704. A reason may hold braces, which mean nothing."""
     said = {"client": "Example Retail", "by": "Asha", "reason": "{closed}", "due": "2027-01-10T09"}
     kinds = ("client_delete_asked", "client_delete_tomorrow", "client_delete_cancelled",
-             "client_deleted")  # fmt: skip
+             "client_deleted", "client_delete_now")  # fmt: skip
     mails, _, count = sent([row(k, detail=said) for k in kinds])
-    assert count == {"sent": 4}
+    assert count == {"sent": 5}
     assert mails[0]["subject"] == "Example Retail is going to be deleted on 2027-01-10"
     assert "{closed}" in mails[0]["text"] and "any of you can cancel" in mails[0]["text"]
     assert "last day" in mails[1]["text"] and "goes on as it was" in mails[2]["text"]
+    assert "never live" in mails[4]["text"] and "can't be cancelled" in mails[4]["text"]
