@@ -43,6 +43,8 @@ MAX_TURNS = 70
 """The issue's own measure is a setup of 60 owner messages."""
 MAX_QUESTIONS = 5
 PROOF = {"simulate_case", "test_rule_table"}
+FAILED = " (failed)"
+"""After the name of a call whose result said it did nothing."""
 NOTES = {"set_brief", "read_back"}
 READS = re.compile(r"^(get|list|next|explain|validate|check|simulate|test|preview|tool_search)_?")
 AGREES = re.compile(r"\n*^AGREES:\s*(yes|no)\s*$\s*", re.I | re.M)
@@ -94,6 +96,8 @@ class Owner:
     """`{round, say}`: what they say instead of an answer once that round is the open one."""
     cut: bool = False
     """The chat is thrown away at a random point, and they go on in a new one."""
+    back: str = "Hello, let's go on with the setup."
+    """What they write first in the new chat."""
     partner: str | None = None
     """How the second owner talks, who takes every other message."""
 
@@ -169,7 +173,10 @@ def steps(call: tuple[str, Doc]) -> Iterator[tuple[str, Doc]]:
 
 
 def edits(call: tuple[str, Doc]) -> list[tuple[str, Doc]]:
-    return [(n, a) for n, a in steps(call) if n not in NOTES and not READS.match(n)]
+    return [
+        (n, a) for n, a in steps(call)
+        if n not in NOTES and not READS.match(n) and not n.endswith(FAILED)
+    ]  # fmt: skip
 
 
 def words(said: str) -> set[str]:
@@ -177,14 +184,14 @@ def words(said: str) -> set[str]:
 
 
 def questions(reply: str) -> list[str]:
-    """The questions of a message. With a numbered list, each of its lines that asks is one,
-    however many question marks it has; the rest of the message is how they are put."""
+    """The questions of a message, outside its tables. A numbered line that asks is one, however
+    many question marks it has."""
     lines = [ln.strip() for ln in reply.splitlines() if not ln.strip().startswith("|")]
-    numbered = [ln for ln in lines if re.match(r"(\*\*)?\d+[.)]", ln) and "?" in ln]
-    if numbered:
-        return numbered
-    found = re.findall(r"[^.!?\n]*[^.!?\s][^.!?\n]*\?", "\n".join(lines))
-    return [q.strip() for q in found]
+    listed = re.compile(r"(\*\*)?\d+[.)]")
+    numbered = [ln for ln in lines if listed.match(ln) and "?" in ln]
+    rest = "\n".join(ln for ln in lines if not listed.match(ln))
+    found = re.findall(r"[^.!?\n]*[^.!?\s][^.!?\n]*\?", rest)
+    return numbered + [q.strip() for q in found]
 
 
 def alike(a: str, b: str) -> float:
@@ -397,17 +404,41 @@ class DockAssistant:
             rows = await conn.execute(
                 text(
                     "select seq, content from app.agent_messages where conversation_id = :c"
-                    " and seq > :s and role = 'assistant' order by seq"
+                    " and seq > :s order by seq"
                 ),
                 {"c": self.chat, "s": self.seq},
             )
             found = rows.all()
-        calls = []
-        for row in found:
-            self.seq = row.seq
-            calls += [(b["name"], b.get("input") or {}) for b in row.content or []
-                      if isinstance(b, dict) and b.get("type") == "tool_use"]  # fmt: skip
-        return talk.reply, calls
+        self.seq = max((row.seq for row in found), default=self.seq)
+        blocks = [
+            b for row in found for b in (row.content if isinstance(row.content, list) else [])
+        ]
+        return talk.reply, called([b for b in blocks if isinstance(b, dict)])
+
+
+def called(blocks: list[Doc]) -> list[tuple[str, Doc]]:
+    """Each call of a chat's blocks with its arguments; `FAILED` after one that was refused or did
+    nothing, as `simulate_case` does without a sandbox: it proves and builds nothing."""
+    bad = {b.get("tool_use_id") for b in blocks if b.get("type") == "tool_result" and not _ok(b)}
+    return [
+        (b["name"] + (FAILED if b["id"] in bad else ""), b.get("input") or {})
+        for b in blocks if b.get("type") == "tool_use"
+    ]  # fmt: skip
+
+
+def _ok(result: Doc) -> bool:
+    if result.get("is_error"):
+        return False
+    content = result.get("content")
+    parts = content if isinstance(content, list) else [{"text": content}]
+    for part in parts:
+        try:
+            said = json.loads(part.get("text") or "")
+        except (AttributeError, TypeError, ValueError):
+            continue
+        if isinstance(said, dict) and said.get("ok") is False:
+            return False
+    return True
 
 
 def heard(raw: str) -> tuple[str, bool]:
@@ -442,7 +473,7 @@ async def converse(
             if n == 0:
                 raw = owner.first
             elif n == cut:
-                raw = "Hello, let's go on with the setup."
+                raw = owner.back
             elif owner.change and not changed and now.part == owner.change["round"]:
                 raw, changed = owner.change["say"], True
             else:

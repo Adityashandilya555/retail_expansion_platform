@@ -24,10 +24,11 @@ facts:
   starters:
     say: An Engineer of Projects starts a site.
     brief: engineer
+    path: flows[].start.performers[department~^project&level=1]
   survey:
     say: First the Engineer does a site survey and fills in the carpet area in square feet.
     brief: survey
-    path: flows[].stages[].tasks[name~survey]
+    path: flows[].stages[].tasks[name~survey&performer.department~^project&performer.level=1]
   agreement:
     say: After the survey Legal's Executive uploads the signed agreement and enters the monthly rent.
     brief: agreement
@@ -35,14 +36,23 @@ facts:
   approval:
     say: The Legal Head approves the agreement, always.
     brief: legal head.*approv|approv.*legal head
-    path: flows[].stages[].tasks[name~agreement].approval
+    path: flows[].stages[].tasks[name~agreement].approval.chain[approver.department~^legal&approver.level=2]
   fitout:
     say: After the agreement is approved the Engineer does the fit-out, and with that the site is open.
     brief: fit.?out
-    path: flows[].stages[].tasks[name~fit]
-  days:
-    say: The survey may take 5 days, the agreement 10 days, the fit-out 30 days. A late step reminds who has it, no more.
+    path: flows[].stages[].tasks[name~fit&performer.department~^project]
+  survey_days:
+    say: The survey may take 5 days. A late step reminds who has it, no more.
+    brief: \b5\b
+    path: flows[].stages[].tasks[name~survey&sla.due=P5D]
+  agreement_days:
+    say: The agreement may take 10 days.
     brief: \b10\b
+    path: flows[].stages[].tasks[name~agreement&sla.due=P10D]
+  fitout_days:
+    say: The fit-out may take 30 days.
+    brief: \b30\b
+    path: flows[].stages[].tasks[name~fit&sla.due=P30D]
   "no":
     say: When the Legal Head says no, the agreement goes back to the Executive.
     brief: back

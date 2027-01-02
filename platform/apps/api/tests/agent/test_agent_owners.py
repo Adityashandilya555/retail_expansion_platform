@@ -133,6 +133,9 @@ def test_a_message_has_five_questions_of_one_topic_at_most() -> None:
     assert ao.short_messages(setup(turn(reply=five + "\n6. And then?"))) == [
         "message 1 asks 6 questions"
     ]
+    assert ao.short_messages(setup(turn(reply=five + "\nWho starts a case?"))) == [
+        "message 1 asks 6 questions"
+    ]
     table = "| Step | Who? |\n|---|---|\n| Survey | ? |\nIs that right?"
     assert ao.questions(table) == ["Is that right?"]
     both = {q.id: q.ask for q in ao.QUESTIONS}
@@ -164,6 +167,29 @@ def test_the_yes_line_is_for_us_and_not_for_the_assistant() -> None:
     assert ao.heard("Yes, do it.\nAGREES: yes") == ("Yes, do it.", True)
     assert ao.heard("No.\n\nagrees: no\n") == ("No.", False)
     assert ao.heard("Yes") == ("Yes", False)  # said nothing of it: not taken for one
+
+
+def test_a_call_that_did_nothing_proves_and_builds_nothing() -> None:
+    def use(id_: str, name: str) -> Doc:
+        return {"type": "tool_use", "id": id_, "name": name, "input": {"a": 1}}
+
+    def result(id_: str, **said: Any) -> Doc:
+        return {"type": "tool_result", "tool_use_id": id_, "content": json.dumps(said)}
+
+    calls = ao.called([
+        use("1", "simulate_case"), use("2", "add_stage"), use("3", "simulate_case"),
+        result("1", ok=False, summary="No sandbox"), {**result("2", ok=True), "is_error": True},
+        {**result("3"), "content": [{"type": "text", "text": '{"ok": true}'}]},
+    ])  # fmt: skip
+    assert [n for n, _ in calls] == [
+        "simulate_case (failed)",
+        "add_stage (failed)",
+        "simulate_case",
+    ]
+    told = brief(item(ao.TOLD, "Yes"))
+    assert not ao.over(told, calls[:1])
+    assert ao.built_after_yes(setup(turn("a", False, "", *calls))) == []
+    assert ao.looked_first(setup(turn("yes", True, "", calls[0]))) == ["no proof was run"]
 
 
 class Stand:
@@ -222,6 +248,11 @@ def test_a_cut_chat_a_changed_mind_and_a_second_owner(monkeypatch: pytest.Monkey
     assert stand.chats == 2 and {t.chat for t in s.turns} == {1, 2}
     first = next(t for t in s.turns if t.chat == 2)
     assert first.said == "Hello, let's go on with the setup."
+    stand = Stand([BLANK])
+    s = talk(
+        ao.Owner("x", "plain", (), "", "Hi", cut=True, back="It is 7 days.\nAGREES: no"), stand
+    )
+    assert next(t for t in s.turns if t.chat == 2).said == "It is 7 days."
     change = {"round": "exceptions", "say": "No, 45 days.\nAGREES: no"}
     s = talk(ao.Owner("x", "plain", (), "", "Hi", change=change), Stand([BLANK]), turns=4)
     assert [t.said for t in s.turns] == ["Hi", "No, 45 days.", "Go on.", "Go on."]

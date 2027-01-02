@@ -1,4 +1,5 @@
 manner: "You answer plainly. Your browser crashes at some point. In the new chat the first thing you do is correct the days of the survey: 7, not 5."
 first: "We open stores, and a case is a Site."
 cut: true
-facts: {"days": {"say": "The agreement may take 10 days, the fit-out 30. The survey takes 7 days (until your browser crashes you believe it is 5; in the new chat you correct that at once). A late step reminds who has it, no more.", "brief": "\\b7\\b"}}
+facts: {"survey_days": {"say": "The survey takes 7 days (until your browser crashes you believe it is 5). A late step reminds who has it, no more.", "brief": "\\b7\\b", "path": "flows[].stages[].tasks[name~survey&sla.due=P7D]"}}
+back: "Hello again. Before we go on, a correction: the survey may take 7 days, not 5.\nAGREES: no"
