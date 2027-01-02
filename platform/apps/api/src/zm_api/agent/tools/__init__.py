@@ -85,6 +85,7 @@ from zm_schema import (
     paths,
     phases,
     picks,
+    process,
 )
 from zm_schema import approvals as policy
 from zm_schema import rules as rule_tables
@@ -5799,6 +5800,7 @@ async def check_publish(ctx: ClientContext, _: NoArgs) -> Result:
 
 async def _record(
     ctx: ClientContext,
+    doc: Doc,
     sha: str,
     kind: str,
     flow: str | None,
@@ -5807,9 +5809,12 @@ async def _record(
     ok: bool,
     release: Any,
 ) -> None:
-    """A proof record (#354): the run and the path ids it took, on the draft it ran."""
+    """A proof record (#354): the run and the path ids it took, on the draft `doc` it ran."""
+    now = process.digest(doc)
     async with ctx.db.begin() as conn:
-        await drafts.record_check(conn, sha, kind, flow, script, took, ok, None, release.digest())
+        await drafts.record_check(
+            conn, sha, kind, flow, script, took, ok, None, release.digest(), now
+        )
 
 
 async def simulate_case(ctx: ClientContext, a: CaseScript) -> Result:
@@ -5821,12 +5826,13 @@ async def simulate_case(ctx: ClientContext, a: CaseScript) -> Result:
     try:
         trace = await sandbox.simulate(engine, ctx.client.slug, workflow, release, a.flow, a.script)
     except BadRequest:
-        await _record(ctx, sha, "simulate", a.flow, script, [], False, release)  # proved nothing
+        # it proved nothing
+        await _record(ctx, doc, sha, "simulate", a.flow, script, [], False, release)
         raise
     finally:
         await engine.aclose()
     took = paths.taken(doc, sandbox.run_of(a.flow, trace))
-    await _record(ctx, sha, "simulate", a.flow, script, took, True, release)
+    await _record(ctx, doc, sha, "simulate", a.flow, script, took, True, release)
     return _ok(
         f"A case of '{a.flow}' walked on the sandbox", {**trace.model_dump(), "proved": took}
     )
@@ -5859,7 +5865,7 @@ async def test_rule_table(ctx: ClientContext, a: RuleTableTry) -> Result:
     rows = [n for n in rows if n]
     took = [f"rule:{a.key}:{n}" for n in rows]
     script = {"key": a.key, "values": a.values}
-    await _record(ctx, sha, "rule_test", None, script, took, True, release)
+    await _record(ctx, doc, sha, "rule_test", None, script, took, True, release)
     said = f"Row {rows[0]} matched" if len(rows) == 1 else "No row matched"
     if len(rows) > 1:
         said = f"Rows {', '.join(map(str, rows))} matched"

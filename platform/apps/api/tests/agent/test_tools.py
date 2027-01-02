@@ -25,7 +25,7 @@ from zm_api.agent import tools
 from zm_api.errors import BadRequest, UnprocessableContent
 from zm_api.templates import load_templates
 from zm_compiler import compile as compile_release
-from zm_schema import coverage, migrate
+from zm_schema import coverage, migrate, process
 from zm_schema.blocks import blocks_in, tasks_in
 from zm_schema.conditions import today_in
 from zm_schema.models import FieldType, Unit, WorkflowV1
@@ -1839,13 +1839,18 @@ def held(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     state.checks = []  # #354: the proof records, as app.draft_checks holds them
 
     async def record_check(_conn: Any, sha: str, kind: str, flow: Any, script: Any,
-                           paths: Any, ok: bool, by: Any, _release: str) -> None:  # fmt: skip
+                           paths: Any, ok: bool, by: Any, _release: str,
+                           process_sha: str) -> None:  # fmt: skip
         state.checks.append(
-            {"sha": sha, "kind": kind, "flow": flow, "paths": list(paths), "ok": ok}
-        )
+            {"sha": sha, "kind": kind, "flow": flow, "paths": list(paths), "ok": ok,
+             "process": process_sha}
+        )  # fmt: skip
 
-    async def proved(_conn: Any, sha: str) -> set[str]:
-        return {p for c in state.checks if c["sha"] == sha for p in c["paths"]}
+    async def proved(_conn: Any, doc: Any, sha: str) -> set[str]:
+        now = process.digest(doc)
+        return {
+            p for c in state.checks if c["sha"] == sha or c["process"] == now for p in c["paths"]
+        }
 
     monkeypatch.setattr(drafts, "record_check", record_check)
     monkeypatch.setattr(drafts, "proved", proved)
@@ -6454,7 +6459,13 @@ def test_a_simulated_normal_path_is_proved_until_the_next_edit(
     )  # fmt: skip
     assert normal not in unproved(held)
     assert normal not in [g["path"] for g in call(held, "validate_draft", {})["gaps"]]
-    # any edit is a new draft: what was proved before it doesn't count
+    # a new word leaves the process as it was, and its proof (issue 735)
+    first = held.doc["flows"][0]["stages"][0]["key"]
+    renamed = {"flow": "store_launch", "stage": first, "name": "Another name"}
+    result = call(held, "update_stage", sent("update_stage", renamed))
+    assert result["ok"] and sha(held.doc) != check["sha"], result
+    assert normal not in unproved(held)
+    # a new field doesn't: what was proved before it doesn't count
     assert call(held, "add_field", sent("add_field", ADD_FIELD))["ok"]
     assert normal in unproved(held)
 
@@ -6990,15 +7001,43 @@ def test_next_steps_for_a_flow_without_its_pages_is_phase_6_naming_add_object_vi
     assert "work on phase 6, Views" in steps["summary"]
 
 
+@pytest.mark.parametrize("template", ["matrix-retail", "qsr"])
+def test_renaming_through_the_tools_keeps_every_proof(held: SimpleNamespace, template: str) -> None:
+    """Issue 735: the tools write defaults beside the word they change; that is no change."""
+    doc = copy.deepcopy(next(t.workflow for t in load_templates() if t.key == template))
+    was, buttons = process.digest(doc), 0
+    for step in [t for f in doc["flows"] for s in f["stages"] for t in tasks_in(s["tasks"])]:
+        if not step.get("outcomes"):
+            continue
+        held.doc = copy.deepcopy(doc)
+        new = [
+            {"to": None, "comment_required": False, "reject_reasons": [], **o, "label": "New"}
+            for o in step["outcomes"]
+        ]
+        args = {"task_id": step["id"], "outcomes": new}
+        result = call(held, "set_outcomes", sent("set_outcomes", args))
+        assert result["ok"], (step["id"], result)
+        assert process.digest(held.doc) == was, step["id"]
+        buttons += 1
+    for key, field in doc["fields"].items():
+        held.doc = copy.deepcopy(doc)
+        known = {k: v for k, v in field.items() if k in ARGS["update_field"]}
+        args = {**ARGS["update_field"], **known, "key": key, "label": "New"}
+        result = call(held, "update_field", sent("update_field", args))
+        assert result["ok"], (key, result)
+        assert process.digest(held.doc) == was, key
+    assert buttons and doc["fields"]
+
+
 def stopped(held: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
     """What Publish refuses on the draft, by path: its errors, then its checks."""
     from zm_api import checks, publish
     from zm_api.errors import UnprocessableContent
 
-    async def none(_conn: Any) -> Any:
+    async def none(*_: Any) -> Any:
         return set()
 
-    monkeypatch.setattr(drafts, "proved_now", none)
+    monkeypatch.setattr(drafts, "proved", none)
     try:
         publish._compile("held", held.doc, [], {})
         asyncio.run(checks.at_publish(None, held.ctx, held.doc, None))  # type: ignore[arg-type]

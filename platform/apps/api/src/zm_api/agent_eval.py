@@ -112,12 +112,13 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from zm_api import sandbox, settings, templates
 from zm_api.agent import loop, tools
 from zm_api.context import ClientContext, PlatformRegistry, Resolver
+from zm_api.drafts import read as read_draft
 from zm_api.drafts import validate
 from zm_api.operaton import OperatonClient
 from zm_api.sources import PlatformSources
 from zm_compiler import compile as compile_release
 from zm_schema import approvals as policy
-from zm_schema import coverage, flat_stages, migrate
+from zm_schema import coverage, flat_stages, migrate, process
 from zm_schema.blocks import steps_in, tasks_in
 
 Doc = dict[str, Any]
@@ -654,15 +655,16 @@ class Vault:
 
     async def checks(self) -> list[Doc]:
         """The sandbox records (`kind`, `paths`) of the draft as it is now, made since the last
-        `reset`: `drafts.proved_now`'s join, with the kind."""
+        `reset`: matched as `drafts.proved` does, with the kind."""
         async with self.engine.connect() as conn:
+            doc, sha = await read_draft(conn)
             rows = await conn.execute(
                 text(
-                    "select c.kind, c.paths from app.draft_checks c join app.drafts d on d.id = 1"
-                    " and c.draft_sha256 = encode(sha256(convert_to(d.workflow::text, 'UTF8')),"
-                    " 'hex') where c.created_at >= coalesce(:since, '-infinity'::timestamptz)"
+                    "select kind, paths from app.draft_checks"
+                    " where (process_sha256 = :process or draft_sha256 = :sha)"
+                    " and created_at >= coalesce(:since, '-infinity'::timestamptz)"
                 ),
-                {"since": self.since},
+                {"since": self.since, "sha": sha, "process": process.digest(doc)},
             )
             return [{"kind": r.kind, "paths": list(r.paths or [])} for r in rows]
 
