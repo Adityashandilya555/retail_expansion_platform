@@ -104,7 +104,10 @@ def workflow() -> dict[str, Any]:
 @pytest.fixture(scope="module")
 def world() -> Iterator[World]:
     with built(workflow(), PEOPLE) as w:
-        yield w
+        try:
+            yield w
+        finally:  # the release change's, which hold the releases the clean-up deletes
+            vault_sql("pilot", "delete from app.case_migrations")
 
 
 def opens(code: str, *keys: str) -> dict[str, str]:

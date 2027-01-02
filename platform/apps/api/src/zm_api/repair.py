@@ -727,10 +727,12 @@ async def _plan_step(
             "No such step", errors=[FieldError(path="/step", message="Not a step of this stage")]
         )
     if side := next((t for t in _side_steps(found) if t["id"] == step), None):
-        why = "The case may go on without" if side.get("go_on_without") else "No stage waits for"
+        name = side["name"]
+        late = f"The case may go on without {name}"  # issue 775
+        why = late if side.get("go_on_without") else f"{name} doesn't hold its stage"
         raise Conflict(
-            f"{why} {side['name']}, so it can't be reopened on its own: move the"
-            " case back to its stage, and it opens again"
+            f"{why}, so it can't be reopened on its own: move the case back to its stage, and it"
+            " opens again"
         )
     if await cases.status_of(ctx, case) != "open":
         raise Conflict("Only an open case can have a step reopened")
