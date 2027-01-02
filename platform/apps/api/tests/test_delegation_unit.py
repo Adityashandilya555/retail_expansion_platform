@@ -555,6 +555,60 @@ def test_delegate_submit_resolves_and_owner_submit_completes(
     tasks.refuse_if_with_another(view(assignee=ASHA, me=ASHA, name="Asha"), ASHA)
 
 
+@pytest.mark.parametrize("sent", ["new", "again"])
+def test_an_answer_leaves_a_long_line_before_its_page_sends_it_again(
+    monkeypatch: pytest.MonkeyPatch, people: dict, sent: str
+) -> None:
+    """Issue 747: as any submit, or each time it is sent again one more waits in line."""
+    db, engine = Db(), Engine()
+    db.answer(
+        "resolved_at is null order by id", [waiting(answer_key="k1" if sent == "again" else None)]
+    )
+
+    async def check(*_: Any, **__: Any) -> tuple:
+        return {"note": "ok"}, None, None, []
+
+    monkeypatch.setattr(tasks, "check", check)
+    opens(monkeypatch, view(assignee=BOB, me=BOB))
+    monkeypatch.setattr(reassign, "SUBMIT_IN_LINE", 0.05)
+
+    async def submit() -> None:
+        ctx = ctx_of(db, engine)
+        for _ in range(reassign.AT_ONCE):
+            await reassign._line(ctx.db).acquire()
+        answer = delegation.submit_as_delegate(ctx, BOB, "t1", {"note": "ok"}, key="k1")
+        await asyncio.wait_for(answer, 2)
+
+    with pytest.raises(PoolTimeout):  # 503: the page sends it again with its key
+        run(submit())
+    assert engine.calls == [] and not db.ran("update app.task_delegations set values")
+
+
+def test_an_answer_sent_again_has_one_wait_in_line_not_two(
+    monkeypatch: pytest.MonkeyPatch, people: dict
+) -> None:
+    """Issue 747: to see what became of the first, and then for its own."""
+    db, engine, waits = Db(), Engine(), []
+    db.answer("resolved_at is null order by id", [waiting(answer_key="k1")])
+    db.answer("insert into app.step_drafts", [SimpleNamespace(version=1)])
+    moving = reassign.moving
+
+    def counted(ctx: Any, case_id: Any, in_line: float) -> Any:
+        waits.append(in_line)
+        return moving(ctx, case_id, in_line=in_line)
+
+    async def check(*_: Any, **__: Any) -> tuple:
+        await asyncio.sleep(0.05)
+        return {"note": "ok"}, None, None, []
+
+    monkeypatch.setattr(reassign, "moving", counted)
+    monkeypatch.setattr(tasks, "check", check)
+    opens(monkeypatch, view(assignee=BOB, me=BOB))
+    run(delegation.submit_as_delegate(ctx_of(db, engine), BOB, "t1", {"note": "ok"}, key="k1"))
+    first, second = waits
+    assert second <= first - 0.05 < reassign.SUBMIT_IN_LINE
+
+
 def test_a_submit_that_is_not_a_delegates_is_left_to_the_normal_one(
     monkeypatch: pytest.MonkeyPatch, people: dict
 ) -> None:

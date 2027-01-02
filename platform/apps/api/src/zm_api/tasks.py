@@ -3321,7 +3321,7 @@ async def submit(
         if prior.status != "pending":
             return prior
         # the first may be on its way still, and refused yet: it has the case until it knows
-        async with reassign.moving(ctx, prior.case_id) as held:
+        async with reassign.moving(ctx, prior.case_id, in_line=reassign.SUBMIT_IN_LINE) as held:
             prior = await _submission(held, "idempotency_key = :v", idempotency_key) or prior
         return _same_request(prior, user_id, task_id)
 
@@ -3336,7 +3336,7 @@ async def submit(
 
     # one change of the case at a time, from reading what it holds until its new values are saved
     # (issue 477): a correction, a hand-over or another submission waits, or has been (issue 506)
-    async with reassign.moving(ctx, view.case.id) as held:
+    async with reassign.moving(ctx, view.case.id, in_line=reassign.SUBMIT_IN_LINE) as held:
         sub = await _submit(
             handovers.on(ctx, held),
             held,

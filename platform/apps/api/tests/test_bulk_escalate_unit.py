@@ -604,7 +604,7 @@ def test_nobody_takes_a_step_in_the_middle_of_a_hand_over(
             await withdraw(task_id, group)
 
         @asynccontextmanager
-        async def moving(ctx: Any, case_id: Any) -> Any:
+        async def moving(ctx: Any, case_id: Any, **_: Any) -> Any:
             if lock.locked():
                 waits.set()
             async with lock:

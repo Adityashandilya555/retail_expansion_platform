@@ -643,23 +643,28 @@ async def do_by_hand(
     given = await hooks.limits(ctx, case, workflow)
     checked = hooks.check_fields(workflow, [f.key for f in fields], values, True, given)
     worker = f"by-hand-{uid}"
-    try:
-        await ctx.operaton.lock_external(work, worker, LOCK_MS)  # no try can run meanwhile
-    except OperatonError as e:
-        if e.upstream_status == 400:
-            raise Conflict("The step is being tried again now; wait a moment") from None
-        raise
     run = connections.Run(checked, connections.BY_HAND, None)
-    try:
-        async with reassign.moving(ctx, case.id) as conn:
-            within = handovers.on(ctx, conn)
+    async with reassign.moving(ctx, case.id) as conn:  # first: the engine's lock would run out
+        within = handovers.on(ctx, conn)
+        # again, as the line may have been long: the engine refuses a held step, but its answers
+        # would be saved by then
+        if await hooks._held(conn, case.id):
+            raise Conflict(hooks.HELD)
+        await rework.refuse_if_paused(within, case, workflow, step)
+        try:
+            await ctx.operaton.lock_external(work, worker, LOCK_MS)  # no try can run meanwhile
+        except OperatonError as e:
+            if e.upstream_status == 400:
+                raise Conflict("The step is being tried again now; wait a moment") from None
+            raise
+        try:
             engine = await connections.save_run(within, case, step, it, work, uid, run)
             own = str(task["processInstanceId"])
             async with one_value.everywhere(within, case, [own], engine) as told:
                 await ctx.operaton.complete_external(work, worker, told.values)
-    except Conflict:
-        await ctx.operaton.unlock_external(work)  # the Retry it points to needn't wait for us
-        raise
+        except Conflict:
+            await ctx.operaton.unlock_external(work)  # the Retry it points to needn't wait for us
+            raise
     _log.info("step %s of %s done by hand by %s", step, code, uid)
 
 

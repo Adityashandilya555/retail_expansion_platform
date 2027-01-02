@@ -1155,10 +1155,10 @@ def test_a_hand_over_waits_for_a_submission_on_its_way(
             await asyncio.wait_for(waits.wait(), 20)
             await complete(self, task_id, values)
 
-        def locks(ctx: ClientContext, case_id: uuid.UUID) -> Any:
+        def locks(ctx: ClientContext, case_id: uuid.UUID, **how: Any) -> Any:
             if sending.is_set():
                 waits.set()
-            return moving(ctx, case_id)
+            return moving(ctx, case_id, **how)
 
         monkeypatch.setattr(OperatonClient, "complete", slowly)
         monkeypatch.setattr(reassign, "moving", locks)

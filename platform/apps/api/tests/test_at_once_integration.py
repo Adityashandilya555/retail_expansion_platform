@@ -8,6 +8,7 @@ The unit side: test_tasks_unit.py.
 import argparse
 import asyncio
 import json
+import time
 import uuid
 from collections.abc import Coroutine, Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -15,13 +16,14 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
+import httpx
 import pytest
 from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
 
 from zm_api import corrections, delegation, reassign, tasks, users
-from zm_api.context import ClientContext
+from zm_api.context import VAULT_POOL, ClientContext
 from zm_api.errors import ApiError, Conflict, ServiceUnavailable
 from zm_api.main import create_app
 from zm_api.operaton import OperatonClient, OperatonError
@@ -311,13 +313,118 @@ class Slowly:
             await asyncio.wait_for(waits.wait(), 20)
             await complete(op, task_id, values)
 
-        def locks(ctx: ClientContext, case_id: uuid.UUID) -> Any:
+        def locks(ctx: ClientContext, case_id: uuid.UUID, **how: Any) -> Any:
             if self.sending.is_set():
                 waits.set()
-            return moving(ctx, case_id)
+            return moving(ctx, case_id, **how)
 
         monkeypatch.setattr(OperatonClient, "complete", slowly)
         monkeypatch.setattr(reassign, "moving", locks)
+
+
+def test_submits_an_engine_is_slow_to_answer_hold_up_nobody_else(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue 747: more submits than the vault has connections, each waiting for the engine, while
+    someone else opens the app."""
+    steps = [world.step("asha", world.start()) for _ in range(VAULT_POOL + 2)]
+    complete = OperatonClient.complete
+    full, answers = asyncio.Event(), asyncio.Event()
+    sending: list[str] = []
+
+    async def slowly(op: OperatonClient, task_id: str, values: dict[str, Any]) -> None:
+        sending.append(task_id)
+        if len(sending) == reassign.AT_ONCE:
+            full.set()
+        await asyncio.wait_for(answers.wait(), 20)
+        await complete(op, task_id, values)
+
+    async def race() -> tuple[list[float], int, list[Any]]:
+        monkeypatch.setattr(OperatonClient, "complete", slowly)
+        app = create_app()
+        transport = httpx.ASGITransport(app)
+        async with (
+            app.router.lifespan_context(app),
+            httpx.AsyncClient(transport=transport, base_url="https://testserver") as http,
+        ):
+            submits = [
+                asyncio.create_task(
+                    http.post(
+                        f"/app/tasks/{step['task']['id']}/submit",
+                        json={"values": {"area": 1200}, "seen": step["seen"]},
+                        headers={**world.auth("asha"), "Idempotency-Key": str(uuid.uuid4())},
+                        timeout=60,
+                    )
+                )
+                for step in steps
+            ]
+            await asyncio.wait_for(full.wait(), 20)
+            await asyncio.sleep(1)  # whoever may hold a connection has one by now
+            took = []
+            for _ in range(5):
+                began = time.perf_counter()
+                me = await http.get("/app/me", headers=world.auth("sup"))
+                took.append(time.perf_counter() - began)
+                assert me.status_code == 200, me.text
+            under_way = len(sending)
+            answers.set()
+            return took, under_way, await asyncio.gather(*submits)
+
+    took, under_way, done = asyncio.run(asyncio.wait_for(race(), 60))
+    assert max(took) < 1, took
+    assert under_way == reassign.AT_ONCE
+    assert [r.status_code for r in done] == [200] * len(steps), [r.text for r in done]
+    assert sorted(sending) == sorted(step["task"]["id"] for step in steps)  # each sent once
+
+
+def test_a_submit_gives_up_in_line_and_goes_through_when_sent_again(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The page sends it again with its key (`untilAnswered.ts`): nothing of the first is left."""
+    step, key = world.step("asha", world.start()), {"Idempotency-Key": str(uuid.uuid4())}
+    url, body = f"/app/tasks/{step['task']['id']}/submit", {"values": {"area": 1200}}
+    monkeypatch.setattr(reassign, "SUBMIT_IN_LINE", 0.3)
+
+    async def race() -> tuple[Any, Any, int, Any]:
+        app = create_app()
+        async with (
+            app.router.lifespan_context(app),
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app),
+                base_url="https://testserver",
+                headers=world.auth("asha"),
+                timeout=60,
+            ) as http,
+        ):
+            ctx = await app.state.resolver.resolve(world.slug)
+
+            async def send() -> Any:
+                return await http.post(url, json={**body, "seen": step["seen"]}, headers=key)
+
+            over = asyncio.Event()
+
+            async def change() -> None:
+                async with reassign.moving(ctx, uuid.uuid4()):
+                    await over.wait()
+
+            others = [asyncio.create_task(change()) for _ in range(reassign.AT_ONCE)]
+            async with asyncio.timeout(10):
+                while not reassign.full(ctx):  # noqa: ASYNC110
+                    await asyncio.sleep(0.01)
+            refused = await send()
+            ((kept,),) = vault_sql(
+                "pilot",
+                "select count(*) from app.submissions where idempotency_key = %s",
+                key["Idempotency-Key"],
+            )
+            over.set()
+            await asyncio.gather(*others)
+            return refused, await send(), kept, await send()
+
+    refused, sent, kept, again = asyncio.run(race())
+    assert (refused.status_code, refused.json()["code"], kept) == (503, "busy", 0)
+    assert sent.status_code == again.status_code == 200, sent.text
+    assert sent.json()["submission_id"] == again.json()["submission_id"] is not None
 
 
 def test_a_correction_during_a_submit_is_never_lost(
@@ -360,10 +467,10 @@ def test_a_submit_during_a_correction_learns_of_it(
         await asyncio.wait_for(waits.wait(), 20)
         return await send(*args)
 
-    def locks(ctx: ClientContext, case_id: uuid.UUID) -> Any:
+    def locks(ctx: ClientContext, case_id: uuid.UUID, **how: Any) -> Any:
         if writing.is_set():
             waits.set()
-        return moving(ctx, case_id)
+        return moving(ctx, case_id, **how)
 
     async def race() -> list[Any]:
         monkeypatch.setattr(corrections, "_validated", slowly)
