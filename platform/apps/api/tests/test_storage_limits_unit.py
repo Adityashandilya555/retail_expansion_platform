@@ -18,7 +18,8 @@ def draft(**mb: int) -> dict[str, Any]:
         for k, n in mb.items()
     }
     rows = [[{"field": k}] for k in mb]
-    return {"fields": fields, "forms": {"f": {"sections": [{"key": "s", "rows": rows}]}}}
+    forms = {"f": {"sections": [{"key": "s", "rows": rows}]}}
+    return {"fields": fields, "forms": forms, "flows": [{"start": {"form": "f"}}]}
 
 
 def client(limit: int | None = 50, plan: str | None = "pro", ref: str | None = "ref") -> Any:
