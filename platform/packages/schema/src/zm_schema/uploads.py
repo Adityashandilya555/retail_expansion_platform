@@ -133,9 +133,8 @@ def cases_per_month(doc: Doc) -> int | None:
     plain number ("50 to 100", "1.5k"): a guess would make every total wrong."""
     for item in map(_dict, _list(_dict(doc.get("brief")).get("items"))):
         if item.get("id") == CASES and item.get("state") in ("answered", "default"):
-            numbers = [
-                w.rstrip(".,") for w in re.findall(r"[\w.,]*\d[\w.,]*", str(item.get("answer")))
-            ]
+            words = re.findall(r"[\w.,]+", str(item.get("answer")))
+            numbers = [w.rstrip(".,") for w in words if re.search(r"\d", w)]
             plain = len(numbers) == 1 and re.fullmatch(r"\d+|\d{1,3}(,\d{2,3})+", numbers[0])
             return int(numbers[0].replace(",", "")) if plain else None
     return None
