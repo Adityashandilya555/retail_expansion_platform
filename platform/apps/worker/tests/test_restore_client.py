@@ -255,6 +255,10 @@ def test_a_dump_comes_back_whole_in_a_new_database(copied: tuple[Path, str]) -> 
         assert cases >= 0 and missing == 0
         awake = "select count(*) from operaton.act_ru_job where suspension_state_ = 1"
         assert conn.execute(awake + " and process_instance_id_ is not null").fetchone() == (0,)
+        account = (
+            f"select count(*) from operaton.act_id_user where id_ = '{railway.SERVICE_ACCOUNT}'"
+        )
+        assert conn.execute(account).fetchone() == (0,)  # the engine makes it anew as it starts
         owner = "select tableowner from pg_tables where schemaname = 'operaton' limit 1"
         assert conn.execute(owner).fetchone() == ("zm_engine",)
     # each role may what it may in a client's own database
@@ -263,6 +267,11 @@ def test_a_dump_comes_back_whole_in_a_new_database(copied: tuple[Path, str]) -> 
         conn.execute("select count(*) from app.cases")
         conn.execute("select count(*) from operaton.act_ru_task")
         conn.execute("insert into app.time_mark default values on conflict do nothing")
+    with pytest.raises(SystemExit, match="already"):
+        commands.load_copy(dump, target, ISO_SECRETS)
+    with psycopg.connect(target, autocommit=True) as conn:  # never published, and still a client
+        conn.execute("truncate app.releases, app.cases, app.users, app.drafts cascade")
+        conn.execute("insert into app.drafts (id, workflow, template_key) values (1, '{}', 'x')")
     with pytest.raises(SystemExit, match="already"):
         commands.load_copy(dump, target, ISO_SECRETS)
     assert vault_migrate.apply(target, ISO_SECRETS) == []
@@ -297,12 +306,13 @@ def test_the_registrys_side_of_the_move(monkeypatch: pytest.MonkeyPatch) -> None
                 {"operaton_url": "http://e", "railway_service_id": "svc"},
             )  # fmt: skip
             now = conn.execute(
-                "select c.status::text, c.supabase_ref, p.total, k.held_since is not null, l.what"
+                "select c.status::text, c.supabase_ref, p.total, k.held_since is not null, l.what,"
+                " c.sessions_from is not null"
                 " from platform.clients c join platform.client_pauses p on p.client_id = c.id"
                 " join platform.client_copies k on k.client_id = c.id"
                 " join platform.client_log l on l.client_id = c.id where c.id = %s",
                 made,
             ).fetchone()
-            assert now == ("revoked", REF, None, True, "restored")
+            assert now == ("revoked", REF, None, True, "restored", True)
         finally:
             conn.execute("delete from platform.clients where id = %s", made)

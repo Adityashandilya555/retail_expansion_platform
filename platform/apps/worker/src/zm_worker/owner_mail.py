@@ -35,6 +35,11 @@ CLIENT = {
         "The nightly copy of {client}'s files or database hasn't worked for two days. The console"
         " says why, on the page Clients. It is tried again every hour.\n",
     ),
+    "own_copy_late": (
+        "{client} has had no good copy for two days",
+        "Our own database, with every client's entry in it, hasn't been copied for two days:"
+        " {why}. It is tried again every hour.\n",
+    ),
     "client_went_back": (
         "{client}'s database was restored to an earlier moment",
         "So the daily cleanup of its files is stopped: every file uploaded since then would look"

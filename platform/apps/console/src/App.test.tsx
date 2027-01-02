@@ -144,7 +144,7 @@ test("an owner signs in with the keyboard only and lands on the clients list", a
   expect(await screen.findByRole("heading", { name: "Clients" })).toBeDefined();
   expect(await screen.findByText("No clients yet")).toBeDefined();
   // the proposals' part of the page loads by itself, so it asks last
-  const asked = ["POST /owner/auth/refresh", "POST /owner/auth/login", "GET /owner/me", "GET /owner/clients", "GET /owner/change-requests", "GET /owner/client-proposals"];
+  const asked = ["POST /owner/auth/refresh", "POST /owner/auth/login", "GET /owner/me", "GET /owner/copies", "GET /owner/clients", "GET /owner/change-requests", "GET /owner/client-proposals"];
   await waitFor(() => expect(calls).toEqual(asked));
 });
 

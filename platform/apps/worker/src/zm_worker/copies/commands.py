@@ -26,6 +26,7 @@ from zm_api.context import PlatformRegistry, open_context
 from zm_api.registry import get_client
 from zm_worker.copies import box, nightly
 from zm_worker.copies.s3 import Bucket, CopyFailed, NotThere
+from zm_worker.dsn import libpq
 
 
 def _need(parser: argparse.ArgumentParser, *names: str) -> None:
@@ -126,6 +127,7 @@ async def open_copy(at: str, day: str, private: str, out: Path, *, dump: bool = 
 
 def check_copy(dump: Path, counts: Path, dsn: str) -> list[str]:
     """What is wrong with the restored database, each in a line."""
+    dsn = libpq(dsn)  # a hosted one must prove who it is before it gets what is in the dump
     with psycopg.connect(dsn) as conn:
         found = conn.execute(
             "select count(*) from information_schema.tables"
@@ -168,7 +170,12 @@ def load_copy(dump: Path, dsn: str, passwords: dict[str, str] | None = None) -> 
     with psycopg.connect(libpq(dsn), autocommit=True) as conn:
         found = conn.execute("select to_regclass('app.releases') is not null").fetchone()
         if found and found[0]:
-            row = conn.execute("select count(*) from app.releases").fetchone()
+            # what somebody made, published or not; a load that failed left only our empty tables
+            row = conn.execute(
+                "select exists (select from app.releases) or exists (select from app.drafts)"
+                " or exists (select from app.cases)"
+                " or exists (select from app.users where not is_system)"
+            ).fetchone()
             if row and row[0]:
                 sys.exit("there is a client in that database already: give a new project")
     vault_migrate.apply(dsn, given)
