@@ -2,8 +2,9 @@
 // and one request's review: the flow drawn with what it changes, its versioning-impact dry run, Reject
 // with a note the client admin sees, Put in the draft (a flow the client admin drew) or Edit with
 // assistant (the client's dock, linked to the request), and Approve once its edits are in the draft.
-// The next publish ships approved ones (S2-09).
-import { Button, Group, List, Loader, NativeSelect, Paper, ScrollArea, SegmentedControl, Stack, Text, Textarea, Title } from "@mantine/core";
+// The next publish ships approved ones (S2-09). Reject takes the request's edits back out of the draft; when a later
+// edit is in the way it names it, and the owner may keep them (issue 700).
+import { Button, Group, List, Loader, NativeSelect, Paper, ScrollArea, SegmentedControl, SimpleGrid, Stack, Text, Textarea, Title } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
 import type { View } from "@zm/blocks/canvas";
@@ -28,6 +29,7 @@ export const REQUEST_STATUS: Record<Status, [StatusTone, string]> = {
   shipped: ["done", "Shipped"],
 };
 const OPEN: Status[] = ["submitted", "in_review"];
+const edits = (n: number) => `${n} ${n === 1 ? "edit" : "edits"}`;
 
 function Pill({ status }: { status: Status }) {
   const [tone, label] = REQUEST_STATUS[status];
@@ -92,6 +94,7 @@ export function ReviewPage() {
   const review = useQuery({ queryKey: ["review", id], queryFn: () => must(api.GET("/owner/change-requests/{change_request_id}", path)) });
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
+  const [inTheWay, setInTheWay] = useState<string | null>(null); // why a reject couldn't take the edits out
   const [view, setView] = useState<View>({ level: "stages" });
   const [shows, setShows] = useState("requested");
 
@@ -114,31 +117,39 @@ export function ReviewPage() {
   const version = flow ? `v${String((r.payload as { base_version?: unknown }).base_version)}` : "Draft";
   const doc = (shows === "requested" && after) || r.before;
 
-  async function act(what: "apply" | "approve" | "reject") {
+  async function act(what: "apply" | "approve" | "reject", keep_edits = false) {
     setBusy(true);
+    setInTheWay(null);
     try {
       const at = "/owner/change-requests/{change_request_id}";
-      const decided =
+      if (what === "reject") {
+        const answer = await api.POST(`${at}/reject`, { ...path, body: { note: note.trim(), keep_edits } });
+        if (answer.error?.code === "edits_stay") return setInTheWay(answer.error.detail ?? "");
+        return decided(what, await must(Promise.resolve(answer)));
+      }
+      const done =
         what === "apply"
           ? await must(api.POST(`${at}/apply`, path))
-          : what === "reject"
-            ? await must(api.POST(`${at}/reject`, { ...path, body: { note: note.trim() } }))
-            : await must(api.POST(`${at}/approve`, { ...path, body: { note: note.trim() || null } }));
-      if (what === "apply") {
-        notifyInfo("In the draft", "Approve it here, then publish on the client's page.");
-      } else {
-        notifyInfo(what === "reject" ? "Request rejected" : "Request approved", what === "reject" ? "The client admin sees your note." : "Publish to ship it to the client.");
-        setNote("");
-      }
-      // the answer has no drawing, which a decision doesn't change; the draft's edits are read again
-      queries.setQueryData(["review", id], { ...r, ...decided, ...(what === "apply" && { linked_changes: 1 }) });
-      void queries.invalidateQueries({ queryKey: ["change-requests"] });
-      void queries.invalidateQueries({ queryKey: ["review", id] });
+          : await must(api.POST(`${at}/approve`, { ...path, body: { note: note.trim() || null } }));
+      decided(what, done);
     } catch (e) {
       notifyError(e instanceof Error && !(e instanceof TypeError) && e.message !== "Request failed" ? e.message : "Couldn't save that. Try again.");
     } finally {
       setBusy(false);
     }
+  }
+
+  function decided(what: "apply" | "approve" | "reject", done: ReviewOut) {
+    if (what === "apply") {
+      notifyInfo("In the draft", "Approve it here, then publish on the client's page.");
+    } else {
+      notifyInfo(what === "reject" ? "Request rejected" : "Request approved", what === "reject" ? "The client admin sees your note." : "Publish to ship it to the client.");
+      setNote("");
+    }
+    // the answer has no drawing, which a decision doesn't change; the draft's edits are read again
+    queries.setQueryData(["review", id], { ...r, ...done, ...(what === "apply" && { linked_changes: 1 }) });
+    void queries.invalidateQueries({ queryKey: ["change-requests"] });
+    void queries.invalidateQueries({ queryKey: ["review", id] });
   }
 
   const said = (
@@ -149,6 +160,7 @@ export function ReviewPage() {
         </Title>
         <Text size="sm">{r.note ?? "No note."}</Text>
         {r.review_note && <Text size="sm">Your note: {r.review_note}</Text>}
+        {r.edits_kept && <Text size="sm">Its edits stayed. The client admin reads that part of it was used.</Text>}
         {r.status === "approved" && <Text size="sm">The next publish ships it.</Text>}
         {r.status === "shipped" && r.shipped_in_version !== null && <Text size="sm">Shipped in v{r.shipped_in_version}.</Text>}
       </Stack>
@@ -162,7 +174,7 @@ export function ReviewPage() {
           <Title order={2} size="h5">
             {applied ? "In the draft" : "If you accept it"}
           </Title>
-          {applied && <Text size="sm">{`${r.linked_changes} ${r.linked_changes === 1 ? "edit in the draft is" : "edits in the draft are"} linked to it.`}</Text>}
+          {applied && <Text size="sm">{`${edits(r.linked_changes)} in the draft ${r.linked_changes === 1 ? "is" : "are"} linked to it.`}</Text>}
           {r.impact && r.impact.notes.length > 0 && (
             <List size="sm" aria-label="What it does">
               {r.impact.notes.map((n) => (
@@ -205,12 +217,20 @@ export function ReviewPage() {
           {!applied && <Text size="sm">Apply it with the assistant first: no edit in the draft is linked to it yet.</Text>}
         </>
       )}
-      <Group grow gap="xs">
+      {inTheWay !== null && (
+        <Notice tone="error" title="Its edits can't be taken out">
+          <Text size="sm">{inTheWay}</Text>
+          <Button mt="sm" variant="default" disabled={!note.trim()} loading={busy} onClick={() => void act("reject", true)}>
+            Keep the edits, and reject
+          </Button>
+        </Notice>
+      )}
+      <SimpleGrid cols={applied ? 1 : 2} spacing="xs">
         {edit}
         <Button variant="default" disabled={!note.trim()} loading={busy} onClick={() => void act("reject")}>
-          Reject
+          {applied ? `Reject and take ${edits(r.linked_changes)} out of the draft` : "Reject"}
         </Button>
-      </Group>
+      </SimpleGrid>
     </Stack>
   );
 

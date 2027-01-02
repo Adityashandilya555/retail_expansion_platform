@@ -1,16 +1,18 @@
 // The Publish dialog (#43, S2-09): what changes against the live release, the owner's migration decisions (#66),
 // what must be fixed first, then the confirm. Publishing itself is S1-08b's endpoint; it checks the draft again, so
 // a check that couldn't run here doesn't block it. Who the draft's org moves take where is listed before Publish (#332).
+// A change request with edits in the draft is approved, or its edits taken out, before Publish (issue 700).
 // "Move running sites to this release" (issue 333, checked by default) has the worker move the running sites that move
 // cleanly once the release is live; the rest stay on their release, listed under Running sites.
 // The build phases' checks (issue 539) that stop this Publish are listed with their Pass; a check that couldn't load
 // doesn't block. When the sandbox engine can't check a live client's release (issue 531), Publish is refused and the dialog asks why
 // it should go on; the reason is for that one Publish and shows in the Releases table.
-import { Button, Checkbox, Group, List, Modal, Radio, Stack, Text, TextInput } from "@mantine/core";
+import { Anchor, Button, Checkbox, Group, List, Modal, Radio, Stack, Text, TextInput } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
 import { Notice, notifyError, notifyInfo } from "@zm/ui";
 import { useEffect, useRef, useState } from "react";
+import { Link } from "react-router";
 import { ENGINE, Reason, StepChecks, useChecks } from "./Checks";
 import { DroppedFlows } from "./DroppedFlows";
 import { api, must } from "./session";
@@ -22,6 +24,7 @@ type Choice = NonNullable<FieldDecisionOut["choice"]>;
 type EngineMessage = components["schemas"]["EngineMessage"];
 type MovesOut = components["schemas"]["OrgMovesOut"];
 type UniqueGroups = components["schemas"]["UniqueGroupsOut"];
+type DraftRequests = components["schemas"]["DraftRequests"];
 type ClientOverview = components["schemas"]["ClientOverview"];
 
 /** What a publish would change, as the API words it (issue 538): a short list per group with a change. */
@@ -191,6 +194,76 @@ function Clashes({ clientId, rules }: { clientId: string; rules: UniqueGroups[] 
   );
 }
 
+/** Change requests nobody has decided whose edits are in the draft (issue 700): each is approved, or its edits taken
+ * out, before Publish. Those rejected before that rule are named, and don't stop it. */
+function Requests({ clientId, found }: { clientId: string; found: DraftRequests }) {
+  const queries = useQueryClient();
+  const [saving, setSaving] = useState<string | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+
+  async function answer(id: string, how: "approve" | "take-out") {
+    setSaving(id);
+    setFailed(null);
+    try {
+      const path = { params: { path: { change_request_id: id } } };
+      await must(how === "approve" ? api.POST("/owner/change-requests/{change_request_id}/approve", path) : api.POST("/owner/change-requests/{change_request_id}/take-out", path));
+    } catch (e) {
+      setFailed(e instanceof Error && e.message !== "Request failed" ? e.message : "Couldn't save that. Try again.");
+    } finally {
+      // the draft is another one without the edits: everything here is read again
+      await Promise.all(["draft-requests", "draft", "changes", "validate", "diff", "decisions", "unique-clashes", "dropped-flows", "org-moves", "checks"].map((key) => queries.invalidateQueries({ queryKey: [key, clientId] })));
+      void queries.invalidateQueries({ queryKey: ["change-requests"] });
+      void queries.invalidateQueries({ queryKey: ["review", id] });
+      setSaving(null);
+    }
+  }
+
+  const row = (r: DraftRequests["open"][number], approve: boolean) => (
+    <List.Item key={r.id}>
+      <Stack gap={4}>
+        <Anchor component={Link} to={`/change-requests/${r.id}`} size="sm" c="inherit" underline="always">
+          {r.summary}
+        </Anchor>
+        <Group gap="xs">
+          {approve && (
+            <Button size="compact-sm" variant="default" loading={saving === r.id} disabled={saving !== null} onClick={() => void answer(r.id, "approve")} aria-label={`Approve: ${r.summary}`}>
+              Approve
+            </Button>
+          )}
+          <Button size="compact-sm" variant="default" loading={saving === r.id} disabled={saving !== null} onClick={() => void answer(r.id, "take-out")} aria-label={`Take ${count(r.edits, "edit", "edits")} out: ${r.summary}`}>
+            {`Take ${count(r.edits, "edit", "edits")} out`}
+          </Button>
+        </Group>
+      </Stack>
+    </List.Item>
+  );
+  return (
+    <>
+      {found.open.length > 0 && (
+        <Notice tone="error" title="Change requests to decide first">
+          <Text size="sm">Their edits are in the draft, and nobody has approved them.</Text>
+          <List size="sm" mt="xs" spacing="sm" aria-label="Change requests to decide first">
+            {found.open.map((r) => row(r, r.status !== "rejected"))}
+          </List>
+        </Notice>
+      )}
+      {found.rejected.length > 0 && (
+        <Notice tone="warning" title="Rejected, but still in the draft">
+          <Text size="sm">Publish keeps these edits, and the client admin will read that part of the request was used.</Text>
+          <List size="sm" mt="xs" spacing="sm" aria-label="Rejected, but still in the draft">
+            {found.rejected.map((r) => row(r, false))}
+          </List>
+        </Notice>
+      )}
+      {failed && (
+        <Notice tone="error" title="Not saved">
+          <Text size="sm">{failed}</Text>
+        </Notice>
+      )}
+    </>
+  );
+}
+
 const SHOWN = 10;
 
 export function PublishDialog({
@@ -246,6 +319,11 @@ export function PublishDialog({
     openBefore.current = openCases;
   }, [openCases, clientId, queries]);
   const checks = useChecks(clientId, "publish", opened);
+  const requests = useQuery({
+    queryKey: ["draft-requests", clientId],
+    queryFn: () => must(api.GET("/owner/clients/{client_id}/draft/requests", path)),
+    enabled: opened,
+  });
   const moves = useQuery({
     queryKey: ["org-moves", clientId],
     queryFn: () => must(api.GET("/owner/clients/{client_id}/draft/moves", path)),
@@ -279,7 +357,7 @@ export function PublishDialog({
   // a check that failed doesn't block: publishing checks the draft again; a cached one waits for its
   // refetch, so the summary on screen is the one that gets published
   const blocked =
-    problems.isFetching || diff.isFetching || decisions.isFetching || clashes.isFetching || moves.isFetching || dropped.isFetching || checks.isFetching || found.some((c) => c.stops && c.passable) || (problems.data?.length ?? 0) > 0 || stuck.length > 0 || (dropped.data?.flows.length ?? 0) > 0;
+    problems.isFetching || diff.isFetching || decisions.isFetching || clashes.isFetching || moves.isFetching || dropped.isFetching || checks.isFetching || requests.isFetching || (requests.data?.open.length ?? 0) > 0 || found.some((c) => c.stops && c.passable) || (problems.data?.length ?? 0) > 0 || stuck.length > 0 || (dropped.data?.flows.length ?? 0) > 0;
   // a type change waiting for the owner is asked for above, not listed again as a problem
   const asked = new Set((decisions.data ?? []).filter((d) => d.kind === "type").map((d) => `fields.${d.field}.type`));
   for (const c of clashes.data ?? []) asked.add(`unique.${c.rule}`);
@@ -308,11 +386,12 @@ export function PublishDialog({
         setEngine(error?.engine ?? []);
         setUnchecked(error?.code === "no_engine_check");
         // the draft changed since the dialog looked (an agent's edit): show what stops it now
+        if (error?.code === "open_requests") await queries.invalidateQueries({ queryKey: ["draft-requests", clientId] });
         if (error?.code === "checks") await queries.invalidateQueries({ queryKey: ["checks", clientId] });
         throw new Error(error?.detail ?? "Request failed");
       }
       await Promise.all(
-        ["client", "diff", "draft", "decisions", "unique-clashes", "dropped-flows", "migration", "moves", "org-moves", "checks"].map((key) => queries.invalidateQueries({ queryKey: [key, clientId] })),
+        ["client", "diff", "draft", "decisions", "unique-clashes", "dropped-flows", "migration", "moves", "org-moves", "checks", "draft-requests"].map((key) => queries.invalidateQueries({ queryKey: [key, clientId] })),
       );
       const people = done.moved?.people ? ` ${count(done.moved.people, "person", "people")} moved with the org changes.` : "";
       if (done.created) notifyInfo("Published", `Release v${done.version} is live.${people}`);
@@ -403,6 +482,13 @@ export function PublishDialog({
         {moves.isError && (
           <Notice tone="warning" title="Couldn't load who moves">
             <Text size="sm">Publishing checks the org moves again.</Text>
+          </Notice>
+        )}
+
+        {requests.data && <Requests clientId={clientId} found={requests.data} />}
+        {requests.isError && (
+          <Notice tone="warning" title="Couldn't check for change requests">
+            <Text size="sm">Publishing checks them again.</Text>
           </Notice>
         )}
 

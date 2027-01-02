@@ -33,6 +33,7 @@ function review(over: Partial<ReviewOut> = {}): ReviewOut {
     status: "submitted",
     review_note: null,
     shipped_in_version: null,
+    edits_kept: false,
     created_at: AT,
     updated_at: AT,
     ...over,
@@ -128,7 +129,7 @@ test("a request shows what it would do to the draft, and a reject needs a note t
   expect(reject).toHaveProperty("disabled", true); // a note first
   await user.type(screen.getByRole("textbox", { name: "Note for the client admin" }), "Reports group by City");
   await user.click(reject);
-  await waitFor(() => expect(bodies).toEqual([{ note: "Reports group by City" }]));
+  await waitFor(() => expect(bodies).toEqual([{ note: "Reports group by City", keep_edits: false }]));
   expect(await screen.findByText("Rejected")).toBeDefined();
   expect(screen.queryByRole("button", { name: "Edit with assistant" })).toBeNull(); // decided
   expect(calls.filter((c) => c.startsWith("POST /owner/change-requests"))).toEqual([`POST /owner/change-requests/${CR}/reject`]);
@@ -265,4 +266,34 @@ test("a drawn flow that no longer fits the draft can't be put in it; the reason 
   expect(await screen.findByRole("button", { name: "Put in the draft" })).toHaveProperty("disabled", true);
   expect(screen.getByText(/changed in the same place since v3/)).toBeDefined();
   expect(screen.getByRole("button", { name: "Edit with assistant" })).toHaveProperty("disabled", false);
+});
+
+test("issue 700: a reject takes its edits out, or names the edit in the way and offers to keep them", async () => {
+  let current = detailOf({ status: "in_review", linked_changes: 3 });
+  const bodies: unknown[] = [];
+  const why = "Nothing was rejected. Can't undo 'State' by itself: change 41 'Say province too' came after it";
+  api({
+    [`GET /owner/change-requests/${CR}`]: () => json(current),
+    [`POST /owner/change-requests/${CR}/reject`]: async (r) => {
+      const body = (await r.json()) as { keep_edits: boolean };
+      bodies.push(body);
+      if (!body.keep_edits) return json({ type: "about:blank", title: "x", status: 409, detail: why, request_id: "r", errors: null, code: "edits_stay" }, 409);
+      current = { ...current, status: "rejected", edits_kept: true };
+      return json(current);
+    },
+  });
+  renderAt(`/change-requests/${CR}`);
+  const user = userEvent.setup();
+  await user.type(await screen.findByRole("textbox", { name: "Note for the client admin" }), "Not this year");
+  expect(screen.queryByRole("button", { name: "Keep the edits, and reject" })).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Reject and take 3 edits out of the draft" }));
+  expect(await screen.findByText(why)).toBeDefined();
+  await expectNoAxeViolations();
+  await user.click(screen.getByRole("button", { name: "Keep the edits, and reject" }));
+  expect(await screen.findByText("Rejected")).toBeDefined();
+  expect(screen.getByText(/part of it was used/)).toBeDefined();
+  expect(bodies).toEqual([
+    { note: "Not this year", keep_edits: false },
+    { note: "Not this year", keep_edits: true },
+  ]);
 });

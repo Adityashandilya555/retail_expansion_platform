@@ -116,6 +116,9 @@ class DraftOut(BaseModel):
     """The release this draft was published as; null until publish records it."""
     updated_at: datetime
     updated_by: UUID | None
+    reopened: list[str] = []
+    """What an undo sent back to review: the approved change requests, in one line each, that have
+    no edit left in the draft (issue 700)."""
 
 
 class KeyChanges(BaseModel):
@@ -567,6 +570,8 @@ async def apply_change(
         doc = await _draft(conn, lock=True)
         if draft_sha256 is not None and (await read(conn))[1] != draft_sha256:
             raise Conflict(STALE)
+        if change_request_id is not None and await answered(conn, change_request_id):
+            raise Conflict(ANSWERED)
         return await _change(
             conn,
             doc,
@@ -587,6 +592,25 @@ _LOGGED = (
     f" after_sha256 = {_DRAFT_SHA} as current"
 )
 _STANDS = "undoes is null and not exists (select from app.draft_changes u where u.undoes = c.id)"
+_WHOLE = """{0}.undoes is null and {0}.patch @> '[{{"op": "replace", "path": ""}}]'"""
+"""A change that put another draft in place of the whole one (`reset_draft`)."""
+IN_DRAFT = (
+    f"c.{_STANDS} and not exists (select from app.draft_changes w where w.id > c.id"
+    f" and {_WHOLE.format('w')}"
+    " and not exists (select from app.draft_changes b where b.undoes = w.id))"
+)
+"""Of a change `c`: it is in the draft, neither undone nor replaced with the rest of it."""
+IN_RELEASE = (
+    "coalesce(r.last_change_id, 0) >= c.id"  # null: published before anything was changed
+    " and not exists (select from app.draft_changes w where w.id > c.id"
+    f" and w.id <= r.last_change_id and (w.undoes = c.id or ({_WHOLE.format('w')}"
+    " and not exists (select from app.draft_changes b where b.undoes = w.id"
+    " and b.id <= r.last_change_id))))"
+)
+"""Of a change `c` and a release `r`: it was in the draft when `r` was published, neither undone nor
+replaced by then. What an undo brought back since was in no release made meanwhile."""
+RELEASED = f"exists (select from app.releases r where {IN_RELEASE})"
+"""Of a change `c`: some release was published while it was in the draft."""
 OUTSIDE = (
     "The draft was changed outside the change log after this change (reseeded or edited directly),"
     " so it can't be undone"
@@ -815,41 +839,137 @@ async def undo(
     async with ctx.db.begin() as conn:
         doc = await _draft(conn, lock=True)
         row = await _to_undo(conn, author, own_only, change_id, conversation_id, via)
-        later = await _later(conn, row)
-        if row["current"] and not any(x["open"] for x in later):
-            patch = row["inverse"]
-            after = _apply(doc, patch)  # exactly the earlier state: not validated again
-            # except against a release published since: every later publish would refuse the draft
-            published = await releases.published_fields(conn)
-            had = versioning.errors(published, doc)
-            brought = [e.message for e in versioning.errors(published, after) if e not in had]
-            if brought:
-                raise Conflict(f"Can't undo {row['summary']!r}: " + "; ".join(brought))
-        else:
-            if not later or not later[0]["current"]:
-                raise Conflict(OUTSIDE)
-            # off the event loop: whole drafts are patched and validated
-            base = await asyncio.to_thread(_back, doc, later)
-            if base is None or not await _is_draft(conn, base, row["after_sha256"]):
-                raise _outside(later)
-            published = await releases.published_fields(conn)
-            after, patch = await asyncio.to_thread(
-                _reach_back, doc, base, row, author, later, published
-            )
-        await _nobody_left_behind(conn, row, doc, after)
-        return await _log(
-            conn,
-            after,
-            {
-                "author_owner_id": author,
-                "conversation_id": conversation_id,
-                "tool": "undo",
-                "patch": patch,
-                "inverse": inverse(doc, after),
-                "summary": f"Undo: {row['summary']}",
-                "undoes": row["id"],
-            },
+        return await _take_back(conn, author, doc, row, conversation_id)
+
+
+NO_CHANGES = "Apply the request with the agent first: no edit in the draft is linked to it"
+ANSWERED = (
+    "The owner has just answered this change request, so nothing more goes in the draft for it."
+    " Stop applying it"
+)
+
+
+async def answered(conn: AsyncConnection, change_request_id: UUID) -> bool:
+    """Whether an owner answered the request (`answer_request`)."""
+    found = await conn.execute(
+        text("select 1 from app.decided_requests where change_request_id = :cr"),
+        {"cr": change_request_id},
+    )
+    return found.first() is not None
+
+
+async def undo_request(ctx: ClientContext, author: UUID, change_request_id: UUID) -> int:
+    """Take a change request's edits back out of the draft, newest first, as `undo` does each: all
+    of them, or none with its 409 (issue 700). How many; 0 when none still stands, so a repeat
+    after a crash is safe."""
+    async with ctx.db.begin() as conn:
+        return await _undo_request(conn, author, change_request_id)
+
+
+async def answer_request(
+    ctx: ClientContext,
+    author: UUID,
+    change_request_id: UUID,
+    answer: Literal["approve", "reject", "keep"],
+) -> int:
+    """The draft's part of an owner's answer to a change request, under the draft's lock: a reject
+    takes its edits out first, `keep` rejects it and leaves them, and an approval needs one (409).
+    From then on no edit is made for it, not even by a turn of the agent already running. How many
+    of its edits stand."""
+    async with ctx.db.begin() as conn:
+        await _draft(conn, lock=True)
+        if answer == "reject":
+            await _undo_request(conn, author, change_request_id)
+        left = len(await _standing_of(conn, change_request_id))
+        if answer == "approve" and not left:
+            raise Conflict(NO_CHANGES)
+        await conn.execute(
+            text(
+                "insert into app.decided_requests (change_request_id) values (:cr)"
+                " on conflict do nothing"
+            ),
+            {"cr": change_request_id},
         )
+        return left
+
+
+async def reopen_requests(ctx: ClientContext, change_request_ids: Sequence[UUID]) -> None:
+    """Requests in review again: edits may be made for them."""
+    async with ctx.db.begin() as conn:
+        await conn.execute(
+            text("delete from app.decided_requests where change_request_id = any(:ids)"),
+            {"ids": list(change_request_ids)},
+        )
+
+
+async def _standing_of(
+    conn: AsyncConnection, change_request_id: UUID
+) -> Sequence[Mapping[str, Any]]:
+    """The request's edits in the draft (`IN_DRAFT`), newest first."""
+    found = await conn.execute(
+        text(
+            f"select {_LOGGED} from app.draft_changes c"
+            f" where change_request_id = :cr and {IN_DRAFT} order by id desc"
+        ),
+        {"cr": change_request_id},
+    )
+    return found.mappings().all()
+
+
+async def _undo_request(conn: AsyncConnection, author: UUID, change_request_id: UUID) -> int:
+    taken = 0
+    while True:
+        doc = await _draft(conn, lock=True)
+        rows = await _standing_of(conn, change_request_id)  # read again: each undo is a new draft
+        if not rows:
+            return taken
+        await _take_back(conn, author, doc, rows[0], None)
+        taken += 1
+
+
+async def _take_back(
+    conn: AsyncConnection,
+    author: UUID,
+    doc: dict[str, Any],
+    row: Mapping[str, Any],
+    conversation_id: UUID | None,
+) -> ChangeOut:
+    """`doc`, the locked draft, without the change `row`, saved and logged; or a 409."""
+    later = await _later(conn, row)
+    if row["current"] and not any(x["open"] for x in later):
+        patch = row["inverse"]
+        after = _apply(doc, patch)  # exactly the earlier state: not validated again
+        # except against a release published since: every later publish would refuse the draft
+        published = await releases.published_fields(conn)
+        had = versioning.errors(published, doc)
+        brought = [e.message for e in versioning.errors(published, after) if e not in had]
+        if brought:
+            raise Conflict(f"Can't undo {row['summary']!r}: " + "; ".join(brought))
+    else:
+        if not later or not later[0]["current"]:
+            raise Conflict(OUTSIDE)
+        # off the event loop: whole drafts are patched and validated
+        base = await asyncio.to_thread(_back, doc, later)
+        if base is None or not await _is_draft(conn, base, row["after_sha256"]):
+            raise _outside(later)
+        published = await releases.published_fields(conn)
+        after, patch = await asyncio.to_thread(
+            _reach_back, doc, base, row, author, later, published
+        )
+    await _nobody_left_behind(conn, row, doc, after)
+    return await _log(
+        conn,
+        after,
+        {
+            "author_owner_id": author,
+            "conversation_id": conversation_id,
+            "tool": "undo",
+            "patch": patch,
+            "inverse": inverse(doc, after),
+            "summary": f"Undo: {row['summary']}",
+            "undoes": row["id"],
+        },
+    )
 
 
 @dataclass(frozen=True)
@@ -1026,14 +1146,20 @@ async def list_changes(
 
 @routes.post(DRAFT + "/undo")
 async def undo_change(
-    ctx: OwnedClient, owner: OwnerCtx, change_id: Annotated[int | None, Query(ge=1)] = None
+    ctx: OwnedClient,
+    owner: OwnerCtx,
+    request: Request,
+    change_id: Annotated[int | None, Query(ge=1)] = None,
 ) -> DraftOut:
     """Undo one change, `change_id`, and keep what came after it; without it, the newest not yet
     undone. 409 when there is none or it can't be undone (a later change touched the same part or
     builds on it, the draft was written outside the log since, or a published field would be deleted
     or retyped)."""
+    from zm_api import cr_review  # it imports this module
+
     await undo(ctx, owner.owner_id, change_id=change_id)
-    return await draft_out(ctx)
+    reopened = await cr_review.reopen_undone(ctx, request.app.state.platform.engine())
+    return (await draft_out(ctx)).model_copy(update={"reopened": reopened})
 
 
 @routes.get(DRAFT + "/diff")

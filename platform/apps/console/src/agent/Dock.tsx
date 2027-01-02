@@ -8,7 +8,7 @@ import { ActionIcon, Button, Code, Group, List, Loader, Modal, NativeSelect, Pap
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
 import type { Mention, View } from "@zm/blocks/canvas";
-import { Composer, formatNum, Notice, StatusPill, timeText, Workbench } from "@zm/ui";
+import { Composer, formatNum, Notice, notifyInfo, StatusPill, timeText, Workbench } from "@zm/ui";
 import { ChevronDown, PanelRightClose, Sparkles } from "lucide-react";
 import { lazy, Suspense, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -309,12 +309,13 @@ export function Dock({
     setAsked(null);
     setBusy(true);
     try {
-      const { error } = await api.POST("/owner/clients/{client_id}/draft/undo", { params: { ...path.params, query: { change_id } } });
+      const { data, error } = await api.POST("/owner/clients/{client_id}/draft/undo", { params: { ...path.params, query: { change_id } } });
       if (error) return add({ kind: "error", message: error.detail ?? "Couldn't undo." }); // 409: nothing to undo, or a published field
       // the undo route answers the draft: its change is the log's newest undo (another edit may have landed since)
       const rows = await must(api.GET("/owner/clients/{client_id}/draft/changes", { params: { ...path.params, query: { limit: 10 } } }));
       const row = rows.find((r) => r.undoes === change_id);
       if (row) add({ kind: "undo", change_id: row.id, summary: row.summary });
+      for (const request of data?.reopened ?? []) notifyInfo("Back in review", `No edit of "${request}" is left in the draft, so its approval is taken back.`);
       await refresh();
     } catch (e) {
       add({ kind: "error", message: reason(e, OFFLINE) });

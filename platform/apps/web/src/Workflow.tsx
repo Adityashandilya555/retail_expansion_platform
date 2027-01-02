@@ -9,7 +9,7 @@ import { Composer, Notice, notifyError, PageHeader, StatusPill, Workbench } from
 import { Bot, Download, PanelRightClose, PanelRightOpen, Sparkles } from "lucide-react";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
-import { STATUS } from "./ChangeRequests";
+import { STATUS, statusText } from "./ChangeRequests";
 import { must } from "./People";
 import { api } from "./session";
 
@@ -303,7 +303,7 @@ function Requested({ id }: { id: string }) {
     <PageHeader
       title="Requested change"
       description={description}
-      actions={request.data && <StatusPill tone={STATUS[request.data.status][0]}>{STATUS[request.data.status][1]}</StatusPill>}
+      actions={request.data && <StatusPill tone={STATUS[request.data.status][0]}>{statusText(request.data)}</StatusPill>}
       onBack={() => void navigate("/app/admin/change-requests")}
       backLabel="Back to change requests"
     />

@@ -5305,10 +5305,12 @@ async def list_changes(ctx: ClientContext, a: ChangeCount) -> Result:
 
 
 class By(NamedTuple):
-    """Where a call comes from: a console conversation, or an outside assistant (`mcp`)."""
+    """Where a call comes from: a console conversation, or an outside assistant (`mcp`); `request`:
+    the change request it is made for, which its edits are linked to (issue 700)."""
 
     conversation: UUID | None = None
     via: str | None = None
+    request: UUID | None = None
 
     def tool(self, name: str) -> str:
         """How the change log names the tool."""
@@ -5316,6 +5318,14 @@ class By(NamedTuple):
 
 
 SCRIPT = By()  # neither: the demo's reset
+
+
+async def _sent_back(ctx: ClientContext) -> str:
+    """The approved change requests that have no edit left in the draft now, in words."""
+    from zm_api import cr_review  # it imports the drafts these tools use
+
+    reopened = await ctx.sources.reopen_undone(ctx) if ctx.sources is not None else []
+    return "".join(". " + cr_review.BACK.format(r) for r in reopened)
 
 
 async def undo_change(ctx: ClientContext, author: UUID, a: Undo, by: By) -> Result:
@@ -5329,7 +5339,7 @@ async def undo_change(ctx: ClientContext, author: UUID, a: Undo, by: By) -> Resu
     )
     return {
         "ok": True,
-        "summary": change.summary,
+        "summary": change.summary + await _sent_back(ctx),
         "draft_sha256": change.after_sha256,
         "change_id": change.id,
     }
@@ -5384,11 +5394,14 @@ async def reset_draft(ctx: ClientContext, author: UUID, a: ResetDraft, by: By = 
         [{"op": "replace", "path": "", "value": doc}],
         summary,
         by.conversation,
+        by.request,
         draft_sha256=a.draft_sha256,
     )
     if change is None:
         return {"ok": True, "summary": "Nothing changed"}
     diff = _diff_data(await drafts.diff_vs_live(ctx))
+    # an approved change request's edits went with the old draft, as with an undo (issue 700)
+    summary += await _sent_back(ctx)
     return {
         "ok": True,
         "summary": summary,
@@ -5432,6 +5445,7 @@ async def import_fragment(ctx: ClientContext, author: UUID, a: ImportFragment, b
         edit,
         summary,
         by.conversation,
+        by.request,
         draft_sha256=a.draft_sha256,
     )
     if change is None:
@@ -5655,6 +5669,13 @@ async def next_steps(ctx: ClientContext, _: NoArgs) -> Result:
         "gaps": [c.as_dict() for c in found],
         "draft_sha256": sha,
     }
+    if ctx.sources is not None and (waits := await ctx.sources.undecided(ctx)):
+        out["requests"] = waits
+        summary += (
+            f"; Publish waits for {len(waits)} change request{'s' * (len(waits) > 1)} with edits in"
+            " the draft: an owner approves each, or takes its edits out, in the console"
+        )
+        out["summary"] = summary
     if ctx.working is None:  # a client admin changes a flow, and sets no client up
         out |= _session(doc)
         if out["session"]["part"] and out["session"]["guided"]:
@@ -7344,6 +7365,9 @@ TOOLS: dict[str, Tool] = {
         " (`part`, null once all are settled) and what is left to ask in it (`ask`, each with"
         " the `id` to record it under and a `default` to offer); follow it before `phase`, as"
         " get_procedure says; a named change to a client that is set up needs none of it."
+        ""
+        " `requests`, when there are any: change requests with edits in the draft that"
+        " no owner has decided, which Publish waits for too."
         " `phases`: how many gaps each phase has and the brief parts it builds. `gaps`: every"
         " gap, errors first, with its `rule`, `severity` (an error stops Publish), `path`,"
         " `message`, `phase`, the `tool` that closes it (empty: a person does, in the console or"
@@ -7706,7 +7730,7 @@ async def _call(
     try:
         a = tool.args.model_validate(args)
         if tool.act is not None:
-            return await tool.act(ctx, author, a, By(conversation_id, via))
+            return await tool.act(ctx, author, a, By(conversation_id, via, change_request_id))
         if tool.read is not None:
             return await tool.read(ctx, a)
         # the draft as it is now; apply_change refuses it if another is there by then

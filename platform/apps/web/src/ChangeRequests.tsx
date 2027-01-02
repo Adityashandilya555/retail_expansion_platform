@@ -36,6 +36,11 @@ export const STATUS: Record<ChangeRequest["status"], [StatusTone, string]> = {
   rejected: ["closed", "Rejected"],
   shipped: ["done", "Shipped"],
 };
+/** Its status in words: what we answered, and whether part of a rejected one was used all the same (issue 700). */
+export function statusText(r: ChangeRequest): string {
+  if (r.status === "shipped" && r.shipped_in_version !== null) return `Shipped in v${r.shipped_in_version}`;
+  return r.edits_kept ? "Rejected; part of it was used" : STATUS[r.status][1];
+}
 const LISTS: string[] = ["select", "multi_select"];
 const SHOWN = ["/payload/form", "/payload/field"]; // errors shown under their selector
 const NEW_ROW: FieldRow = { label: "", type: "text", options: "" };
@@ -376,7 +381,7 @@ export function ChangeRequests() {
             header: "Status",
             render: (r) => (
               <StatusPill tone={STATUS[r.status][0]}>
-                {r.status === "shipped" && r.shipped_in_version !== null ? `Shipped in v${r.shipped_in_version}` : STATUS[r.status][1]}
+                {statusText(r)}
               </StatusPill>
             ),
           },

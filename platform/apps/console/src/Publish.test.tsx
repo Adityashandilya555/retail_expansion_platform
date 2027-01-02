@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expectNoAxeViolations, renderWithZm } from "@zm/ui/test";
+import { MemoryRouter } from "react-router";
 import { afterEach, expect, test, vi } from "vitest";
 import { moveLines, moveNote, PublishDialog, runningSites, SaveAsTemplate } from "./Publish";
 
@@ -81,6 +82,7 @@ test("#332: the Publish dialog lists the moves first, and a move with nowhere to
     decisions: [],
     "dropped-flows": { flows: [], targets: [], can_delete: false },
     "unique-clashes": [],
+    requests: { open: [], rejected: [] },
     moves: {
       moves: [{ from: place("legal", 3, "Legal L3"), to: place("legal", 2, "Legal L2"), people: 2, tasks: 1 }],
       problems: ["audit L3 has nowhere to go: legal has no level 3"],
@@ -111,6 +113,7 @@ function publishing(overview: unknown, checks: unknown[] = []) {
     decisions: [],
     "dropped-flows": { flows: [], targets: [], can_delete: false },
     "unique-clashes": [],
+    requests: { open: [], rejected: [] },
     moves: { moves: [], problems: [] },
     checks: { checks, settings: [] },
     overview,
@@ -229,6 +232,7 @@ test("issue 481: cases that already share a unique value wait for the owner, who
     "dropped-flows": { flows: [], targets: [], can_delete: false },
     moves: { moves: [], problems: [] },
     "unique-clashes": [{ ...found, decided }],
+    requests: { open: [], rejected: [] },
     overview,
   });
   vi.stubGlobal(
@@ -283,6 +287,7 @@ function dropping(n: number, canDelete: boolean, answer: (body: { instances: str
         diff: { groups: [], fields: none, stages: none, tasks: none, rules: none, brief: none, blocks: [], theme: null, accent: null },
         decisions: [],
         "unique-clashes": [],
+        requests: { open: [], rejected: [] },
         moves: { moves: [], problems: [] },
         overview,
         checks: { checks: [], settings: [] },
@@ -382,4 +387,60 @@ test("issue 526: a case whose delete stopped half-way stays listed, and only Del
   await user.click(await within(panel).findByRole("button", { name: "Delete 1 site" }));
   await waitFor(() => expect(publishButton().disabled).toBe(false));
   expect(posted.map((p) => [p.action, p.instances])).toEqual([["close", ["p1"]], ["delete", ["p0"]]]);
+});
+
+test("issue 700: Publish waits until each change request in the draft is approved or taken out", async () => {
+  const CR = "7d2e4b10-9c3a-4f5e-8b6d-1a2c3e4f5a6b";
+  const asked = { id: CR, summary: "Add State to the start form", status: "in_review", edits: 3 };
+  const old = { id: "c-old", summary: "Rename City to Town", status: "rejected", edits: 1 };
+  const back = { id: "c-back", summary: "Add a Fire NOC upload", status: "rejected", edits: 2 }; // by undoing a reset
+  let open = [asked, back];
+  const calls: string[] = [];
+  const answers: Record<string, unknown> = {
+    validate: [],
+    diff: { groups: [], fields: none, stages: none, tasks: none, rules: none, brief: none, blocks: [], theme: null, accent: null },
+    decisions: [],
+    "dropped-flows": { flows: [], targets: [], can_delete: false },
+    "unique-clashes": [],
+    moves: { moves: [], problems: [] },
+    checks: { checks: [], settings: [] },
+    overview: [],
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (r: Request) => {
+      const { pathname } = new URL(r.url);
+      const last = pathname.split("/").pop() ?? "";
+      if (r.method === "POST") {
+        calls.push(pathname);
+        open = [];
+        return json({ ...asked, status: last === "approve" ? "approved" : "in_review" });
+      }
+      if (last === "requests") return json({ open, rejected: [old] });
+      return json(answers[last] ?? {});
+    }),
+  );
+  renderWithZm(
+    <MemoryRouter>
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <PublishDialog clientId={CLIENT} clientName="Shop" next={3} opened onClose={() => undefined} />
+      </QueryClientProvider>
+    </MemoryRouter>,
+  );
+  const dialog = await screen.findByRole("dialog", { name: "Publish v3?" });
+  const list = within(await within(dialog).findByRole("list", { name: "Change requests to decide first" }));
+  expect(list.getByRole("link", { name: "Add State to the start form" }).getAttribute("href")).toBe(`/change-requests/${CR}`);
+  expect(list.getByRole("button", { name: "Approve: Add State to the start form" })).toBeDefined();
+  expect(list.queryByRole("button", { name: "Approve: Add a Fire NOC upload" })).toBeNull(); // answered already
+  expect(list.getByRole("button", { name: "Take 2 edits out: Add a Fire NOC upload" })).toBeDefined();
+  const rejected = within(within(dialog).getByRole("list", { name: "Rejected, but still in the draft" }));
+  expect(rejected.queryByRole("button", { name: /^Approve/ })).toBeNull();
+  const publish = within(dialog).getByRole("button", { name: "Publish" });
+  expect(publish).toHaveProperty("disabled", true);
+  await expectNoAxeViolations();
+
+  await userEvent.setup().click(list.getByRole("button", { name: "Take 3 edits out: Add State to the start form" }));
+  await waitFor(() => expect(publish).toHaveProperty("disabled", false)); // the older rejected one doesn't stop it
+  expect(calls).toEqual([`/owner/change-requests/${CR}/take-out`]);
+  expect(within(dialog).queryByRole("list", { name: "Change requests to decide first" })).toBeNull();
 });

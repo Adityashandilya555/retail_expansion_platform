@@ -136,6 +136,8 @@ class ChangeRequestOut(BaseModel):
     """Our answer, once reviewed."""
     shipped_in_version: int | None
     """The release that carries it, once shipped."""
+    edits_kept: bool = False
+    """Rejected, but part of it was used: what we had done for it stayed (issue 700)."""
     created_at: datetime
     updated_at: datetime
 
@@ -180,7 +182,7 @@ def target_error(wf: WorkflowV1 | None, payload: Payload) -> FieldError | None:
 
 _COLUMNS = (
     "id, kind, payload - 'patch' as payload, note, status, review_note, shipped_in_version,"
-    " created_at, updated_at"
+    " edits_kept, created_at, updated_at"
 )
 
 
