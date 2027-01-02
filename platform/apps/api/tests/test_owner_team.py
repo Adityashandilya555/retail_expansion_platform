@@ -14,7 +14,7 @@ from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
 
-from zm_api import owner_team, secrets
+from zm_api import auth, owner_team, secrets
 from zm_api.auth import RateLimit
 from zm_api.context import PlatformRegistry
 from zm_api.main import create_app
@@ -178,6 +178,59 @@ def test_signed_out_everywhere_and_ones_own_new_password(us: Us) -> None:
     assert us.sign_in("ben").status_code == 401 and us.sign_in("ben", NEW).status_code == 200
     [told] = us.mail("ben")
     assert (told["kind"], told["detail"]) == ("password_changed", {"by": None})
+
+
+def test_switched_off_while_the_new_password_was_worked_out(
+    us: Us, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asha, ben = us.auth("asha"), us.auth("ben")
+    real = auth.hash_password
+
+    def slow(password: str) -> str:
+        assert us.do(asha, "ben", "off").status_code == 204
+        return real(password)
+
+    monkeypatch.setattr(auth, "hash_password", slow)
+    body = {"current": PASSWORD, "password": NEW}
+    assert us.api.post("/owner/me/password", json=body, headers=ben).status_code == 401
+    assert us.sign_in("ben").status_code == 401 and us.sign_in("ben", NEW).status_code == 401
+
+
+def test_many_sign_ins_refreshes_and_a_sign_out_at_once_all_end(us: Us) -> None:
+    """They lock the account first, all of them: none waits for another that waits for it."""
+    asha = us.auth("asha")
+    cookies = []
+    for _ in range(4):
+        us.sign_in("ben")
+        cookies.append(us.api.cookies.get("zm_owner_refresh"))
+    us.api.cookies.clear()
+    codes: list[int] = []
+
+    def refresh(cookie: str) -> None:
+        with TestClient(us.api.app, base_url="https://testserver") as own:
+            found = own.post(
+                "/owner/auth/refresh", headers={"Cookie": f"zm_owner_refresh={cookie}"}
+            )
+            codes.append(found.status_code)
+            if found.status_code == 200:
+                made.append({"Authorization": f"Bearer {found.json()['access_token']}"})
+
+    def sign_in() -> None:
+        with TestClient(us.api.app, base_url="https://testserver") as own:
+            body = {"email": us.email("ben"), "password": PASSWORD}
+            codes.append(own.post("/owner/auth/login", json=body).status_code)
+
+    made: list[dict[str, str]] = []
+    each = [threading.Thread(target=refresh, args=(c,)) for c in cookies]
+    each += [threading.Thread(target=sign_in) for _ in range(3)]
+    each.append(
+        threading.Thread(target=lambda: codes.append(us.do(asha, "ben", "sign-out").status_code))
+    )
+    for t in each:
+        t.start()
+    for t in each:
+        t.join()
+    assert len(codes) == 8 and set(codes) <= {200, 204, 401} and codes.count(204) == 1
 
 
 def test_a_forgotten_password_and_who_hears_of_it(us: Us) -> None:

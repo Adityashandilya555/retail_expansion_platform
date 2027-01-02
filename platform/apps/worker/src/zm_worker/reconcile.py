@@ -41,7 +41,7 @@ from zm_api import (
 )
 from zm_api.context import PlatformRegistry, Resolver
 from zm_api.registry import ready_clients
-from zm_worker import invites, notify, owner_mail, reminders, untaken, working_days
+from zm_worker import invites, notify, reminders, untaken, working_days
 
 log = logging.getLogger("zm_worker.reconcile")
 
@@ -59,12 +59,6 @@ async def reconcile_all(older_than: float = 120.0) -> dict[str, Counter[str]]:
                 await client_setup.expire(conn)  # issue 559: proposals nobody decided on
         except Exception:  # tidying: it must not stop the clients' own passes
             log.exception("expiring setup proposals failed")
-        if mail is not None:
-            try:
-                if told := await owner_mail.send(registry.engine(), mail):  # issue 727
-                    log.info("owner mail %s", dict(told))
-            except Exception:  # ours: the clients' own passes go on
-                log.exception("owner mail failed")
         async with registry.engine().connect() as conn:
             rows = await ready_clients(conn)
         for row in rows:
