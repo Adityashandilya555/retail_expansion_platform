@@ -600,13 +600,16 @@ IN_DRAFT = (
     " and not exists (select from app.draft_changes b where b.undoes = w.id))"
 )
 """Of a change `c`: it is in the draft, neither undone nor replaced with the rest of it."""
-RELEASED = (
-    "exists (select from app.releases r where r.last_change_id >= c.id"
+IN_RELEASE = (
+    "coalesce(r.last_change_id, 0) >= c.id"  # null: published before anything was changed
     " and not exists (select from app.draft_changes w where w.id > c.id"
     f" and w.id <= r.last_change_id and (w.undoes = c.id or ({_WHOLE.format('w')}"
     " and not exists (select from app.draft_changes b where b.undoes = w.id"
-    " and b.id <= r.last_change_id)))))"
+    " and b.id <= r.last_change_id))))"
 )
+"""Of a change `c` and a release `r`: it was in the draft when `r` was published, neither undone nor
+replaced by then. What an undo brought back since was in no release made meanwhile."""
+RELEASED = f"exists (select from app.releases r where {IN_RELEASE})"
 """Of a change `c`: some release was published while it was in the draft."""
 OUTSIDE = (
     "The draft was changed outside the change log after this change (reseeded or edited directly),"

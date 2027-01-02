@@ -789,6 +789,27 @@ def test_a_request_whose_edits_went_with_the_old_draft_holds_nothing_up(world: W
 
 
 @pytest.mark.integration
+def test_a_release_made_while_its_edits_were_away_never_shipped_a_request(world: World) -> None:
+    """Greptile on issue 700's PR: a release after the edit isn't yet one that has it."""
+    assert world.publish() == 1
+    cr = world.request(STATE_AND_DISTRICT)
+    apply_with_agent(world, cr)
+    doc = draft_of(world)
+    doc["apps"]["theme"] = "warm"
+    for key in ("state", "district"):
+        doc["fields"].pop(key)
+        for section in doc["forms"]["start"]["sections"]:
+            section["rows"] = [r for r in section["rows"] if r[0]["field"] != key]
+    edit(world, [{"op": "replace", "path": "", "value": doc}], "Reset the draft")
+    assert world.publish() == 2  # without it
+    undo_newest(world)  # the edits are back
+    assert world.review(cr, "approve").status_code == 200
+    assert shipped(world, cr) == ("approved", None)
+    assert world.publish() == 3
+    assert shipped(world, cr) == ("shipped", 3)
+
+
+@pytest.mark.integration
 def test_rejected_edits_an_undone_reset_brings_back_dont_go_live(world: World) -> None:
     """Greptile on issue 700's PR: they were out of the draft when it was rejected."""
     assert world.publish() == 1

@@ -441,12 +441,14 @@ async def linked_changes(ctx: ClientContext, cr: UUID) -> int:
 
 
 CARRIED = (
-    "select c.change_request_id, (select min(r.version) from app.releases r"
-    " where r.last_change_id >= max(c.id)) from app.draft_changes c"
+    "select q.id, min(r.version) from"
+    " (select distinct c.change_request_id as id from app.draft_changes c"
     " where c.change_request_id is not null"
     " and (cast(:cr as uuid) is null or c.change_request_id = :cr)"
-    f" and {drafts.IN_DRAFT}"
-    " group by c.change_request_id"
+    f" and {drafts.IN_DRAFT}) q"
+    " join app.releases r on not exists (select from app.draft_changes c"
+    f" where c.change_request_id = q.id and {drafts.IN_DRAFT} and not ({drafts.IN_RELEASE}))"
+    " group by q.id"
 )
 
 
@@ -455,13 +457,13 @@ async def carried(conn: AsyncConnection, cr: UUID | None = None) -> dict[UUID, i
     for `cr` or for all; a request with an edit no release carries yet is left out. Run on the
     client's vault.
 
-    Known limit: "carried" means the release came after the edit in the change log, not that its
+    Known limit: "carried" means the edit was in the draft the release was made of, not that its
     workflow still holds the edit's effect. An edit reverted by a later ordinary edit (not an
     undo) still counts. Checking the effect isn't well defined (a row added at `rows/-` moves as
     later edits land), and the owner approves a request only after checking its edits, so a
     revert after that is the owner's own choice."""
     found = await conn.execute(text(CARRIED), {"cr": cr})
-    return {request: version for request, version in found if version is not None}
+    return {request: version for request, version in found}
 
 
 async def ship(conn: AsyncConnection, client_id: UUID, versions: Mapping[UUID, int]) -> None:
