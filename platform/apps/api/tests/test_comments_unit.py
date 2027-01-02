@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 from pydantic import ValidationError
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 
 from zm_api import cases, comments, tasks
 from zm_api.errors import Conflict, Forbidden, FormInvalid, NotFound
@@ -190,6 +191,26 @@ def test_comment_with_a_mention_shows_on_the_case(world: tuple[Any, Store]) -> N
     assert everything[1].task_def_key == "bd_check"
     only = run(comments.list_comments(ctx, RAJ, "MX-0001", "t1"))
     assert [c.body for c in only] == ["On a task"]
+
+
+def test_nothing_is_read_once_the_comment_is_saved(
+    world: tuple[Any, Store], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#749: a full pool then would answer "Busy, try again", and trying again posts it twice."""
+    ctx, store = world
+
+    def until_saved(read: Any) -> Any:
+        async def reading(*args: Any) -> Any:
+            if store.rows:
+                raise PoolTimeout("QueuePool limit of size 5")
+            return await read(*args)
+
+        return reading
+
+    for name in ("_people", "_files"):
+        monkeypatch.setattr(comments, name, until_saved(getattr(comments, name)))
+    out = run(comments.post(ctx, ANA, "MX-0001", comments.CommentIn(body="Hi", mentions=[RAJ])))
+    assert (out.author_name, out.mentions[0].name, len(store.rows)) == ("Ana", "Raj", 1)
 
 
 def test_a_task_of_another_case_is_404(world: tuple[Any, Store]) -> None:

@@ -416,6 +416,12 @@ async def _edit(
 async def _render(ctx: ClientContext, rows: list[Row]) -> list[CommentOut]:
     people = await _people(ctx, sorted({p for r in rows for p in [r.author, *r.mentions]}))
     files = await _files(ctx, sorted({f for r in rows for f in r.file_ids}))
+    return _named(rows, people, files)
+
+
+def _named(
+    rows: list[Row], people: Mapping[UUID, tuple[str, bool]], files: Mapping[UUID, str]
+) -> list[CommentOut]:
     unknown = tasks.UNKNOWN_PERSON
 
     def ref(i: UUID) -> PersonRef:
@@ -457,10 +463,13 @@ async def post(ctx: ClientContext, user_id: UUID, code: str, body: CommentIn) ->
     if body.task_id is not None:
         task = (body.task_id, await _task_def_key(ctx, case, body.task_id))
     mentions = list(dict.fromkeys(body.mentions))
+    file_ids = list(dict.fromkeys(body.file_ids))
+    # what the answer shows, read before the comment is saved: a full pool after that would say
+    # "try again" about one that is there, and it would be posted twice (#749)
+    known, files = await _people(ctx, sorted({user_id, *mentions})), await _files(ctx, file_ids)
     errors = []
     if mentions:
         can = await _mentionable_ids(ctx, case)  # once, however many are named
-        known = await _people(ctx, mentions)
         for i, who in enumerate(body.mentions):
             if who in can:
                 continue
@@ -469,10 +478,8 @@ async def post(ctx: ClientContext, user_id: UUID, code: str, body: CommentIn) ->
             errors.append(FieldError(path=f"mentions.{i}", message=message))
     if errors:
         raise FormInvalid(errors)
-    row = await _insert(
-        ctx, case, user_id, body.body, task, mentions, list(dict.fromkeys(body.file_ids))
-    )
-    return (await _render(ctx, [row]))[0]
+    row = await _insert(ctx, case, user_id, body.body, task, mentions, file_ids)
+    return _named([row], known, files)[0]
 
 
 async def edit(
