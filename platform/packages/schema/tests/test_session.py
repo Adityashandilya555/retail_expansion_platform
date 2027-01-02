@@ -487,6 +487,11 @@ def test_a_row_keeps_what_changes_its_meaning() -> None:
     settle(doc, "tasks_admin")
     [row] = session(doc).ask[0].rows
     assert row["approvers_fill_in"] == ["CFO: CC"] and row["time"] == "approval 1: 2 days"
+    # who decides, whatever the step is called
+    link = {"approver": {"department": "legal", "level": 1, "or_above": True}, "name": "Publish"}
+    title["approval"]["chain"] = [link]
+    [row] = session(doc).ask[0].rows
+    assert row["approval"] == "Legal L1 or above (called 'Publish')"
 
 
 def test_words_are_asked_for_only_where_the_draft_cant_decide() -> None:
@@ -499,8 +504,17 @@ def test_words_are_asked_for_only_where_the_draft_cant_decide() -> None:
     ask = {q.id: q for q in session(doc).ask}
     assert list(ask) == ["tasks_projects", "step_fit"]
     assert "what happens to 'Fit-out' if 'Site survey' is skipped" in ask["step_fit"].ask
-    doc["flows"][0]["stages"][2]["if_not_met"] = "skip"  # said
-    assert [q.id for q in session(doc).ask] == ["tasks_projects"]
+    for says, row in (
+        ("skip", "it is skipped"),
+        ("start", "it starts anyway"),
+        ("wait", "it waits until someone starts it"),
+        ({"reason": "No survey"}, 'the case is rejected ("No survey")'),
+    ):
+        doc["flows"][0]["stages"][2]["if_not_met"] = says
+        [table] = session(doc).ask
+        assert table.id == "tasks_projects"  # said, so the table has it
+        assert table.rows[1]["if_that_cant_be_met"] == row
+        assert "if_that_cant_be_met" not in table.rows[0]
 
 
 @pytest.mark.parametrize("on_reject", ["reject_case", "end_stage"])
@@ -597,6 +611,11 @@ def test_the_told_case_is_asked_again_only_when_a_case_moves_otherwise() -> None
     assert told() == []
     doc["flows"][0]["stages"][0]["tasks"][0]["approval"] = reviewed("end_stage")
     assert "has changed since the owner agreed" in told()[0]
+    # passed for this process, and not for the next one
+    [one] = [g for g in coverage(doc) if g.rule == "case_told"]
+    doc["flows"][0]["stages"][0]["tasks"][0]["sla"] = {"due": "P1D"}
+    [other] = [g for g in coverage(doc) if g.rule == "case_told"]
+    assert one.message == other.message and one.id != other.id
     rule = RULES["case_told"]
     assert (rule.stop, rule.release_only, rule.passable) == ("release", True, True)
     assert rule.phase < RULES["paths_proved"].phase  # told before it is proved
