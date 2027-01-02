@@ -313,10 +313,10 @@ class Slowly:
             await asyncio.wait_for(waits.wait(), 20)
             await complete(op, task_id, values)
 
-        def locks(ctx: ClientContext, case_id: uuid.UUID) -> Any:
+        def locks(ctx: ClientContext, case_id: uuid.UUID, **how: Any) -> Any:
             if self.sending.is_set():
                 waits.set()
-            return moving(ctx, case_id)
+            return moving(ctx, case_id, **how)
 
         monkeypatch.setattr(OperatonClient, "complete", slowly)
         monkeypatch.setattr(reassign, "moving", locks)
@@ -377,6 +377,56 @@ def test_submits_an_engine_is_slow_to_answer_hold_up_nobody_else(
     assert sorted(sending) == sorted(step["task"]["id"] for step in steps)  # each sent once
 
 
+def test_a_submit_gives_up_in_line_and_goes_through_when_sent_again(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The page sends it again with its key (`untilAnswered.ts`): nothing of the first is left."""
+    step, key = world.step("asha", world.start()), {"Idempotency-Key": str(uuid.uuid4())}
+    url, body = f"/app/tasks/{step['task']['id']}/submit", {"values": {"area": 1200}}
+    monkeypatch.setattr(reassign, "SUBMIT_IN_LINE", 0.3)
+
+    async def race() -> tuple[Any, Any, int, Any]:
+        app = create_app()
+        async with (
+            app.router.lifespan_context(app),
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app),
+                base_url="https://testserver",
+                headers=world.auth("asha"),
+                timeout=60,
+            ) as http,
+        ):
+            ctx = await app.state.resolver.resolve(world.slug)
+
+            async def send() -> Any:
+                return await http.post(url, json={**body, "seen": step["seen"]}, headers=key)
+
+            over = asyncio.Event()
+
+            async def change() -> None:
+                async with reassign.moving(ctx, uuid.uuid4()):
+                    await over.wait()
+
+            others = [asyncio.create_task(change()) for _ in range(reassign.AT_ONCE)]
+            async with asyncio.timeout(10):
+                while not reassign.full(ctx):  # noqa: ASYNC110
+                    await asyncio.sleep(0.01)
+            refused = await send()
+            ((kept,),) = vault_sql(
+                "pilot",
+                "select count(*) from app.submissions where idempotency_key = %s",
+                key["Idempotency-Key"],
+            )
+            over.set()
+            await asyncio.gather(*others)
+            return refused, await send(), kept, await send()
+
+    refused, sent, kept, again = asyncio.run(race())
+    assert (refused.status_code, refused.json()["code"], kept) == (503, "busy", 0)
+    assert sent.status_code == again.status_code == 200, sent.text
+    assert sent.json()["submission_id"] == again.json()["submission_id"] is not None
+
+
 def test_a_correction_during_a_submit_is_never_lost(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -417,10 +467,10 @@ def test_a_submit_during_a_correction_learns_of_it(
         await asyncio.wait_for(waits.wait(), 20)
         return await send(*args)
 
-    def locks(ctx: ClientContext, case_id: uuid.UUID) -> Any:
+    def locks(ctx: ClientContext, case_id: uuid.UUID, **how: Any) -> Any:
         if writing.is_set():
             waits.set()
-        return moving(ctx, case_id)
+        return moving(ctx, case_id, **how)
 
     async def race() -> list[Any]:
         monkeypatch.setattr(corrections, "_validated", slowly)

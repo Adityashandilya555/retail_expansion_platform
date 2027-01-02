@@ -645,6 +645,12 @@ async def do_by_hand(
     worker = f"by-hand-{uid}"
     run = connections.Run(checked, connections.BY_HAND, None)
     async with reassign.moving(ctx, case.id) as conn:  # first: the engine's lock would run out
+        within = handovers.on(ctx, conn)
+        # again, as the line may have been long: the engine refuses a held step, but its answers
+        # would be saved by then
+        if await hooks._held(conn, case.id):
+            raise Conflict(hooks.HELD)
+        await rework.refuse_if_paused(within, case, workflow, step)
         try:
             await ctx.operaton.lock_external(work, worker, LOCK_MS)  # no try can run meanwhile
         except OperatonError as e:
@@ -652,7 +658,6 @@ async def do_by_hand(
                 raise Conflict("The step is being tried again now; wait a moment") from None
             raise
         try:
-            within = handovers.on(ctx, conn)
             engine = await connections.save_run(within, case, step, it, work, uid, run)
             own = str(task["processInstanceId"])
             async with one_value.everywhere(within, case, [own], engine) as told:

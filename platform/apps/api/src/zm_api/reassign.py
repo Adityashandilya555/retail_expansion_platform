@@ -99,6 +99,9 @@ TURN_WAIT = 240.0
 and whoever got an error must not have their change made later.
 shortcut: counted for each case, and work on many cases can outlast it; one deadline for the whole
 request when that happens (issue 747, part 2)."""
+SUBMIT_IN_LINE = 20.0
+"""The same for a submit: the page waits 30 seconds (`ANSWER_MS`) and then sends it again with its
+key, and one that nobody waits for any more only keeps the others waiting."""
 _turns: WeakKeyDictionary[AsyncEngine, asyncio.Semaphore] = WeakKeyDictionary()
 
 

@@ -22,6 +22,7 @@ from zm_api import (
     notifications,
     one_value,
     reassign,
+    rework,
     tasks,
 )
 from zm_api.errors import Conflict, FormInvalid, NotFound
@@ -453,7 +454,9 @@ ASHA = uuid.uuid4()
 CONNECTOR = {"incidentType": "failedExternalTask", "configuration": "ext-1"}
 
 
-def by_hand(engine: Engine, monkeypatch: pytest.MonkeyPatch, held: bool = False) -> Any:
+def by_hand(
+    engine: Engine, monkeypatch: pytest.MonkeyPatch, held: bool = False, meanwhile: str = ""
+) -> Any:
     """`do_by_hand` of the engine's one incident; what it saved is in `.saved`."""
     c = ctx(engine, monkeypatch)
     c.saved = []
@@ -466,10 +469,18 @@ def by_hand(engine: Engine, monkeypatch: pytest.MonkeyPatch, held: bool = False)
         return {"vendor_code": run.values["vendor_code"]}
 
     async def is_held(conn: Any, case_id: Any) -> bool:
-        return held
+        return held or now == "held"
+
+    async def is_paused(ctx: Any, case: Any, workflow: Any, step: str) -> None:
+        if now == "paused":
+            raise Conflict("The stage is paused")
+
+    now = ""
 
     @asynccontextmanager
     async def moving(ctx: Any, case_id: Any) -> Any:
+        nonlocal now
+        now = meanwhile  # what became of the case while this waited in line
         assert engine.posts == []  # the engine's lock would run out in a long line (issue 747)
         yield None  # nobody else is changing the case
 
@@ -486,6 +497,7 @@ def by_hand(engine: Engine, monkeypatch: pytest.MonkeyPatch, held: bool = False)
     monkeypatch.setattr(one_value, "shared_of", shared_of)
     monkeypatch.setattr(connections, "save_run", save_run)
     monkeypatch.setattr(hooks, "_held", is_held)
+    monkeypatch.setattr(rework, "refuse_if_paused", is_paused)
     c.do = lambda **values: asyncio.run(attention.do_by_hand(c, "i1", ASHA, values))
     return c
 
@@ -547,6 +559,18 @@ def test_by_hand_refuses_and_saves_nothing(
     with pytest.raises(error):
         c.do(**values)
     assert c.saved == [] and not any(p == "complete" for p, _ in engine.posts)
+
+
+@pytest.mark.parametrize("meanwhile", ["held", "paused"])
+def test_by_hand_saves_nothing_on_a_case_stopped_while_it_waited(
+    monkeypatch: pytest.MonkeyPatch, meanwhile: str
+) -> None:
+    """The engine refuses a held step once its answers are saved: a later try hears `SAVED`."""
+    engine = Engine([incident("i1", "legal-2", "create_vendor", "08:00", **CONNECTOR)])
+    c = by_hand(engine, monkeypatch, meanwhile=meanwhile)
+    with pytest.raises(Conflict):
+        c.do(vendor_code="V-77", city="pnq")
+    assert c.saved == [] and engine.posts == []
 
 
 def test_by_hand_says_so_when_an_earlier_try_left_values(monkeypatch: pytest.MonkeyPatch) -> None:
