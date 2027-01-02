@@ -58,6 +58,7 @@ from zm_api import (
     rehearsal_log,
     release_change,
     search,
+    second_step,
     sentry,
     settings,
     signup_page,
@@ -88,6 +89,7 @@ def create_app(resolver: Resolver | None = None) -> FastAPI:
     app.state.sign_in_address_limit = auth.RateLimit(*auth.SIGN_IN_ADDRESS)
     app.state.sign_in_limit = auth.RateLimit(*auth.SIGN_IN_ACCOUNT)
     app.state.forgot_limit = auth.RateLimit(3, 3600.0)  # password mails per owner (issue 727)
+    app.state.code_limit = auth.RateLimit(10, 900.0)  # codes per owner, wherever asked for
     app.state.limit_told = auth.RateLimit(1, auth.SIGN_IN_ACCOUNT[1])  # "sign-ins used up" mails
     app.state.session_limit = auth.RateLimit(*auth.SESSIONS)  # refresh and sign-out, per address
     app.state.hook_ip_limit = auth.RateLimit(*hooks.RATE_IP)  # before the client is looked up
@@ -161,6 +163,8 @@ def create_app(resolver: Resolver | None = None) -> FastAPI:
         owner_tokens.routes,
         owner_team.routes,
         owner_team.public,
+        second_step.routes,
+        second_step.public,
         mcp_oauth.public,
         mcp_oauth.routes,
         change_requests.routes,

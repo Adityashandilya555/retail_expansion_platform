@@ -200,6 +200,20 @@ class TokenOut(BaseModel):
     """Seconds until the access token expires; refresh before then."""
 
 
+class SignInStep(BaseModel):
+    """What the right password answers: the code is asked for next."""
+
+    model_config = ConfigDict(use_attribute_docstrings=True)
+
+    step: Literal["code", "setup"]
+    """`setup`: there is no second step yet, so it is set up first."""
+    ticket: str
+    secret: str | None = None
+    """For `setup`: what the authenticator app is given, to type in."""
+    link: str | None = None
+    """The same as an `otpauth:` link, which an authenticator on this device opens."""
+
+
 class Membership(BaseModel):
     department: str
     level: int
@@ -765,7 +779,9 @@ owner_auth = APIRouter(prefix="/owner/auth", tags=["owner"])
 
 
 @owner_auth.post("/login")
-async def owner_login(body: OwnerLoginIn, request: Request, response: Response) -> TokenOut:
+async def owner_login(
+    body: OwnerLoginIn, request: Request, response: Response
+) -> TokenOut | SignInStep:
     account = _account("owner", body.email)
     engine = request.app.state.platform.engine()
     _count(request.app.state.sign_in_address_limit, visitor.address(request))
@@ -791,6 +807,10 @@ async def owner_login(body: OwnerLoginIn, request: Request, response: Response) 
             or now["password_hash"] != owner["password_hash"]
         ):
             raise Unauthorized(WRONG_OWNER)
+        if settings.owner_second_step():
+            from zm_api import second_step  # it imports this module
+
+            return second_step.ask(await _one(conn, second_step.ROW, id=owner["id"]))
         raw = await _issue(conn, OWNER, owner["id"])
         await conn.execute(
             text("update platform.owners set last_sign_in_at = now() where id = :id"),
@@ -808,6 +828,16 @@ async def owner_refresh(request: Request, response: Response) -> TokenOut:
     if raw:
         async with request.app.state.platform.engine().begin() as conn:
             rotated = await _rotate(conn, OWNER, raw)
+            if rotated is not None and settings.owner_second_step():
+                # a session from before the second step: its owner signs in again, and sets one up
+                has = await _one(
+                    conn,
+                    "select 1 from platform.owners where id = :id and step_secret is not null",
+                    id=rotated[0],
+                )
+                if has is None:
+                    await _revoke(conn, OWNER, rotated[1])
+                    rotated = None
     if rotated is None:
         raise Unauthorized()
     _set_cookie(response, OWNER, rotated[1])

@@ -6,6 +6,7 @@ import type { components } from "@zm/api-client";
 import { Notice, notifyError, notifyInfo } from "@zm/ui";
 import { useState, type FormEvent } from "react";
 import { useNavigate } from "react-router";
+import { useCodeAgain } from "./SecondStep";
 import { api, must } from "./session";
 
 type ClientDetail = components["schemas"]["ClientDetail"];
@@ -16,6 +17,7 @@ export function Lifecycle({ client }: { client: ClientDetail }) {
   const [open, setOpen] = useState<"revoke" | "delete" | null>(null);
   const [typed, setTyped] = useState("");
   const [busy, setBusy] = useState(false);
+  const code = useCodeAgain();
   const path = { params: { path: { client_id: client.id } } };
 
   async function run(call: () => Promise<unknown>, failure: string, after: () => void) {
@@ -41,7 +43,7 @@ export function Lifecycle({ client }: { client: ClientDetail }) {
     e.preventDefault();
     if (typed !== client.slug) return;
     void run(
-      () => must(api.POST("/owner/clients/{client_id}/delete", { ...path, body: { confirm: typed } })),
+      () => must(code.run((header) => api.POST("/owner/clients/{client_id}/delete", { params: { ...path.params, header }, body: { confirm: typed } }))),
       "Couldn't delete this client.",
       () => {
         close();
@@ -61,6 +63,7 @@ export function Lifecycle({ client }: { client: ClientDetail }) {
 
   return (
     <Stack gap="sm">
+      {code.dialog}
       <Title order={2} size="h3">
         Access
       </Title>

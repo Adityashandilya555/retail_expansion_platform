@@ -2944,6 +2944,27 @@ export interface paths {
         patch: operations["set_assistant_right_owner_assistants__grant_id__patch"];
         trace?: never;
     };
+    "/owner/auth/code": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Give Code
+         * @description The second step: the code for the ticket the password answered. After a setup the answer has
+         *     the recovery codes, once.
+         */
+        post: operations["give_code_owner_auth_code_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/owner/auth/forgot": {
         parameters: {
             query?: never;
@@ -2976,7 +2997,8 @@ export interface paths {
         put?: never;
         /**
          * Take Link
-         * @description Sets a password by an invite or a password link, once, and signs in.
+         * @description Sets a password by an invite or a password link, once. The link stands for the password, and
+         *     not for the second step: that is asked for next.
          */
         post: operations["take_link_owner_auth_link_post"];
         delete?: never;
@@ -4940,6 +4962,48 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/owner/me/recovery-codes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * New Recovery Codes
+         * @description Ten new ones in place of those left.
+         */
+        post: operations["new_recovery_codes_owner_me_recovery_codes_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/me/second-step": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** My Second Step */
+        get: operations["my_second_step_owner_me_second_step_get"];
+        put?: never;
+        /**
+         * Another Phone
+         * @description A new authenticator in place of the one they have, whose code (or a recovery code) is asked
+         *     for first. Nothing changes until `/owner/auth/code` gets the new one's code.
+         */
+        post: operations["another_phone_owner_me_second_step_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/owner/oauth/authorize": {
         parameters: {
             query?: never;
@@ -5103,6 +5167,27 @@ export interface paths {
          * @description The account again, with the password it had; one that never had any is invited again.
          */
         post: operations["switch_on_owner_team__owner_id__on_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/team/{owner_id}/second-step/off": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Clear Second Step
+         * @description For a colleague who lost their phone and their recovery codes: they set up a new one at
+         *     their next sign-in, which their password still opens. They are told by mail who did it.
+         */
+        post: operations["clear_second_step_owner_team__owner_id__second_step_off_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -5325,6 +5410,11 @@ export interface components {
             kind: "add_select_option";
             /** Label */
             label: string;
+        };
+        /** AgainIn */
+        AgainIn: {
+            /** Code */
+            code: string;
         };
         /** AgreeIn */
         AgreeIn: {
@@ -7031,6 +7121,13 @@ export interface components {
              * @description The open steps that go.
              */
             tasks: string[];
+        };
+        /** CodeIn */
+        CodeIn: {
+            /** Code */
+            code: string;
+            /** Ticket */
+            ticket: string;
         };
         /** ColumnOut */
         ColumnOut: {
@@ -11169,6 +11266,11 @@ export interface components {
              */
             was: string;
         };
+        /** RecoveryOut */
+        RecoveryOut: {
+            /** Recovery Codes */
+            recovery_codes: string[];
+        };
         /** Refused */
         Refused: {
             /** Category */
@@ -11949,6 +12051,48 @@ export interface components {
             /** Target */
             target?: string | null;
         };
+        /**
+         * SignInStep
+         * @description What the right password answers: the code is asked for next.
+         */
+        SignInStep: {
+            /**
+             * Link
+             * @description The same as an `otpauth:` link, which an authenticator on this device opens.
+             */
+            link?: string | null;
+            /**
+             * Secret
+             * @description For `setup`: what the authenticator app is given, to type in.
+             */
+            secret?: string | null;
+            /**
+             * Step
+             * @description `setup`: there is no second step yet, so it is set up first.
+             * @enum {string}
+             */
+            step: "code" | "setup";
+            /** Ticket */
+            ticket: string;
+        };
+        /** SignedIn */
+        SignedIn: {
+            /** Access Token */
+            access_token: string;
+            /** Expires In */
+            expires_in: number;
+            /**
+             * Recovery Codes
+             * @default []
+             */
+            recovery_codes: string[];
+            /**
+             * Token Type
+             * @default bearer
+             * @constant
+             */
+            token_type: "bearer";
+        };
         /** SignedUrl */
         SignedUrl: {
             /**
@@ -12312,6 +12456,13 @@ export interface components {
             sites: string[];
             /** Task */
             task: string;
+        };
+        /** StepState */
+        StepState: {
+            /** On */
+            on: boolean;
+            /** Recovery Codes */
+            recovery_codes: number;
         };
         /** SubmitIn */
         SubmitIn: {
@@ -12727,6 +12878,11 @@ export interface components {
             last_sign_in_at: string | null;
             /** Name */
             name: string;
+            /**
+             * Second Step
+             * @description Their sign-in asks for a code: false until they set it up, at their next sign-in.
+             */
+            second_step: boolean;
             /**
              * Sessions
              * @description Browsers that are signed in.
@@ -18653,6 +18809,39 @@ export interface operations {
             };
         };
     };
+    give_code_owner_auth_code_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CodeIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignedIn"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     forgot_owner_password_owner_auth_forgot_post: {
         parameters: {
             query?: never;
@@ -18705,7 +18894,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TokenOut"];
+                    "application/json": components["schemas"]["TokenOut"] | components["schemas"]["SignInStep"];
                 };
             };
             /** @description Problem details (RFC 9457) */
@@ -18738,7 +18927,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TokenOut"];
+                    "application/json": components["schemas"]["TokenOut"] | components["schemas"]["SignInStep"];
                 };
             };
             /** @description Problem details (RFC 9457) */
@@ -20103,7 +20292,9 @@ export interface operations {
     delete_client_owner_clients__client_id__delete_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "X-Owner-Code"?: string | null;
+            };
             path: {
                 client_id: string;
             };
@@ -21551,7 +21742,9 @@ export interface operations {
     get_rehearsal_password_owner_clients__client_id__rehearsal_password_get: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "X-Owner-Code"?: string | null;
+            };
             path: {
                 client_id: string;
             };
@@ -21582,7 +21775,9 @@ export interface operations {
     new_rehearsal_password_owner_clients__client_id__rehearsal_password_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "X-Owner-Code"?: string | null;
+            };
             path: {
                 client_id: string;
             };
@@ -21711,7 +21906,9 @@ export interface operations {
     release_client_owner_clients__client_id__release_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "X-Owner-Code"?: string | null;
+            };
             path: {
                 client_id: string;
             };
@@ -22094,6 +22291,101 @@ export interface operations {
             };
         };
     };
+    new_recovery_codes_owner_me_recovery_codes_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AgainIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecoveryOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    my_second_step_owner_me_second_step_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StepState"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    another_phone_owner_me_second_step_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AgainIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignInStep"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     decide_owner_oauth_authorize_post: {
         parameters: {
             query?: never;
@@ -22363,6 +22655,37 @@ export interface operations {
         parameters: {
             query?: never;
             header?: never;
+            path: {
+                owner_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    clear_second_step_owner_team__owner_id__second_step_off_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Owner-Code"?: string | null;
+            };
             path: {
                 owner_id: string;
             };

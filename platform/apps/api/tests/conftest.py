@@ -1,5 +1,6 @@
 """Shared unit-test fixtures: two fake registry rows (pilot-local, qsr-local) and their tokens."""
 
+import os
 import sys
 import time
 import uuid
@@ -21,6 +22,8 @@ from zm_api.registry import Client
 JWT_SECRET = "test-jwt-secret-0123456789abcdef0123456789abcdef"
 PILOT_URL = "http://operaton-pilot.test:8080/engine-rest"
 QSR_URL = "http://operaton-qsr.test:8080/engine-rest"
+
+os.environ.setdefault("OWNER_SECOND_STEP", "off")  # issue 727: test_second_step turns it on
 
 
 @pytest.fixture(autouse=True)

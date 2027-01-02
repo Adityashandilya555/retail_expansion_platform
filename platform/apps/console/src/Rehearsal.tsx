@@ -12,6 +12,7 @@ import { Outbox } from "./Outbox";
 import { onWeb } from "./Preview";
 import { RehearsalConnectors } from "./RehearsalConnectors";
 import { RehearsalVersions } from "./RehearsalLog";
+import { useCodeAgain } from "./SecondStep";
 import { api, must } from "./session";
 
 type Member = components["schemas"]["UserOut"];
@@ -233,13 +234,21 @@ function TestPassword({ clientId }: { clientId: string }) {
   const queries = useQueryClient();
   const path = { params: { path: { client_id: clientId } } };
   const key = ["rehearsal-password", clientId];
-  const current = useQuery({ queryKey: key, queryFn: () => must(api.GET("/owner/clients/{client_id}/rehearsal/password", path)), gcTime: 0 });
+  const code = useCodeAgain(); // a password is shown once the code was given (issue 727)
+  const at = (header: { "X-Owner-Code"?: string }) => ({ params: { ...path.params, header } });
+  // read on Show only, and kept no longer than this page
+  const current = useQuery({ queryKey: key, queryFn: () => must(code.run((h) => api.GET("/owner/clients/{client_id}/rehearsal/password", at(h)))), gcTime: 0, staleTime: Infinity, enabled: false });
   const [pending, setPending] = useState(false);
+
+  async function show() {
+    const { error } = await current.refetch();
+    if (error) notifyError(message(error, "Couldn't read the test password."));
+  }
 
   async function renew() {
     setPending(true);
     try {
-      queries.setQueryData(key, await must(api.POST("/owner/clients/{client_id}/rehearsal/password", path)));
+      queries.setQueryData(key, await must(code.run((h) => api.POST("/owner/clients/{client_id}/rehearsal/password", at(h)))));
     } catch (e) {
       notifyError(message(e, "Couldn't make a new test password."));
     } finally {
@@ -255,10 +264,13 @@ function TestPassword({ clientId }: { clientId: string }) {
           <>
             Test password <Code>{password}</Code>: every member signs in with it. A new password replaces it for all of them.
           </>
-        ) : (
+        ) : current.data ? (
           "Set a test password before creating the cast: every member signs in with it."
+        ) : (
+          "Every member of the cast signs in with one test password. Set it before creating the cast."
         )}
       </Text>
+      {code.dialog}
       <Group gap="xs" wrap="nowrap">
         {password && (
           <CopyButton value={password}>
@@ -269,8 +281,13 @@ function TestPassword({ clientId }: { clientId: string }) {
             )}
           </CopyButton>
         )}
+        {!current.data && (
+          <Button variant="default" loading={current.isFetching} onClick={() => void show()}>
+            Show
+          </Button>
+        )}
         <Button variant="default" loading={pending} onClick={() => void renew()}>
-          {password ? "New password" : "Set a password"}
+          {password || !current.data ? "New password" : "Set a password"}
         </Button>
       </Group>
     </Group>
@@ -415,6 +432,7 @@ export function Release({ clientId, go }: { clientId: string; go: Go }) {
   const path = { params: { path: { client_id: clientId } } };
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const code = useCodeAgain();
   const [next, setNext] = useState<Place | null>(null); // opened once the dialog is gone and has given back the focus
   const preview = useQuery({
     queryKey: ["release-preview", clientId],
@@ -431,7 +449,7 @@ export function Release({ clientId, go }: { clientId: string; go: Go }) {
     setBusy(true);
     try {
       // the client page goes on from here: stage releasing, the release step in its provisioning list
-      queries.setQueryData(["client", clientId], await must(api.POST("/owner/clients/{client_id}/release", path)));
+      queries.setQueryData(["client", clientId], await must(code.run((header) => api.POST("/owner/clients/{client_id}/release", { params: { ...path.params, header } }))));
       setOpen(false);
     } catch (e) {
       notifyError(message(e, "Couldn't release the client."));
@@ -447,6 +465,7 @@ export function Release({ clientId, go }: { clientId: string; go: Go }) {
       <Title order={2} size="h3">
         Release to client
       </Title>
+      {code.dialog}
       <Group justify="space-between" wrap="nowrap" align="flex-start">
         <Text size="sm" maw={560}>
           When the rehearsal is done: everything it made is deleted, from the engine, the database and the files, and the client goes live. Then the people you

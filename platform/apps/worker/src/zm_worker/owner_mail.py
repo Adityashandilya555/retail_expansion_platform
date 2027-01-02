@@ -41,6 +41,19 @@ def words(row: Any) -> tuple[str, str] | None:
             " signed out.\n\nIf this wasn't you, ask a colleague to switch your account off at once"
             " on the page Our team.\n"
         )
+    if row.kind == "second_step_set":
+        return "An authenticator app was set up for your Z-Matrix console account", (
+            f"{hello}Your sign-in now asks for a code from an authenticator app, which was set up"
+            " just now. Every other browser was signed out.\n\nIf this wasn't you, ask a colleague"
+            " to switch your account off at once on the page Our team.\n"
+        )
+    if row.kind == "second_step_off":
+        by = (row.detail or {}).get("by") or "A colleague"
+        return "Your Z-Matrix console account needs a new authenticator app", (
+            f"{hello}{by} removed the authenticator app and the recovery codes of your account."
+            " You set up a new one at your next sign-in.\n\nIf you didn't ask for this, tell them"
+            " now.\n"
+        )
     if row.kind == "sign_in_limit":
         return "Too many sign-ins to your Z-Matrix console account", (
             f"{hello}Someone tried to sign in to your account so often that it is closed for new"

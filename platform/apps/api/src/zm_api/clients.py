@@ -34,7 +34,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.pool import NullPool
 
-from zm_api import checks, registry, releases, templates
+from zm_api import checks, registry, releases, second_step, templates
 from zm_api.context import ClientContext, OwnerCtx, open_context, owner_router
 from zm_api.drafts import OwnedClient
 from zm_api.errors import (
@@ -944,7 +944,7 @@ async def resume_client(client_id: UUID, request: Request) -> ClientDetail:
     return await _set_status(request, client_id, "ready", "revoked", "This client isn't revoked")
 
 
-@routes.post("/clients/{client_id}/release", status_code=202)
+@routes.post("/clients/{client_id}/release", status_code=202, dependencies=[second_step.Confirmed])
 async def release_client(client_id: UUID, request: Request) -> ClientDetail:
     """Release to client (issue 363): stage `releasing` at once, which takes the client out of the
     worker's loops, and the worker's `release` step queued after its provisioning steps. That
@@ -1016,7 +1016,7 @@ async def _release(request: Request, client_id: UUID, gate: checks.Gate | None) 
     return detail
 
 
-@routes.post("/clients/{client_id}/delete", status_code=202)
+@routes.post("/clients/{client_id}/delete", status_code=202, dependencies=[second_step.Confirmed])
 async def delete_client(client_id: UUID, body: DeleteIn, request: Request) -> ClientDetail:
     """Queue the client's deletion: access off at once, then the worker's `delete` step removes its
     Railway service and Supabase project (vault, files, users) and last its registry row, which

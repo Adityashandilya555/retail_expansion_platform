@@ -11,7 +11,7 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 const problem = (status: number, detail: string) => json({ type: "about:blank", title: "x", status, detail, request_id: "r", errors: null }, status);
 const TOKEN = { access_token: "o1", token_type: "bearer", expires_in: 900 };
 const AT = "2027-01-03T09:00:00Z";
-const person = (id: string, name: string, more: object = {}) => ({ id, name, email: `${name.toLowerCase()}@zm.demo`, status: "active", last_sign_in_at: AT, sessions: 1, assistants: 0, you: false, ...more });
+const person = (id: string, name: string, more: object = {}) => ({ id, name, email: `${name.toLowerCase()}@zm.demo`, status: "active", last_sign_in_at: AT, second_step: true, sessions: 1, assistants: 0, you: false, ...more });
 
 function open(path: string, routes: Record<string, Handler> = {}, signedIn = true): string[] {
   const calls: string[] = [];
@@ -107,4 +107,66 @@ test("one's own password is changed with the current one", async () => {
   await user.type(screen.getByLabelText(/^New password/), "a-long-enough-password");
   await user.click(screen.getByRole("button", { name: "Change password" }));
   await waitFor(() => expect(sent).toEqual([{ current: "the-old-password", password: "a-long-enough-password" }]));
+});
+
+const STEP = { step: "code", ticket: "t1", secret: null, link: null };
+
+test("signing in asks for the code, and setting it up shows the recovery codes once", async () => {
+  const sent: unknown[] = [];
+  open(
+    "/login?next=/team",
+    {
+      "POST /owner/auth/login": () => json({ step: "setup", ticket: "t0", secret: "JBSWY3DPEHPK3PXP", link: "otpauth://totp/x" }),
+      "POST /owner/auth/code": async (r) => {
+        sent.push(await r.json());
+        return sent.length === 1 ? problem(403, "That code isn't right. Each one works once: wait for the next") : json({ ...TOKEN, recovery_codes: ["abcd-efgh-ijkl-mnop"] });
+      },
+    },
+    false,
+  );
+  const user = userEvent.setup();
+  await user.type(await screen.findByLabelText(/^Email/), "asha@zm.demo");
+  await user.type(screen.getByLabelText(/^Password/), "a-long-enough-password");
+  await user.click(screen.getByRole("button", { name: "Sign in" }));
+  expect(await screen.findByText("JBSW Y3DP EHPK 3PXP")).toBeDefined();
+  await expectNoAxeViolations(document.body);
+  await user.type(screen.getByLabelText(/^Code/), "000000");
+  await user.click(screen.getByRole("button", { name: "Set up and sign in" }));
+  expect(await screen.findByText(/That code isn't right/)).toBeDefined();
+  await user.type(screen.getByLabelText(/^Code/), "123456");
+  await user.click(screen.getByRole("button", { name: "Set up and sign in" }));
+  expect(await screen.findByText("abcd-efgh-ijkl-mnop")).toBeDefined();
+  await user.click(screen.getByRole("button", { name: "I have kept them" }));
+  expect(await screen.findByRole("table", { name: "Our team" })).toBeDefined(); // where sign-in was asked from
+  expect(sent).toEqual([{ ticket: "t0", code: "000000" }, { ticket: "t0", code: "123456" }]);
+});
+
+test("the code is asked again for what can't be undone; without one nothing is done", async () => {
+  const codes: (string | null)[] = [];
+  open("/team", {
+    "POST /owner/auth/login": () => json(STEP),
+    "POST /owner/team/b/second-step/off": (r) => {
+      codes.push(r.headers.get("X-Owner-Code"));
+      const needed = { type: "about:blank", title: "x", status: 403, detail: "That code isn't right", code: "code_needed", request_id: "r", errors: null };
+      return codes.at(-1) === "222222" ? new Response(null, { status: 204 }) : json(needed, 403);
+    },
+  });
+  const user = userEvent.setup();
+  const ask = async () => {
+    await user.click(await screen.findByRole("button", { name: "Change Ben's account" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Lost their phone" }));
+    return within(await screen.findByRole("dialog", { name: "Your code, once more" }));
+  };
+  await user.click((await ask()).getByRole("button", { name: "Cancel" }));
+  expect(await screen.findByText("Nothing was done: no code was given.")).toBeDefined();
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  let dialog = await ask();
+  await user.type(dialog.getByLabelText(/^Code/), "111111");
+  await user.click(dialog.getByRole("button", { name: "Go on" }));
+  expect(await screen.findByText("That code isn't right")).toBeDefined();
+  dialog = within(await screen.findByRole("dialog", { name: "Your code, once more" }));
+  await user.type(dialog.getByLabelText(/^Code/), "222222");
+  await user.click(dialog.getByRole("button", { name: "Go on" }));
+  expect(await screen.findByText("Their second step is off")).toBeDefined();
+  expect(codes).toEqual([null, null, "111111", "222222"]);
 });
