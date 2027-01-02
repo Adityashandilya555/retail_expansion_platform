@@ -6940,6 +6940,34 @@ def test_next_steps_for_a_flow_without_its_pages_is_phase_6_naming_add_object_vi
     assert "work on phase 6, Views" in steps["summary"]
 
 
+@pytest.mark.parametrize("template", ["matrix-retail", "qsr"])
+def test_renaming_through_the_tools_keeps_every_proof(held: SimpleNamespace, template: str) -> None:
+    """Issue 735: the tools write defaults beside the word they change; that is no change."""
+    doc = copy.deepcopy(next(t.workflow for t in load_templates() if t.key == template))
+    was, buttons = process.digest(doc), 0
+    for step in [t for f in doc["flows"] for s in f["stages"] for t in tasks_in(s["tasks"])]:
+        if not step.get("outcomes"):
+            continue
+        held.doc = copy.deepcopy(doc)
+        new = [
+            {"to": None, "comment_required": False, "reject_reasons": [], **o, "label": "New"}
+            for o in step["outcomes"]
+        ]
+        args = {"task_id": step["id"], "outcomes": new}
+        result = call(held, "set_outcomes", sent("set_outcomes", args))
+        assert result["ok"], (step["id"], result)
+        assert process.digest(held.doc) == was, step["id"]
+        buttons += 1
+    for key, field in doc["fields"].items():
+        held.doc = copy.deepcopy(doc)
+        known = {k: v for k, v in field.items() if k in ARGS["update_field"]}
+        args = {**ARGS["update_field"], **known, "key": key, "label": "New"}
+        result = call(held, "update_field", sent("update_field", args))
+        assert result["ok"], (key, result)
+        assert process.digest(held.doc) == was, key
+    assert buttons and doc["fields"]
+
+
 def stopped(held: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
     """What Publish refuses on the draft, by path: its errors, then its checks."""
     from zm_api import checks, publish

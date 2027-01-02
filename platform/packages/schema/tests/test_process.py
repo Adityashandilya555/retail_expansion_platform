@@ -5,10 +5,11 @@ import copy
 import json
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any, get_args
+from typing import Any, Literal, get_args, get_origin
 
 import pytest
 from pydantic import BaseModel
+from pydantic_core import to_jsonable_python
 
 from zm_schema import coverage, models
 from zm_schema.paths import paths
@@ -203,3 +204,52 @@ def test_a_draft_with_an_error_to_fix_keeps_its_proof_through_a_new_word() -> No
     new = copy.deepcopy(doc)
     new["flows"][0]["stages"][0]["name"] = "Another stage"
     assert digest(new) == digest(doc)
+
+
+def with_defaults(value: Any, model: Any) -> None:
+    """Write out every default that was left out, in place."""
+    if isinstance(model, BaseModel):
+        for key, field in type(model).model_fields.items():
+            alias = field.alias or key
+            if alias in value:
+                with_defaults(value[alias], getattr(model, key))
+            elif not field.is_required():
+                left = getattr(model, key)
+                value[alias] = json.loads(json.dumps(to_jsonable_python(left, by_alias=True)))
+    elif isinstance(model, dict):
+        for key, part in model.items():
+            with_defaults(value[key], part)
+    elif isinstance(model, list | tuple):
+        for item, part in zip(value, model, strict=True):
+            with_defaults(item, part)
+
+
+@pytest.mark.parametrize("key", SHIPPED)
+def test_a_default_written_out_is_no_change(key: str) -> None:
+    """The assistant's tools write `required: false` beside the word they change."""
+    doc = template(key)
+    new = copy.deepcopy(doc)
+    with_defaults(new, models.WorkflowV1.model_validate(doc, context=SHAPE))
+    assert len(json.dumps(new)) > 2 * len(json.dumps(doc))
+    assert digest(new) == digest(doc)
+
+
+def test_what_names_a_kind_of_step_is_never_a_default() -> None:
+    """A key with one possible value, such as `type`, tells two models apart: it has to count."""
+    assert [
+        (name, key)
+        for name, model in all_models().items()
+        for key, field in model.model_fields.items()
+        if get_origin(field.annotation) is Literal
+        and len(get_args(field.annotation)) == 1
+        and not field.is_required()
+    ] == []
+
+
+def test_a_value_that_isnt_the_default_counts() -> None:
+    doc = template("matrix-retail")
+    button = next(o for t in tasks(doc) for o in t.get("outcomes", ()))
+    button["comment_required"] = False
+    was = digest(doc)
+    button["comment_required"] = True
+    assert digest(doc) != was

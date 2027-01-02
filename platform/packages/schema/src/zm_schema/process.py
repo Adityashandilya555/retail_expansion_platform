@@ -63,10 +63,21 @@ SHAPE = {"structural_only": True}
 """Read for its parts, not judged: a draft with an error to fix keeps its fingerprint's rules."""
 
 
+def _said(model: type[BaseModel], key: str, value: Any) -> bool:
+    """Whether `value` says more than leaving `key` out would. The assistant's tools write defaults
+    such as `required: false` beside the word they change."""
+    field = model.model_fields[key]
+    if field.is_required():
+        return True
+    default = field.get_default(call_default_factory=True, validated_data={})
+    return type(value) is not type(default) or _kept(value) != _kept(default)
+
+
 def _kept(value: Any) -> Any:
     if isinstance(value, BaseModel):
-        out = LEFT_OUT.get(type(value).__name__, frozenset())
-        return {k: _kept(getattr(value, k)) for k in sorted(value.model_fields_set - out)}
+        model = type(value)
+        keys = sorted(value.model_fields_set - LEFT_OUT.get(model.__name__, frozenset()))
+        return {k: _kept(v) for k in keys if _said(model, k, v := getattr(value, k))}
     if isinstance(value, Mapping):
         return {k: _kept(v) for k, v in value.items()}
     if isinstance(value, list | tuple):
