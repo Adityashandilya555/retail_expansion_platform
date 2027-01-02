@@ -761,7 +761,14 @@ def test_a_bulk_hold_of_five_cases_suspends_every_main_and_stage_instance(
     assert len(rows) == 5 and all("app.case_controls" in sql for sql, _ in ctx.db.writes)
     assert rows == sorted(
         (
-            {"c": c.id, "a": "hold", "r": "City launch freeze", "u": ASHA, "k": "pause"}
+            {
+                "c": c.id,
+                "a": "hold",
+                "r": "City launch freeze",
+                "u": ASHA,
+                "k": "pause",
+                "b": "client",
+            }
             for c in five
         ),
         key=lambda r: str(r["c"]),
