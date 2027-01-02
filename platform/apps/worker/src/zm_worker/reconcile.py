@@ -19,9 +19,10 @@ PLATFORM_DATABASE_URL and SECRETS_ENCRYPTION_KEY, like the API.
 
 import asyncio
 import logging
-from collections import Counter
+from collections import Counter, defaultdict
 
 import sentry_sdk
+from sqlalchemy import text
 
 from zm_api import (
     archives,
@@ -61,6 +62,15 @@ async def reconcile_all(older_than: float = 120.0) -> dict[str, Counter[str]]:
             log.exception("expiring setup proposals failed")
         async with registry.engine().connect() as conn:
             rows = await ready_clients(conn)
+            over = await conn.execute(
+                text(
+                    "select client_id, at, ended_at from platform.client_pauses"
+                    " where ended_at is not null"
+                )
+            )
+            client_pauses = defaultdict(list)  # issue 732
+            for p in over:
+                client_pauses[p.client_id].append((p.at, p.ended_at))
         for row in rows:
             # one Sentry isolation scope per client: its breadcrumbs stay out of the others' (#60)
             with sentry_sdk.isolation_scope() as scope:
@@ -89,7 +99,9 @@ async def reconcile_all(older_than: float = 120.0) -> dict[str, Counter[str]]:
                     # issue 720: and the steps with an agreed date, or a request for one
                     out[row.slug] += await more_time.follow(ctx)
                     # due_soon events are emitted every pass; the reminder email only with mail
-                    out[row.slug] += await reminders.send(ctx, mail)
+                    out[row.slug] += await reminders.send(
+                        ctx, mail, client_pauses=client_pauses[row.id]
+                    )
                     # issue 256: a held task's holder's manager, when its escalation is due
                     out[row.slug] += await reminders.escalate_to_managers(ctx)
                     # issue 712: a step given to several people that none of them has taken

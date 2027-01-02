@@ -3,51 +3,53 @@ clock stopped, as the owner; a resume ends those holds, and only then lets peopl
 
 import asyncio
 import logging
-from dataclasses import replace
+import threading
+from collections.abc import Sequence
+from contextlib import AsyncExitStack
 from itertools import batched
 from typing import Any
+from uuid import UUID
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from zm_api import case_controls, registry, tasks
-from zm_api.context import ClientContext, PlatformRegistry, Resolver
+from zm_api.context import ClientContext, PlatformRegistry, open_context
 from zm_api.errors import Conflict, NotFound
 
 log = logging.getLogger("zm_worker.client_pauses")
 
-CLIENTS_AT_ONCE = 4
+CLIENTS_AT_ONCE = 7  # two platform connections each, of the pool's 15
 CASES_AT_ONCE = 4
 BATCH = 20  # cases between two looks at the progress
 SAID = "Workspace paused"
 """What the case's history says; the owner's reason stays with us."""
 
 # Each running case. `still`: it is held with its clock stopped. `ours`: this pause holds it and
-# nobody did before; a case somebody held stays on hold after the resume.
+# nobody did before; a case somebody held stays on hold after the resume. `cut`: it stands still and
+# nothing says so, as a worker died in between. A held case that changed flow is still on hold.
 _CASES = """
 with r as (
   select case_id, action, by_kind, clock, at, id,
     lag(action) over (partition by case_id order by at, id) as before
-  from app.case_controls
-  where action in ('hold', 'resume', 'withdraw', 'close', 'change_flow')
+  from app.case_controls where action in ('hold', 'resume', 'withdraw', 'close')
 ), last as (select distinct on (case_id) * from r order by case_id, at desc, id desc)
-select c.code,
-  coalesce(h.action = 'hold' and coalesce(h.clock, 'pause') = 'pause', false)
-    and e.suspension_state_ = 2 as still,
-  coalesce(h.action = 'hold' and h.by_kind = 'owner' and h.before is distinct from 'hold', false)
-    as ours
+select c.code, held and coalesce(h.clock, 'pause') = 'pause' and stopped as still,
+  held and h.by_kind = 'owner' and h.before is distinct from 'hold' as ours,
+  stopped and not held as cut
 from app.cases c
 join operaton.act_ru_execution e on e.id_ = c.process_instance_id
 left join last h on h.case_id = c.id
+cross join lateral (
+  select h.action is not distinct from 'hold' as held, e.suspension_state_ = 2 as stopped
+) x
 where c.archived_at is null order by c.created_at, c.code
 """
 
 
-async def _todo(ctx: ClientContext, resuming: bool) -> tuple[list[str], int]:
-    """The cases still to hold, or to let go on, and how many run."""
+async def _cases(ctx: ClientContext) -> Sequence[Any]:
     async with ctx.db.connect() as conn:
-        rows = (await conn.execute(text(_CASES))).all()
-    return [r.code for r in rows if (r.ours if resuming else not r.still)], len(rows)
+        return (await conn.execute(text(_CASES))).all()
 
 
 async def _batch(
@@ -77,35 +79,42 @@ async def _batch(
 
 
 async def _note(
-    platform: AsyncEngine, pause: int, total: int | None, done: int, error: str | None
+    platform: AsyncEngine, pause: Any, total: int | None, done: int, error: str | None
 ) -> None:
+    """The progress; not that of a pause once its resume was pressed."""
     async with platform.begin() as conn:
         await conn.execute(
             text(
                 "update platform.client_pauses set total = :t, done = :d, error = :e where id = :i"
+                " and resume_at is not distinct from :r"
                 " and (total, done, error) is distinct from (:t, :d, :e)"
             ),
-            {"i": pause, "t": total, "d": done, "e": error},
+            {"i": pause.id, "r": pause.resume_at, "t": total, "d": done, "e": error},
         )
 
 
 async def _go_through(platform: AsyncEngine, ctx: ClientContext, pause: Any) -> None:
     resuming = pause.resume_at is not None
+    error = None
     if not resuming:  # a person's resume that was cut short: done first, then held
         await case_controls.finish_resumes(ctx)
-    todo, running = await _todo(ctx, resuming)
+    rows = await _cases(ctx)
+    if resuming and (cut := tuple(r.code for r in rows if r.cut)):  # recorded, then woken
+        _, error = await _batch(ctx, cut, False)
+        rows = await _cases(ctx)
+    todo = [r.code for r in rows if (r.ours if resuming else not r.still)]
     # a resume's total is fixed before its first case, so a crash doesn't shrink it
-    total = running if not resuming else len(todo) if pause.total is None else pause.total
-    left, error = len(todo), None
-    await _note(platform, pause.id, total, total - left, pause.error)
+    total = max(pause.total or 0, len(todo)) if resuming else len(rows)
+    left = len(todo)
+    await _note(platform, pause, total, total - left, error or pause.error)
     for codes in batched(todo, BATCH):
         done, failed = await _batch(ctx, codes, resuming)
         left, error = left - done, failed or error
-        await _note(platform, pause.id, total, total - left, error)
+        await _note(platform, pause, total, total - left, error)
         if failed and not done:  # the engine is away: the next pass goes on
             return
-    await _note(platform, pause.id, total, total - left, error)
-    if resuming and not (await _todo(ctx, True))[0]:
+    await _note(platform, pause, total, total - left, error)
+    if resuming and not any(r.ours or r.cut for r in await _cases(ctx)):
         async with platform.begin() as conn:
             await conn.execute(
                 text("update platform.client_pauses set ended_at = now() where id = :i"),
@@ -120,7 +129,7 @@ async def _go_through(platform: AsyncEngine, ctx: ClientContext, pause: Any) -> 
             )
 
 
-async def run_client(platform: AsyncEngine, resolver: Resolver, client: registry.Client) -> None:
+async def run_client(platform: AsyncEngine, client: registry.Client) -> None:
     """One pass over a paused client, by one worker at a time: a hold still under way in another
     would be left behind by the resume."""
     async with platform.begin() as lock:
@@ -142,37 +151,55 @@ async def run_client(platform: AsyncEngine, resolver: Resolver, client: registry
         if pause is None:
             return
         try:
-            # the resolver refuses a paused client, to everybody else
-            ctx = await resolver.context(replace(client, status="ready"))
-            await _go_through(platform, ctx, pause)
+            async with AsyncExitStack() as stack:
+                ctx = open_context(client)
+                stack.push_async_callback(ctx.aclose)
+                await _go_through(platform, ctx, pause)
         except Exception as e:  # its database is away: tried again
             log.exception("client pause pass failed", extra={"client": client.slug})
-            await _note(platform, pause.id, pause.total, pause.done, type(e).__name__)
+            await _note(platform, pause, pause.total, pause.done, type(e).__name__)
 
 
-async def run_all() -> None:
-    reg = PlatformRegistry()
-    resolver = Resolver(reg)
-    gate = asyncio.Semaphore(CLIENTS_AT_ONCE)
-    try:
-        async with reg.engine().connect() as conn:
-            found = await conn.execute(
-                text(
-                    "select c.* from platform.clients c"
-                    " join platform.client_pauses p on p.client_id = c.id"
-                    " where c.status = 'revoked' and p.ended_at is null order by c.slug"
-                )
+async def paused_clients(platform: AsyncEngine) -> list[registry.Client]:
+    async with platform.connect() as conn:
+        found = await conn.execute(
+            text(
+                "select c.* from platform.clients c"
+                " join platform.client_pauses p on p.client_id = c.id"
+                " where c.status = 'revoked' and p.ended_at is null order by c.slug"
             )
-            rows = [registry.from_row(r) for r in found.mappings()]
+        )
+        return [registry.from_row(r) for r in found.mappings()]
 
-        async def one(client: registry.Client) -> None:
-            async with gate:
-                await run_client(reg.engine(), resolver, client)
 
-        await asyncio.gather(*(one(r) for r in rows))
+async def watch(stop: threading.Event, every: float) -> None:
+    """Until `stop`: looks for paused clients, and passes over each on its own, so a slow one
+    doesn't keep another's deadlines running. Stopping puts the cases under way back."""
+    reg = PlatformRegistry()
+    gate = asyncio.Semaphore(CLIENTS_AT_ONCE)
+    under_way: dict[UUID, asyncio.Task[None]] = {}
+
+    async def one(client: registry.Client) -> None:
+        async with gate:
+            try:
+                await run_client(reg.engine(), client)
+            except Exception:
+                log.exception("client pause pass failed", extra={"client": client.slug})
+
+    try:
+        while not stop.is_set():
+            try:
+                found = await paused_clients(reg.engine())
+            except Exception:  # the platform database is away: what is under way goes on
+                log.exception("paused clients not read")
+                found = []
+            under_way = {i: t for i, t in under_way.items() if not t.done()}
+            for client in found:
+                if client.id not in under_way:
+                    under_way[client.id] = asyncio.create_task(one(client))
+            await asyncio.sleep(every)
     finally:
-        await resolver.aclose()
-
-
-def run_once() -> None:
-    asyncio.run(run_all())
+        for task in under_way.values():
+            task.cancel()
+        await asyncio.gather(*under_way.values(), return_exceptions=True)
+        await reg.aclose()

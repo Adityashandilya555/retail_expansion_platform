@@ -47,13 +47,13 @@ class Db:
         if sql.startswith("select slug, status"):
             found = dict(row) if row else None
             return SimpleNamespace(mappings=lambda: SimpleNamespace(one_or_none=lambda: found))
-        if "insert into platform.client_pauses" in sql:
+        if sql.startswith("with c as (update platform.clients set status = 'revoked'"):
             hit = row is not None and row["status"] == "ready"
             if hit:
                 row["status"] = "revoked"
                 self.pauses.append({"reason": p["reason"], "resumed": False})
             return SimpleNamespace(first=lambda: (1,) if hit else None)
-        if sql.startswith("update platform.client_pauses"):
+        if sql.startswith("insert into platform.client_pauses"):
             hit = bool(self.pauses) and not self.pauses[-1]["resumed"]
             if hit:
                 self.pauses[-1]["resumed"] = True

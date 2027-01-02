@@ -5,6 +5,7 @@ import asyncio
 import os
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Iterator
 from datetime import date, datetime, timedelta
@@ -12,8 +13,7 @@ from typing import Any
 
 import pytest
 
-from zm_api import case_controls
-from zm_worker import client_pauses
+from zm_worker.__main__ import pauses_loop
 
 from . import test_close_case_integration as base
 from .conftest import eventually, with_flow_pages
@@ -89,28 +89,54 @@ def own_workflow() -> Iterator[None]:
         yield
 
 
+@pytest.fixture(autouse=True)
+def clean(own_workflow: None, world: World) -> Iterator[None]:  # noqa: F811
+    """Each test has the worker to itself: no case of another, and a client people can use."""
+    yield
+    sql = "update platform.client_pauses set ended_at = now() where ended_at is null"
+    asyncio.run(platform_sql(f"{sql} and client_id = :i", i=world.client_id))
+    status(world, "ready")
+    vault_sql("qsr", "delete from app.cases")
+    with engine_client("qsr") as op:
+        for i in op.get("process-instance", params={"rootProcessInstances": "true"}).json():
+            op.delete(f"process-instance/{i['id']}")
+
+
 WORKER = """
-import os
+import asyncio, os, sys
 from zm_api import case_controls
+from zm_api.context import PlatformRegistry
 from zm_worker import client_pauses
 
-if name := os.environ.get("DIES_BEFORE"):
-    async def die(*_, **__):
-        os._exit(9)
-    setattr(case_controls, name, die)
-client_pauses.run_once()
+def patch(name, fault):
+    if at := os.environ.get(name):
+        setattr(case_controls, at, fault)
+
+async def die(*_, **__):
+    os._exit(9)
+
+async def away(*_, **__):
+    raise ConnectionError
+
+async def one_pass():
+    platform = PlatformRegistry().engine()
+    for client in await client_pauses.paused_clients(platform):
+        if client.slug == sys.argv[1]:
+            await client_pauses.run_client(platform, client)
+
+patch("DIES_BEFORE", die)
+patch("AWAY", away)
+asyncio.run(one_pass())
 """
 
 
-def start_worker(dies_before: str = "") -> subprocess.Popen[bytes]:
-    """One pass in a process of its own, killed right before it calls `dies_before`."""
-    return subprocess.Popen(
-        [sys.executable, "-c", WORKER], env={**os.environ, "DIES_BEFORE": dies_before}
-    )
+def start_worker(w: World, **fault: str) -> subprocess.Popen[bytes]:
+    """One pass in a process of its own; DIES_BEFORE: killed right before it calls that."""
+    return subprocess.Popen([sys.executable, "-c", WORKER, w.slug], env={**os.environ, **fault})
 
 
-def worker(dies_before: str = "") -> None:
-    assert start_worker(dies_before).wait(timeout=60) == (9 if dies_before else 0)
+def worker(w: World, **fault: str) -> None:
+    assert start_worker(w, **fault).wait(timeout=60) == (9 if "DIES_BEFORE" in fault else 0)
 
 
 def pause_row(w: World) -> dict[str, Any]:
@@ -193,26 +219,26 @@ def test_nothing_happens_while_paused_and_each_date_moves_once_through_every_cra
     before = {c: look(c) for c in codes}
 
     pause(w)
-    worker(dies_before="_record")
+    worker(w, DIES_BEFORE="_record")
     held = [c for c in codes if look(c)[1] == {True} and c not in (stops, runs)]
     stranded = [c for c in held if "owner" not in [r[1] for r in controls(c) if r[0] == "hold"]]
     assert stranded  # stopped, and nothing says so
-    worker()
+    worker(w)
     row = pause_row(w)
     assert (row["reason"], row["total"], row["done"]) == ("unpaid bill", 6, 6)
     status(w, "ready")  # an API process that still has the old row in its cache
     started = w.start("runs")
     status(w, "revoked")
-    worker()
+    worker(w)
     assert all(look(c)[1] == {True} for c in [*codes, started])
     time.sleep(max(0, DUE + 5 - (time.monotonic() - timed)))
     assert all(look(c)[0] == before[c][0] for c in codes)
 
     resume(w)
-    worker(dies_before="activate_case")  # the timers have moved, the case still stands still
-    worker(dies_before="_record")  # the case is awake, the resume isn't recorded
+    worker(w, DIES_BEFORE="activate_case")  # the timers have moved, the case still stands still
+    worker(w, DIES_BEFORE="_record")  # the case is awake, the resume isn't recorded
     assert status(w) == "revoked"
-    worker()
+    worker(w)
     opened(w)
     for code in (clean, free, waits, late):
         steps, still, dates = look(code)
@@ -243,12 +269,12 @@ def test_two_workers_and_a_resume_pressed_while_pausing(world: World) -> None:  
     eventually(lambda: all(look(c)[2] for c in codes))
     before = {c: look(c)[2] for c in codes}
     pause(w)
-    pausing = [start_worker(), start_worker()]
+    pausing = [start_worker(w), start_worker(w)]
     eventually(lambda: pause_row(w)["total"])
     resume(w)
     assert [p.wait(timeout=60) for p in pausing] == [0, 0]
-    assert [p.wait(timeout=60) for p in [start_worker(), start_worker()]] == [0, 0]
-    worker()
+    assert [p.wait(timeout=60) for p in [start_worker(w), start_worker(w)]] == [0, 0]
+    worker(w)
     opened(w)
     for code in codes:
         _, still, dates = look(code)
@@ -257,24 +283,68 @@ def test_two_workers_and_a_resume_pressed_while_pausing(world: World) -> None:  
         assert all(0 <= g < 60 for g in moved(before[code], dates))
 
 
-def test_an_engine_that_is_away_is_shown_and_waited_for(
+def test_a_resume_pressed_right_after_a_worker_died_leaves_no_case_behind(
     world: World,  # noqa: F811
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     w = world
     code = w.start("runs")
     eventually(lambda: look(code)[2])
+    pause(w)
+    worker(w, DIES_BEFORE="_record")
+    assert look(code)[1] == {True} and not controls(code)
+    resume(w)  # before any pass could record it
+    worker(w)
+    opened(w)
+    assert look(code)[1] == {False}
+    assert [r[:2] for r in controls(code)] == [("hold", "owner"), ("resume", "owner")]
 
-    async def away(*_: Any, **__: Any) -> None:
-        raise ConnectionError
+
+def test_a_held_case_that_changed_flow_stays_on_hold(world: World) -> None:  # noqa: F811
+    w = world
+    code = w.start("runs")
+    w.call("asha", "POST", f"/app/cases/{code}/hold", json={"reason": "landlord"})
+    vault_sql(  # as `dropped` records it; it suspends the new instance
+        "qsr",
+        "insert into app.case_controls (case_id, action, by_kind)"
+        " select id, 'change_flow', 'owner' from app.cases where code = %s",
+        code,
+    )
+    pause(w)
+    worker(w)
+    resume(w)
+    worker(w)
+    opened(w)
+    assert look(code)[1] == {True}
+
+
+def test_pressing_either_button_during_the_deploy_leaves_no_client_stuck(
+    world: World,  # noqa: F811
+) -> None:
+    """The API from before issue 732 changed the status alone."""
+    w = world
+    status(w, "revoked")
+    resume(w)
+    worker(w)
+    assert status(w) == "ready"
+    pause(w)
+    status(w, "ready")
+    pause(w)
+    worker(w)
+    resume(w)
+    worker(w)
+    opened(w)
+
+
+def test_an_engine_that_is_away_is_shown_and_waited_for(world: World) -> None:  # noqa: F811
+    w = world
+    code = w.start("runs")
+    eventually(lambda: look(code)[2])
 
     def both(act: str) -> None:
-        with monkeypatch.context() as mp:
-            mp.setattr(case_controls, act, away)
-            client_pauses.run_once()
+        worker(w, AWAY=act)
         shown = w.call("owner", "GET", "")["pause"]
         assert "ConnectionError" in shown["error"] and status(w) == "revoked"
-        client_pauses.run_once()
+        worker(w)
 
     pause(w)
     both("suspend_case")
@@ -292,15 +362,21 @@ def test_a_typed_date_that_passes_during_the_pause_counts_right_after(
     code = w.start("typed", opening=str(date.today() + timedelta(days=1)))
     eventually(lambda: look(code)[2])
     pause(w)
-    worker()
+    worker(w)
     past = {"value": str(date.today() - timedelta(days=2)), "type": "String"}
     with engine_client("qsr") as op:  # time can't be moved, so the date is
         for i in op.get("process-instance", params={"businessKey": code}).json():
             op.put(f"process-instance/{i['id']}/variables/opening", json=past)
-    worker()
+    worker(w)
     assert look(code)[0] == ["Typed"]
     resume(w)
-    worker()
+    stop = threading.Event()  # the worker's own loop this time
+    loop = threading.Thread(target=pauses_loop, args=(stop, 0.5))
+    loop.start()
+    eventually(lambda: status(w) == "ready")
+    stop.set()
+    loop.join(timeout=30)
+    assert not loop.is_alive()
     opened(w)
     assert eventually(lambda: not look(code)[0], wait=30)
     assert w.detail(code)["status"] == "rejected"

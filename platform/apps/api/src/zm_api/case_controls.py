@@ -462,11 +462,12 @@ async def _withdraw(
 
 
 async def _recorded(conn: AsyncConnection, case: tasks.Case) -> bool:
-    """The case's hold is written down; not so when the process died right after suspending it."""
+    """The case's hold is written down; not so when the process died right after suspending it. A
+    held case that changed flow is still on hold (`dropped`)."""
     last = await conn.execute(
         text(
-            "select action from app.case_controls where case_id = :c and action in"
-            " ('hold', 'resume', 'withdraw', 'close', 'change_flow')"
+            "select action from app.case_controls where case_id = :c"
+            " and action in ('hold', 'resume', 'withdraw', 'close')"
             " order by at desc, id desc limit 1"
         ),
         {"c": case.id},
@@ -493,8 +494,12 @@ async def hold_case(
             if not owner:
                 await _not_closing(ctx, case)
             on_hold = bool(instances[0].get("suspended")) and await _recorded(conn, case)
-            if on_hold and not (owner and await _paused(conn, case) is None):
+            stopped = await _paused(conn, case)
+            if on_hold and not (owner and stopped is None):
                 raise Conflict("The case is already on hold")
+            if not on_hold and stopped is not None and stopped.dues is not None:
+                # its resume was cut short: a new hold would lose the dates that one kept
+                raise Conflict("The case is being resumed: try again in a minute")
             clock = "pause" if owner else hold_clock(await _workflow(conn, case), case.flow)
             if not on_hold:
                 await suspend_case(ctx.operaton, case.code, case.process_instance_id, instances)

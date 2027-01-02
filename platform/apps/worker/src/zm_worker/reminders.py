@@ -14,7 +14,7 @@ date passed is an `overdue` event, once, in a flow that tells someone of it (iss
 import logging
 import os
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
@@ -27,7 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from zm_api import deadlines, notifications, pauses
 from zm_api.context import ClientContext
 from zm_api.words import deadline_words
-from zm_schema.models import DEFAULT_TIMEZONE, Calendar, Escalation, Sla
+from zm_schema.models import DEFAULT_TIMEZONE, Calendar, DueField, Escalation, Sla
 from zm_schema.semantics import (
     LEVEL_GROUP,
     REGION_GROUP,
@@ -252,7 +252,10 @@ async def _overdue(ctx: ClientContext, late: list[dict[str, Any]], out: Counter[
 
 
 async def send(
-    ctx: ClientContext, mail: httpx.AsyncClient | None, now: datetime | None = None
+    ctx: ClientContext,
+    mail: httpx.AsyncClient | None,
+    now: datetime | None = None,
+    client_pauses: Collection[tuple[datetime, datetime]] = (),
 ) -> Counter[str]:
     """Remind for every due task inside a window: counts `reminded`, `remind_failed`,
     `remind_suppressed` (a rehearsal's, issue 361: claimed, never mailed). The
@@ -302,9 +305,9 @@ async def send(
                 continue
             if due is not None and opens < due <= now:
                 continue  # meant for before the due date: too late to send
-            stood = cals.stood.get(instance, ())
-            if any(p.client and p.end is not None and p.start <= opens < p.end for p in stood):
-                continue  # the client was paused then (issue 732)
+            if r.from_ == "due" and isinstance(sla.due, DueField):  # a resume moves the others
+                if any(start <= opens < end for start, end in client_pauses):
+                    continue  # nobody could act then (issue 732)
             which = deadlines.remind_key(sla, r)
             kind = f"remind:{which}"
             if due is None:

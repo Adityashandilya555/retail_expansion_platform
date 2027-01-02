@@ -80,6 +80,9 @@ class FakeEngine:
     def begin(self) -> "FakeEngine":
         raise OSError("no such table")  # the tidying before the clients: never in their way
 
+    async def execute(self, _: object) -> list[object]:
+        return []  # no client was ever paused (issue 732)
+
     async def __aenter__(self) -> "FakeEngine":
         return self
 
@@ -125,7 +128,7 @@ def notified(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         seen.append(ctx.slug)
         return Counter()
 
-    async def fake_reminders(ctx: SimpleNamespace, mail: object) -> Counter[str]:
+    async def fake_reminders(ctx: SimpleNamespace, mail: object, **_: object) -> Counter[str]:
         return Counter()  # reminders have their own tests
 
     monkeypatch.setattr(reconcile.notify, "send", fake_notify)
@@ -237,9 +240,9 @@ def test_one_clients_failure_doesnt_stop_the_others(
     reported: list[str],
 ) -> None:
     rows = [
-        SimpleNamespace(slug="broken"),
-        SimpleNamespace(slug="pilot"),
-        SimpleNamespace(slug="qsr"),
+        SimpleNamespace(slug="broken", id="broken"),
+        SimpleNamespace(slug="pilot", id="pilot"),
+        SimpleNamespace(slug="qsr", id="qsr"),
     ]
     seen: list[tuple[str, float]] = []
 
@@ -278,7 +281,7 @@ def test_a_pass_also_sends_each_clients_invites_once_mail_is_configured(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def fake_ready(conn: object) -> list[SimpleNamespace]:
-        return [SimpleNamespace(slug="pilot"), SimpleNamespace(slug="qsr")]
+        return [SimpleNamespace(slug="pilot", id="pilot"), SimpleNamespace(slug="qsr", id="qsr")]
 
     async def fake_reconcile(ctx: SimpleNamespace, older_than: float) -> Counter[str]:
         return Counter()
@@ -299,7 +302,7 @@ def test_a_pass_also_sends_each_clients_invites_once_mail_is_configured(
     monkeypatch.setattr(reconcile.invites, "client", Mail)
     monkeypatch.setattr(reconcile.invites, "send", fake_send)
 
-    async def no_reminders(ctx: SimpleNamespace, mail: Mail) -> Counter[str]:
+    async def no_reminders(ctx: SimpleNamespace, mail: Mail, **_: object) -> Counter[str]:
         return Counter()  # reminders have their own tests
 
     monkeypatch.setattr(reconcile.reminders, "send", no_reminders)
@@ -335,7 +338,7 @@ def test_running_sites_move_on_publish_only_once_no_move_is_running(
     reopens of #367 run for every client, a move running or not."""
 
     async def fake_ready(conn: object) -> list[SimpleNamespace]:
-        return [SimpleNamespace(slug="pilot"), SimpleNamespace(slug="qsr")]
+        return [SimpleNamespace(slug="pilot", id="pilot"), SimpleNamespace(slug="qsr", id="qsr")]
 
     async def nothing(ctx: SimpleNamespace, older_than: float) -> Counter[str]:
         return Counter()

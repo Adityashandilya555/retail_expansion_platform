@@ -1,4 +1,5 @@
 import argparse
+import asyncio
 import logging
 import os
 import signal
@@ -221,10 +222,10 @@ def pauses_loop(stop: threading.Event, every: float = PAUSES_EVERY) -> None:
         try:
             from zm_worker import client_pauses
 
-            client_pauses.run_once()
+            asyncio.run(client_pauses.watch(stop, every))
         except Exception:
-            log.exception("client pauses pass failed")
-        stop.wait(every)
+            log.exception("client pauses failed")
+            stop.wait(every)
 
 
 def start_pauses(stop: threading.Event) -> threading.Thread | None:

@@ -5,6 +5,7 @@ import asyncio
 import json
 import uuid
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -352,6 +353,25 @@ def test_a_case_that_runs_though_its_record_says_held_can_be_held(
     ctx = world(monkeypatch)
     ctx.db.writes.append({"a": "hold"})
     assert asyncio.run(case_controls.hold_case(ctx, CASE, None, None)).status == "on_hold"
+
+
+def test_a_hold_waits_for_a_resume_that_was_cut_short(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Issue 732: the dates that hold kept would be lost under a new one."""
+    ctx = world(monkeypatch)
+    ctx.db.holds = [
+        SimpleNamespace(
+            code=CASE.code,
+            id=1,
+            action="hold",
+            clock="pause",
+            held=timedelta(days=1),
+            moved=timedelta(),
+            dues={},
+        )
+    ]
+    with pytest.raises(Conflict, match="being resumed"):
+        asyncio.run(case_controls.hold_case(ctx, CASE, None, None, owner=True))
+    assert ctx.operaton.calls == [] and ctx.db.writes == []
 
 
 def test_an_owners_hold_covers_a_cleanup_and_goes_on_top_of_a_hold_whose_clock_runs(

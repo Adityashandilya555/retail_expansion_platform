@@ -941,7 +941,12 @@ async def revoke_client(
                 "with c as (update platform.clients set status = 'revoked', updated_at = now()"
                 " where id = :id and status = 'ready' returning id)"
                 " insert into platform.client_pauses (client_id, reason, by_owner)"
-                " select id, :reason, cast(:owner as uuid) from c returning 1"
+                " select id, :reason, cast(:owner as uuid) from c"
+                # one left open by a resume from before issue 732, pressed during its deploy
+                " on conflict (client_id) where ended_at is null do update set"
+                " reason = excluded.reason, by_owner = excluded.by_owner, at = excluded.at,"
+                " resumed_by = null, resume_at = null, total = null, done = 0, error = null"
+                " returning 1"
             ),
             {"id": client_id, "reason": body.reason, "owner": owner.owner_id},
         )
@@ -960,10 +965,13 @@ async def resume_client(client_id: UUID, owner: OwnerCtx, request: Request) -> C
     async with _platform(request).begin() as conn:
         resumed = await conn.execute(
             text(
-                "update platform.client_pauses p set resume_at = now(), resumed_by = :owner,"
-                " total = null, done = 0, error = null from platform.clients c"
-                " where c.id = p.client_id and c.id = :id and c.status = 'revoked'"
-                " and p.ended_at is null and p.resume_at is null returning 1"
+                # inserted when it was paused from before issue 732, during its deploy
+                "insert into platform.client_pauses as p (client_id, reason, resumed_by, resume_at)"
+                " select id, 'Paused before reasons were kept', cast(:owner as uuid), now()"
+                " from platform.clients where id = :id and status = 'revoked'"
+                " on conflict (client_id) where ended_at is null do update set"
+                " resumed_by = excluded.resumed_by, resume_at = excluded.resume_at,"
+                " total = null, done = 0, error = null where p.resume_at is null returning 1"
             ),
             {"id": client_id, "owner": owner.owner_id},
         )

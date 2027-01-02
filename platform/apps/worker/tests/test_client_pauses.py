@@ -2,6 +2,7 @@
 engine; `test_client_pause_integration.py` runs them on the real ones."""
 
 import asyncio
+import threading
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
@@ -50,8 +51,10 @@ class Cases:
         self.dies_after: int | None = None
         self.down = False
 
-        async def todo(ctx: Any, resuming: bool) -> tuple[list[str], int]:
-            return [c for c, h in self.held.items() if h == resuming], len(self.held)
+        async def cases(ctx: Any) -> list[Any]:
+            return [
+                SimpleNamespace(code=c, still=h, ours=h, cut=False) for c, h in self.held.items()
+            ]
 
         async def batch(ctx: Any, codes: Any, resuming: bool) -> tuple[int, str | None]:
             if self.down:
@@ -65,7 +68,7 @@ class Cases:
         async def finished(ctx: Any) -> None:
             return None
 
-        monkeypatch.setattr(client_pauses, "_todo", todo)
+        monkeypatch.setattr(client_pauses, "_cases", cases)
         monkeypatch.setattr(client_pauses, "_batch", batch)
         monkeypatch.setattr(client_pauses.case_controls, "finish_resumes", finished)
 
@@ -118,3 +121,39 @@ def test_a_resume_with_nothing_to_wake_lets_people_in(monkeypatch: pytest.Monkey
     Cases(monkeypatch, held=True, count=0)
     go(platform)
     assert platform.status == "ready"
+
+
+def test_a_slow_client_keeps_no_other_waiting_and_a_stop_ends_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stop, seen = threading.Event(), []
+    clients = [SimpleNamespace(id=1, slug="slow")]
+
+    async def found(platform: Any) -> list[Any]:
+        return list(clients)
+
+    async def passes(platform: Any, client: Any) -> None:
+        seen.append(client.slug)
+        if client.slug == "slow":
+            clients.append(SimpleNamespace(id=2, slug="paused since"))
+            try:
+                await asyncio.sleep(60)
+            except asyncio.CancelledError:
+                seen.append("put back")
+                raise
+        stop.set()
+
+    monkeypatch.setattr(client_pauses, "PlatformRegistry", Registry)
+    monkeypatch.setattr(client_pauses, "paused_clients", found)
+    monkeypatch.setattr(client_pauses, "run_client", passes)
+    asyncio.run(client_pauses.watch(stop, every=0.01))
+    assert seen[:2] == ["slow", "paused since"] and seen[-1] == "put back"
+    assert seen.count("slow") == 1  # one pass at a time over a client
+
+
+class Registry:
+    def engine(self) -> None:
+        return None
+
+    async def aclose(self) -> None:
+        return None
