@@ -243,7 +243,7 @@ function Requests({ clientId, found }: { clientId: string; found: DraftRequests 
         <Notice tone="error" title="Change requests to decide first">
           <Text size="sm">Their edits are in the draft, and nobody has approved them.</Text>
           <List size="sm" mt="xs" spacing="sm" aria-label="Change requests to decide first">
-            {found.open.map((r) => row(r, true))}
+            {found.open.map((r) => row(r, r.status !== "rejected"))}
           </List>
         </Notice>
       )}

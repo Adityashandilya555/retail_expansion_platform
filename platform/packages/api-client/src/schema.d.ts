@@ -6949,7 +6949,9 @@ export interface components {
         DraftRequests: {
             /**
              * Open
-             * @description Not decided yet: Publish waits until each is approved, or its edits taken out.
+             * @description Not decided yet: Publish waits until each is approved, or its edits taken out. One rejected
+             *     with its edits out of the draft is here too when an undo (of a `reset_draft`) brought them
+             *     back: those can only be taken out.
              */
             open: components["schemas"]["DraftRequest"][];
             /**

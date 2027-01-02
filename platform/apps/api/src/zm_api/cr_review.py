@@ -33,7 +33,7 @@ import copy
 import json
 import logging
 import re
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -506,16 +506,22 @@ class DraftRequests(BaseModel):
     model_config = ConfigDict(use_attribute_docstrings=True)
 
     open: list[DraftRequest]
-    """Not decided yet: Publish waits until each is approved, or its edits taken out."""
+    """Not decided yet: Publish waits until each is approved, or its edits taken out. One rejected
+    with its edits out of the draft is here too when an undo (of a `reset_draft`) brought them
+    back: those can only be taken out."""
     rejected: list[DraftRequest]
     """Rejected before a Reject took the edits out, so they are still there. Publish doesn't wait
     for them; once it is done their client's admin reads that part of the request was used."""
 
 
 async def in_draft(
-    conn: AsyncConnection, client_id: UUID, edits: Mapping[UUID, int]
+    conn: AsyncConnection,
+    client_id: UUID,
+    edits: Mapping[UUID, int],
+    answered: Collection[UUID] = (),
 ) -> DraftRequests:
-    """The client's requests among `edits` (`standing`) that nobody approved, oldest first."""
+    """The client's requests among `edits` (`standing`) that nobody approved, oldest first.
+    `answered`: those an answer was given to since a reject takes the edits out (0078)."""
     if not edits:
         return DraftRequests(open=[], rejected=[])
     rows = await conn.execute(
@@ -531,23 +537,24 @@ async def in_draft(
         for r in rows
     ]
     return DraftRequests(
-        open=[r for r in found if r.status in OPEN],
-        rejected=[r for r in found if r.status == "rejected"],
+        open=[r for r in found if r.status in OPEN or r.id in answered],
+        rejected=[r for r in found if r.status == "rejected" and r.id not in answered],
     )
 
 
 async def asked(vault: AsyncConnection, platform: AsyncEngine, client_id: UUID) -> DraftRequests:
     """`in_draft` of the draft as it is now."""
     edits = await standing(vault)
+    answered = set(await vault.scalars(text("select change_request_id from app.decided_requests")))
     async with platform.connect() as conn:
-        return await in_draft(conn, client_id, edits)
+        return await in_draft(conn, client_id, edits, answered)
 
 
 def refuse_undecided(found: DraftRequests) -> None:
     """409 when Publish would make an undecided request live."""
     if found.open:
         raise Conflict(
-            "The draft holds edits of change requests nobody has decided: "
+            "The draft holds edits of change requests that aren't approved: "
             + "; ".join(f"'{r.summary}'" for r in found.open)
             + ". Approve each, or take its edits out",
             code=OPEN_REQUESTS,

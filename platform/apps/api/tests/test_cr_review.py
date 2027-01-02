@@ -751,10 +751,12 @@ def test_an_edit_the_agent_still_makes_after_the_answer_is_refused(
         asyncio.run(late())
 
 
-def replace_draft(world: World) -> None:
-    """The whole draft replaced, as `reset_draft` does."""
+def replace_draft(world: World, *, keep: bool = False) -> None:
+    """The whole draft replaced, as `reset_draft` does; `keep`: the new one has the fields too, as
+    it must once a release had them."""
     doc = draft_of(world)
-    for key in ("state", "district"):
+    doc["apps"]["theme"] = "warm" if keep else doc["apps"]["theme"]
+    for key in () if keep else ("state", "district"):
         doc["fields"].pop(key, None)
         for section in doc["forms"]["start"]["sections"]:
             section["rows"] = [r for r in section["rows"] if r[0]["field"] != key]
@@ -772,7 +774,8 @@ def test_a_request_whose_edits_went_with_the_old_draft_holds_nothing_up(world: W
     assert waiting(world)["open"][0]["edits"] == 3
     replace_draft(world)
     assert world.review(cr, "approve").status_code == 409  # nothing of it to approve
-    assert world.publish() == 2
+    edit(world, [{"op": "replace", "path": "/apps/theme", "value": "warm"}], "Warm theme")
+    assert world.publish() == 2  # it waits for nothing
     assert world.review(cr, "reject", note="No").json()["edits_kept"] is False
 
     # one approved before it is never called shipped for a release without it
@@ -780,9 +783,26 @@ def test_a_request_whose_edits_went_with_the_old_draft_holds_nothing_up(world: W
     apply_with_agent(world, other)
     assert world.review(other, "approve").status_code == 200
     replace_draft(world)
-    edit(world, [{"op": "replace", "path": "/apps/theme", "value": "warm"}], "Warm theme")
+    edit(world, [{"op": "replace", "path": "/apps/theme", "value": "quartz"}], "Quartz theme")
     assert any("Back in review" in w for w in tried(world).json()["warnings"])
     assert shipped(world, other) == ("in_review", None)
+
+
+@pytest.mark.integration
+def test_rejected_edits_an_undone_reset_brings_back_dont_go_live(world: World) -> None:
+    """Greptile on issue 700's PR: they were out of the draft when it was rejected."""
+    assert world.publish() == 1
+    cr = world.request(STATE_AND_DISTRICT)
+    apply_with_agent(world, cr)
+    replace_draft(world)
+    assert world.review(cr, "reject", note="No").status_code == 200
+    undo_newest(world)
+    found = waiting(world)
+    assert [(r["id"], r["status"]) for r in found["open"]] == [(cr, "rejected")]
+    assert found["rejected"] == [] and tried(world).json()["code"] == "open_requests"
+    assert world.review(cr, "take-out").status_code == 200
+    assert tried(world).status_code == 200 and "state" not in draft_of(world)["fields"]
+    assert detail_of(world, cr)["edits_kept"] is False
 
 
 @pytest.mark.integration
@@ -805,8 +825,8 @@ def test_kept_edits_undone_before_any_release_were_not_used(world: World) -> Non
     apply_with_agent(world, live)
     assert world.review(live, "reject", note="No", keep_edits=True).status_code == 200
     assert world.publish() == 2
-    replace_draft(world)
-    edit(world, [{"op": "replace", "path": "/apps/theme", "value": "warm"}], "Warm theme")
+    replace_draft(world, keep=True)
+    edit(world, [{"op": "replace", "path": "/apps/theme", "value": "quartz"}], "Quartz theme")
     undo_newest(world)
     assert kept(live) is True  # a release had them
 

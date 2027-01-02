@@ -393,7 +393,8 @@ test("issue 700: Publish waits until each change request in the draft is approve
   const CR = "7d2e4b10-9c3a-4f5e-8b6d-1a2c3e4f5a6b";
   const asked = { id: CR, summary: "Add State to the start form", status: "in_review", edits: 3 };
   const old = { id: "c-old", summary: "Rename City to Town", status: "rejected", edits: 1 };
-  let open = [asked];
+  const back = { id: "c-back", summary: "Add a Fire NOC upload", status: "rejected", edits: 2 }; // by undoing a reset
+  let open = [asked, back];
   const calls: string[] = [];
   const answers: Record<string, unknown> = {
     validate: [],
@@ -430,6 +431,8 @@ test("issue 700: Publish waits until each change request in the draft is approve
   const list = within(await within(dialog).findByRole("list", { name: "Change requests to decide first" }));
   expect(list.getByRole("link", { name: "Add State to the start form" }).getAttribute("href")).toBe(`/change-requests/${CR}`);
   expect(list.getByRole("button", { name: "Approve: Add State to the start form" })).toBeDefined();
+  expect(list.queryByRole("button", { name: "Approve: Add a Fire NOC upload" })).toBeNull(); // answered already
+  expect(list.getByRole("button", { name: "Take 2 edits out: Add a Fire NOC upload" })).toBeDefined();
   const rejected = within(within(dialog).getByRole("list", { name: "Rejected, but still in the draft" }));
   expect(rejected.queryByRole("button", { name: /^Approve/ })).toBeNull();
   const publish = within(dialog).getByRole("button", { name: "Publish" });
