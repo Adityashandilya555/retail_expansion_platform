@@ -309,12 +309,13 @@ def test_whoever_waits_too_long_for_a_case_is_told_to_try_again(
 
         async def commit(self) -> None: ...
 
-    @asynccontextmanager
-    async def connect() -> Any:
-        yield Held()
+    class Db:
+        @asynccontextmanager
+        async def connect(self) -> Any:
+            yield Held()
 
     async def wait() -> None:
-        ctx: Any = SimpleNamespace(db=SimpleNamespace(connect=connect))
+        ctx: Any = SimpleNamespace(db=Db())
         async with reassign.moving(ctx, uuid.UUID(int=1)):
             raise AssertionError("got a lock someone else holds")
 

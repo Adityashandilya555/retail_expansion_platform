@@ -8,19 +8,21 @@ The unit side: test_tasks_unit.py.
 import argparse
 import asyncio
 import json
+import time
 import uuid
 from collections.abc import Coroutine, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any
 
+import httpx
 import pytest
 from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
 
 from zm_api import corrections, delegation, reassign, tasks, users
-from zm_api.context import ClientContext
+from zm_api.context import VAULT_POOL, ClientContext
 from zm_api.errors import ApiError, Conflict, ServiceUnavailable
 from zm_api.main import create_app
 from zm_api.operaton import OperatonClient, OperatonError
@@ -310,6 +312,61 @@ class Slowly:
 
         monkeypatch.setattr(OperatonClient, "complete", slowly)
         monkeypatch.setattr(reassign, "moving", locks)
+
+
+def test_submits_an_engine_is_slow_to_answer_hold_up_nobody_else(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue 747: more submits than the vault has connections, each waiting for the engine, while
+    someone else opens the app."""
+    steps = [world.step("asha", world.start()) for _ in range(VAULT_POOL + 2)]
+    complete = OperatonClient.complete
+    full, answers = asyncio.Event(), asyncio.Event()
+    sending: list[str] = []
+
+    async def slowly(op: OperatonClient, task_id: str, values: dict[str, Any]) -> None:
+        sending.append(task_id)
+        if len(sending) == reassign.AT_ONCE:
+            full.set()
+        await asyncio.wait_for(answers.wait(), 20)
+        await complete(op, task_id, values)
+
+    async def race() -> tuple[list[float], int, list[Any]]:
+        monkeypatch.setattr(OperatonClient, "complete", slowly)
+        app = create_app()
+        transport = httpx.ASGITransport(app)
+        async with (
+            app.router.lifespan_context(app),
+            httpx.AsyncClient(transport=transport, base_url="https://testserver") as http,
+        ):
+            submits = [
+                asyncio.create_task(
+                    http.post(
+                        f"/app/tasks/{step['task']['id']}/submit",
+                        json={"values": {"area": 1200}, "seen": step["seen"]},
+                        headers={**world.auth("asha"), "Idempotency-Key": str(uuid.uuid4())},
+                        timeout=60,
+                    )
+                )
+                for step in steps
+            ]
+            await asyncio.wait_for(full.wait(), 20)
+            await asyncio.sleep(1)  # whoever may hold a connection has one by now
+            took = []
+            for _ in range(5):
+                began = time.perf_counter()
+                me = await http.get("/app/me", headers=world.auth("sup"))
+                took.append(time.perf_counter() - began)
+                assert me.status_code == 200, me.text
+            under_way = len(sending)
+            answers.set()
+            return took, under_way, await asyncio.gather(*submits)
+
+    took, under_way, done = asyncio.run(asyncio.wait_for(race(), 60))
+    assert max(took) < 1, took
+    assert under_way == reassign.AT_ONCE
+    assert [r.status_code for r in done] == [200] * len(steps), [r.text for r in done]
+    assert sorted(sending) == sorted(step["task"]["id"] for step in steps)  # each sent once
 
 
 def test_a_correction_during_a_submit_is_never_lost(

@@ -57,10 +57,11 @@ from dataclasses import field as dataclass_field
 from datetime import UTC, date, datetime
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID
+from weakref import WeakKeyDictionary
 
 from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.ext.asyncio import AsyncConnection
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from zm_api import approvals, notifications, scope, takeover, tasks
 from zm_api.context import ClientContext
@@ -88,6 +89,11 @@ ONE_EACH = "One person can decide only one of this step's approvals"
 LOCK_WAIT = 10.0
 """Seconds to wait for someone else's change of the same case: as long as one engine call may take
 (`OperatonClient`'s timeout)."""
+AT_ONCE = 3
+"""Changes of a client's cases at the same time, in each API process (issue 747). Each keeps one of
+the vault's `VAULT_POOL` connections while the engine answers: the others stay free for everyone
+else. Raise it with the engine's own pool (`infra/operaton/default.yml`)."""
+_turns: WeakKeyDictionary[AsyncEngine, asyncio.Semaphore] = WeakKeyDictionary()
 
 
 class Busy(Conflict):
@@ -831,9 +837,10 @@ async def moving(
     `LOCK_WAIT`, or `up_to` seconds: the lock is held across engine calls, and an engine that hangs
     would hang everyone else on the case too. `on`: the connection the caller holds already, for
     another lock: this one is taken on it too, and not on a second (#749), and its open transaction
-    goes on."""
-    lock = f"zm_reassign:{case_id}"
-    wait, until = 0.02, time.monotonic() + (LOCK_WAIT if up_to is None else up_to)
+    goes on. Without it, `AT_ONCE` of a client's run at once and the others wait in line first, for
+    as long as it takes: that is no wait for the case."""
+    lock, limit = f"zm_reassign:{case_id}", LOCK_WAIT if up_to is None else up_to
+    wait, until = 0.02, time.monotonic() + limit
     while on is not None:
         if await _try_lock(on, lock):
             try:
@@ -846,8 +853,12 @@ async def moving(
             raise Busy
         await asyncio.sleep(wait)
         wait = min(wait * 2, 0.25)
+    turns, tried = _turns.setdefault(ctx.db, asyncio.Semaphore(AT_ONCE)), False
     while True:
-        async with ctx.db.connect() as held:
+        # given back between two tries, so those waiting for one busy case hold up no other
+        async with turns, ctx.db.connect() as held:
+            if not tried:
+                tried, until = True, time.monotonic() + limit
             got = await _try_lock(held, lock)
             await held.commit()  # the lock outlives the transaction that took it
             if got:
