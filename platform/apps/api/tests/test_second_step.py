@@ -56,6 +56,9 @@ def test_every_action_that_cant_be_undone_asks_for_the_code() -> None:
         ("get", f"{client}/rehearsal/password"),
         ("post", f"{client}/rehearsal/password"),
         ("post", "/owner/team/{owner_id}/second-step/off"),
+        # a new account sets up a phone of its own, so whoever makes one could do all of the above
+        ("post", "/owner/team"),
+        ("post", "/owner/team/{owner_id}/link"),
     }
 
 
