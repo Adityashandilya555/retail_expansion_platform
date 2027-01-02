@@ -23,12 +23,25 @@ from sqlalchemy import text
 from zm_api.context import PlatformRegistry, open_context
 from zm_api.registry import get_client
 from zm_worker.copies import box, nightly
-from zm_worker.copies.s3 import CopyFailed
+from zm_worker.copies.s3 import Bucket, CopyFailed, NotThere
 
 
 def _need(parser: argparse.ArgumentParser, *names: str) -> None:
     if missing := [n for n in names if not os.environ.get(n)]:
         parser.error(f"set {', '.join(missing)}")
+
+
+async def _copied(bucket: Bucket, at: str) -> bytes:
+    """A file of the copy. One that left it, as its record was gone for a while, is still there as
+    an older version for 30 days."""
+    try:
+        async with bucket.read(at) as chunks:
+            return b"".join([c async for c in chunks])
+    except NotThere:
+        if (version := await bucket.older(at)) is None:
+            raise
+    async with bucket.read(at, version) as chunks:
+        return b"".join([c async for c in chunks])
 
 
 async def restore_files(slug: str, keys: list[str], check: bool) -> tuple[int, list[str]]:
@@ -65,9 +78,7 @@ async def restore_files(slug: str, keys: list[str], check: bool) -> tuple[int, l
                 bucket = nightly.bucket(http)
                 for key in wanted:
                     try:
-                        at = nightly.files_at(row.id) + key
-                        async with bucket.read(at) as chunks:
-                            data = b"".join([c async for c in chunks])
+                        data = await _copied(bucket, nightly.files_at(row.id) + key)
                         if hashlib.sha256(data).hexdigest() != known[key]:
                             raise CopyFailed("the copy isn't the file that was uploaded")
                         await ctx.storage.put(key, data)
@@ -95,15 +106,18 @@ async def _folder(slug: str | None) -> str:
     return nightly.dumps_at(row.id)
 
 
-async def open_copy(at: str, day: str, private: str, out: Path) -> None:
+async def open_copy(at: str, day: str, private: str, out: Path, *, dump: bool = True) -> None:
+    """`dump`: with its counts beside it; else the list of cases deleted for good."""
     async with httpx.AsyncClient(timeout=httpx.Timeout(60, read=300)) as http:
         bucket = nightly.bucket(http)
         part = out.with_suffix(out.suffix + ".part")
         with os.fdopen(os.open(part, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as file:
-            async with bucket.read(f"{at}/{day}.dump") as chunks:
+            async with bucket.read(f"{at}/{day}.dump" if dump else f"{at}/{day}") as chunks:
                 async for piece in box.open_(chunks, private):
                     file.write(piece)
         part.rename(out)  # whole, or not there
+        if not dump:
+            return
         async with bucket.read(f"{at}/{day}.json") as chunks:
             out.with_suffix(".json").write_bytes(b"".join([c async for c in chunks]))
 
@@ -171,17 +185,25 @@ def main(command: str, argv: list[str]) -> None:
         which.add_argument("slug", nargs="?")
         which.add_argument("--id", help="of a client that is gone (What was done to clients)")
         which.add_argument("--platform", action="store_true")
+        parser.add_argument(
+            "--deleted-cases", action="store_true", help="the cases deleted for good up to that day"
+        )
         parser.add_argument("--day", required=True, help="YYYY-MM-DD")
         parser.add_argument("--private-key", type=Path, required=True)
         parser.add_argument("--out", type=Path, required=True)
         args = parser.parse_args(argv)
         _need(parser, *nightly.ENV[:4], *(registry_env if args.slug else ()))
         at = nightly.dumps_at(args.id) if args.id else asyncio.run(_folder(args.slug))
+        dump = not args.deleted_cases
+        if not dump:
+            at = nightly.deleted_at(at.removeprefix(nightly.dumps_at("")))
         try:
-            asyncio.run(open_copy(at, args.day, args.private_key.read_text(), args.out))
+            key = args.private_key.read_text()
+            asyncio.run(open_copy(at, args.day, key, args.out, dump=dump))
         except (CopyFailed, box.CantOpen) as e:
             sys.exit(str(e))
-        print(f"{args.out} and {args.out.with_suffix('.json')}: delete both once you are done.")
+        both = f" and {args.out.with_suffix('.json')}" if dump else ""
+        print(f"{args.out}{both}: delete them once you are done.")
         return
     parser.add_argument("slug")
     if command == "restore-files":

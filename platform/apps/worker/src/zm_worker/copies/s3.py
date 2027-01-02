@@ -23,6 +23,10 @@ class CopyFailed(Exception):
     """S3 refused or didn't answer: the call and the status, never a key or a name of a file."""
 
 
+class NotThere(CopyFailed):
+    """No such object, or only older versions of it."""
+
+
 def _quote(text: str, safe: str = "") -> str:
     return quote(text, safe=f"-_.~{safe}")
 
@@ -170,14 +174,28 @@ class Bucket:
                 return
             query = {**query, "continuation-token": token}
 
+    async def older(self, key: str) -> str | None:
+        """The newest version of an object that was deleted, while the bucket still keeps it."""
+        page = ET.fromstring(
+            (await self._send("versions", "GET", query={"versions": "", "prefix": key})).content
+        )
+        for item in page.iter(f"{_NS}Version"):  # of one key the newest first
+            if item.findtext(f"{_NS}Key") == key:
+                return item.findtext(f"{_NS}VersionId")
+        return None
+
     @asynccontextmanager
-    async def read(self, key: str) -> AsyncIterator[AsyncIterator[bytes]]:
-        request = self._signed("GET", key, {}, None)
+    async def read(
+        self, key: str, version: str | None = None
+    ) -> AsyncIterator[AsyncIterator[bytes]]:
+        request = self._signed("GET", key, {"versionId": version} if version else {}, None)
         try:
             answer = await self.http.send(request, stream=True)
         except httpx.HTTPError as e:
             raise CopyFailed(f"get: no answer ({type(e).__name__})") from None
         try:
+            if answer.status_code == 404:
+                raise NotThere("get: answered 404")
             if answer.is_error:
                 raise CopyFailed(f"get: answered {answer.status_code}")
             yield answer.aiter_bytes()

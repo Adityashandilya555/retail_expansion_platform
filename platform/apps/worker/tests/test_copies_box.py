@@ -2,11 +2,12 @@
 
 import asyncio
 from collections.abc import AsyncIterator
+from pathlib import Path
 
 import httpx
 import pytest
 
-from zm_worker.copies import box, s3
+from zm_worker.copies import box, commands, s3
 
 SECRET = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
 AT = "20130524T000000Z"
@@ -125,3 +126,51 @@ def test_a_list_goes_on_page_by_page() -> None:
         return [x async for x in bucket(answer).keys("a/")]
 
     assert asyncio.run(go()) == [("a/1", 3), ("a/2 & co", 3)]
+
+
+def test_a_file_that_left_the_copy_comes_from_its_older_version() -> None:
+    ns = 'xmlns="http://s3.amazonaws.com/doc/2006-03-01/"'
+    there = True
+
+    def version(key: str, id_: str) -> str:
+        return f"<Version><Key>{key}</Key><VersionId>{id_}</VersionId></Version>"
+
+    def answer(r: httpx.Request) -> httpx.Response:
+        if "versions" in r.url.params:
+            assert r.url.params["prefix"] == "files/a"
+            gone = "<DeleteMarker><Key>files/a</Key><VersionId>m</VersionId></DeleteMarker>"
+            found = version("files/a", "v2") + version("files/a", "v1") if there else ""
+            return httpx.Response(200, text=f"<R {ns}>{gone}{found}{version('files/ab', 'x')}</R>")
+        if r.url.params.get("versionId") == "v2":
+            return httpx.Response(200, content=b"the file")
+        return httpx.Response(404)
+
+    assert asyncio.run(commands._copied(bucket(answer), "files/a")) == b"the file"
+    there = False
+    with pytest.raises(s3.NotThere):
+        asyncio.run(commands._copied(bucket(answer), "files/a"))
+
+
+def test_the_list_of_deleted_cases_opens_with_the_private_key(
+    pair: tuple[str, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    public, private = pair
+
+    async def closed() -> bytes:
+        return b"".join([c async for c in box.close(each(b'[{"code": "ST-0001"}]'), public)])
+
+    kept = asyncio.run(closed())
+    asked: list[str] = []
+
+    def answer(r: httpx.Request) -> httpx.Response:
+        asked.append(r.url.path)
+        return httpx.Response(200, content=kept)
+
+    monkeypatch.setattr(commands.nightly, "bucket", lambda _http: bucket(answer))
+    for name in commands.nightly.ENV[:4]:
+        monkeypatch.setenv(name, "x")
+    (key := tmp_path / "private.pem").write_text(private)
+    out = tmp_path / "gone.json"
+    commands.main("open-copy", ["--id", "7", "--day", "2027-01-02", "--deleted-cases",
+                                "--private-key", str(key), "--out", str(out)])  # fmt: skip
+    assert out.read_text() == '[{"code": "ST-0001"}]' and asked == ["/deleted-cases/7/2027-01-02"]
