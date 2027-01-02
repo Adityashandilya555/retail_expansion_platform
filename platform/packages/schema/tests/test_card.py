@@ -6,7 +6,7 @@ from typing import Any
 import pytest
 
 from zm_schema import coverage
-from zm_schema.card import SIZE, card
+from zm_schema.card import SIZE, card, rounds
 from zm_schema.session import QUESTIONS, round_of, session
 
 from .test_session import four_and_five, item, template
@@ -153,3 +153,16 @@ def test_everything_settled_says_to_build() -> None:
     assert session(doc).part is None
     text = card(doc, "x")
     assert text is not None and "every round is settled" in text and "Ask now" not in text
+
+
+def test_the_console_has_each_round_with_what_is_agreed_and_only_said() -> None:
+    doc = ready()
+    note(doc, "approvals_when", "approvals", HALF)
+    found = {r["title"]: r for r in rounds(doc)}
+    assert list(found)[0] == "The thing and the people" and len(found) == 5
+    steps = found["The steps, one department at a time"]
+    assert steps["state"] == "open"
+    assert steps["said"] == [{"ask": "When is it needed?", "answer": HALF, "state": "open"}]
+    assert found["The thing and the people"]["state"] == "settled"
+    assert found["The thing and the people"]["agreed"] and not found["Screens"]["said"]
+    assert rounds(template("qsr")) == []  # nobody guides it

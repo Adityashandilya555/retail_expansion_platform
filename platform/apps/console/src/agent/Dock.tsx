@@ -15,6 +15,7 @@ import { createPortal } from "react-dom";
 import { PreviewPanel } from "../Preview";
 import { PublishDialog } from "../Publish";
 import { api, must, type OwnerMe } from "../session";
+import { Rounds } from "./Rounds";
 import { EMPTY, readEvents, step, type Chat, type Entry, type Usage } from "./stream";
 
 // React Flow: loaded when Configure opens, not with the console
@@ -196,6 +197,8 @@ export function Dock({
   const [asked, setAsked] = useState<number | null>(null); // a change of another session, before it is undone
   const showing = useRef<string | null>(null); // the same, for a read landing after the owner moved on
   const [mode, setMode] = useState<Mode>(applying ? "edit" : "configure"); // a request changes a live client
+  // where the guided setup is (issue 689): none for a client nobody guides
+  const setup = useQuery({ queryKey: ["setup", clientId], queryFn: () => must(api.GET("/owner/clients/{client_id}/draft/setup", path)), enabled: mode === "configure" });
   const request = useQuery({
     queryKey: ["review", applying],
     queryFn: () => must(api.GET("/owner/change-requests/{change_request_id}", { params: { path: { change_request_id: applying ?? "" } } })),
@@ -223,7 +226,7 @@ export function Dock({
   const ids = { invalid: useId(), turning: useId(), unchecked: useId(), assistant: useId() };
 
   const add = (entry: Entry) => setChat((c) => ({ ...c, open: false, entries: [...c.entries, entry] }));
-  const refresh = () => Promise.all(["changes", "validate", "draft", "diff", "checks"].map((key) => queries.invalidateQueries({ queryKey: [key, clientId] })));
+  const refresh = () => Promise.all(["changes", "validate", "draft", "diff", "checks", "setup"].map((key) => queries.invalidateQueries({ queryKey: [key, clientId] })));
   const read = async (id: string): Promise<{ chat: Chat; running: boolean }> => {
     const conversation = { params: { path: { client_id: clientId, conversation_id: id } } };
     const { data: stored, error, response } = await api.GET("/owner/clients/{client_id}/agent/conversations/{conversation_id}", conversation);
@@ -364,6 +367,9 @@ export function Dock({
     setTimeout(() => box.current?.focus());
   }
 
+  const rounds = mode === "configure" ? (setup.data ?? []) : [];
+  // words noted and not agreed: what the assistant said last is its read-back of them (issue 689)
+  const readBack = running === null && chat.entries.at(-1)?.kind === "agent" && rounds.some((r) => r.state === "open" && r.said.length > 0);
   const first = problems.data?.[0];
   const unchecked = problems.isError ? reason(problems.error, OFFLINE) : null;
   const diff = changes.data?.find((c) => c.id === shown);
@@ -441,6 +447,7 @@ export function Dock({
             ...(conversations.data ?? []).map((c) => ({ value: c.id, label: `${timeText(c.started_at)} · ${MODES[c.mode]}` })),
           ]}
         />
+        {rounds.length > 0 && <Rounds rounds={rounds} />}
       </Stack>
       <ScrollArea flex={1} mih={160} type="auto" scrollbars="y" px="md" viewportRef={end} viewportProps={{ tabIndex: 0, role: "region", "aria-label": "Conversation and changes" }}>
         <Stack gap="md" py="md">
@@ -489,6 +496,16 @@ export function Dock({
               />
             ))}
           </Stack>
+          {readBack && (
+            <Group gap="xs" role="group" aria-label="Answer the read-back">
+              <Button size="xs" onClick={() => void send("Yes, save it.")}>
+                Yes, save it
+              </Button>
+              <Button size="xs" variant="default" onClick={() => write("Change this: ")}>
+                Change something
+              </Button>
+            </Group>
+          )}
           {turning && (
             <Group gap="xs" role="status">
               <Loader size="xs" aria-hidden />
