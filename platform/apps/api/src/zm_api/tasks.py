@@ -1405,6 +1405,11 @@ class Case:
     (`zm_api.case_priority`)."""
 
 
+def at_least(case: Case, version: int) -> Case:
+    """The case for a step of release `version`: a move has it there before it is recorded."""
+    return replace(case, release_version=max(case.release_version, version))
+
+
 ARCHIVED = "The case is archived: restore it first"
 
 
@@ -1882,8 +1887,9 @@ class TaskItem:
     """Until when the holder put it aside (#250); None: no follow-up."""
     item: str | None = None
     """The item it is for, inside a for-each block (issue 218): a store, a vendor; else None."""
-    kind: Literal["step", "missing_details"] = "step"
-    """#424: a request for missing details (`zm_api.missing_details`) has the request's id."""
+    kind: Literal["step", "missing_details", "missing_approval"] = "step"
+    """#424: a request for missing details (`zm_api.missing_details`) has the request's id.
+    Issue 844: one for a missing approval (`zm_api.approval_requests`) opens as a task does."""
     release_version: int | None = None
     """A missing-details request's: the release that asked for them."""
     item_key: str | None = None
@@ -1894,6 +1900,12 @@ class TaskItem:
     """An approval step, or one with buttons to pick from (`approvals.decides`)."""
     on_hold: bool = False
     """Its case is on hold: nothing can be submitted until it resumes."""
+    held: bool = False
+    """Someone has it whom the viewer may not know (issue 712): no `assignee` then."""
+
+    def unnamed(self) -> "TaskItem":
+        """Without who has it, only that someone does."""
+        return replace(self, assignee=None, assignee_name=None, held=self.assignee is not None)
 
 
 def priority_label(priority: int) -> str:
@@ -2112,7 +2124,7 @@ async def list_tasks(
     whom no policy names. Only what opening it would show (#56): its case in their scope.
     `archived`, for `mine`: those of archived cases (issue 555) too, to tell which cases are
     theirs; no list shows them."""
-    from zm_api import missing_details, team  # they read this module
+    from zm_api import approval_requests, missing_details, team  # they read this module
 
     if scope == "team":
         led = await team.find(ctx, user_id, flow, case)
@@ -2141,6 +2153,7 @@ async def list_tasks(
     items = [item for item, _, _ in await _items(ctx, ordered, flow, archived=archived)]
     asked = [str(user_id)]
     items += await missing_details.items(ctx, me.groups, asked, flow, case, archived=archived)
+    items += await approval_requests.items(ctx, me.groups, asked, flow, case)
     return by_urgency(items)
 
 
@@ -2190,11 +2203,12 @@ def may_open(
     stage_department: str | None,
     candidate_users: Container[str] = (),
     standing: takeover.Standing | None = None,
+    before: Iterable[str] = (),
 ) -> bool:
     """True if the user can submit the task, False if they can only read it; NotFound (never
     403, so ids don't leak) if they may not see it at all. `standing`: what the flow's policy
     gives them on a step that isn't theirs (issue 501); None: level 2 and above of its department
-    read it."""
+    read it. `before`: the groups that had it before it was given to several people (issue 712)."""
     assignee = task.get("assignee")
     if assignee == str(me.id):
         return True
@@ -2207,7 +2221,7 @@ def may_open(
         raise NotFound("No such task")
     if standing is not None:
         return standing == "takes" and assignee is None
-    departments = {g.partition("__L")[0] for g in candidates}
+    departments = {g.partition("__L")[0] for g in (*candidates, *before)}
     if stage_department:
         departments.add(stage_department)
     if any(me.levels.get(d, 0) >= 2 for d in departments):
@@ -2216,6 +2230,10 @@ def may_open(
 
 
 async def open_task(ctx: ClientContext, user_id: UUID, task_id: str) -> TaskView:
+    from zm_api import approval_requests  # it reads this module
+
+    if approval_requests.is_one(task_id):  # issue 844: a missing approval
+        return await approval_requests.open_task(ctx, user_id, task_id)
     task = await ctx.operaton.get_task(task_id)  # another client's id doesn't exist here: 404
     async with ctx.db.connect() as conn:
         me = await person(conn, user_id)
@@ -2231,6 +2249,7 @@ async def open_task(ctx: ClientContext, user_id: UUID, task_id: str) -> TaskView
     asking = task.get("owner") == str(user_id) and task.get("delegationState") == "PENDING"
     release: ReleaseRow | None = None
     standing = None
+    before: set[str] = set()
     if task.get("assignee") != str(user_id):
         links = await ctx.operaton.identity_links(task_id)
         candidates = {link["groupId"] for link in links if link.get("groupId")}
@@ -2241,9 +2260,13 @@ async def open_task(ctx: ClientContext, user_id: UUID, task_id: str) -> TaskView
 
             release = await releases.release_for_task(ctx, task["processDefinitionId"])
             standing = await reassign.standing_on(ctx, me, release.workflow, task, case)
-    editable = may_open(
-        me, task, candidates, stage["department"] if stage else None, candidate_users, standing
-    )
+            if standing is None and candidate_users:
+                from zm_api import handovers  # it reads this module
+
+                first = await handovers.first_of(ctx, task_id)
+                before = first.links["groupId"] if first else set()
+    department = stage["department"] if stage else None
+    editable = may_open(me, task, candidates, department, candidate_users, standing, before)
     if (not editable or standing is not None) and not asking:
         # one they may submit is theirs; one they may only read, or only take because the policy
         # names them, needs its case in their scope (#56), here so that every route opening a task
@@ -2272,6 +2295,15 @@ async def open_task(ctx: ClientContext, user_id: UUID, task_id: str) -> TaskView
     if own_work:
         form = barred.with_reason(form, key)
     hidden = frozenset(newly | hidden_fields(release.workflow, me.levels))  # as `hidden_now`
+    flow = _flow(release.workflow, case.flow)
+    if flow is not None and not asking and task.get("assignee") != str(user_id):
+        from zm_api import holders  # it reads this module
+
+        if holders.decided_by(release.workflow, flow, task["taskDefinitionKey"], hidden):
+            step = holders.OpenStep(case.code, task["taskDefinitionKey"], task.get("assignee"))
+            on = {case.code: holders.Viewed(case.id, release.workflow, flow, hidden)}
+            if not await holders.supervised(ctx, me, on, [step]):
+                item = item.unnamed()
     return TaskView(
         item,
         task,
@@ -2697,12 +2729,25 @@ class Submission:
     def engine_values(
         self, names: Iterable[str], *, encode: bool = True, counts: Collection[str] = ()
     ) -> dict[str, Any]:
+        return routing_values(names, self.answers(), encode=encode, counts=counts)
+
+    def answers(self) -> dict[str, Any]:
+        """Its values, with its button and comment by their own names."""
         merged = dict(self.values)
         if self.outcome is not None:
             merged[f"{self.form_key}_outcome"] = self.outcome
         if self.comment is not None:
             merged[f"{self.form_key}_comment"] = self.comment
-        return routing_values(names, merged, encode=encode, counts=counts)
+        return merged
+
+    async def more(self, ctx: ClientContext) -> dict[str, Any]:
+        """What the engine must get besides, when the case is on its way to a later release."""
+        from zm_api import migration  # it reads this module
+
+        did = (self.form_key, self.submitted_by)
+        return await migration.on_the_way(
+            ctx, self.case_id, self.release_version, self.answers(), did
+        )
 
 
 _SUB_COLUMNS = (
@@ -2719,6 +2764,8 @@ async def latest_submitter(conn: AsyncConnection, case_id: UUID) -> UUID | None:
             text(
                 "select submitted_by from app.submissions where case_id = :c and submitted_by"
                 " not in (select id from app.users where is_system)"
+                # issue 844: an approval asked for after the fact is no step the case came by
+                " and operaton_task_id not like 'missing:%'"
                 " order by created_at desc, id desc limit 1"
             ),
             {"c": case_id},
@@ -3062,6 +3109,12 @@ async def _kept(
 ALREADY_DECIDED = "You already decided this step; someone else must decide the others"
 
 
+def _by_several(workflow: Mapping[str, Any], key: str) -> bool:
+    """Whether several people decide the step: an N-of-M approval's (issue 218)."""
+    step = approvals.step_of(workflow, key)
+    return step is not None and policy.mode(step.approval["chain"][step.ids.index(key)]) != "one"
+
+
 async def _deciders(
     ctx: ClientContext,
     workflow: Mapping[str, Any],
@@ -3073,7 +3126,7 @@ async def _deciders(
     round (since its task was last submitted): one person may decide one. Empty for any other
     step."""
     step = approvals.step_of(workflow, key)
-    if step is None or policy.mode(step.approval["chain"][step.ids.index(key)]) == "one":
+    if step is None or not _by_several(workflow, key):
         return Counter()
     if seen is None:
         seen = await decisions(ctx, case.id)
@@ -3139,6 +3192,20 @@ async def submit(
     `clash_reason`: why an approver accepts a value another case holds (#481), needed to approve
     a case that has one. `draft_version`: the saved answers the form showed (issue 478); 409
     when newer ones exist. `seen`: the case's values it was opened with (`refuse_if_replacing`)."""
+    from zm_api import approval_requests  # it reads this module
+
+    if approval_requests.is_one(task_id):  # issue 844: a missing approval
+        return await approval_requests.submit(
+            ctx,
+            user_id,
+            task_id,
+            values,
+            outcome=outcome,
+            comment=comment,
+            clash_reason=clash_reason,
+            idempotency_key=idempotency_key,
+            seen=seen,
+        )
     async with ctx.db.connect() as conn:
         prior = await _submission(conn, "idempotency_key = :v", idempotency_key)
     if prior is not None:
@@ -3152,12 +3219,12 @@ async def submit(
         raise Forbidden(view.read_only_reason)
     if not view.editable:
         raise NotFound("No such task")
-    from zm_api import handovers, reassign  # they read this module
+    from zm_api import handovers, missing_approvals, reassign  # they read this module
 
     # one change of the case at a time, from reading what it holds until its new values are saved
     # (issue 477): a correction, a hand-over or another submission waits, or has been (issue 506)
     async with reassign.moving(ctx, view.case.id) as held:
-        return await _submit(
+        sub = await _submit(
             handovers.on(ctx, held),
             held,
             view,
@@ -3171,6 +3238,9 @@ async def submit(
             draft_version=draft_version,
             seen=seen,
         )
+        # issue 844: it may be before a stage now that waited for an approval it has since
+        await missing_approvals.after(ctx, view.case, held)
+        return sub
 
 
 async def _submit(
@@ -3198,7 +3268,7 @@ async def _submit(
         prior = await _submission(conn, "idempotency_key = :v", idempotency_key)
     if prior is not None:  # sent twice at once: the other had the lock first
         return _same_request(prior, user_id, task_id)
-    await missing_details.refuse_if_missing(ctx, view.case, view.release.workflow)  # #424
+    await missing_details.refuse_if_missing(ctx, view.case, view.release.workflow, view.hidden)
     await handovers.landed(ctx, held, view.case.id)  # issue 506: its values come before these
     await refuse_if_unsaved(ctx, view.case.id, task_id)  # issue 446
     key = view.form_key
@@ -3333,6 +3403,27 @@ async def _still_pending(conn: AsyncConnection, submission_id: UUID) -> bool:
     return status == "pending"
 
 
+async def _tell_engine(
+    ctx: ClientContext,
+    sub: Submission,
+    instance: str,
+    bosses: Mapping[str, Any],
+    *,
+    counted: bool,
+) -> None:
+    """What Operaton hears of a submission before its step is completed, on the first try and the
+    second alike (issue 739). `bosses` (`field_managers`): on the task's `instance`, before the step
+    that reads them is created. `counted`: an N-of-M step's decision, on the task itself for the
+    audit."""
+    if bosses:
+        await ctx.operaton.set_variables(instance, bosses)
+    if counted:
+        await ctx.operaton.set_task_local(
+            sub.operaton_task_id,
+            {"zm_decided_by": str(sub.submitted_by), "zm_outcome": sub.outcome},
+        )
+
+
 async def _send(
     ctx: ClientContext,
     held: AsyncConnection,
@@ -3356,26 +3447,22 @@ async def _send(
         counts=count_names(view.release.workflow),
     )
     both = one_value.shared(view.release.routing_vars, view.release.workflow)
-    shared = {k: v for k, v in values.items() if k in both}
+    more = await sub.more(ctx)
+    shared = {k: v for k, v in values.items() if k in both} | more
     if not await _still_pending(held, sub.id):
         raise handovers.HandedOn(HANDED_ON)
     if view.task.get("assignee") is not None:
         if (await ctx.operaton.get_task(task_id)).get("assignee") != me:
             raise handovers.HandedOn(HANDED_ON)
     try:
-        if bosses:  # on the task's instance, before the step that reads them is created
-            await ctx.operaton.set_variables(view.task["processInstanceId"], bosses)
         if view.task.get("assignee") is None:
             await reassign.take(ctx, view, sub.submitted_by)
             claimed = True
-        if counted:  # an N-of-M step: its decision, on the task itself for the audit
-            await ctx.operaton.set_task_local(
-                task_id, {"zm_decided_by": me, "zm_outcome": sub.outcome}
-            )
+        await _tell_engine(ctx, sub, own, bosses, counted=counted)
         nested = bool(view.release.workflow.get("subflows"))
         root = view.case.process_instance_id
         await one_value.tell_case(ctx.operaton, root, own, shared, told, nested=nested)
-        await _complete(ctx, sub, values)
+        await _complete(ctx, sub, values | await one_value.unlike(ctx.operaton, [own], more))
     except ApiError as e:
         if refused(e):
             await one_value.put_back(ctx.operaton, told)
@@ -3731,6 +3818,48 @@ async def _fail(ctx: ClientContext, sub: Submission, reason: str) -> str:
     return "failed"
 
 
+async def _give_back(ctx: ClientContext, sub: Submission, why: str) -> str:
+    """A saved submission that can't be sent as things are now (issue 739): its answers are the open
+    step's draft, and its sender is told `why`. Cancelled as for a hand-over: the first try may
+    still land, and is saved then."""
+    from zm_api import handovers, notifications  # they read this module
+
+    async with ctx.db.begin() as conn:
+        for step in await handovers.cancel(conn, [sub.operaton_task_id], only=sub.id):
+            await notifications.emit(
+                conn,
+                notifications.NOT_SENT,
+                sub.case_id,
+                f"{notifications.NOT_SENT}:{sub.id}",
+                task_id=sub.operaton_task_id,
+                task_key=step,
+                payload={"user": str(sub.submitted_by), "reason": why},
+            )
+    # not `why`, which names a person
+    _log.error("submission %s can't be sent now", sub.id, extra={"client": ctx.client.slug})
+    return "failed"
+
+
+async def _of_first_try(
+    ctx: ClientContext, sub: Submission, task_key: str
+) -> tuple[dict[str, str], bool]:
+    """`_tell_engine`'s `bosses` and `counted`, worked out again from the saved answers: 422 when
+    the person has no manager any more."""
+    async with ctx.db.connect() as conn:
+        row = (
+            await conn.execute(
+                text(
+                    "select c.flow_key, r.workflow from app.cases c, app.releases r"
+                    " where c.id = :c and r.version = :v"
+                ),
+                {"c": sub.case_id, "v": sub.release_version},
+            )
+        ).one()
+    flow = _flow(row.workflow, row.flow_key)
+    bosses = await field_managers(ctx, flow, sub.values) if flow else {}
+    return bosses, _by_several(row.workflow, task_key)
+
+
 async def _reconcile_one(ctx: ClientContext, sub: Submission) -> str:
     """Settle one stuck submission: the task's history says whether the engine took it. One whose
     step was handed on since is cancelled, its answers kept as a draft (issue 506). From the look
@@ -3755,10 +3884,13 @@ async def _settle(ctx: ClientContext, held: AsyncConnection, sub: Submission) ->
         # `completed` until the values are written, so the case's other steps wait (issue 446)
         await _set_status(ctx, sub.id, "completed")
         return await _commit_counted(ctx, sub)
-    if done in ("failed", "cancelled"):  # the case may have been told of it before the engine
+    if done in ("failed", "cancelled", "unsendable"):
+        # the case may have been told of it before the engine
         await one_value.as_saved(ctx, sub)
     if done == "failed":
         return await _fail(ctx, sub, why)
+    if done == "unsendable":
+        return await _give_back(ctx, sub, why)
     if done == "cancelled":
         async with ctx.db.begin() as conn:
             await handovers.cancel(conn, [sub.operaton_task_id], only=sub.id)
@@ -3769,8 +3901,8 @@ async def _retry(
     ctx: ClientContext, held: AsyncConnection, sub: Submission, values: Mapping[str, Any]
 ) -> tuple[str, str]:
     """Find out what became of a `pending` submission, or send it once more: `(completed | failed |
-    cancelled | retried | skipped, why it failed)`. Within `reassign.moving`, so nobody hands the
-    step on between the look at whose it is and the completion."""
+    cancelled | unsendable | retried | skipped, why it failed)`. Within `reassign.moving`, so nobody
+    hands the step on between the look at whose it is and the completion."""
     from zm_api import handovers, one_value  # they read this module
 
     task_id, me = sub.operaton_task_id, str(sub.submitted_by)
@@ -3792,7 +3924,10 @@ async def _retry(
         return "cancelled", ""
     if sub.attempts >= 1:
         return "failed", "the task is still open after a retried completion"
-    await _bump_attempts(held, sub.id)
+    try:  # before the step is taken: nothing to undo
+        bosses, counted = await _of_first_try(ctx, sub, task["taskDefinitionKey"])
+    except UnprocessableContent as e:
+        return "unsendable", e.detail
     try:
         if holder is None:
             try:
@@ -3802,9 +3937,12 @@ async def _retry(
                     return "cancelled", ""
                 raise
         (_, root), shared = await one_value.of_submission(ctx, sub, values)
-        own = task["processInstanceId"]
+        own, more = task["processInstanceId"], await sub.more(ctx)
+        await _tell_engine(ctx, sub, own, bosses, counted=counted)
         await one_value.tell_case(ctx.operaton, root, own, shared, one_value.Told(), nested=True)
-        await _complete(ctx, sub, values)
+        more = await one_value.unlike(ctx.operaton, [own], more)
+        await _bump_attempts(held, sub.id)  # only now: all before it can be told again
+        await _complete(ctx, sub, {**values, **more})
     except ApiError as e:
         if not refused(e):
             return "retried", ""  # no clear answer again: the next pass reads the task's history

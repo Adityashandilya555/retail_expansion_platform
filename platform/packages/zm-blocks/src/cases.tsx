@@ -158,6 +158,10 @@ export function holderText(h: Holder): string {
   return h.group ? `${h.group} (not taken)` : "Not taken";
 }
 
+/** Who has a step of the team, or may take it. */
+export const heldBy = (t: { assignee_name?: string | null; offered_to?: string[] }) =>
+  t.assignee_name ?? (t.offered_to?.length ? `${t.offered_to.join(" or ")} (not taken)` : "Unassigned");
+
 /** A field as the flow lists it: its type, options and unit, which every viewer gets (issue 346); the start
  * form itself only comes to those who may start the flow. */
 function listedField(flow: Flow | undefined, key: string): FieldSchema | undefined {

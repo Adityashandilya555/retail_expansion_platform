@@ -231,7 +231,7 @@ def world(rows: dict[str, Client], monkeypatch: pytest.MonkeyPatch) -> World:
         operatons.append(OperatonClient(base_url, auth=auth, client=client, transport=transport))
         return operatons[-1]
 
-    monkeypatch.setattr(context, "create_async_engine", create_async_engine)
+    monkeypatch.setattr(context.db_tls, "engine", create_async_engine)
     monkeypatch.setattr(context, "OperatonClient", operaton_client)
 
     async def lookup(slug: str) -> Client | None:

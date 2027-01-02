@@ -185,6 +185,9 @@ class OpenTaskOut(_Model):
     """The item the task is for inside a for-each block (a store, a vendor); null outside one."""
     can_escalate: bool = False
     """The user may escalate it by hand (issue 248): `POST /app/tasks/{id}/escalate`."""
+    kind: Literal["step", "missing_details", "missing_approval"] = "step"
+    """`missing_details`: not a step but a request with its own page,
+    `/app/missing-details/{id}` (issue 718). `missing_approval` (issue 844) opens as a task."""
 
 
 class OpenStepOut(_Model):
@@ -205,7 +208,7 @@ class OpenStepOut(_Model):
     """The deadline is a date field the user may not see."""
 
 
-class WaitingStepOut(_Model):
+class UnopenedStepOut(_Model):
     """A step of an open stage that hasn't opened yet: it waits for its own triggers (issue 549)."""
 
     name: str
@@ -260,8 +263,10 @@ class EventOut(_Model):
             "reopen",
             "step",
             "keep",
+            "ask",
             "filled",
             "waived",
+            "refused",
             "later_steps",
             "handover",
             "by_rule",
@@ -269,8 +274,9 @@ class EventOut(_Model):
         | None
     ) = None
     """`repaired`: what was done; `stage` is its target. `settled` (issue 367): the owner's choice
-    on a move with changed decisions, `keep` or `reopen` (of `stage`). `details` (issue 424):
-    missing details `filled` in or `waived` (with its `reason`), `label` their fields.
+    on a move with changed decisions, `keep`, `reopen` (of `stage`) or `ask` for the approvals it
+    lacks (issue 844). `details` (issue 424): missing details `filled` in or `waived` (with its
+    `reason`), `label` their fields; or a missing approval `refused` or `waived`, `label` its name.
     `reassigned` (issue 499): `later_steps`, its person field changed too. `escalated`: `handover`
     when the SLA, or a person by hand (issue 506), gave the step to `to_name` alone. `priority`:
     `by_rule` when someone gave the case back to its flow's rule."""
@@ -384,7 +390,7 @@ class CaseDetail(CaseRow):
     open_steps: list[OpenStepOut] = []
     """Every open step of the case, oldest first, with who holds it and its deadline: for anyone
     who may see the case, under the same field rule as `holders`."""
-    waiting_steps: list[WaitingStepOut] = []
+    waiting_steps: list[UnopenedStepOut] = []
     """The steps of its open stages that wait for their own triggers, in flow order, with what each
     still waits for: for anyone who may see the case, as `stages`' triggers are."""
     history: list[DecisionOut]

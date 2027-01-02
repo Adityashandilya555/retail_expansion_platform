@@ -21,6 +21,10 @@ A step whose submission the engine refused through no fault of its sender (issue
 `refused`) is listed while it is open and nobody has sent it again. There is nothing to retry: once
 the cause is mended, the person sends it again.
 
+A case that waited for one it opened, and which the engine refuses to continue now that one has
+ended, is listed after `tasks.STUCK_AFTER` tries (issue 724, kind `unheard`). The worker keeps
+trying, so it leaves the list by itself once the cause is mended.
+
 The worker tells the client's admins of what is listed, by bell and mail (`announce`, issue 756).
 """
 
@@ -38,6 +42,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, PrivateAttr
 from sqlalchemy import text
 
 from zm_api import (
+    approval_requests,
     connections,
     handovers,
     hooks,
@@ -91,13 +96,14 @@ class AttentionItem(BaseModel):
     model_config = ConfigDict(use_attribute_docstrings=True)
 
     id: str
-    kind: Literal["incident", "unsaved", "waiting", "refused"] = "incident"
+    kind: Literal["incident", "unsaved", "waiting", "refused", "unheard"] = "incident"
     """`unsaved` (issue 446): the engine took the step but its details weren't saved; `id` is the
     submission's. Retry saves them again. `waiting` (issue 546): the stage's trigger, or the
     `step`'s own (issue 548), can't be met any more and someone has to start it; `id` is the process
     instance that waits, `start` the stage or step. `refused` (issue 756): someone sent the step and
     the engine refused it, not for their answers; `id` is the submission's. No Retry: they send it
-    again once the cause is mended."""
+    again once the cause is mended. `unheard` (issue 724): the case the step opened has ended, but
+    the engine can't go on with this one; no Retry, as it is tried again all the time."""
     case_code: str
     flow: str | None
     """Null when the process has no case recorded (its start failed half-way): the owner's only."""
@@ -208,6 +214,49 @@ async def refused_items(ctx: ClientContext, *, engine_messages: bool) -> list[At
             )
         )
         out[-1]._at = r.task_def_key
+    return out
+
+
+UNHEARD = (
+    "The case this step opened has ended, but the system couldn't go on with this one. It keeps"
+    " trying; the platform team can see why it fails."
+)
+
+
+async def unheard_items(ctx: ClientContext, *, engine_messages: bool) -> list[AttentionItem]:
+    """The cases that waited for another one and can't go on (issue 724): why, for the owner."""
+    async with ctx.db.connect() as conn:
+        found = (
+            await conn.execute(
+                text(
+                    "select l.id, l.step, l.last_error, l.failing_since, c.code, c.flow_key,"
+                    " c.release_version from app.case_links l"
+                    " join app.cases c on c.id = l.parent_case_id"
+                    " where l.wait and l.notified_at is null"
+                    " and l.failures >= :n and c.archived_at is null order by l.failing_since"
+                ),
+                {"n": tasks.STUCK_AFTER},
+            )
+        ).all()
+        if not found:
+            return []
+        workflows = await tasks._workflows(conn, {r.release_version for r in found})
+    out = []
+    for r in found:
+        stage, step = where(workflows.get(r.release_version, {}), r.flow_key, "", r.step)
+        out.append(
+            AttentionItem(
+                id=str(r.id),
+                kind="unheard",
+                case_code=r.code,
+                flow=r.flow_key,
+                stage=stage,
+                step=step,
+                since=r.failing_since,
+                message=r.last_error if engine_messages else UNHEARD,
+            )
+        )
+        out[-1]._at = r.step
     return out
 
 
@@ -429,6 +478,7 @@ async def items(ctx: ClientContext, *, engine_messages: bool) -> list[AttentionI
     """Every case held up by a failure, or by a trigger that failed, the longest wait first."""
     unsaved = await unsaved_items(ctx, engine_messages=engine_messages)
     unsaved += await refused_items(ctx, engine_messages=engine_messages)
+    unsaved += await unheard_items(ctx, engine_messages=engine_messages)
     unsaved += [*await waiting_items(ctx), *await waiting_step_items(ctx)]
     found = await ctx.operaton.root_incidents()
     if not found:
@@ -491,7 +541,7 @@ async def announce(ctx: ClientContext) -> Counter[str]:
     longest-waiting case, for the client admins' bell and mail. A cause is one step (or stage) of
     one flow, stuck in one way, however many cases it holds up; fixed and stuck again the same day,
     it is told the next. Counts `case_stuck`."""
-    counts: Counter[str] = Counter()
+    counts = await approval_requests.announce(ctx)  # issue 844
     causes: dict[tuple[str, ...], list[AttentionItem]] = {}
     listed = await items(ctx, engine_messages=False)
     for i in listed:

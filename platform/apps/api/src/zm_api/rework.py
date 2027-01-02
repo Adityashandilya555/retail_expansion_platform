@@ -163,10 +163,12 @@ def kept(
     ran: Iterable[Mapping[str, Any]],
     live: Iterable[str],
     values: Mapping[str, Any],
+    apart: Mapping[str, bool],
 ) -> list[str]:
     """Those of `steps` whose approval stands (`if_reopened: keep`): it was given in full, on what
     the step sent last, or an earlier repair let it stand for that (`kept_flag`).
-    `ran`: the user tasks of the stage's process so far, oldest first."""
+    `ran`: the user tasks of the stage's process so far, oldest first. `apart`: the steps an
+    approval was asked for after they were done (issue 844), and whether they have it now."""
     ended = {
         str(a["activityId"]): n
         for n, a in enumerate(ran)
@@ -177,9 +179,13 @@ def kept(
         approval = t.get("approval") or {}
         if approval.get("if_reopened") != "keep" or t["id"] not in ended:
             continue
+        if not apart.get(t["id"], True):
+            continue
         ids = approvals.step_ids(t)
         last = max((x for x in ids if x in ended), key=ended.__getitem__, default=None)
-        if (
+        if last is None and t["id"] in apart and not at & {t["id"], *ids}:
+            out.append(t["id"])  # all of it was asked for, and given, after the step
+        elif (
             last is not None
             and not at & {t["id"], *ids}
             and (ended[last] > ended[t["id"]] or values.get(kept_flag(t["id"])) == "kept")

@@ -90,6 +90,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/app/admin/attention/missing-approvals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Attention
+         * @description Missing approvals a client admin has to do something about.
+         */
+        get: operations["get_attention_app_admin_attention_missing_approvals_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/app/admin/attention/missing-details": {
         parameters: {
             query?: never;
@@ -791,6 +811,66 @@ export interface paths {
         patch: operations["update_row_app_admin_lists__key__rows__row_id__patch"];
         trace?: never;
     };
+    "/app/admin/missing-approvals/ask": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Ask
+         * @description Ask for these approvals: of whoever the release names, or of `to`. One answer per site.
+         */
+        post: operations["post_ask_app_admin_missing_approvals_ask_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/admin/missing-approvals/choices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Choices
+         * @description Whom these requests can be asked of, and why not the others.
+         */
+        post: operations["post_choices_app_admin_missing_approvals_choices_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/admin/missing-approvals/waive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Waive
+         * @description Let these sites go on without the approval, with a reason. One answer per site.
+         */
+        post: operations["post_waive_app_admin_missing_approvals_waive_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/app/admin/people-settings": {
         parameters: {
             query?: never;
@@ -1456,6 +1536,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/app/cases/{code}/missing-approvals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Case Approvals
+         * @description The approvals the case misses since it moved to a newer release: whom each is asked of, and
+         *     where the case waits for it; and those waived, with why. 404 as the case.
+         */
+        get: operations["get_case_approvals_app_cases__code__missing_approvals_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/app/cases/{code}/priority": {
         parameters: {
             query?: never;
@@ -1900,6 +2001,48 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/app/missing-approvals/waiting": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Waiting
+         * @description The steps that are next for you, in cases that wait for a missing approval. They can't be
+         *     opened yet.
+         */
+        get: operations["get_waiting_app_missing_approvals_waiting_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/missing-approvals/{request}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Missing Approval
+         * @description A missing approval asked of you (or any, for a client admin): why, and each entry with its
+         *     answers. 404 otherwise. It is decided as a task, by the id `missing:<request>`.
+         */
+        get: operations["get_missing_approval_app_missing_approvals__request__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/app/missing-details/{md_id}": {
         parameters: {
             query?: never;
@@ -2146,7 +2289,8 @@ export interface paths {
         put?: never;
         /**
          * Reassign Task
-         * @description Hand an open step to someone else, or back to its group (`to_group`): it leaves the
+         * @description Hand an open step to someone else, to several people of whom the first to take it has it
+         *     (`user_ids`), or back to its group (`to_group`): it leaves the
          *     current person's inbox and the case's activity records who did it and why. Only this step
          *     moves, and the steps in `task_ids`; `later_steps` also changes the person field it comes from.
          *     Someone who couldn't do it is 422; access as for the candidates. Each step is checked on its
@@ -4151,6 +4295,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/owner/clients/{client_id}/publish/missing-approvals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Publish Asks
+         * @description What moving the running sites to the draft would ask of whom (issue 844), for the question
+         *     before Publish: `PublishIn.changed` takes the answers.
+         */
+        get: operations["publish_asks_owner_clients__client_id__publish_missing_approvals_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/owner/clients/{client_id}/rehearsal/cast": {
         parameters: {
             query?: never;
@@ -4850,6 +5015,26 @@ export interface components {
             pages: components["schemas"]["Page"][];
             release: components["schemas"]["UiRelease"];
         };
+        /** ApprovalAnsweredOut */
+        ApprovalAnsweredOut: {
+            /** Case Code */
+            case_code: string | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Problem
+             * @description Why nothing changed for this site; null: it is done.
+             */
+            problem: string | null;
+        };
+        /** ApprovalIdsIn */
+        ApprovalIdsIn: {
+            /** Ids */
+            ids: string[];
+        };
         /** ApprovalLinkOut */
         ApprovalLinkOut: {
             /** At */
@@ -4892,10 +5077,86 @@ export interface components {
             /** Send Back Targets */
             send_back_targets: components["schemas"]["SendBackTargetOut"][];
         };
+        /** ApprovalSaidOut */
+        ApprovalSaidOut: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /** By Name */
+            by_name: string | null;
+            /** Status */
+            status: string;
+            /** Text */
+            text: string;
+        };
         /** ApproveIn */
         ApproveIn: {
             /** Note */
             note?: string | null;
+        };
+        /** ApproverChoicesOut */
+        ApproverChoicesOut: {
+            /** Groups */
+            groups: components["schemas"]["ApproverGroupOut"][];
+            /** People */
+            people: components["schemas"]["ApproverOut"][];
+        };
+        /**
+         * ApproverGroupOut
+         * @description A level or a role someone who may decide holds.
+         */
+        ApproverGroupOut: {
+            /** Department */
+            department?: string | null;
+            /** Label */
+            label: string;
+            /** Level */
+            level?: number | null;
+            /**
+             * People
+             * @description How many of its people may decide for every site chosen.
+             */
+            people: number;
+            /** Role */
+            role?: string | null;
+        };
+        /**
+         * ApproverIn
+         * @description One level of a department, a role, or a person.
+         */
+        ApproverIn: {
+            /** Department */
+            department?: string | null;
+            /** Level */
+            level?: number | null;
+            /**
+             * Region
+             * @description Only the department's people of this region.
+             */
+            region?: string | null;
+            /** Role */
+            role?: string | null;
+            /** User */
+            user?: string | null;
+        };
+        /** ApproverOut */
+        ApproverOut: {
+            /** Email */
+            email: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
+            /**
+             * Why Not
+             * @description Why they can't be asked; null: they can.
+             */
+            why_not: string | null;
         };
         /** ArchiveIn */
         ArchiveIn: {
@@ -4960,6 +5221,13 @@ export interface components {
             by_name: string | null;
             /** Reason */
             reason: string | null;
+        };
+        /** AskApprovalsIn */
+        AskApprovalsIn: {
+            /** Ids */
+            ids: string[];
+            /** @description Null: whoever the release asks. */
+            to?: components["schemas"]["ApproverIn"] | null;
         };
         /** AskEmpty */
         AskEmpty: {
@@ -5063,11 +5331,12 @@ export interface components {
              *     `step`'s own (issue 548), can't be met any more and someone has to start it; `id` is the process
              *     instance that waits, `start` the stage or step. `refused` (issue 756): someone sent the step and
              *     the engine refused it, not for their answers; `id` is the submission's. No Retry: they send it
-             *     again once the cause is mended.
+             *     again once the cause is mended. `unheard` (issue 724): the case the step opened has ended, but
+             *     the engine can't go on with this one; no Retry, as it is tried again all the time.
              * @default incident
              * @enum {string}
              */
-            kind: "incident" | "unsaved" | "waiting" | "refused";
+            kind: "incident" | "unsaved" | "waiting" | "refused" | "unheard";
             /**
              * Message
              * @description Why. Null for a client admin when the reason is the engine's own, which can carry
@@ -5380,6 +5649,14 @@ export interface components {
         /** CandidatesOut */
         CandidatesOut: {
             /**
+             * Away
+             * @description Whoever of `people` is away today, and their last day.
+             * @default {}
+             */
+            away: {
+                [key: string]: string;
+            };
+            /**
              * Department
              * @description Whose active members may be picked, by name: a department, or each department and role
              *     the field lists ("Design or CFO"); null when anyone active may, or by region alone. With
@@ -5398,10 +5675,22 @@ export interface components {
              */
             holder_name: string | null;
             /**
+             * Holding
+             * @description True: I may give it away only because I hold it, so no other step moves with it.
+             * @default false
+             */
+            holding: boolean;
+            /**
              * Moves Field
              * @description True: I may also change who gets the later steps from its person field (`later_steps`).
              */
             moves_field: boolean;
+            /**
+             * Offered To
+             * @description The names of the several people it was given to, while nobody has taken it.
+             * @default []
+             */
+            offered_to: string[];
             /**
              * People
              * @description By name.
@@ -5419,6 +5708,46 @@ export interface components {
              *     it: people limited to the case's region are left out until it is filled.
              */
             waits_for?: string | null;
+        };
+        /**
+         * CaseApprovalOut
+         * @description A missing approval as the case's page and the steps before a stage that waits show it.
+         */
+        CaseApprovalOut: {
+            /** Asked */
+            asked: string[];
+            /**
+             * By Name
+             * @description Who refused or waived it, and why.
+             */
+            by_name: string | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
+            /**
+             * Since
+             * Format: date-time
+             * @description When it was last asked, refused or waived.
+             */
+            since: string;
+            /**
+             * Status
+             * @description As `MissingApprovalOut.status`.
+             */
+            status: string;
+            /** Text */
+            text: string;
+            /**
+             * Waiting
+             * @description Where the case stands and waits for it now: a stage's name, or "Finish".
+             */
+            waiting: string[];
+            /** Waits Before */
+            waits_before: components["schemas"]["StageWaitsOut"][];
         };
         /** CaseCodeOut */
         CaseCodeOut: {
@@ -5637,7 +5966,7 @@ export interface components {
              *     still waits for: for anyone who may see the case, as `stages`' triggers are.
              * @default []
              */
-            waiting_steps: components["schemas"]["WaitingStepOut"][];
+            waiting_steps: components["schemas"]["UnopenedStepOut"][];
             /**
              * Withdraw Reason Required
              * @default false
@@ -5834,11 +6163,11 @@ export interface components {
         ChangeIn: {
             /**
              * Changed
-             * @description A group not named: `leave`.
+             * @description A group not named: `ask` for an approval its sites missed, else `leave`.
              * @default {}
              */
             changed: {
-                [key: string]: "leave" | "keep" | "reopen";
+                [key: string]: "leave" | "ask" | "keep" | "reopen";
             };
             /** Codes */
             codes?: string[] | null;
@@ -5848,7 +6177,7 @@ export interface components {
              * @default {}
              */
             sites: {
-                [key: string]: "leave" | "keep" | "reopen";
+                [key: string]: "leave" | "ask" | "keep" | "reopen";
             };
         };
         /** ChangeOut */
@@ -5905,7 +6234,7 @@ export interface components {
              * @default {}
              */
             changed: {
-                [key: string]: "leave" | "keep" | "reopen";
+                [key: string]: "leave" | "ask" | "keep" | "reopen";
             };
             /** Codes */
             codes?: string[] | null;
@@ -5914,7 +6243,7 @@ export interface components {
              * @default {}
              */
             sites: {
-                [key: string]: ("leave" | "keep" | "reopen") | "rule";
+                [key: string]: ("leave" | "ask" | "keep" | "reopen") | "rule";
             };
         };
         /** ChangeRequestIn */
@@ -6852,7 +7181,7 @@ export interface components {
             /** Name */
             name: string;
             /** Uploaded By Name */
-            uploaded_by_name: string;
+            uploaded_by_name: string | null;
         };
         /** DraftOut */
         DraftOut: {
@@ -7083,7 +7412,7 @@ export interface components {
              * Choice
              * @enum {string}
              */
-            choice: "leave" | "keep" | "reopen";
+            choice: "leave" | "ask" | "keep" | "reopen";
         };
         /** EscalateIn */
         EscalateIn: {
@@ -7153,13 +7482,14 @@ export interface components {
             /**
              * Action
              * @description `repaired`: what was done; `stage` is its target. `settled` (issue 367): the owner's choice
-             *     on a move with changed decisions, `keep` or `reopen` (of `stage`). `details` (issue 424):
-             *     missing details `filled` in or `waived` (with its `reason`), `label` their fields.
+             *     on a move with changed decisions, `keep`, `reopen` (of `stage`) or `ask` for the approvals it
+             *     lacks (issue 844). `details` (issue 424): missing details `filled` in or `waived` (with its
+             *     `reason`), `label` their fields; or a missing approval `refused` or `waived`, `label` its name.
              *     `reassigned` (issue 499): `later_steps`, its person field changed too. `escalated`: `handover`
              *     when the SLA, or a person by hand (issue 506), gave the step to `to_name` alone. `priority`:
              *     `by_rule` when someone gave the case back to its flow's rule.
              */
-            action?: ("move" | "skip" | "reopen" | "step" | "keep" | "filled" | "waived" | "later_steps" | "handover" | "by_rule") | null;
+            action?: ("move" | "skip" | "reopen" | "step" | "keep" | "ask" | "filled" | "waived" | "refused" | "later_steps" | "handover" | "by_rule") | null;
             /**
              * At
              * Format: date-time
@@ -7607,6 +7937,12 @@ export interface components {
          */
         GroupOut: {
             /**
+             * Can Ask
+             * @description An approval its sites missed, which can be asked for once they moved (issue 844).
+             * @default false
+             */
+            can_ask: boolean;
+            /**
              * Can Reopen
              * @description Some site of it can have its stage redone.
              */
@@ -7615,7 +7951,13 @@ export interface components {
              * Choice
              * @enum {string}
              */
-            choice: "leave" | "keep" | "reopen";
+            choice: "leave" | "ask" | "keep" | "reopen";
+            /**
+             * Imported
+             * @description Its sites did the step before they were imported.
+             * @default false
+             */
+            imported: boolean;
             /** Key */
             key: string;
             /**
@@ -8592,6 +8934,139 @@ export interface components {
              */
             to_version: number | null;
         };
+        /**
+         * MissedOut
+         * @description One time the step was done without the approval.
+         */
+        MissedOut: {
+            /** At */
+            at: string | null;
+            /** By Name */
+            by_name: string | null;
+            /**
+             * Label
+             * @description The item it was done for; null: the step is done once.
+             */
+            label: string | null;
+            /**
+             * Need
+             * @description How many approvals it still lacks.
+             */
+            need: number;
+            /**
+             * Values
+             * @description Its answers, read-only, by field; those the reader may see.
+             */
+            values: {
+                [key: string]: unknown;
+            };
+        };
+        /** MissingApprovalAttention */
+        MissingApprovalAttention: {
+            /**
+             * Cause
+             * @description `nobody`: no active person may decide it; `late`: open more than five working days; `stuck`:
+             *     the case waits for it, and what it lacks can't be read.
+             * @enum {string}
+             */
+            cause: "to_choose" | "refused" | "nobody" | "late" | "stuck";
+            /**
+             * Now
+             * @description The stages the case is in, by name; empty: it only waits.
+             */
+            now: string[];
+            request: components["schemas"]["MissingApprovalOut"];
+            /** Working Days */
+            working_days: number;
+        };
+        /** MissingApprovalOut */
+        MissingApprovalOut: {
+            /**
+             * Asked
+             * @description Whom it is asked of, in words; those the release names while nobody was chosen.
+             */
+            asked: string[];
+            /** Business Code */
+            business_code?: string | null;
+            /** Case Code */
+            case_code: string;
+            /**
+             * Chosen
+             * @description A client admin chose them, instead of those the release names.
+             */
+            chosen: boolean;
+            /** Entries */
+            entries: components["schemas"]["MissedOut"][];
+            /** Flow */
+            flow: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Labels */
+            labels: {
+                [key: string]: string;
+            };
+            /**
+             * Log
+             * @description What was said and done about it, oldest first.
+             */
+            log: components["schemas"]["ApprovalSaidOut"][];
+            /**
+             * Name
+             * @description The step and who approves it, e.g. "Agreement check: Legal L3 approval".
+             */
+            name: string;
+            /**
+             * Owed
+             * @description The details of the step that are missing too, and of whom they are asked: it can be refused
+             *     meanwhile, not approved. Null: none, or not read (a list).
+             */
+            owed?: string | null;
+            /**
+             * Release Version
+             * @description The release that asks for it.
+             */
+            release_version: number;
+            /**
+             * Since
+             * Format: date-time
+             */
+            since: string;
+            /** Stage */
+            stage: string;
+            /**
+             * Status
+             * @description `to_choose`, `open`, `refused`, `paused` (the flow comes to the step again and asks) and
+             *     `watching` (whether it is needed can't be told yet); closed: `approved`, `waived`,
+             *     `not_needed`.
+             */
+            status: string;
+            /**
+             * Step
+             * @description The approval's step id: what a release added once is one of these for every site.
+             */
+            step: string;
+            /** Types */
+            types: {
+                [key: string]: string;
+            };
+            /** Units */
+            units: {
+                [key: string]: string;
+            };
+            /**
+             * Waits Before
+             * @description The stages the site can't start without it; it can't end without it either.
+             */
+            waits_before: string[];
+            /**
+             * Why
+             * @description Why the site lacks it.
+             */
+            why: string;
+        };
         /** MissingDetailsAttention */
         MissingDetailsAttention: {
             request: components["schemas"]["MissingDetailsOut"];
@@ -8717,7 +9192,7 @@ export interface components {
              * @default {}
              */
             settle: {
-                [key: string]: "keep" | "reopen";
+                [key: string]: "ask" | "keep" | "reopen";
             };
         };
         /** MoveOut */
@@ -9037,6 +9512,14 @@ export interface components {
              * @description The item the task is for inside a for-each block (a store, a vendor); null outside one.
              */
             item?: string | null;
+            /**
+             * Kind
+             * @description `missing_details`: not a step but a request with its own page,
+             *     `/app/missing-details/{id}` (issue 718). `missing_approval` (issue 844) opens as a task.
+             * @default step
+             * @enum {string}
+             */
+            kind: "step" | "missing_details" | "missing_approval";
             /** Name */
             name: string;
             /** Stage */
@@ -9664,8 +10147,63 @@ export interface components {
             /** Total */
             total: number;
         };
+        /**
+         * PublishAskOut
+         * @description An approval the draft adds to a step that running sites have already done.
+         */
+        PublishAskOut: {
+            /**
+             * Approval
+             * @description e.g. "Agreement check: Legal L3 approval".
+             */
+            approval: string;
+            /**
+             * Choice
+             * @description What Publish does when it is told nothing.
+             * @enum {string}
+             */
+            choice: "leave" | "ask" | "keep" | "reopen";
+            /**
+             * Imported
+             * @description They did it before they were imported.
+             */
+            imported: boolean;
+            /**
+             * Key
+             * @description What `PublishIn.changed` names it by.
+             */
+            key: string;
+            /**
+             * Sites
+             * @description The codes of the running sites past the step.
+             */
+            sites: string[];
+            /** Step */
+            step: string;
+        };
+        /** PublishAsksOut */
+        PublishAsksOut: {
+            /** Asks */
+            asks: components["schemas"]["PublishAskOut"][];
+            /** Draft Sha256 */
+            draft_sha256: string;
+        };
         /** PublishIn */
         PublishIn: {
+            /**
+             * Changed
+             * @description With `move_running`: what to do with the sites that missed an approval this release adds
+             *     (issue 844), by the `key` `GET …/publish/missing-approvals` gave it. One not named: `ask`, or
+             *     `keep` for sites that did the step before they were imported.
+             */
+            changed?: {
+                [key: string]: "leave" | "ask" | "keep" | "reopen";
+            } | null;
+            /**
+             * Draft Sha256
+             * @description The draft those answers were given for: 409 when it has changed since.
+             */
+            draft_sha256?: string | null;
             /**
              * Move Running
              * @description Issue 333: move running sites of older releases to this release once it is live (the
@@ -9755,12 +10293,18 @@ export interface components {
              * @description Who takes the step: someone who could do it. Leave out with `to_group`.
              */
             user_id?: string | null;
+            /**
+             * User Ids
+             * @description Instead of `user_id`: several people who could do it, only they may take it, and the first
+             *     to take it has it (issue 712). One alone is as `user_id`.
+             */
+            user_ids?: string[] | null;
         };
         /** ReassignOut */
         ReassignOut: {
             /**
              * Assignee
-             * @description Null: it went back to its group.
+             * @description Null: it went back to its group, or to several people (`offered_to`).
              */
             assignee: string | null;
             /** Assignee Name */
@@ -9775,6 +10319,12 @@ export interface components {
              * @description Steps of other cases that failed after this one had moved, and why.
              */
             not_moved: components["schemas"]["NotMovedOut"][];
+            /**
+             * Offered To
+             * @description The names of the several people who may take it now.
+             * @default []
+             */
+            offered_to: string[];
             /** Task Id */
             task_id: string;
         };
@@ -10461,11 +11011,11 @@ export interface components {
             at: string;
             /**
              * By
-             * Format: uuid
+             * @description Null, as every name here, when I may not know who has the step (issue 712).
              */
-            by: string;
+            by: string | null;
             /** By Name */
-            by_name: string;
+            by_name: string | null;
         };
         /** SearchOut */
         SearchOut: {
@@ -10603,7 +11153,7 @@ export interface components {
              * Choice
              * @enum {string}
              */
-            choice: "keep" | "reopen";
+            choice: "ask" | "keep" | "reopen";
             /**
              * Outcome
              * @description `reopen`: "Reopened", or why not, once the worker reopened it (its next pass after the
@@ -10672,7 +11222,7 @@ export interface components {
              * Choice
              * @description The choice it follows, when it has changed decisions.
              */
-            choice?: ("leave" | "keep" | "reopen") | null;
+            choice?: ("leave" | "ask" | "keep" | "reopen") | null;
             /** Code */
             code: string;
             /** Flow */
@@ -10698,12 +11248,12 @@ export interface components {
              * Outcome
              * @enum {string}
              */
-            outcome: "moves" | "moves_keeping" | "moves_reopening" | "stays" | "later" | "fix" | "finishes";
+            outcome: "moves" | "moves_asking" | "moves_keeping" | "moves_reopening" | "stays" | "later" | "fix" | "finishes";
             /**
              * Own
              * @description The owner's choice for it alone.
              */
-            own?: ("leave" | "keep" | "reopen") | null;
+            own?: ("leave" | "ask" | "keep" | "reopen") | null;
             /**
              * Problems
              * @default []
@@ -10835,6 +11385,21 @@ export interface components {
              * @enum {string}
              */
             is: "completed" | "rejected" | "skipped";
+            /** Stage */
+            stage: string;
+        };
+        /**
+         * StageWaitsOut
+         * @description A stage that can't start without the approval.
+         */
+        StageWaitsOut: {
+            /**
+             * After
+             * @description The stages that lead to it: whoever works there is told before they send.
+             */
+            after: string[];
+            /** Name */
+            name: string;
             /** Stage */
             stage: string;
         };
@@ -11299,6 +11864,12 @@ export interface components {
              * @description Operaton's form key, `zm:<task id>`.
              */
             form_key: string | null;
+            /**
+             * Held
+             * @description Someone has it whom I may not know (issue 712): no `assignee` then.
+             * @default false
+             */
+            held: boolean;
             /** Id */
             id: string;
             /**
@@ -11309,11 +11880,12 @@ export interface components {
             /**
              * Kind
              * @description `missing_details` (issue 424): a request for details a release requires of a moved case; `id`
-             *     is the request's (`GET /app/missing-details/{id}`), not a task's.
+             *     is the request's (`GET /app/missing-details/{id}`), not a task's. `missing_approval` (issue
+             *     844): an approval the case's step was done without; opened and sent as a task, by its `id`.
              * @default step
              * @enum {string}
              */
-            kind: "step" | "missing_details";
+            kind: "step" | "missing_details" | "missing_approval";
             /** Name */
             name: string;
             /**
@@ -11395,6 +11967,12 @@ export interface components {
              * @description Operaton's form key, `zm:<task id>`.
              */
             form_key: string | null;
+            /**
+             * Held
+             * @description Someone has it whom I may not know (issue 712): no `assignee` then.
+             * @default false
+             */
+            held: boolean;
             /** Id */
             id: string;
             /**
@@ -11405,13 +11983,20 @@ export interface components {
             /**
              * Kind
              * @description `missing_details` (issue 424): a request for details a release requires of a moved case; `id`
-             *     is the request's (`GET /app/missing-details/{id}`), not a task's.
+             *     is the request's (`GET /app/missing-details/{id}`), not a task's. `missing_approval` (issue
+             *     844): an approval the case's step was done without; opened and sent as a task, by its `id`.
              * @default step
              * @enum {string}
              */
-            kind: "step" | "missing_details";
+            kind: "step" | "missing_details" | "missing_approval";
             /** Name */
             name: string;
+            /**
+             * Offered To
+             * @description Nobody holds it: the names of the several people it was given to (issue 712).
+             * @default []
+             */
+            offered_to: string[];
             /**
              * On Hold
              * @description Its case is on hold: the step can't be submitted until it resumes.
@@ -11748,6 +12333,31 @@ export interface components {
              */
             rule: string;
         };
+        /**
+         * UnopenedStepOut
+         * @description A step of an open stage that hasn't opened yet: it waits for its own triggers (issue 549).
+         */
+        UnopenedStepOut: {
+            /**
+             * Department
+             * @description Its department's name.
+             */
+            department: string;
+            /** Name */
+            name: string;
+            /**
+             * Own Department
+             * @description The user belongs to that department.
+             */
+            own_department: boolean;
+            /** Stage */
+            stage: string;
+            /**
+             * Triggers
+             * @description What it still waits for; what is met already is left out.
+             */
+            triggers: components["schemas"]["TriggerOut"][];
+        };
         /** UnreachableCause */
         UnreachableCause: {
             /**
@@ -12047,28 +12657,47 @@ export interface components {
         };
         /**
          * WaitingStepOut
-         * @description A step of an open stage that hasn't opened yet: it waits for its own triggers (issue 549).
+         * @description A step that is next for the reader and hasn't opened: its case waits for an approval.
          */
         WaitingStepOut: {
             /**
-             * Department
-             * @description Its department's name.
+             * Asked
+             * @description Whom they are asked of; empty: a client admin is to say.
              */
-            department: string;
-            /** Name */
-            name: string;
+            asked: string[];
+            /** Business Code */
+            business_code?: string | null;
+            /** Case Code */
+            case_code: string;
+            /** Flow */
+            flow: string;
             /**
-             * Own Department
-             * @description The user belongs to that department.
+             * Needs
+             * @description The approvals it waits for.
              */
-            own_department: boolean;
+            needs: string[];
+            /**
+             * Since
+             * Format: date-time
+             */
+            since: string;
             /** Stage */
             stage: string;
             /**
-             * Triggers
-             * @description What it still waits for; what is met already is left out.
+             * Step
+             * @description The names of the stage that waits and of its first step that would be the reader's.
              */
-            triggers: components["schemas"]["TriggerOut"][];
+            step: string;
+        };
+        /** WaiveApprovalsIn */
+        WaiveApprovalsIn: {
+            /** Ids */
+            ids: string[];
+            /**
+             * Reason
+             * @description Shown on the case.
+             */
+            reason: string;
         };
         /** WaiveIn */
         WaiveIn: {
@@ -12315,6 +12944,35 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AttentionItem"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_attention_app_admin_attention_missing_approvals_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MissingApprovalAttention"][];
                 };
             };
             /** @description Problem details (RFC 9457) */
@@ -13524,6 +14182,105 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RowOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    post_ask_app_admin_missing_approvals_ask_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AskApprovalsIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApprovalAnsweredOut"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    post_choices_app_admin_missing_approvals_choices_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApprovalIdsIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApproverChoicesOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    post_waive_app_admin_missing_approvals_waive_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WaiveApprovalsIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApprovalAnsweredOut"][];
                 };
             };
             /** @description Problem details (RFC 9457) */
@@ -14764,6 +15521,37 @@ export interface operations {
             };
         };
     };
+    get_case_approvals_app_cases__code__missing_approvals_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                code: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaseApprovalOut"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     post_priority_app_cases__code__priority_post: {
         parameters: {
             query?: never;
@@ -15423,6 +16211,66 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Preferences"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_waiting_app_missing_approvals_waiting_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WaitingStepOut"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_missing_approval_app_missing_approvals__request__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                request: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MissingApprovalOut"];
                 };
             };
             /** @description Problem details (RFC 9457) */
@@ -19252,6 +20100,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PublishOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    publish_asks_owner_clients__client_id__publish_missing_approvals_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublishAsksOut"];
                 };
             };
             /** @description Problem details (RFC 9457) */

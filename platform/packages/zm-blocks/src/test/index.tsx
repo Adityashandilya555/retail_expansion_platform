@@ -214,8 +214,13 @@ export const legalIn5Days = (cases: CaseRow[]): CaseRow[] =>
     ),
   }));
 
+type SampleTask = Omit<CaseDetail["tasks"][number], "kind"> & Partial<Pick<CaseDetail["tasks"][number], "kind">>;
+/** Its tasks are steps unless they say otherwise. */
+type CaseOver = Omit<Partial<CaseDetail>, "tasks"> & { tasks?: SampleTask[] };
+const LEGAL_TASK: SampleTask = { id: "t-dd", name: "Fill DD checklist", stage: "legal", assignee: null, can_act: true, can_reassign: false, can_escalate: false };
+
 /** MX-0001 as Legal L1 sees it: at Legal, with the DD checklist to fill. Design waits for that and the signed LOI. */
-export function sampleCase(over: Partial<CaseDetail> = {}): CaseDetail {
+export function sampleCase({ tasks = [LEGAL_TASK], ...over }: CaseOver = {}): CaseDetail {
   const [first] = sampleCases;
   if (!first) throw new Error("no sample case");
   return {
@@ -243,7 +248,7 @@ export function sampleCase(over: Partial<CaseDetail> = {}): CaseDetail {
         ],
       },
     ],
-    tasks: [{ id: "t-dd", name: "Fill DD checklist", stage: "legal", assignee: null, can_act: true, can_reassign: false, can_escalate: false }],
+    tasks: tasks.map((t) => ({ kind: "step", ...t })),
     open_steps: [],
     waiting_steps: [],
     history: [
@@ -290,7 +295,7 @@ export const sampleTask: TaskDetail = {
     priority: 50,
     assignee: null,
     form_key: "zm:legal_dd_checklist",
-    kind: "step", decision: false, on_hold: false,
+    kind: "step", decision: false, on_hold: false, held: false,
   },
   case: {
     id: "c-1",
