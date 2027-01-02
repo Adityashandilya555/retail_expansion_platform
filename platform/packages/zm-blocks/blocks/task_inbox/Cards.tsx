@@ -13,7 +13,7 @@ import "../../library/library.css";
 import { tasksQuery, useBlocksApi } from "../../src/api";
 import { Failed, Loading, PRIORITY, useCases, type CaseRow } from "../../src/cases";
 import type { AppUi } from "../../src/registry";
-import { byUrgency, levelOf, missing, taskName, taskPath, type TaskItem } from "./order";
+import { askedApart, byUrgency, levelOf, missing, taskName, taskPath, type TaskItem } from "./order";
 
 const TABS = {
   next: { label: "Next", icon: ListTodo, none: "Nothing is waiting for you" },
@@ -129,7 +129,7 @@ function WorkCard({ work: { code, row, held, tasks }, now, stageName }: { work: 
               <li key={t.id}>
                 <Link to={taskPath(t)}>
                   <strong>{taskName(t)}</strong>
-                  <small>{missing(t) ? "Details are missing" : stageName(t)}</small>
+                  <small>{missing(t) ? "Details are missing" : (askedApart(t) ?? stageName(t))}</small>
                   <Due task={t} now={now} />
                 </Link>
               </li>

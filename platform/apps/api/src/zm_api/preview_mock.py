@@ -472,7 +472,10 @@ def _schedule(
     return start, end
 
 
-def _plan(stages: list[Mapping[str, Any]], now: datetime, rng: random.Random) -> _Plan:
+def _plan(
+    stages: list[Mapping[str, Any]], now: datetime, rng: random.Random, at: str | None = None
+) -> _Plan:
+    """`at`: a stage the case is to be open in."""
     keys = [s["key"] for s in stages]
     by_key = {s["key"]: s for s in stages}
     fate = rng.random()
@@ -480,12 +483,14 @@ def _plan(stages: list[Mapping[str, Any]], now: datetime, rng: random.Random) ->
         "completed" if fate < COMPLETED else "closed" if fate < COMPLETED + CLOSED else "open"
     )
     target = rng.choice(keys)
+    if at is not None:
+        status, target = "open", at
     done = set(keys) if status == "completed" else _ancestors(stages, target)
     running: set[str] = set()
     if status == "open":  # the frontier: every stage whose waits are done runs (parallel too)
         running = {
             k for k in keys if k not in done and set(after_keys(by_key[k].get("after", []))) <= done
-        }
+        } | ({at} if at is not None else set())
     started = done | running | ({target} if status == "closed" else set())
     start, end = _schedule(stages, done, started, rng)
     if status == "open":
@@ -515,7 +520,7 @@ def _manager(group: dict[Group, list[Person]], person: Person, up: int) -> Perso
     return group[(person.department, levels[i])][0] if i < len(levels) else None
 
 
-def _approval_steps(workflow: Mapping[str, Any], task: Mapping[str, Any]) -> list[dict[str, Any]]:
+def approval_steps(workflow: Mapping[str, Any], task: Mapping[str, Any]) -> list[dict[str, Any]]:
     """The steps of `task`'s approval chain, as the compiler makes them: id, name and approver."""
     chain = (task.get("approval") or {}).get("chain") or []
     levels = _levels(workflow)
@@ -662,10 +667,15 @@ def _submitted(cast: _Cast, step: Mapping[str, Any], stage: str, at: datetime) -
 
 
 def _activity(
-    stages: list[Mapping[str, Any]], plan: _Plan, cast: _Cast, now: datetime
+    stages: list[Mapping[str, Any]],
+    plan: _Plan,
+    cast: _Cast,
+    now: datetime,
+    at: tuple[str, Mapping[str, Any]] | None = None,
 ) -> tuple[list[cases.Event], list[MockTask]]:
     """The case's activity (stage starts and ends, each step submitted) and its open steps: one
-    per running stage, those before it in the stage submitted."""
+    per running stage, those before it in the stage submitted. `at`: a stage and the step that is
+    to be the open one there."""
     events: list[cases.Event] = []
     open_steps: list[MockTask] = []
     rng = cast.rng
@@ -678,8 +688,11 @@ def _activity(
         steps = [
             step
             for t in tasks_in(stage_steps(s))
-            for step in (t, *_approval_steps(cast.workflow, t))
+            for step in (t, *approval_steps(cast.workflow, t))
         ]
+        chosen = at[1]["id"] if at is not None and at[0] == k else None
+        if chosen and all(t["id"] != chosen for t in steps):  # a broadcast's: none of the stage's
+            steps.append(at[1])  # type: ignore[index]
         if k in plan.end:
             ended = plan.at(plan.end[k])
             span = ended - began
@@ -688,6 +701,8 @@ def _activity(
             events.append(cases.Event(kind, ended, stage=k))
         elif steps:
             j = rng.randrange(len(steps))
+            if chosen:
+                j = next(n for n, t in enumerate(steps) if t["id"] == chosen)
             span = now - began
             events += [
                 _submitted(cast, t, k, began + span * rng.uniform(0, 0.9)) for t in steps[:j]
@@ -730,7 +745,7 @@ def _statuses(
         at = plan.at(plan.start[k])
         sets.append((at, own, edges.get("start")))
         steps = [
-            step for t in tasks_in(s.get("tasks")) for step in (t, *_approval_steps(workflow, t))
+            step for t in tasks_in(s.get("tasks")) for step in (t, *approval_steps(workflow, t))
         ]
         ids = [step["id"] for step in steps]
         chosen = [
@@ -774,10 +789,11 @@ def _statuses(
 def _case(
     slug: str, seed: int, workflow: Mapping[str, Any], flow: Mapping[str, Any], i: int,
     group: dict[Group, list[Person]], now: datetime,
+    at: tuple[str, Mapping[str, Any]] | None = None,
 ) -> MockCase:  # fmt: skip
     rng = _rng(slug, seed, flow["key"], i)
     stages: list[Mapping[str, Any]] = flow["stages"]
-    plan = _plan(stages, now, rng)
+    plan = _plan(stages, now, rng, at and at[0])
     pool = group.get(_starter_groups(workflow, flow)[0]) or next(iter(group.values()))
     initiator = pool[0] if rng.random() < 0.35 else rng.choice(pool)
     where = place(rng)
@@ -796,7 +812,7 @@ def _case(
         computed = {k: formula.compute(e, values) for k, e in formulas.items()}
         values |= {k: v for k, v in computed.items() if v is not None}
     cast = _Cast(workflow, flow, group, initiator, values, rng)
-    events, open_steps = _activity(stages, plan, cast, now)
+    events, open_steps = _activity(stages, plan, cast, now, at)
     created_event = cases.Event("created", created, by=initiator.id, by_name=initiator.name)
     involved = (
         {initiator.id}
@@ -893,6 +909,41 @@ def _make(
         c.open = [replace(t, id=f"{t.step['id']}~{c.code}") for t in c.open]
     found.sort(key=lambda c: c.created_at, reverse=True)  # newest first, as the case list
     return Dataset(group, found, _facts(workflow, found), now)
+
+
+def step_at(
+    workflow: Mapping[str, Any], step_id: str
+) -> tuple[Mapping[str, Any], str, Mapping[str, Any]] | None:
+    """The flow, stage and step (a broadcast's and an approver's too) with this id."""
+    for flow in tasks.flat_flows(workflow):
+        for s in flow["stages"]:
+            for t in tasks_in(stage_steps(s)):
+                for step in (t, *approval_steps(workflow, t)):
+                    if step["id"] == step_id:
+                        return flow, s["key"], step
+        for b in flow.get("broadcasts") or []:
+            if b["step"]["id"] == step_id:
+                return flow, b["stages"][0], b["step"]
+    return None
+
+
+def with_step(
+    slug: str, workflow: Mapping[str, Any], seed: int, data: Dataset, step_id: str, n: int
+) -> MockCase | None:
+    """A case beside `data`'s that has the step open (issue 740): sample cases are at random
+    points, so none of them may. The `n`th such case: each has another region, starter and
+    answers."""
+    found = step_at(workflow, step_id)
+    if found is None:
+        return None
+    flow, stage, step = found
+    case = _case(slug, seed, workflow, flow, MAX_PER_FLOW + n, data.people, data.now, (stage, step))
+    patterns = {f["key"]: f["case_code"]["pattern"] for f in workflow.get("flows", [])}
+    shared = tasks.counter_key(patterns[flow["key"]])
+    used = sum(tasks.counter_key(patterns[c.flow]) == shared for c in data.cases)
+    case.code = tasks.case_code(patterns[flow["key"]], used + 1)
+    case.open = [replace(t, id=f"{t.step['id']}~{case.code}") for t in case.open]
+    return case
 
 
 _MADE: OrderedDict[tuple, Dataset] = OrderedDict()

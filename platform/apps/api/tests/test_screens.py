@@ -2,12 +2,15 @@
 
 import copy
 import json
+from dataclasses import replace
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from zm_api import preview, screens
+from zm_api.context import Preview, parse_persona
 from zm_api.errors import NotFound
 from zm_api.templates import load_templates
 
@@ -34,6 +37,63 @@ def test_every_screen_of_a_template_opens_as_someone_the_draft_has(template: Any
     people = {p.key for p in preview.personas(doc)}
     for screen in screens.screens(doc):
         assert screens.persona_for(doc, screen) in people, screen
+
+
+def persona_of(doc: Any, key: str) -> Preview:
+    found = parse_persona(key)
+    assert found is not None
+    return preview.persona(doc, found)
+
+
+@pytest.mark.parametrize("template", load_templates(), ids=lambda t: t.key)
+def test_every_step_opens_as_the_role_its_link_names_on_any_day(template: Any) -> None:
+    """The sample cases are at random points: none may have the step open. One made for it does."""
+    release = preview.build("t", copy.deepcopy(template.workflow))
+    doc = release.workflow
+    steps = [s for s in screens.screens(doc) if s.key.startswith("step:")]
+    for slug, day in (("t", 1), ("shop", 2), ("shop", 17)):
+        now = datetime(2027, 1, day, tzinfo=UTC)
+        for screen in steps:
+            step = screen.key.partition(":")[2]
+            who = persona_of(doc, screens.persona_for(doc, screen))
+            view = preview.view_of(slug, release, replace(who, step=step), now)
+            code = view.data.cases[0].code  # the one made for it; a parallel stage may be open too
+            tasks = [t for t in preview.list_tasks(view, "mine", None, None) if t.case_code == code]
+            task = next((t for t in tasks if t.id == f"{step}~{code}"), None)
+            assert task is not None, (slug, day, step, who.label)
+            assert preview.open_task(view, task.id)[0].item == task
+            assert preview.get_case(view, task.case_code).row.status == "open"
+            codes = [c.code for c in view.data.cases]
+            assert len(codes) == len(set(codes))  # a number of its own
+
+
+def test_a_step_link_adds_a_case_only_for_who_meets_the_step() -> None:
+    release = preview.build("t", matrix_retail())
+    doc, now = release.workflow, datetime(2027, 1, 1, tzinfo=UTC)
+
+    def first(role: str, step: str | None) -> tuple[int, set[str]]:
+        who = replace(persona_of(doc, role), step=step)
+        view = preview.view_of("t", release, who, now)
+        newest = view.data.cases[0]
+        return len(view.data.cases), {t.step["id"] for t in newest.open}
+
+    plain = first("legal:1", None)[0]
+    count, open_there = first("legal:1", "legal_dd_checklist")
+    assert count == plain + 1 and "legal_dd_checklist" in open_there
+    assert first("legal:2", "legal_dd_checklist")[0] == plain + 1  # their team's
+    assert first("design:1", "legal_dd_checklist")[0] == plain
+    assert first("legal:1", "no_such_step")[0] == plain
+
+
+def test_who_sees_a_screen() -> None:
+    doc = matrix_retail()
+    page = next(p for p in doc["apps"]["pages"] if p["key"] == "legal")
+    page["visible_to"] = ["legal"]
+    legal, start = screens.find(doc, "legal"), screens.find(doc, "start:store_launch")
+    assert screens.sees(doc, legal, "legal:1") and not screens.sees(doc, legal, "design:1")
+    assert not screens.sees(doc, legal, "initiator")
+    assert screens.sees(doc, start, "bd:1") and screens.sees(doc, start, "initiator")
+    assert not screens.sees(doc, start, "legal:1")
 
 
 def test_a_page_opens_as_someone_who_sees_it() -> None:
@@ -149,7 +209,7 @@ def test_a_new_stage_name_asks_again_only_for_pages_that_show_it(
     home["regions"][next(iter(home["regions"]))] = [{"block": block, "props": props}]
 
     def drawn() -> str:
-        release = SimpleNamespace(workflow=doc, forms={})
+        release = SimpleNamespace(workflow=doc, forms={}, process_keys={})
         who = next(iter(preview.people_of(doc)))
         return json.dumps(screens._page(doc, release, home, who, set()))  # type: ignore[arg-type]
 
@@ -169,8 +229,14 @@ def test_a_flow_without_a_site_page_is_looked_at_as_the_built_in_one() -> None:
 
 def test_a_page_is_looked_at_once_for_each_group_that_sees_the_same() -> None:
     doc = matrix_retail()
-    [home] = [x for x in looked(doc) if x.screen.key == "page:home"]
-    assert len(home.roles) == len(preview.people_of(preview.build("t", doc).workflow))
+    flow = doc["flows"][0]
+    everyone = {preview.key(p) for p in preview.people_of(preview.build("t", doc).workflow)}
+    # the same for all but the New Site button, which only those who start one have
+    starts, rest = sorted(
+        (set(x.members) for x in looked(doc) if x.screen.key == "page:home"), key=len
+    )
+    assert starts == {"bd:1", "bd:2"} and starts | rest == everyone and not starts & rest
+    flow["start"]["performers"] = [{"department": "legal", "level": 1}]
     kpi = next(
         n["kpi"]
         for refs in doc["apps"]["pages"][0]["regions"].values()
@@ -179,9 +245,10 @@ def test_a_page_is_looked_at_once_for_each_group_that_sees_the_same() -> None:
         if n["kind"] == "kpi"
     )
     next(k for k in doc["kpis"] if k["key"] == kpi)["visible_to"] = ["legal"]
-    two = [x for x in looked(doc) if x.screen.key == "page:home"]
-    assert len(two) == 2 and {"legal:1", "legal:2"} in [set(x.members) for x in two]
-    assert all(x.as_ in x.members for x in two)
+    found = [x for x in looked(doc) if x.screen.key == "page:home"]
+    assert sorted(len(x.members) for x in found) == [1, 1, len(everyone) - 2]
+    assert {"legal:1"} in [set(x.members) for x in found]  # has the button and the number
+    assert all(x.as_ in x.members for x in found)
 
 
 def test_a_role_that_cant_see_a_page_isnt_in_its_group() -> None:
@@ -196,6 +263,83 @@ def test_every_screen_of_a_template_is_looked_at_by_somebody(template: Any) -> N
     assert {x.screen.key for x in screens.looks(release)} == {
         s.key for s in screens.screens(release.workflow)
     }
+
+
+def with_forms(doc: dict[str, Any]) -> dict[str, Any]:
+    """An approver's own form (issue 505) and a broadcast's, each a copy of a form there is."""
+    flow = doc["flows"][0]
+    task = next(t for s in flow["stages"] for t in s["tasks"] if t["id"] == "legal_dd_checklist")
+    doc["fields"] |= {k: {"type": "text", "label": k} for k in ("their_note", "recheck_note")}
+    for form, field in (("their_form", "their_note"), ("recheck_form", "recheck_note")):
+        section = {"key": "main", "title": "Main", "rows": [[{"field": field}]]}
+        doc["forms"][form] = {"sections": [section]}
+    by = {"department": "management", "level": 1}
+    chain = [{"approver": by, "form": "their_form"}]
+    task["approval"] = {"chain": chain}
+    flow["broadcasts"] = [
+        {
+            "key": "recheck",
+            "label": "Check again",
+            "stages": ["legal"],
+            "step": {
+                "id": "recheck_step",
+                "name": "Check again",
+                "performer": {"department": "design", "level": 1},
+                "form": "recheck_form",
+            },
+        }
+    ]
+    return doc
+
+
+def test_an_approvers_form_and_a_broadcasts_are_screens_that_open() -> None:
+    doc = with_forms(matrix_retail())
+    release = preview.build("t", doc)
+    found = {x.screen.key: x for x in screens.looks(release)}
+    [approver] = [k for k in release.forms if "__appr_" in k]
+    theirs, sent = found[f"step:{approver}"], found["step:recheck_step"]
+    assert (theirs.members, sent.members) == (("management:1",), ("design:1",))
+    for look in (theirs, sent):
+        step = look.screen.key.partition(":")[2]
+        view = preview.view_of("t", release, replace(persona_of(doc, look.as_), step=step))
+        mine = {t.id.partition("~")[0]: t.id for t in preview.list_tasks(view, "mine", None, None)}
+        assert preview.open_task(view, mine[step])[0].item.id == mine[step]
+
+    def no_reject(d: dict[str, Any]) -> None:
+        tasks = [t for s in d["flows"][0]["stages"] for t in s["tasks"]]
+        next(t for t in tasks if "approval" in t)["approval"]["allow_reject"] = False
+
+    changed = copy.deepcopy(doc)
+    no_reject(changed)  # one button fewer on the approver's form, and nothing else
+    before = {x.key for x in looked(doc)}
+    assert {x.screen.key for x in looked(changed) if x.key not in before} == {theirs.screen.key}
+
+
+def test_a_senior_who_sees_another_version_of_a_form_is_asked_for() -> None:
+    doc = matrix_retail()
+    flow = doc["flows"][0]
+    task = next(t for s in flow["stages"] for t in s["tasks"] if t["id"] == "legal_dd_checklist")
+    task["performer"] = {"department": "legal", "level": 1, "or_above": True}
+
+    def versions() -> list[tuple[str, tuple[str, ...]]]:
+        found = [x for x in looked(doc) if x.screen.key == "step:legal_dd_checklist"]
+        return [(x.as_, x.members) for x in found]
+
+    assert versions() == [("legal:1", ("legal:1", "legal:2"))]
+    section = copy.deepcopy(doc["forms"]["legal_dd_checklist"]["sections"][0])
+    doc["fields"]["risk"] = {"type": "text", "label": "Risk"}
+    section |= {"key": "risk", "title": "Risk", "rows": [[{"field": "risk"}]]}
+    section["visible_to"] = ["legal:2"]
+    doc["forms"]["legal_dd_checklist"]["sections"].append(section)
+    assert versions() == [("legal:1", ("legal:1",)), ("legal:2", ("legal:2",))]
+
+
+def test_who_gets_the_start_button_asks_again_for_the_pages_that_have_it() -> None:
+    def legal_starts(doc: dict[str, Any]) -> None:
+        doc["flows"][0]["start"]["performers"] = [{"department": "legal", "level": 1}]
+
+    # Legal's own page has it for the first time; how the others look with it was seen before
+    assert {k for k in asked_again(legal_starts) if k.startswith("page:")} == {"page:legal"}
 
 
 def test_the_assistant_gets_one_departments_screens_at_a_time() -> None:

@@ -21,7 +21,7 @@ The client admin sees the requests nobody can fill, and those open more than `LA
 days, on Needs attention (`attention`).
 """
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Annotated, Any, Literal, get_args
@@ -41,6 +41,7 @@ from zm_api import (
     corrections,
     escalate,
     handovers,
+    holders,
     lookups,
     notifications,
     reassign,
@@ -242,8 +243,9 @@ async def to_open(
 async def open_requests(conn: AsyncConnection, release: ReleaseRow, found: Sequence[_New]) -> int:
     """Records `found` in the transaction that records the move, each with a
     `missing_details_opened` event for the people asked. A case's open request for a step stays as
-    it is; one that asks for the step's button alone (`ASKS`) becomes the new one, under a new id.
-    Returns how many it opened."""
+    it is, and isn't locked: whoever fills it in holds the case, which the move waits for. One that
+    asks for the step's button alone (`ASKS`) becomes the new one, under a new id. Returns how many
+    it opened."""
     if not found:
         return 0
     labels = release.workflow.get("fields", {})
@@ -262,7 +264,9 @@ async def open_requests(conn: AsyncConnection, release: ReleaseRow, found: Seque
             await conn.execute(
                 text(
                     "insert into app.missing_details (case_id, flow, step, fields, release_version)"
-                    " values (:c, :f, :s, :fields, :v)"
+                    " select :c, :f, :s, :fields, :v where not exists (select"
+                    " from app.missing_details d where d.case_id = :c and d.step = :s"
+                    " and d.status = 'open' and d.fields <> array[:s || '_outcome'])"
                     " on conflict (case_id, step) where status = 'open' do update"
                     " set id = excluded.id, fields = excluded.fields, assignee = null,"
                     " release_version = excluded.release_version, created_at = excluded.created_at"
@@ -313,7 +317,12 @@ _OPEN = (
 ASKS = "d.status = 'open' and d.fields <> array[d.step || '_outcome']"
 """Open, and asking for a field: one opened before `places` left out the step's button may ask for
 that alone."""
-LISTED = f"{ASKS} and c.archived_at is null"
+LISTED = (
+    f"{ASKS} and c.archived_at is null and exists"
+    " (select from operaton.act_ru_execution e where e.id_ = c.process_instance_id)"
+)
+"""Those people are asked for: a site that ended (its process no longer runs) needs none, and one
+reopened has them again (issue 718)."""
 
 
 async def _rows(conn: AsyncConnection, where: str, params: Mapping[str, Any]) -> list[Row[Any]]:
@@ -352,9 +361,14 @@ async def items(
     archived: bool = False,
 ) -> list[tasks.TaskItem]:
     """The open requests asked of `users` or of anyone of `groups`, for an inbox; `archived`: those
-    of archived cases too (`tasks.list_tasks`)."""
+    of archived and ended cases too, which make the case theirs to see (`tasks.list_tasks`)."""
+    where, only = ASKS if archived else LISTED, {}
+    if flow:
+        where, only["flow"] = f"{where} and d.flow = :flow", flow
+    if case:
+        where, only["case"] = f"{where} and c.code = :case", case
     async with ctx.db.connect() as conn:
-        rows = await _rows(conn, ASKS if archived else LISTED, {})
+        rows = await _rows(conn, where, only)
         if not rows:
             return []
         live = await releases.active_release(conn)
@@ -368,8 +382,6 @@ async def items(
     groups, users = set(groups), set(users)
     out = []
     for r in rows:
-        if (flow and r.flow != flow) or (case and r.code != case):
-            continue
         who = asked(live.workflow, r.flow, r.step, recs[r.case_id].values, r.created_by, r.assignee)
         if who.groups & groups or who.users & users:
             rated = case_priority.for_step(levels.get(r.case_id), 50, sets_own=False)
@@ -554,6 +566,8 @@ def _not_open(status: str) -> Conflict:
 async def submit(ctx: ClientContext, user_id: UUID, md_id: UUID, values: Mapping[str, Any]) -> None:
     """Fill the request in: 404 as `_load`, 409 once it isn't open, 422 for what its form refuses.
     An engine or write failure changes nothing (the variables are put back)."""
+    from zm_api import migration, missing_approvals  # they read this module
+
     found = await _load(ctx, user_id, md_id)
     r, form, workflow = found.row, found.form, found.live.workflow
     if r.status != "open":
@@ -561,12 +575,6 @@ async def submit(ctx: ClientContext, user_id: UUID, md_id: UUID, values: Mapping
     async with ctx.db.connect() as conn:
         case = (await tasks._cases_by_code(conn, [r.code]))[r.code]
         tasks.refuse_archived(case)
-        mine = (
-            await conn.execute(
-                text("select workflow, routing_vars, forms from app.releases where version = :v"),
-                {"v": case.release_version},
-            )
-        ).one()
     flow = tasks._flow(workflow, r.flow)
     merged = tasks.without_computed(form, dict(values))
     merged |= found.starting()[1]  # issue 475: whatever was sent for a locked field, as `check`
@@ -590,12 +598,22 @@ async def submit(ctx: ClientContext, user_id: UUID, md_id: UUID, values: Mapping
         people=await tasks.people_for(ctx, flow, form, merged, case.id) if flow else None,
         given=given,
     )
-    # the case runs its own release's definitions: its routing names, not the live release's
-    case_flow = tasks._flow(mine.workflow, r.flow)
-    names = tasks.flow_routing_names(mine.routing_vars, case_flow) if case_flow else set()
     # one change of the case at a time (issue 477): a step under way is saved first
     async with reassign.moving(ctx, case.id) as held, uniques.reserving(held, case.id):
         ctx = handovers.on(ctx, held)
+        async with ctx.db.connect() as conn:  # now: a move may have been recorded meanwhile
+            case = (await tasks._cases_by_code(conn, [r.code]))[r.code]
+            mine = (
+                await conn.execute(
+                    text(
+                        "select workflow, routing_vars, forms from app.releases where version = :v"
+                    ),
+                    {"v": case.release_version},
+                )
+            ).one()
+        # the case runs its own release's definitions: its routing names, not the live release's
+        case_flow = tasks._flow(mine.workflow, r.flow)
+        names = tasks.flow_routing_names(mine.routing_vars, case_flow) if case_flow else set()
         async with uniques.said(ctx, user_id, merged):
             async with ctx.db.begin() as conn:  # what may refuse it, before the engine is touched
                 await _still_open(conn, case.id, md_id)
@@ -608,6 +626,7 @@ async def submit(ctx: ClientContext, user_id: UUID, md_id: UUID, values: Mapping
                 await tasks.groups_too(ctx, mine.workflow, merged),
                 counts=tasks.count_names(mine.workflow),
             )
+            sent |= await migration.read_ahead(ctx, case.id, case.release_version, merged)
             done = corrections._Done()
             try:
                 if sent:  # no transaction is open meanwhile
@@ -619,6 +638,7 @@ async def submit(ctx: ClientContext, user_id: UUID, md_id: UUID, values: Mapping
             except BaseException:
                 await corrections._undo(ctx, done)
                 raise
+        await missing_approvals.after(ctx, case, held)  # issue 844: its rule can be read now
 
 
 async def _still_open(conn: AsyncConnection, case_id: UUID, md_id: UUID) -> None:
@@ -685,8 +705,12 @@ async def waive(ctx: ClientContext, user_id: UUID, md_id: UUID, reason: str) -> 
                 {"id": md_id, "u": user_id, "r": reason},
             )
         ).scalar_one_or_none()
-    if status is None:
-        raise _not_open(found.row.status)
+        if status is None:
+            raise _not_open(found.row.status)
+        case = (await tasks._cases_by_code(conn, [found.row.code]))[found.row.code]
+    from zm_api import missing_approvals  # it reads this module
+
+    await missing_approvals.after(ctx, case)  # issue 844, as `submit`
 
 
 async def give(ctx: ClientContext, user_id: UUID, md_id: UUID, to: UUID) -> None:
@@ -736,10 +760,14 @@ def _read_by(field: str, names: set[str]) -> bool:
 
 
 async def refuse_if_missing(
-    ctx: ClientContext, case: tasks.Case, workflow: Mapping[str, Any]
+    ctx: ClientContext,
+    case: tasks.Case,
+    workflow: Mapping[str, Any],
+    hidden: Collection[str] = (),
 ) -> None:
     """409 while an open request of the case holds a field a rule of a stage it hasn't finished
-    reads: that rule would take its default branch. A stage it is in counts as ahead."""
+    reads: that rule would take its default branch. A stage it is in counts as ahead. `hidden`: the
+    fields the reader may not see."""
     async with ctx.db.connect() as conn:
         rows = await _rows(conn, f"d.case_id = :c and {ASKS}", {"c": case.id})
     flow = tasks._flow(workflow, case.flow)
@@ -757,21 +785,77 @@ async def refuse_if_missing(
     finished = await corrections._done_stages(ctx, case, flow)
     ahead = set().union(*(names for k, names in reads.items() if k not in finished))
     hit = [(r, f) for r in rows for f in r.fields if _read_by(f, ahead)]
-    if not hit:
-        return
+    if hit:
+        raise Conflict(await _fill_first(ctx, case, workflow, hit, hidden))
+
+
+async def refuse_if_owed(
+    ctx: ClientContext, case: tasks.Case, release: ReleaseRow, step: str, hidden: Collection[str]
+) -> None:
+    """409 while an open request asks for a detail of `step`: nobody approves that step without it
+    (issue 844)."""
+    if said := await owed(ctx, case, release, step, hidden):
+        raise Conflict(said)
+
+
+async def owed(
+    ctx: ClientContext, case: tasks.Case, release: ReleaseRow, step: str, hidden: Collection[str]
+) -> str | None:
+    """The details of `step` an open request still asks for, and of whom, in a sentence for someone
+    who may not see the fields `hidden`."""
+    async with ctx.db.connect() as conn:
+        rows = await _rows(conn, f"d.case_id = :c and {ASKS}", {"c": case.id})
+        values = (await recheck.records(conn, [case.id]))[case.id].values if rows else {}
+    form = _form(release.forms, case.flow, step)
+    mine = fields_of(release.workflow, step)
+    mine -= hidden_fields(form["schema"], values) if form else set()  # not asked of this case
+    hit = [(r, f) for r in rows for f in r.fields if r.step == step or f in mine]
+    return await _fill_first(ctx, case, release.workflow, hit, hidden) if hit else None
+
+
+def fields_of(workflow: Mapping[str, Any], step: str) -> set[str]:
+    """The fields of the step's form. A detail several steps ask for is kept under the first of them
+    (`wanted`), so whose it is too is told by the field."""
+    for flow in tasks.flat_flows(workflow):
+        for t in tasks._flow_tasks(flow):
+            if t["id"] == step:
+                form = workflow.get("forms", {}).get(t.get("form"), {})
+                rows = [row for s in form.get("sections", []) for row in s["rows"]]
+                return {cell["field"] for row in rows for cell in row}
+    return set()
+
+
+def _home(workflow: Mapping[str, Any], flow: Mapping[str, Any], step: str) -> str | None:
+    """The department of the step's stage, by name."""
+    at = (s for s in flow["stages"] if any(t["id"] == step for t in tasks_in(stage_steps(s))))
+    key = next(at, {}).get("department")
+    return next((d["name"] for d in workflow["org"]["departments"] if d["key"] == key), None)
+
+
+async def _fill_first(
+    ctx: ClientContext,
+    case: tasks.Case,
+    workflow: Mapping[str, Any],
+    hit: Sequence[tuple[Row[Any], str]],
+    hidden: Collection[str],
+) -> str:
     async with ctx.db.connect() as conn:
         live = await releases.active_release(conn)
         values = (await recheck.records(conn, [case.id]))[case.id].values
         now = live.workflow if live else workflow
-        r = hit[0][0]
-        who = asked(now, r.flow, r.step, values, r.created_by, r.assignee)
-        names = await _names(conn, who.users)
-    labels = workflow.get("fields", {})
-    fields = ", ".join(dict.fromkeys(labels.get(f, {}).get("label", f) for _, f in hit))
-    of = _label(now, who, names)
-    raise Conflict(
-        f"Fill in the missing details first: {fields}"
-        + (f" (asked of {of})" if of else " (ask your admin)")
+        labels = workflow.get("fields", {})
+        owing: dict[str | None, list[str]] = {}
+        for r, f in hit:
+            who = asked(now, r.flow, r.step, values, r.created_by, r.assignee)
+            of = _label(now, who, await _names(conn, who.users))
+            flow = tasks._flow(now, r.flow)
+            if flow and r.step != START and r.assignee is None:  # a field may name them
+                if holders.offer_is_secret(now, flow, r.step, hidden):
+                    of = _home(now, flow, r.step)
+            owing.setdefault(of, []).append(labels.get(f, {}).get("label", f))
+    return "Fill in the missing details first: " + "; ".join(
+        f"{', '.join(dict.fromkeys(fields))} ({f'asked of {of}' if of else 'ask your admin'})"
+        for of, fields in owing.items()
     )
 
 

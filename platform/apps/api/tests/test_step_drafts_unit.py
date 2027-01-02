@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from zm_api import reassign, step_drafts, tasks
+from zm_api import holders, reassign, step_drafts, tasks
 from zm_api.errors import Conflict, Forbidden, FormInvalid, NotFound, UnprocessableContent
 
 from .test_reassign_unit import finance
@@ -106,7 +106,11 @@ class Vault:
             return Result(
                 [
                     SimpleNamespace(
-                        id=uuid.uuid4(), field="bill", name="a.pdf", by_name=NAMES[self.uploads[k]]
+                        id=uuid.uuid4(),
+                        field="bill",
+                        name="a.pdf",
+                        uploaded_by=self.uploads[k],
+                        by_name=NAMES[self.uploads[k]],
                     )
                     for k in p["k"]
                 ]
@@ -345,6 +349,27 @@ def test_who_sees_a_draft_follows_the_setting(world: World) -> None:
     world.holder = None  # the group sees it before anyone takes the step
     group = world.seen(BINA)
     assert group is not None and group.visible and group.values == {"note": "n"}
+
+
+def test_a_draft_names_nobody_a_hidden_field_decides(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue 712: who saved it has the step. The answers and the times stay, and one's own name."""
+    world.visible_to("step_group")
+    world.save(ASHA, 0, note="n")
+    told = world.seen(BINA)
+    assert told is not None and told.fields is not None
+    assert told.saved_by_name and told.fields["note"].by == ASHA
+    monkeypatch.setattr(holders, "decided_by", lambda *_: True)
+    told = world.seen(BINA)
+    assert told is not None and told.fields is not None
+    assert (told.values, told.saved_by_name) == ({"note": "n"}, None) and told.saved_at
+    assert (told.fields["note"].by, told.fields["note"].by_name) == (None, None)
+    own = world.seen(ASHA)
+    assert own is not None and own.saved_by_name
+    world.visible_to("holder_and_supervisors")
+    lead = world.seen(SUP)  # whoever may reassign the step knows who has it
+    assert lead is not None and lead.saved_by_name == "Asha"
 
 
 def test_whoever_asked_a_colleague_still_sees_it(world: World) -> None:

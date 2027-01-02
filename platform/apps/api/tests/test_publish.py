@@ -58,7 +58,7 @@ SERVICE_PASSWORDS = {
 }
 SERVICE_PASSWORDS["down"] = SERVICE_PASSWORDS["pilot"]  # nothing listens there anyway
 PG_ISO = int(os.environ.get("PG_ISO_PORT", "5434"))
-VAULTS = {"pilot": 54322, "qsr": PG_ISO}
+VAULTS = {"pilot": int(os.environ.get("PG_PILOT_PORT", "54322")), "qsr": PG_ISO}
 ENGINES = {
     "pilot": f"http://localhost:{os.environ.get('OPERATON_PILOT_PORT', 8080)}/engine-rest",
     "qsr": f"http://localhost:{os.environ.get('OPERATON_ISO_PORT', 8081)}/engine-rest",

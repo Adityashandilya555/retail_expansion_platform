@@ -80,6 +80,10 @@ the batch that adds the first real one.
 
 **5. Conditional approvals.** Who approves which step, in which order, from which amount or for
 which kind, and what a no does: `set_approval_chain`; several fields together are one rule table.
+Ask as well which later stages can't start without the approval ("May Fit-out begin before Legal
+approves the agreement?"), and name them in the chain step's `needed_by`. When a release adds an
+approval to a step that running sites have already done, they keep working and its approver is asked
+for just what they missed; they wait for it only before those stages, and at their very end.
 
 **6. Managerial roles.** Positions that act by name (`add_role`), and who may withdraw, hold, close,
 reassign or repair (`set_flow_controls`, `set_flow_policy`).

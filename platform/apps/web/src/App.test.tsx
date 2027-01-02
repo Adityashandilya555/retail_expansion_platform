@@ -1609,17 +1609,17 @@ describe("issue 740: a live preview", () => {
 
 test("issue 740: a link opens a step's form on a sample case where it is open, and a start form", async () => {
   const task = { ...sampleTask.task, id: "dd~MX-0001", case_code: "MX-0001" };
-  const seeds: (string | null)[] = [];
+  const steps: (string | null)[] = [];
   const { calls } = drafted(() => digested("d1"), {
     "GET /app/tasks": (r) => {
-      seeds.push(r.headers.get("x-preview-seed"));
-      return json(r.headers.get("x-preview-seed") === "2" ? [task] : []); // not open in the first sample data
+      steps.push(r.headers.get("x-preview-step"));
+      return json(r.headers.get("x-preview-step") === "dd" ? [task] : []); // the sample data has one case for it
     },
     "GET /app/tasks/dd~MX-0001": () => json(sampleTask),
   });
   renderAt("/preview?as=legal:1&open=step:dd#p1");
   await waitFor(() => expect(calls).toContain("GET /app/cases/MX-0001"));
-  expect(seeds).toContain("2");
+  expect(steps.at(-1)).toBe("dd"); // and every later read, the case's page too, has that case
   cleanup();
   drafted(() => digested("d1", { flows: startableUi.flows }));
   renderAt("/preview?open=start:store_launch#p1");
@@ -1651,6 +1651,12 @@ test("issue 740: a preview in the console's frame says what it shows, once it is
   await waitFor(() => expect(post).toHaveBeenLastCalledWith({ type: "zm:preview-at", screen: "page:legal", as: expect.any(String) as string, draft: "d1" }, "http://localhost:5174"));
   cleanup();
   parent.mockRestore();
+});
+
+test("issue 740: a mistyped console address is no address, and the app starts all the same", async () => {
+  const { originOf } = await import("./session");
+  expect(["console.example.com", "", " ", "localhost:5174", "ftp://x.example"].map(originOf)).toEqual([null, null, null, null, null]);
+  expect(originOf(" https://console.example.com/clients ")).toBe("https://console.example.com");
 });
 
 test("issue 740: a live client's page asks no more often than before", async () => {
@@ -1690,6 +1696,17 @@ const teamRow = (changes: Record<string, unknown>) => ({
   ...changes,
 });
 
+test("issue 712: Team names the several people a step was given to", async () => {
+  signedInApi(sampleUi, {
+    "GET /app/me": () => json(LEAD),
+    "GET /app/team/tasks": () => json([teamRow({ assignee: null, assignee_name: null, offered_to: ["Dev", "Meera"] })]),
+  });
+  renderAt("/app");
+  await screen.findByRole("region", { name: "task_inbox" });
+  await userEvent.setup().click(nav().getByRole("button", { name: "Team" }));
+  expect(await screen.findByText("Dev or Meera (not taken)")).toBeDefined();
+});
+
 test("S3-34: Team lists open steps with reassign", async () => {
   let rows = [teamRow({}), teamRow({ id: "t2", name: "Sign off", assignee: null, assignee_name: null, age_hours: 5 })];
   const sent: unknown[] = [];
@@ -1724,18 +1741,18 @@ test("S3-34: Team lists open steps with reassign", async () => {
   expect(within(table).getAllByRole("button", { name: /^Release/ })).toHaveLength(1); // only a held step
   expect(nav().getByRole("button", { name: "Team" }).getAttribute("aria-current")).toBe("page");
 
-  await user.click(within(table).getByRole("button", { name: "Reassign Check invoice" }));
-  const dialog = await screen.findByRole("dialog", { name: "Reassign Check invoice" });
+  await user.click(within(table).getByRole("button", { name: "Give to someone: Check invoice" }));
+  const dialog = await screen.findByRole("dialog", { name: "Give to someone: Check invoice" });
   expect(await within(dialog).findByText("Now with Asha Rao.")).toBeDefined();
   await user.click(within(dialog).getByRole("combobox", { name: /Who takes it/ }));
   await user.click(await screen.findByRole("option", { name: /Ravi Kumar/, hidden: true })); // the shell's own regions hide it from the tree
   await user.type(within(dialog).getByRole("textbox", { name: "Why" }), "Asha is out");
-  await user.click(within(dialog).getByRole("button", { name: "Reassign" }));
+  await user.click(within(dialog).getByRole("button", { name: "Give" }));
   await waitFor(() => expect(sent).toEqual([{ user_id: "u-ravi", reason: "Asha is out" }]));
   expect(await within(await screen.findByRole("table", { name: "Team steps" })).findByText("Ravi Kumar")).toBeDefined();
 
   await user.click(screen.getByRole("button", { name: "Release Check invoice" }));
-  expect(await screen.findByText("Check invoice is back with its group.")).toBeDefined();
+  expect(await screen.findByText("Check invoice can be taken again.")).toBeDefined();
 });
 
 test("Team: nothing open, and the page is for leads only", async () => {
@@ -2361,6 +2378,15 @@ test("a step the engine refused is listed without Retry (issue 756)", async () =
   });
   renderAt("/app/admin/attention");
   expect(await screen.findByText("Sign couldn't be sent")).toBeDefined();
+  expect(screen.queryByRole("button", { name: "Retry MX-0007" })).toBeNull();
+});
+
+test("a case that can't go on after the one it waited for is listed without Retry (issue 724)", async () => {
+  adminApi({
+    "GET /app/admin/attention": () => json([{ id: "7", kind: "unheard", case_code: "MX-0007", flow: "f", stage: "Legal", step: "Contract", since: "2026-12-13T08:00:00Z", message: "It keeps trying.", by_hand: null, start: null }]),
+  });
+  renderAt("/app/admin/attention");
+  expect(await screen.findByText("Contract: its case ended, but this one can't go on")).toBeDefined();
   expect(screen.queryByRole("button", { name: "Retry MX-0007" })).toBeNull();
 });
 

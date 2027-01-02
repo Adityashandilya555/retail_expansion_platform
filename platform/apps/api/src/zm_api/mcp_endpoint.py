@@ -265,6 +265,9 @@ async def preview_link(ctx: ClientContext, a: PreviewLink) -> dict[str, Any]:
             shown = ", ".join(f"{p.key} ({p.label})" for p in known)
             raise NotFound(f"The draft has nobody who is '{role}'. It has: {shown}")
         said = next(p.label for p in known if p.key == role)
+        if screen is not None and not screens.sees(release.workflow, screen, role):
+            other = screens.persona_for(release.workflow, screen)
+            raise NotFound(f"{said} doesn't see {screen.name}. '{other}' does")
     except UnprocessableContent as e:
         # the address is right all the same: the preview says why until the draft can be drawn
         said, late = role or "", f". It can't be drawn yet: {e.detail}"

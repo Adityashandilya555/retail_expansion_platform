@@ -64,6 +64,15 @@ function draw(props: Partial<Parameters<typeof ScreenBar>[0]> = {}) {
   return gone;
 }
 
+test("a screen the preview couldn't open can't be passed, and Next screen goes past it", async () => {
+  api([HOME, LEGAL, FORM]);
+  const gone = draw({ at: { screen: null, as: "legal:2", draft: "one" } });
+  expect(await screen.findByText("Look at every screen before you publish")).toBeDefined();
+  expect(screen.queryByRole("button", { name: "Looks right" })).toBeNull();
+  await userEvent.setup().click(screen.getByRole("button", { name: "Next screen" }));
+  expect(gone).toEqual(["step:title_check"]); // not the same one again
+});
+
 test("Looks right passes the screen shown as it was seen, for everyone who sees the same, then on to the next", async () => {
   const looked = api([HOME, LEGAL, FORM]);
   const gone = draw(); // opened as Legal L2, who sees what Legal L1 does

@@ -4,7 +4,7 @@ import { useIsFetching, useQuery } from "@tanstack/react-query";
 import { caseQuery } from "@zm/blocks";
 import { useEffect } from "react";
 import { useLocation } from "react-router";
-import { CONSOLE, api, type AppUi } from "./session";
+import { api, tellConsole, type AppUi } from "./session";
 
 export const AT_MESSAGE = "zm:preview-at";
 
@@ -28,7 +28,7 @@ export default function PreviewAt({ ui, as, home }: { ui: AppUi; as: string; hom
   const loading = useIsFetching({ predicate: (q) => q.queryKey[0] !== "ui" }) > 0;
   const draft = loading ? null : (ui.release.digest ?? null);
   useEffect(() => {
-    if (window.parent !== window) window.parent.postMessage({ type: AT_MESSAGE, screen, as, draft }, CONSOLE);
+    tellConsole({ type: AT_MESSAGE, screen, as, draft });
   }, [screen, as, draft]);
   return null;
 }

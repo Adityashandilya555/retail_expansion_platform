@@ -121,12 +121,29 @@ export function renewPreview(previewToken: string) {
   setPreview({ status: "on", problem: preview.problem });
 }
 
-/** The console's own address: the only one a preview takes a token from, or asks for one. */
-export const CONSOLE = new URL(import.meta.env.VITE_CONSOLE_URL ?? "http://localhost:5174").origin;
+/** The origin of an address; null for one that isn't an address. Every user's app reads this as it loads, so a mistyped
+ * setting must not stop it. */
+export function originOf(address: string): string | null {
+  try {
+    const url = new URL(address.trim());
+    return /^https?:$/.test(url.protocol) ? url.origin : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The console's own address: the only one a preview takes a token from, or asks for one. Null: none, so a preview ends with
+ * its first token. */
+export const CONSOLE = originOf(import.meta.env.VITE_CONSOLE_URL ?? "http://localhost:5174");
+
+/** Tells the console around this preview something; nobody, outside its frame. */
+export function tellConsole(message: { type: string } & Record<string, unknown>) {
+  if (CONSOLE && window.parent !== window) window.parent.postMessage(message, CONSOLE);
+}
 
 /** The preview studio (S3-42): what a preview shows, switched without a new token. `as` is
  * `<department>:<level>` or `initiator`; each is a header on every read (zm_api.context). */
-export type PreviewAsk = { as?: string; seed?: number; release?: "draft" | "live"; look?: ZmLookOverride };
+export type PreviewAsk = { as?: string; /** A step that one more sample case has open. */ step?: string; seed?: number; release?: "draft" | "live"; look?: ZmLookOverride };
 
 export const previewAsked = (): PreviewAsk => previewAsk;
 
@@ -136,7 +153,7 @@ export function askPreview(change: PreviewAsk) {
   savePreviewAsk();
 }
 
-const readKey = (r: Request) => [r.url, ...["X-Preview-As", "X-Preview-Seed", "X-Preview-Release"].map((h) => r.headers.get(h) ?? "")].join(" ");
+const readKey = (r: Request) => [r.url, ...["X-Preview-As", "X-Preview-Seed", "X-Preview-Release", "X-Preview-Step"].map((h) => r.headers.get(h) ?? "")].join(" ");
 
 api.use({
   // a preview only (issue 740): while a half-made edit leaves a draft that can't be drawn, every read answers 422; the
@@ -161,10 +178,11 @@ api.use({
     return kept === undefined ? undefined : new Response(kept, { status: 200, headers: { "content-type": "application/json" } });
   },
   onRequest({ request }) {
-    const { as, seed, release } = previewAsk;
+    const { as, seed, release, step } = previewAsk;
     if (as) request.headers.set("X-Preview-As", as);
     if (seed) request.headers.set("X-Preview-Seed", String(seed));
     if (release === "live") request.headers.set("X-Preview-Release", "live");
+    if (step) request.headers.set("X-Preview-Step", step);
     return request;
   },
 });

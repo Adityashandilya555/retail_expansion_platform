@@ -30,9 +30,9 @@ from uuid import UUID
 import jwt
 from fastapi import APIRouter, Depends, Request
 from sqlalchemy import URL, make_url, text
-from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncEngine
 
-from zm_api import secrets, settings
+from zm_api import db_tls, secrets, settings
 from zm_api.errors import Forbidden, ServiceUnavailable, Unauthorized, UnprocessableContent
 from zm_api.logs import client as client_var
 from zm_api.operaton import OperatonClient
@@ -151,6 +151,8 @@ class Preview:
     initiator: bool = False
     """"Initiator only" (S3-42): someone who only starts cases and follows the ones they started;
     `seats` become the first flow's starter group (`zm_api.preview`)."""
+    step: str | None = None
+    """A step a link opens (issue 740): one more sample case has it open."""
 
     @classmethod
     def of(
@@ -208,7 +210,7 @@ def _storage(row: Client, sealed: dict[str, Any]) -> Storage | None:
 
 
 def open_context(row: Client, **pool: Any) -> ClientContext:
-    """A client's own vault engine (`pool`: create_async_engine's pool options) and Operaton
+    """A client's own vault engine (`pool`: its pool options) and Operaton
     client, from its registry row; 503 without its secrets or Operaton URL. The caller closes
     them (`aclose`)."""
     if not row.operaton_url or not row.secrets:
@@ -216,7 +218,7 @@ def open_context(row: Client, **pool: Any) -> ClientContext:
     sealed = secrets.unseal(row.secrets)
     return ClientContext(
         client=row,
-        db=create_async_engine(_asyncpg(sealed["zm_api_dsn"]), **pool),
+        db=db_tls.engine(_asyncpg(sealed["zm_api_dsn"]), **pool),
         operaton=OperatonClient(
             row.operaton_url,
             auth=(SERVICE_ACCOUNT, sealed["service_account_password"]),
@@ -330,7 +332,7 @@ class PlatformRegistry:
 
     def engine(self) -> AsyncEngine:
         if self._engine is None:
-            self._engine = create_async_engine(settings.platform_database_url(), pool_size=5)
+            self._engine = db_tls.engine(settings.platform_database_url(), pool_size=5)
         return self._engine
 
     async def __call__(self, slug: str) -> Client | None:
@@ -468,9 +470,10 @@ def persona_claim(who: Preview) -> dict[str, Any]:
     }
 
 
-PREVIEW_HEADERS = ("X-Preview-As", "X-Preview-Seed", "X-Preview-Release")
+PREVIEW_HEADERS = ("X-Preview-As", "X-Preview-Seed", "X-Preview-Release", "X-Preview-Step")
 """What the preview studio (S3-42) switches a preview by, on any read."""
 _SEAT = re.compile(r"^([a-z][a-z0-9_]{0,39}):([1-9][0-9]?)(?:@([a-z][a-z0-9]{0,29}))?$")
+_STEP = re.compile(r"^[A-Za-z0-9_-]{1,120}$")
 _ROLE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
 MAX_SEATS = 20
 """The most department levels or roles one persona key names."""
@@ -517,7 +520,10 @@ def _studio(request: Request, default: Preview) -> Preview:
     release = request.headers.get("x-preview-release", "draft")
     if release not in {"draft", "live"}:
         raise UnprocessableContent("X-Preview-Release is `draft` or `live`")
-    return replace(found, seed=int(seed), live=release == "live")
+    step = request.headers.get("x-preview-step") or None
+    if step and not _STEP.match(step):
+        raise UnprocessableContent("X-Preview-Step is the id of a step")
+    return replace(found, seed=int(seed), live=release == "live", step=step)
 
 
 async def owner_context(request: Request) -> OwnerContext:

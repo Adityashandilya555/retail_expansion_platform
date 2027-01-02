@@ -82,7 +82,9 @@ export function ScreenBar({ clientId, asked, at, block, onGo }: { clientId: stri
   const drawn = at !== null && now !== undefined && at.draft === now.draft; // else the person hasn't seen it as it is now
   if (all.length === 0) return null; // a draft that can't be drawn: the preview says why
   const left = all.filter(isLeft);
-  const place = now ? all.indexOf(now) : -1;
+  // one the preview couldn't open is none it shows: the next one is then the one after what was asked for
+  const from = now ?? all.find((s) => s.screen === asked.screen && (asked.as === null || s.members.includes(asked.as)));
+  const place = from ? all.indexOf(from) : -1;
   const next = [...all.slice(place + 1), ...all.slice(0, Math.max(place, 0))].find(isLeft);
 
   async function looksRight(screen: ScreenOut) {
@@ -124,7 +126,7 @@ export function ScreenBar({ clientId, asked, at, block, onGo }: { clientId: stri
             </>
           )}
           <Button size="xs" variant="default" disabled={!next} onClick={() => next && (setChanging(false), setWish(""), onGo(next))}>
-            {now ? "Next screen" : "Start"}
+            {from ? "Next screen" : "Start"}
           </Button>
         </Group>
       </Group>

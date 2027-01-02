@@ -351,6 +351,30 @@ def test_due_date_from_a_duration_and_from_a_date_field() -> None:
     assert "visit" in r.routing_vars["bd_route"] or True
 
 
+BY_HAND = "task.getVariableLocal('zm_granted')"
+
+
+def dropped(group: str) -> str:
+    """A deadline takes the step from the group, unless someone gave it to them by hand."""
+    return (
+        f"${{{BY_HAND} != null && {BY_HAND}.contains(',{group},')"
+        f" ? null : task.deleteCandidateGroup('{group}')}}"
+    )
+
+
+def dropped_person(field: str) -> str:
+    return (
+        f"${{{BY_HAND} != null && {BY_HAND}.contains(','.concat({field}).concat(','))"
+        f" ? null : task.deleteCandidateUser({field})}}"
+    )
+
+
+INITIATOR_GETS_IT = (
+    f"${{{BY_HAND} == null ? task.setAssignee(initiator)"
+    " : (empty initiator ? null : task.addCandidateUser(initiator))}"
+)
+
+
 def test_escalate_add_is_a_timeout_listener_adding_the_next_level() -> None:
     got = _timeouts(_bd(), "bd_small")
     assert got["bd_small_esc0"] == ("P1D", "${task.addCandidateGroup('bd__L2')}")
@@ -365,7 +389,7 @@ def test_reassign_unassigns_drops_the_original_candidates_then_adds() -> None:
     first = ["bd_small_esc0", "bd_small_esc0_del0", "bd_small_esc0_add"]
     assert list(got)[:3] == first
     assert got["bd_small_esc0"] == ("P1D", UNASSIGN)
-    assert got["bd_small_esc0_del0"] == ("P1D", "${task.deleteCandidateGroup('bd__L1')}")
+    assert got["bd_small_esc0_del0"] == ("P1D", dropped("bd__L1"))
     assert got["bd_small_esc0_add"] == ("P1D", "${task.addCandidateGroup('bd__L2')}")
 
 
@@ -380,8 +404,8 @@ def test_reassign_also_drops_what_earlier_escalations_added() -> None:
     got = _timeouts(
         ET.fromstring(compile(doc(raw), "ec").bpmn["zm_ec__every__bd.bpmn"]), "bd_small"
     )
-    assert got["bd_small_esc1_del0"][1] == "${task.deleteCandidateGroup('bd__L1')}"
-    assert got["bd_small_esc1_del1"][1] == "${task.deleteCandidateUser(boss)}"
+    assert got["bd_small_esc1_del0"][1] == dropped("bd__L1")
+    assert got["bd_small_esc1_del1"][1] == dropped_person("boss")
     assert got["bd_small_esc1_add"][1] == "${task.addCandidateGroup('role__cfo')}"
     assert "bd_small_esc0_del0" not in got  # an add deletes nothing
 
@@ -399,14 +423,13 @@ def test_role_and_person_escalation_targets() -> None:
     wf = doc(raw)
     got = _timeouts(ET.fromstring(compile(wf, "ec").bpmn["zm_ec__every__bd.bpmn"]), "bd_small")
     assert got["bd_small_esc0"][1] == "${task.addCandidateUser(boss)}"
-    assert got["bd_small_esc1_add"][1] == "${task.setAssignee(initiator)}"
+    assert got["bd_small_esc1_add"][1] == INITIATOR_GETS_IT
 
 
 def test_a_deadline_leaves_a_step_to_whom_it_was_handed_by_hand() -> None:
-    """Issue 506: only where a flow lets a step be handed on by hand. Its group is never dropped,
-    and a person is offered the step beside it."""
+    """Issues 506 and 712, whatever the flow's `escalate_action`. Its group is never dropped, and a
+    person is offered the step beside it."""
     raw = json.loads(EVERY.read_text())
-    raw["flows"][0] |= {"escalate_to": [{"role": "cfo"}], "escalate_action": "add"}
     sla = raw["flows"][0]["stages"][0]["tasks"][2]["sla"]
     sla["escalate"] = [
         {"after": "P1D", "to": {"role": "cfo"}},
@@ -415,18 +438,11 @@ def test_a_deadline_leaves_a_step_to_whom_it_was_handed_by_hand() -> None:
     got = _timeouts(
         ET.fromstring(compile(doc(raw), "ec").bpmn["zm_ec__every__bd.bpmn"]), "bd_small"
     )
-    by_hand = "task.getVariableLocal('zm_granted')"
     assert got["bd_small_esc0"][1] == "${task.addCandidateGroup('role__cfo')}"
     assert got["bd_small_esc1"][1] == UNASSIGN
     for i, group in enumerate(("bd__L1", "role__cfo")):
-        assert got[f"bd_small_esc1_del{i}"][1] == (
-            f"${{{by_hand} != null && {by_hand}.contains(',{group},')"
-            f" ? null : task.deleteCandidateGroup('{group}')}}"
-        )
-    assert got["bd_small_esc1_add"][1] == (
-        f"${{{by_hand} == null ? task.setAssignee(initiator)"
-        " : (empty initiator ? null : task.addCandidateUser(initiator))}"
-    )
+        assert got[f"bd_small_esc1_del{i}"][1] == dropped(group)
+    assert got["bd_small_esc1_add"][1] == INITIATOR_GETS_IT
 
 
 def test_a_task_breach_closes_the_case() -> None:
@@ -679,7 +695,7 @@ def test_a_fallback_gets_the_step_when_its_field_is_empty(fallback: dict[str, An
     task = ts[one["id"]]
     assert task.get(OP + "assignee") == "${empty site_owner ? null : site_owner}"
     assert give % "site_owner" in created(task)
-    assert f"${{task.deleteCandidateGroup('{group}')}}" in created(task)  # a reassign drops it
+    assert dropped(group) in created(task)  # a reassign drops it
     peers = ts["bd_peers"]
     assert peers.get(OP + "candidateUsers") == "${empty reviewers ? ',' : reviewers}"
     assert give % "reviewers" in created(peers)
@@ -851,7 +867,7 @@ def test_a_reassign_drops_what_an_escalation_from_another_start_may_have_added()
     got = _timeouts(
         ET.fromstring(compile(doc(raw), "ec").bpmn["zm_ec__every__bd.bpmn"]), "bd_small"
     )
-    assert got["bd_small_esc1_del1"][1] == "${task.deleteCandidateGroup('role__cfo')}"
+    assert got["bd_small_esc1_del1"][1] == dropped("role__cfo")
 
 
 def test_a_step_sends_the_computed_fields_its_values_change(two_stage: dict[str, Any]) -> None:

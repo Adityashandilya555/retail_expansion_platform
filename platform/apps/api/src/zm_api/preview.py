@@ -109,6 +109,7 @@ def build(
         published_by=None,
         published_at=datetime.now(UTC),
         active=False,
+        waits=True,  # as `releases.insert_release` records it
     )
 
 
@@ -336,7 +337,43 @@ def view_of(slug: str, release: ReleaseRow, who: Preview, now: datetime | None =
     """The preview of `release` as `who` (checked, `persona`), over its mock data of the day."""
     day = (now or datetime.now(UTC)).date()
     data = preview_mock.dataset(slug, release.workflow, who.seed, day)
-    return View(slug, release, persona(release.workflow, who), data)
+    view = View(slug, release, persona(release.workflow, who), data)
+    if who.step and (case := _opened_at(view, who.step)) is not None:
+        return replace(view, data=replace(data, cases=[case, *data.cases]))
+    return view
+
+
+TRIES = 12
+"""Made-up cases looked at for one whose step is the persona's: a region or the person who started
+it may decide whose it is."""
+
+
+def _opened_at(view: View, step: str) -> preview_mock.MockCase | None:
+    """A made-up case with `step` open (issue 740): held by the persona when it can be theirs, else
+    one they see as their team's; None when they never see that step."""
+    seen = None
+    for n in range(TRIES):
+        case = preview_mock.with_step(view.slug, view.workflow, view.who.seed, view.data, step, n)
+        if case is None:
+            return None
+        flow = _flows(view)[case.flow]
+        task = next(t for t in case.open if t.step["id"] == step)
+        does = task.step.get("performer") or task.step["approver"]
+        home = [(s.department, s.level) for s in view.who.seats]
+        started = does.get("initiator") and set(home) & set(
+            preview_mock._starter_groups(view.workflow, flow)
+        )
+        if started:
+            case.initiator = view.me
+        # named by a field or by who is whose manager: it can be them
+        picked = not task.groups and {"from_field", "people_from_field", "manager_of"} & does.keys()
+        if started or (not view.who.initiator and (picked or task.groups & view.person.groups)):
+            mine = replace(task, assignee=view.me)
+            case.open = [mine if t is task else t for t in case.open]
+            return case
+        if seen is None and _how(view, flow, case, task) is not None:
+            seen = case
+    return seen
 
 
 async def open_view(ctx: ClientContext, who: Preview, now: datetime | None = None) -> View:
@@ -523,7 +560,29 @@ def _holders(
 ) -> list[holders.Holder]:
     """Who holds the mock case's open steps, by the live rule (issue 460)."""
     steps = [_open_step(case, t) for t in case.open]
-    return holders.of_case(view.workflow, flow, steps, unseen, _names(case))
+    return holders.of_case(
+        view.workflow, flow, steps, unseen, _names(case), _supervised(view, flow, case)
+    )
+
+
+def _supervised(
+    view: View, flow: Mapping[str, Any], case: preview_mock.MockCase
+) -> set[holders.OpenStep]:
+    """The open steps the persona may reassign, as `holders.supervised` has them (issue 712)."""
+    facts, me = takeover.Facts(case.values, holdings(view)), view.person
+    return {
+        _open_step(case, t)
+        for t in case.open
+        if reassign.may_reassign(
+            view.workflow,
+            flow,
+            t.step["id"],
+            me.levels,
+            me.roles,
+            None if t.assignee is None else {t.assignee.department: t.assignee.level},
+            facts,
+        )
+    }
 
 
 def _names(case: preview_mock.MockCase) -> dict[str, str]:
@@ -600,10 +659,11 @@ def get_case(view: View, code: str) -> cases.CaseDetail:
     done = {e.task for e in found.case.events if e.kind == "submitted"}
     steps = cases.step_forms(view.workflow, flow, view.release.forms, view.levels, (), done)
     names = _names(found.case)
+    known = _supervised(view, flow, found.case)
     lines = [
         holders.line_of(
             view.workflow, flow, _open_step(found.case, t), _item(found.row, t), unseen, names,
-            view.levels,
+            view.levels, known,
         )
         for t in found.case.open
     ]  # fmt: skip
@@ -664,7 +724,9 @@ def taken_steps(view: View, case: str | None) -> list[taken.Taken]:
             if t.assignee is None or t.assignee == view.me or not t.groups & view.person.groups:
                 continue
             i = _item(s.row, t)
-            secret = holders.is_secret(view.workflow, flow, t.step["id"], hidden)
+            secret = _open_step(s.case, t) not in _supervised(
+                view, flow, s.case
+            ) and holders.is_secret(view.workflow, flow, t.step["id"], hidden)
             who = None if secret else i.assignee_name
             out.append(taken.Taken(i.id, i.name, None, i.case_code, i.flow, i.stage, who))
     return out

@@ -33,7 +33,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import cases, drafts, preview, releases, tasks, ui
+from zm_api import cases, drafts, preview, preview_mock, releases, tasks, ui
 from zm_api.context import ClientContext, OwnerCtx, Preview, owner_router
 from zm_api.errors import Conflict, NotFound, UnprocessableContent
 from zm_api.releases import ReleaseRow
@@ -67,12 +67,31 @@ def _flows(doc: Doc) -> list[Mapping[str, Any]]:
     return tasks.flat_flows(doc)
 
 
-def _steps(flow: Mapping[str, Any]) -> Iterator[tuple[Mapping[str, Any], Mapping[str, Any]]]:
-    """Each step someone fills a form in, with its stage."""
-    for stage in flow.get("stages", []):
+def _steps(
+    doc: Doc, flow: Mapping[str, Any]
+) -> Iterator[tuple[Mapping[str, Any], Mapping[str, Any]]]:
+    """Each step someone fills a form in, with its stage: an approver's own form (issue 505) and
+    a broadcast's too, as `cases.step_forms` has them. An approver's step names its approver as
+    `performer`, and how the approval decides as `decides`."""
+    stages = flow.get("stages", [])
+    for stage in stages:
         for step in tasks_in(stage_steps(stage)):
             if step.get("form"):
                 yield stage, step
+            yield from ((stage, x) for x in _approver_steps(doc, step))
+    for b in flow.get("broadcasts") or []:
+        if b["step"].get("form"):
+            yield next((s for s in stages if s["key"] == b["stages"][0]), {}), b["step"]
+
+
+def _approver_steps(doc: Doc, task: Doc) -> Iterator[Mapping[str, Any]]:
+    approval = task.get("approval") or {}
+    steps = preview_mock.approval_steps(doc, task)
+    for step, link in zip(steps, approval.get("chain") or [], strict=True):
+        if link.get("form"):
+            decides = {k: v for k, v in approval.items() if k != "chain"}
+            performer = {"level": 1, **step["approver"]}
+            yield {**step, "form": link["form"], "performer": performer, "decides": decides}
 
 
 def screens(doc: Doc) -> list[Screen]:
@@ -91,7 +110,7 @@ def screens(doc: Doc) -> list[Screen]:
             out.append(Screen(f"start:{flow['key']}", f"New {noun} form"))
         out += [
             Screen(f"step:{t['id']}", f"{t.get('name') or t['id']} form", s.get("department"))
-            for s, t in _steps(flow)
+            for s, t in _steps(doc, flow)
         ]
     return list({s.key: s for s in out}.values())  # a page two menu items open is one screen
 
@@ -113,8 +132,17 @@ def find(doc: Doc, asked: str) -> Screen:
 def _meets(who: Preview, entry: Mapping[str, Any]) -> bool:
     """Whether the persona is whom a start or a step's performer names."""
     if "department" in entry:
-        return who.levels.get(entry["department"]) == entry.get("level", 1)
+        mine, level = who.levels.get(entry["department"]), entry.get("level", 1)
+        if "levels" in entry:  # an approver's, with the levels above it that may do it
+            return mine in entry["levels"]
+        return mine == level or bool(mine and entry.get("or_above") and mine > level)
     return entry.get("role") in who.roles
+
+
+def _first(people: Sequence[Preview], named: Sequence[Mapping[str, Any]]) -> Preview | None:
+    """The first persona one of `named` names: at its own level before one above it."""
+    exact = [{k: v for k, v in e.items() if k not in ("or_above", "levels")} for e in named]
+    return next((p for e in [*exact, *named] for p in people if _meets(p, e)), None)
 
 
 def _sees(doc: Doc, screen: Screen, who: Preview) -> bool:
@@ -125,6 +153,22 @@ def _sees(doc: Doc, screen: Screen, who: Preview) -> bool:
         n["page"] == key and audience.admits(n.get("visible_to"), who.levels, roles)
         for n in apps.get("nav", [])
     )
+
+
+def sees(doc: Doc, screen: Screen, role: str) -> bool:
+    """Whether the persona named `role` has this page in its menu, or may start the flow. True for
+    a case's page and a step: which cases and steps someone has is up to the cases."""
+    kind, _, key = screen.key.partition(":")
+    who = next((p for p in preview.people_of(doc) if preview.key(p) == role), None)
+    if who is None:
+        who = preview.persona(doc, Preview((), "", initiator=True))
+    if kind == "page":
+        return _sees(doc, screen, who)
+    if kind == "start":
+        flow = next(f for f in _flows(doc) if f["key"] == key)
+        named = flow["start"].get("performers") or []
+        return any(e.get("initiator") or _meets(who, e) for e in named)
+    return True
 
 
 def _performer(step: Doc) -> Mapping[str, Any]:
@@ -142,18 +186,21 @@ def persona_for(doc: Doc, screen: Screen) -> str:
     elif kind == "case":
         # whoever starts it sees some of its cases, also when each sees only theirs
         flow = next(f for f in _flows(doc) if f["key"] == key)
-        named = [*flow["start"].get("performers", []), *(_performer(t) for _, t in _steps(flow))]
-        found = next((p for e in named for p in people if _meets(p, e)), None)
+        named = [
+            *flow["start"].get("performers", []),
+            *(_performer(t) for _, t in _steps(doc, flow)),
+        ]
+        found = _first(people, named)
     else:
         flows = _flows(doc)
-        step = next((t for f in flows for _, t in _steps(f) if t["id"] == key), {})
+        step = next((t for f in flows for _, t in _steps(doc, f) if t["id"] == key), {})
         flow = next((f for f in flows if f["key"] == key), {})
         named = [_performer(step)]
         if kind == "start":
             named = flow["start"].get("performers") or []
         if any(e.get("initiator") for e in named):
             return "initiator"
-        found = next((p for e in named for p in people if _meets(p, e)), None)
+        found = _first(people, named)
     # a person a field names, or anyone at all: someone of the step's department, else the first
     found = found or next(iter([*own, *people]), None)
     return "initiator" if found is None else preview.key(found)
@@ -218,6 +265,10 @@ SHOW_STAGES = frozenset(
 """The blocks that show a flow's stages or statuses without naming them in their settings."""
 
 
+STARTS = frozenset("case_search case_table welcome_hero".split())
+"""The blocks with a button that starts a case, for whoever may start one."""
+
+
 CASE_PAGE: dict[str, Any] = {
     "header": [{"block": "case_header"}],
     "overview": [{"block": "case_fields"}],
@@ -269,6 +320,9 @@ def _page(doc: Doc, release: ReleaseRow, page: Doc, who: Preview, hidden: set[st
             flow = flows.get(about or "", {})
             said = [_named(doc, n, about, who, hidden) for n in page_names.names_in(block, props)]
             drawn = [block, props, _nouns(flow), said]
+            if block in STARTS:
+                levels, groups = who.levels, _person(who).groups
+                drawn.append(ui.start_form(release, about or "", levels, groups) is not None)
             if block in SHOW_STAGES or (block == "welcome_hero" and props.get("find")):
                 drawn.append(_stages(flow))
             if block in ("task_inbox", "activity_feed") and not props.get("flow"):
@@ -312,13 +366,14 @@ def _drawn(doc: Doc, release: ReleaseRow, screen: Screen, who: Preview) -> Any:
         flow = _by_key(_flows(doc))[key]
         form = ui.start_form(release, key, who.levels, _person(who).groups)
         return form and [_nouns(flow), form.model_dump(mode="json")]
-    step = next(t for f in _flows(doc) for _, t in _steps(f) if t["id"] == key)
+    step = next(t for f in _flows(doc) for _, t in _steps(doc, f) if t["id"] == key)
     if _open_to(step) and not _meets(who, step["performer"]):
         return None
     form = tasks.visible_form(release.forms[key], who.levels)
     shown = [_field(doc, f, hidden) for f in form["schema"].get("x-zm-show", [])]
     outcomes = [[o["id"], o.get("label")] for o in step.get("outcomes") or []]
-    return [step.get("name"), form, shown, outcomes]
+    decides = [step["decides"]] if "decides" in step else []
+    return [step.get("name"), form, shown, outcomes, *decides]
 
 
 def _open_to(step: Doc) -> bool:
@@ -355,7 +410,9 @@ def looks(release: ReleaseRow) -> list[Look]:
         theirs = people
         kind, _, key = screen.key.partition(":")
         if kind == "step":
-            if not _open_to(next(t for f in _flows(doc) for _, t in _steps(f) if t["id"] == key)):
+            if not _open_to(
+                next(t for f in _flows(doc) for _, t in _steps(doc, f) if t["id"] == key)
+            ):
                 theirs = [_as(doc, only)]
         elif kind == "start" and only == "initiator":
             theirs = [_as(doc, only)]
