@@ -74,10 +74,11 @@ from app.submissions s join app.users u on u.id = s.submitted_by
 where s.status = 'committed' and not u.is_system and s.case_id = any(:ids)
 order by u.id, s.created_at desc
 """
-_DOCUMENTS = """
-select id, name, field, case_id, confirmed_at as at from app.files
-where status = 'confirmed' and version is not null and case_id = any(:ids)
-order by case_id, field, version desc
+_DOCUMENTS = f"""
+select f.id, f.name, f.field, f.case_id, f.confirmed_at as at, {cases.FILE_IS_CURRENT}
+from app.files f
+where f.status = 'confirmed' and f.version is not null and f.case_id = any(:ids)
+order by f.case_id, f.field, f.version desc
 """
 
 

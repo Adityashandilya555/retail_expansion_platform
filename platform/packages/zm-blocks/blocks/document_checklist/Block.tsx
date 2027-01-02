@@ -1,13 +1,15 @@
-import { Button, Group, Stack, Text } from "@mantine/core";
+import { Group, Stack, Text } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
-import { dayText, notifyError, StatusPill } from "@zm/ui";
-import { useBlocksApi } from "../../src/api";
+import { FileRows } from "@zm/forms";
+import { StatusPill } from "@zm/ui";
+import { fileApi, useBlocksApi } from "../../src/api";
 import { Failed, flowOf, Loading, useCase } from "../../src/cases";
 import type { BlockProps } from "../../src/registry";
 
 type Props = { fields?: string[] };
 
-/** document_checklist v1 (S2-12): the case's document slots, each uploaded (its latest file) or still missing. */
+/** document_checklist v1 (S2-12): the case's document slots, each uploaded (every file its value holds now, issue 733) or
+ * still missing, with the files it held before under "Earlier versions". */
 export function DocumentChecklist({ props, ui, page }: BlockProps) {
   const api = useBlocksApi();
   const flow = flowOf(ui, page.flow);
@@ -34,17 +36,9 @@ export function DocumentChecklist({ props, ui, page }: BlockProps) {
 
   const wanted = (props as Props).fields;
   const slots = wanted ? wanted.flatMap((k) => flow.document_fields.filter((d) => d.key === k)) : flow.document_fields;
-  // newest version first per field (the API's order): the first is the latest
-  const latest = (field: string) => files.data.rows.find((f) => f.field === field);
-
-  async function download(id: string) {
-    const { data } = await api.GET("/app/files/{file_id}/download", { params: { path: { file_id: id }, query: { attachment: true } } });
-    if (!data) return notifyError("Couldn't download the file. Try again.");
-    const a = document.createElement("a");
-    a.href = data.url;
-    a.rel = "noopener";
-    a.click();
-  }
+  const held = (field: string) => files.data.rows.filter((f) => f.field === field && f.current);
+  const uploaded = (d: (typeof slots)[number]) => held(d.key).length >= (d.min_files ?? 1);
+  const { url } = fileApi(api, { case: found.data.code }, found.data.code);
 
   if (slots.length === 0) {
     return (
@@ -53,7 +47,7 @@ export function DocumentChecklist({ props, ui, page }: BlockProps) {
       </Text>
     );
   }
-  const have = slots.filter((s) => latest(s.key)).length;
+  const have = slots.filter(uploaded).length;
   return (
     <Stack gap="sm">
       <Text size="sm" c="dimmed">
@@ -61,27 +55,30 @@ export function DocumentChecklist({ props, ui, page }: BlockProps) {
       </Text>
       <Stack component="ul" gap="xs" m={0} p={0} style={{ listStyle: "none" }} aria-label="Documents">
         {slots.map((s) => {
-          const file = latest(s.key);
+          const now = held(s.key);
+          const earlier = files.data.rows.filter((f) => f.field === s.key && !f.current);
+          const done = uploaded(s);
           return (
-            <Group component="li" key={s.key} justify="space-between" wrap="wrap" gap="xs">
+            <Stack component="li" key={s.key} gap={4}>
               <Group gap="sm">
-                <StatusPill tone={file ? "done" : "queued"}>{file ? "Uploaded" : "Missing"}</StatusPill>
+                <StatusPill tone={done ? "done" : "queued"}>{done ? "Uploaded" : "Missing"}</StatusPill>
                 <Text size="sm" fw={500}>
                   {s.label}
                 </Text>
-              </Group>
-              {file && (
-                <Group gap="xs">
+                {(now.length > 1 || (now.length > 0 && !done)) && (
                   <Text size="xs" c="dimmed">
-                    {file.name} · v{file.version}
-                    {file.uploaded_by_name ? ` · ${file.uploaded_by_name}` : ""} · {dayText(file.uploaded_at)}
+                    {done ? `${now.length} files` : `${now.length} of at least ${s.min_files} files`}
                   </Text>
-                  <Button variant="subtle" size="compact-xs" aria-label={`Download ${s.label}`} onClick={() => void download(file.id)}>
-                    Download
-                  </Button>
-                </Group>
+                )}
+              </Group>
+              <FileRows label={`${s.label} files`} rows={now} url={url} />
+              {earlier.length > 0 && (
+                <Text size="xs" c="dimmed">
+                  Earlier versions
+                </Text>
               )}
-            </Group>
+              <FileRows label={`${s.label} earlier versions`} rows={earlier} url={url} />
+            </Stack>
           );
         })}
       </Stack>

@@ -2806,6 +2806,49 @@ async def _set_status(
             await uniques.release(conn, submission_id)
 
 
+async def taken_off(conn: AsyncConnection, view: TaskView, blank: Iterable[str]) -> list[str]:
+    """Of the fields a step done again leaves `blank`, the documents whose value on the case is
+    still what its earlier round, or a missing-details request of this step since, put there (issue
+    733): the sender took the file off, so the value goes too. Another step's file, another item's,
+    or that of someone deciding at the same time (a round before this task was made) stays. So does
+    every file of a step whose form opens without its earlier ones, an approval or `on_return:
+    empty`: a blank there takes nothing off."""
+    from zm_api import returned  # it reads this module
+
+    documents = sorted(set(document_fields(view.form)) & set(blank))
+    if not documents:
+        return []
+    if (
+        approvals.step_of(view.release.workflow, view.form_key)
+        or returned.on_return(view) == "empty"
+    ):
+        return []
+    rows = await conn.execute(
+        text(
+            "select v.field from (select distinct on (field) field, value, at, submission_id,"
+            " missing_details_id"
+            " from app.case_values where case_id = :c and field = any(:f)"
+            " order by field, at desc, id desc) v"
+            " left join app.missing_details m on m.id = v.missing_details_id and v.at < :made"
+            # the step's own round: the one that gave the value, or any before a request's (which
+            # knows no item, and whose file a step without a round doesn't open with)
+            " where v.value <> 'null' and exists (select 1 from app.submissions s"
+            " where s.case_id = :c and s.task_def_key = :t and s.created_at < :made"
+            " and s.item is not distinct from cast(:item as text)"
+            " and (s.id = v.submission_id"
+            " or (m.step = :t and s.item is null and s.status = 'committed')))"
+        ),
+        {
+            "c": view.case.id,
+            "f": documents,
+            "t": view.task["taskDefinitionKey"],
+            "made": time_of(view.task["created"]),
+            "item": view.item.item_key,
+        },
+    )
+    return [r.field for r in rows]
+
+
 async def _version_files(conn: AsyncConnection, case_id: UUID, values: Mapping[str, Any]) -> None:
     """The uploads a committed submission holds become the next version of their (case, field)
     (#51); uploads nobody submitted get none and stay off the case's list. Under the case's row
@@ -3286,6 +3329,7 @@ async def _submit(
     async with ctx.db.connect() as conn:
         asked = as_decided(view, outcome)[0].form["schema"].get("properties", {})
         merged = await follow(conn, view.case, key, merged, view.release, asked)
+        merged |= dict.fromkeys(await taken_off(conn, view, asked.keys() - merged.keys()))
 
     try:
         async with uniques.said(ctx, user_id, merged), ctx.db.begin() as conn:

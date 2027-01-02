@@ -500,7 +500,7 @@ def test_every_file_of_a_slots_list_gets_a_version() -> None:
 
 
 def test_a_slot_that_takes_a_list_of_files_lists_every_version() -> None:
-    def file(field: str, version: int) -> cases.CaseFile:
+    def file(field: str, version: int, current: bool = False) -> cases.CaseFile:
         return cases.CaseFile(
             uuid.uuid4(),
             field,
@@ -511,6 +511,7 @@ def test_a_slot_that_takes_a_list_of_files_lists_every_version() -> None:
             uuid.uuid4(),
             None,
             datetime.now(UTC),
+            current,
         )
 
     found = [file("photos", 2), file("photos", 1), file("report", 2), file("report", 1)]
@@ -525,6 +526,12 @@ def test_a_slot_that_takes_a_list_of_files_lists_every_version() -> None:
     ]
     defs["photos"]["document"]["max_files"] = 1  # one file at most: a single file, as before
     assert len(cases.kept_versions(defs, found)) == 2
+    # issue 733: the value may hold an older version than the newest; it is listed all the same
+    found[-1] = file("report", 1, current=True)
+    assert [(f.field, f.version) for f in cases.kept_versions(defs, found)][1:] == [
+        ("report", 2),
+        ("report", 1),
+    ]
 
 
 # --- confirm ---------------------------------------------------------------------------------

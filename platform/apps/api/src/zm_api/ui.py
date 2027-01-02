@@ -89,6 +89,8 @@ class UiField(BaseModel):
     only those who may start the flow (issue 346)."""
     unit: str | None = None
     """number, computed: what the value measures (issue 339)."""
+    min_files: int | None = None
+    """document: how many files its slot asks for (issue 733); null: one will do."""
 
 
 class UiStatus(BaseModel):
@@ -161,6 +163,7 @@ def ui_field(wf: WorkflowV1, key: str) -> UiField:
         if f.options is None
         else [UiOption(id=o.id, label=o.label) for o in f.options],
         unit=f.unit,
+        min_files=f.document.min_files if f.document else None,
     )
 
 

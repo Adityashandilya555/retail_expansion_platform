@@ -18,6 +18,7 @@ const V1: FileVersion = {
   uploaded_by: "u1",
   uploaded_by_name: "Legal Executive",
   uploaded_at: "2026-11-20T10:00:00Z",
+  current: true,
 };
 const V2: FileVersion = { ...V1, id: "f2", version: 2, name: "site.png", content_type: "image/png" };
 
@@ -125,7 +126,7 @@ test("an upload goes to the signed URL with progress announced, then is confirme
   expect(files.confirm).toHaveBeenCalledWith("f9");
   expect(screen.getByRole("status").textContent).toBe("Uploaded dd.pdf");
   expect(screen.queryByRole("progressbar")).toBeNull();
-  await waitFor(() => expect(files.versions).toHaveBeenCalledTimes(2)); // on mount, and again after the confirm (a render later)
+  expect(files.versions).toHaveBeenCalledTimes(1); // an upload has no version before the step is submitted
 });
 
 test("a file the API refuses on confirm shows the reason and fills nothing", async () => {

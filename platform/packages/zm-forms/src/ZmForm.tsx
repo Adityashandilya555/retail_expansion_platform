@@ -231,21 +231,22 @@ function PersonPicker({ name, load, typed = NOTHING, value, editable, multiple =
 }
 
 /** A document slot that takes several files (issue 221: `min_files`, `max_files`): the files so far, each removable, and a slot for the next. */
-function FileList({ name, label, rule, value, onChange, error, required, readOnly, files, onUploading }: { name: string; label: string; rule: DocumentRule & { min_files?: number; max_files?: number }; value: unknown; onChange: (v: DocumentValue[]) => void; error?: ReactNode; required: boolean; readOnly: boolean; files?: FileApi; onUploading?: (uploading: boolean) => void }) {
-  const list = Array.isArray(value) ? value.filter(isDocument) : [];
-  const full = rule.max_files !== undefined && list.length >= rule.max_files;
+function FileList({ name, label, rule, value, onChange, error, required, readOnly, files, onUploading }: { name: string; label: string; rule: DocumentRule; value: unknown; onChange: (v: DocumentValue[] | ((now: unknown) => DocumentValue[])) => void; error?: ReactNode; required: boolean; readOnly: boolean; files?: FileApi; onUploading?: (uploading: boolean) => void }) {
+  const filesIn = (v: unknown) => (Array.isArray(v) ? v.filter(isDocument) : []);
+  const list = filesIn(value);
   const counts = [rule.min_files && `at least ${rule.min_files}`, rule.max_files && `at most ${rule.max_files}`].filter(Boolean).join(", ");
   return (
     <Input.Wrapper label={label} withAsterisk={required} error={error} description={counts ? `${list.length} added: ${counts}` : undefined}>
       <Stack gap={4} mt={4}>
-        {list.map((d, i) => (
+        {list.map((d) => (
           <Group key={d.key} gap="xs" wrap="nowrap">
             <Text size="sm">{d.name}</Text>
-            {!readOnly && <CloseButton size="sm" aria-label={`Remove ${d.name}`} onClick={() => onChange(list.filter((_, j) => j !== i))} />}
+            {!readOnly && <CloseButton size="sm" aria-label={`Remove ${d.name}`} onClick={() => onChange((now) => filesIn(now).filter((f) => f.key !== d.key))} />}
           </Group>
         ))}
-        {!full && !readOnly && (
-          <FileSlot name={name} label="Add a file" rule={rule} value={null} onChange={(v) => v && onChange([...list, v])} files={files} onUploading={onUploading} />
+        {!readOnly && (
+          // several finish at once (issue 733): each joins what the form holds then, not what it held when it was picked
+          <FileSlot name={name} label="Add files" rule={rule} value={null} held={list.length} onChange={(v) => v && onChange((now) => [...filesIn(now), v])} files={files} onUploading={onUploading} />
         )}
       </Stack>
     </Input.Wrapper>

@@ -58,7 +58,8 @@ const SHORT: Record<string, { short: string; icon: string }> = {
   legal: { short: "LEGAL", icon: "scale" },
   design: { short: "DESIGN", icon: "palette" },
 };
-const ui = { ...sampleUi, flows: sampleUi.flows.map((f) => ({ ...f, stages: f.stages.map((s) => ({ ...s, ...SHORT[s.key] })) })) };
+const PHOTOS = { key: "site_photos", label: "Site photos", type: "document", min_files: 2 };
+const ui = { ...sampleUi, flows: sampleUi.flows.map((f) => ({ ...f, document_fields: [...f.document_fields, PHOTOS], stages: f.stages.map((s) => ({ ...s, ...SHORT[s.key] })) })) };
 const site: UiPage = {
   key: "site",
   layout: "case",
@@ -78,7 +79,9 @@ const FEED = [
   { case_code: "MX-0002", flow: "store_launch", kind: "created", at: "2026-10-19T10:00:00Z", stage: null, task_name: null, outcome: null, by_name: "Asha" },
 ];
 const SAMPLE_FILES = [
-  { id: "f-loi", field: "loi_file", version: 1, name: "loi-mx-0001.pdf", size_bytes: 182_000, content_type: "application/pdf", uploaded_by: "u-bd2", uploaded_by_name: "BD Manager", uploaded_at: "2026-10-19T10:00:00Z" },
+  { id: "f-loi", field: "loi_file", version: 1, name: "loi-mx-0001.pdf", size_bytes: 182_000, content_type: "application/pdf", uploaded_by: "u-bd2", uploaded_by_name: "BD Manager", uploaded_at: "2026-10-19T10:00:00Z", current: true },
+  // a set of photos, one of them changed in rework (issue 733)
+  ...["entrance-2", "street", "inside", "entrance"].map((name, i) => ({ id: `f-${name}`, field: PHOTOS.key, version: i === 0 ? 2 : 1, name: `${name}.jpg`, size_bytes: 900_000, content_type: "image/jpeg", uploaded_by: "u-bd2", uploaded_by_name: "BD Manager", uploaded_at: "2026-10-19T10:00:00Z", current: name !== "entrance" })),
 ];
 const VIEWS = { sites: "/app/sites", home: "/app/home", site: "/app/cases/MX-0001?tab=tasks&task=t-dd", workflow: "/app/workflow", new: "/app/new/home" };
 const workflow = read(template);

@@ -169,21 +169,17 @@ class StorageXhr {
 test("a document slot uploads for the task, lists the case's versions and submits the confirmed value", async () => {
   vi.stubGlobal("XMLHttpRequest", StorageXhr);
   let uploaded: unknown, sent: unknown;
-  let versions: unknown[] = [];
   const calls = drawPage(tasksPage, {
     path: `${PATH}?tab=tasks&task=t-dd`,
     routes: {
       "GET /app/cases/MX-0001": () => sampleCase(),
       "GET /app/tasks/t-dd": () => sampleTask,
-      "GET /app/cases/MX-0001/files": () => versions,
+      "GET /app/cases/MX-0001/files": () => [DD_V1], // an earlier round's: an upload has no version before the submit
       "POST /app/files/upload": async (r) => {
         uploaded = await r.json();
         return { file_id: "f1", upload_url: "http://storage.test/put?token=t", key: DD_VALUE.key, expires_at: "2026-11-27T12:00:00Z" };
       },
-      "POST /app/files/f1/confirm": () => {
-        versions = [DD_V1];
-        return DD_VALUE;
-      },
+      "POST /app/files/f1/confirm": () => DD_VALUE,
       "POST /app/tasks/t-dd/submit": async (r) => {
         sent = await r.json();
         return committed;
@@ -196,11 +192,12 @@ test("a document slot uploads for the task, lists the case's versions and submit
   const input = screen.getByRole("group", { name: "Fill DD checklist" }).querySelector("input[type=file]") as HTMLInputElement;
   await user.upload(input, new File(["%PDF-"], "dd.pdf", { type: "application/pdf" }));
 
-  expect(await screen.findByRole("button", { name: "Download dd.pdf v1" })).toBeDefined();
+  expect(await screen.findByText("Attached: dd.pdf")).toBeDefined();
+  expect(screen.getByRole("button", { name: "Download dd.pdf v1" })).toBeDefined();
   expect(uploaded).toEqual({ task_id: "t-dd", field: "dd_report", name: "dd.pdf", size_bytes: 5 });
   expect(StorageXhr.urls).toEqual(["http://storage.test/put?token=t"]);
   const listed = calls.filter((c) => new URL(c.url).pathname === "/app/cases/MX-0001/files");
-  expect(listed.map((c) => new URL(c.url).searchParams.get("field"))).toEqual(["dd_report", "dd_report"]);
+  expect(listed.map((c) => new URL(c.url).searchParams.get("field"))).toEqual(["dd_report"]);
 
   await user.click(screen.getByRole("button", { name: "Submit" }));
   await waitFor(() => expect(sent).toEqual({ draft_version: 0, seen: {}, values: { dd_report: DD_VALUE } }));

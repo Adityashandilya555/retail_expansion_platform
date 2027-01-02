@@ -1349,13 +1349,26 @@ class CaseFile:
     uploaded_by: UUID
     uploaded_by_name: str | None
     uploaded_at: datetime
+    current: bool
+    """Its field's latest value holds it (issue 733)."""
+
+
+FILE_IS_CURRENT = (
+    "coalesce((select jsonb_path_exists(v.value, '$.key ? (@ == $k)',"
+    " jsonb_build_object('k', f.key)) from app.case_values v"
+    " where v.case_id = f.case_id and v.field = f.field order by v.at desc, v.id desc limit 1),"
+    " false) as current"
+)
+"""SQL: whether the latest value of the field of `f` (a row of `app.files`), one file or a list,
+holds it."""
 
 
 def kept_versions(defs: Mapping[str, Any], files: list[CaseFile]) -> list[CaseFile]:
     """`files` (newest version first per field) without the older versions of a field whose
-    rule doesn't keep them (S3-D1: hidden, never deleted). A slot that takes a list of files
-    (issue 221) lists them all: a rework can keep an earlier file next to new ones, so its newest
-    version alone isn't the slot's files."""
+    rule doesn't keep them (S3-D1: hidden, never deleted), unless the field's value holds one now:
+    a step done again can keep its own file after another step's newer one. A slot that takes a
+    list of files (issue 221) lists them all: a rework can keep an earlier file next to new ones,
+    so its newest version alone isn't the slot's files."""
     seen: set[str] = set()
     out = []
     for f in files:
@@ -1363,6 +1376,7 @@ def kept_versions(defs: Mapping[str, Any], files: list[CaseFile]) -> list[CaseFi
         many = (rule.get("min_files") or rule.get("max_files")) is not None
         if (
             f.field in seen
+            and not f.current
             and not rule.get("keep_versions")
             and not (many and rule.get("max_files") != 1)
         ):
@@ -1406,7 +1420,8 @@ async def case_files(
         rows = await conn.execute(
             text(
                 "select f.id, f.field, f.version, f.name, f.size_bytes, f.content_type,"
-                " f.uploaded_by, u.name as uploaded_by_name, f.confirmed_at as uploaded_at"
+                " f.uploaded_by, u.name as uploaded_by_name, f.confirmed_at as uploaded_at,"
+                f" {FILE_IS_CURRENT}"
                 " from app.files f left join app.users u on u.id = f.uploaded_by"
                 " where f.case_id = :c and f.status = 'confirmed' and f.version is not null"
                 " and (cast(:f as text) is null or f.field = :f) order by f.field, f.version desc"

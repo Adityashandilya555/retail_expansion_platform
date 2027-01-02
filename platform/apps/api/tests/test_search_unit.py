@@ -59,7 +59,9 @@ def find(monkeypatch: pytest.MonkeyPatch) -> Callable[[str], search.SearchOut]:
     }
 
     def file(of: SimpleNamespace, field: str, name: str) -> SimpleNamespace:
-        return SimpleNamespace(id=uuid4(), name=name, field=field, at=NOW, case_id=of.id)
+        return SimpleNamespace(
+            id=uuid4(), name=name, field=field, at=NOW, case_id=of.id, current=False
+        )
 
     files = [
         *(file(old, "loi", f"loi-{n}.pdf") for n in (2, 1)),

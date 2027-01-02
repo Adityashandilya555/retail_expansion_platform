@@ -3,7 +3,8 @@
 test_files_integration.
 
 One Legal stage: a licence check (L1, approved by L2), then a visit per store in a for-each,
-approved for each, then a final check whose `on_return` is `empty`. The tests follow one case, in
+approved for each, then a final check whose `on_return` is `empty`, then a board check whose first
+approver (L2) has a form of their own and whose second is L3. The tests follow one case, in
 file order.
 """
 
@@ -46,7 +47,7 @@ from .test_tasks import Stack
 
 pytestmark = pytest.mark.integration
 
-USERS = {"asha": 1, "bina": 1, "sup": 2}
+USERS = {"asha": 1, "bina": 1, "sup": 2, "head": 3}
 START = {"store_name": "Koramangala", "city": "Bengaluru", "stores": ["s1", "s2"]}
 ANSWER = {"fssai_no": "10019022000001", "licence_valid_until": "2099-03-31"}
 
@@ -68,19 +69,38 @@ def workflow() -> dict[str, Any]:
     check["approval"] = approval
     visit = {**check, "id": "visit", "name": "Visit", "form": "visit"}
     final = {**check, "id": "final", "name": "Final check", "form": "final", "on_return": "empty"}
-    stage["tasks"] = [check, {"key": "each", "for_each": "stores", "steps": [visit]}, final]
+    chain = [
+        {"approver": {"department": "legal", "level": 2}, "form": "board_note"},
+        {"approver": {"department": "legal", "level": 3}},
+    ]
+    board = {**check, "id": "board", "name": "Board check", "form": "board"}
+    board["approval"] = {"chain": chain, "allow_reject": False}
+    each = {"key": "each", "for_each": "stores", "steps": [visit]}
+    stage["tasks"] = [check, each, final, board]
     options = [{"id": "s1", "label": "Pune"}, {"id": "s2", "label": "Goa"}]
     scan = {"accept": ["pdf"], "max_mb": 5, "keep_versions": True}
     doc["fields"] |= {
         "stores": {"type": "multi_select", "label": "Stores", "options": options},
         "licence_scan": {"type": "document", "label": "Licence", "document": scan},
+        "photos": {"type": "document", "label": "Photos", "document": {**scan, "min_files": 2}},
         "visit_note": {"type": "text", "label": "Visit note"},
         "visit_scan": {"type": "document", "label": "Visit report", "document": scan},
         "final_note": {"type": "text", "label": "Final note"},
+        "final_scan": {"type": "document", "label": "Final report", "document": scan},
+        "board_scan": {"type": "document", "label": "Board paper", "document": scan},
+        "signed_note": {"type": "document", "label": "Signed note", "document": scan},
     }
-    doc["forms"]["qsr_licences"]["sections"][0]["rows"].append([{"field": "licence_scan"}])
+    doc["forms"]["qsr_licences"]["sections"][0]["rows"] += [
+        [{"field": "licence_scan"}],
+        [{"field": "photos"}],
+    ]
     doc["forms"]["start"]["sections"][0]["rows"].append([{"field": "stores"}])
-    for form, fields in (("visit", ["visit_note", "visit_scan"]), ("final", ["final_note"])):
+    for form, fields in (
+        ("visit", ["visit_note", "visit_scan"]),
+        ("final", ["final_note", "final_scan"]),
+        ("board", ["board_scan"]),
+        ("board_note", ["signed_note"]),
+    ):
         rows = [[{"field": f}] for f in fields]
         doc["forms"][form] = {"sections": [{"key": form, "title": form.title(), "rows": rows}]}
     return doc
@@ -178,6 +198,10 @@ def versions(code: str, field: str) -> list[tuple[str, int | None]]:
     )
 
 
+def current(w: World, code: str) -> dict[str, bool]:
+    return {f["name"]: f["current"] for f in w.get("sup", f"/app/cases/{code}/files")}
+
+
 @pytest.fixture(scope="module")
 def code(world: World) -> str:
     started = world.http.post(
@@ -241,6 +265,39 @@ def test_a_step_sent_back_opens_with_its_answers_and_its_file(world: World, code
     ok(world, "sup", approving, {}, outcome="approve")
 
 
+def test_files_of_a_step_done_again_say_which_count(world: World) -> None:
+    """Issue 733. Five photos and a licence; sent back, one photo is changed and the licence taken
+    off: the list's five that count are current, the replaced one and the licence are not."""
+    started = world.http.post(
+        "/app/cases", json={"flow": "store_launch", "values": START}, headers=world.auth("asha")
+    )
+    code = started.json()["code"]
+    first = opened(world, "asha", code, "ppl_l1")
+    photos = [scan(world, "asha", first, "photos", f"{n}.pdf") for n in range(1, 6)]
+    licence = scan(world, "asha", first, "licence_scan", "licence.pdf")
+    ok(world, "asha", first, {**ANSWER, "licence_scan": licence, "photos": photos})
+
+    assert current(world, code) == {**{f"{n}.pdf": True for n in range(1, 6)}, "licence.pdf": True}
+    back = opened(world, "sup", code, "ppl_l1__appr_legal_L2")
+    ok(world, "sup", back, {}, outcome="send_back", comment="Photo 3 is blurred")
+    again = opened(world, "asha", code, "ppl_l1")
+    assert len(again["prefill"]["photos"]) == 5
+    sharp = scan(world, "asha", again, "photos", "3-sharp.pdf")
+    ok(world, "asha", again, {**ANSWER, "photos": [*photos[:2], *photos[3:], sharp]})
+    now = current(world, code)
+    assert sorted(n for n, held in now.items() if held) == [
+        "1.pdf",
+        "2.pdf",
+        "3-sharp.pdf",
+        "4.pdf",
+        "5.pdf",
+    ]
+    assert (now["3.pdf"], now["licence.pdf"]) == (False, False)
+    # a round that leaves the licence out again changes nothing, nor does the approver's step
+    ok(world, "sup", opened(world, "sup", code, "ppl_l1__appr_legal_L2"), {}, outcome="approve")
+    assert current(world, code) == now
+
+
 def test_each_item_gets_its_own_answers_and_files_back(world: World, code: str) -> None:
     sent = {}
     for store in ("Pune", "Goa"):
@@ -268,9 +325,57 @@ def test_each_item_gets_its_own_answers_and_files_back(world: World, code: str) 
 
 def test_a_step_set_to_open_empty_does(world: World, code: str) -> None:
     """AC 2."""
-    ok(world, "asha", opened(world, "asha", code, "final"), {"final_note": "done"})
+    first = opened(world, "asha", code, "final")
+    report = scan(world, "asha", first, "final_scan", "final.pdf")
+    ok(world, "asha", first, {"final_note": "done", "final_scan": report})
     step = opened(world, "sup", code, "final__appr_legal_L2")
     ok(world, "sup", step, {}, outcome="send_back", comment="Afresh")
     again = opened(world, "asha", code, "final")
     assert (again["prefill"], again["earlier"]) == ({}, None)
     assert again["returned"]["comment"] == "Afresh"
+    # issue 733: its slot opened without the file, so a blank takes nothing off
+    ok(world, "asha", again, {"final_note": "again"})
+    assert current(world, code)["final.pdf"] is True
+    ok(world, "sup", opened(world, "sup", code, "final__appr_legal_L2"), {}, outcome="approve")
+
+
+def test_a_file_given_later_can_be_taken_off_and_an_approvers_stays(
+    world: World, code: str
+) -> None:
+    """Issue 733. A file a missing-details request of the step gave is in its form when it comes
+    back, so leaving it out clears it. An approver's form opens without the file they gave a round
+    before, so leaving that out doesn't."""
+    ok(world, "asha", opened(world, "asha", code, "board"), {})
+    vault_sql(
+        "pilot",
+        "insert into app.missing_details (case_id, flow, step, fields, release_version)"
+        " select id, flow_key, 'board', '{board_scan}', release_version from app.cases"
+        " where code = %s",
+        code,
+    )
+    ((asked,),) = vault_sql("pilot", "select id from app.missing_details")
+    _, given = upload(
+        world, "asha", "paper.pdf", pdf(2048), missing_details=str(asked), field="board_scan"
+    )
+    assert given.status_code == 200, given.text
+    filled = world.http.post(
+        f"/app/missing-details/{asked}",
+        json={"values": {"board_scan": given.json()}},
+        headers=world.auth("asha"),
+    )
+    assert filled.status_code == 204, filled.text
+    first, second = "board__appr_legal_L2", "board__appr_legal_L3"
+    step = opened(world, "sup", code, first)
+    note = scan(world, "sup", step, "signed_note", "signed.pdf")
+    ok(world, "sup", step, {"signed_note": note}, outcome="approve")
+    ok(world, "head", opened(world, "head", code, second), {}, outcome="send_back", comment="Again")
+    again = opened(world, "asha", code, "board")
+    assert again["prefill"] == {"board_scan": given.json()}
+    now = current(world, code)
+    assert (now["paper.pdf"], now["signed.pdf"]) == (True, True)
+    ok(world, "asha", again, {})
+    step = opened(world, "sup", code, first)
+    assert step["prefill"] == {}
+    ok(world, "sup", step, {}, outcome="approve")
+    now = current(world, code)
+    assert (now["paper.pdf"], now["signed.pdf"]) == (False, True)
