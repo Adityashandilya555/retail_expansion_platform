@@ -493,11 +493,19 @@ export function Loading() {
   );
 }
 
+/** An open step that isn't there any more, or not this person's. */
+export const GONE = "This step is done or was given to someone else.";
+
+/** An empty status takes no room between its neighbours. It is there before it has something to say: a screen reader tells what changes
+ * in one it knows. */
+export const UNSEEN = { position: "absolute" } as const;
+
 /** The case once loaded (with what the flow calls a case), or its loading and error states. */
 export function WithCase({ ui, page, children }: { ui: AppUi; page: UiPage; children: (c: CaseDetail, label: string) => ReactNode }) {
   const found = useCase();
   const label = flowOf(ui, page.flow)?.case_label ?? "Case";
   if (found.isPending) return <Loading />;
-  if (found.isError) return <Failed message={`Couldn't load this ${label.toLowerCase()}.`} onRetry={() => void found.refetch()} />;
+  // not when only reading it again failed: a form may be open on it
+  if (!found.data) return <Failed message={`Couldn't load this ${label.toLowerCase()}.`} onRetry={() => void found.refetch()} />;
   return children(found.data, label);
 }

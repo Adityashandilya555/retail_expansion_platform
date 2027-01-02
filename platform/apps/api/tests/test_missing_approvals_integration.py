@@ -155,14 +155,82 @@ def test_a_refusal_says_why_and_moves_nothing_back(moving: Site) -> None:  # noq
     bare = submit(s, "bd2", item.id, outcome="refuse")
     assert bare.status_code == 422, bare.text
     assert requests()[0]["status"] == "open"
-    said = submit(s, "bd2", item.id, outcome="refuse", comment="The rent is wrong")
+    key, body = str(uuid.uuid4()), {"outcome": "refuse", "comment": "The rent is wrong"}
+    said = submit(s, "bd2", item.id, key, **body)
     assert said.status_code == 200, said.text
-    assert submit(s, "bd2", item.id, outcome="refuse", comment="x").status_code == 200
-    late = submit(s, "bd2", item.id, outcome="approve")
+    again = submit(s, "bd2", item.id, key, **body)  # its first answer was lost
+    assert (again.status_code, again.json()) == (200, said.json())
+    for outcome in ("refuse", "approve"):  # pressed anew
+        late = submit(s, "bd2", item.id, outcome=outcome, comment="x")
+        assert late.json()["detail"] == "Already decided: it was refused", late.text
     assert (late.status_code, late.json()["detail"]) == (409, "Already decided: it was refused")
     assert requests()[0]["status"] == "refused"
     assert vault_sql("pilot", "select 1 from app.submissions where task_def_key = %s", STEP) == []
     assert step_of(s, "bd2", "bd_approve_details", code)
+
+
+def opened(s: Site, user: str, task_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The request's page, and what it sends back as `watched`."""
+    got = s.http.get(f"/app/tasks/{task_id}", headers=s.as_user(user))
+    assert got.status_code == 200, got.text
+    page = got.json()
+    return page, {k: v and v["id"] for k, v in page["watched"].items()}
+
+
+@pytest.mark.parametrize("outcome", ["approve", "refuse"])
+def test_neither_answer_is_over_something_the_page_did_not_show(
+    moving: Site,  # noqa: F811
+    outcome: str,
+) -> None:
+    """Issue 693: a value it shows, then what it is asked for, is another since it was opened."""
+    s = moving
+    assert s.publish()["version"] == 1
+    code = filled_in(s)
+    moved_on(s)
+    [item] = asked_of(s, "bd2", code)
+    page, watched = opened(s, "bd2", item.id)
+    assert page["show"]["carpet_area"] == 900
+    body = {"outcome": outcome, "comment": "Seen"}
+    vault_sql(
+        "pilot",
+        "insert into app.case_values (case_id, field, value, release_version)"
+        " select id, 'carpet_area', '700', release_version from app.cases where code = %s",
+        code,
+    )
+    late = submit(s, "bd2", item.id, **body, watched=watched)
+    assert (late.status_code, late.json()["code"]) == (409, "shown_changed"), late.text
+    page, watched = opened(s, "bd2", item.id)  # Sync
+    assert page["show"]["carpet_area"] == 700
+    vault_sql(
+        "pilot",
+        "update app.missing_approvals set runs = runs || jsonb_build_array("
+        "runs -> 0 || jsonb_build_object('item', 'another'))",
+    )
+    late = submit(s, "bd2", item.id, **body, watched=watched)
+    assert (late.status_code, late.json()["code"]) == (409, "shown_changed"), late.text
+    assert requests()[0]["status"] == "open"
+    _, watched = opened(s, "bd2", item.id)
+    done = submit(s, "bd2", item.id, **body, watched=watched)
+    assert done.status_code == 200, done.text
+
+
+def test_a_refusal_sent_again_once_it_was_asked_anew_refuses_nothing(
+    moving: Site,  # noqa: F811
+) -> None:
+    s = moving
+    assert s.publish()["version"] == 1
+    code = filled_in(s)
+    moved_on(s)
+    [item] = asked_of(s, "bd2", code)
+    key, body = str(uuid.uuid4()), {"outcome": "refuse", "comment": "No"}
+    said = submit(s, "bd2", item.id, key, **body)
+    assert said.status_code == 200, said.text
+    vault_sql("pilot", "update app.missing_approvals set status = 'open'")
+    again = submit(s, "bd2", item.id, key, **body)
+    assert (again.status_code, again.json()) == (200, said.json())
+    assert requests()[0]["status"] == "open"
+    shown = s.http.get(f"/app/cases/{code}/missing-approvals", headers=s.as_user("bd2"))
+    assert key not in shown.text
 
 
 @pytest.fixture

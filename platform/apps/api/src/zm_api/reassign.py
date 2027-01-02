@@ -94,7 +94,9 @@ class Busy(Conflict):
     """Someone else held the case's lock for all of `LOCK_WAIT`: nothing was changed."""
 
     def __init__(self) -> None:
-        super().__init__("Someone else is changing this case right now. Try again in a moment")
+        super().__init__(
+            "Someone else is changing this case right now. Try again in a moment", code="case_busy"
+        )
 
 
 def assigned_from(flow: Mapping[str, Any], task_def_key: str) -> str | None:
@@ -1214,15 +1216,15 @@ async def end_questions(
     """Close the open Ask a colleague and away delegations of `task_ids`, in the caller's
     transaction, once the engine handed the steps on (#553): the new holder may ask again, the
     worker's away sweep never hands them back, and whatever the colleague answered stays in
-    `values`. Each colleague asked is told, unless they did it themselves or the step is now theirs
-    (`to`)."""
+    `values`, without the key it was sent with: it did not go back to whoever asked. Each
+    colleague asked is told, unless they did it themselves or the step is now theirs (`to`)."""
     ids = list(task_ids)
     if not ids:
         return
     ended = (
         await conn.execute(
             text(
-                "update app.task_delegations set resolved_at = now()"
+                "update app.task_delegations set resolved_at = now(), answer_key = null"
                 " where operaton_task_id = any(:ids) and resolved_at is null"
                 " returning operaton_task_id, task_def_key, delegate, kind"
             ),
