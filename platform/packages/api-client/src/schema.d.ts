@@ -22901,7 +22901,9 @@ export interface operations {
     invite_owner_owner_team_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "X-Owner-Code"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -22934,7 +22936,9 @@ export interface operations {
     owner_link_owner_team__owner_id__link_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "X-Owner-Code"?: string | null;
+            };
             path: {
                 owner_id: string;
             };
