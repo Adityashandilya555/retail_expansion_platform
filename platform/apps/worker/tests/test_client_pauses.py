@@ -50,10 +50,13 @@ class Cases:
         self.held = {f"S-{n:03}": held for n in range(count)}
         self.dies_after: int | None = None
         self.down = False
+        self.refuses = ""
+        self.cut: set[str] = set()
 
         async def cases(ctx: Any) -> list[Any]:
             return [
-                SimpleNamespace(code=c, still=h, ours=h, cut=False) for c, h in self.held.items()
+                SimpleNamespace(code=c, still=h, ours=h, cut=c in self.cut)
+                for c, h in self.held.items()
             ]
 
         async def batch(ctx: Any, codes: Any, resuming: bool) -> tuple[int, str | None]:
@@ -62,8 +65,10 @@ class Cases:
             if self.dies_after is not None and self.dies_after <= 0:
                 raise Killed
             self.dies_after = None if self.dies_after is None else self.dies_after - len(codes)
-            self.held.update(dict.fromkeys(codes, not resuming))
-            return len(codes), None
+            fine = [c for c in codes if c != self.refuses]
+            self.held.update(dict.fromkeys(fine, not resuming))
+            self.cut -= set(fine)
+            return len(fine), None
 
         async def finished(ctx: Any) -> None:
             return None
@@ -114,6 +119,33 @@ def test_an_engine_that_is_away_stops_the_pass_and_says_so(monkeypatch: pytest.M
     cases.down = False
     go(platform)
     assert platform.pause["error"] is None and platform.status == "ready"
+
+
+@pytest.mark.parametrize("resume_at", [None, "now"])
+def test_a_case_that_keeps_refusing_is_named(
+    monkeypatch: pytest.MonkeyPatch, resume_at: str | None
+) -> None:
+    """Else the client stays locked and nothing says why."""
+    platform = Platform(resume_at=resume_at)
+    cases = Cases(monkeypatch, held=resume_at is not None, count=30)
+    cases.refuses = "S-007"
+    go(platform)
+    assert platform.seen[-1] == (30, 29)
+    assert platform.pause["error"] == "S-007: not done yet"
+    assert platform.status == "revoked"
+
+
+def test_a_stopped_case_that_cant_be_recorded_counts_as_behind(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    platform, cases = Platform(resume_at="now"), Cases(monkeypatch, held=False, count=1)
+    cases.cut, cases.down = {"S-000"}, True
+    go(platform)
+    assert set(platform.seen) == {(1, 0)} and platform.status == "revoked"
+    assert platform.pause["error"] == "S-000: OperatonError"
+    cases.down = False
+    go(platform)
+    assert platform.seen[-1] == (1, 1) and platform.status == "ready"
 
 
 def test_a_resume_with_nothing_to_wake_lets_people_in(monkeypatch: pytest.MonkeyPatch) -> None:

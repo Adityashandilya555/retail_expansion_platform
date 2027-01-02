@@ -97,7 +97,7 @@ class FakeDb:
                 if "select workflow from app.releases" in sql:
                     return SimpleNamespace(scalar_one=workflow)
                 if "from app.case_controls" in sql:  # held before issue 521 recorded why
-                    return SimpleNamespace(all=lambda: [])
+                    return SimpleNamespace(all=lambda: [], scalar_one_or_none=lambda: None)
                 raise AssertionError(sql)
 
         yield Conn()

@@ -346,13 +346,19 @@ def test_a_hold_cut_short_before_it_was_recorded_is_finished(
         asyncio.run(case_controls.hold_case(ctx, CASE, "audit", None))
 
 
-def test_a_case_that_runs_though_its_record_says_held_can_be_held(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("act", ["hold_case", "resume_case"])
+def test_a_case_that_runs_though_its_record_says_held_gets_its_resume_recorded(
+    monkeypatch: pytest.MonkeyPatch, act: str
 ) -> None:
-    """Issue 732: a resume died between waking it and the record; else nothing could free it."""
+    """Issue 732: its hold was undone as it was being saved, or its resume died before the record.
+    A new hold is then the first one again, and a resume has nothing to refuse."""
     ctx = world(monkeypatch)
+    ctx.operaton.instances[0]["suspended"] = True  # a stage the cut left behind
     ctx.db.writes.append({"a": "hold"})
-    assert asyncio.run(case_controls.hold_case(ctx, CASE, None, None)).status == "on_hold"
+    asyncio.run(getattr(case_controls, act)(ctx, CASE, "x", None, owner=True))
+    after = ["resume", "hold"] if act == "hold_case" else ["resume"]
+    assert [w["a"] for w in ctx.db.writes[1:]] == after
+    assert {i["suspended"] for i in ctx.operaton.instances} == {act == "hold_case"}
 
 
 def test_a_hold_waits_for_a_resume_that_was_cut_short(monkeypatch: pytest.MonkeyPatch) -> None:

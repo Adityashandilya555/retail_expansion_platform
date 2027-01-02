@@ -68,8 +68,8 @@ async def _batch(
             try:
                 await act(ctx, case, SAID, None, owner=True)
                 done += 1
-            except (Conflict, NotFound):  # it ended or changed meanwhile: the next pass sees
-                pass
+            except (Conflict, NotFound) as e:  # it ended or changed meanwhile: the next pass sees
+                log.info("client pause: %s refused: %s", case.code, e)
             except Exception as e:  # one case's trouble isn't the others': tried again
                 log.exception("client pause: %s not done", case.code)
                 error = f"{case.code}: {type(e).__name__}"
@@ -93,6 +93,10 @@ async def _note(
         )
 
 
+def _behind(rows: Sequence[Any], resuming: bool) -> list[str]:
+    return [r.code for r in rows if (r.ours or r.cut if resuming else not r.still)]
+
+
 async def _go_through(platform: AsyncEngine, ctx: ClientContext, pause: Any) -> None:
     resuming = pause.resume_at is not None
     error = None
@@ -104,8 +108,8 @@ async def _go_through(platform: AsyncEngine, ctx: ClientContext, pause: Any) -> 
         rows = await _cases(ctx)
     todo = [r.code for r in rows if (r.ours if resuming else not r.still)]
     # a resume's total is fixed before its first case, so a crash doesn't shrink it
-    total = max(pause.total or 0, len(todo)) if resuming else len(rows)
-    left = len(todo)
+    left = len(_behind(rows, resuming))
+    total = max(pause.total or 0, left) if resuming else len(rows)
     await _note(platform, pause, total, total - left, error or pause.error)
     for codes in batched(todo, BATCH):
         done, failed = await _batch(ctx, codes, resuming)
@@ -113,8 +117,13 @@ async def _go_through(platform: AsyncEngine, ctx: ClientContext, pause: Any) -> 
         await _note(platform, pause, total, total - left, error)
         if failed and not done:  # the engine is away: the next pass goes on
             return
-    await _note(platform, pause, total, total - left, error)
-    if resuming and not any(r.ours or r.cut for r in await _cases(ctx)):
+    rows = await _cases(ctx)
+    behind = _behind(rows, resuming)
+    total = total if resuming else len(rows)
+    if behind and error is None:  # it refused: else nothing would say what keeps the client locked
+        error = f"{behind[0]}: not done yet"
+    await _note(platform, pause, total, total - len(behind), error)
+    if resuming and not behind:
         async with platform.begin() as conn:
             await conn.execute(
                 text("update platform.client_pauses set ended_at = now() where id = :i"),
@@ -139,15 +148,17 @@ async def run_client(platform: AsyncEngine, client: registry.Client) -> None:
         )
         if not mine.scalar_one():
             return
-        found = await lock.execute(
-            text(
-                "select p.* from platform.client_pauses p"
-                " join platform.clients c on c.id = p.client_id"
-                " where c.id = :c and c.status = 'revoked' and p.ended_at is null"
-            ),
-            {"c": client.id},
-        )
-        pause = found.one_or_none()
+        # not on `lock`: a migration of these tables would wait for the pass, and sign-ins for it
+        async with platform.connect() as conn:
+            found = await conn.execute(
+                text(
+                    "select p.* from platform.client_pauses p"
+                    " join platform.clients c on c.id = p.client_id"
+                    " where c.id = :c and c.status = 'revoked' and p.ended_at is null"
+                ),
+                {"c": client.id},
+            )
+            pause = found.one_or_none()
         if pause is None:
             return
         try:

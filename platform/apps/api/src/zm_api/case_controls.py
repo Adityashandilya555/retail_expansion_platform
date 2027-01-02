@@ -493,13 +493,16 @@ async def hold_case(
             instances = await _running(ctx, case)
             if not owner:
                 await _not_closing(ctx, case)
-            on_hold = bool(instances[0].get("suspended")) and await _recorded(conn, case)
+            recorded = await _recorded(conn, case)
+            on_hold = bool(instances[0].get("suspended")) and recorded
             stopped = await _paused(conn, case)
             if on_hold and not (owner and stopped is None):
                 raise Conflict("The case is already on hold")
             if not on_hold and stopped is not None and stopped.dues is not None:
                 # its resume was cut short: a new hold would lose the dates that one kept
                 raise Conflict("The case is being resumed: try again in a minute")
+            if recorded and not on_hold:  # it runs: see `resume_case`
+                await _record(conn, case, "resume", None, None, owner=owner)
             clock = "pause" if owner else hold_clock(await _workflow(conn, case), case.flow)
             if not on_hold:
                 await suspend_case(ctx.operaton, case.code, case.process_instance_id, instances)
@@ -550,7 +553,11 @@ async def resume_case(
         hold = await _paused(conn, case)
         began = hold is not None and hold.dues is not None  # maybe a resume that was cut short
         if not instances[0].get("suspended") and not began:
-            raise Conflict("The case isn't on hold")
+            if not await _recorded(conn, case):
+                raise Conflict("The case isn't on hold")
+            # it runs, unrecorded: its hold was undone just as it was saved, or it let the clock run
+            # and the process died on its resume (issue 732). No date has to move
+            hold = None
         if hold is not None:
             await move_timers(ctx.operaton, instances, hold.held, _kept(hold), extended)
             await more_time.settle(here, case)  # issue 720: before any of them may fire

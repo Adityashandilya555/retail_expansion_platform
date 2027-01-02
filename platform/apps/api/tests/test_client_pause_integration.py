@@ -280,7 +280,8 @@ def test_two_workers_and_a_resume_pressed_while_pausing(world: World) -> None:  
         _, still, dates = look(code)
         assert still == {False}
         assert [r[0] for r in controls(code)].count("resume") <= 1
-        assert all(0 <= g < 60 for g in moved(before[code], dates))
+        # the engine gets whole seconds, and a case may have stood still for less than one
+        assert all(-1 < g < 60 for g in moved(before[code], dates)), (before[code], dates)
 
 
 def test_a_resume_pressed_right_after_a_worker_died_leaves_no_case_behind(
@@ -297,6 +298,39 @@ def test_a_resume_pressed_right_after_a_worker_died_leaves_no_case_behind(
     opened(w)
     assert look(code)[1] == {False}
     assert [r[:2] for r in controls(code)] == [("hold", "owner"), ("resume", "owner")]
+
+
+@pytest.mark.parametrize(
+    ("by", "clock", "passes_first"),
+    [("owner", "pause", True), ("owner", "pause", False), ("client", "keep_running", True)],
+)
+def test_a_case_that_runs_though_its_record_says_held_goes_on(
+    world: World,  # noqa: F811
+    by: str,
+    clock: str,
+    passes_first: bool,
+) -> None:
+    """A worker that stops while it saves the hold wakes the case, but the row may be there. A
+    person's resume that died before its record looks the same."""
+    w = world
+    code = w.start("runs")
+    eventually(lambda: look(code)[2])
+    pause(w)
+    vault_sql(
+        "qsr",
+        "insert into app.case_controls (case_id, action, by_kind, clock)"
+        " select id, 'hold', %s, %s from app.cases where code = %s",
+        by,
+        clock,
+        code,
+    )
+    if passes_first:
+        worker(w)
+        assert look(code)[1] == {True}
+    resume(w)
+    worker(w)
+    opened(w)
+    assert look(code)[1] == {False} and controls(code)[-1][0] == "resume"
 
 
 def test_a_held_case_that_changed_flow_stays_on_hold(world: World) -> None:  # noqa: F811
