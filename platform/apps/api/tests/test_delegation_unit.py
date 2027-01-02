@@ -584,6 +584,31 @@ def test_an_answer_leaves_a_long_line_before_its_page_sends_it_again(
     assert engine.calls == [] and not db.ran("update app.task_delegations set values")
 
 
+def test_an_answer_sent_again_has_one_wait_in_line_not_two(
+    monkeypatch: pytest.MonkeyPatch, people: dict
+) -> None:
+    """Issue 747: to see what became of the first, and then for its own."""
+    db, engine, waits = Db(), Engine(), []
+    db.answer("resolved_at is null order by id", [waiting(answer_key="k1")])
+    db.answer("insert into app.step_drafts", [SimpleNamespace(version=1)])
+    moving = reassign.moving
+
+    def counted(ctx: Any, case_id: Any, in_line: float) -> Any:
+        waits.append(in_line)
+        return moving(ctx, case_id, in_line=in_line)
+
+    async def check(*_: Any, **__: Any) -> tuple:
+        await asyncio.sleep(0.05)
+        return {"note": "ok"}, None, None, []
+
+    monkeypatch.setattr(reassign, "moving", counted)
+    monkeypatch.setattr(tasks, "check", check)
+    opens(monkeypatch, view(assignee=BOB, me=BOB))
+    run(delegation.submit_as_delegate(ctx_of(db, engine), BOB, "t1", {"note": "ok"}, key="k1"))
+    first, second = waits
+    assert second <= first - 0.05 < reassign.SUBMIT_IN_LINE
+
+
 def test_a_submit_that_is_not_a_delegates_is_left_to_the_normal_one(
     monkeypatch: pytest.MonkeyPatch, people: dict
 ) -> None:

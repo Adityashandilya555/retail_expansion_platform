@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 from sqlalchemy.exc import TimeoutError as PoolTimeout
 
-from zm_api import approval_requests, delegation, handovers, missing_approvals, reassign, tasks
+from zm_api import approval_requests, handovers, missing_approvals, reassign, tasks
 from zm_api.context import POOL_WAIT, VAULT_POOL
 
 
@@ -108,15 +108,7 @@ def test_a_submit_leaves_the_line_before_its_page_stops_waiting() -> None:
     assert found and reassign.SUBMIT_IN_LINE + POOL_WAIT < int(found[1]) / 1000
 
 
-@pytest.mark.parametrize(
-    "path",
-    [
-        tasks.submit,
-        approval_requests.submit,
-        delegation.submit_as_delegate,
-        delegation._took_back,
-    ],
-)
+@pytest.mark.parametrize("path", [tasks.submit, approval_requests.submit])
 def test_every_way_a_submit_goes_leaves_the_line_in_time(path: Any) -> None:
     code = inspect.getsource(path)
     waits = code.count("reassign.moving(")
@@ -241,6 +233,29 @@ def test_what_follows_a_change_waits_in_no_second_line(monkeypatch: pytest.Monke
         await missing_approvals.after(c.ctx, moved)
         assert went == [moved]
         await c.end(1, 2)
+
+    run(work())
+
+
+def test_what_follows_a_change_leaves_the_line_that_fills_while_its_case_is_busy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def go_on(ctx: Any, moved: Any) -> bool:
+        raise AssertionError("the case is someone else's")
+
+    monkeypatch.setattr(missing_approvals, "go_on", go_on)
+    moved: Any = SimpleNamespace(id=case(0), code="S-0", started_version=1, release_version=2)
+
+    async def work() -> None:
+        c = Changes()
+        await c.begin(0)
+        await c.begin(1)
+        follows = asyncio.create_task(missing_approvals.after(c.ctx, moved))
+        await settle()  # the line has room, and someone is at the case
+        assert not follows.done()
+        await c.begin(2)
+        await asyncio.wait_for(follows, 2)
+        await c.end(*range(3))
 
     run(work())
 
