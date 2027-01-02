@@ -128,9 +128,8 @@ async def search(
         files: defaultdict[UUID, list[Any]] = defaultdict(list)
         for f in await conn.execute(text(_DOCUMENTS), ids):
             files[f.case_id].append(f)
-    newly = tasks.hidden_fields(live.workflow, me.levels)
     unseen = {
-        (v, flow): cases.unseen_fields(starts.get((v, flow)), workflows[v], me.levels, newly)
+        (v, flow): cases.unseen_fields(flow, starts.get((v, flow)), workflows[v], live, me.levels)
         for v, flow in {(c.release_version, c.flow) for c in listed.values()}
     }
     shown: dict[UUID, FoundCase] = {}

@@ -1,7 +1,7 @@
 import { Alert, Button, Group, Stack, Text } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
-import { ZmForm, type FormHandle, type FormSchema, type ZmFormProps } from "@zm/forms";
+import { downloadFile, ZmForm, type FormHandle, type FormSchema, type ZmFormProps } from "@zm/forms";
 import { Notice, notifyError, timeText } from "@zm/ui";
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useBlocksApi } from "../../src/api";
@@ -256,12 +256,10 @@ function saidOf(draft: Draft | null, editable: boolean, holds: boolean): string 
 /** The draft's uploads, which nobody has submitted yet, so the case's versions don't list them. */
 function DraftFiles({ draft, schema, files }: { draft: Draft; schema: FormSchema; files: ZmFormProps["files"] }) {
   if (draft.files.length === 0 || !files) return null;
-  // Storage answers with an attachment, so the page stays
-  const open = (fileId: string) => files.url(fileId, true).then((url) => location.assign(url), (e: Error) => notifyError(e.message));
   return (
     <Group gap="xs">
       {draft.files.map((f) => (
-        <Button key={f.id} variant="subtle" size="compact-xs" onClick={() => void open(f.id)}>
+        <Button key={f.id} variant="subtle" size="compact-xs" onClick={() => void downloadFile(files, f.id, notifyError)}>
           Download {f.name} ({[schema.properties[f.field]?.title ?? f.field, f.uploaded_by_name].filter(Boolean).join(", ")})
         </Button>
       ))}

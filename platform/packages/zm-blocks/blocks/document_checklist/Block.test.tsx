@@ -34,6 +34,38 @@ test("each slot says uploaded with its latest file, or missing; Download opens a
   await waitFor(() => expect(click).toHaveBeenCalled());
 });
 
+test("issue 804: a client admin sees who opened a document", async () => {
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  const opens = [{ name: "Asha Rao", kind: "preview", at: "2027-01-02T10:00:00Z" }];
+  const download = () => {
+    opens.unshift({ name: "Raj Nair", kind: "download", at: "2027-01-02T11:00:00Z" });
+    return { url: "http://storage.test/f1?token=t", expires_at: "2027-01-02T11:01:00Z" };
+  };
+  drawPage(page(), { path: PATH, routes: { ...routes, "GET /app/cases/MX-0001/files": () => [{ ...LOI, opens: [...opens] }], "GET /app/files/f1/download": download } });
+  const user = userEvent.setup();
+  await user.click(await screen.findByText("Opened once"));
+  const who = screen.getByRole("list", { name: "Who opened Signed LOI" });
+  expect(who.textContent).toContain("Asha Rao previewed it");
+  await user.click(screen.getByRole("button", { name: "Download Signed LOI" }));
+  await waitFor(() => expect(who.textContent).toContain("Raj Nair downloaded it")); // their own, at once
+});
+
+test("issue 804: a download that can't be made says why", async () => {
+  const gone = { type: "about:blank", title: "x", status: 404, detail: "No such file", request_id: "r", errors: null, code: null };
+  const answers = [() => Response.json(gone, { status: 404 }), () => Promise.reject(new TypeError("Failed to fetch"))];
+  const calls = drawPage(page(), {
+    path: PATH,
+    routes: { ...routes, "GET /app/cases/MX-0001/files": () => [{ ...LOI, opens: [] }], "GET /app/files/f1/download": () => answers.shift()?.() },
+  });
+  const user = userEvent.setup();
+  const button = await screen.findByRole("button", { name: "Download Signed LOI" });
+  await user.click(button);
+  expect(await screen.findByText("No such file")).toBeDefined();
+  await user.click(button);
+  expect(await screen.findByText("Something went wrong. Check your connection and try again.")).toBeDefined();
+  expect(calls.filter((c) => c.url.endsWith("/files"))).toHaveLength(1); // nothing was opened: not listed again
+});
+
 test("`fields` picks and orders the slots", async () => {
   drawPage(page({ fields: ["dd_report"] }), { path: PATH, routes });
   const shown = await items();

@@ -258,6 +258,60 @@ test("versions list newest first; each downloads, and previews from a blob of it
   expect(objectUrls.revoked).toEqual(["blob:preview-1", "blob:preview-2"]);
 });
 
+test("issue 804: whoever is told who opened a version sees their own open at once; nobody else asks again", async () => {
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  stubPreviewFetch();
+  const opens: NonNullable<FileVersion["opens"]> = [];
+  const told = vi.fn(async () => [{ ...V1, opens: [...opens] }]);
+  const url = async (_: string, attachment: boolean) => {
+    opens[0] = { name: "Asha Rao", kind: attachment ? "download" : "preview", at: "2027-01-02T10:00:00Z" };
+    return "http://storage.test/f1";
+  };
+  const { user, unmount } = renderSlot({ readOnly: true, files: api({ versions: told, url }) });
+  await user.click(await screen.findByRole("button", { name: "Preview dd-v1.pdf v1" }));
+  expect(await screen.findByText(/^Asha Rao previewed it/)).toBeDefined();
+  await user.click(screen.getByRole("button", { name: "Download dd-v1.pdf v1" }));
+  expect(await screen.findByText(/^Asha Rao downloaded it/)).toBeDefined();
+  expect(told).toHaveBeenCalledTimes(3);
+  unmount();
+
+  const untold = vi.fn(async () => [{ ...V1, opens: null }]);
+  renderSlot({ readOnly: true, files: api({ versions: untold, url }) });
+  await user.click(await screen.findByRole("button", { name: "Preview dd-v1.pdf v1" }));
+  await screen.findByTitle("Preview of dd-v1.pdf");
+  expect(untold).toHaveBeenCalledOnce();
+});
+
+test("issue 804: a version that can't be opened says why", async () => {
+  const refused = [new FileApiError(404, "No such file"), new TypeError("Failed to fetch")];
+  const versions = vi.fn(async () => [{ ...V1, opens: [] }]);
+  const { user } = renderSlot({ files: api({ versions, url: () => Promise.reject(refused.shift()) }) });
+  await user.click(await screen.findByRole("button", { name: "Download dd-v1.pdf v1" }));
+  expect((await screen.findByRole("alert")).textContent).toBe("No such file");
+  await user.click(screen.getByRole("button", { name: "Preview dd-v1.pdf v1" }));
+  expect(await screen.findByText("Something went wrong. Check your connection and try again.")).toBeDefined();
+  expect(versions).toHaveBeenCalledOnce(); // nothing was opened: not listed again
+});
+
+test("issue 804: who opened a version, where the API says", async () => {
+  const open = (name: string, kind: "preview" | "download") => ({ name, kind, at: "2027-01-02T10:00:00Z" });
+  const many = Array.from({ length: 50 }, (_, i) => open(`Person ${i}`, "preview"));
+  const list = [
+    { ...V2, version: 5, opens: many },
+    { ...V2, id: "f3", version: 4, opens: [open("Asha Rao", "download"), open("Raj Nair", "preview")] },
+    { ...V2, id: "f4", version: 3, opens: [open("Raj Nair", "preview")] },
+    { ...V2, id: "f5", version: 2, opens: [] },
+    { ...V1, opens: null },
+  ];
+  const { user, container } = renderSlot({ readOnly: true, files: api({ versions: async () => list }) });
+  const rows = [...(await screen.findByRole("list", { name: "DD report versions" })).children];
+  expect(rows.map((li) => li.querySelector("summary")?.textContent)).toEqual(["Opened 50+ times", "Opened 2 times", "Opened once", undefined, undefined]);
+  await user.click(screen.getByText("Opened 2 times"));
+  const who = within(screen.getByRole("list", { name: "Who opened site.png v4" })).getAllByRole("listitem");
+  expect(who.map((li) => li.textContent?.split(" · ")[0])).toEqual(["Asha Rao downloaded it", "Raj Nair previewed it"]);
+  await expectNoAxeViolations(container);
+});
+
 test("read-only: the versions show, nothing can be uploaded", async () => {
   renderSlot({ readOnly: true, files: api({ versions: async () => [V1] }) });
   expect(await screen.findByRole("button", { name: "Download dd-v1.pdf v1" })).toBeDefined();

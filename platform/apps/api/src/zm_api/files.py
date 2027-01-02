@@ -16,14 +16,16 @@ Submit and start then take a document value only for a confirmed upload of that 
 (`tasks._validate`). Committing the submission, or the start claiming its uploads (S3-D3), makes
 the file the next version of its (case, field), so an upload nobody submits never becomes the
 case's document. `GET /app/files/{id}/download` gives a 60 s signed URL to whoever may see the
-case and the field, inline only for pdf / png / jpg; `GET /app/cases/{code}/files` lists a case's
-versions (`cases.case_files`).
+case and the field, inline only for pdf / png / jpg, and notes who asked for it (issue 804);
+`GET /app/cases/{code}/files` lists a case's versions (`cases.case_files`), for a client admin
+with who opened each.
 
 Keys (§09, S3-D3): `cases/<case code>/<task>/<field>/<uuid>-<safe name>`, and for a start form
 `start/<flow>/<user id>/<field>/<uuid>-<safe name>`. The database holds keys and checksums, never
 URLs. A workspace without Storage (qsr-local, D11) answers 503; another client's id is 404.
 """
 
+import asyncio
 import hashlib
 import logging
 import re
@@ -31,13 +33,13 @@ import uuid
 from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from sqlalchemy import text
 
-from zm_api import cases, step_drafts, tasks
+from zm_api import cases, field_history, step_drafts, tasks
 from zm_api.context import ClientContext, ClientCtx, UserId, client_router
 from zm_api.errors import (
     BadRequest,
@@ -378,11 +380,12 @@ async def confirm(ctx: ClientContext, user_id: UUID, file_id: UUID) -> dict[str,
 
 
 async def download(
-    ctx: ClientContext, user_id: UUID, file_id: UUID, attachment: bool
+    ctx: ClientContext, user_id: UUID, file_id: UUID, attachment: bool, task_id: str | None = None
 ) -> tuple[str, datetime]:
     """A signed URL for a confirmed file, if the user may see its case (its scope, #56) and its
-    field: a field every section of which is hidden from the user is 404. A file nothing has
-    committed yet (no version) is its uploader's, and theirs who see the draft it is saved in.
+    field: a hidden one is 404, but from a step that shows it to them (`cases.step_shows`). A file
+    nothing has committed yet (no version) is its uploader's, whatever its field, and theirs who
+    see the draft it is saved in.
     Only a pdf / png / jpg is served inline; anything else always downloads."""
     async with ctx.db.connect() as conn:
         me = await tasks.person(conn, user_id)
@@ -390,7 +393,8 @@ async def download(
             await conn.execute(
                 text(
                     "select f.key, f.name, f.field, f.task_def_key, f.case_id, f.version,"
-                    " f.uploaded_by, c.code, r.workflow,"
+                    " f.uploaded_by, c.code, c.flow_key, r.workflow,"
+                    " r.forms -> ('start:' || c.flow_key) as start_form,"
                     " exists (select 1 from app.comments cm where f.id = any(cm.file_ids))"
                     " as attached"
                     " from app.files f"
@@ -401,26 +405,99 @@ async def download(
                 {"id": file_id},
             )
         ).one_or_none()
-        hidden = await tasks.hidden_now(conn, row.workflow if row else None, me.levels)
+        hidden: set[str] = set()
+        # a comment's attachment is under no field of the client's
+        if row is not None and row.case_id is not None and row.task_def_key != COMMENT:
+            hidden = await field_history.hidden_for(
+                conn, row.flow_key, row.start_form, row.workflow, me.levels
+            )
     # a comment's attachment is the case's once a comment lists it; before that, its uploader's
     shared = row is not None and row.task_def_key == COMMENT and row.attached
     loose = row is not None and row.version is None and row.task_def_key != COMMENT
     if loose and row.case_id is not None and row.uploaded_by != user_id:
         # issue 478: saved in an open step's draft, it is also whoever's sees that draft
         shared = await step_drafts.may_read_file(ctx, user_id, row.key)
-    if (
-        row is None
-        or (row.version is None and not shared and row.uploaded_by != user_id)
-        or (row.case_id is not None and row.field in hidden)
-    ):
+    if row is None or (row.version is None and not shared and row.uploaded_by != user_id):
         raise NotFound("No such file")
     if row.case_id is not None:  # a case outside the user's scope (#56) has no files for them
         async with ctx.db.connect() as conn:
             case = (await tasks._cases_by_code(conn, [row.code])).get(row.code)
         if case is None or not await cases.visible(ctx, user_id, case, me.levels):
             raise NotFound("No such file")
+        unsent = row.version is None and row.uploaded_by == user_id
+        if row.field in hidden and not unsent:
+            if not await cases.step_shows(ctx, user_id, row.code, row.field, task_id):
+                raise NotFound("No such file")
     inline = not attachment and extension(row.name) in INLINE
-    return await storage_of(ctx).signed_download(row.key, None if inline else row.name)
+    signed = await storage_of(ctx).signed_download(row.key, None if inline else row.name)
+    if row.task_def_key != COMMENT:  # a comment shows nobody who opened its files
+        await _note_open(ctx, file_id, user_id, "preview" if inline else "download")
+    return signed
+
+
+NOTE_WITHIN = 2.0
+"""Seconds an open may wait for its line, a free connection included."""
+OPENS = 50
+"""The newest opens of a file that are listed."""
+
+
+async def _note_open(ctx: ClientContext, file_id: UUID, user_id: UUID, kind: str) -> None:
+    """Who opened the file, once in 5 minutes: a download after a preview makes that line a
+    download. Best effort: a line that can't be written never keeps the file shut."""
+    ids = {"f": file_id, "u": user_id, "k": kind}
+    try:
+        async with asyncio.timeout(NOTE_WITHIN), ctx.db.begin() as conn:
+            await conn.execute(  # two clicks at once are one line
+                text("select pg_advisory_xact_lock(hashtext('app.file_opens:' || :f || :u))"),
+                {"f": str(file_id), "u": str(user_id)},
+            )
+            noted = await conn.execute(
+                text(
+                    "update app.file_opens set kind = case when :k = 'download' then :k else kind"
+                    " end where file_id = :f and user_id = :u"
+                    " and opened_at > now() - interval '5 minutes'"
+                ),
+                ids,
+            )
+            if not noted.rowcount:
+                await conn.execute(
+                    text("insert into app.file_opens (file_id, user_id, kind) values (:f, :u, :k)"),
+                    ids,
+                )
+    except Exception as e:
+        _log.warning("couldn't note who opened a file: %s", type(e).__name__)
+
+
+async def _opens(ctx: ClientContext, ids: list[UUID]) -> dict[UUID, list["FileOpen"]]:
+    """Each file's newest `OPENS` opens of the last 12 months, newest first."""
+    out: dict[UUID, list[FileOpen]] = {i: [] for i in ids}
+    async with ctx.db.connect() as conn:
+        rows = await conn.execute(
+            text(
+                "select o.file_id, u.name, o.kind, o.opened_at"
+                " from unnest(cast(:ids as uuid[])) f(id)"
+                " cross join lateral (select * from app.file_opens where file_id = f.id"
+                " and opened_at > now() - interval '12 months'"
+                " order by opened_at desc limit :n) o"
+                " left join app.users u on u.id = o.user_id order by o.opened_at desc"
+            ),
+            {"ids": ids, "n": OPENS},
+        )
+        for r in rows:
+            name = r.name or tasks.UNKNOWN_PERSON
+            out[r.file_id].append(FileOpen(name=name, kind=r.kind, at=r.opened_at))
+    return out
+
+
+async def forget_opens(ctx: ClientContext) -> None:
+    """The lines older than 12 months. Tried again daily, so a failure stops nothing else."""
+    try:
+        async with ctx.db.begin() as conn:
+            await conn.execute(
+                text("delete from app.file_opens where opened_at < now() - interval '12 months'")
+            )
+    except Exception as e:
+        _log.warning("couldn't forget old file opens: %s", type(e).__name__)
 
 
 # --- routes ----------------------------------------------------------------------------------
@@ -469,6 +546,12 @@ class SignedUrl(_Model):
     """60 seconds after it was made; then Storage refuses it."""
 
 
+class FileOpen(_Model):
+    name: str
+    kind: Literal["preview", "download"]
+    at: datetime
+
+
 class FileOut(_Model):
     id: UUID
     field: str
@@ -479,6 +562,9 @@ class FileOut(_Model):
     uploaded_by: UUID
     uploaded_by_name: str | None
     uploaded_at: datetime
+    opens: list[FileOpen] | None = None
+    """Who opened it in the last 12 months, newest first, at most 50 (issue 804): a client admin's;
+    null for anyone else."""
 
 
 @routes.post("/files/upload", status_code=201)
@@ -511,19 +597,32 @@ async def confirm_file(file_id: UUID, ctx: ClientCtx, uid: UserId) -> DocumentVa
 
 @routes.get("/files/{file_id}/download")
 async def download_file(
-    file_id: UUID, ctx: ClientCtx, uid: UserId, attachment: bool = False
+    file_id: UUID,
+    ctx: ClientCtx,
+    uid: UserId,
+    attachment: bool = False,
+    task_id: str | None = None,
 ) -> SignedUrl:
     """A signed URL for the file that works for 60 seconds: inline (a preview) or, with
     `attachment=true`, as a download under the file's name."""
-    url, expires = await download(ctx, uid, file_id, attachment)
+    url, expires = await download(ctx, uid, file_id, attachment, task_id)
     return SignedUrl(url=url, expires_at=expires)
 
 
 @routes.get("/cases/{code}/files")
 async def list_case_files(
-    code: str, ctx: ClientCtx, uid: UserId, field: str | None = None
+    code: str,
+    ctx: ClientCtx,
+    uid: UserId,
+    field: str | None = None,
+    task_id: str | None = None,
 ) -> list[FileOut]:
     """The case's confirmed files by field, newest version first; a field whose rule doesn't
     keep versions lists only its latest. Fields hidden from the user's level are left out."""
+    from zm_api import people  # it imports auth, which reads this module
+
     storage_of(ctx)
-    return [FileOut(**f.__dict__) for f in await cases.case_files(ctx, uid, code, field)]
+    found = await cases.case_files(ctx, uid, code, field, task_id)
+    admin = bool(found) and await people.is_client_admin(ctx, uid)
+    opens = await _opens(ctx, [f.id for f in found]) if admin else {}
+    return [FileOut(**f.__dict__, opens=opens.get(f.id)) for f in found]

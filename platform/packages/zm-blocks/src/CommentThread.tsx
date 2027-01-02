@@ -1,7 +1,7 @@
 import { Anchor, Button, FileButton, Group, MultiSelect, Paper, Stack, Text, Textarea } from "@mantine/core";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
-import { putFile } from "@zm/forms";
+import { downloadFile, putFile } from "@zm/forms";
 import { notifyError, timeText } from "@zm/ui";
 import { useEffect, useRef, useState } from "react";
 import { fileApi, useBlocksApi } from "./api";
@@ -73,15 +73,7 @@ export function CommentThread({ code, taskId, title = "Comments", focus }: { cod
     onError: (e) => notifyError(e.message),
   });
 
-  // the signed URL is made per click (`GET /app/files/{id}/download`), as the form's file slots do
-  const download = async (id: string) => {
-    const { data, error } = await api.GET("/app/files/{file_id}/download", { params: { path: { file_id: id }, query: { attachment: true } } });
-    if (!data) {
-      notifyError(error?.detail ?? "Couldn't open the file.");
-      return;
-    }
-    window.open(data.url, "_blank", "noopener");
-  };
+  const download = (id: string) => downloadFile(fileApi(api, { case: code }), id, notifyError);
   const found = focus !== undefined && (thread.data ?? []).some((c) => c.id === focus);
   useEffect(() => {
     if (found) focused.current?.scrollIntoView?.({ block: "center" }); // jsdom has no scrollIntoView

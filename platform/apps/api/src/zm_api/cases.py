@@ -486,32 +486,51 @@ def unique_fields(workflow: Mapping[str, Any], flow_key: str) -> list[str]:
 
 
 def unseen_fields(
+    flow_key: str,
     start_form: Mapping[str, Any] | None,
     workflow: Mapping[str, Any],
+    active: Any,
     levels: Mapping[str, int],
-    newly: Collection[str] = (),
 ) -> set[str]:
-    """Every field of a case's release the user may not see: the start form hides it from them,
-    every form does (`tasks.hidden_fields`) or the active release does (`newly`)."""
+    """Every field of a case the user may not see, the one rule for every view of it (issue 804):
+    its own release (`workflow`, and its `start_form`) or the active one hides it from them, on the
+    start form or on every form (`tasks.hidden_fields`). `active`: its row, None when no other
+    release applies."""
     hidden = hidden_start_fields(start_form, levels) | tasks.hidden_fields(workflow, levels)
-    return hidden | set(newly)
+    if active is not None:
+        hidden |= hidden_start_fields(active.forms.get(f"start:{flow_key}"), levels)
+        hidden |= tasks.hidden_fields(active.workflow, levels)
+    return hidden
+
+
+async def step_shows(
+    ctx: ClientContext, user_id: UUID, code: str, field: str, task_id: str | None
+) -> bool:
+    """Whether the step they have open shows them a field of the case that `unseen_fields` holds:
+    its form decides there, not the start form. It asks the engine, so only for such a field."""
+    if task_id is None:
+        return False
+    try:
+        view = await tasks.open_task(ctx, user_id, task_id)
+    except NotFound:  # answered as any hidden field is
+        return False
+    if view.case.code != code or field in view.hidden:
+        return False
+    return field in view.form["schema"].get("properties", {}) or field in tasks.on_page(view).shows
 
 
 def row_fields(
     start_form: Mapping[str, Any] | None,
-    workflow: Mapping[str, Any],
-    levels: Mapping[str, int],
+    hidden: Collection[str],
     paged: Collection[str],
-    newly: Collection[str] = (),
     searched: Collection[str] = (),
 ) -> tuple[set[str], list[str]]:
     """(the fields a case's row may carry to this user, those of `paged` hidden from them). The
     first: the start form's, `paged` and `searched` (`unique_fields`), without the
-    `unseen_fields`, which `field_history.hidden_for` refuses. The second is told from the
-    rules alone, never from whether the case has a value."""
-    hidden = unseen_fields(start_form, workflow, levels, newly)
-    return (start_props(start_form) | set(paged) | set(searched)) - hidden, sorted(
-        hidden & set(paged)
+    `unseen_fields` (`hidden`), which `field_history.hidden_for` refuses. The second is told
+    from the rules alone, never from whether the case has a value."""
+    return (start_props(start_form) | set(paged) | set(searched)).difference(hidden), sorted(
+        set(paged).intersection(hidden)
     )
 
 
@@ -799,17 +818,15 @@ async def list_cases(
     if not cases:
         return [], False
     # the active release's rules too, and its pages, whose lists draw these rows
-    newly = tasks.hidden_fields(active.workflow, me.levels) if active is not None else set()
     carried: dict[tuple[int, str], tuple[set[str], list[str]]] = {}
     unseen: dict[tuple[int, str], set[str]] = {}
     for version, key in {(c.release_version, c.flow) for c in cases}:
         paged = [] if active is None else page_fields(active.ui, active.workflow, key)
         searched = [] if active is None else unique_fields(active.workflow, key)
         start = start_forms.get((version, key))
-        carried[version, key] = row_fields(
-            start, workflows[version], me.levels, paged, newly, searched
-        )
-        unseen[version, key] = unseen_fields(start, workflows[version], me.levels, newly)
+        hidden = unseen_fields(key, start, workflows[version], active, me.levels)
+        unseen[version, key] = hidden
+        carried[version, key] = row_fields(start, hidden, paged, searched)
     names = {"case_status", ON_HOLD} | {
         f"{prefix}{s['key']}{suffix}"
         for wf in workflows.values()
@@ -1426,11 +1443,17 @@ async def visible(
 
 
 async def case_files(
-    ctx: ClientContext, user_id: UUID, code: str, field: str | None = None
+    ctx: ClientContext,
+    user_id: UUID,
+    code: str,
+    field: str | None = None,
+    task_id: str | None = None,
 ) -> list[CaseFile]:
     """A case's committed files (a submission or the start holds them) by field, newest version
-    first, by its own release's rules. Fields hidden from the user's level are left out; asking
-    for one is 404, like an unknown case."""
+    first, by its own release's rules. Fields hidden from the user are left out; asking for one is
+    404, like an unknown case, but from a step that shows it to them (`step_shows`)."""
+    from zm_api import field_history  # it imports this module
+
     async with ctx.db.connect() as conn:
         me = await tasks.person(conn, user_id)
         case = (await tasks._cases_by_code(conn, [code])).get(code)
@@ -1440,9 +1463,14 @@ async def case_files(
         raise NotFound("No such case")
     async with ctx.db.connect() as conn:
         workflow = (await tasks._workflows(conn, [case.release_version]))[case.release_version]
-        hidden = await tasks.hidden_now(conn, workflow, me.levels)
-        if field in hidden:
+        starts = await _start_forms(conn, [case.release_version])
+        start = starts.get((case.release_version, case.flow))
+        hidden = await field_history.hidden_for(conn, case.flow, start, workflow, me.levels)
+    if field is not None and field in hidden:
+        if not await step_shows(ctx, user_id, code, field, task_id):
             raise NotFound("No such field")
+        hidden.discard(field)
+    async with ctx.db.connect() as conn:
         rows = await conn.execute(
             text(
                 "select f.id, f.field, f.version, f.name, f.size_bytes, f.content_type,"
@@ -2154,7 +2182,7 @@ def step_forms(
     flow_def: Mapping[str, Any],
     forms: Mapping[str, Any],
     levels: Mapping[str, int],
-    newly: Collection[str],
+    hidden: Collection[str],
     done: Container[str],
 ) -> list[tuple[str, str, dict[str, Any]]]:
     """(task id, name, form as the user sees it) of each of the flow's steps, the submitted ones
@@ -2167,7 +2195,7 @@ def step_forms(
         for key, name in ((t["id"], t["name"]), *approver_forms(workflow, t).items())
     ]
     return [
-        (key, name, tasks.visible_form(forms[key], levels, newly))
+        (key, name, tasks.visible_form(forms[key], levels, hidden))
         for key, name in sorted(named, key=lambda x: x[0] not in done)
         if key in forms
     ]
@@ -2343,12 +2371,11 @@ async def get_case(
             active = newer
         else:
             active = await releases.active_release(conn)
-        newly = tasks.hidden_fields(active.workflow, me.levels) if active is not None else set()
         start = release.forms.get(f"start:{case.flow}")
         paged = [] if active is None else page_fields(active.ui, active.workflow, case.flow)
-        may_see, unseen = row_fields(start, release.workflow, me.levels, paged, newly)
+        blind = unseen_fields(case.flow, start, release.workflow, active, me.levels)
+        may_see, unseen = row_fields(start, blind, paged)
         defs = release.workflow.get("fields", {})  # the case's release recorded the values
-        blind = unseen_fields(start, release.workflow, me.levels, newly)
         if named_by in blind:
             raise NotFound("No such case")
         every = may_see | (defs.keys() - blind)
@@ -2540,7 +2567,6 @@ async def get_case(
             )
         ).all()
     workflow, forms = release.workflow, release.forms
-    hidden = tasks.hidden_fields(workflow, me.levels) | newly  # the active release's rules too
     flow_def = tasks._flow(workflow, case.flow)
     if flow_def is None:
         raise NotFound("No such case")
@@ -2568,7 +2594,7 @@ async def get_case(
     loose = set() if admin else formless(workflow, forms, now.forms.get(key))
     named = active is not None and names_other(active.ui, case.flow, me.levels, me.roles)
     kept_back = set() if named else loose
-    untold = hidden | (kept_back - set(paged))  # as `field_history.unseen` has it
+    untold = blind | (kept_back - set(paged))  # as `field_history.unseen` has it
     row = CaseRow(
         code=case.code,
         flow=case.flow,
@@ -2672,14 +2698,18 @@ async def get_case(
         for item, _, _ in await tasks._items(ctx, held, None):
             seen.setdefault(item.id, item)
             movable.add(item.id)
+    # what the start form alone hides stays theirs to reassign by, as `reassign` itself has it
+    unseen_on_steps = tasks.hidden_fields(workflow, me.levels)
+    if active is not None:
+        unseen_on_steps |= tasks.hidden_fields(active.workflow, me.levels)
     open_tasks = [
         OpenTask(
             t.id,
             t.name,
             t.stage,
-            _assignee_shown(workflow, flow_def, t, hidden, user_id),
+            _assignee_shown(workflow, flow_def, t, blind, user_id),
             t.id in mine_ids or t.id in takes,
-            t.id in movable and _assigned_from(flow_def, t) not in hidden,
+            t.id in movable and _assigned_from(flow_def, t) not in unseen_on_steps,
             t.item,
             row.status == "open"
             and not row.on_hold
@@ -2758,15 +2788,14 @@ async def get_case(
         if live and row.status == "open"
         else [],
         sections=sections(
-            # `newly` also when `now` is the case's own release: a field the active release hides is
-            # dropped from the layout, not drawn blank
-            tasks.visible_form(now.forms[key], me.levels, newly),
+            # a field they may not see is dropped from the layout, not drawn blank
+            tasks.visible_form(now.forms[key], me.levels, blind),
             {k: v for k, v in shown.items() if k not in kept_back},
             now.workflow.get("fields", {}),
             workflow.get("fields", {}),
             release_properties(forms),
             steps=step_forms(
-                workflow, flow_def, forms, me.levels, newly, {d.task_def_key for d in decisions}
+                workflow, flow_def, forms, me.levels, blind, {d.task_def_key for d in decisions}
             ),
             correctable=may_correct if live else (),
             named_only=loose,
@@ -2829,7 +2858,7 @@ async def get_case(
             + trigger_rejection(workflow, case.flow, variables, activities)
             + await step_rejection(ctx, workflow, flow_def, variables, activities)
             + more_time_events(longer, workflow, flow_def, blind, told)
-            + [hand_over_event(workflow, flow_def, m, hidden, told) for m in moves]
+            + [hand_over_event(workflow, flow_def, m, blind, told) for m in moves]
             + [
                 Event(
                     CONTROL_EVENTS[c.action],

@@ -201,6 +201,11 @@ test("a document slot uploads for the task, lists the case's versions and submit
   expect(StorageXhr.urls).toEqual(["http://storage.test/put?token=t"]);
   const listed = calls.filter((c) => new URL(c.url).pathname === "/app/cases/MX-0001/files");
   expect(listed.map((c) => new URL(c.url).searchParams.get("field"))).toEqual(["dd_report", "dd_report"]);
+  // issue 804: its slots name the step, whose form decides what opens from it
+  await user.click(screen.getByRole("button", { name: "Download dd.pdf v1" }));
+  await waitFor(() => expect(calls.some((c) => c.url.includes("/download"))).toBe(true));
+  const files = calls.filter((c) => c.method === "GET" && c.url.includes("/files"));
+  expect(files.map((c) => new URL(c.url).searchParams.get("task_id"))).toEqual(["t-dd", "t-dd", "t-dd"]);
 
   await user.click(screen.getByRole("button", { name: "Submit" }));
   await waitFor(() => expect(sent).toEqual({ draft_version: 0, watched: {}, seen: {}, values: { dd_report: DD_VALUE } }));

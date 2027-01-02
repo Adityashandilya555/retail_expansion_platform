@@ -17,6 +17,8 @@ export type FileVersion = {
   uploaded_by: string;
   uploaded_by_name: string | null;
   uploaded_at: string;
+  /** Who opened it, newest first and at most 50; only a client admin is told (issue 804). */
+  opens?: { name: string; kind: "preview" | "download"; at: string }[] | null;
 };
 
 /** What a file call rejects with: the API's status, its message and its problem `code` (S3-11), e.g. `preview` or
@@ -89,6 +91,21 @@ class UploadFailed extends Error {}
 
 const messageOf = (e: unknown) => (e instanceof FileApiError || e instanceof UploadFailed ? e.message : AGAIN);
 
+/** Downloads a stored file, the one way every page does (issue 804); `say` gets why it can't, in words, and the
+ * answer is whether it could. Storage answers with `Content-Disposition: attachment`, so the page stays. */
+export async function downloadFile(files: Pick<FileApi, "url">, fileId: string, say: (problem: string) => void): Promise<boolean> {
+  try {
+    const a = document.createElement("a");
+    a.href = await files.url(fileId, true);
+    a.rel = "noopener";
+    a.click();
+    return true;
+  } catch (e) {
+    say(messageOf(e));
+    return false;
+  }
+}
+
 /** Why a file breaks the slot's rule, or null; the API checks the same (`zm_api.files.rule_error`). */
 export function ruleError(rule: DocumentRule, file: File): string | null {
   const accept = accepted(rule);
@@ -128,11 +145,30 @@ export function put(url: string, file: File, onProgress: (fraction: number) => v
   });
 }
 
+/** "Opened 3 times" under a file, and by whom once opened up: nothing where the API doesn't say, or nobody has (issue 804). */
+export function FileOpens({ name, opens }: { name: string; opens: FileVersion["opens"] }) {
+  if (!opens?.length) return null;
+  const times = opens.length >= 50 ? "50+ times" : opens.length === 1 ? "once" : `${opens.length} times`;
+  return (
+    <Text component="details" size="xs" c="dimmed" w="100%">
+      <summary aria-label={`${name} opened ${times}`}>Opened {times}</summary>
+      <Stack component="ul" gap={2} m={0} pl="md" style={{ listStyle: "none" }} aria-label={`Who opened ${name}`}>
+        {opens.map((o) => (
+          <li key={`${o.name} ${o.at}`}>
+            {o.name} {o.kind === "download" ? "downloaded it" : "previewed it"} · {timeText(o.at)}
+          </li>
+        ))}
+      </Stack>
+    </Text>
+  );
+}
+
 /** A slot's versions on the case, with preview and download: under its slot, and in a task's case data panel (where the
  * approver opens what they approve). `uploads` lists them again; `onUnavailable` gets why this workspace has no files. */
 export function FileVersions({ name, label, files, uploads = 0, onUnavailable }: { name: string; label: string; files: FileApi; uploads?: number; onUnavailable?: (why: string) => void }) {
   const [versions, setVersions] = useState<FileVersion[]>([]);
   const [problem, setProblem] = useState<string | null>(null);
+  const [opened, setOpened] = useState(0); // lists them again, for who is told who opened them
   const [preview, setPreview] = useState<{ id: string; url: string; name: string; kind: "pdf" | "image" } | null>(null);
 
   useEffect(() => {
@@ -155,30 +191,30 @@ export function FileVersions({ name, label, files, uploads = 0, onUnavailable }:
     return () => {
       live = false;
     };
-  }, [files, name, uploads, onUnavailable]);
+  }, [files, name, uploads, opened, onUnavailable]);
 
-  async function open(v: FileVersion, attachment: boolean) {
+  async function show(v: FileVersion) {
+    const type = v.content_type ?? "";
+    const kind = PREVIEWS[type];
+    if (!kind) return;
     setProblem(null);
     try {
-      const url = await files.url(v.id, attachment);
-      const type = v.content_type ?? "";
-      const kind = PREVIEWS[type];
-      if (!attachment && kind) {
-        // a local copy typed as the file's own type: the browser renders it only as a PDF or an image, whatever Storage
-        // answers, and it keeps working after the 60-second URL ends (an iframe `sandbox` would block Chrome's PDF viewer)
-        const got = await fetch(url);
-        if (!got.ok) throw new UploadFailed("Couldn't load the preview; try again");
-        const blob = new Blob([await got.arrayBuffer()], { type });
-        return setPreview({ id: v.id, url: URL.createObjectURL(blob), name: v.name, kind });
-      }
-      // Storage answers with `Content-Disposition: attachment`, so this downloads and the page stays
-      const a = document.createElement("a");
-      a.href = url;
-      a.rel = "noopener";
-      a.click();
+      // a local copy typed as the file's own type: the browser renders it only as a PDF or an image, whatever Storage
+      // answers, and it keeps working after the 60-second URL ends (an iframe `sandbox` would block Chrome's PDF viewer)
+      const url = await files.url(v.id, false);
+      if (v.opens) setOpened((n) => n + 1);
+      const got = await fetch(url);
+      if (!got.ok) throw new UploadFailed("Couldn't load the preview; try again");
+      const blob = new Blob([await got.arrayBuffer()], { type });
+      setPreview({ id: v.id, url: URL.createObjectURL(blob), name: v.name, kind });
     } catch (e) {
       setProblem(messageOf(e));
     }
+  }
+
+  function download(v: FileVersion) {
+    setProblem(null);
+    void downloadFile(files, v.id, setProblem).then((ok) => ok && v.opens && setOpened((n) => n + 1));
   }
 
   return (
@@ -196,13 +232,14 @@ export function FileVersions({ name, label, files, uploads = 0, onUnavailable }:
                 {v.uploaded_by_name ? ` · ${v.uploaded_by_name}` : ""}
               </Text>
               {PREVIEWS[v.content_type ?? ""] && (
-                <Button variant="subtle" size="compact-xs" aria-label={`Preview ${v.name} v${v.version}`} onClick={() => void open(v, false)}>
+                <Button variant="subtle" size="compact-xs" aria-label={`Preview ${v.name} v${v.version}`} onClick={() => void show(v)}>
                   Preview
                 </Button>
               )}
-              <Button variant="subtle" size="compact-xs" aria-label={`Download ${v.name} v${v.version}`} onClick={() => void open(v, true)}>
+              <Button variant="subtle" size="compact-xs" aria-label={`Download ${v.name} v${v.version}`} onClick={() => download(v)}>
                 Download
               </Button>
+              <FileOpens name={`${v.name} v${v.version}`} opens={v.opens} />
             </Group>
           ))}
         </Stack>

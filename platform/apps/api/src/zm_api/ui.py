@@ -183,12 +183,17 @@ def step_fields(wf: WorkflowV1, release: ReleaseRow, flow: Any) -> list[UiField]
     return [ui_field(wf, k) for k in named if k not in start]
 
 
+def hidden_of(release: ReleaseRow, flow_key: str, levels: Mapping[str, int]) -> set[str]:
+    """What the release hides from the user on a case of the flow."""
+    start = release.forms.get(f"start:{flow_key}")
+    return cases.unseen_fields(flow_key, start, release.workflow, None, levels)
+
+
 def unique_fields(
     wf: WorkflowV1, release: ReleaseRow, flow: Any, levels: Mapping[str, int]
 ) -> list[UiField]:
     """The flow's unique fields, without those hidden from the user."""
-    start = release.forms.get(f"start:{flow.key}")
-    unseen = cases.unseen_fields(start, release.workflow, levels)
+    unseen = hidden_of(release, flow.key, levels)
     named = cases.unique_fields(release.workflow, flow.key)
     return [ui_field(wf, k) for k in named if k not in unseen]
 
@@ -271,7 +276,6 @@ def visible_ui(
     )
     opens = {p.key for p in apps.pages if audience.admits(p.visible_to, levels, roles)}
     nav = [n for n in apps.nav if audience.admits(n.visible_to, levels, roles) and n.page in opens]
-    hidden = tasks.hidden_fields(release.workflow, levels)
     shown, linked = {n.page for n in nav}, {n.page for n in apps.nav}
     flows_raw = {f["key"]: f for f in release.workflow["flows"]}
     flows = [
@@ -287,7 +291,7 @@ def visible_ui(
             step_fields=step_fields(wf, release, f),
             unique_fields=unique_fields(wf, release, f, levels),
             start_form=start_form(release, f.key, levels, groups),
-            document_fields=document_fields(wf, f, hidden),
+            document_fields=document_fields(wf, f, hidden_of(release, f.key, levels)),
             statuses=[UiStatus(key=x.key, label=x.label) for x in f.statuses],
             status_from=f.status_from,
         )

@@ -469,10 +469,8 @@ def _seen(view: View) -> list[_Seen]:
         start = view.release.forms.get(f"start:{case.flow}")
         paged = cases.page_fields(view.release.ui, view.workflow, case.flow)
         searched = cases.unique_fields(view.workflow, case.flow)
-        may_see, hidden = cases.row_fields(
-            start, view.workflow, view.levels, paged, searched=searched
-        )
-        unseen = cases.unseen_fields(start, view.workflow, view.levels)
+        unseen = cases.unseen_fields(case.flow, start, view.workflow, None, view.levels)
+        may_see, hidden = cases.row_fields(start, unseen, paged, searched)
         later = _not_yet(view, flow, case)
         may_see -= later
         rule = case_priority.rating(view.workflow, case.flow)
@@ -617,11 +615,11 @@ def get_case(view: View, code: str) -> cases.CaseDetail:
     defs = view.workflow.get("fields", {})
     visible = tasks.visible_form(start, view.levels) if start else None
     flow = _flows(view)[found.row.flow]
-    unseen = cases.unseen_fields(start, view.workflow, view.levels)
+    unseen = cases.unseen_fields(found.row.flow, start, view.workflow, None, view.levels)
     asked = _asked(view, flow, found.case) - unseen
     filled = {k: v for k, v in found.case.values.items() if k in asked}
     done = {e.task for e in found.case.events if e.kind == "submitted"}
-    steps = cases.step_forms(view.workflow, flow, view.release.forms, view.levels, (), done)
+    steps = cases.step_forms(view.workflow, flow, view.release.forms, view.levels, unseen, done)
     names = _names(found.case)
     known = _supervised(view, flow, found.case)
     lines = [
@@ -678,12 +676,13 @@ def taken_steps(view: View, case: str | None) -> list[taken.Taken]:
     """As `taken.find` on one made-up case (issue 500): a step of the persona's
     groups that someone else holds. Nothing changed hands on it, so nobody is a previous holder."""
     flows = _flows(view)
-    hidden = tasks.hidden_fields(view.workflow, view.levels)
     out = []
     for s in _seen(view):
         flow = flows[s.row.flow]
         if s.row.code != case or "group" not in taken.visible_to(flow):
             continue
+        start = view.release.forms.get(f"start:{s.row.flow}")
+        hidden = cases.unseen_fields(s.row.flow, start, view.workflow, None, view.levels)
         for t in s.case.open:
             if t.assignee is None or t.assignee == view.me or not t.groups & view.person.groups:
                 continue

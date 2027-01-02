@@ -89,17 +89,26 @@ test("issue 477: a form opened again after a save still says which value its ans
 });
 
 test("the holder's form opens with the answers and files someone else saved", async () => {
+  const signed = { url: "http://storage.test/f1?token=t", expires_at: AT };
+  const answers = [() => signed, () => Promise.reject(new TypeError("Failed to fetch"))];
   drawPage(page, {
     path,
     routes: {
       "GET /app/cases/MX-0001": () => sampleCase(),
       "GET /app/tasks/t-dd": () =>
         held({ prefill: { dd_title_doc: true }, draft: draft({ files: [{ id: "f1", field: "dd_report", name: "dd.pdf", uploaded_by_name: "Bina" }] }) }),
+      "GET /app/files/f1/download": () => answers.shift()?.(),
     },
   });
   expect(((await titleClear()).getByRole("radio", { name: "Yes" }) as HTMLInputElement).checked).toBe(true);
   expect(screen.getByText(/Last saved by Bina/)).toBeDefined();
-  expect(screen.getByRole("button", { name: /^Download dd\.pdf \(.*, Bina\)$/ })).toBeDefined();
+  const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  const user = userEvent.setup();
+  const button = screen.getByRole("button", { name: /^Download dd\.pdf \(.*, Bina\)$/ });
+  await user.click(button);
+  await waitFor(() => expect(click).toHaveBeenCalledOnce());
+  await user.click(button);
+  expect(await screen.findByText("Something went wrong. Check your connection and try again.")).toBeDefined();
 });
 
 test("a later save is refused with Sync, which keeps what I typed and asks where both changed one field", async () => {

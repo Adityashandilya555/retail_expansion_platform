@@ -925,6 +925,22 @@ def test_a_step_someone_else_holds_opens_for_its_own_group_and_is_in_no_list() -
     assert preview.taken_steps(quiet, case) == []
 
 
+def test_taken_by_keeps_what_the_start_form_alone_hides(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Issue 804: as live, a field a step's form shows is hidden on the case all the same."""
+    doc = qsr_extended()
+    doc["fields"]["lead"] = {"type": "text", "label": "Lead"}
+    who = {"key": "who", "title": "Who", "rows": [[{"field": "lead"}]]}
+    starts = {flow["start"]["form"] for flow in doc["flows"]}
+    for key, form in doc["forms"].items():
+        form["sections"].append(who | ({"visible_to": ["bd"]} if key in starts else {}))
+    asked: list[set[str]] = []
+    monkeypatch.setattr(holders, "is_secret", lambda *a: asked.append(a[3]) or "lead" in a[3])
+    monkeypatch.setattr(preview, "_supervised", lambda *_: set())
+    l1 = _view("qsr", preview.build("qsr", doc), Preview.of("legal", 1, ""))
+    taken = [t for c in l1.data.cases for t in preview.taken_steps(l1, c.code)]
+    assert taken and asked and {t.by_name for t in taken} == {None}
+
+
 def test_a_role_step_is_its_holders_only() -> None:
     release = preview.build("qsr", qsr_extended())
     cfo = _view("qsr", release, Preview.of("budget", 2, "", role="cfo"))

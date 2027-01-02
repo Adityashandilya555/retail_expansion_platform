@@ -479,6 +479,8 @@ async def current(
     open it (a case). Only for a pick the case `case_code` holds, a case the viewer may see with
     the field not hidden from them (#56), read from the pick's own source by that case's release
     (S3-56 review): 404 otherwise, so codes can't be guessed through it."""
+    from zm_api import cases, field_history  # they import tasks, which imports this module
+
     async with ctx.db.connect() as conn:
         me = await tasks.person(conn, user_id)
         holder = (await tasks._cases_by_code(conn, [case_code])).get(case_code)
@@ -487,9 +489,10 @@ async def current(
         workflow = (await tasks._workflows(conn, [holder.release_version])).get(
             holder.release_version, {}
         )
-        hidden = await tasks.hidden_now(conn, workflow, me.levels)
+        starts = await cases._start_forms(conn, [holder.release_version])
+        start = starts.get((holder.release_version, holder.flow))
+        hidden = await field_history.hidden_for(conn, holder.flow, start, workflow, me.levels)
         held = (await _latest(conn, [holder.id]))[holder.id].get(field)
-    from zm_api import cases  # cases imports tasks, which imports this module
 
     src = source_of(workflow, field)
     if (

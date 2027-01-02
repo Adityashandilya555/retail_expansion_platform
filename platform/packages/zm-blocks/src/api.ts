@@ -45,13 +45,15 @@ export function tasksQuery(api: ApiClient, scope: "mine" | "team", flow?: string
 }
 
 /** How a form's document slots reach the API (#51): uploads for one task or one flow's start form, and the case's versions once
- * there is a case. Every failure rejects with the API's status and message. */
+ * there is a case. A task's slots name it, so a file its form shows opens from it even where the case page hides the field (issue 804).
+ * Every failure rejects with the API's status and message. */
 export function fileApi(
   api: ApiClient,
   slot: { task_id: string } | { flow: string } | { case: string } | { missing_details: string }, // issue 424: a request's form
   caseCode?: string,
 ): FileApi {
   const fail = (response: Response, error?: Problem) => new FileApiError(response.status, error?.detail ?? "Something went wrong; try again", error?.code ?? null);
+  const from = "task_id" in slot ? slot : {};
   return {
     async upload(field, file) {
       const { data, error, response } = await api.POST("/app/files/upload", { body: { ...slot, field, name: file.name, size_bytes: file.size } });
@@ -64,13 +66,13 @@ export function fileApi(
       return data;
     },
     async url(fileId, attachment) {
-      const { data, error, response } = await api.GET("/app/files/{file_id}/download", { params: { path: { file_id: fileId }, query: { attachment } } });
+      const { data, error, response } = await api.GET("/app/files/{file_id}/download", { params: { path: { file_id: fileId }, query: { attachment, ...from } } });
       if (!data) throw fail(response, error);
       return data.url;
     },
     ...(caseCode && {
       async versions(field: string) {
-        const { data, error, response } = await api.GET("/app/cases/{code}/files", { params: { path: { code: caseCode }, query: { field } } });
+        const { data, error, response } = await api.GET("/app/cases/{code}/files", { params: { path: { code: caseCode }, query: { field, ...from } } });
         if (!data) throw fail(response, error);
         return data;
       },

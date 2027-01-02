@@ -91,7 +91,9 @@ def find(monkeypatch: pytest.MonkeyPatch) -> Callable[[str], search.SearchOut]:
         return {i: {k: v for k, v in values[i].items() if k in fields} for i in ids}
 
     monkeypatch.setattr(tasks, "person", answers(SimpleNamespace(levels={"legal": 1})))
-    monkeypatch.setattr(releases, "active_release", answers(SimpleNamespace(workflow=RELEASES[2])))
+    monkeypatch.setattr(
+        releases, "active_release", answers(SimpleNamespace(workflow=RELEASES[2], forms={}))
+    )
     monkeypatch.setattr(search, "_mine", answers({"MX-2", "MX-1"}))
     monkeypatch.setattr(tasks, "_workflows", answers(RELEASES))
     monkeypatch.setattr(cases, "_start_forms", answers({}))

@@ -99,16 +99,20 @@ async def find(ctx: ClientContext, user_id: UUID, case: str | None = None) -> li
     found = await tasks._items(ctx, [raw[k] for k in held_by], None)
     async with ctx.db.connect() as conn:
         workflows = await tasks._workflows(conn, {c.release_version for _, c, _ in found})
+        starts = await cases._start_forms(conn, workflows)
         active = await releases.active_release(conn)
         people = {u for h in held_by.values() if (u := tasks._person_uuid(h)) is not None}
         names = await tasks.names_of(conn, people)
-    newly = tasks.hidden_fields(active.workflow, me.levels) if active else set()
+    unseen = {
+        (v, key): cases.unseen_fields(key, starts.get((v, key)), workflows[v], active, me.levels)
+        for v, key in {(c.release_version, c.flow) for _, c, _ in found}
+    }
     seen: dict[str, holders.Viewed] = {}
     steps: dict[str, holders.OpenStep] = {}
     for item, on_case, _ in found:
         workflow = workflows[on_case.release_version]
         if (flow := tasks._flow(workflow, on_case.flow)) is not None:
-            hidden = newly | tasks.hidden_fields(workflow, me.levels)
+            hidden = unseen[on_case.release_version, on_case.flow]
             seen[on_case.code] = holders.Viewed(on_case.id, workflow, flow, hidden)
             key = raw[item.id]["taskDefinitionKey"]
             steps[item.id] = holders.OpenStep(on_case.code, key, held_by[item.id])
@@ -123,7 +127,7 @@ async def find(ctx: ClientContext, user_id: UUID, case: str | None = None) -> li
             or ("group" in seen_by and item.id in offered)
         ):
             continue
-        hidden = newly | tasks.hidden_fields(workflow, me.levels)
+        hidden = unseen[on_case.release_version, on_case.flow]
         key = raw[item.id]["taskDefinitionKey"]
         secret = flow is None or (
             steps[item.id] not in known and holders.is_secret(workflow, flow, key, hidden)

@@ -134,13 +134,18 @@ def test_the_search_and_the_chart_name_fields_of_a_later_step() -> None:
 def test_a_hidden_step_field_is_named_hidden_and_never_carried() -> None:
     doc = with_ca_code(only=["bd", "legal:2"])
     start = release(workflow=doc).forms[f"start:{FLOW}"]
-    seen, hidden = cases.row_fields(start, doc, {"legal": 1}, paged(doc))
+
+    def row(levels: dict[str, int], active: Any = None) -> tuple[set[str], list[str]]:
+        unseen = cases.unseen_fields(FLOW, start, doc, active, levels)
+        return cases.row_fields(start, unseen, paged(doc))
+
+    seen, hidden = row({"legal": 1})
     assert "ca_code" not in seen and hidden == HIDDEN
-    seen, hidden = cases.row_fields(start, doc, {"legal": 2}, paged(doc))
+    seen, hidden = row({"legal": 2})
     assert "ca_code" in seen and hidden == []
     # a rule only the live release has protects a case on an older one
-    seen, hidden = cases.row_fields(start, doc, {"legal": 2}, paged(doc), newly={"ca_code"})
-    assert "ca_code" not in seen and hidden == ["ca_code"]
+    seen, hidden = row({"legal": 2}, release(workflow=with_ca_code(only=["bd"])))
+    assert "ca_code" not in seen and hidden == HIDDEN
 
 
 # --- the list and the case page -----------------------------------------------------------------

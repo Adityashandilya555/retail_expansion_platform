@@ -109,9 +109,8 @@ async def seen_by(
         levels = (await tasks.person(conn, user_id)).levels
         named = {f for f in fields.values() if f}
         values = await cases._latest_values(conn, [c.id for c in found.values()], named)
-    newly = tasks.hidden_fields(live.workflow, levels)
     blind = {
-        (v, f): cases.unseen_fields(starts.get((v, f)), workflows[v], levels, newly)
+        (v, f): cases.unseen_fields(f, starts.get((v, f)), workflows[v], live, levels)
         for v, f in {(c.release_version, c.flow) for c in found.values()}
     }
     return {

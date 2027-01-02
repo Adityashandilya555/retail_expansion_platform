@@ -141,7 +141,7 @@ def _hidden(release: releases.ReleaseRow, levels: Mapping[str, int]) -> dict[str
     """By flow, the fields a case on the release hides from the user, as its page does."""
     return {
         f["key"]: cases.unseen_fields(
-            release.forms.get(f"start:{f['key']}"), release.workflow, levels
+            f["key"], release.forms.get(f"start:{f['key']}"), release.workflow, None, levels
         )
         for f in release.workflow["flows"]
     }
@@ -160,7 +160,7 @@ async def _as_seen(
         workflows = await tasks._workflows(conn, older)
         starts = await cases._start_forms(conn, older)
     hidden = {
-        (v, flow): cases.unseen_fields(starts.get((v, flow)), workflows[v], levels)
+        (v, flow): cases.unseen_fields(flow, starts.get((v, flow)), workflows[v], None, levels)
         for v, flow in on
         if v is not None and v in older
     }

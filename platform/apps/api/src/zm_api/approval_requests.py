@@ -1032,9 +1032,11 @@ async def of_case(ctx: ClientContext, user_id: UUID, code: str) -> list[CaseAppr
         ids = {UUID(u) for f in found for u in f.users}
         ids |= {UUID(f.row.log[-1]["by"]) for f in found if f.row.log[-1].get("by")}
         names = await tasks.names_of(conn, ids)
-        unseen = await _unseen(conn, found, me)
+        active = await releases.active_release(conn)
     out = []
     for f in sorted(found, key=lambda f: f.row.closed_at is not None):
+        start = f.release.forms.get(f"start:{case.flow}")
+        unseen = cases.unseen_fields(case.flow, start, f.release.workflow, active, me.levels)
         need = {p for p, steps in _points(f).items() if f.step in steps}
         places = _places(f)
         last = f.row.log[-1]
@@ -1043,7 +1045,7 @@ async def of_case(ctx: ClientContext, user_id: UUID, code: str) -> list[CaseAppr
                 id=f.row.id,
                 name=missing_approvals.title(f.release.workflow, f.rule),
                 status=f.row.status,
-                asked=_asked_words(f, names, unseen[f.release.version]),
+                asked=_asked_words(f, names, unseen),
                 since=last["at"],
                 waits_before=_waits_before(f),
                 waiting=[places[p][0] if p in places else FINISH for p in sorted(stands & need)]

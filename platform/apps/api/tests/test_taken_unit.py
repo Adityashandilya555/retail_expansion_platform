@@ -147,8 +147,14 @@ def test_a_holder_who_is_a_hidden_fields_value_is_not_named(
     late = {"escalate": [{"after": "P1D", "to": {"from_field": "payer"}, "action": "reassign"}]}
     level = {"department": "finance", "level": 2}
     flows = [decided_by(a) for a in SAID_BY_PAYER] + [decided_by(level, sla=late)]
-    for unseen, name in ((set(), "Boss"), ({"payer"}, None)):
+    # hidden on every form, or only on the start form (issue 804)
+    for unseen, start, name in (
+        (set(), set(), "Boss"),
+        ({"payer"}, set(), None),
+        (set(), {"payer"}, None),
+    ):
         monkeypatch.setattr(tasks, "hidden_fields", lambda wf, levels, unseen=unseen: unseen)
+        monkeypatch.setattr(cases, "hidden_start_fields", lambda form, levels, start=start: start)
         for wf, key in flows:
             w = world(monkeypatch, L1, wf, lost=True)
             w.task |= {"taskDefinitionKey": key, "formKey": f"zm:{key}"}
