@@ -45,7 +45,10 @@ def workflow() -> dict[str, Any]:
     def of(key: str) -> dict[str, Any]:
         return {**step, "id": key, "name": key, "performer": {"from_field": FIELD}}
 
-    stage["tasks"] = [{"key": "licences", "lanes": [[of(k)] for k in AT_ONCE]}, of(LATER)]
+    # a rule reads that person's level, so a new person's groups go to the engine too (issue 498)
+    senior = {"person": {"field": FIELD}, "is": {"department": "legal", "level": 3}}
+    last = {**of(LATER), "skip_if": senior}
+    stage["tasks"] = [{"key": "licences", "lanes": [[of(k)] for k in AT_ONCE]}, last]
     return doc
 
 

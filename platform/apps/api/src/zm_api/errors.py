@@ -17,6 +17,7 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 from starlette.exceptions import HTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -201,6 +202,13 @@ async def _api_error(_: Request, exc: Exception) -> JSONResponse:
     )
 
 
+async def _busy(request: Request, exc: Exception) -> JSONResponse:
+    """No database connection came free in time (#749). SQLAlchemy raises this only while waiting
+    for its pool; a database that fails or refuses is another error, and stays a 500."""
+    request.state.error = exc  # for the request log line
+    return problem(503, "Busy, try again", code="busy")
+
+
 async def _http_error(_: Request, exc: Exception) -> JSONResponse:
     assert isinstance(exc, HTTPException)
     return problem(exc.status_code, exc.detail, exc.headers)
@@ -257,6 +265,7 @@ def _problem_media_type(app: FastAPI) -> Callable[[], dict[str, Any]]:
 
 def install(app: FastAPI) -> None:
     app.add_exception_handler(ApiError, _api_error)
+    app.add_exception_handler(PoolTimeout, _busy)
     app.add_exception_handler(HTTPException, _http_error)
     app.add_exception_handler(RequestValidationError, _validation_error)
     app.openapi = _problem_media_type(app)  # type: ignore[method-assign]

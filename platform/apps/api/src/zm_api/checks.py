@@ -34,7 +34,7 @@ from pydantic import BaseModel, ConfigDict, StringConstraints
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
-from zm_api import connections, drafts, ready, releases, sandbox
+from zm_api import connections, drafts, handovers, ready, releases, sandbox
 from zm_api.context import ClientContext, OwnerCtx, owner_router
 from zm_api.drafts import OwnedClient
 from zm_api.errors import Conflict, FieldError, NotFound, UnprocessableContent
@@ -425,7 +425,9 @@ async def of_draft(ctx: ClientContext, doc: Any, sha: str) -> list[Check]:
         kept = await load(conn)
         found += await _look(conn, ctx, doc, proved, live.workflow if live else None, kept)
         found += await _going_live(conn, ctx, live, doc, strict=False)
-        return decide(found, kept, stage)
+    if live and stage == "rehearsal":
+        found += await ready.nobody(ctx, strict=False)
+    return decide(found, kept, stage)
 
 
 async def _going_live(
@@ -445,20 +447,20 @@ async def _going_live(
 
 async def _of_release(
     conn: AsyncConnection, ctx: ClientContext
-) -> tuple[releases.ReleaseRow | None, list[Check]]:
-    """The published release, as Release to client will take it. The brief is the draft's: it is
-    never compiled, so a release may hold an older one."""
+) -> tuple[releases.ReleaseRow | None, list[Gap], Kept]:
+    """The published release, as Release to client will take it, but for `ready.nobody`. The brief
+    is the draft's: it is never compiled, so a release may hold an older one."""
     live = await releases.active_release(conn)
     kept = await load(conn)
     draft = await releases.get_draft(conn)
     going = await _going_live(conn, ctx, live, draft, strict=True)
     if live is None:
-        return None, decide(going, kept, ctx.client.stage)
+        return None, going, kept
     brief = draft.get("brief") if isinstance(draft, dict) else None
     doc = {**live.workflow, "brief": brief or {}}
     proved = await drafts.proved_release(conn, live.sha256)
     gaps = await _look(conn, ctx, doc, proved, live.workflow, kept)
-    return live, decide(gaps + going, kept, ctx.client.stage)
+    return live, gaps + going, kept
 
 
 # --- Publish and Release -------------------------------------------------------------------------
@@ -586,7 +588,10 @@ async def release_gate(ctx: ClientContext) -> AsyncIterator[Gate]:
     ctx = replace(ctx, client=replace(ctx.client, stage="rehearsal"))
     async with ctx.db.begin() as conn:
         await hold(conn, ctx.client.slug)
-        live, found = await _of_release(conn, ctx)
+        live, gaps, kept = await _of_release(conn, ctx)
+        if live:
+            gaps += await ready.nobody(handovers.reading(ctx, conn), strict=True)
+        found = decide(gaps, kept, ctx.client.stage)
         refuse(found, "release")
         yield Gate(live.version if live else None, found)
 
@@ -700,7 +705,10 @@ async def _found(ctx: ClientContext, step: Step) -> list[Check]:
             doc, sha = await drafts.read(conn)
         return await of_draft(ctx, doc, sha)
     async with ctx.db.connect() as conn:
-        return (await _of_release(conn, ctx))[1]
+        live, gaps, kept = await _of_release(conn, ctx)
+    if live and ctx.client.stage == "rehearsal":
+        gaps += await ready.nobody(ctx, strict=True)
+    return decide(gaps, kept, ctx.client.stage)
 
 
 async def listed(ctx: ClientContext, step: Step) -> ChecksOut:

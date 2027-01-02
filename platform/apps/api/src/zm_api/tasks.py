@@ -1748,6 +1748,7 @@ async def _start_case(
     # issue 256: before the case number is taken, a missing manager refuses the start
     bosses = await managers(ctx, flow, "initiator", user_id)
     bosses |= await field_managers(ctx, flow, values)
+    told = await groups_too(ctx, release.workflow, values)
 
     # #481: refused before a number is taken or the engine starts anything; nobody else can take
     # the values until the case is recorded
@@ -1758,7 +1759,7 @@ async def _start_case(
             **dict.fromkeys(flow_routing_names(release.routing_vars, flow)),
             **routing_values(
                 release.routing_vars.get(key, []),
-                await groups_too(ctx, release.workflow, values),
+                told,
                 encode=encodes_lists(release.workflow),
                 counts=count_names(release.workflow),
             ),

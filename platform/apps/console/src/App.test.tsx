@@ -207,6 +207,26 @@ test("a stale token gets one refresh before the owner is sent to sign-in", async
   expect(await currentOwner()).toEqual(OWNER);
 });
 
+test("a busy API doesn't sign the owner out: Retry on a reload, and the renewal is tried again (#749)", async () => {
+  let answer = () => problem(503);
+  signedInApi({ "POST /owner/auth/refresh": () => answer(), "GET /owner/clients": () => json([]) });
+  renderAt("/");
+  expect(await screen.findByText("Can't reach Z-Matrix right now.")).toBeDefined();
+  answer = () => json(TOKEN);
+  await userEvent.setup().click(screen.getByRole("button", { name: "Retry" }));
+  expect(await screen.findByRole("button", { name: "Account: Adi" })).toBeDefined();
+
+  vi.useFakeTimers();
+  const calls = api({ "POST /owner/auth/refresh": () => answer(), "GET /owner/me": () => problem(503) });
+  answer = () => problem(503);
+  await refresh();
+  await expect(currentOwner()).rejects.toThrow("503");
+  expect(signedIn()).toBe(true);
+  answer = () => json(TOKEN);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(calls.filter((c) => c === "POST /owner/auth/refresh")).toHaveLength(2);
+});
+
 // --- clients (#29) ----------------------------------------------------------------------------
 
 test("the clients list shows name, workspace code, status and last release; a row opens the client", async () => {
