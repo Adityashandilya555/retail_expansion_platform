@@ -152,6 +152,72 @@ def test_a_list_gone_through_and_a_date_a_step_is_due_on() -> None:
     assert lacks(doc, shops=["x"], opening="2027-02-01") == {}
 
 
+def sends(connector: str, **inputs: Any) -> dict[str, Any]:
+    needs = connector in ("http_post", "gstin_verify")
+    it = {"connector": connector, "inputs": inputs} | ({"connection": "erp"} if needs else {})
+    return {"id": "auto", "name": "AUTO", "integration": it}
+
+
+MAIL = {"to": "a@b.test", "subject": "Hi"}
+
+
+@pytest.mark.parametrize(
+    ("then", "needs"),
+    [
+        (sends("email", **MAIL, body="No. {{code}}"), {"code": ["AUTO"]}),
+        (sends("email", **MAIL | {"subject": {"field": "code"}}, body="x"), {"code": ["AUTO"]}),
+        (sends("http_post", note="No. {{code}}"), {"code": ["AUTO"]}),
+        (sends("http_post", note={"field": "code"}), {}),  # sent as null
+        ({"id": "auto", "name": "AUTO", "wait": {"until": "opening"}}, {"opening": ["AUTO"]}),
+        (step("b2", documents_from="papers"), {"papers": ["B2"]}),
+        (step("b2", form="capped"), {"most": ["B2"]}),
+    ],
+)
+def test_what_an_automatic_step_or_a_form_needs(then: Any, needs: dict[str, list[str]]) -> None:
+    """Empty, a connector fails on every try, a wait waits for nothing, the step asks for no
+    document and nothing limits the answer."""
+    d = draft(A, stage("b", [step("b1"), then], after=["a"]))
+    d["fields"] |= {
+        "code": {"type": "text", "label": "Code", "required": True},
+        "opening": {"type": "date", "label": "Opening", "required": True},
+        "most": {"type": "number", "label": "Most", "required": True},
+        "spent": {"type": "number", "label": "Spent", "validate": {"max": {"field": "most"}}},
+        "noc": {"type": "document", "label": "NOC", "document": {"accept": ["pdf"], "max_mb": 5}},
+        "papers": {
+            "type": "multi_select",
+            "label": "Papers",
+            "required": True,
+            "options": [{"id": "noc", "label": "NOC"}],
+        },
+    }
+    for form, keys in (("cost", ["code", "opening", "most", "papers"]), ("capped", ["spent"])):
+        rows = [[{"field": k}] for k in keys]
+        d["forms"][form] = {"sections": [{"key": "s", "title": "S", "rows": rows}]}
+    if "documents_from" in then:
+        then["form"] = "docs"
+        rows = [[{"field": "noc"}]]
+        d["forms"]["docs"] = {"sections": [{"key": "s", "title": "S", "rows": rows}]}
+    assert validate(d) == []
+    assert lacks(migrate(d)) == needs
+
+
+def test_a_case_it_opens_needs_what_its_start_form_requires() -> None:
+    opens = {"flow": "child", "map": {"must": "code", "may": "note"}}
+    auto = {"id": "auto", "name": "AUTO", "start_case": opens}
+    d = draft(A, stage("b", [step("b1"), auto], after=["a"]))
+    for key, required in (("code", True), ("note", True), ("must", True), ("may", False)):
+        d["fields"][key] = {"type": "text", "label": key, "required": required}
+    for form, keys in (("cost", ["code", "note"]), ("child_start", ["must", "may"])):
+        rows = [[{"field": k}] for k in keys]
+        d["forms"][form] = {"sections": [{"key": "s", "title": "S", "rows": rows}]}
+    child = copy.deepcopy(d["flows"][0]) | {"key": "child", "name": "Child"}
+    child["start"]["form"] = "child_start"
+    child["stages"] = [stage("z", step("z1"))]
+    d["flows"].append(child)
+    assert validate(d) == []
+    assert lacks(migrate(d)) == {"code": ["AUTO"]}
+
+
 def test_what_does_without_it() -> None:
     """A rule that says what empty means, a fallback, a step shown it, one asked again first."""
     said = BIG | {"if_empty": "no_match"}

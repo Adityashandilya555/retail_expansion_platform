@@ -31,6 +31,7 @@ from zm_schema.conditions import (
     leaves,
     today_in,
 )
+from zm_schema.connectors import CONNECTORS, placeholders
 from zm_schema.errors import Error, join
 from zm_schema.forms import limits_from
 from zm_schema.models import (
@@ -46,6 +47,7 @@ from zm_schema.models import (
     FieldApprover,
     FieldCondition,
     FieldPerformer,
+    FieldRef,
     ForEachBlock,
     IntegrationStep,
     ManagerApprover,
@@ -95,6 +97,8 @@ MAY_BE_EMPTY = ", which may be empty"
 EMPTY_FIX = ". Say with `if_empty` what the rule answers then"
 SHOWN = 2
 """At most this many ways are named in a message."""
+AUTOMATIC = (IntegrationStep, RuleStep, StartCaseStep, WaitStep)
+"""The steps with no performer."""
 WENT_ON = "the case went on without the step that fills it"
 """The way of a field of a step a case is to go on without (issue 775)."""
 CAME_WITHOUT = "the case came in without it"
@@ -458,6 +462,22 @@ class _Check:
         if self.reporting and st.live and any(WENT_ON in w for w in st.ways.get(key, {})):
             self.needed.setdefault(key, []).append(path)
 
+    def _inputs(self, it: object) -> list[str]:
+        """Issue 775: the fields a step with no performer can't do without: a connector's texts (it
+        fails on every try), a wait's date (it waits for nothing) and what the start form of the
+        case it opens requires."""
+        if isinstance(it, IntegrationStep):
+            free = CONNECTORS[it.integration.connector].free  # a field of its own is sent as null
+            given = it.integration.inputs.values()
+            refs = [x.field for x in given if isinstance(x, FieldRef) and not free]
+            return refs + [k for x in given if isinstance(x, str) for k in placeholders(x)]
+        if isinstance(it, WaitStep):
+            return [it.wait.until] if it.wait.until is not None else []
+        if isinstance(it, StartCaseStep):
+            fields = self.doc.fields
+            return [v for k, v in it.start_case.map.items() if k in fields and fields[k].required]
+        return []
+
     def who(self, t: Task, st: State, key: str, path: str, reader: str, fix: str) -> None:
         self._needs(st, key, path)
         if self.reporting and st.live and CAME_WITHOUT in st.ways.get(key, {}):
@@ -505,8 +525,8 @@ class _Check:
                     todo += [read] if read in placed else []
         return sorted(k for k in found if k not in placed)
 
-    def fill(self, st: State, form_id: str | None, where: str) -> State:
-        """The case once `where`'s form is sent."""
+    def fill(self, st: State, form_id: str | None, where: str, path: str = "") -> State:
+        """The case once `where`'s form is sent (`path`: the step's)."""
         form = self.doc.forms.get(form_id or "")
         if form is None:
             return st
@@ -528,6 +548,7 @@ class _Check:
                     reads = self._read_before(ref, placed) if ref in self.doc.fields else []
                 for read in reads:
                     if st.ways.get(read) is not None:  # else already an error
+                        self._needs(st, read, path)
                         self._say(st, read, at, reader, f". {fix}", True)
         st = st.forget(asked)
         ways = dict(st.ways)
@@ -658,6 +679,8 @@ class _Check:
                 st = _either([(done, ""), (none, f"'{it.for_each}' has no items")])
             else:
                 st = self._arrive(st, "in", it.id, run)
+                for key in self._inputs(it):
+                    self._needs(st, key, p)
                 if isinstance(it, RuleStep):
                     self.table(it, p, st)
                     st = self.collects(it, st.forget({f"rule:{it.rule}"}))
@@ -767,6 +790,7 @@ class _Check:
                 self.who(t, st, getattr(t.performer, attr), at, f"{name} is assigned from", fix)
         if t.documents_from is not None:  # issue 557: empty, it asks for none
             at = join(p, "documents_from")
+            self._needs(st, t.documents_from, at)
             self._say(st, t.documents_from, at, f"{name} takes its documents from", "", False)
         if isinstance(t.priority, PriorityRule):
             at = join(p, "priority.when")
@@ -784,7 +808,7 @@ class _Check:
         for sla in slas:
             if sla is not None and isinstance(sla.due, DueField):
                 self._needs(st, sla.due.field, join(p, "sla"))
-        opened, st = st, self.fill(st, t.form, name).forget({f"outcome:{t.id}"})
+        opened, st = st, self.fill(st, t.form, name, p).forget({f"outcome:{t.id}"})
         if t.documents_from in self.types:  # issue 557: those the list names are required
             key, ways = t.documents_from, dict(st.ways)
             for o in self.doc.fields[key].options or []:
@@ -904,7 +928,7 @@ class _Check:
                 why = f"the approval of step '{t.id}' passes its deadline"
                 run.ends.append((self._ended(here, run.stage, "rejected"), why))
             if link.form is not None:  # issue 505: filled in with Approve, not by a deadline's
-                sent = self.fill(here, link.form, f"approval {i + 1} of step '{t.id}'")
+                sent = self.fill(here, link.form, f"approval {i + 1} of step '{t.id}'", p)
                 late = sla is not None and sla.on_breach is not None and sla.on_breach.do
                 why = f"approval {i + 1} of step '{t.id}' passes its deadline"
                 here = _either([(sent, ""), (here, why)]) if late == "approve" else sent
@@ -1231,6 +1255,8 @@ class Placed:
                     here = join(base, "stages", i)
                     names[here] = x.name
                     names |= {p: t.name for t, p, _ in stage_tasks(x, here)}
+                    steps = stage_items(x.tasks, join(here, "tasks"), Place(()))
+                    names |= {p: t.name for t, p, _ in steps if isinstance(t, AUTOMATIC)}
         gone = next(
             t
             for x in ahead
