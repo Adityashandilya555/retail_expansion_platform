@@ -7006,6 +7006,44 @@ def test_next_steps_for_a_flow_without_its_pages_is_phase_6_naming_add_object_vi
     assert "work on phase 6, Views" in steps["summary"]
 
 
+def test_an_edit_that_leaves_a_step_out_of_reach_is_saved_and_says_so(
+    held: SimpleNamespace,
+) -> None:
+    """Issue 751: the assistant has to tell the owner at once; the edit isn't refused."""
+    by = {"department": "management", "level": 1}
+    steps = [
+        {"id": "choose", "name": "Choose vendor", "performer": by,
+         "outcomes": [{"id": "yes", "label": "Yes"}, {"id": "no", "label": "No", "to": "@reject"}]},
+        {"id": "payment", "name": "Payment", "performer": by},
+        {"id": "contract", "name": "Send contract", "performer": by},
+    ]  # fmt: skip
+    last = held.doc["flows"][0]["stages"][-1]
+    held.doc["flows"][0]["stages"].append(
+        {"key": "vendor", "name": "Vendor", "department": "management", "after": [last["key"]],
+         "tasks": steps}
+    )  # fmt: skip
+
+    def point(yes: str) -> Doc:
+        buttons = [
+            {"id": "yes", "label": yes, "to": "contract", "comment_required": False},
+            {"id": "no", "label": "No", "to": "@reject", "comment_required": True},
+        ]
+        return sent("set_outcomes", {"task_id": "choose", "outcomes": buttons})
+
+    done = call(held, "set_outcomes", point("Yes"))
+    assert done["ok"], done
+    assert task(held.doc, "choose")["outcomes"][0]["to"] == "contract"  # saved
+    assert "Tell the owner now, and ask: No case reaches 'Payment'" in done["summary"]
+    assert "'Yes' goes to 'Send contract' and 'No' rejects the case" in done["summary"]
+    again = call(held, "set_outcomes", point("Agreed"))
+    assert again["ok"] and "No case reaches" not in again["summary"]  # said once, as it began
+    gaps = {g["rule"]: g for g in call(held, "next_steps", {})["gaps"]}
+    assert gaps["unreachable_step"]["stops"] == "publish"
+    words = call(held, "explain_flow", {"flow": "store_launch"})["data"]
+    assert "Ways a case can take:\n  The normal way" in words
+    assert words.partition("No way comes to these:")[2].strip().startswith("No case reaches")
+
+
 @pytest.mark.parametrize("template", ["matrix-retail", "qsr"])
 def test_renaming_through_the_tools_keeps_every_proof(held: SimpleNamespace, template: str) -> None:
     """Issue 735: the tools write defaults beside the word they change; that is no change."""

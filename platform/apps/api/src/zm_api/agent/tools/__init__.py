@@ -147,7 +147,9 @@ from zm_schema.models import (
 )
 from zm_schema.semantics import reserved_names
 from zm_schema.session import object_unsettled, session
+from zm_schema.unreached import new_ones
 from zm_schema.versioning import dated_slas, upgrade
+from zm_schema.ways import ways
 
 log = logging.getLogger("zm_api.agent.tools")
 
@@ -5715,6 +5717,8 @@ async def next_steps(ctx: ClientContext, _: NoArgs) -> Result:
             out["summary"] = f"{_open_part(out['session'])}. Then: {summary}"
         # no run is recorded on a client admin's copy
         # #354: a skeleton script per path not proved yet, to fill in and run
+        if phase == 7 or (phase is None and before_release == 7):
+            out["ways"] = ways(doc)  # issue 751: for the owner to read before the proof
         left = {c.gap.name for c in found if c.gap.rule == "paths_proved"}
         try:
             out["scripts"] = [p.as_dict() for p in paths.paths(doc) if p.id in left][:SCRIPTS]
@@ -5961,7 +5965,10 @@ async def explain_flow(ctx: ClientContext, a: FlowToRead) -> Result:
         )
     except (SchemaVersionError, ValueError) as e:
         raise UnprocessableContent(f"The draft can't be read: {e}") from None
-    return _ok(f"Flow '{a.flow}' in words", sandbox.explain(workflow, a.flow))
+    said = sandbox.explain(workflow, a.flow)
+    if found := ways(doc, a.flow):  # issue 751: what a case can do, and what none does
+        said += "\nWays a case can take:\n" + "\n".join(f"  {x}" for x in found)
+    return _ok(f"Flow '{a.flow}' in words", said)
 
 
 # Checks against the client's people and cases (issue 332), on the end result of the edit or batch
@@ -7415,6 +7422,8 @@ TOOLS: dict[str, Tool] = {
         " (`part`, null once all are settled) and what is left to ask in it (`ask`, each with"
         " the `id` to record it under and a `default` to offer); follow it before `phase`, as"
         " get_procedure says; a named change to a client that is set up needs none of it."
+        " `ways`, in the proof phase: every way a case can take, in"
+        " words, and the steps none comes to; read them to the owner before you prove them."
         " `phases`: how many gaps each phase has and the brief parts it builds. `gaps`: every"
         " gap, errors first, with its `rule`, `severity` (an error stops Publish), `path`,"
         " `message`, `phase`, the `tool` that closes it (empty: a person does, in the console or"
@@ -7795,7 +7804,10 @@ async def _call(
         checked = [op for op in _ops_of(name, tool, a) if op.tool.check is not None]
         notes: list[str] = []
 
+        caused: list[str] = []
+
         async def check(conn: AsyncConnection, before: Doc, after: Doc) -> None:
+            caused.extend(one.message for one in new_ones(before, after))  # issue 751
             # a change request's flow was asked for by a client that has its cases
             if change_request_id is None and name != "load_template":
                 await _object_first(conn, before, after)
@@ -7833,7 +7845,9 @@ async def _call(
         return {"ok": True, "summary": "Nothing changed", "draft_sha256": a.draft_sha256}
     return {
         "ok": True,
-        "summary": summary + "".join(dict.fromkeys(notes)),
+        "summary": summary
+        + "".join(dict.fromkeys(notes))
+        + (f". Tell the owner now, and ask: {' '.join(caused)}" if caused else ""),
         "draft_sha256": change.after_sha256,
         "change_id": change.id,
     }

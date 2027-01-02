@@ -103,6 +103,8 @@ business statuses.
 Once `session.part` is null, work on `phase`: close its gaps with the tool each names, and call
 `next_steps` again, until `phase` is null.
 
+- **Before the proof**, read the owner every way a case can take (`ways` of `next_steps`, or
+  `explain_flow`), and name the steps none comes to. A step nobody mentioned is found only so.
 - **Proof** (7): `validate_draft`, `check_publish`, then every script `next_steps` gives, with
   `simulate_case` or `test_rule_table`. Before the scripts, settle each `value_overwrite` with the
   owner: a change of the steps asks for new proof.

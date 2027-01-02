@@ -23,6 +23,7 @@ from zm_schema.overwrite import overwrites
 from zm_schema.paths import paths
 from zm_schema.rules import CELL_OPS, _cell_problem
 from zm_schema.semantics import filled_before
+from zm_schema.unreached import unreached
 
 Severity = Literal["error", "warning"]
 Doc = Mapping[str, Any]
@@ -82,6 +83,7 @@ RULES: dict[str, Rule] = {
     "central_object": Rule(2, "What a case is about", "publish"),
     "flow_statuses": Rule(2, "Business statuses"),
     "empty_stage": Rule(3, "Stages with no steps", "publish", passable=False),
+    "unreachable_step": Rule(3, "Steps no case can reach", "publish"),
     "step_holder": Rule(3, "Steps that may reach nobody", "publish"),
     "list_sources": Rule(3, "Lists that don't exist", "publish"),
     "approver_holder": Rule(4, "Approvals that may reach nobody", "publish"),
@@ -229,6 +231,7 @@ def coverage(doc: WorkflowV1 | Doc, proved: Collection[str] | None = None) -> li
         *_policy_reach(doc),
         *_list_sources(doc),
         *_empty_stages(doc),
+        *_unreachable(doc),
         *_holders(doc),
         *_condition_matrix(doc),
         *_value_overwrites(doc),
@@ -580,6 +583,12 @@ def _no_steps(path: str, stage: Mapping[str, Any], tool: str) -> Gap:
 
 def _names(keys: list[Any]) -> str:
     return ", ".join(f"'{k}'" for k in dict.fromkeys(keys))
+
+
+def _unreachable(doc: Doc) -> Iterator[Gap]:
+    """`unreachable_step` (issue 751): a step, or an approval, every case goes past."""
+    for one in unreached(doc):
+        yield Gap("unreachable_step", "error", one.at, one.message, one.tool)
 
 
 def _value_overwrites(doc: Doc) -> Iterator[Gap]:

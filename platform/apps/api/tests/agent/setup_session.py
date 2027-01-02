@@ -139,6 +139,7 @@ APPROVALS: Op = batch(
         approvals_who="The Legal Head approves the title check",
         approvals_when=("default", "Always"),
         approvals_reject="The case closes",
+        approvals_exceptions=("default", "Nothing else"),
     ),
     (
         "set_approval_chain",
