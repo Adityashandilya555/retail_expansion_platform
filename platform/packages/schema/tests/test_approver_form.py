@@ -7,9 +7,9 @@ import pytest
 
 from zm_schema import WorkflowV1, submission_errors, validate
 from zm_schema.approvals import forms_of, step_forms, step_name
-from zm_schema.at_once import shared_fields
 from zm_schema.correct import reached
 from zm_schema.missing import missing_values
+from zm_schema.overwrite import overwrites
 from zm_schema.semantics import filled_in
 
 from .test_milestones import DRAFT
@@ -134,7 +134,7 @@ def test_the_readers_of_a_steps_forms_see_its_approvers() -> None:
     doc = draft(stage("a", task, step("beside", form="loi")))
     wf = WorkflowV1.model_validate(doc)
     assert {"bd_note", "loi_no", "reg_no"} <= filled_in(wf, wf.flows[0])
-    assert any("'loi_no'" in w.message for w in shared_fields(wf))  # both may be open at once
+    assert any("'loi_no'" in w.message for w in overwrites(wf))  # both may be open at once
     assert reached(doc, doc["flows"][0], {"departments": ["proj"]}) == {"reg_no"}
 
 

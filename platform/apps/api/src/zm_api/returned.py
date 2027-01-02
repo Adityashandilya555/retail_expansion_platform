@@ -248,16 +248,19 @@ async def for_view(ctx: ClientContext, user_id: UUID, view: tasks.TaskView) -> R
         if mode == "empty":
             return Returned(by=by)
         saved = dict(unsent.values) if unsent else {}
-        if sent is None:
-            return Returned(await _own_files(ctx, user_id, view, _openable(view, saved)), by=by)
-        # another item's too, inside a for-each: only the item's own submission tells
-        shared = sorted(set(view.form["schema"].get("properties", {})) - tasks.each_filled(wf, key))
-        latest = mode == "latest_values"
-        newer = (
-            await tasks.latest_values(conn, view.case.id, shared)
-            if latest
-            else await _since(conn, view, shared, sent.created_at)
-        )
+        if sent is not None:
+            # another item's too, inside a for-each: only the item's own submission tells
+            shared = sorted(
+                set(view.form["schema"].get("properties", {})) - tasks.each_filled(wf, key)
+            )
+            latest = mode == "latest_values"
+            newer = (
+                await tasks.latest_values(conn, view.case.id, shared)
+                if latest
+                else await _since(conn, view, shared, sent.created_at)
+            )
+    if sent is None:
+        return Returned(await _own_files(ctx, user_id, view, _openable(view, saved)), by=by)
     before = {k: v for k, v in sent.values.items() if not latest or k not in shared}
     answers = await _own_files(ctx, user_id, view, _openable(view, before | newer | saved))
     return Returned(

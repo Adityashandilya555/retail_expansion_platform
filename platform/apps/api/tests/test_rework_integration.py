@@ -93,6 +93,8 @@ class Vault:
 
     begin = connect
 
+    async def rollback(self) -> None: ...
+
     async def execute(self, statement: Any, p: Any = None) -> Any:
         sql = str(statement)
         rows: list[Any] = []

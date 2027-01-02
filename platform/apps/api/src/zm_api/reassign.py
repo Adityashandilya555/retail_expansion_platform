@@ -94,7 +94,9 @@ class Busy(Conflict):
     """Someone else held the case's lock for all of `LOCK_WAIT`: nothing was changed."""
 
     def __init__(self) -> None:
-        super().__init__("Someone else is changing this case right now. Try again in a moment")
+        super().__init__(
+            "Someone else is changing this case right now. Try again in a moment", code="case_busy"
+        )
 
 
 def assigned_from(flow: Mapping[str, Any], task_def_key: str) -> str | None:
@@ -815,35 +817,62 @@ async def _move_case(
 
 
 @asynccontextmanager
-async def moving(ctx: ClientContext, case_id: UUID) -> AsyncIterator[AsyncConnection]:
+async def moving(
+    ctx: ClientContext,
+    case_id: UUID,
+    up_to: float | None = None,
+    *,
+    on: AsyncConnection | None = None,
+) -> AsyncIterator[AsyncConnection]:
     """One change of who holds a case's steps, or submission of one, at a time: two at once would
     split its steps between people, or submit one just handed on (issue 506). Whoever waits holds no
     connection meanwhile, or a few on one slow case would starve the client's pool. A session-level
     lock on a connection of its own, which also reads and writes the rows (a second
     pooled connection could starve the pool), so no transaction is open while the engine is called
     (a transaction-scoped lock would hold one across every HTTP call). `Busy` (409) after
-    `LOCK_WAIT`: the lock is held across engine calls, and an engine that hangs would hang everyone
-    else on the case too."""
+    `LOCK_WAIT`, or `up_to` seconds: the lock is held across engine calls, and an engine that hangs
+    would hang everyone else on the case too. `on`: the connection the caller holds already, for
+    another lock: this one is taken on it too, and not on a second (#749), and its open transaction
+    goes on."""
     lock = f"zm_reassign:{case_id}"
-    wait, until = 0.02, time.monotonic() + LOCK_WAIT
+    wait, until = 0.02, time.monotonic() + (LOCK_WAIT if up_to is None else up_to)
+    while on is not None:
+        if await _try_lock(on, lock):
+            try:
+                async with on.begin_nested():  # a statement that fails leaves the unlock possible
+                    yield on
+            finally:
+                await _unlock(on, lock)
+            return
+        if time.monotonic() >= until:
+            raise Busy
+        await asyncio.sleep(wait)
+        wait = min(wait * 2, 0.25)
     while True:
         async with ctx.db.connect() as held:
-            got = (
-                await held.execute(text("select pg_try_advisory_lock(hashtext(:k))"), {"k": lock})
-            ).scalar_one()
+            got = await _try_lock(held, lock)
             await held.commit()  # the lock outlives the transaction that took it
             if got:
                 try:
                     yield held
                 finally:
                     await held.rollback()  # whatever a failed statement left open first
-                    await held.execute(text("select pg_advisory_unlock(hashtext(:k))"), {"k": lock})
+                    await _unlock(held, lock)
                     await held.commit()
                 return
         if time.monotonic() >= until:
             raise Busy
         await asyncio.sleep(wait)
         wait = min(wait * 2, 0.25)
+
+
+async def _try_lock(conn: AsyncConnection, lock: str) -> bool:
+    found = await conn.execute(text("select pg_try_advisory_lock(hashtext(:k))"), {"k": lock})
+    return bool(found.scalar_one())
+
+
+async def _unlock(conn: AsyncConnection, lock: str) -> None:
+    await conn.execute(text("select pg_advisory_unlock(hashtext(:k))"), {"k": lock})
 
 
 async def hold(conn: AsyncConnection, case_ids: Collection[UUID]) -> None:
@@ -1020,7 +1049,7 @@ async def _reassign(
         workflow = moves[0].view.release.workflow
         given = dict.fromkeys(fields, new)
         sent = {
-            **await tasks.groups_too(ctx, workflow, given),
+            **await tasks.groups_too(within, workflow, given),
             **await migration.read_ahead(within, case.id, case.release_version, given),
         }
         for instance in await ctx.operaton.find_instances({"businessKey": case.code}):
@@ -1187,15 +1216,15 @@ async def end_questions(
     """Close the open Ask a colleague and away delegations of `task_ids`, in the caller's
     transaction, once the engine handed the steps on (#553): the new holder may ask again, the
     worker's away sweep never hands them back, and whatever the colleague answered stays in
-    `values`. Each colleague asked is told, unless they did it themselves or the step is now theirs
-    (`to`)."""
+    `values`, without the key it was sent with: it did not go back to whoever asked. Each
+    colleague asked is told, unless they did it themselves or the step is now theirs (`to`)."""
     ids = list(task_ids)
     if not ids:
         return
     ended = (
         await conn.execute(
             text(
-                "update app.task_delegations set resolved_at = now()"
+                "update app.task_delegations set resolved_at = now(), answer_key = null"
                 " where operaton_task_id = any(:ids) and resolved_at is null"
                 " returning operaton_task_id, task_def_key, delegate, kind"
             ),

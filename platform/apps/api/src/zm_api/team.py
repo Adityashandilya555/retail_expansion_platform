@@ -64,17 +64,18 @@ async def find(
         lead = {d for d, n in me.levels.items() if n >= 2}
         members = await tasks.team_members(conn, lead) if lead else []
         policies = await _policies(conn, case, every=bool(lead))
+        groups = tasks.team_groups(active.workflow if active else None, me)
+        named = await _offered_by_name(conn, members, groups, case)
     keys = {k for wf, forms in policies for k in _reach(wf, forms, me, flow)}
     # a step assigned from a person field has no candidates to be found by (issue 499)
     keys |= {k for wf, _ in policies for k in _from_fields(wf, lead, flow)}
     if not lead and not keys and not leads(active.workflow if active else None, me):
         return None
-    groups = tasks.team_groups(active.workflow if active else None, me)
     queries: list[dict[str, Any]] = []
     if groups:
         queries.append({"candidateGroups": sorted(groups), "includeAssignedTasks": True})
-    # named candidates (#250) belong to people, not groups: one query per team member
-    queries += [{"candidateUser": str(m), "includeAssignedTasks": True} for m in members]
+    if named:  # named candidates (#250) belong to people, not groups
+        queries.append({"taskIdIn": named})
     led = len(queries)
     if keys:
         queries.append({"taskDefinitionKeyIn": sorted(keys)})
@@ -96,6 +97,30 @@ async def find(
     found = await tasks._items(ctx, ordered, flow)
     steps = await _judged(ctx, me, raw, found, by_department, hidden)
     return Found(me, groups, members, steps, now)
+
+
+async def _offered_by_name(
+    conn: AsyncConnection, people: Iterable[UUID], groups: Iterable[str], case: str | None
+) -> list[str]:
+    """The open tasks (of `case`) offered to any of these people by name or through another group
+    of theirs than `groups`, whose tasks the engine is asked for anyway: what its `candidateUser`
+    finds, which takes one person a query, in one read."""
+    found = await conn.execute(
+        text(
+            "select distinct l.task_id_ from operaton.act_ru_identitylink l"
+            " join operaton.act_ru_task t on t.id_ = l.task_id_"
+            " where l.type_ = 'candidate' and (l.user_id_ = any(:people)"
+            " or l.group_id_ in (select group_id_ from operaton.act_id_membership"
+            " where user_id_ = any(:people)))"
+            " and not exists (select 1 from operaton.act_ru_identitylink g"
+            " where g.task_id_ = l.task_id_ and g.type_ = 'candidate'"
+            " and g.group_id_ = any(:groups))"
+            " and (cast(:case as text) is null or t.proc_inst_id_ in"
+            " (select id_ from operaton.act_ru_execution where business_key_ = :case))"
+        ),
+        {"people": [str(p) for p in people], "groups": sorted(groups), "case": case},
+    )
+    return sorted(found.scalars())
 
 
 def leads(workflow: Mapping[str, Any] | None, me: tasks.Person) -> bool:
@@ -274,16 +299,19 @@ async def in_scope(
     steps: list[Step],
     flow: str | None = None,
     case: str | None = None,
+    mine: list[tasks.TaskItem] | None = None,
 ) -> list[Step]:
     """`steps` without those of cases outside the person's scope (#56): opening one is 404. A
     step's stage is open, so its department counts as reached: kept where their level there
     reaches department-wide (a mixed-level lead: Ops L2 `department` but Legal L2 `own` sees Ops'
-    team tasks, and only their own cases' in Legal). A role's reach (#510) counts too."""
+    team tasks, and only their own cases' in Legal). A role's reach (#510) counts too. `mine`:
+    their own open tasks, when they are read already."""
     async with ctx.db.connect() as conn:
         who = await scope.viewer(conn, me.id, me.levels, ())
     if who.scope == "all":
         return steps
-    mine = await tasks.list_tasks(ctx, me.id, "mine", flow, case)
+    if mine is None:
+        mine = await tasks.list_tasks(ctx, me.id, "mine", flow, case)
     who = replace(who, own=who.own | {t.case_code for t in mine})
 
     def near(s: Step) -> bool:

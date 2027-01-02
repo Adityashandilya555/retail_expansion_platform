@@ -98,12 +98,12 @@ export function MissedApproval({ id, children }: { id: string; children: ReactNo
     },
   });
   const found = asked.data;
-  if (found === null) return children; // not asked any more: the form says so, and the steps are read again
-  if (!found) return asked.isError ? <Failed message="Couldn't load what this approval is about." onRetry={() => void asked.refetch()} /> : <Loading />;
-  const several = found.entries.length > 1;
+  if (found === undefined) return asked.isError ? <Failed message="Couldn't load what this approval is about." onRetry={() => void asked.refetch()} /> : <Loading />;
+  const several = (found?.entries.length ?? 0) > 1;
   return (
     <>
-      <Stack gap="xs" style={{ overflowWrap: "anywhere" }}>
+      {/* null: not asked any more. The form says so, and stays as it is */}
+      {found && <Stack gap="xs" style={{ overflowWrap: "anywhere" }}>
         <Text size="sm">
           {found.why}. Release v{found.release_version} asks for it.
         </Text>
@@ -140,7 +140,7 @@ export function MissedApproval({ id, children }: { id: string; children: ReactNo
               {x.by_name ?? "A client admin"}: “{x.text}” ({dayText(x.at)})
             </Text>
           ))}
-      </Stack>
+      </Stack>}
       {children}
     </>
   );

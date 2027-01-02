@@ -271,7 +271,7 @@ def test_the_later_of_two_saves_is_refused_and_writes_nothing(world: World) -> N
     world.save(ASHA, 0, note="first")
     with pytest.raises(Conflict) as late:
         world.save(ASHA, 0, note="second")
-    assert late.value.code == step_drafts.CHANGED_CODE and "Reload" in str(late.value.detail)
+    assert late.value.code == step_drafts.CHANGED_CODE and "Sync" in str(late.value.detail)
     assert world.db.drafts["t1"]["values"] == {"note": "first"}
     # both first saves at the same moment: the insert that lost is the later one
     world.db.drafts.clear()
@@ -279,6 +279,26 @@ def test_the_later_of_two_saves_is_refused_and_writes_nothing(world: World) -> N
     with pytest.raises(Conflict) as raced:
         world.save(ASHA, 0, note="second")
     assert raced.value.code == step_drafts.CHANGED_CODE
+
+
+def test_the_same_save_sent_again_is_answered_and_writes_nothing(world: World) -> None:
+    """Its first reply was lost. Anything else over the older version is still refused."""
+    world.save(ASHA, 0, note="first")
+    before = dict(world.db.drafts["t1"])
+    assert world.save(ASHA, 0, note="first").version == 1
+    assert world.db.drafts["t1"] == before
+    for values in ({"note": "second"}, {"note": "first", "amount": 1}, {"amount": 1}):
+        with pytest.raises(Conflict):
+            world.save(ASHA, 0, **values)
+    world.save(ASHA, 1, amount=5)
+    with pytest.raises(Conflict):  # a later save came in between
+        world.save(ASHA, 0, note="first")
+    with pytest.raises(Conflict):  # the last save had more in it than this one
+        world.save(ASHA, 1, note="first")
+    assert world.save(ASHA, 1, amount=5).version == 2
+    world.holder = BINA
+    with pytest.raises(Conflict):  # the same answer, typed by someone else
+        world.save(BINA, 1, amount=5)
 
 
 def test_a_submit_of_an_older_form_is_refused(world: World) -> None:

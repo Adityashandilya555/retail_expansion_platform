@@ -9,10 +9,9 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import text
 
-from zm_api import handovers, notifications
+from zm_api import deadlines, handovers, notifications
 from zm_api.context import ClientContext
 from zm_api.workdays import add
-from zm_worker import working_days
 
 AFTER = "P1D"
 _WAITING = text(
@@ -49,7 +48,7 @@ async def announce(ctx: ClientContext, now: datetime | None = None) -> Counter[s
         given = {r.task_id: r for r in rows}
     if not given:
         return out
-    cals = working_days.Calendars(ctx)
+    cals = deadlines.Calendars(ctx)
     await cals.read_pauses()
     free = await ctx.operaton.all_tasks({"taskIdIn": sorted(given), "unassigned": True})
     await cals.read_cases(free)

@@ -432,7 +432,7 @@ async def _plan(
     given a change."""
     if not tasks or not plans:
         return 0
-    origins = await _origins(ctx, tasks)
+    origins = await _origins(handovers.reading(ctx, conn), tasks)
     ids = sorted(origins)
     found = await conn.execute(
         text(
@@ -593,12 +593,16 @@ async def finish(ctx: ClientContext) -> Counter[str]:
     A task gone since is done; an engine error leaves it, and the task's later plans, for the next
     run. Counts `tasks_moved` and `task_move_failed`."""
     counts: Counter[str] = Counter()
-    async with ctx.db.begin() as lock:  # held until this transaction ends, an error included
-        held = await lock.scalar(
-            text("select pg_try_advisory_xact_lock(hashtext(:k))"), {"k": FINISH_LOCK}
-        )
-        if held:
-            await _finish(ctx, counts)
+    async with ctx.db.connect() as held:
+        got = await reassign._try_lock(held, FINISH_LOCK)
+        await held.commit()  # the lock outlives the transaction that took it
+        if got:
+            try:  # each step moved is recorded on its own, on this one connection (#749)
+                await _finish(handovers.on(ctx, held), counts)
+            finally:
+                await held.rollback()
+                await reassign._unlock(held, FINISH_LOCK)
+                await held.commit()
     return counts
 
 

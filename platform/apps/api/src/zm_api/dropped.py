@@ -23,7 +23,17 @@ from fastapi import Path
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import text
 
-from zm_api import case_controls, cases, endings, imports, limits, releases, tasks, uniques
+from zm_api import (
+    case_controls,
+    cases,
+    endings,
+    handovers,
+    imports,
+    limits,
+    releases,
+    tasks,
+    uniques,
+)
 from zm_api.context import ClientContext, OwnerCtx, owner_router
 from zm_api.drafts import OwnedClient
 from zm_api.errors import ApiError, Conflict, NotFound, UnprocessableContent
@@ -368,7 +378,7 @@ async def change_flow(
                 definition["id"],
                 business_key=code,
                 values={
-                    **await _start_values(ctx, release, flow, values, old),
+                    **await _start_values(handovers.reading(ctx, conn), release, flow, values, old),
                     **imports.done_marks(release.workflow, flow_key, finished),
                     **imports.passes(release.workflow, flow_key, definition["id"]),
                     "case_status": "open",

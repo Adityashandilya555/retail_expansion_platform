@@ -1,7 +1,7 @@
 import { Alert, Button, Code, Group, Text } from "@mantine/core";
 import { ajv } from "@zm/forms";
 import { Component, useEffect, type CSSProperties, type ReactNode } from "react";
-import { blocks, layouts, type AppUi, type BlockRef, type BlockRegistry, type LayoutManifest, type UiPage } from "./registry";
+import { blocks, fits, layouts, type AppUi, type BlockRef, type BlockRegistry, type LayoutManifest, type UiPage } from "./registry";
 
 type Region = LayoutManifest["regions"][number];
 
@@ -74,7 +74,7 @@ function Slot({ at, region, index, page, ui, registry }: { at: BlockRef; region:
   const entry = versions.find((v) => ajv.validate(v.manifest.props, at.props)); // Ajv caches by schema object
   let problem: string | null = null;
   if (!latest) problem = "unknown block";
-  else if (!versions.some((v) => v.manifest.regions.includes(region.key))) problem = `not allowed in region "${region.key}"`;
+  else if (!versions.some((v) => fits(v.manifest, region))) problem = `not allowed in region "${region.key}"`;
   else if (region.max !== undefined && index >= region.max) problem = `region "${region.key}" takes at most ${region.max}`;
   else if (!entry) {
     ajv.validate(latest.manifest.props, at.props);

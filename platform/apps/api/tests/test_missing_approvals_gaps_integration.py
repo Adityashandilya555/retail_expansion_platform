@@ -621,6 +621,14 @@ def test_an_approver_a_hidden_field_names_isnt_told_to_who_cant_see_it(launch: S
     for user, told in (("paul", ["Legal"]), ("lars", ["lara"])):
         assert [a["asked"] for a in shown(s, user, code)] == [told], user
     assert [w["asked"] for w in locked(s, "paul")] == [["Legal"]]
+    # the client admin is in neither department: not on its page, nor in Needs attention
+    page = s.http.get(f"/app/missing-approvals/{id_of(code)}", headers=s.as_user("boss"))
+    assert (page.status_code, page.json()["asked"]) == (200, ["Legal"]), page.text
+    task = mine(s, "lara", code)["?"]
+    assert submit(s, "lara", task, outcome="refuse", comment="Not yet").status_code == 200
+    url = "/app/admin/attention/missing-approvals"
+    [item] = s.http.get(url, headers=s.as_user("boss")).json()
+    assert (item["cause"], item["request"]["asked"]) == ("refused", ["Legal"])
     # whom an admin chose is no secret of the field's
     assert asks(s, code, user=str(s.users["lars"])) is None
     assert [a["asked"] for a in shown(s, "paul", code)] == [["lars"]]
@@ -718,10 +726,11 @@ def test_a_detail_the_steps_form_hides_for_this_site_isnt_waited_for(launch: Sit
     builds(s, code)
 
 
-def test_a_site_on_hold_isnt_decided_about(launch: Site) -> None:  # noqa: F811
+@pytest.mark.parametrize("clock", ["pause", "keep_running"])
+def test_a_site_on_hold_isnt_decided_about(launch: Site, clock: str) -> None:  # noqa: F811
     s = launch
     doc = flow_doc()
-    doc["flows"][0]["controls"] = {"hold": {"who": [who("bd")]}}
+    doc["flows"][0]["controls"] = {"hold": {"who": [who("bd")], "clock": clock}}
     draft(doc)
     s.publish()
     code = checked(s)
@@ -731,8 +740,9 @@ def test_a_site_on_hold_isnt_decided_about(launch: Site) -> None:  # noqa: F811
     why = {"reason": "Landlord is away"}
     held = s.http.post(f"/app/cases/{code}/hold", json=why, headers=s.as_user("bd1"))
     assert held.status_code in (200, 201, 204), held.text
-    refused = submit(s, "lara", task, outcome="approve")
-    assert (refused.status_code, refused.json()["detail"]) == (409, "The case is on hold")
+    for said in ({"outcome": "approve"}, {"outcome": "refuse", "comment": "Not yet"}):
+        refused = submit(s, "lara", task, **said)
+        assert (refused.status_code, refused.json()["detail"]) == (409, "The case is on hold")
 
 
 def test_an_approval_that_cant_be_saved_leaves_the_engine_as_it_was(

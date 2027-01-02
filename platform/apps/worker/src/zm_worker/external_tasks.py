@@ -36,7 +36,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import connections, handovers, hooks, one_value, reassign, releases, tasks
+from zm_api import connections, handovers, hooks, one_value, quiet, reassign, releases, tasks
 from zm_api.context import ClientContext, PlatformRegistry, Resolver
 from zm_api.errors import ApiError, ServiceUnavailable
 from zm_api.operaton import OperatonError
@@ -519,7 +519,7 @@ async def _refused_to_hear(ctx: ClientContext, link: Mapping[str, Any], e: ApiEr
             "case %s couldn't go on after its wait at step %s: %s",
             link["parent"],
             link["step"],
-            why,
+            getattr(e, "fault", None) or quiet.named(e),  # the engine's words may quote a value
             extra={"client": ctx.client.slug},
         )
     await _note(

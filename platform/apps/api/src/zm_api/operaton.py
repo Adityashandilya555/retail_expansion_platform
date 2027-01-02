@@ -38,12 +38,15 @@ _TASK_FIELDS = (
     "owner",
     "delegationState",
     "due",
+    "followUp",
     "priority",
     "parentTaskId",
     "caseInstanceId",
     "tenantId",
 )
 _STAMP = "%Y-%m-%dT%H:%M:%S.000+0000"  # the format Operaton reads and writes
+READ_AGAIN = 3
+"""Times a read is asked again that met a write (`OperatonClient._call`)."""
 _NOT_FOUND = re.compile(r"Cannot find \w+ with id|No \w+ found with id|execution \S+ doesn't exist")
 
 
@@ -60,6 +63,11 @@ def time_or_none(value: str | None) -> datetime | None:
 def operaton_time(at: datetime) -> str:
     """A time as Operaton's query parameters read it (`2026-10-18T09:00:00.000+0000`)."""
     return at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.000+0000")
+
+
+def _fault(kind: str | None, status: int | None, code: int | None) -> str:
+    said = [kind or "no type", f"answered {status}"] if status is not None else ["no answer"]
+    return ", ".join(said + ([f"code {code}"] if code is not None else []))
 
 
 class OperatonError(ApiError):
@@ -86,10 +94,16 @@ class OperatonError(ApiError):
         self.details = details
         self.upstream_message: str | None = None
         """What the engine said (`message`), set where the answer was read; for callers that show
-        it to a person (a refused repair, #243)."""
+        it to a person (a refused repair, #243). It can quote what someone typed, so a log line
+        has `fault` instead (issue 703)."""
         self.upstream_code: int | None = None
         """The engine's error `code`, set with the message: a RestException's is its cause's
         (rest/exception/ExceptionHandlerHelper.java:58-72 at v2.2.2)."""
+
+    @property
+    def fault(self) -> str:
+        """What a log line says of it: its type, status and code, never the engine's own words."""
+        return _fault(self.upstream_type, self.upstream_status, self.upstream_code)
 
     @property
     def locked(self) -> bool:
@@ -159,7 +173,17 @@ class OperatonClient:
         await self.http.aclose()
 
     async def _call(self, op: str, method: str, path: str, **kwargs: Any) -> Any:
-        """The parsed JSON answer, or None for an empty one (204)."""
+        """The parsed JSON answer, or None for an empty one (204). A read that met a write of the
+        same case, which the engine answers with a 500, is asked again."""
+        for _ in range(READ_AGAIN if method == "GET" else 0):
+            try:
+                return await self._ask(op, method, path, **kwargs)
+            except OperatonError as e:
+                if e.upstream_type != "OptimisticLockingException":
+                    raise
+        return await self._ask(op, method, path, **kwargs)
+
+    async def _ask(self, op: str, method: str, path: str, **kwargs: Any) -> Any:
         start, status, error = time.perf_counter(), None, None
         try:
             response = await self.http.request(method, path, **kwargs)
@@ -168,7 +192,8 @@ class OperatonClient:
                 body = _json(response)
                 upstream = body if isinstance(body, dict) else {}
                 kind, message = upstream.get("type"), str(upstream.get("message") or "")
-                error = f"{kind}: {message}"
+                code = upstream.get("code") if isinstance(upstream.get("code"), int) else None
+                error = _fault(kind, status, code)  # its words may quote a value (issue 703)
                 if status == 404 or (status == 500 and _NOT_FOUND.search(message)):
                     raise NotFound("Not found")
                 details = upstream.get("details")
@@ -176,8 +201,7 @@ class OperatonClient:
                     op, status, kind, details if isinstance(details, dict) else None
                 )
                 refused.upstream_message = message or None
-                code = upstream.get("code")
-                refused.upstream_code = code if isinstance(code, int) else None
+                refused.upstream_code = code
                 raise refused
             if not response.content:
                 return None
@@ -278,7 +302,8 @@ class OperatonClient:
 
     async def set_task_due(self, task_id: str, at: datetime | None) -> None:
         """The task's due date (None clears it), by `PUT /task/{id}` sending the task back with
-        only `due` changed (see `set_follow_up`: there is no partial update)."""
+        only `due` changed. There is no partial update, so call it within `reassign.moving`, as
+        `set_follow_up`."""
         task = await self.get_task(task_id)
         body = {k: task.get(k) for k in _TASK_FIELDS}
         body["due"] = at.astimezone(UTC).strftime(_STAMP) if at else None
@@ -498,7 +523,7 @@ class OperatonClient:
         task = await self.get_task(task_id)
         if not task.get("owner") and not task.get("delegationState"):
             return await self.set_assignee(task_id, user_id)
-        body = {k: task.get(k) for k in _TASK_FIELDS} | {"followUp": task.get("followUp")}
+        body = {k: task.get(k) for k in _TASK_FIELDS}
         body |= {"assignee": user_id, "owner": None, "delegationState": None}
         await self._call("hand", "PUT", f"task/{_id(task_id)}", json=body)
 
@@ -508,7 +533,7 @@ class OperatonClient:
         if not task.get("owner") and not task.get("delegationState"):
             return await self.set_assignee(task["id"], task.get("assignee"))
         now = await self.get_task(task["id"])
-        body = {k: now.get(k) for k in _TASK_FIELDS} | {"followUp": now.get("followUp")}
+        body = {k: now.get(k) for k in _TASK_FIELDS}
         body |= {k: task.get(k) for k in ("assignee", "owner", "delegationState")}
         await self._call("restore_holder", "PUT", f"task/{_id(task['id'])}", json=body)
 
@@ -516,7 +541,7 @@ class OperatonClient:
         """Make `user_id` the task's owner (#553), before a `delegate`, so the colleague's
         `resolve` hands it back to them. `PUT /task/{id}`, read first, as `set_follow_up`."""
         task = await self.get_task(task_id)
-        body = {k: task.get(k) for k in _TASK_FIELDS} | {"followUp": task.get("followUp")}
+        body = {k: task.get(k) for k in _TASK_FIELDS}
         body["owner"] = user_id
         await self._call("set_owner", "PUT", f"task/{_id(task_id)}", json=body)
 
@@ -526,9 +551,9 @@ class OperatonClient:
         sent back with only `followUp` changed.
 
         Not atomic: Operaton's PUT replaces every updatable field from the DTO (there is no
-        partial update), so a reassignment or an escalation between our read and our PUT would be
-        reverted. The window is milliseconds and only the holder calls this; the holder's own
-        assignee is what we send back. Left as it is (#277 review)."""
+        partial update), so a reassignment between our read and our PUT would be reverted: call it
+        within `reassign.moving` (issue 858). That keeps people out, not the engine's own
+        escalation, which is still reverted if it comes in those milliseconds."""
         task = await self.get_task(task_id)
         body = {k: task.get(k) for k in _TASK_FIELDS}
         body["followUp"] = None if at is None else at.astimezone(UTC).strftime(_STAMP)

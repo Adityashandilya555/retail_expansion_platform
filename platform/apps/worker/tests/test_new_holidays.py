@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from zm_api import releases
+from zm_api import more_time, releases
 from zm_worker import working_days as wd
 
 from . import test_working_days as base
@@ -231,7 +231,7 @@ def on_monday(monkeypatch: pytest.MonkeyPatch) -> tuple[Db, Dated]:
 
     db, engine = Db(), Dated(FRIDAY, "2026-12-14")
     a_pass(db, engine)
-    monkeypatch.setattr(wd, "_forget_sent", never)
+    monkeypatch.setattr(more_time, "forget_sent", never)
     return db, engine
 
 
@@ -263,7 +263,7 @@ def test_a_date_already_past_stays_when_its_day_becomes_a_holiday(
     async def forget(*_: Any) -> None:
         return None
 
-    monkeypatch.setattr(wd, "_forget_sent", forget)
+    monkeypatch.setattr(more_time, "forget_sent", forget)
     engine.day = "2026-12-17"
     assert a_pass(db, engine, now)["date_followed"] == 1
     assert engine.tasks["t1"]["due"] == stamp(ist(2026, 12, 17, 23, 59))
@@ -278,7 +278,7 @@ def test_a_past_date_corrected_to_where_the_holiday_would_put_it_is_followed(
     async def forget(_: Any, task_id: str, __: Any) -> None:
         forgot.append(task_id)
 
-    monkeypatch.setattr(wd, "_forget_sent", forget)
+    monkeypatch.setattr(more_time, "forget_sent", forget)
     db.holidays = [(MONDAY, None)]
     for _ in range(2):  # Monday's stays overdue, however many passes see it
         a_pass(db, engine, now)

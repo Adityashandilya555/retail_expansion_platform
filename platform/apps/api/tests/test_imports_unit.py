@@ -6,11 +6,14 @@ import base64
 import io
 import threading
 import uuid
+from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from openpyxl.utils import get_column_letter
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 
 from zm_api import imports, sheets, tasks
 from zm_api.errors import ServiceUnavailable, UnprocessableContent
@@ -892,3 +895,51 @@ def test_only_a_few_sheets_wait_to_be_read(monkeypatch: pytest.MonkeyPatch) -> N
     ended = asyncio.run(many())
     assert [type(e) for e in ended] == [UnprocessableContent] * imports.MAX_READING
     assert imports._reading == 0
+
+
+def test_a_row_without_a_connection_ends_the_batch_there(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#749: the rows before it are counted, and the next call goes on from it."""
+    rows = [SimpleNamespace(plan=SimpleNamespace(row=i, action="import")) for i in range(5)]
+    saved: list[dict[str, Any]] = []
+    full = {3}
+
+    class Db:
+        @asynccontextmanager
+        async def connect(self) -> Any:
+            yield self
+
+        begin = connect
+
+        async def execute(self, _: Any, p: dict[str, Any]) -> Any:
+            saved.append(p)
+            row = SimpleNamespace(imported=p["i"], skipped=0, failed=p["f"], errors=p["e"])
+            return SimpleNamespace(one=lambda: row)
+
+    async def plan(*_: Any) -> Any:
+        return rows, None, None
+
+    async def person(*_: Any) -> None: ...
+
+    async def start(_c: Any, _r: Any, _t: Any, _i: Any, p: Any, _b: Any) -> None:
+        if p.plan.row in full:
+            raise PoolTimeout("QueuePool limit")
+
+    monkeypatch.setattr(imports, "plan", plan)
+    monkeypatch.setattr(imports.tasks, "person", person)
+    monkeypatch.setattr(imports, "start_imported", start)
+
+    def run(position: int) -> Any:
+        batch = SimpleNamespace(
+            id=uuid.uuid4(), kind="cases", target="f", mapping={}, position=position, total=5
+        )
+        monkeypatch.setattr(imports, "ImportMapping", dict)
+        return asyncio.run(imports.run_batch(SimpleNamespace(db=Db()), uuid.uuid4(), batch))  # type: ignore[arg-type]
+
+    out = run(0)
+    assert (out.position, out.imported, out.failed, out.done) == (3, 3, 0, False)
+    assert (saved[-1]["pos"], saved[-1]["st"]) == (3, "running")
+    with pytest.raises(PoolTimeout):  # nothing done this time: "Busy, try again"
+        run(3)
+    full.clear()
+    out = run(3)
+    assert (out.position, out.imported, out.done) == (5, 2, True)

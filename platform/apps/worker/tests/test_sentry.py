@@ -8,6 +8,7 @@ from collections.abc import Iterator
 from typing import Any
 
 import httpx
+import psycopg
 import pytest
 import respx
 import sentry_sdk
@@ -15,6 +16,7 @@ from sentry_sdk.envelope import Envelope
 from sentry_sdk.transport import Transport
 
 from zm_api import sentry
+from zm_worker import logs
 from zm_worker.provision import runner
 from zm_worker.provision.runner import Context, Settings
 
@@ -85,6 +87,24 @@ def test_a_failed_step_is_one_event_with_client_and_step_and_no_other_clients_br
     assert event["fingerprint"] == ["step-failed", "supabase_project"]
     sent = repr(event)
     assert first not in sent and password not in sent
+
+
+def test_a_step_that_fails_in_the_database_leaves_no_value(
+    captured: Captured, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Issue 703: not in the log, in Sentry or in what the console shows of the step."""
+    typed = "asha@example.com"
+
+    def step(_ctx: Context) -> None:
+        error = psycopg.errors.UniqueViolation(f"DETAIL: Key (email)=({typed}) already exists.")
+        raise error
+
+    status, last_error, _ = runner.attempt(step, context("pilot", {}), 0)
+    assert status == "pending" and last_error == "SQLSTATE 23505"
+    line = logs.JsonFormatter().format(caplog.records[-1])
+    assert "in step" in line and "UniqueViolation: SQLSTATE 23505" in line
+    for written in (line.split("raise error")[-1], repr(captured.events), last_error):
+        assert typed not in written
 
 
 def test_logged_exceptions_reach_sentry_without_secrets(captured: Captured) -> None:

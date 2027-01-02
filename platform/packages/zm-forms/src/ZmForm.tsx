@@ -1,7 +1,7 @@
 import { Alert, Anchor, Box, Button, CloseButton, Fieldset, Grid, Group, Input, MultiSelect, NumberInput, Paper, Radio, Select, SimpleGrid, Skeleton, Stack, Text, TextInput, Textarea, Title, type MultiSelectProps, type SelectProps, type TextInputProps } from "@mantine/core";
 import { useForm, type UseFormReturnType } from "@mantine/form";
 import { numberFormat } from "@zm/ui";
-import { Suspense, lazy, useEffect, useId, useRef, useState, type FocusEvent, type ReactNode } from "react";
+import { Suspense, lazy, useEffect, useId, useImperativeHandle, useRef, useState, type FocusEvent, type ReactNode, type Ref } from "react";
 import { ApprovalBar, RejectButton, type ApprovalChoices } from "./ApprovalBar";
 import { CurrencyInput, describedBy } from "./CurrencyInput";
 import { ChecklistField, ComputedField, LineItemsField, startingRows, untouchedRowsDropped } from "./FieldTypes";
@@ -21,7 +21,11 @@ import { dateBounds, fillTargets, formErrors, hiddenFields, regionsTyped, requir
 
 type Values = Record<string, unknown>;
 
+/** An open form's answers, for values that arrive while it is being filled: the rest of it stays as typed. */
+export type FormHandle = { values: () => Values; set: (values: Values) => void; uploading: () => boolean };
+
 export type ZmFormProps = {
+  handle?: Ref<FormHandle>;
   schema: FormSchema;
   layout: FormSection[];
   /** Initial values (read once: key the form by task id). */
@@ -231,8 +235,9 @@ function PersonPicker({ name, load, typed = NOTHING, value, editable, multiple =
 }
 
 /** A document slot that takes several files (issue 221: `min_files`, `max_files`): the files so far, each removable, and a slot for the next. */
-function FileList({ name, label, rule, value, onChange, error, required, readOnly, files, onUploading }: { name: string; label: string; rule: DocumentRule & { min_files?: number; max_files?: number }; value: unknown; onChange: (v: DocumentValue[]) => void; error?: ReactNode; required: boolean; readOnly: boolean; files?: FileApi; onUploading?: (uploading: boolean) => void }) {
-  const list = Array.isArray(value) ? value.filter(isDocument) : [];
+function FileList({ name, label, rule, value, now, onChange, error, required, readOnly, files, onUploading }: { name: string; label: string; rule: DocumentRule & { min_files?: number; max_files?: number }; value: unknown; now: () => unknown; onChange: (v: DocumentValue[]) => void; error?: ReactNode; required: boolean; readOnly: boolean; files?: FileApi; onUploading?: (uploading: boolean) => void }) {
+  const filesIn = (v: unknown) => (Array.isArray(v) ? v.filter(isDocument) : []);
+  const list = filesIn(value);
   const full = rule.max_files !== undefined && list.length >= rule.max_files;
   const counts = [rule.min_files && `at least ${rule.min_files}`, rule.max_files && `at most ${rule.max_files}`].filter(Boolean).join(", ");
   return (
@@ -245,7 +250,7 @@ function FileList({ name, label, rule, value, onChange, error, required, readOnl
           </Group>
         ))}
         {!full && !readOnly && (
-          <FileSlot name={name} label="Add a file" rule={rule} value={null} onChange={(v) => v && onChange([...list, v])} files={files} onUploading={onUploading} />
+          <FileSlot name={name} label="Add a file" rule={rule} value={null} onChange={(v) => v && onChange([...filesIn(now()), v]) /* the list may have changed while it uploaded */} files={files} onUploading={onUploading} />
         )}
       </Stack>
     </Input.Wrapper>
@@ -357,6 +362,7 @@ function Field({ name, field, form, required, readOnly, files, onUploading, load
             label={common.label}
             rule={field["x-zm-document"] as DocumentRule}
             value={value}
+            now={() => form.getValues()[name]}
             onChange={onChange}
             error={error}
             required={required}
@@ -385,7 +391,7 @@ function Field({ name, field, form, required, readOnly, files, onUploading, load
 }
 
 /** A compiled form (#19): sections → rows → a 12-column grid (one column on phones), outcomes as buttons, Ajv checks before `onSubmit`. */
-export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabel = "Case", caseData, given, onSubmit, onChange, files, loadPeople, loadPicks, checkUnique, approval, submitLabel = "Submit", partial }: ZmFormProps) {
+export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabel = "Case", caseData, given, onSubmit, onChange, files, loadPeople, loadPicks, checkUnique, approval, submitLabel = "Submit", partial, handle }: ZmFormProps) {
   const id = useId();
   const root = useRef<HTMLFormElement>(null);
   // a line items list with no value yet starts from its template rows (a seed comes in `values`, S2-12)
@@ -401,11 +407,12 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
     },
     onValuesChange: (now, before) => onChange?.(withNumbers(schema.properties, now), withNumbers(schema.properties, before)),
   });
+  const [uploading, setUploading] = useState(0); // slots with a file on its way: submitting now would leave it out
+  useImperativeHandle(handle, () => ({ values: () => withNumbers(schema.properties, form.getValues()), set: (now) => form.setValues(now), uploading: () => uploading > 0 }));
   const [pending, setPending] = useState<string | null>(null);
   // `pending` reaches the DOM a render later; this catches a second Enter/click in the same tick.
   const busy = useRef(false);
   const [formLevel, setFormLevel] = useState<string[]>([]);
-  const [uploading, setUploading] = useState(0); // slots with a file on its way: submitting now would leave it out
   const onUploading = (busy: boolean) => setUploading((n) => n + (busy ? 1 : -1));
 
   const props = schema.properties;

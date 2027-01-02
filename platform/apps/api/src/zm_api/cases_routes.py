@@ -18,11 +18,13 @@ from zm_api import (
     field_history,
     holders,
     hooks,
+    overwrite_reviews,
     preview,
     repair,
     start_rules,
 )
 from zm_api.context import ClientCtx, Preview, UserId, Viewer, client_router
+from zm_api.errors import NotFound
 from zm_api.triggers import TriggerOut
 from zm_schema.models import PriorityLevel
 
@@ -56,6 +58,9 @@ class StageOut(_Model):
     triggers: list[TriggerOut] | None = None
     """What the stage waits for, each `met`, `open` or `failed` (issue 549): only on the page of an
     open case; null in a list."""
+    ended_case: bool | None = None
+    """True: the case was closed or rejected by this stage (issue 731). No stage has it when a
+    person closed or withdrew the case: it stopped in each `closed` stage that had started."""
 
 
 class FieldOption(_Model):
@@ -206,6 +211,8 @@ class OpenStepOut(_Model):
     """Its deadline; null without one, or when `due_hidden`."""
     due_hidden: bool = False
     """The deadline is a date field the user may not see."""
+    more_time: str | None = None
+    """Its task id when the user may give it more time, or ask for it (issue 720)."""
 
 
 class UnopenedStepOut(_Model):
@@ -270,6 +277,9 @@ class EventOut(_Model):
             "later_steps",
             "handover",
             "by_rule",
+            "asked",
+            "given",
+            "too_late",
         ]
         | None
     ) = None
@@ -279,14 +289,15 @@ class EventOut(_Model):
     `reason`), `label` their fields; or a missing approval `refused` or `waived`, `label` its name.
     `reassigned` (issue 499): `later_steps`, its person field changed too. `escalated`: `handover`
     when the SLA, or a person by hand (issue 506), gave the step to `to_name` alone. `priority`:
-    `by_rule` when someone gave the case back to its flow's rule."""
+    `by_rule` when someone gave the case back to its flow's rule. `more_time` (issue 720): `asked`,
+    `given`, `refused`, or `too_late` when the step had ended."""
     reason: str | None = None
     """`repaired`, `corrected`: why. `settled`: how the reopen went, once the worker ran it; its
     `label` is the release it moved to."""
     field: str | None = None
     """`corrected`: the field's key and label, and its values (null when hidden from the user).
     `priority` (issue 558): the levels in `old` and `new`; nobody in `by`: a new value changed
-    it."""
+    it. `more_time`: the due dates before and after."""
     label: str | None = None
     old: JsonValue | None = None
     new: JsonValue | None = None
@@ -393,6 +404,10 @@ class CaseDetail(CaseRow):
     waiting_steps: list[UnopenedStepOut] = []
     """The steps of its open stages that wait for their own triggers, in flow order, with what each
     still waits for: for anyone who may see the case, as `stages`' triggers are."""
+    overwrites: list[overwrite_reviews.OverwriteOut] = []
+    """Answers one person replaced for another although both steps were open, and a rule reads them
+    (issue 644): for a client admin and whoever may correct the field, to accept (`POST
+    /app/cases/{code}/overwrites/{id}/accept`) or correct. Gone once either is done."""
     history: list[DecisionOut]
     """Committed submissions, oldest first."""
     events: list[EventOut]
@@ -419,7 +434,8 @@ def _steps(detail: cases.CaseDetail) -> list[dict[str, Any]]:
     for s in detail.open_steps:
         line = asdict(s)
         task = line.pop("id")
-        out.append({**line, "task": task if task in listed else None})
+        line |= {"task": task if task in listed else None}
+        out.append({**line, "more_time": task if s.more_time else None})
     return out
 
 
@@ -503,6 +519,7 @@ async def get_case(code: str, ctx: ClientCtx, uid: Viewer) -> CaseDetail:
         waiting_steps=[
             {k: v for k, v in w.__dict__.items() if k != "key"} for w in detail.waiting_steps
         ],
+        overwrites=detail.overwrites,
         history=[d.__dict__ for d in detail.history],
         events=[e.__dict__ for e in detail.events],
         starting=[s.__dict__ for s in detail.starting],
@@ -634,6 +651,28 @@ async def preview_correction(
     return await corrections.preview(
         ctx, uid, "client", code, field, corrections.parse_value(value)
     )
+
+
+class AcceptIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", use_attribute_docstrings=True)
+
+    seen: int
+    """The review's `seen`: what the case said when the user looked."""
+
+
+@routes.post("/cases/{code}/overwrites/{review}/accept", status_code=204)
+async def accept_overwrite(
+    code: str, review: int, body: AcceptIn, ctx: ClientCtx, uid: UserId
+) -> None:
+    """What the case says may stand, though one person's answer replaced another's (issue 644). 404
+    for a case out of the user's scope, a review that isn't theirs to close, or one that is closed;
+    409 when the value changed since they looked."""
+    detail = await cases.get_case(ctx, uid, code)
+    if all(o.id != review for o in detail.overwrites):
+        raise NotFound("Nobody has to look at this any more")
+    async with ctx.db.connect() as conn:
+        case = (await cases.tasks._cases_by_code(conn, [detail.row.code]))[detail.row.code]
+    await overwrite_reviews.accept(ctx, uid, case.id, review, body.seen)
 
 
 @routes.post("/cases/{code}/fields/{field}/correct")

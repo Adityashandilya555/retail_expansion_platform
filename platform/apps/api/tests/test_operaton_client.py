@@ -8,6 +8,7 @@ import httpx
 import pytest
 import respx
 
+from zm_api import logs
 from zm_api.errors import NotFound
 from zm_api.operaton import OperatonClient, OperatonError, variables
 
@@ -132,7 +133,10 @@ def test_working_day_due_dates_jobs_and_tasks(op: OperatonClient) -> None:
     )
     respx.get(f"{BASE}/job-definition/d1").respond(200, json={"activityId": "a"})
     job = respx.put(f"{BASE}/job/j1/duedate").respond(204)
-    respx.get(f"{BASE}/task/t1").respond(200, json={"id": "t1", "name": "Check", "due": None})
+    respx.get(f"{BASE}/task/t1").respond(
+        200,
+        json={"id": "t1", "name": "Check", "due": None, "followUp": "later", "assignee": "asha"},
+    )
     task = respx.put(f"{BASE}/task/t1").respond(204)
     at = datetime(2026, 12, 15, 11, 30, tzinfo=UTC)
 
@@ -148,6 +152,7 @@ def test_working_day_due_dates_jobs_and_tasks(op: OperatonClient) -> None:
     assert sent(pages).url.params["firstResult"] == "2"
     assert body(job) == {"duedate": "2026-12-15T11:30:00.000+0000", "cascade": False}
     assert body(task)["due"] == "2026-12-15T11:30:00.000+0000" and body(task)["name"] == "Check"
+    assert (body(task)["followUp"], body(task)["assignee"]) == ("later", "asha")
 
 
 @respx.mock
@@ -307,7 +312,27 @@ def test_every_call_logs_op_status_and_latency(
         ("get_task", 500, "pilot-local", "WARNING"),
     ]
     assert all(isinstance(r.ms, float) for r in records)
-    assert records[1].error == "ProcessEngineException: db down"
+    assert records[1].error == "ProcessEngineException, answered 500"
+
+
+@respx.mock
+def test_what_the_engine_says_is_never_logged(
+    op: OperatonClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Issue 703: it can quote what someone typed. Who shows it to an owner still has it."""
+    caplog.set_level(logging.INFO)
+    said = "Invalid value 'asha@example.com' for clause with type 'integer'"
+    respx.get(f"{BASE}/task/t3").respond(
+        500, json={"type": "RestException", "message": said, "code": 7}
+    )
+    with pytest.raises(OperatonError) as err:
+        run(op.get_task("t3"))
+    logging.getLogger("zm_api.test").error("refused: %s", err.value, exc_info=err.value)
+    lines = [logs.JsonFormatter().format(r) for r in caplog.records]
+    assert "asha" not in "".join(lines)
+    assert json.loads(lines[0])["error"] == "RestException, answered 500, code 7"
+    assert err.value.fault == "RestException, answered 500, code 7"
+    assert err.value.upstream_message == said
 
 
 # Bodies as operaton/operaton:2.1.5 answered them for ids that don't exist (probed 2026-10-20).
@@ -696,3 +721,21 @@ def test_set_owner_changes_only_the_owner(op: OperatonClient) -> None:
     run(op.set_owner("t1", "chitra"))
     sent = body(put)
     assert sent["owner"] == "chitra" and sent["assignee"] == "chitra" and sent["name"] == "Check"
+
+
+@respx.mock
+def test_a_read_that_met_a_write_is_asked_again_and_a_write_never(op: OperatonClient) -> None:
+    both = {"type": "OptimisticLockingException", "message": "ENGINE-03005 updated concurrently"}
+    url = f"{BASE}/process-instance/p1/variables"
+    read = respx.get(url).mock(
+        side_effect=[httpx.Response(500, json=both), httpx.Response(200, json={"a": {"value": 1}})]
+    )
+    assert run(op.values("p1")) == {"a": 1} and read.call_count == 2
+    read.mock(return_value=httpx.Response(500, json=both))
+    with pytest.raises(OperatonError):
+        run(op.values("p1"))
+    assert read.call_count == 2 + 4
+    write = respx.post(url).respond(500, json=both)
+    with pytest.raises(OperatonError):
+        run(op.set_variables("p1", {"a": 2}))
+    assert write.call_count == 1

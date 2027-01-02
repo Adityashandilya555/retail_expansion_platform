@@ -1,10 +1,14 @@
 from collections import Counter
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
 import zm_worker.__main__ as worker_main
-from zm_api import archives, junk, pauses
-from zm_worker import away, external_tasks, history_size, relay, schedules
+from zm_api import archives, junk, pauses, reassign
+from zm_worker import away, external_tasks, history_size, relay, schedules, working_days
 
 
 @pytest.fixture(autouse=True)
@@ -47,6 +51,41 @@ def no_moves(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) ->
 
     for name in ("on_the_way", "read_ahead", "as_it_is"):
         monkeypatch.setattr(migration, name, nothing)
+
+
+@pytest.fixture(autouse=True)
+def no_more_time(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nobody gave a step of the fake databases more time (issue 720)."""
+    if request.node.get_closest_marker("integration"):
+        return
+    from zm_api import more_time
+
+    async def none(*_: object) -> list[object]:
+        return []
+
+    async def nothing(*_: object) -> dict[str, object]:
+        return {}
+
+    monkeypatch.setattr(more_time, "open_rows", none)
+    monkeypatch.setattr(more_time, "agreed_dues", nothing)
+
+
+@pytest.fixture(autouse=True)
+def lock_free(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nobody is changing a case of the fake databases (issue 858), one per process instance."""
+    if request.node.get_closest_marker("integration"):
+        return
+
+    async def cases_of(_ctx: Any, found: list[dict[str, Any]]) -> dict[str, Any]:
+        return {t["id"]: SimpleNamespace(id=t["processInstanceId"]) for t in found}
+
+    @asynccontextmanager
+    async def moving(ctx: Any, *_: object) -> AsyncIterator[Any]:
+        async with ctx.db.connect() as held:
+            yield held
+
+    monkeypatch.setattr(working_days, "_cases_of", cases_of)
+    monkeypatch.setattr(reassign, "moving", moving)
 
 
 @pytest.fixture(autouse=True)

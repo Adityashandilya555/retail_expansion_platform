@@ -20,10 +20,10 @@ const sites: UiPage = {
     hero: [{ block: "kpi_strip", props: { tiles: [{ kind: "open_cases" }, { kind: "in_stage", stage: "legal" }, { kind: "awaiting_me" }] } }],
     main: [
       { block: "stage_pipeline", props: {} },
-      { block: "case_table", props: { flow: "store_launch", columns: ["code", "site_name", "city", "stage", "status", "age", "open_tasks"] } },
       { block: "flow_map", props: {} },
     ],
     aside: [{ block: "task_inbox", props: { scope: "mine" } }],
+    below: [{ block: "case_table", props: { flow: "store_launch", views: ["table", "cards"], columns: ["code", "site_name", "city", "stage", "status", "age", "open_tasks"] } }],
   },
 };
 // the presentation blocks (S3-40): a Home page with the greeting, a trend and the sites as cards
