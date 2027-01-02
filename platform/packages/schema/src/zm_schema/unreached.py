@@ -34,7 +34,7 @@ def unreached(doc: Mapping[str, Any]) -> list[Unreached]:
         wf = WorkflowV1.model_validate(doc, context={"structural_only": True})
         for stages in [f.stages for f in [*wf.flows, *wf.subflows.values()]]:
             for stage in stages:
-                if isinstance(stage, Stage) and stage.if_not_met == "wait":
+                if isinstance(stage, Stage) and stage.after and stage.if_not_met == "wait":
                     stage.run_if = None  # a person may start it, whatever its rule says
         reach = _Reach(wf)
         return [one for u in reach.units for one in _of_stage(wf, reach, u)]

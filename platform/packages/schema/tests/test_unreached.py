@@ -216,6 +216,10 @@ def test_a_stage_a_person_may_start_is_reached_whatever_its_rule() -> None:
     ]  # fmt: skip
     [one] = unreached(doc)
     assert one.steps == ("payment",) and "CFO will never be asked" in one.message
+    # one that waits for nothing starts with the case, and nobody starts it by hand
+    dear = {"field": "price", "op": "gt", "value": 5}
+    doc = vendor(task("a", "Ask") | {"skip_if": dear}, SEND, run_if=dear, if_not_met="wait")
+    assert [one.steps for one in unreached(doc)] == [("a",)]
 
 
 def test_an_approval_none_of_whose_rules_can_hold_is_named() -> None:
