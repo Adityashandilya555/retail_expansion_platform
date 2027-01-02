@@ -400,7 +400,6 @@ def test_hundreds_of_contracts(world: World, vendor: str) -> None:
     all of them, is still found; and the pick's index finds them."""
     old = world.contract(vendor, "Old")
     many = world.start("vendor", vendor_name="Many")
-    vault_sql("pilot", "analyze app.cases")  # what Postgres believes of it is now out of date
     vault_sql(
         "pilot",
         "with c as (insert into app.cases (flow_key, code, release_version, process_instance_id,"
@@ -422,14 +421,17 @@ def test_hundreds_of_contracts(world: World, vendor: str) -> None:
 
 
 async def plan(vendor: str) -> str:
-    """How Postgres finds a vendor's contracts when reading the whole table is no option."""
+    """How Postgres finds a vendor's contracts when reading the whole table is no option and it
+    believes that each flow has one case, as its statistics may say before the table grew."""
     engine = create_async_engine(
         f"postgresql+asyncpg://postgres:postgres@localhost:{VAULTS['pilot']}/postgres"
     )
     picks = {"code": vendor, "flows": ["contract"], "fields": ["vendor"]}
     try:
         async with engine.connect() as conn:
-            await conn.execute(text("analyze app.case_values"))
+            one_each = "alter table app.cases alter column flow_key set (n_distinct = -1)"
+            await conn.execute(text(one_each))  # undone with the transaction
+            await conn.execute(text("analyze app.cases, app.case_values"))
             await conn.execute(text("set local enable_seqscan = off"))
             rows = await conn.execute(text(f"explain {owned.OWNED_SQL}"), picks)
             return "\n".join(rows.scalars())
