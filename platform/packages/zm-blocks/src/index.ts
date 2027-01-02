@@ -6,7 +6,8 @@ export { CaseCode, heldBy } from "./cases";
 export { senderOf, stopSending } from "./sender";
 export { AnswerMoreTime, MoreTime, Reassign } from "../blocks/case_tasks/Block";
 export { PlainInput } from "./PlainInput";
-export { PageRenderer, casePageFor, defaultCasePage } from "./PageRenderer";
+export { PageRenderer, PointAtBlocks, casePageFor, defaultCasePage, type PointedBlock } from "./PageRenderer";
+export { StartCase } from "./StartCase";
 export {
   blocks,
   layouts,

@@ -50,6 +50,7 @@ export function savedWorkspace(): Workspace | null {
 }
 
 function keep(t: TokenOut) {
+  leavePreview(); // a person signed in to this tab
   token = t.access_token;
   clearTimeout(timer);
   timer = setTimeout(() => void refresh(), Math.max(t.expires_in - 60, 5) * 1000);
@@ -61,37 +62,130 @@ export function forget() {
   clearTimeout(timer);
   token = null;
   inflight = null;
-  previewAsk = {};
+  leavePreview();
   setSentryTag("client", undefined);
 }
 
 export const signedIn = () => token !== null;
 
-/** Preview (#42): the owner console's 15-minute read-only token is this tab's whole session. It
- * has no refresh cookie, so it ends with the token or a reload. */
+const PREVIEW_KEY = "zm:preview";
+/** This tab as a preview: `on`; `ended` once its token is refused or a reload lost it; null for a person's own session.
+ * `problem`: why the draft can't be drawn now, while the last page that could be stays (issue 740). */
+export type PreviewState = { status: "on" | "ended"; problem: string | null } | null;
+let preview: PreviewState = null;
+const watchers = new Set<() => void>();
+const lastGood = new Map<string, string>(); // what each read answered while the draft could be drawn
+
+function setPreview(next: PreviewState) {
+  if (next?.status === preview?.status && next?.problem === preview?.problem) return;
+  preview = next;
+  for (const tell of watchers) tell();
+}
+export const previewState = (): PreviewState => preview;
+export function watchPreview(tell: () => void): () => void {
+  watchers.add(tell);
+  return () => void watchers.delete(tell);
+}
+
+function leavePreview() {
+  previewAsk = {};
+  lastGood.clear();
+  preview = null; // nobody is told: whoever leaves goes to another page, and this one mustn't ask who is signed in
+  try {
+    sessionStorage.removeItem(PREVIEW_KEY);
+  } catch {
+    // blocked storage: nothing was kept
+  }
+}
+
+/** What this tab was asked to preview, kept so that a reload is still a preview; never its token. */
+function savePreviewAsk() {
+  try {
+    sessionStorage.setItem(PREVIEW_KEY, JSON.stringify(previewAsk));
+  } catch {
+    // blocked storage: a reload goes to the sign-in page
+  }
+}
+
+/** Preview (#42): the owner console's 15-minute read-only token is this tab's whole session. It has no refresh cookie, so
+ * it ends with the token or a reload, unless the console that frames it hands it another (`renewPreview`). */
 export function startPreview(previewToken: string, asked: PreviewAsk = {}) {
   forget();
   token = previewToken;
   previewAsk = asked;
+  savePreviewAsk();
+  setPreview({ status: "on", problem: null });
+}
+
+/** The next token of the same preview, from the console's live preview (issue 740). */
+export function renewPreview(previewToken: string) {
+  if (!preview) return;
+  token = previewToken;
+  setPreview({ status: "on", problem: preview.problem });
+}
+
+/** The origin of an address; null for one that isn't an address. Every user's app reads this as it loads, so a mistyped
+ * setting must not stop it. */
+export function originOf(address: string): string | null {
+  try {
+    const url = new URL(address.trim());
+    return /^https?:$/.test(url.protocol) ? url.origin : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The console's own address: the only one a preview takes a token from, or asks for one. Null: none, so a preview ends with
+ * its first token. */
+export const CONSOLE = originOf(import.meta.env.VITE_CONSOLE_URL ?? "http://localhost:5174");
+
+/** Tells the console around this preview something; nobody, outside its frame. */
+export function tellConsole(message: { type: string } & Record<string, unknown>) {
+  if (CONSOLE && window.parent !== window) window.parent.postMessage(message, CONSOLE);
 }
 
 /** The preview studio (S3-42): what a preview shows, switched without a new token. `as` is
  * `<department>:<level>` or `initiator`; each is a header on every read (zm_api.context). */
-export type PreviewAsk = { as?: string; seed?: number; release?: "draft" | "live"; look?: ZmLookOverride };
+export type PreviewAsk = { as?: string; /** A step that one more sample case has open. */ step?: string; seed?: number; release?: "draft" | "live"; look?: ZmLookOverride };
 
 export const previewAsked = (): PreviewAsk => previewAsk;
 
 /** Switches what the preview shows; the caller refetches. */
 export function askPreview(change: PreviewAsk) {
   previewAsk = { ...previewAsk, ...change };
+  savePreviewAsk();
 }
 
+const readKey = (r: Request) => [r.url, ...["X-Preview-As", "X-Preview-Seed", "X-Preview-Release", "X-Preview-Step"].map((h) => r.headers.get(h) ?? "")].join(" ");
+
 api.use({
+  // a preview only (issue 740): while a half-made edit leaves a draft that can't be drawn, every read answers 422; the
+  // page then keeps what it last had, and says why. Only a 401 ends a preview.
+  async onResponse({ request, response }) {
+    if (preview?.status !== "on" || request.method !== "GET") return undefined;
+    if (response.status === 401) {
+      token = null;
+      setPreview({ status: "ended", problem: null });
+      return undefined;
+    }
+    const key = readKey(request);
+    if (response.ok) {
+      lastGood.set(key, await response.clone().text());
+      if (new URL(request.url).pathname.endsWith("/app/ui")) setPreview({ status: "on", problem: null });
+      return undefined;
+    }
+    if (response.status !== 422) return undefined;
+    const said = (await response.clone().json().catch(() => null)) as { detail?: string | null } | null;
+    setPreview({ status: "on", problem: said?.detail ?? "The draft can't be drawn." });
+    const kept = lastGood.get(key);
+    return kept === undefined ? undefined : new Response(kept, { status: 200, headers: { "content-type": "application/json" } });
+  },
   onRequest({ request }) {
-    const { as, seed, release } = previewAsk;
+    const { as, seed, release, step } = previewAsk;
     if (as) request.headers.set("X-Preview-As", as);
     if (seed) request.headers.set("X-Preview-Seed", String(seed));
     if (release === "live") request.headers.set("X-Preview-Release", "live");
+    if (step) request.headers.set("X-Preview-Step", step);
     return request;
   },
 });
@@ -228,14 +322,31 @@ export async function signOut() {
 }
 
 export async function loadMe(): Promise<Me | null> {
-  const { data, response } = await api.GET("/app/me");
+  const { data, error, response } = await api.GET("/app/me");
+  // a draft that can't be drawn yet isn't a signed-out preview (issue 740)
+  if (!data && preview && response.status !== 401) throw new Error(error?.detail ?? `GET /app/me answered ${response.status}`);
   if (response.status >= 500 || response.status === 429) throw new Error(`GET /app/me answered ${response.status}`); // says nothing about the session
   if (data) setSentryTag("client", data.client.slug); // errors from here on name the client (#60)
   return data ?? null;
 }
 
+/** Whether this tab was a preview before a reload: it has ended then, until the console hands it a token. */
+function reloadedPreview(): boolean {
+  if (preview) return true;
+  try {
+    const kept = sessionStorage.getItem(PREVIEW_KEY);
+    if (kept === null) return false;
+    previewAsk = JSON.parse(kept) as PreviewAsk;
+  } catch {
+    return false;
+  }
+  setPreview({ status: "ended", problem: null });
+  return true;
+}
+
 /** The signed-in user, signing in silently from the refresh cookie after a reload; null = signed out. */
 export async function currentUser(): Promise<Me | null> {
+  if (!signedIn() && reloadedPreview()) return null; // never this browser's own session in a preview's place
   if (signedIn() || (await refresh())) return loadMe();
   if (busy) throw new Error("POST /auth/refresh answered 503"); // Retry, not the sign-in page
   return null;

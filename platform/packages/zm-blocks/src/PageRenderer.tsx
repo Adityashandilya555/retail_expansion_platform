@@ -1,6 +1,6 @@
-import { Alert, Button, Code, Group, Text } from "@mantine/core";
+import { Alert, Badge, Button, Code, Group, Text, UnstyledButton } from "@mantine/core";
 import { ajv } from "@zm/forms";
-import { Component, useEffect, type CSSProperties, type ReactNode } from "react";
+import { Component, createContext, useContext, useEffect, type CSSProperties, type ReactNode } from "react";
 import { blocks, fits, layouts, type AppUi, type BlockRef, type BlockRegistry, type LayoutManifest, type UiPage } from "./registry";
 
 type Region = LayoutManifest["regions"][number];
@@ -89,9 +89,36 @@ function Slot({ at, region, index, page, ui, registry }: { at: BlockRef; region:
   return <entry.Block props={at.props} ui={ui} page={page} />;
 }
 
+/** One block as a person points at it: its page, its place there and what it is. */
+export type PointedBlock = { page: string; region: string; index: number; block: string; title?: string };
+/** While set, each block shows its name, and pressing it gives it here in place of opening anything (issue 740: a preview's
+ * "Show block names"). */
+export const PointAtBlocks = createContext<((block: PointedBlock) => void) | null>(null);
+
+const titleOf = (at: BlockRef) => {
+  const { title } = (at.props ?? {}) as { title?: unknown };
+  return typeof title === "string" ? title : undefined;
+};
+
+/** Covers a block, so that a press names it and reaches nothing in it. */
+function Point({ at, onPick }: { at: PointedBlock; onPick: (block: PointedBlock) => void }) {
+  return (
+    <UnstyledButton
+      aria-label={`Copy the name of ${at.title ?? at.block}, ${at.region} ${at.index + 1}`}
+      onClick={() => onPick(at)}
+      style={{ position: "absolute", inset: 0, zIndex: 5, borderRadius: "var(--mantine-radius-md)", outline: "2px dashed var(--mantine-primary-color-filled)", outlineOffset: 2 }}
+    >
+      <Badge variant="filled" tt="none" style={{ position: "absolute", top: -10, insetInlineEnd: 12 }}>
+        {at.title ? `${at.title} (${at.block})` : at.block}
+      </Badge>
+    </UnstyledButton>
+  );
+}
+
 /** Draws a release's page: its layout, and each region's blocks from the registry. */
 export function PageRenderer({ page, ui, registry = blocks }: { page: UiPage; ui: AppUi; registry?: BlockRegistry }) {
   const layout = layouts[page.layout];
+  const point = useContext(PointAtBlocks);
   useEffect(() => {
     if (!layout) console.error(`[zm-blocks] page "${page.key}": unknown layout "${page.layout}"`);
   }, [layout, page.key, page.layout]);
@@ -105,10 +132,14 @@ export function PageRenderer({ page, ui, registry = blocks }: { page: UiPage; ui
       const refs = page.regions[region.key] ?? [];
       if (refs.length === 0) return [];
       const slots = refs.map((at, i) => (
-        <div key={`${i}:${at.block}`} className="zm-enter" style={{ "--i": order++ } as CSSProperties}>
-          <Boundary name={at.block}>
-            <Slot at={at} region={region} index={i} page={page} ui={ui} registry={registry} />
-          </Boundary>
+        <div key={`${i}:${at.block}`} className="zm-enter" style={{ "--i": order++, ...(point && { position: "relative" }) } as CSSProperties}>
+          {point && <Point at={{ page: page.key, region: region.key, index: i, block: at.block, title: titleOf(at) }} onPick={point} />}
+          {/* covered: nothing in it takes a key either, and the page stays the same page when it is uncovered */}
+          <div inert={point !== null} style={{ display: "contents" }}>
+            <Boundary name={at.block}>
+              <Slot at={at} region={region} index={i} page={page} ui={ui} registry={registry} />
+            </Boundary>
+          </div>
         </div>
       ));
       return [[region.key, slots]];

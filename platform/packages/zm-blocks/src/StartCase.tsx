@@ -15,6 +15,8 @@ export type StartCaseProps = Omit<ZmFormProps, "schema" | "layout" | "onSubmit">
   flow: AppUi["flows"][number];
   /** Draws the button that opens the form; a plain one unless given. */
   button?: (label: string, open: () => void) => ReactNode;
+  /** The form is open from the start: a link to it (issue 740). */
+  openAtFirst?: boolean;
 };
 
 /** How long a start may take before the modal unlocks and says so (S3-10); a retry sends the same key. */
@@ -39,11 +41,11 @@ function fnv1a(text: string): string {
  * answer lands on the case the first request started. Closing (Escape, the close button) keeps
  * what was typed, and a click outside doesn't close; only a case started or Discard clears it. A
  * request with no answer in 30 s unlocks the modal. */
-export function StartCase({ flow, button, ...form }: StartCaseProps) {
+export function StartCase({ flow, button, openAtFirst = false, ...form }: StartCaseProps) {
   const api = useBlocksApi();
   const queries = useQueryClient();
   const navigate = useNavigate();
-  const [opened, setOpened] = useState(false);
+  const [opened, setOpened] = useState(openAtFirst);
   const [sending, setSending] = useState(false);
   // one form = one key: a new form (after a start or Discard) remounts ZmForm empty with a new key
   const [form_, setForm] = useState(() => ({ n: 0, key: crypto.randomUUID() }));

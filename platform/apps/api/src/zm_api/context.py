@@ -152,6 +152,8 @@ class Preview:
     initiator: bool = False
     """"Initiator only" (S3-42): someone who only starts cases and follows the ones they started;
     `seats` become the first flow's starter group (`zm_api.preview`)."""
+    step: str | None = None
+    """A step a link opens (issue 740): one more sample case has it open."""
 
     @classmethod
     def of(
@@ -471,9 +473,10 @@ def persona_claim(who: Preview) -> dict[str, Any]:
     }
 
 
-PREVIEW_HEADERS = ("X-Preview-As", "X-Preview-Seed", "X-Preview-Release")
+PREVIEW_HEADERS = ("X-Preview-As", "X-Preview-Seed", "X-Preview-Release", "X-Preview-Step")
 """What the preview studio (S3-42) switches a preview by, on any read."""
 _SEAT = re.compile(r"^([a-z][a-z0-9_]{0,39}):([1-9][0-9]?)(?:@([a-z][a-z0-9]{0,29}))?$")
+_STEP = re.compile(r"^[A-Za-z0-9_-]{1,120}$")
 _ROLE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
 MAX_SEATS = 20
 """The most department levels or roles one persona key names."""
@@ -520,7 +523,10 @@ def _studio(request: Request, default: Preview) -> Preview:
     release = request.headers.get("x-preview-release", "draft")
     if release not in {"draft", "live"}:
         raise UnprocessableContent("X-Preview-Release is `draft` or `live`")
-    return replace(found, seed=int(seed), live=release == "live")
+    step = request.headers.get("x-preview-step") or None
+    if step and not _STEP.match(step):
+        raise UnprocessableContent("X-Preview-Step is the id of a step")
+    return replace(found, seed=int(seed), live=release == "live", step=step)
 
 
 async def owner_context(request: Request) -> OwnerContext:

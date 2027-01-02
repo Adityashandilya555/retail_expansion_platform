@@ -337,7 +337,41 @@ def view_of(slug: str, release: ReleaseRow, who: Preview, now: datetime | None =
     """The preview of `release` as `who` (checked, `persona`), over its mock data of the day."""
     day = (now or datetime.now(UTC)).date()
     data = preview_mock.dataset(slug, release.workflow, who.seed, day)
-    return View(slug, release, persona(release.workflow, who), data)
+    view = View(slug, release, persona(release.workflow, who), data)
+    if who.step and (case := _opened_at(view, who.step)) is not None:
+        return replace(view, data=replace(data, cases=[case, *data.cases]))
+    return view
+
+
+TRIES = 12
+"""Made-up cases looked at for one whose step is the persona's: a region or the person who started
+it may decide whose it is."""
+
+
+def _opened_at(view: View, step: str) -> preview_mock.MockCase | None:
+    """A made-up case with `step` open (issue 740): held by the persona when it can be theirs, else
+    one they see as their team's; None when they never see that step."""
+    seen = None
+    for n in range(TRIES):
+        case = preview_mock.with_step(view.slug, view.workflow, view.who.seed, view.data, step, n)
+        if case is None:
+            return None
+        flow = _flows(view)[case.flow]
+        task = next(t for t in case.open if t.step["id"] == step)
+        does = task.step.get("performer") or task.step["approver"]
+        starters = tasks.starter_groups(view.workflow, flow)
+        started = does.get("initiator") and starters & view.person.groups
+        if started:
+            case.initiator = view.me
+        # named by a field or by who is whose manager: it can be them
+        picked = not task.groups and {"from_field", "people_from_field", "manager_of"} & does.keys()
+        if started or (not view.who.initiator and (picked or task.groups & view.person.groups)):
+            mine = replace(task, assignee=view.me)
+            case.open = [mine if t is task else t for t in case.open]
+            return case
+        if seen is None and _how(view, flow, case, task) is not None:
+            seen = case
+    return seen
 
 
 async def open_view(ctx: ClientContext, who: Preview, now: datetime | None = None) -> View:
@@ -770,6 +804,10 @@ class PreviewIn(BaseModel):
 
     role: PreviewAs = Field(alias="as")
     """The persona to see the draft as: department levels of the draft and roles it has."""
+    renew: bool = False
+    """For a preview that is open: a draft that can't be drawn just now gets a token all the same,
+    so the last good page stays until the next good edit (issue 740). Every read checks the
+    persona against the draft anyway."""
 
 
 routes = owner_router()
@@ -782,13 +820,28 @@ async def preview_token(
     """A 15-minute read-only token for the client app, showing the client's draft as one persona
     (the default: the studio switches it per read), with all its department levels and roles,
     over mock cases; 422 when the draft can't be published yet or has no such persona."""
-    release = await draft_release(ctx)
-    who = persona(release.workflow, body.role.persona())
+    asked = body.role.persona()
+    try:
+        who = persona((await draft_release(ctx)).workflow, asked)
+    except UnprocessableContent:
+        if not body.renew or not (asked.seats or asked.roles):
+            raise
+        who = replace(asked, label=key(asked))
     return auth.preview_token(owner.owner_id, ctx.client.slug, who)
 
 
 @routes.get("/clients/{client_id}/preview/personas")
-async def preview_personas(client_id: UUID, ctx: OwnedClient) -> list[auth.PreviewPersonaOut]:
+async def preview_personas(
+    client_id: UUID, ctx: OwnedClient, screen: str | None = None
+) -> list[auth.PreviewPersonaOut]:
     """Whom the draft can be previewed as, by `X-Preview-As` or the client app's `?as=` (S3-42);
-    422 when the draft can't be published yet."""
-    return personas((await draft_release(ctx)).workflow)
+    422 when the draft can't be published yet. With a `screen` (issue 740), the one who sees it
+    comes first: a link made while the draft couldn't be drawn names nobody."""
+    doc = (await draft_release(ctx)).workflow
+    found = personas(doc)
+    if screen is None:
+        return found
+    from zm_api import screens  # it draws previews
+
+    first = screens.persona_for(doc, screens.find(doc, screen))
+    return sorted(found, key=lambda p: p.key != first)

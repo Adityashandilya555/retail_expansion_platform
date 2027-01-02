@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 import httpx2
 import pytest
@@ -24,7 +25,7 @@ from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from zm_api import client_setup, mcp_endpoint, owner_tokens, procedure
+from zm_api import client_setup, mcp_endpoint, owner_tokens, preview, procedure
 from zm_api.agent import tools
 from zm_api.context import PlatformRegistry
 from zm_api.errors import ServiceUnavailable
@@ -36,6 +37,7 @@ from zm_schema.session import PARTS
 from .conftest import token
 from .test_draft import owner_api, pilot  # noqa: F401
 from .test_publish import PLATFORM_URL, Clients, clients, platform_sql, vault_sql  # noqa: F401
+from .test_publish_unit import matrix_retail
 
 OWNER = TokenOwner(uuid.uuid4(), "adi@example.com")
 GOOD = "zmpat_good"
@@ -169,6 +171,88 @@ async def test_preview_link_is_the_clients_console_page(app, monkeypatch) -> Non
     async with mcp_client(app, GOOD) as client:
         result = await client.call_tool("preview_link", {"client_id": CLIENT})
     assert _found(result)["url"] == f"https://console.example/clients/{CLIENT}"
+
+
+def _draft_client(monkeypatch: pytest.MonkeyPatch, draft: dict[str, Any]) -> None:
+    """The client's draft in the console's reach, compiled as the preview compiles it."""
+
+    class Conn:
+        async def __aenter__(self) -> Any:
+            return self
+
+        async def __aexit__(self, *_: object) -> None:
+            return None
+
+    ctx = SimpleNamespace(
+        client=SimpleNamespace(id=CLIENT, slug="shop"), db=SimpleNamespace(connect=Conn)
+    )
+
+    async def client_context(_request: Any, _client_id: Any) -> Any:
+        return ctx
+
+    async def read(_conn: Any) -> Any:
+        return draft, "sha"
+
+    async def draft_release(_ctx: Any) -> Any:
+        return preview.build("shop", draft)
+
+    monkeypatch.setattr(mcp_endpoint, "client_context", client_context)
+    monkeypatch.setattr(mcp_endpoint.drafts, "read", read)
+    monkeypatch.setattr(preview, "draft_release", draft_release)
+    monkeypatch.setenv("CONSOLE_BASE_URL", "https://console.example/")
+
+
+@pytest.mark.parametrize(
+    ("screen", "opens", "looks_as"),
+    [
+        ("legal", "page:legal", "legal:1"),  # its own department's first level
+        ("page:legal", "page:legal", "legal:1"),
+        ("step:legal_dd_checklist", "step:legal_dd_checklist", "legal:1"),  # who fills it in
+        ("start:store_launch", "start:store_launch", "bd:1"),
+        ("case:store_launch", "case:store_launch", "bd:1"),
+    ],
+)
+async def test_preview_link_opens_a_screen_as_a_role_that_sees_it(
+    app, monkeypatch, screen: str, opens: str, looks_as: str
+) -> None:
+    """Issue 740. No token is in the address: it works for a signed-in owner."""
+    _draft_client(monkeypatch, matrix_retail())
+    async with mcp_client(app, GOOD) as client:
+        args = {"client_id": CLIENT, "screen": screen}
+        found = _found(await client.call_tool("preview_link", args))
+    url = urlsplit(found["url"])
+    assert (url.netloc, url.path) == ("console.example", f"/clients/{CLIENT}/preview")
+    assert parse_qs(url.query) == {"open": [opens], "as": [looks_as]} and not url.fragment
+
+
+async def test_preview_link_refuses_what_the_draft_doesnt_have(app, monkeypatch) -> None:
+    _draft_client(monkeypatch, matrix_retail())
+    async with mcp_client(app, GOOD) as client:
+
+        async def refused(**args: Any) -> str:
+            result = await client.call_tool("preview_link", {"client_id": CLIENT, **args})
+            assert result.is_error
+            return _found(result)["summary"]
+
+        said = await refused(screen="page:legl")
+        assert "Did you mean 'page:legal'?" in said and "page:sites" in said
+        assert "step:" not in said  # only its own kind
+        assert "nobody who is 'legal:9'" in await refused(screen="legal", **{"as": "legal:9"})
+        assert "`as` is" in await refused(**{"as": "Legal L1"})
+        said = await refused(screen="start:store_launch", **{"as": "legal:1"})
+        assert said == "Legal L1 doesn't see New Site form. 'bd:1' does"
+        assert "page" in await refused(page="legal")  # an argument it doesn't know
+
+
+async def test_preview_link_is_given_for_a_draft_that_cant_be_drawn_yet(app, monkeypatch) -> None:
+    draft = matrix_retail()
+    draft["flows"][0]["stages"][-1]["tasks"] = []
+    _draft_client(monkeypatch, draft)
+    async with mcp_client(app, GOOD) as client:
+        args = {"client_id": CLIENT, "screen": "legal"}
+        found = _found(await client.call_tool("preview_link", args))
+    assert found["ok"] and "It can't be drawn yet" in found["summary"]
+    assert found["url"].endswith("/preview?open=page%3Alegal")
 
 
 async def test_propose_import_mapping_maps_headers_and_never_imports(app, monkeypatch) -> None:

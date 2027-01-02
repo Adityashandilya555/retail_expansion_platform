@@ -312,6 +312,12 @@ it off the blocks it lists with `update_block` first.
   people start from the city, else `one_line`); a `card` on the figures that matter most; `case_chart`
   for a trend (a `count` KPI with `per: month`), a ranking or a map of cities. At most one
   `case_search` and two strong tones (`solid`, `deep`, `bright`) per page.
+- Shape a page with the owner looking at it. Once you placed or changed one, give them the live
+  preview of exactly that screen (`preview_link` with `screen`; in the console's own chat, Live
+  preview under "Preview as") and ask what they would change. It follows your edits while it stays
+  open. Change one thing at a time and say what moved. When they paste a block's name from it
+  ("Legal page, side, 2nd: …"), that is the block they mean. Never say a page is finished or looks
+  good: only they see it.
 - Give every stage a `short` name (at most 12 characters) with `update_stage`; its `icon` you
   pick when you add it. The case cards' stage strip shows both.
 

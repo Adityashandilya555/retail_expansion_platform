@@ -4,6 +4,7 @@ import { AuthCard, BrandMark, notifyError, SignInForm, ZmProvider } from "@zm/ui
 import { useEffect, useState } from "react";
 import { BrowserRouter, Link, Navigate, Outlet, Route, Routes, useLocation, useNavigate, useParams, useSearchParams } from "react-router";
 import { acceptInvite, brandLook, findWorkspace, savedWorkspace, signIn, previewAskFrom, startPreview, type Workspace } from "./session";
+import { screenPath } from "./screens";
 import { Shell } from "./Shell";
 
 /** `/`: the workspace code. `?workspace=<code>&email=<email>` (the console's "Open the app as", #359) goes on to
@@ -127,10 +128,12 @@ function AcceptInvite() {
 }
 
 /** `/preview#<token>` (#42): the owner console opens it in a new tab. The token comes in the
- * fragment, which is never sent to a server, and leaves the address bar with the redirect. */
+ * fragment, which is never sent to a server, and leaves the address bar with the redirect. `?open=` names the screen to
+ * open (issue 740, `zm_api.screens`). */
 function Preview() {
   const queries = useQueryClient();
   const { hash, search } = useLocation();
+  const [opens] = useState(() => screenPath(new URLSearchParams(search).get("open")));
   const [started] = useState(() => {
     const token = hash.slice(1);
     if (!token) return false;
@@ -138,7 +141,7 @@ function Preview() {
     queries.clear(); // nothing a signed-in user of this tab loaded may show in the preview
     return true;
   });
-  return <Navigate to={started ? "/app" : "/"} replace />;
+  return <Navigate to={started ? opens : "/"} replace />;
 }
 
 /** The client app's routes, inside a router (BrowserRouter in the app, MemoryRouter in tests). */

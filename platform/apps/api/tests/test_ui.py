@@ -392,7 +392,7 @@ def test_app_ui_returns_the_filtered_release(api: TestClient, vault: dict[str, A
     look = {"theme": "quartz", "accent": "slate", "backdrop": None}
     assert body["client"] == {"name": "Pilot-Local", **look}
     assert brand["seed"] == "pilot-local" and brand["logo_url"] is None
-    assert body["release"] == {"version": 1}
+    assert body["release"] == {"version": 1, "digest": None}
     assert [n["page"] for n in body["nav"]] == ["home", "sites", "legal"]
     assert body["flows"][0]["case_label"] == "Site"
 

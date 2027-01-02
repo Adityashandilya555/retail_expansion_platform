@@ -9,6 +9,7 @@ import { AuthorizeAssistant } from "./AuthorizeAssistant";
 import { ReviewPage, ReviewQueue } from "./ChangeRequests";
 import { ClientPage, ClientsList, NewClient } from "./Clients";
 import { api, currentOwner, must, signIn, signOut } from "./session";
+import { LivePreview } from "./LivePreview";
 import { SignupLists, SignupPreview } from "./SignupPage";
 
 /** Where sign-in returns to: a path in the console only, never another site. */
@@ -107,6 +108,7 @@ export function ConsoleApp() {
           <Route element={<SignedIn framed={false} />}>
             <Route path="/assistants/authorize" element={<AuthorizeAssistant />} />
             <Route path="/signup-page/preview" element={<SignupPreview />} />
+            <Route path="/clients/:id/preview" element={<LivePreview />} />
           </Route>
           <Route element={<SignedIn />}>
             <Route path="/" element={<ClientsList />} />

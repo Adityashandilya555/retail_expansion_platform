@@ -60,7 +60,7 @@ export default defineConfig({
       command: `${pnpm} exec vite build --outDir dist/e2e && ${pnpm} exec vite preview --outDir dist/e2e --port ${webPort} --strictPort`,
       cwd: "../apps/web",
       url: web,
-      env: { VITE_API_BASE_URL: api },
+      env: { VITE_API_BASE_URL: api, VITE_CONSOLE_URL: consoleUrl },
       reuseExistingServer: false,
       timeout: 240_000,
     },
