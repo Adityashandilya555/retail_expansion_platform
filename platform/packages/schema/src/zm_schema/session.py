@@ -160,6 +160,13 @@ QUESTIONS: tuple[Question, ...] = (
         "The case closes; Send back returns it to the step it came from.",
     ),
     Question(
+        "approvals_exceptions",
+        "approvals",
+        "What should happen that isn't the normal way: who can stop, skip or redo a step, and"
+        " when?",
+        "Nothing besides what you told me.",
+    ),
+    Question(
         "roles_named",
         "roles",
         "Which people act by position and not by level (a CFO, a Legal Head), and for what?",
