@@ -358,10 +358,9 @@ async def cancel(
     """Cancel the unsettled submissions of the tasks and keep their answers as drafts, in the
     caller's transaction, once the engine handed the steps on (or did so by itself). `only`: that
     submission, for one that finds its own step handed on: the new holder may have sent theirs.
-    `why`: for the senders that were told it is saved (issue 747); None when they needn't hear.
+    `why`: for the senders, who may have been told it is saved (issue 747); None when they needn't
+    hear.
     Returns the steps' keys."""
-    from zm_api import sending  # it reads this module
-
     rows = (
         await conn.execute(
             text(
@@ -371,22 +370,15 @@ async def cancel(
                 " updated_at = now() where operaton_task_id = any(:ids) and status = 'pending'"
                 " and (cast(:only as uuid) is null or id = cast(:only as uuid))"
                 " returning id, case_id, task_def_key, operaton_task_id, form_key,"
-                ' release_version, "values", comment, submitted_by, created_at,'
-                " created_at < now() - make_interval(secs => :answered) as told"
+                ' release_version, "values", comment, submitted_by, created_at'
             ),
-            {
-                "ids": list(task_ids),
-                "why": HANDED_ON,
-                "ended": ENDED,
-                "only": only,
-                "answered": sending.ANSWER_IN,
-            },
+            {"ids": list(task_ids), "why": HANDED_ON, "ended": ENDED, "only": only},
         )
     ).all()
     for row in rows:
         await uniques.release(conn, row.id)  # what it accepted; its own values while it may land
         await step_drafts.keep(conn, row)
-        if why is not None and row.told:
+        if why is not None:
             await tasks._tell_sender(conn, row, row.task_def_key, why)
     return [row.task_def_key for row in rows]
 

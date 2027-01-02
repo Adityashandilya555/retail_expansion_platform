@@ -489,7 +489,12 @@ def test_a_hand_over_after_the_api_stopped_tells_the_sender(
         monkeypatch.setattr(tasks, "_sent", never)
         async with api(world) as (http, ctx):
             assert (await submit(http, world, step)).status_code == 202
-            await asyncio.sleep(0.5)  # it was saved a little after it was asked for
+            # however lately it was saved: it may have waited in line before that
+            vault_sql(
+                "pilot",
+                "update app.submissions set created_at = now() where operaton_task_id = %s",
+                task,
+            )
             async with ctx.db.begin() as conn:
                 await handovers.cancel(conn, [task])
 
@@ -578,3 +583,19 @@ def test_too_many_waiting_is_busy_and_saves_nothing(
     refused = w.run(another)
     assert (refused.status_code, refused.json()["code"]) == (503, "busy")
     assert sent([next_]) == {}
+
+
+def test_many_at_once_dont_pass_the_limit(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sending, "MOST", 2)
+    steps = [world.step("asha", world.start()) for _ in range(6)]
+
+    async def never(*_: Any) -> None:
+        await asyncio.sleep(60)
+
+    async def run() -> list[Any]:
+        monkeypatch.setattr(tasks, "_sent", never)
+        async with api(world) as (http, _):
+            return await asyncio.gather(*(submit(http, world, s) for s in steps))
+
+    assert Counter(a.status_code for a in asyncio.run(run())) == {202: 2, 503: 4}
+    assert len(sent(steps)) == 2

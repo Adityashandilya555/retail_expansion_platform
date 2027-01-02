@@ -3385,6 +3385,7 @@ async def submit(
     async with reassign.moving(
         ctx, view.case.id, in_line=reassign.SUBMIT_IN_LINE, saving=True
     ) as held:
+        sending.refuse_if_long(ctx)  # many may have asked at once
         sub, sent = await _submit(
             handovers.on(ctx, held),
             held,
@@ -3422,10 +3423,11 @@ async def _submit(
     seen: Mapping[str, int] | None,
     watched: Mapping[str, int | None] | None,
     replace_reason: str | None = None,
-) -> tuple[Submission, "_ToSend | None"]:
-    """`submit` up to where it is saved, within `reassign.moving`, and what to send of it (None: the
-    same request was saved before). `ctx` is `handovers.on` its connection `held`: nothing here
-    waits for another one, and no transaction is open while the engine is called."""
+) -> tuple[Submission, dict[str, Any] | None]:
+    """`submit` up to where it is saved, within `reassign.moving`, and the values to send, with the
+    groups of the people in them (None: the same request was saved before). `ctx` is `handovers.on`
+    its connection `held`: nothing here waits for another one, and no transaction is open while the
+    engine is called."""
     # they read this module
     from zm_api import handovers, missing_details, overwrite_reviews, rework, step_drafts
 
@@ -3444,7 +3446,8 @@ async def _submit(
     )
     await refuse_self_approval(ctx, view, user_id)
     flow = _flow(view.release.workflow, view.case.flow)
-    bosses = await field_managers(ctx, flow, merged) if flow else {}  # issue 256: 422 first
+    if flow:
+        await field_managers(ctx, flow, merged)  # issue 256: 422 first
     accepting = await _clashes_to_accept(ctx, view, outcome, clash_reason)
     async with ctx.db.connect() as conn:
         asked = as_decided(view, outcome)[0].form["schema"].get("properties", {})
@@ -3509,22 +3512,14 @@ async def _submit(
     if deciders.get(user_id, 0) > 1:  # issue 218: two instances at once by one person
         await _set_status(ctx, sub.id, "failed", ALREADY_DECIDED)
         raise Forbidden(ALREADY_DECIDED)
-    return sub, _ToSend(sent, bosses, counted=bool(deciders))
-
-
-class _ToSend(NamedTuple):
-    values: dict[str, Any]
-    """The submission's, with the groups of the people in them."""
-    bosses: Mapping[str, Any]
-    counted: bool
-    """An N-of-M step's decision (`_tell_engine`)."""
+    return sub, sent
 
 
 async def _sent(
     ctx: ClientContext,
     view: TaskView,
     sub: Submission,
-    sent: _ToSend,
+    sent: dict[str, Any],
 ) -> Submission:
     """Send the saved `sub` and save its values, in its turn (`sending`). Still `pending` when the
     engine gave no clear answer: the reconciler settles it."""
@@ -3554,7 +3549,7 @@ async def _send_saved(
     held: AsyncConnection,
     view: TaskView,
     sub: Submission,
-    sent: _ToSend,
+    sent: dict[str, Any],
     told: Callable[[], bool],
 ) -> Submission:
     """`_sent` within the lock; `ctx` is `handovers.on` its connection `held`. `told`: whether its
@@ -3564,8 +3559,12 @@ async def _send_saved(
     task_id = sub.operaton_task_id
     try:
         await refuse_if_overtaken(ctx, view, sub)
-        sent_as = replace(sub, values=sent.values)
-        shared = await _send(ctx, held, view, sent_as, sent.bosses, counted=sent.counted)
+        # their managers as they are now: one may have changed while it waited
+        flow = _flow(view.release.workflow, view.case.flow)
+        bosses = await field_managers(ctx, flow, sub.values) if flow else {}
+        counted = _by_several(view.release.workflow, view.task["taskDefinitionKey"])
+        sent_as = replace(sub, values=sent)
+        shared = await _send(ctx, held, view, sent_as, bosses, counted=counted)
     except handovers.HandedOn as e:
         async with ctx.db.begin() as conn:  # unless the hand-over did
             await handovers.cancel(conn, [task_id], only=sub.id)

@@ -134,6 +134,28 @@ def test_the_approval_goes_to_the_manager_of_the_person_in_these_answers(
     assert eventually(lambda: open_for(world, code) == {"ravi"}), open_for(world, code)
 
 
+@pytest.mark.parametrize("boss", ["asha", None])
+def test_a_manager_who_changed_while_it_waited_is_the_one_asked(
+    world: World,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    boss: str | None,
+) -> None:
+    """Issue 747: it was saved while Ravi was Dev's manager."""
+    code, sent = start(world, "priya"), tasks._sent
+    step = world.step("sam", code)
+
+    async def later(*args: Any) -> Any:
+        reports_to(world, "dev", boss)
+        return await sent(*args)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(tasks, "_sent", later)
+        status = send(world, "sam", step, values={"owner": world.ids["dev"]})
+    assert status == (200 if boss else 422)
+    asked = {boss or "sam"}
+    assert eventually(lambda: open_for(world, code) == asked), open_for(world, code)
+
+
 def test_a_manager_gone_meanwhile_gives_the_step_back_with_its_answers(
     world: World,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
