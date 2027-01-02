@@ -690,11 +690,10 @@ async def submit_task(
         uid,
         task_id,
         body.values,
-        outcome=body.outcome,
         comment=body.comment,
-        reason=body.reason,
         seen=body.seen,
         key=idempotency_key,
+        draft_version=body.draft_version,
     )
     if resolved is not None:  # a colleague's answer: it goes back to the owner, nothing is booked
         return SubmitOut(submission_id=None, status="resolved", case_id=None, release_version=None)
@@ -713,6 +712,7 @@ async def submit_task(
         watched=body.watched,
         replace_reason=body.replace_reason,
     )
+    await delegation.covered(ctx, uid, task_id)
     # `pending`: a repeat whose first is still on its way to the engine, or got no clear answer
     taken = sub.status in ("pending", "completed")
     if taken:

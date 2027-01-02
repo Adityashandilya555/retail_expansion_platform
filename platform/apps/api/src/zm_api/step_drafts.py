@@ -308,9 +308,8 @@ async def add_answer(
     seen: Mapping[str, int] | None = None,
 ) -> dict[str, Any]:
     """A colleague's checked answer, over the draft, in the transaction that stores it with their
-    question: they hold the step, so there is no version to compare. It may be part of the form
-    (issue 554), so a field left out keeps what was saved: their form clears one by saving it empty.
-    Returns the fields of the draft that are theirs."""
+    question. It may be part of the form (issue 554), so a field left out keeps what was saved:
+    their form clears one by saving it empty. Returns the fields of the draft that are theirs."""
     found = await _read(conn, view.task["id"], " for update")
     if found is not None and found.ended_at is not None:
         return dict(values)

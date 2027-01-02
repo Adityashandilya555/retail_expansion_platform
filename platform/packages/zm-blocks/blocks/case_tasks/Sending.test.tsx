@@ -302,6 +302,34 @@ test("a colleague's answer goes though the save before it got no reply", async (
   expect(tries).toBe(3);
 });
 
+test("a value that changed under a colleague's page, which they left as it was, isn't sent as their answer", async () => {
+  let title = true;
+  const { answer, sent, calls } = draw({
+    "GET /app/tasks/t-dd": () => held({ prefill: { dd_title_doc: title }, delegation: { by_name: "Asha Rao", values: null, resolved_at: null, fields: null, kind: "ask" } }),
+  });
+  await yes();
+  title = false;
+  const before = calls.length;
+  await lookAgain();
+  await waitFor(() => expect(calls.length).toBeGreaterThan(before));
+  await act(async () => {});
+  await user.click(screen.getByRole("button", { name: "Send your answer" }));
+  await answer({ ...committed, status: "resolved", submission_id: null, case_id: null });
+  expect((sent[0]?.body as { values: object }).values).not.toHaveProperty("dd_title_doc");
+});
+
+test("the step isn't handed on while its answers are on their way and something typed since isn't saved", async () => {
+  let released = 0;
+  const { answer } = draw({ ...saves, "POST /app/tasks/t-dd/unclaim": () => (released++, { task_id: "t-dd", assignee: null, assignee_name: null }) });
+  await press();
+  await user.click(screen.getAllByRole("radio", { name: "No" })[0] as HTMLElement);
+  await user.click(screen.getByRole("button", { name: "Release" }));
+  expect(await screen.findByText("Save your answers, or reload, first.")).toBeDefined();
+  expect(released).toBe(0);
+  await answer(committed);
+  expect(await screen.findByText(/What you changed since wasn't sent/)).toBeDefined();
+});
+
 test("a page that was told no rows, from an API older than this app, names none", async () => {
   const { answer, sent } = draw({ "GET /app/tasks/t-dd": () => ({ ...sampleTask, watched: undefined }) });
   await press();

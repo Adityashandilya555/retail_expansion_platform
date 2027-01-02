@@ -195,7 +195,8 @@ export class DraftSaver {
   async flush(): Promise<boolean> {
     clearTimeout(this.timer);
     while (this.running) await this.running; // of several waiting, one goes on and the others wait for it
-    if (this.paused || !this.allowed || this.ended?.aborted) return true; // nothing of theirs to save
+    if (!this.allowed || this.ended?.aborted) return true; // nothing of theirs to save
+    if (this.paused) return !this.unsaved;
     if (this.conflict) return false;
     const again = this.unanswered;
     const changes = again ?? this.changes();

@@ -111,8 +111,12 @@ export function StepForm({ detail: t, gone, onSubmit, saverRef, files, ...form }
   const left = useRef({ page, saver, choices });
   useEffect(() => {
     left.current = { page, saver, choices };
-    saver.choose(choices);
   }, [page, saver, choices]);
+  /** The saver knows them at once: who waits for a save goes by them before the page is drawn again. */
+  const open = (list: Choice[]) => {
+    saver.choose(list);
+    setChoices(list);
+  };
   useEffect(() => {
     saverRef.current = saver;
     saver.tellTo(setState);
@@ -165,12 +169,13 @@ export function StepForm({ detail: t, gone, onSubmit, saverRef, files, ...form }
     const { data, isSuccess } = await now.refetch(); // `data` of a failed one is the read before
     const form = answers.current;
     if (!isSuccess || !form) return notifyError("Couldn't get the new values. Try again.");
+    if (form.uploading()) return notifyError("A file is still uploading. Sync once it is there."); // it would go over what this brings
     const typed = form.values();
-    const found = merged({ page, now: data, props, typed, base: saver.base(typed), version: saver.version });
+    const found = merged({ page, now: data, props, typed, base: saver.base(typed), version: saver.version, open: left.current.choices });
     saver.rebase(data.draft?.visible ? data.draft.version : saver.version, found.saved, typed, found.seen);
     form.set(found.take);
     setNews((was) => [...was.filter((w) => !found.news.some((n) => n.field === w.field)), ...found.news]);
-    setChoices((was) => [...was.filter((w) => !found.choices.some((c) => c.field === w.field)), ...found.choices]);
+    open(found.choices);
     setPage(data);
     if (data.task.kind === "missing_approval") void queries.invalidateQueries({ queryKey: ["app", "missing-approval"] }); // its entries, above the form
   };
@@ -179,7 +184,7 @@ export function StepForm({ detail: t, gone, onSubmit, saverRef, files, ...form }
     const typed = answers.current?.values() ?? {};
     saver.rebase(saver.version, c.saved ? { [c.field]: unwrapped(props[c.field], c.theirs) } : {}, typed, c.seen === undefined ? {} : { [c.field]: c.seen });
     if (theirs) answers.current?.set({ [c.field]: unwrapped(props[c.field], c.theirs) ?? "" });
-    setChoices((was) => was.filter((x) => x.field !== c.field));
+    open(left.current.choices.filter((x) => x.field !== c.field));
   };
   // with each field's type and unit, so a value reads as its type does (a currency with ₹, issue 338; 1,200 sq ft, issue 339)
   const caseData = Object.fromEntries(Object.keys({ ...page.show_labels, ...page.show }).map((key) => [key, { label: page.show_labels[key] ?? key, value: page.show[key], type: page.show_types[key], unit: page.show_units[key] }]));
@@ -225,7 +230,7 @@ export function StepForm({ detail: t, gone, onSubmit, saverRef, files, ...form }
         readOnly={!t.editable || waiting}
         // a line items list seeded from the case's earlier one, to fill (S2-12), the answers of a step that came back
         // (issue 474), and those saved so far
-        values={t.editable || draft?.visible || earlier ? (closed ? (closed.saver.typed ?? closed.page.prefill) : t.prefill) : undefined}
+        values={t.editable || draft?.visible || earlier ? (closed ? (closed.saver.typed ?? closed.page.prefill) : page.prefill) : undefined}
         given={page.given}
         onChange={(values, before) => saver.change(values, before)}
         onSubmit={submit}

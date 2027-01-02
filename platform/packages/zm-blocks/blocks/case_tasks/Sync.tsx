@@ -50,38 +50,42 @@ export const asked = (property: FieldSchema | undefined, value: unknown): unknow
   return Array.isArray(value) ? value.map(id) : id(value);
 };
 
-type Merge = { page: TaskDetail; now: TaskDetail; props: Props; typed: Record<string, unknown>; base: Record<string, unknown>; version: number };
+type Merge = { page: TaskDetail; now: TaskDetail; props: Props; typed: Record<string, unknown>; base: Record<string, unknown>; version: number; open?: Choice[] };
 
-/** What `now` brings to an open form. Of its own fields: `take` are those only someone else changed, `choices` those both did.
+/** What `now` brings to an open form. Of its own fields: `take` are those only someone else changed, `choices` those both did,
+ * with those still `open` from before: what the person typed there stays theirs until they choose.
  * `saved`: what the step's saved answers hold of them now, and `seen` the case's rows they are over. */
-export function merged({ page, now, props, typed, base, version }: Merge) {
+export function merged({ page, now, props, typed, base, version, open = [] }: Merge) {
   const changed = changedOn(page, now, props);
   const take: Record<string, unknown> = {};
   const saved: Record<string, unknown> = {};
   const seen: Record<string, number> = {};
-  const choices: Choice[] = [];
+  let choices = open;
+  const undecided = (field: string) => open.find((c) => c.field === field);
   const news = changed.filter((c) => !own(props, c.field) && c.field !== ENTRIES);
 
   // `before`: what the person's answer started from, to tell whether they changed it
   const one = (field: string, theirs: unknown, before: unknown, inDraft: boolean, by: string | null, at: string, id?: number) => {
     const held = asked(props[field], theirs);
+    choices = choices.filter((c) => c.field !== field);
     if (inDraft) saved[field] = held;
     if (same(typed[field], held)) {
       if (id !== undefined) seen[field] = id;
-    } else if (same(typed[field], before)) {
+    } else if (!undecided(field) && same(typed[field], before)) {
       take[field] = held ?? "";
       if (id !== undefined) seen[field] = id;
       news.push({ ...drawn(now, props, field), was: typed[field], now: theirs, by, at });
     } else {
       if (inDraft) saved[field] = typed[field]; // not saved over theirs before they choose
-      choices.push({ ...drawn(now, props, field), mine: typed[field], theirs, by, at, saved: inDraft, seen: id });
+      choices = [...choices, { ...drawn(now, props, field), mine: typed[field], theirs, by, at, saved: inDraft, seen: id }];
     }
   };
 
   const draft = now.draft;
-  const answers = draft?.visible && draft.version !== version ? (draft.fields ?? {}) : {};
-  // not one that is as this form last saw it saved: there only the person has changed it, or nobody
-  const elsewhere = Object.keys(answers).filter((k) => own(props, k) && !same(asked(props[k], now.prefill[k]), base[k]));
+  const answers = (draft?.visible && draft.fields) || {};
+  // not one that is as this form last saw it saved: there only the person has changed it, or nobody. While a saved one is
+  // still to choose, `base` has the person's own instead
+  const elsewhere = Object.keys(answers).filter((k) => own(props, k) && (undecided(k)?.saved || (draft?.version !== version && !same(asked(props[k], now.prefill[k]), base[k]))));
   for (const [field, f] of Object.entries(answers)) if (elsewhere.includes(field)) one(field, now.prefill[field], base[field], true, f.by_name, f.at, now.seen[field]);
   const was = (page.form.schema as FormSchema).properties;
   // nobody types a locked one: it follows the field it takes its value from, also when that is empty now

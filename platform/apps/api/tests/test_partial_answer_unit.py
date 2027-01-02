@@ -163,9 +163,9 @@ def test_a_cover_still_does_the_whole_step(
 ) -> None:
     opens(monkeypatch, view(BOB))
     db = Db({"resolved_at is null order by id": [waiting(kind="away")]})
-    with pytest.raises(FormInvalid) as refused:
-        run(delegation.submit_as_delegate(ctx_of(db, Engine()), BOB, "t1", {"name": "A"}))
-    assert {e.path for e in refused.value.errors} >= {"/rent", "/deposit", "/city", "/noc"}
+    # None: the normal submit does it, which asks for the whole form
+    ctx = ctx_of(db, Engine())
+    assert run(delegation.submit_as_delegate(ctx, BOB, "t1", {"name": "A"})) is None
     assert not db.ran("set resolved_at = now()")
 
 

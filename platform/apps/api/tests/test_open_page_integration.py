@@ -20,6 +20,7 @@ from zm_api.operaton import OperatonClient, OperatonError
 from .conftest import eventually
 from .test_at_once_integration import PEOPLE, World, env, released, workflow
 from .test_publish import VAULTS, vault_sql
+from .test_tasks import Stack
 
 pytestmark = pytest.mark.integration
 __all__ = ["env"]
@@ -382,3 +383,66 @@ def test_a_save_that_lands_after_the_step_changed_hands(
     kept = world.http.patch(f"{path}/draft", json={**mine, "version": 1}, headers=world.auth("dia"))
     assert (kept.status_code, kept.json()["version"]) == (200, 2)
     assert world.get("dia", path)["prefill"] == {"remark": "Asha's", "area": 5}
+
+
+def test_a_colleagues_older_page_does_not_go_over_their_newer_answer(world: World) -> None:
+    """Saved on a laptop, then changed on a phone: the laptop's page says 640 still."""
+    step, path = asked_dia(world)
+    auth = world.auth("dia")
+    for version, area in enumerate((640, 700)):
+        saved = {"values": {"area": area}, "version": version, "seen": {}}
+        assert world.http.patch(f"{path}/draft", json=saved, headers=auth).status_code == 200
+    old = send(world, "dia", step, values={"area": 640}, draft_version=1)
+    assert (old.status_code, old.json().get("code")) == (409, "draft_changed"), old.text
+    assert world.get("dia", path)["prefill"]["area"] == 700
+    assert send(world, "dia", step, values={"area": 700}, draft_version=2).status_code == 200
+    assert world.get("asha", path)["delegation"]["values"] == {"area": 700}
+
+
+def test_a_covers_refused_submit_leaves_the_step_to_go_back(world: World) -> None:
+    """Their time over, the step returns to who was away, also after a submit that was refused."""
+    step = world.step("asha", world.start())
+    path, me = f"/app/tasks/{step['task']['id']}", world.ids["asha"]
+    assert world.http.post(f"{path}/claim", headers=world.auth("asha")).status_code == 200
+
+    async def sweep() -> None:
+        async with Stack() as stack:
+            await delegation.sweep_away(await stack.ctx(world.slug))
+
+    away = (
+        "insert into app.away (user_id, starts_on, ends_on, cover, by_user)"
+        " values (%s, current_date - 1, current_date + 1, %s, %s)"
+    )
+    vault_sql("pilot", away, me, world.ids["dia"], me)
+    try:
+        asyncio.run(sweep())
+        saved = {"values": {"area": 600}, "version": 0, "seen": {}}
+        auth = world.auth("dia")
+        assert world.http.patch(f"{path}/draft", json=saved, headers=auth).status_code == 200
+        refused = send(world, "dia", step, values={"area": 640}, draft_version=7)
+        assert (refused.status_code, refused.json()["code"]) == (409, "draft_changed")
+    finally:
+        vault_sql("pilot", "delete from app.away where user_id = %s", me)
+    asyncio.run(sweep())
+    assert world.get("asha", path)["task"]["assignee"] == me
+
+
+def test_a_colleagues_answer_the_engine_refused_goes_again_as_it_was(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Saved with the first try, which the repeat isn't older than."""
+    step, path = asked_dia(world)
+    auth, key = world.auth("dia"), str(uuid.uuid4())
+    saved = {"values": {"area": 600}, "version": 0, "seen": {}}
+    assert world.http.patch(f"{path}/draft", json=saved, headers=auth).status_code == 200
+
+    async def down(*_: Any) -> None:
+        raise OperatonError("resolve", 503, None)
+
+    said: dict[str, Any] = {"values": {"area": 640}, "draft_version": 1}
+    with monkeypatch.context() as mp:
+        mp.setattr(OperatonClient, "resolve", down)
+        assert send(world, "dia", step, key, **said).status_code >= 500
+    again = send(world, "dia", step, key, **said)
+    assert (again.status_code, again.json().get("status")) == (200, "resolved"), again.text
+    assert world.get("asha", path)["delegation"]["values"] == {"area": 640}

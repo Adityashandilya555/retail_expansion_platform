@@ -3,7 +3,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { components } from "@zm/api-client";
 import { expectNoAxeViolations } from "@zm/ui/test";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { problem, sampleCase, sampleTask } from "../../src/test";
 import { casePage, drawPage } from "../../src/test/render";
 
@@ -213,6 +213,80 @@ test("Submit while Sync is still bringing the new values waits for the person to
   arrive();
   expect(await screen.findByRole("group", { name: "Choose Title document clear" })).toBeDefined();
   expect(calls.filter((r) => r.url.endsWith("/submit"))).toHaveLength(0);
+});
+
+/** The step open with "Yes" typed over a "No" someone else saved, after Sync: the choice is open. */
+async function choosing(more: object = {}) {
+  const theirs = (version: number) => held({ prefill: { dd_title_doc: false }, draft: draft({ version, fields: { dd_title_doc: { by: "u-b", by_name: "Bina", at: AT } } }) });
+  const on: { now: unknown; version: number } = { now: held(), version: 0 };
+  const save = async (r: Request) => (((await r.json()) as { version: number }).version === on.version ? draft({ version: on.version + 1 }) : problem(409, null, "draft_changed"));
+  const calls = drawPage(page, { path, routes: { "GET /app/cases/MX-0001": () => sampleCase(), "GET /app/tasks/t-dd": () => on.now, "PATCH /app/tasks/t-dd/draft": save, ...more } });
+  const user = userEvent.setup();
+  await user.click((await titleClear()).getByRole("radio", { name: "Yes" }));
+  Object.assign(on, { now: theirs(2), version: 2 });
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  return { calls, user, on, theirs, sync: async () => user.click(await screen.findByRole("button", { name: "Sync" })) };
+}
+
+test("a second Sync while I have yet to choose keeps what I typed, and the choice", async () => {
+  const { calls, user, on, theirs, sync } = await choosing();
+  await sync();
+  await screen.findByRole("group", { name: "Choose Title document clear" });
+  Object.assign(on, { now: theirs(5), version: 5 }); // they saved another field
+  await user.click(screen.getAllByRole("radio", { name: "Yes" }).at(-1) as HTMLElement);
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(await screen.findByText("These answers changed elsewhere")).toBeDefined();
+  await sync();
+  await waitFor(() => expect(screen.queryByText("These answers changed elsewhere")).toBeNull());
+  expect((await titleClear()).getByRole<HTMLInputElement>("radio", { name: "Yes" }).checked).toBe(true);
+  await user.click(within(screen.getByRole("group", { name: "Choose Title document clear" })).getByRole("button", { name: "Keep mine" }));
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(async () => expect(await patches(calls).at(-1)?.clone().json()).toMatchObject({ values: { dd_title_doc: true }, version: 5 }));
+});
+
+test("Release pressed while Sync brings a value to choose doesn't hand the step on", async () => {
+  let released = 0;
+  const { user, on, theirs, sync } = await choosing({ "POST /app/tasks/t-dd/unclaim": () => (released++, { task_id: "t-dd", assignee: null, assignee_name: null }) });
+  let arrive = (): void => {};
+  on.now = new Promise((done) => (arrive = () => done(theirs(2))));
+  await sync();
+  await user.click(screen.getByRole("button", { name: "Release" }));
+  arrive();
+  expect(await screen.findByRole("group", { name: "Choose Title document clear" })).toBeDefined();
+  expect(await screen.findByText("Save your answers, or reload, first.")).toBeDefined();
+  expect(released).toBe(0);
+});
+
+test("Sync waits for a file on its way, which would go over what it brings", async () => {
+  let stored = (): void => {};
+  vi.stubGlobal(
+    "XMLHttpRequest",
+    class {
+      upload = {};
+      status = 200;
+      onload: (() => void) | null = null;
+      open() {}
+      setRequestHeader() {}
+      send() {
+        stored = () => this.onload?.();
+      }
+    },
+  );
+  const { user, sync } = await choosing({
+    "GET /app/cases/MX-0001/files": () => [],
+    "POST /app/files/upload": () => ({ file_id: "f1", upload_url: "http://storage.test/put", key: "k", expires_at: AT }),
+    "POST /app/files/f1/confirm": () => ({ key: "k", sha256: "a".repeat(64), name: "dd.pdf" }),
+  });
+  await user.upload(screen.getByRole("group", { name: "Fill DD checklist" }).querySelector("input[type=file]") as HTMLInputElement, new File(["%PDF-"], "dd.pdf", { type: "application/pdf" }));
+  await waitFor(() => expect(screen.getByRole<HTMLButtonElement>("button", { name: "Submit" }).disabled).toBe(true));
+  await sync();
+  expect(await screen.findByText("A file is still uploading. Sync once it is there.")).toBeDefined();
+  expect(screen.queryByRole("group", { name: "Choose Title document clear" })).toBeNull();
+  stored();
+  await screen.findByText("Attached: dd.pdf");
+  await sync();
+  expect(await screen.findByRole("group", { name: "Choose Title document clear" })).toBeDefined();
+  vi.unstubAllGlobals();
 });
 
 test("a form whose answers changed elsewhere isn't submitted over them", async () => {

@@ -385,19 +385,19 @@ async def submit_as_delegate(
     task_id: str,
     values: Mapping[str, Any],
     *,
-    outcome: str | None = None,
     comment: str | None = None,
-    reason: str | None = None,
     seen: Mapping[str, int] | None = None,
     key: str | None = None,
+    draft_version: int | None = None,
 ) -> Resolved | None:
     """The submit of a delegate: None when the task isn't delegated to `user_id` (the normal
-    submit applies). A cover's is validated as any submit, and then is one. A colleague's may be
+    submit applies), and for a cover, whose submit is a normal one. A colleague's may be
     part of the form (issue 554): what they filled is checked beside the answers saved so far,
     what is still empty isn't, and a field they weren't asked for is left as it was. It is stored
     with the delegation and in the draft, and the task goes back to its owner (`resolve`); nothing
     reaches `case_values` or the engine's variables. `key`: the request's Idempotency-Key, which
-    tells an answer sent again because the first reply was lost."""
+    tells an answer sent again because the first reply was lost. `draft_version`: of the saved
+    answers on their page, 409 when they saved newer ones on another."""
     async with ctx.db.connect() as conn:  # the DB first: a replay must not need the engine's task
         if await _answered(conn, task_id, user_id, key):  # before a later question to them
             return Resolved(task_id)
@@ -418,10 +418,7 @@ async def submit_as_delegate(
         raise
     if not theirs_still:
         return Resolved(task_id) if await _took_back(ctx, waiting, task_id, key) else None
-    if waiting.kind == "away":  # a cover does the step itself: the normal submit completes it
-        await tasks.check(ctx, view, user_id, values, outcome, comment, reason)
-        async with ctx.db.begin() as conn:
-            await _resolved(conn, waiting.id)
+    if waiting.kind == "away":  # a cover does the step itself: the normal submit, then `covered`
         return None
     came = await returned.for_view(ctx, user_id, view)  # issue 474: what the form opened with
     async with ctx.db.connect() as conn:
@@ -457,7 +454,8 @@ async def submit_as_delegate(
         async with db.connect() as conn:  # sent twice at once: the other had the lock first
             if await _answered(conn, task_id, user_id, key):
                 return Resolved(task_id)
-        if not await _open(db, task_id, waiting.id):
+            now = await pending(conn, task_id)
+        if now is None or now.id != waiting.id:
             raise handovers.HandedOn(handovers.CHANGED)
         await handovers.refuse_if_moved(ctx, view.task)  # a deadline doesn't wait for the lock
         try:
@@ -465,6 +463,9 @@ async def submit_as_delegate(
                 # the storage cleanup can't take their files meanwhile
                 await tasks._hold(conn, tasks._document_keys(view.form, answer))
                 # issue 478: in the draft it outlives the question, and that says what is theirs
+                # sent again after the engine didn't take it: the newer answers are its own
+                if draft_version is not None and (key is None or now.answer_key != key):
+                    await step_drafts.refuse_if_changed(conn, task_id, draft_version)
                 theirs = await step_drafts.add_answer(conn, view, user_id, answer, seen)
                 theirs = {
                     k: v for k, v in theirs.items() if k in answer
@@ -475,6 +476,19 @@ async def submit_as_delegate(
         await ctx.operaton.resolve(task_id)
         await _went_back(db, waiting, task_id)
     return Resolved(task_id)
+
+
+async def covered(ctx: ClientContext, user_id: UUID, task_id: str) -> None:
+    """The cover submitted the step, which ends their turn. Not before: a submit that is refused
+    leaves it to go back to who was away (`sweep_away`, which also ends one this didn't reach)."""
+    async with ctx.db.begin() as conn:
+        await conn.execute(
+            text(
+                "update app.task_delegations set resolved_at = now() where operaton_task_id = :t"
+                " and delegate = :me and kind = 'away' and resolved_at is null"
+            ),
+            {"t": task_id, "me": user_id},
+        )
 
 
 async def _took_back(ctx: ClientContext, asked: Pending, task_id: str, key: str | None) -> bool:
