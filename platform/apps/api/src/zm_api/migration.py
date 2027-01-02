@@ -1834,7 +1834,7 @@ async def start(
                     at = f" in {r.code}"
                     # in the case's turn: the engine refuses a step that ends as its stage is
                     # written to
-                    async with reassign.moving(ctx, ids_of[r.code], lock):
+                    async with reassign.moving(ctx, ids_of[r.code], on=lock):
                         await give(r)
             # from here until the move is recorded nobody changes them: a step sent in between
             # wouldn't know that the engine has its case on `new` (`on_the_way`)
@@ -2266,7 +2266,7 @@ async def _refresh(ctx: ClientContext, move: Move) -> Move:
             for r in went:
                 if r.flow_key in bring:
                     where = (r.flow_key, r.code, r.process_instance_id)
-                    async with reassign.moving(ctx, r.id, conn):
+                    async with reassign.moving(ctx, r.id, on=conn):
                         await tried(r, _send_answers(ctx, conn, old, new, move.started_at, r))
                         await tried(r, open_gates(ctx.operaton, old, new, *where))
                         await tried(r, keep_undoable(ctx.operaton, old, new, *where))

@@ -1106,7 +1106,7 @@ async def let_past(
                 # no publish until this case is through; waited for before anyone at it has to wait
                 if await migration.chosen_release(lock, ctx.client.slug, change_id) != to:
                     return done
-                async with reassign.moving(ctx, found[code].id, lock):
+                async with reassign.moving(ctx, found[code].id, on=lock):
                     if any(point == END for _, point, _ in points_):
                         live = "a.closed_at is null and a.case_id = :c"
                         for r in await _rows(lock, live, {"c": found[code].id}):

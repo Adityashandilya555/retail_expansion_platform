@@ -495,10 +495,14 @@ async def resume_case(
     """Go on with a held case, without a permission check. 409 when it isn't on hold or has
     ended. Deadlines first, unless the hold let the clock run; see the module. Whatever fails puts
     the case back on hold, to be resumed again."""
-    from zm_api import more_time  # it reads this module
+    from zm_api import handovers, more_time, reassign  # they read this module
 
     await _write_down(ctx, case)
-    async with _alone(ctx, case.code) as conn:
+    # nobody hands a step on while its due date is written (issue 858); the order is `more_time`'s
+    async with (
+        reassign.moving(ctx, case.id) as held,
+        _alone(handovers.on(ctx, held), case.code) as conn,
+    ):
         here = more_time.within(ctx, conn)
         extended = await more_time.owned(here, conn, case.id)
         instances = await _running(ctx, case)

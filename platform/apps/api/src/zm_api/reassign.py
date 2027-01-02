@@ -816,7 +816,11 @@ async def _move_case(
 
 @asynccontextmanager
 async def moving(
-    ctx: ClientContext, case_id: UUID, on: AsyncConnection | None = None
+    ctx: ClientContext,
+    case_id: UUID,
+    up_to: float | None = None,
+    *,
+    on: AsyncConnection | None = None,
 ) -> AsyncIterator[AsyncConnection]:
     """One change of who holds a case's steps, or submission of one, at a time: two at once would
     split its steps between people, or submit one just handed on (issue 506). Whoever waits holds no
@@ -824,11 +828,12 @@ async def moving(
     lock on a connection of its own, which also reads and writes the rows (a second
     pooled connection could starve the pool), so no transaction is open while the engine is called
     (a transaction-scoped lock would hold one across every HTTP call). `Busy` (409) after
-    `LOCK_WAIT`: the lock is held across engine calls, and an engine that hangs would hang everyone
-    else on the case too. `on`: the connection the caller holds already, for another lock: this one
-    is taken on it too, and not on a second (#749), and its open transaction goes on."""
+    `LOCK_WAIT`, or `up_to` seconds: the lock is held across engine calls, and an engine that hangs
+    would hang everyone else on the case too. `on`: the connection the caller holds already, for
+    another lock: this one is taken on it too, and not on a second (#749), and its open transaction
+    goes on."""
     lock = f"zm_reassign:{case_id}"
-    wait, until = 0.02, time.monotonic() + LOCK_WAIT
+    wait, until = 0.02, time.monotonic() + (LOCK_WAIT if up_to is None else up_to)
     while on is not None:
         if await _try_lock(on, lock):
             try:
