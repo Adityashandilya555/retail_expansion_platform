@@ -14,6 +14,9 @@ export function useBlocksApi(): ApiClient {
   return api;
 }
 
+/** How often the lists, the case and the step look again while a step of mine is on its way to the next one (issue 747). */
+export const SENDING_POLL = 5000;
+
 /** `GET /app/cases/{code}`, as the case page's blocks and its route share it: one request. */
 export function caseQuery(api: ApiClient, code: string) {
   return queryOptions({
@@ -41,6 +44,8 @@ export function tasksQuery(api: ApiClient, scope: "mine" | "team", flow?: string
       if (!data) throw new Error(`GET /app/tasks answered ${response.status}`);
       return { scope: shown, rows: data };
     },
+    // issue 747: a step on its way leaves the list by itself once it was sent
+    refetchInterval: (q) => (q.state.data?.rows.some((t) => t.sending) ? SENDING_POLL : false),
   });
 }
 

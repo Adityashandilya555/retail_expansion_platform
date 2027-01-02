@@ -5,7 +5,7 @@ import type { FieldSchema, FormSchema, ZmFormProps } from "@zm/forms";
 import { DataTable, Notice, notifyError, notifyInfo, StatusPill, timeText } from "@zm/ui";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentType, type RefObject } from "react";
 import { Link, Navigate, useSearchParams } from "react-router";
-import { fileApi, peopleLoader, picksLoader, uniqueChecker, useBlocksApi } from "../../src/api";
+import { fileApi, peopleLoader, picksLoader, SENDING_POLL, uniqueChecker, useBlocksApi } from "../../src/api";
 import { CommentThread } from "../../src/CommentThread";
 import { Failed, FieldValue, flowOf, GONE, HiddenValue, holderText, Loading, UNSEEN, WithCase, type CaseDetail } from "../../src/cases";
 import type { BlockProps } from "../../src/registry";
@@ -313,7 +313,7 @@ function TaskForm({ id, caseLabel, saver }: { id: string; caseLabel: string; sav
       throw new Error(GONE);
     },
     // issue 747: on its way, it is gone from here once it was sent, or theirs again if that failed
-    refetchInterval: (q) => (q.state.data?.task.sending ? 5000 : false),
+    refetchInterval: (q) => (q.state.data?.task.sending ? SENDING_POLL : false),
   });
   const code = task.data?.case.code;
   const files = useMemo(() => fileApi(api, { task_id: id }, code), [api, id, code]);
@@ -330,7 +330,7 @@ function TaskForm({ id, caseLabel, saver }: { id: string; caseLabel: string; sav
     try {
       const { error } = await api.POST("/app/tasks/{task_id}/take-back", { params: { path: { task_id: id } } });
       if (error) notifyError(error.detail ?? "Couldn't open it again.");
-      await Promise.all(["task", "tasks"].map((k) => queries.invalidateQueries({ queryKey: ["app", k] })));
+      await Promise.all(["task", "tasks", "case"].map((k) => queries.invalidateQueries({ queryKey: ["app", k] })));
     } catch {
       notifyError("Couldn't reach the server.");
     } finally {
@@ -616,6 +616,7 @@ export function CaseTasks({ props, ui, page }: BlockProps) {
                           <Text>{named(t)}</Text>
                           {t.stage && <StatusPill tone="open">{stageName(t.stage)}</StatusPill>}
                           {t.kind === "missing_approval" && <StatusPill tone="warning">Approval missing</StatusPill>}
+                          {t.sending && <StatusPill tone="warning">Sending…</StatusPill>}
                           {!t.can_act && <StatusPill tone="queued">View only</StatusPill>}
                         </Group>
                       </Accordion.Control>

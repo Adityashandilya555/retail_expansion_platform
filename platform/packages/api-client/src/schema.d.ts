@@ -10001,6 +10001,11 @@ export interface components {
             kind: "step" | "missing_details" | "missing_approval";
             /** Name */
             name: string;
+            /**
+             * Sending
+             * @description I submitted it, and it is saved but not at the next step yet (issue 747).
+             */
+            sending?: ("waiting" | "begun") | null;
             /** Stage */
             stage: string | null;
         };

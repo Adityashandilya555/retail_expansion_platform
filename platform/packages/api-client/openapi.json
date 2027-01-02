@@ -11467,6 +11467,22 @@
             "title": "Name",
             "type": "string"
           },
+          "sending": {
+            "anyOf": [
+              {
+                "enum": [
+                  "waiting",
+                  "begun"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "I submitted it, and it is saved but not at the next step yet (issue 747).",
+            "title": "Sending"
+          },
           "stage": {
             "anyOf": [
               {

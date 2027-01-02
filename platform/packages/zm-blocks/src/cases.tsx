@@ -8,7 +8,7 @@ import { typedText, type FieldSchema } from "@zm/forms";
 import { StatusPill, TONE_COLORS, type Stage, type StatusTone } from "@zm/ui";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useParams } from "react-router";
-import { caseQuery, useBlocksApi } from "./api";
+import { caseQuery, SENDING_POLL, useBlocksApi } from "./api";
 import type { AppUi, UiPage } from "./registry";
 
 export type CaseRow = components["schemas"]["CaseRow"];
@@ -452,6 +452,7 @@ export function useCase() {
     ...caseQuery(api, code),
     // issue 261: the next stage starts seconds after the step before it; look again until it has
     refetchInterval: (q) => {
+      if (q.state.data?.tasks.some((t) => t.sending)) return SENDING_POLL; // issue 747
       const starting = q.state.data?.starting ?? [];
       if (starting.length === 0) {
         since.current = null;
@@ -462,8 +463,8 @@ export function useCase() {
       return Date.now() - since.current < STARTING_POLL.fastFor ? STARTING_POLL.fast : STARTING_POLL.slow;
     },
   });
-  // once a stage has started, its first task exists: My work and the case lists read it now
-  const moving = (query.data?.starting?.length ?? 0) > 0;
+  // once a stage has started, its first task exists, and once a step was sent, the next does: My work and the case lists read it now
+  const moving = (query.data?.starting?.length ?? 0) > 0 || (query.data?.tasks.some((t) => t.sending) ?? false);
   const wasMoving = useRef(false);
   useEffect(() => {
     if (wasMoving.current && !moving) {

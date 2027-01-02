@@ -257,6 +257,12 @@ def test_edit_takes_a_waiting_submit_back(world: World, monkeypatch: pytest.Monk
         mine = world.auth("asha")
         opened = (await http.get(f"/app/tasks/{w.id}", headers=mine)).json()
         (listed,) = (await http.get(f"/app/tasks?case={w.code}", headers=mine)).json()
+        rows = {
+            who: (await http.get(f"/app/cases/{w.code}", headers=world.auth(who))).json()["tasks"]
+            for who in ("asha", "sup")
+        }
+        shown = {who: [t["sending"] for t in r if t["id"] == w.id] for who, r in rows.items()}
+        assert shown["asha"] == ["waiting"] and "waiting" not in shown["sup"]
         other = await http.post(f"/app/tasks/{w.id}/take-back", headers=world.auth("finn"))
         taken = await http.post(f"/app/tasks/{w.id}/take-back", headers=mine)
         again = await http.post(f"/app/tasks/{w.id}/take-back", headers=mine)

@@ -10,6 +10,7 @@ import time
 from collections import deque
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field, replace
+from typing import Literal
 from uuid import UUID
 from weakref import WeakKeyDictionary
 
@@ -48,6 +49,7 @@ class _Saved:
     since: float = field(default_factory=time.monotonic)
     late: bool = False
     """Its person was told that it is saved: what becomes of it reaches them as a notice."""
+    logged: bool = False
 
 
 @dataclass
@@ -115,6 +117,16 @@ async def answer(ctx: ClientContext, sub: tasks.Submission, until: float) -> tas
 async def _work(line: _Line) -> None:
     while line.waiting:
         one = line.waiting.popleft()
+        took = time.monotonic() - one.since
+        if took > SLOW and not one.logged:
+            one.logged = True
+            _log.warning(
+                "submission %s has been on its way for %d s, %d more wait",
+                one.sub.id,
+                took,
+                len(line.saved) - 1,
+                extra={"client": one.ctx.client.slug},
+            )
         try:
             found = await one.send()
         except (reassign.Busy, PoolTimeout):  # someone else is at the case, or at all of them
@@ -135,15 +147,6 @@ async def _work(line: _Line) -> None:
             one.done.set_result(found)
             if one.late and found.status in ("completed", "committed"):
                 await _tell(one, None)
-        took = time.monotonic() - one.since
-        if took > SLOW:
-            _log.warning(
-                "submission %s was on its way for %d s, %d more wait",
-                one.sub.id,
-                took,
-                len(line.saved),
-                extra={"client": one.ctx.client.slug},
-            )
 
 
 async def _tell(one: _Saved, e: Exception | None) -> None:
@@ -163,21 +166,28 @@ async def _tell(one: _Saved, e: Exception | None) -> None:
         )
 
 
-async def marked(
-    ctx: ClientContext, user_id: UUID, items: Iterable[tasks.TaskItem]
-) -> list[tasks.TaskItem]:
-    """`items`, those the user submitted that aren't sent yet marked `sending`."""
-    items = list(items)
+async def on_the_way(
+    ctx: ClientContext, user_id: UUID, task_ids: list[str]
+) -> dict[str, Literal["waiting", "begun"]]:
+    """Of the tasks, those the user submitted that aren't sent yet: `tasks.TaskItem.sending`."""
     async with ctx.db.connect() as conn:
         rows = await conn.execute(
             text(
                 "select operaton_task_id as task, last_error is null as waits from app.submissions"
                 " where operaton_task_id = any(:t) and submitted_by = :u and status = 'pending'"
             ),
-            {"t": [i.id for i in items], "u": user_id},
+            {"t": task_ids, "u": user_id},
         )
-        found = {r.task: "waiting" if r.waits else "begun" for r in rows}
-    return [replace(i, sending=found[i.id]) if i.id in found else i for i in items]  # type: ignore[arg-type]
+        return {r.task: "waiting" if r.waits else "begun" for r in rows}
+
+
+async def marked(
+    ctx: ClientContext, user_id: UUID, items: Iterable[tasks.TaskItem]
+) -> list[tasks.TaskItem]:
+    """`items`, each with its `sending`."""
+    items = list(items)
+    found = await on_the_way(ctx, user_id, [i.id for i in items])
+    return [replace(i, sending=found.get(i.id)) for i in items]
 
 
 async def take_back(ctx: ClientContext, user_id: UUID, task_id: str) -> None:
