@@ -93,9 +93,11 @@ def _steps(
 def _approver_steps(doc: Doc, task: Doc) -> Iterator[Mapping[str, Any]]:
     approval = task.get("approval") or {}
     steps = preview_mock.approval_steps(doc, task)
+    shown = bool(task.get("form") or task.get("show"))
     for step, link in zip(steps, approval.get("chain") or [], strict=True):
         own = link.get("form")
-        if own or task.get("form") or task.get("show"):
+        if own or shown:
+            shown = True  # the approvers after this one see what it asks
             decides = {k: v for k, v in approval.items() if k != "chain"}
             performer = {"level": 1, **step["approver"]}
             yield {**step, "form": own, "performer": performer, "decides": decides}

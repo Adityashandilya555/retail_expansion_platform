@@ -405,6 +405,27 @@ def test_what_only_a_rehearsal_published_is_left_for_release(
     assert RULES["screens_rehearsed"].stop == "release"
 
 
+def test_an_approver_who_sees_an_earlier_approvers_answers_has_a_screen() -> None:
+    """Greptile on issue 740's PR: the step itself has only buttons."""
+    doc = with_forms(matrix_retail())
+    flow = doc["flows"][0]
+    plain = next(t for s in flow["stages"] for t in s["tasks"] if t["id"] == "bd_review_draft")
+    assert not plain.get("form") and not plain.get("show")
+    by = {"department": "management", "level": 1}
+    first, second = {"approver": by}, {"approver": {"department": "legal", "level": 2}}
+    plain["approval"] = {"chain": [first, second]}
+
+    def theirs() -> list[str]:
+        return [s.key for s in screens.screens(doc) if s.key.startswith("step:bd_review_draft")]
+
+    assert theirs() == []
+    second["form"] = "recheck_form"  # the last one: nobody comes after it
+    assert len(theirs()) == 1
+    del second["form"]
+    first["form"] = "recheck_form"
+    assert len(theirs()) == 2
+
+
 def test_a_senior_who_sees_another_version_of_a_form_is_asked_for() -> None:
     doc = matrix_retail()
     flow = doc["flows"][0]
