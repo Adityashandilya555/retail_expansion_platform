@@ -526,7 +526,7 @@ def test_without_the_cloud_settings_only_the_release_step_runs(monkeypatch, miss
     assert thread is not None
     thread.join(timeout=5)
     ((_dsn, settings, _stop, _interval, steps),) = calls
-    assert list(steps) == ["release"] and settings.prefix == ""
+    assert list(steps) == ["release_to_client", "release"] and settings.prefix == ""
 
 
 def test_a_failing_pass_is_logged_and_the_loop_goes_on(monkeypatch, caplog) -> None:

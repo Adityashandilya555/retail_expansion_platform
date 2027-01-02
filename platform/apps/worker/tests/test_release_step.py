@@ -225,10 +225,15 @@ def seed_vault(dsn: str, sites: list[list[str]], users: list[str], kept: str, cy
             " values ('list', 'vendors', 'v.xlsx', %s) returning id",
             (users[0],),
         ).fetchone()[0]
+        sample = db.execute(
+            "insert into app.imports (kind, target, file_name, created_by)"
+            " values ('cases', 'f', 'Sample 20 F', %s) returning id",
+            (users[0],),
+        ).fetchone()[0]
         db.execute(
             "insert into app.list_rows (list_key, label, import_id) values ('vendors', 'a', %s),"
-            " ('vendors', 'own', null)",
-            (imported,),
+            " ('vendors', 'sample', %s), ('vendors', 'own', null)",
+            (imported, sample),
         )
         db.execute(
             "insert into app.case_migrations (from_version, to_version, case_ids, batches)"
@@ -296,7 +301,7 @@ def rehearsal(monkeypatch: pytest.MonkeyPatch) -> Iterator[Rehearsal]:
             pg.execute(f'drop database if exists "{name}" with (force)')
 
 
-def step_context(r: Rehearsal, went_live: list[bool]) -> Context:
+def step_context(r: Rehearsal, went_live: list[bool], delete: tuple[str, ...] = ()) -> Context:
     with httpx.Client() as http:
         return Context(
             client_id=r.row.id,
@@ -311,6 +316,7 @@ def step_context(r: Rehearsal, went_live: list[bool]) -> Context:
             sleep=lambda _seconds: time.sleep(0.5),
             client=lambda: r.row,
             go_live=lambda: went_live.append(True),
+            delete_lists=lambda: list(delete),
         )
 
 
@@ -347,7 +353,8 @@ def test_release_empties_the_engine_and_the_vault_and_keeps_the_releases(
     assert counts() == dict.fromkeys(ENGINE_COUNTS, 0)
     for table in ("cases", "schedule_runs", "date_rule_runs", "events", "notifications"):
         assert vault(r, f"select count(*) from app.{table}") == [(0,)], table
-    assert vault(r, "select label from app.list_rows") == [("own",)]
+    # issue 736: the client's sheet stays, as the row typed by hand; the sample goes
+    assert vault(r, "select label from app.list_rows order by 1") == [("a",), ("own",)]
     # the client's own: a person, and the system user that starts scheduled cases (0027)
     assert vault(r, "select id::text from app.users where not is_system") == [(r.kept_user,)]
     assert vault(r, "select count(*) from app.users where is_system") == [(1,)]
@@ -377,15 +384,16 @@ def test_a_release_that_died_after_deleting_the_sites_finishes_on_the_next_pass(
     monkeypatch.setattr(OperatonClient, "delete_async", killed)
     went_live: list[bool] = []
     with pytest.raises(RuntimeError, match="worker killed"):
-        release.release(step_context(r, went_live))
+        release.release(step_context(r, went_live, ("vendors",)))
     died = counts()
     assert died["process-instance"] == 0 and died["history/process-instance"] > 0
     assert vault(r, "select count(*) from app.cases") == [(2 * SITES_PER_VERSION,)]
 
     monkeypatch.setattr(OperatonClient, "delete_async", real)
-    release.release(step_context(r, went_live))
+    release.release(step_context(r, went_live, ("vendors",)))
     assert counts() == dict.fromkeys(ENGINE_COUNTS, 0)
     assert vault(r, "select count(*) from app.cases") == [(0,)]
+    assert vault(r, "select label from app.list_rows") == [("own",)]
     assert went_live == [True]
 
 

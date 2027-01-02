@@ -882,13 +882,13 @@ test("#363: Release from the Rehearsal tab leaves the owner on the Overview, the
   const releasing = detail({
     status: "ready",
     stage: "releasing",
-    steps: [...steps(allDone), { seq: STEPS.length + 1, step: "release", status: "pending", attempts: 0, last_error: null, updated_at: AT }],
+    steps: [...steps(allDone), { seq: STEPS.length + 1, step: "release_to_client", status: "pending", attempts: 0, last_error: null, updated_at: AT }],
   });
   signedInApi({
     [`GET /owner/clients/${ID}`]: () => json(detail({ status: "ready", stage: "rehearsal", steps: steps(allDone) })),
     [`GET /owner/clients/${ID}/rehearsal/members`]: () => json([]),
     [`GET /owner/clients/${ID}/release/preview`]: () =>
-      json({ users: 2, cases: [], instances: 0, imports: 0, notifications: 0, list_rows: 0, schedule_runs: 0, date_rule_runs: 0 }),
+      json({ users: 2, cases: [], instances: 0, imports: 0, notifications: 0, list_rows: 0, lists: [], schedule_runs: 0, date_rule_runs: 0 }),
     [`POST /owner/clients/${ID}/release`]: () => json(releasing, 202),
   });
   renderAt(`/clients/${ID}`);
@@ -901,7 +901,7 @@ test("#363: Release from the Rehearsal tab leaves the owner on the Overview, the
   expect(await screen.findByText(/The client is being released/)).toBeDefined();
   expect(screen.queryByRole("tab", { name: "Rehearsal" })).toBeNull();
   const table = screen.getByRole("table", { name: "Provisioning" });
-  expect(within(table).getByText("release")).toBeDefined();
+  expect(within(table).getByText("release_to_client")).toBeDefined();
 });
 
 test("issue 472: with email not set up, the page and Invite say so, and the invite offers its link", async () => {

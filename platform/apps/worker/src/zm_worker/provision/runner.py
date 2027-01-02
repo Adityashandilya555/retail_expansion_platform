@@ -134,6 +134,8 @@ class Context:
     forget: Callable[[], None] = lambda: None
     # the client's registry row as the API reads it (`release` step, issue 363)
     client: Callable[[], Client] = lambda: _no_row()
+    # the data lists whose imported rows the owner chose to delete (`release` step, issue 736)
+    delete_lists: Callable[[], list[str]] = list
     # stage `live`, and the rehearsal's cases out of the warehouse, in one transaction
     go_live: Callable[[], None] = lambda: None
     # the step's row locked for a block: no other worker claims the step while it runs
@@ -320,6 +322,15 @@ def open_context(
             raise LookupError(f"no client {client_id}")
         return from_row(found)
 
+    def delete_lists() -> list[str]:
+        row = _exec(
+            conn,
+            "select delete_lists from platform.provisioning_steps"
+            " where client_id = %s and step = %s",
+            (client_id, step),
+        )
+        return row[0] if row else []
+
     def go_live() -> None:
         """The warehouse copied the rehearsal's cases (#50): they go with it. Only while the step
         is still this worker's (LeaseLost changes nothing), and the stage first: the relay writes
@@ -378,6 +389,7 @@ def open_context(
         sleep=sleep,
         forget=lambda: _exec(conn, "delete from platform.clients where id = %s", (client_id,)),
         client=client,
+        delete_lists=delete_lists,
         go_live=go_live,
         held=held,
     )

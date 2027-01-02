@@ -4662,7 +4662,9 @@ export interface paths {
          * @description Release to client (issue 363): stage `releasing` at once, which takes the client out of the
          *     worker's loops, and the worker's `release` step queued after its provisioning steps. That
          *     step purges the rehearsal from the engine, the vault and the bucket, then makes it live; a
-         *     failed one is retried like any step. Asked again while releasing, it changes nothing.
+         *     failed one is retried like any step. Asked again while releasing, it changes nothing: the
+         *     lists to delete (issue 736) are those of the first ask, kept on the step for every retry, and
+         *     asking for others is a 409. A list the client doesn't have is a 422.
          *     A check that stops the published release refuses it (issue 539, 422 with code `checks`).
          */
         post: operations["release_client_owner_clients__client_id__release_post"];
@@ -4743,7 +4745,7 @@ export interface paths {
         };
         /**
          * Release Preview
-         * @description What Release (issue 363) removes: the console's confirmation shows it.
+         * @description What Release (issue 363) removes, and the lists it keeps, for the console's confirmation.
          */
         get: operations["release_preview_owner_clients__client_id__release_preview_get"];
         put?: never;
@@ -8880,6 +8882,30 @@ export interface components {
             /** Label */
             label: string;
         };
+        /**
+         * ListPreview
+         * @description A data list's rows that Release keeps (issue 736), or that a compulsory field needs.
+         */
+        ListPreview: {
+            /** Compulsory */
+            compulsory: boolean;
+            /** Files */
+            files: string[];
+            /** Imported */
+            imported: number;
+            /** Imported Active */
+            imported_active: number;
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+            /** Typed */
+            typed: number;
+            /** Typed Active */
+            typed_active: number;
+            /** Typed Rows */
+            typed_rows: string[];
+        };
         /** LiveOut */
         LiveOut: {
             /** Version */
@@ -10905,6 +10931,14 @@ export interface components {
             /** To Version */
             to_version: number;
         };
+        /** ReleaseIn */
+        ReleaseIn: {
+            /**
+             * Delete Lists
+             * @default []
+             */
+            delete_lists: string[];
+        };
         /** ReleaseOut */
         ReleaseOut: {
             /** Checks Passed */
@@ -10925,7 +10959,7 @@ export interface components {
         };
         /**
          * ReleasePreview
-         * @description What Release removes, for the console's confirmation.
+         * @description What Release removes, and the data lists it keeps, for the console's confirmation.
          */
         ReleasePreview: {
             /** Cases */
@@ -10938,6 +10972,8 @@ export interface components {
             instances: number;
             /** List Rows */
             list_rows: number;
+            /** Lists */
+            lists: components["schemas"]["ListPreview"][];
             /** Notifications */
             notifications: number;
             /** Schedule Runs */
@@ -21122,7 +21158,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ReleaseIn"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             202: {

@@ -11,8 +11,6 @@ from zm_api import release as purge
 from zm_api.people import TEST_PASSWORD
 from zm_worker.provision.runner import POLL_SECONDS, STARTUP_TIMEOUT, Context
 
-STEP = "release"
-
 
 def release(ctx: Context) -> None:
     row = ctx.client()
@@ -29,7 +27,7 @@ def release(ctx: Context) -> None:
     async def run() -> None:
         client = context.open_context(row)
         try:
-            await purge.run(client, wait, ctx.heartbeat)
+            await purge.run(client, wait, ctx.heartbeat, ctx.delete_lists())
         finally:
             await client.aclose()
 
@@ -40,4 +38,5 @@ def release(ctx: Context) -> None:
         ctx.go_live()
 
 
-STEPS = {STEP: release}
+# `release`: the name before issue 736, for a step queued then (it names no list to delete)
+STEPS = {"release_to_client": release, "release": release}

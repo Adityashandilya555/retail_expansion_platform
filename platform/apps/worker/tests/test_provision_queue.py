@@ -301,12 +301,20 @@ def test_a_releasing_client_stays_as_it_was_when_its_step_fails(conn) -> None:
     )
     (one,) = names(client_id, "one")
 
+    conn.execute(
+        "update platform.provisioning_steps set delete_lists = '{vendors}' where client_id = %s",
+        (client_id,),
+    )
+    chosen: list[list[str]] = []
+
     def boom(ctx: Context) -> None:
+        chosen.append(ctx.delete_lists())
         raise RuntimeError("Still there after the purge: process-instance 1")
 
     for _ in range(runner.MAX_ATTEMPTS):
         rewind(conn, client_id)
         run(conn, {one: boom}, client_id)
+    assert chosen == [["vendors"]] * runner.MAX_ATTEMPTS  # issue 736: every retry does the same
     assert state(conn, client_id)["one"]["status"] == "failed"
     assert (client(conn, client_id)["status"], client(conn, client_id)["stage"]) == (
         "ready",

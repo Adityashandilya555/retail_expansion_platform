@@ -73,7 +73,7 @@ STEP_WORDS = {
     "operaton_service": "starting its workflow engine",
     "operaton_health": "waiting for its workflow engine",
     "seed_draft": "writing its first draft",
-    clients.RELEASE_STEP: "releasing it to the client",
+    **dict.fromkeys(clients.RELEASE_STEPS, "releasing it to the client"),
     clients.DELETE_STEP: "deleting it",
 }
 

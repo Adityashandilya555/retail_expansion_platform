@@ -283,7 +283,7 @@ def test_a_client_still_being_set_up_says_its_step_and_what_failed(session: Sess
     assert not healthy["ok"] and "no setup step has failed" in healthy["summary"]
 
 
-@pytest.mark.parametrize("status, key", [("deleting", "delete"), ("ready", "release")])
+@pytest.mark.parametrize("status, key", [("deleting", "delete"), ("ready", "release_to_client")])
 def test_a_failed_delete_or_release_is_never_retried_over_mcp(
     session: Session, status: str, key: str
 ) -> None:

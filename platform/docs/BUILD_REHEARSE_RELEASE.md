@@ -301,11 +301,22 @@ and counts what goes:
 
 - the rehearsal members (`app.users.rehearsal`) and their Operaton users;
 - every case of every release (the process instances, cascade, and their `app` rows);
-- imports, outbox rows and sample list rows;
+- imports, outbox rows, and the list rows of sample batches, of undone imports (but one brought back
+  by hand since), and those whose every value names a test person;
 - **run records of schedules and date rules** (`app.schedule_runs`, `app.date_rule_runs`). Their
   `started_case_id` is `on delete set null` (`0027_schedules.sql:18,31`), so a run would outlive
   its rehearsal case, and `_schedule_done` (`zm_worker/schedules.py:177`) would then skip the
   first real cycle.
+
+**The client's own list rows stay (#736).** Rows imported from a sheet into a list are kept by
+default: the dialog shows each list ("Vendors: keep 40 from our-vendors.xlsx") with a switch that
+deletes its imported rows, saved on the release step (`release_to_client`,
+`platform.provisioning_steps.delete_lists`) so a retry does the same. An import that stopped
+part-way is marked ("import not finished: 200 of 500"), as it can't go on after Release. Rows typed
+by hand stay, and the dialog names them, so test entries are seen (by their first column only). A
+row whose origin isn't clear stays too. Kept rows lose their link to the import and to the test
+person, as both go, and any test person a `user` column names. The dialog also names each list a
+compulsory field picks from that would be left with no active row: advice, never a stop.
 
 While it runs, the client's stage is `releasing`. The worker's per-client jobs (schedules, date
 rules, connector steps, reminders) serve only `rehearsal` and `live` clients, so nothing new

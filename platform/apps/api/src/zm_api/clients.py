@@ -34,7 +34,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.pool import NullPool
 
-from zm_api import checks, registry, releases, templates
+from zm_api import checks, registry, release, releases, templates
 from zm_api.context import ClientContext, OwnerCtx, open_context, owner_router
 from zm_api.drafts import OwnedClient
 from zm_api.errors import (
@@ -61,7 +61,10 @@ STEPS = (
 )
 """Provisioning steps in `seq` order; each is idempotent, and the worker runs them in order."""
 DELETE_STEP = "delete"
-RELEASE_STEP = "release"
+RELEASE_STEP = "release_to_client"
+"""A new name since issue 736: a worker from before it, which deletes every imported list row,
+doesn't know it and leaves the step alone."""
+RELEASE_STEPS = (RELEASE_STEP, "release")
 """The worker's step that removes a client; the console's Delete queues it alone."""
 
 SLUG_MAX = 40  # ends up in `zm-<slug>` and `operaton-<slug>.railway.internal`
@@ -900,6 +903,11 @@ class DeleteIn(BaseModel):
     """The client's slug, typed by the owner: a delete removes everything and can't be undone."""
 
 
+class ReleaseIn(BaseModel):
+    delete_lists: list[str] = []
+    """The data lists whose imported rows go too (issue 736); the others keep them."""
+
+
 async def _set_status(
     request: Request, client_id: UUID, to: str, only_from: str, refusal: str
 ) -> ClientDetail:
@@ -945,22 +953,33 @@ async def resume_client(client_id: UUID, request: Request) -> ClientDetail:
 
 
 @routes.post("/clients/{client_id}/release", status_code=202)
-async def release_client(client_id: UUID, request: Request) -> ClientDetail:
+async def release_client(
+    client_id: UUID, request: Request, body: ReleaseIn | None = None
+) -> ClientDetail:
     """Release to client (issue 363): stage `releasing` at once, which takes the client out of the
     worker's loops, and the worker's `release` step queued after its provisioning steps. That
     step purges the rehearsal from the engine, the vault and the bucket, then makes it live; a
-    failed one is retried like any step. Asked again while releasing, it changes nothing.
+    failed one is retried like any step. Asked again while releasing, it changes nothing: the
+    lists to delete (issue 736) are those of the first ask, kept on the step for every retry, and
+    asking for others is a 409. A list the client doesn't have is a 422.
     A check that stops the published release refuses it (issue 539, 422 with code `checks`)."""
+    delete_lists = sorted(set(body.delete_lists)) if body else None
     async with _platform(request).connect() as conn:
         row = await registry.get_client(conn, "id", client_id)
     if row is None:
         raise NotFound("No such client")
     if row.stage != "rehearsal" or row.status != "ready" or not _has_vault(row):
-        return await _release(request, client_id, None)  # refused, nothing to do, or no release
+        # refused, nothing to do, or no release
+        return await _release(request, client_id, None, delete_lists)
     ctx = await request.app.state.resolver.context(row)
     try:
+        if delete_lists and (unknown := await release.unknown_lists(ctx.db, delete_lists)):
+            raise UnprocessableContent(
+                "Some lists don't exist",
+                errors=_field("/delete_lists", f"No such list: {', '.join(unknown)}"),
+            )
         async with checks.release_gate(ctx) as gate:
-            return await _release(request, client_id, gate)
+            return await _release(request, client_id, gate, delete_lists)
     except (SQLAlchemyError, OSError) as e:
         raise ServiceUnavailable("Couldn't check the release; try again") from e
 
@@ -969,8 +988,11 @@ def _has_vault(row: Client) -> bool:
     return bool(row.operaton_url and row.secrets)
 
 
-async def _release(request: Request, client_id: UUID, gate: checks.Gate | None) -> ClientDetail:
-    """`gate`: the checks that let it go on, whose lock its caller holds."""
+async def _release(
+    request: Request, client_id: UUID, gate: checks.Gate | None, delete_lists: list[str] | None
+) -> ClientDetail:
+    """`gate`: the checks that let it go on, whose lock its caller holds. `delete_lists`: None when
+    the caller names no choice."""
     async with _platform(request).begin() as conn:
         row = (
             (
@@ -1000,14 +1022,26 @@ async def _release(request: Request, client_id: UUID, gate: checks.Gate | None) 
             ),
             {"id": client_id},
         )
-        await conn.execute(
+        queued = await conn.execute(
             text(
-                "insert into platform.provisioning_steps (client_id, step, seq)"
-                " select :id, :step, coalesce(max(seq), 0) + 1 from platform.provisioning_steps"
-                " where client_id = :id on conflict (client_id, step) do nothing"
+                "select delete_lists from platform.provisioning_steps"
+                " where client_id = :id and step = any(:steps)"
             ),
-            {"id": client_id, "step": RELEASE_STEP},
+            {"id": client_id, "steps": list(RELEASE_STEPS)},
         )
+        saved = queued.scalar_one_or_none()
+        if saved is None:
+            await conn.execute(
+                text(
+                    "insert into platform.provisioning_steps (client_id, step, seq, delete_lists)"
+                    " select :id, :step, coalesce(max(seq), 0) + 1, :lists"
+                    " from platform.provisioning_steps where client_id = :id"
+                ),
+                {"id": client_id, "step": RELEASE_STEP, "lists": delete_lists or []},
+            )
+        elif delete_lists is not None and delete_lists != sorted(saved):
+            chosen = f"deleting the imported rows of {', '.join(saved)}" if saved else "keeping all"
+            raise Conflict(f"This client is already being released with another choice: {chosen}")
         if gate is not None and gate.version is not None:
             await checks.log(conn, client_id, gate.version, "release", gate.checks)
         detail = await _detail(conn, client_id)

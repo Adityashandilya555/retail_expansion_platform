@@ -166,7 +166,13 @@ const PREVIEW = {
   instances: 20,
   imports: 1,
   notifications: 31,
-  list_rows: 4,
+  list_rows: 5,
+  lists: [
+    { key: "vendors", label: "Vendors", imported: 40, imported_active: 38, files: ["our-vendors.xlsx"], typed: 0, typed_active: 0, typed_rows: [], compulsory: true },
+    { key: "cities", label: "Cities", imported: 0, imported_active: 0, files: [], typed: 12, typed_active: 12, typed_rows: ["Pune", "test"], compulsory: true },
+    { key: "zones", label: "Zones", imported: 0, imported_active: 0, files: [], typed: 0, typed_active: 0, typed_rows: [], compulsory: true },
+    { key: "old", label: "old", imported: 0, imported_active: 0, files: [], typed: 2, typed_active: 2, typed_rows: [], compulsory: false },
+  ],
   schedule_runs: 2,
   date_rule_runs: 1,
 };
@@ -188,6 +194,7 @@ function drawRelease(checks: CheckOut[] = []) {
   const passes: unknown[] = [];
   const went: unknown[] = [];
   const sent: string[] = [];
+  const released: unknown[] = [];
   const queries = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   vi.stubGlobal(
     "fetch",
@@ -201,7 +208,10 @@ function drawRelease(checks: CheckOut[] = []) {
         checks = [{ ...UNPROVED, stops: false, passable: false, problems: [], passed: [{ summary: "38 paths", reason: "Tried by hand", by_name: "Asha", at: "2026-12-22T09:00:00Z" }] }];
         return json({ checks, settings: [] });
       }
-      if (call === "POST /release") return json({ id: ID, stage: "releasing", steps: [{ seq: 7, step: "release", status: "pending" }] }, 202);
+      if (call === "POST /release") {
+        released.push(await r.json());
+        return json({ id: ID, stage: "releasing", steps: [{ seq: 7, step: "release_to_client", status: "pending" }] }, 202);
+      }
       return json({}, 404);
     }),
   );
@@ -210,7 +220,7 @@ function drawRelease(checks: CheckOut[] = []) {
       <Release clientId={ID} go={(to) => went.push(to)} />
     </QueryClientProvider>,
   );
-  return { sent, queries, passes, went };
+  return { sent, queries, passes, went, released };
 }
 
 test("#363: Release confirms with what the rehearsal made, then queues the release", async () => {
@@ -222,10 +232,42 @@ test("#363: Release confirms with what the rehearsal made, then queues the relea
   for (const line of ["13 test users;", "12 cases on v1;", "8 cases on v2;", "20 running processes in the engine, with their history;"]) {
     expect(await within(dialog).findByText(line)).toBeTruthy();
   }
-  expect(within(dialog).getByText("1 import and 4 imported list rows;")).toBeTruthy();
+  expect(within(dialog).getByText("1 import and 5 list rows of samples, undone imports and test people;")).toBeTruthy();
   await user.click(within(dialog).getByRole("button", { name: "Release" }));
   expect(sent).toEqual(["GET /release/preview", "GET /checks", "POST /release"]);
   expect(queries.getQueryData(["client", ID])).toMatchObject({ stage: "releasing" }); // the client page goes on from it
+});
+
+test("issue 736: the client's lists stay unless switched to go, and a list left empty that a compulsory field needs is named", async () => {
+  const user = userEvent.setup();
+  const { released } = drawRelease();
+  const open = async () => {
+    await user.click(screen.getByRole("button", { name: "Release…" }));
+    return within(await screen.findByRole("dialog", { name: "Release to client?" }));
+  };
+  let dialog = await open();
+  await dialog.findByText(/Vendors: keep 40 from our-vendors.xlsx \(2 switched off\)/);
+  expect(dialog.getByText("Cities: keep 12 typed by hand (Pune; test; and 10 more)")).toBeDefined();
+  expect(dialog.getByText(/1 import and 5 list rows of samples, undone imports and test people/)).toBeDefined();
+  expect(dialog.getByText("old: keep 2 typed by hand")).toBeDefined(); // not in the release: nothing says which column names a row
+  expect(dialog.getByText("Data lists:")).toBeDefined();
+  expect(dialog.getAllByRole("switch")).toHaveLength(1); // rows typed by hand always stay
+  expect(dialog.getByText(/^Zones will have no rows to pick/)).toBeDefined();
+  expect(dialog.queryByText(/^(Vendors|Cities) will have no rows/)).toBeNull();
+  await expectNoAxeViolations();
+
+  await user.click(dialog.getByRole("switch", { name: "Delete the imported rows of Vendors" }));
+  expect(dialog.getByText(/Vendors: delete 40 from our-vendors.xlsx/)).toBeDefined();
+  expect(dialog.getByText(/^Vendors will have no rows to pick/)).toBeDefined();
+
+  await user.click(dialog.getByRole("button", { name: "Cancel" })); // opened again, it keeps them all
+  await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  dialog = await open();
+  const vendors = await dialog.findByRole("switch", { name: "Delete the imported rows of Vendors" });
+  expect((vendors as HTMLInputElement).checked).toBe(false);
+  await user.click(vendors);
+  await user.click(dialog.getByRole("button", { name: "Release" })); // advice, not a blocker
+  await vi.waitFor(() => expect(released).toEqual([{ delete_lists: ["vendors"] }]));
 });
 
 test("#363: Cancel releases nothing", async () => {

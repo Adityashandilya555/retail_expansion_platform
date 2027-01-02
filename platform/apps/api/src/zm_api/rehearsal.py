@@ -509,14 +509,12 @@ async def add_member(client_id: UUID, body: MemberIn, ctx: RehearsalClient) -> U
 
 @routes.get("/clients/{client_id}/release/preview")
 async def release_preview(client_id: UUID, ctx: RehearsalClient) -> release.ReleasePreview:
-    """What Release (issue 363) removes: the console's confirmation shows it."""
+    """What Release (issue 363) removes, and the lists it keeps, for the console's confirmation."""
     return await release.preview(ctx)
 
 
 # --- sample sites (#360) -------------------------------------------------------------------------
 
-SAMPLE = "Sample "
-"""A sample batch's `app.imports.file_name` starts with it: "Sample 20 Store launch"."""
 LIST_ROWS = 5
 """Sample rows each data list a sample batch reads gets."""
 
@@ -735,7 +733,7 @@ async def sample_batches(ctx: ClientContext, import_id: UUID | None = None) -> l
                 " and (cast(:id as uuid) is null or i.id = :id)"
                 " order by i.created_at desc limit 50"
             ),
-            {"s": SAMPLE, "id": import_id},
+            {"s": release.SAMPLE, "id": import_id},
         )
         return [imports.PastImport(**r) for r in rows.mappings()]
 
@@ -766,7 +764,7 @@ async def add_samples(client_id: UUID, body: SitesIn, ctx: RehearsalClient) -> i
                 ),
                 {
                     "t": body.flow,
-                    "n": f"{SAMPLE}{body.count} {flow.get('name', body.flow)}",
+                    "n": f"{release.SAMPLE}{body.count} {flow.get('name', body.flow)}",
                     "total": body.count,
                     "u": admin,
                 },

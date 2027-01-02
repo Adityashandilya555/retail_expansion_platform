@@ -9066,6 +9066,66 @@
         "title": "ListOut",
         "type": "object"
       },
+      "ListPreview": {
+        "description": "A data list's rows that Release keeps (issue 736), or that a compulsory field needs.",
+        "properties": {
+          "compulsory": {
+            "title": "Compulsory",
+            "type": "boolean"
+          },
+          "files": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Files",
+            "type": "array"
+          },
+          "imported": {
+            "title": "Imported",
+            "type": "integer"
+          },
+          "imported_active": {
+            "title": "Imported Active",
+            "type": "integer"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "typed": {
+            "title": "Typed",
+            "type": "integer"
+          },
+          "typed_active": {
+            "title": "Typed Active",
+            "type": "integer"
+          },
+          "typed_rows": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Typed Rows",
+            "type": "array"
+          }
+        },
+        "required": [
+          "key",
+          "label",
+          "imported",
+          "imported_active",
+          "files",
+          "typed",
+          "typed_active",
+          "typed_rows",
+          "compulsory"
+        ],
+        "title": "ListPreview",
+        "type": "object"
+      },
       "LiveOut": {
         "properties": {
           "version": {
@@ -13857,6 +13917,20 @@
         "title": "ReleaseChangeOut",
         "type": "object"
       },
+      "ReleaseIn": {
+        "properties": {
+          "delete_lists": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Delete Lists",
+            "type": "array"
+          }
+        },
+        "title": "ReleaseIn",
+        "type": "object"
+      },
       "ReleaseOut": {
         "properties": {
           "checks_passed": {
@@ -13920,7 +13994,7 @@
         "type": "object"
       },
       "ReleasePreview": {
-        "description": "What Release removes, for the console's confirmation.",
+        "description": "What Release removes, and the data lists it keeps, for the console's confirmation.",
         "properties": {
           "cases": {
             "items": {
@@ -13945,6 +14019,13 @@
             "title": "List Rows",
             "type": "integer"
           },
+          "lists": {
+            "items": {
+              "$ref": "#/components/schemas/ListPreview"
+            },
+            "title": "Lists",
+            "type": "array"
+          },
           "notifications": {
             "title": "Notifications",
             "type": "integer"
@@ -13965,6 +14046,7 @@
           "imports",
           "notifications",
           "list_rows",
+          "lists",
           "schedule_runs",
           "date_rule_runs"
         ],
@@ -31454,7 +31536,7 @@
     },
     "/owner/clients/{client_id}/release": {
       "post": {
-        "description": "Release to client (issue 363): stage `releasing` at once, which takes the client out of the\nworker's loops, and the worker's `release` step queued after its provisioning steps. That\nstep purges the rehearsal from the engine, the vault and the bucket, then makes it live; a\nfailed one is retried like any step. Asked again while releasing, it changes nothing.\nA check that stops the published release refuses it (issue 539, 422 with code `checks`).",
+        "description": "Release to client (issue 363): stage `releasing` at once, which takes the client out of the\nworker's loops, and the worker's `release` step queued after its provisioning steps. That\nstep purges the rehearsal from the engine, the vault and the bucket, then makes it live; a\nfailed one is retried like any step. Asked again while releasing, it changes nothing: the\nlists to delete (issue 736) are those of the first ask, kept on the step for every retry, and\nasking for others is a 409. A list the client doesn't have is a 422.\nA check that stops the published release refuses it (issue 539, 422 with code `checks`).",
         "operationId": "release_client_owner_clients__client_id__release_post",
         "parameters": [
           {
@@ -31468,6 +31550,23 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ReleaseIn"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
         "responses": {
           "202": {
             "content": {
@@ -31735,7 +31834,7 @@
     },
     "/owner/clients/{client_id}/release/preview": {
       "get": {
-        "description": "What Release (issue 363) removes: the console's confirmation shows it.",
+        "description": "What Release (issue 363) removes, and the lists it keeps, for the console's confirmation.",
         "operationId": "release_preview_owner_clients__client_id__release_preview_get",
         "parameters": [
           {
