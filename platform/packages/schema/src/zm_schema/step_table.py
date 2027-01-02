@@ -5,7 +5,7 @@ for and what a no does is `zm_schema.session`'s, which reads the flow."""
 from collections.abc import Mapping
 from typing import Any
 
-from zm_schema.approvals import step_name
+from zm_schema.approvals import approver, step_name
 
 Doc = Mapping[str, Any]
 
@@ -99,10 +99,15 @@ def asks(doc: Doc, form: str | None) -> tuple[list[str], list[str]]:
 
 
 def _approver(doc: Doc, link: Mapping[str, Any]) -> str:
+    """Who decides, and not what the step is called in their inbox; its own name comes after."""
+    plain = {k: v for k, v in link.items() if k != "name"}
     try:
-        return step_name(doc, "", link).removeprefix(": ").removesuffix(" approval")
+        who_ = step_name(doc, "", plain).removeprefix(": ").replace(" approval", "", 1)
+        who_ = who_.removeprefix("approval by ").removeprefix("approval ")
     except (KeyError, StopIteration, TypeError):
-        return "someone"
+        who_ = "someone"
+    who_ += " or above" if approver(link).get("or_above") else ""
+    return f"{who_} (called '{link['name']}')" if link.get("name") else who_
 
 
 def approvers_ask(doc: Doc, approval: Any) -> list[str]:
