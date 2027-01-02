@@ -1192,6 +1192,7 @@ test("the assistant drafts requests from a description and the admin sends each 
   const drafts = [
     { payload: STATE_AND_DISTRICT, note: "For the GST registration" },
     { payload: required, note: null },
+    { payload: { kind: "other", title: "A page for finance", text: "What is due this month, by store" }, note: null },
   ];
   const seen = changesApi({
     "POST /app/admin/change-requests/draft": () => json({ drafts, reply: "Two requests." }),
@@ -1207,6 +1208,7 @@ test("the assistant drafts requests from a description and the admin sends each 
   expect(drafted.getByText("Site: add State (text), District (text)")).toBeDefined();
   expect(drafted.getByText("For the GST registration")).toBeDefined();
   expect(drafted.getByText("Make City required")).toBeDefined();
+  expect(drafted.getByText("What is due this month, by store")).toBeDefined(); // all that Send would send
   expect(seen.filter((r) => r.method === "POST")).toHaveLength(1); // nothing is sent until the admin says so
 
   await user.click(drafted.getByRole("button", { name: "Send: Make City required" }));

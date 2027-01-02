@@ -325,6 +325,11 @@ function Assistant({ targets, onSent }: { targets: Targets; onSent: () => void }
                   <Group justify="space-between" wrap="nowrap">
                     <Stack gap={2}>
                       <Text size="sm">{line}</Text>
+                      {d.draft.payload.kind === "other" && (
+                        <Text size="sm" style={{ whiteSpace: "pre-wrap" }}>
+                          {d.draft.payload.text}
+                        </Text>
+                      )}
                       {d.draft.note && (
                         <Text size="xs" c="dimmed">
                           {d.draft.note}

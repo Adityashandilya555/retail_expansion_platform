@@ -129,14 +129,15 @@ async def send_message(
         if status in OVER:
             raise Conflict("This request is closed: send a new one")
         await _add(conn, change_request_id, "client", uid, name, body.body, False)
-        if status == "waiting":
-            await conn.execute(
-                text(
-                    "update platform.change_requests set status = 'submitted', updated_at = now()"
-                    " where id = :r"
-                ),
-                {"r": change_request_id},
-            )
+        # whatever they say brings it to the top of our queue
+        await conn.execute(
+            text(
+                "update platform.change_requests set updated_at = now(), status = case"
+                " when status::text = 'waiting' then 'submitted'::platform.change_request_status"
+                " else status end where id = :r"
+            ),
+            {"r": change_request_id},
+        )
         return await _messages(conn, change_request_id)
 
 

@@ -724,8 +724,8 @@ async def list_reviews(
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> list[ReviewOut]:
-    """Every client's requests, newest first, filtered by status and client; fewer than `limit`
-    is the end."""
+    """Every client's requests, the last one something happened to first, filtered by status and
+    client; fewer than `limit` is the end."""
     where = ["true"]
     if status is not None:
         where.append("r.status = cast(:status as platform.change_request_status)")
@@ -735,7 +735,7 @@ async def list_reviews(
         rows = await conn.execute(
             text(
                 f"select {_LISTED} {_FROM} where {' and '.join(where)}"
-                " order by r.created_at desc, r.id desc limit :limit offset :offset"
+                " order by r.updated_at desc, r.id desc limit :limit offset :offset"
             ),
             {"status": status, "client": client_id, "limit": limit, "offset": offset},
         )

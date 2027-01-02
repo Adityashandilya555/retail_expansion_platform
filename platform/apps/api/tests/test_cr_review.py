@@ -498,6 +498,14 @@ def test_a_question_waits_for_the_client_and_the_answer_puts_it_back(world: Worl
         ("client", "Admin", "And only for the North"),
     ]
     assert detail_of(world, cr)["status"] == "submitted"
+    newer = world.request(CITY_REQUIRED)
+    say(world, cr, "Did you see it?")
+    queue = world.http.get(
+        "/owner/change-requests",
+        params={"client_id": str(world.client_id)},
+        headers=world.as_owner(),
+    ).json()
+    assert [r["id"] for r in queue] == [cr, newer]  # an answer brings it to the top
 
 
 @pytest.mark.integration

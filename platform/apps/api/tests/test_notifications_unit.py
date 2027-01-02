@@ -170,6 +170,10 @@ class Db:
                 if n["user"] == p["u"] and (p["ids"] is None or n["id"] in p["ids"]):
                     n["read"] = True
             return SimpleNamespace()
+        if "update app.request_notices" in sql:  # issue 699: none
+            return SimpleNamespace()
+        if "from app.request_notices" in sql:
+            return SimpleNamespace(mappings=lambda: iter(()))
         raise AssertionError(sql)
 
 
