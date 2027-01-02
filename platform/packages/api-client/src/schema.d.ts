@@ -13100,8 +13100,8 @@ export interface components {
             id: number;
             /**
              * Value
-             * @description Only of a field this form fills (what the page shows is in `show` and `given`): people by
-             *     name.
+             * @description Only of one that is in neither `show` nor `given`: a field this form fills, or what a locked
+             *     one takes its value from. People by name.
              */
             value?: unknown;
         };

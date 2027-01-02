@@ -232,8 +232,8 @@ class WatchedOut(_Model):
     at: datetime
     by_name: str | None
     value: Any = None
-    """Only of a field this form fills (what the page shows is in `show` and `given`): people by
-    name."""
+    """Only of one that is in neither `show` nor `given`: a field this form fills, or what a locked
+    one takes its value from. People by name."""
 
 
 class DelegationOut(_Model):
@@ -452,9 +452,9 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
         else tasks.hidden_fields(view.release.workflow, view.me.levels)
     )
     unsure = hidden | tasks.each_filled(view.release.workflow, view.form_key)
-    fields, whose = tasks.shown_fields(view, hidden)
+    page = tasks.on_page(view, hidden)
+    fields, reads = page.shows, page.reads
     defs = view.release.workflow.get("fields", {})
-    reads = tasks.read_elsewhere(view.form) - unsure
     guarded = tasks.guarded_fields(view) if made_up is None and editable else []
     rows: dict[str, Any] = {}
     show = made_up or {}
@@ -462,19 +462,25 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
     if made_up is None:
         # read first, and all at once: what the page shows is from one moment, and whatever is saved
         # from here on is newer
-        asked = sorted({*fields, *reads, *guarded})
+        asked = sorted({*fields, *page.judged, *guarded})
         rows, values = await tasks.newest_named(ctx, view.case.id, asked, defs)
         show = {k: v for k, v in values.items() if k in fields}
         show |= await tasks.table_people(ctx, view, fields)
         fills = {*guarded} - view.hidden
+        drawn = show.keys() | reads
         watched = {
             k: WatchedOut(
-                id=r.id, at=r.at, by_name=r.by_name, value=values[k] if k in fills else None
+                id=r.id,
+                at=r.at,
+                by_name=r.by_name,
+                value=values[k] if k in fills or k not in drawn else None,
             )
             if (r := rows.get(k)) is not None
             else None
-            for k in sorted(({*fields} - whose.keys()) | reads | fills)
+            for k in sorted({*page.judged} | fills)
         }
+        if view.entries is not None:
+            watched[tasks.UNNAMED] = WatchedOut(id=view.entries, at=view.item.created, by_name=None)
     seeds = {
         k: p["x-zm-seed-from"]
         for k, p in view.form["schema"].get("properties", {}).items()
@@ -567,6 +573,7 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
             for c in await uniques.clashes_for(ctx, uid, view.unique, view.case.id)
         ]
     kept_from = view.read_only_reason is not None and not saving and paused is None
+    drawable = list(dict.fromkeys([*fields, *page.judged]))  # a change of any is told by its name
     return TaskDetail(
         task=_task(view.item),
         case=CaseOut(**view.case.__dict__),
@@ -579,9 +586,9 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
         is not None,
         form=FormOut(**(uniques.marked(form, view.unique) if editable else form)),
         show=show,
-        show_labels=tasks.field_labels(view.release.workflow, fields),
-        show_types=tasks.field_types(view.release.workflow, fields),
-        show_units=tasks.field_units(view.release.workflow, fields),
+        show_labels=tasks.field_labels(view.release.workflow, drawable),
+        show_types=tasks.field_types(view.release.workflow, drawable),
+        show_units=tasks.field_units(view.release.workflow, drawable),
         prefill=prefill,
         given=given | {k: v for k, v in limits.items() if k not in hidden},
         approval=approval,

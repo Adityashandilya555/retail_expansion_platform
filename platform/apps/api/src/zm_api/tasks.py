@@ -2192,6 +2192,8 @@ class TaskView:
     own_work: bool = False
     """Issue 503: an approval of their own work, theirs to decide with a reason (the form asks for
     it) because nobody else can."""
+    entries: int | None = None
+    """Issue 844: of a missing approval, a number that is another once it is asked for others."""
 
 
 def offered_to(links: Iterable[Mapping[str, Any]]) -> frozenset[tuple[str | None, str | None]]:
@@ -2705,24 +2707,41 @@ async def newest_named(
         return rows, named(defs, values, await names_of(conn, person_ids(defs, values)))
 
 
-def shown_fields(view: "TaskView", hidden: Collection[str]) -> tuple[list[str], dict[str, str]]:
-    """The fields the task shows this user read-only, and which of them are a person's groups
-    (`groups_shown`)."""
+@dataclass(frozen=True)
+class OnPage:
+    """What a task's page holds of the case that its user doesn't fill, never of a field hidden from
+    them: one list for opening it, for checking what is sent and for telling that it changed."""
+
+    shows: list[str]
+    """Shown read-only, with each `person_var` of a rule table's people."""
+    whose: dict[str, str]
+    """Of those, the ones that are a person's groups → the field that names the person."""
+    reads: set[str]
+    """An earlier step's, which the form's formulas and limits read."""
+    starts: set[str]
+    """What the form's locked fields take their value from (issue 475)."""
+    judged: list[str]
+    """All of it, as the fields whose change is one of the page."""
+
+
+def on_page(view: "TaskView", hidden: Collection[str] | None = None) -> OnPage:
+    """`hidden`: instead of the view's."""
     # issue 218: inside a for-each the case's latest value of a field the block fills may be
     # another item's; a release compiled before the compiler left those off still lists them
-    unsure = {*hidden, *each_filled(view.release.workflow, view.form_key)}
-    shows = view.form["schema"].get("x-zm-show", [])
-    whose = groups_shown(view.release.workflow, shows)  # a person's groups go with the field
-    return [f for f in shows if whose.get(f, f) not in unsure], whose
-
-
-def judged_fields(view: "TaskView") -> list[str]:
-    """What someone deciding the step goes by and doesn't fill: the case's values it shows, and
-    those its formulas and limits read."""
-    shows, whose = shown_fields(view, view.hidden)
-    unsure = view.hidden | each_filled(view.release.workflow, view.form_key)
+    unsure = {
+        *(view.hidden if hidden is None else hidden),
+        *each_filled(view.release.workflow, view.form_key),
+    }
+    props = view.form["schema"].get("properties", {})
+    listed = view.form["schema"].get("x-zm-show", [])
+    groups = groups_shown(view.release.workflow, listed)  # a person's groups go with the field
+    shows = [f for f in listed if groups.get(f, f) not in unsure]
+    whose = {f: groups[f] for f in shows if f in groups}
     reads = read_elsewhere(view.form) - unsure
-    return sorted(({*shows} - whose.keys() | reads) - view.form["schema"]["properties"].keys())
+    locked = (p.get("x-zm-default-from") or {} for p in props.values())
+    starts = {x["field"] for x in locked if x.get("edit") == "locked"} - unsure
+    judged = ({whose.get(f, f) for f in shows} | reads) - props.keys() | starts
+    return OnPage(shows, whose, reads, starts, sorted(judged))
 
 
 OUTDATED = "changed since you opened this step. Sync, look at it again, then decide"
@@ -2740,7 +2759,9 @@ async def refuse_if_outdated(
     value saved again is no change."""
     if not approvals.decides(view.release.workflow, view.task["taskDefinitionKey"]):
         return
-    if not (fields := judged_fields(view)):
+    if view.entries is not None and watched.get(UNNAMED) != view.entries:
+        raise Conflict(f"What you are asked to approve {OUTDATED}", code=OUTDATED_CODE)
+    if not (fields := on_page(view).judged):
         return
     await hold_unarchived(conn, view.case.id)
     rows = await newest(conn, view.case.id, fields)
@@ -3011,7 +3032,7 @@ def _same_request(prior: Submission, user_id: UUID, task_id: str) -> Submission:
     if prior.submitted_by != user_id or prior.operaton_task_id != task_id:
         raise Conflict("This Idempotency-Key was used for another submission")
     if prior.status == "failed":
-        raise Conflict("This wasn't accepted, and the step is still open. Submit it again")
+        raise Conflict("This wasn't accepted. Open the step again to see where it stands")
     return prior
 
 
@@ -3734,7 +3755,7 @@ async def check(
     values = {k: v for k, v in values.items() if k not in unasked}
     merged = without_computed(view.release.forms[key], values)
     unsure = view.hidden | each_filled(view.release.workflow, view.form_key)
-    reads = read_elsewhere(view.form) - unsure
+    reads = on_page(view).reads
     starts = starts_from(view.form) if only is None else set()
     found: dict[str, Any] = {}
     if reads or starts:

@@ -523,7 +523,7 @@ def test_a_for_each_approval_never_shows_another_items_answer(
     assert asked == [["site_name"]]
     assert detail["show"] == {"site_name": 1}
     assert detail["watched"].keys() == {"site_name"}
-    assert tasks.judged_fields(view) == ["site_name"]  # nor does it stop the decision
+    assert tasks.on_page(view).judged == ["site_name"]  # nor does it stop the decision
 
 
 async def _nothing_unsaved(*_: Any) -> bool:

@@ -18920,7 +18920,7 @@
             "type": "integer"
           },
           "value": {
-            "description": "Only of a field this form fills (what the page shows is in `show` and `given`): people by\nname.",
+            "description": "Only of one that is in neither `show` nor `given`: a field this form fills, or what a locked\none takes its value from. People by name.",
             "title": "Value"
           }
         },

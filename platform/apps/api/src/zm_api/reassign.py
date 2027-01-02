@@ -94,7 +94,9 @@ class Busy(Conflict):
     """Someone else held the case's lock for all of `LOCK_WAIT`: nothing was changed."""
 
     def __init__(self) -> None:
-        super().__init__("Someone else is changing this case right now. Try again in a moment")
+        super().__init__(
+            "Someone else is changing this case right now. Try again in a moment", code="case_busy"
+        )
 
 
 def assigned_from(flow: Mapping[str, Any], task_def_key: str) -> str | None:

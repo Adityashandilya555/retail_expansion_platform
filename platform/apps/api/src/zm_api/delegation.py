@@ -395,9 +395,11 @@ async def submit_as_delegate(
     reaches `case_values` or the engine's variables. `key`: the request's Idempotency-Key, which
     tells an answer sent again because the first reply was lost."""
     async with ctx.db.connect() as conn:  # the DB first: a replay must not need the engine's task
+        if await _answered(conn, task_id, user_id, key):  # before a later question to them
+            return Resolved(task_id)
         waiting = await pending(conn, task_id)
         if waiting is None or waiting.delegate != user_id:
-            return Resolved(task_id) if await _answered(conn, task_id, user_id, key) else None
+            return None
     view = await tasks.open_task(ctx, user_id, task_id)
     if view.task.get("assignee") != str(user_id):
         return None
@@ -437,10 +439,10 @@ async def submit_as_delegate(
     # `resolve` gives the step to its owner whoever has it by then, so not once it was handed on
     async with reassign.moving(ctx, waiting.case_id) as held:
         db = handovers.on(ctx, held).db
+        async with db.connect() as conn:  # sent twice at once: the other had the lock first
+            if await _answered(conn, task_id, user_id, key):
+                return Resolved(task_id)
         if not await _open(db, task_id, waiting.id):
-            async with db.connect() as conn:  # sent twice at once: the other had the lock first
-                if await _answered(conn, task_id, user_id, key):
-                    return Resolved(task_id)
             raise handovers.HandedOn(handovers.CHANGED)
         await handovers.refuse_if_moved(ctx, view.task)  # a deadline doesn't wait for the lock
         try:
@@ -477,12 +479,12 @@ async def _answered(conn: AsyncConnection, task_id: str, user_id: UUID, key: str
         return False
     found = await conn.execute(
         text(
-            "select exists (select 1 from app.task_delegations where operaton_task_id = :t"
-            " and delegate = :me and answer_key = :key and resolved_at is not null)"
+            "select 1 from app.task_delegations where operaton_task_id = :t"
+            " and delegate = :me and answer_key = :key and resolved_at is not null"
         ),
         {"t": task_id, "me": user_id, "key": key},
     )
-    return bool(found.scalar_one())
+    return found.first() is not None
 
 
 async def _open(db: Any, task_id: str, delegation_id: int) -> bool:

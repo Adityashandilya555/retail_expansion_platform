@@ -209,6 +209,22 @@ def test_a_colleagues_answer_repeated_after_a_lost_reply(world: World) -> None:
     assert send(world, "dia", step, values={"area": 640}).status_code != 200
 
 
+def test_a_colleagues_answer_repeated_once_they_were_asked_again(world: World) -> None:
+    """The late repeat is the first answer's: it may not answer the second question."""
+    code = world.start()
+    step = world.step("asha", code)
+    path = f"/app/tasks/{step['task']['id']}"
+    assert world.http.post(f"{path}/claim", headers=world.auth("asha")).status_code == 200
+    ask = {"url": f"{path}/delegate", "json": {"to": world.ids["dia"]}}
+    assert world.http.post(**ask, headers=world.auth("asha")).status_code == 200
+    key = str(uuid.uuid4())
+    assert send(world, "dia", step, key, values={"area": 640}).status_code == 200
+    assert world.http.post(**ask, headers=world.auth("asha")).status_code == 200
+    again = send(world, "dia", step, key, values={"area": 640})
+    assert (again.status_code, again.json()["status"]) == (200, "resolved"), again.text
+    assert world.get("dia", path)["delegation"]["resolved_at"] is None  # still asked
+
+
 def test_a_save_that_lands_after_the_step_changed_hands(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
