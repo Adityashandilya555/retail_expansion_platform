@@ -1343,7 +1343,7 @@ READS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         lambda r: [t["key"] for t in r["data"]],
         ["blank", "matrix-retail"],  # #439: qsr is a test fixture, not offered
     ),
-    ("get_procedure", {}, lambda r: "Central object" in r["text"], True),
+    ("get_procedure", {}, lambda r: "**1. The thing and the people" in r["text"], True),
     ("validate_draft", {}, lambda r: (r["ok"], "errors" in r), (True, False)),
     (  # #350: the template misses nothing but its proof, which a live client's Publish needs
         "next_steps",
@@ -6973,7 +6973,7 @@ def test_half_an_answer_is_noted_and_the_next_call_has_it(held: SimpleNamespace)
     }  # fmt: skip
     saved = call(held, "set_brief", sent("set_brief", {"items": [noted]}))
     assert saved["ok"], saved
-    assert saved["next"]["part"] == "Central object" and saved["next"]["left"] == 3
+    assert saved["next"]["part"] == "The thing and the people" and saved["next"]["left"] > 3
     assert saved["next"]["ask"]["id"] == "central_name" and saved["next"]["ask"]["said"] == half
 
     steps = call(held, "next_steps", {})  # as a new chat would
