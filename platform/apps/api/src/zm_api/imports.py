@@ -1250,7 +1250,7 @@ async def start_imported(
     import_id: UUID,
 ) -> str:
     """Start the row's case at its stage, record it; its new code. On one connection, as
-    `tasks.start_case`: the batch's own (`_holding`), else one it takes."""
+    `tasks.start_case`: the batch's own (`holding`), else one it takes."""
 
     async def attempt() -> str:
         async with locks.holding(ctx) as held:
