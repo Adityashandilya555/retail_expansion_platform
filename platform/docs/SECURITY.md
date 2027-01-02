@@ -183,7 +183,7 @@ For a database that has to go back to an earlier moment, or a project that is go
 4. If it says **ATTENTION**, don't resume: the engine's tables and ours are of two moments. Use another restore point or dump.
 5. **Look at what the restored moment doesn't know:**
    - people who left or changed roles since: take their access away again;
-   - cases deleted for good since: delete them again. The list is `deleted-cases/<id>` in the bucket, closed like a dump;
+   - cases deleted for good since: delete them again. `open-copy <slug> --deleted-cases` with the last day before the restore lists them;
    - what people did since then is lost. Tell the client from which moment they go on.
 6. **Resume** in the console. Then, above the clients, allow the cleanup once nothing is missing.
 7. **Connector calls** that were open at that moment stand as stopped steps. For each, look in the other system whether it arrived, then try it again or settle it.
