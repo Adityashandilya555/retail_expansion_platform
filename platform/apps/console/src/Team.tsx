@@ -6,6 +6,7 @@ import type { components } from "@zm/api-client";
 import { AuthCard, DataTable, InviteLink, notifyError, notifyInfo, PageHeader, StatusPill, type StatusTone, timeText } from "@zm/ui";
 import { useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router";
+import { GiveCode, useCodeAgain, type Step } from "./SecondStep";
 import { api, changePassword, must, takeLink } from "./session";
 
 type Owner = components["schemas"]["TeamOut"];
@@ -21,8 +22,10 @@ export function TeamPage() {
   const [link, setLink] = useState<{ who: string; url: string; expires_at: string } | null>(null);
   const [off, setOff] = useState<Owner | null>(null); // asked about before it is switched off
   const [busy, setBusy] = useState(false);
+  const code = useCodeAgain();
 
   async function act(what: () => Promise<unknown>, said?: [string, string]) {
+    if (busy) return false; // one at a time
     setBusy(true);
     try {
       await what();
@@ -45,7 +48,7 @@ export function TeamPage() {
   async function invite(e: FormEvent) {
     e.preventDefault();
     await act(async () => {
-      const made = await must(api.POST("/owner/team", { body: { email: email.trim(), name: name.trim() } }));
+      const made = await must(code.run((header) => api.POST("/owner/team", { params: { header }, body: { email: email.trim(), name: name.trim() } })));
       setLink({ who: name.trim(), ...made });
       setInviting(false);
       setEmail("");
@@ -80,15 +83,16 @@ export function TeamPage() {
           },
           { key: "status", header: "Account", render: (o) => <StatusPill tone={STATUS[o.status][0]}>{STATUS[o.status][1]}</StatusPill> },
           { key: "last_sign_in_at", header: "Last sign-in", render: (o) => (o.last_sign_in_at ? timeText(o.last_sign_in_at) : "—") },
+          { key: "second_step", header: "Second step", render: (o) => (o.second_step ? "On" : "At their next sign-in") },
           { key: "sessions", header: "Signed-in browsers" },
           { key: "assistants", header: "Assistants" },
           {
             key: "id",
             header: "Change",
             render: (o) => (
-              <Menu position="bottom-end" withinPortal>
+              <Menu position="bottom-end" withinPortal hideDetached={false}>
                 <Menu.Target>
-                  <Button size="compact-sm" variant="default" disabled={busy} aria-label={`Change ${o.name}'s account`}>
+                  <Button size="compact-sm" variant="default" aria-label={`Change ${o.name}'s account`}>
                     Change
                   </Button>
                 </Menu.Target>
@@ -98,12 +102,24 @@ export function TeamPage() {
                   ) : (
                     <>
                       {!o.you && (
-                        <Menu.Item onClick={() => void act(async () => setLink({ who: o.name, ...(await must(api.POST("/owner/team/{owner_id}/link", of(o)))) }))}>
+                        <Menu.Item onClick={() => void act(async () => setLink({ who: o.name, ...(await must(code.run((header) => api.POST("/owner/team/{owner_id}/link", { params: { ...of(o).params, header } })))) }))}>
                           {o.status === "invited" ? "New invite link" : "Link to set a new password"}
                         </Menu.Item>
                       )}
                       {o.status === "active" && (
                         <Menu.Item onClick={() => void act(() => done(api.POST("/owner/team/{owner_id}/sign-out", of(o))), [`${o.name} is signed out everywhere`, "Their assistants go on."])}>Sign out everywhere</Menu.Item>
+                      )}
+                      {o.second_step && !o.you && (
+                        <Menu.Item
+                          onClick={() =>
+                            void act(
+                              () => done(code.run((header) => api.POST("/owner/team/{owner_id}/second-step/off", { params: { ...of(o).params, header } }))),
+                              ["Their second step is off", `${o.name} sets up a new one at their next sign-in.`],
+                            )
+                          }
+                        >
+                          Lost their phone
+                        </Menu.Item>
                       )}
                       <Menu.Item onClick={() => setOff(o)}>Switch off</Menu.Item>
                     </>
@@ -114,6 +130,7 @@ export function TeamPage() {
           },
         ]}
       />
+      {code.dialog}
       <Modal opened={inviting} onClose={() => setInviting(false)} title="Invite a colleague">
         <form onSubmit={invite}>
           <Stack>
@@ -246,6 +263,21 @@ export function Welcome() {
   });
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
+  const [step, setStep] = useState<Step | null>(null);
+  const go = () => {
+    queries.clear();
+    navigate("/");
+  };
+  if (step) {
+    return (
+      <AuthCard title={step.step === "setup" ? "Set up your second step" : "Your code"} description="Your password is set.">
+        <GiveCode step={step} onIn={go} />
+        <Anchor component={Link} to="/login" size="sm" mt="md" display="block">
+          Start again with your new password
+        </Anchor>
+      </AuthCard>
+    );
+  }
   return (
     <AuthCard title="Set your password" description="You'll sign in with your work email and this password.">
       {token ? (
@@ -253,11 +285,11 @@ export function Welcome() {
           onSubmit={async (e) => {
             e.preventDefault();
             setBusy(true);
-            const error = await takeLink(token, password);
+            const entered = await takeLink(token, password);
             setBusy(false);
-            if (error) return notifyError(error);
-            queries.clear();
-            navigate("/");
+            if (entered === null) return go();
+            if ("error" in entered) return notifyError(entered.error);
+            setStep(entered.step);
           }}
         >
           <Stack>

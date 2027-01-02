@@ -272,6 +272,29 @@ def reseal(conn: psycopg.Connection) -> list[str]:
     return failed
 
 
+def reseal_owners(conn: psycopg.Connection) -> list[str]:
+    """Every owner's authenticator secret (issue 727), moved the same way: left under the old key,
+    it would lock them out the day that key is removed. Those that open with neither key, by their
+    id: a colleague takes their second step off, and they set up a new one."""
+    failed: list[str] = []
+    with conn.transaction():
+        rows = conn.execute(
+            "select id, step_secret from platform.owners where step_secret is not null for update"
+        ).fetchall()
+        for owner, box in rows:
+            try:
+                fresh = sealed.rotate(bytes(box))
+            except InvalidToken:
+                log.error("an owner's second step opens with neither key (%s)", owner)
+                failed.append(f"owner {owner}")
+                continue
+            conn.execute(
+                "update platform.owners set step_secret = %s where id = %s", (fresh, owner)
+            )
+    log.info("resealed the second step of %d of %d owner(s)", len(rows) - len(failed), len(rows))
+    return failed
+
+
 def reseal_events(
     clients: list[tuple[str, bytes | None]], connect: Callable[[str], Any] | None = None
 ) -> list[str]:
@@ -358,7 +381,7 @@ def cli(command: str, argv: list[str]) -> None:
         parser.parse_args(argv)
         _need(parser, "PLATFORM_DATABASE_URL", "SECRETS_ENCRYPTION_KEY")
         with psycopg.connect(libpq(os.environ["PLATFORM_DATABASE_URL"]), autocommit=True) as conn:
-            failed = reseal(conn)
+            failed = reseal(conn) + reseal_owners(conn)
         failed += reseal_events(ready_clients(os.environ["PLATFORM_DATABASE_URL"]))
     if failed:
         sys.exit(1)

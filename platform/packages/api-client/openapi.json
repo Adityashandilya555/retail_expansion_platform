@@ -189,6 +189,22 @@
         "title": "AddSelectOption",
         "type": "object"
       },
+      "AgainIn": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "maxLength": 40,
+            "minLength": 6,
+            "title": "Code",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code"
+        ],
+        "title": "AgainIn",
+        "type": "object"
+      },
       "AgreeIn": {
         "properties": {
           "code": {
@@ -4084,6 +4100,29 @@
           "linked"
         ],
         "title": "ClosePreviewOut",
+        "type": "object"
+      },
+      "CodeIn": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "maxLength": 40,
+            "minLength": 6,
+            "title": "Code",
+            "type": "string"
+          },
+          "ticket": {
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Ticket",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ticket",
+          "code"
+        ],
+        "title": "CodeIn",
         "type": "object"
       },
       "ColumnOut": {
@@ -13915,6 +13954,22 @@
         "title": "RecheckOut",
         "type": "object"
       },
+      "RecoveryOut": {
+        "properties": {
+          "recovery_codes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Recovery Codes",
+            "type": "array"
+          }
+        },
+        "required": [
+          "recovery_codes"
+        ],
+        "title": "RecoveryOut",
+        "type": "object"
+      },
       "Refused": {
         "properties": {
           "category": {
@@ -15789,6 +15844,88 @@
         "title": "SheetIn",
         "type": "object"
       },
+      "SignInStep": {
+        "description": "What the right password answers: the code is asked for next.",
+        "properties": {
+          "link": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The same as an `otpauth:` link, which an authenticator on this device opens.",
+            "title": "Link"
+          },
+          "secret": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For `setup`: what the authenticator app is given, to type in.",
+            "title": "Secret"
+          },
+          "step": {
+            "description": "`setup`: there is no second step yet, so it is set up first.",
+            "enum": [
+              "code",
+              "setup"
+            ],
+            "title": "Step",
+            "type": "string"
+          },
+          "ticket": {
+            "title": "Ticket",
+            "type": "string"
+          }
+        },
+        "required": [
+          "step",
+          "ticket"
+        ],
+        "title": "SignInStep",
+        "type": "object"
+      },
+      "SignedIn": {
+        "properties": {
+          "access_token": {
+            "title": "Access Token",
+            "type": "string"
+          },
+          "expires_in": {
+            "title": "Expires In",
+            "type": "integer"
+          },
+          "recovery_codes": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Recovery Codes",
+            "type": "array"
+          },
+          "token_type": {
+            "const": "bearer",
+            "default": "bearer",
+            "title": "Token Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "access_token",
+          "token_type",
+          "expires_in",
+          "recovery_codes"
+        ],
+        "title": "SignedIn",
+        "type": "object"
+      },
       "SignedUrl": {
         "properties": {
           "expires_at": {
@@ -16600,6 +16737,24 @@
           "sites"
         ],
         "title": "StepSitesOut",
+        "type": "object"
+      },
+      "StepState": {
+        "properties": {
+          "on": {
+            "title": "On",
+            "type": "boolean"
+          },
+          "recovery_codes": {
+            "title": "Recovery Codes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "on",
+          "recovery_codes"
+        ],
+        "title": "StepState",
         "type": "object"
       },
       "SubmitIn": {
@@ -17472,6 +17627,11 @@
             "title": "Name",
             "type": "string"
           },
+          "second_step": {
+            "description": "Their sign-in asks for a code: false until they set it up, at their next sign-in.",
+            "title": "Second Step",
+            "type": "boolean"
+          },
           "sessions": {
             "description": "Browsers that are signed in.",
             "title": "Sessions",
@@ -17499,6 +17659,7 @@
           "last_sign_in_at",
           "sessions",
           "assistants",
+          "second_step",
           "you"
         ],
         "title": "TeamOut",
@@ -27187,6 +27348,48 @@
         ]
       }
     },
+    "/owner/auth/code": {
+      "post": {
+        "description": "The second step: the code for the ticket the password answered. After a setup the answer has\nthe recovery codes, once.",
+        "operationId": "give_code_owner_auth_code_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CodeIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignedIn"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Give Code",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
     "/owner/auth/forgot": {
       "post": {
         "description": "Mails a link to the address if an active owner has it. The answer never says whether one\ndoes, and the looking up comes after it.",
@@ -27229,7 +27432,7 @@
     },
     "/owner/auth/link": {
       "post": {
-        "description": "Sets a password by an invite or a password link, once, and signs in.",
+        "description": "Sets a password by an invite or a password link, once. The link stands for the password, and\nnot for the second step: that is asked for next.",
         "operationId": "take_link_owner_auth_link_post",
         "requestBody": {
           "content": {
@@ -27246,7 +27449,15 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/TokenOut"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/TokenOut"
+                    },
+                    {
+                      "$ref": "#/components/schemas/SignInStep"
+                    }
+                  ],
+                  "title": "Response Take Link Owner Auth Link Post"
                 }
               }
             },
@@ -27287,7 +27498,15 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/TokenOut"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/TokenOut"
+                    },
+                    {
+                      "$ref": "#/components/schemas/SignInStep"
+                    }
+                  ],
+                  "title": "Response Owner Login Owner Auth Login Post"
                 }
               }
             },
@@ -29558,6 +29777,23 @@
               "format": "uuid",
               "title": "Client Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Owner-Code",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 40,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Owner-Code"
             }
           }
         ],
@@ -31943,6 +32179,23 @@
               "title": "Client Id",
               "type": "string"
             }
+          },
+          {
+            "in": "header",
+            "name": "X-Owner-Code",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 40,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Owner-Code"
+            }
           }
         ],
         "responses": {
@@ -31984,6 +32237,23 @@
               "format": "uuid",
               "title": "Client Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Owner-Code",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 40,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Owner-Code"
             }
           }
         ],
@@ -32182,6 +32452,23 @@
               "format": "uuid",
               "title": "Client Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Owner-Code",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 40,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Owner-Code"
             }
           }
         ],
@@ -32709,6 +32996,119 @@
         ]
       }
     },
+    "/owner/me/recovery-codes": {
+      "post": {
+        "description": "Ten new ones in place of those left.",
+        "operationId": "new_recovery_codes_owner_me_recovery_codes_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgainIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecoveryOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "New Recovery Codes",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/me/second-step": {
+      "get": {
+        "operationId": "my_second_step_owner_me_second_step_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StepState"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "My Second Step",
+        "tags": [
+          "owner"
+        ]
+      },
+      "post": {
+        "description": "A new authenticator in place of the one they have, whose code (or a recovery code) is asked\nfor first. Nothing changes until `/owner/auth/code` gets the new one's code.",
+        "operationId": "another_phone_owner_me_second_step_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgainIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignInStep"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Another Phone",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
     "/owner/oauth/authorize": {
       "post": {
         "description": "The owner's answer: approving makes (or keeps) the grant and a code for it, single use\nfor CODE_TTL seconds.",
@@ -33088,6 +33488,25 @@
       "post": {
         "description": "A colleague's account, which opens once they set a password by the link. 409 for an address\nthat has one.",
         "operationId": "invite_owner_owner_team_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-Owner-Code",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 40,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Owner-Code"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -33139,6 +33558,23 @@
               "format": "uuid",
               "title": "Owner Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Owner-Code",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 40,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Owner-Code"
             }
           }
         ],
@@ -33239,6 +33675,60 @@
           }
         },
         "summary": "Switch On",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/team/{owner_id}/second-step/off": {
+      "post": {
+        "description": "For a colleague who lost their phone and their recovery codes: they set up a new one at\ntheir next sign-in, which their password still opens. They are told by mail who did it.",
+        "operationId": "clear_second_step_owner_team__owner_id__second_step_off_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "owner_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Owner Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Owner-Code",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 40,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Owner-Code"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Clear Second Step",
         "tags": [
           "owner"
         ]

@@ -46,8 +46,10 @@ def sent(rows: list[SimpleNamespace], status: int = 200) -> tuple[list[dict], Fa
 def test_each_mail_says_what_happened_and_what_to_do() -> None:
     link = row("password_link", sealed=secrets.seal({"token": "T0ken"}))
     mails, db, count = sent([link, row("password_changed", detail={"by": "Ben"}),
-                             row("sign_in_limit")])  # fmt: skip
-    assert count == {"sent": 3}
+                             row("sign_in_limit"), row("second_step_set"),
+                             row("second_step_off", detail={"by": "Ben"})])  # fmt: skip
+    assert count == {"sent": 5}
+    assert "asks for a code" in mails[3]["text"] and "Ben removed" in mails[4]["text"]
     assert "https://console.example.com/welcome#T0ken" in mails[0]["text"]
     assert "by a link Ben made for you" in mails[1]["text"]
     assert "a quarter of an hour" in mails[2]["text"]

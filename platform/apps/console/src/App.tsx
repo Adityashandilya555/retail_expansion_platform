@@ -10,6 +10,7 @@ import { ReviewPage, ReviewQueue } from "./ChangeRequests";
 import { ClientPage, ClientsList, NewClient } from "./Clients";
 import { api, currentOwner, must, signIn, signOut } from "./session";
 import { SignupLists, SignupPreview } from "./SignupPage";
+import { GiveCode, OwnSecondStep, type Step } from "./SecondStep";
 import { ForgotPassword, OwnPassword, TeamPage, Welcome } from "./Team";
 
 /** Where sign-in returns to: a path in the console only, never another site. */
@@ -21,17 +22,32 @@ function Login() {
   const [search] = useSearchParams();
   const queries = useQueryClient();
   const [pending, setPending] = useState(false);
+  const [step, setStep] = useState<Step | null>(null); // the right password: the code is next (issue 727)
+  const go = () => {
+    queries.clear(); // e.g. a "signed out" answer cached by an earlier visit
+    navigate(inside(search.get("next")));
+  };
+  if (step) {
+    return (
+      <AuthCard title={step.step === "setup" ? "Set up your second step" : "Your code"} description="For Z-Matrix platform owners.">
+        <GiveCode step={step} onIn={go} />
+        <Anchor component="button" type="button" size="sm" mt="md" onClick={() => setStep(null)}>
+          Start again
+        </Anchor>
+      </AuthCard>
+    );
+  }
   return (
     <AuthCard title="Owner console" description="For Z-Matrix platform owners.">
       <SignInForm
         pending={pending}
         onSubmit={async ({ email, password }) => {
           setPending(true);
-          const error = await signIn(email, password);
+          const entered = await signIn(email, password);
           setPending(false);
-          if (error) return notifyError(error);
-          queries.clear(); // e.g. a "signed out" answer cached by an earlier visit
-          navigate(inside(search.get("next")));
+          if (entered === null) return go();
+          if ("error" in entered) return notifyError(entered.error);
+          setStep(entered.step);
         }}
       />
       <Anchor component={Link} to="/forgot" size="sm" mt="md" display="block">
@@ -55,7 +71,7 @@ function SignedIn({ framed = true }: { framed?: boolean }) {
   const { pathname, search } = useLocation();
   const queries = useQueryClient();
   const owner = useQuery({ queryKey: ["owner"], queryFn: currentOwner });
-  const [changing, setChanging] = useState(false); // their own password (issue 727)
+  const [changing, setChanging] = useState<"password" | "step" | null>(null); // of their own account (issue 727)
   // requests nobody has opened yet: the same read as the queue filtered by "Submitted"
   const waiting = useQuery({
     queryKey: ["change-requests", "submitted", ""],
@@ -87,7 +103,8 @@ function SignedIn({ framed = true }: { framed?: boolean }) {
       user={{ name: owner.data.name, email: owner.data.email }}
       userMenu={
         <>
-          <Menu.Item onClick={() => setChanging(true)}>Change password</Menu.Item>
+          <Menu.Item onClick={() => setChanging("password")}>Change password</Menu.Item>
+          <Menu.Item onClick={() => setChanging("step")}>Second step</Menu.Item>
           <Menu.Item
             onClick={async () => {
               await signOut();
@@ -101,7 +118,8 @@ function SignedIn({ framed = true }: { framed?: boolean }) {
       }
     >
       <Outlet />
-      <OwnPassword opened={changing} onClose={() => setChanging(false)} />
+      <OwnPassword opened={changing === "password"} onClose={() => setChanging(null)} />
+      <OwnSecondStep opened={changing === "step"} onClose={() => setChanging(null)} />
     </AppFrame>
   );
 }

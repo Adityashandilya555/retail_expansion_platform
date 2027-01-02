@@ -439,6 +439,29 @@ def test_reseal_moves_every_row_to_the_current_key(monkeypatch, caplog) -> None:
     assert any(getattr(r, "client", None) == "lost" for r in caplog.records)
 
 
+def test_reseal_moves_the_owners_authenticators_too(monkeypatch) -> None:
+    """Issue 727: left under the old key, they would lock every owner out the day it is removed."""
+    previous = os.environ["SECRETS_ENCRYPTION_KEY"]
+    stranger = Fernet(Fernet.generate_key()).encrypt(b"{}")
+    boxes = {"o1": sealed.seal({"secret": "JBSWY3DPEHPK3PXP"}), "o2": stranger}
+
+    class Owners(FakeConn):
+        def execute(self, query: str, params: tuple = ()) -> Any:
+            assert self.in_transaction and "platform.owners" in query
+            if query.startswith("select"):
+                assert "for update" in query
+                return type("Rows", (), {"fetchall": lambda _: list(boxes.items())})()
+            boxes[params[1]] = params[0]
+            return None
+
+    monkeypatch.setenv("SECRETS_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    monkeypatch.setenv("SECRETS_ENCRYPTION_KEY_PREVIOUS", previous)
+    assert security.reseal_owners(Owners([])) == ["owner o2"]
+    monkeypatch.delenv("SECRETS_ENCRYPTION_KEY_PREVIOUS")
+    assert sealed.unseal(boxes["o1"]) == {"secret": "JBSWY3DPEHPK3PXP"}
+    assert boxes["o2"] == stranger
+
+
 def test_reseal_command_exits_1_while_a_row_doesnt_open(monkeypatch) -> None:
     monkeypatch.setenv("PLATFORM_DATABASE_URL", "postgresql://unused/postgres")
 
@@ -451,6 +474,7 @@ def test_reseal_command_exits_1_while_a_row_doesnt_open(monkeypatch) -> None:
 
     monkeypatch.setattr(security.psycopg, "connect", lambda *a, **k: Conn())
     monkeypatch.setattr(security, "reseal", lambda conn: ["lost"])
+    monkeypatch.setattr(security, "reseal_owners", lambda conn: [])
     monkeypatch.setattr(security, "ready_clients", lambda dsn: [])
     with pytest.raises(SystemExit) as exit:
         worker_main.main(["reseal"])

@@ -49,7 +49,7 @@ export default defineConfig({
       command: `uv run --no-build uvicorn zm_api.main:app --host 127.0.0.1 --port ${apiPort} --no-access-log`,
       cwd: "..",
       url: `http://127.0.0.1:${apiPort}/healthz`,
-      env: { CORS_ALLOWED_ORIGINS: `${web},${consoleUrl}`, CLIENT_APP_BASE_URL: web, API_BASE_URL: api },
+      env: { CORS_ALLOWED_ORIGINS: `${web},${consoleUrl}`, CLIENT_APP_BASE_URL: web, API_BASE_URL: api, OWNER_SECOND_STEP: "off" },
       reuseExistingServer: false,
       timeout: 120_000,
       stdout: "pipe",

@@ -36,6 +36,14 @@ def platform_database_url() -> str:
     return _required("PLATFORM_DATABASE_URL")
 
 
+def owner_second_step() -> bool:
+    """Whether owners sign in with a code too (issue 727). `OWNER_SECOND_STEP=off` leaves it out on
+    a laptop and in tests; on Railway, which sets its own variable, it can't be left out."""
+    return bool(os.environ.get("RAILWAY_ENVIRONMENT_ID")) or (
+        os.environ.get("OWNER_SECOND_STEP", "on").lower() != "off"
+    )
+
+
 def console_base_url() -> str | None:
     """`CONSOLE_BASE_URL`: the owner console, where `/mcp`'s preview_link points (#179); None while
     it isn't set (no localhost default: that would be a wrong link in a deployed environment)."""

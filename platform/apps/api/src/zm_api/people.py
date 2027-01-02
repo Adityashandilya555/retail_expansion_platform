@@ -32,7 +32,7 @@ from pydantic import BaseModel, ConfigDict, StringConstraints
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import approvals, delegation, org_moves, outbox, releases, secrets
+from zm_api import approvals, delegation, org_moves, outbox, releases, second_step, secrets
 from zm_api.auth import Membership, _sha, hash_password
 from zm_api.context import (
     ClientContext,
@@ -562,7 +562,7 @@ class RehearsalPasswordOut(BaseModel):
     """Null until the owner sets one."""
 
 
-@owner_routes.get("/clients/{client_id}/rehearsal/password")
+@owner_routes.get("/clients/{client_id}/rehearsal/password", dependencies=[second_step.Confirmed])
 async def get_rehearsal_password(
     client_id: UUID, request: Request, response: Response
 ) -> RehearsalPasswordOut:
@@ -578,7 +578,7 @@ async def get_rehearsal_password(
     return RehearsalPasswordOut(password=box.get(TEST_PASSWORD))
 
 
-@owner_routes.post("/clients/{client_id}/rehearsal/password")
+@owner_routes.post("/clients/{client_id}/rehearsal/password", dependencies=[second_step.Confirmed])
 async def new_rehearsal_password(
     client_id: UUID, request: Request, response: Response
 ) -> RehearsalPasswordOut:

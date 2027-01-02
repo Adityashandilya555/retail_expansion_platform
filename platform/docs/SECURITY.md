@@ -34,6 +34,8 @@ Each client's vault also seals each **webhook secret** (`app.event_secrets`, iss
 
 It also seals each **connection** (`app.connections`, #245): the URL and secret an `http_post` step sends with, named by the workflow and set only in the owner console. `reseal` moves them with the webhook secrets. One that no longer opens shows as "Not set up", and its steps wait under Needs attention until the owner sets it again. An owner's **Test** (#533) sends a signed `HEAD` with no body through the same guard as the steps (`zm_api.outbound`: public addresses only, no redirects); only the time and the status in our own words are kept, never the answer, the address or the secret. To rotate one, use **Replace** in the console, then change the secret on the other side: a request sent in between is refused and can be retried.
 
+The registry also seals each owner's **authenticator secret** (`platform.owners.step_secret`, #727): `reseal` moves it with the clients' secrets. One that neither key opens is named by the owner's id, and the command exits 1: a colleague takes their second step off on Our team, and they set up a new one. A mail's link token (`platform.owner_mail.sealed`) lives an hour and isn't moved.
+
 Each client's vault also seals each **unsent invite token** (`app.invites.sealed`) until the worker emails it. `reseal` doesn't touch them: one sealed under a key that is gone is counted `unsent`, and the person is invited again.
 
 ### Vercel and GitHub
@@ -122,6 +124,7 @@ Provisioning turns each client project's Data API off and probes it once (`data_
 |---|---|---|
 | Sign-ins and accepted invites from one address | 60 a minute | 429 until the minute has passed |
 | Sign-ins to one account, client user or owner, right or wrong | 10 in 15 minutes | 429 until the oldest is 15 minutes old; an owner gets one mail about it (#727) |
+| Codes of one owner's second step, wherever asked for (#727) | 10 in 15 minutes | 429 until the oldest is 15 minutes old |
 | Password mails to one owner | 3 an hour | the same answer, and no mail |
 | The same, from a browser that signed in to the account before | its own 10 in 15 minutes | the same |
 | Refreshes and sign-outs from one address | 300 a minute | 429; a sign-out still clears the browser's cookie |

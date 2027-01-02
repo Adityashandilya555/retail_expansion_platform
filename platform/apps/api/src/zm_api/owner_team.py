@@ -24,7 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import auth, secrets, settings, visitor
+from zm_api import auth, second_step, secrets, settings, visitor
 from zm_api.context import OwnerCtx, owner_router
 from zm_api.errors import Conflict, NotFound, ServiceUnavailable, Unauthorized, UnprocessableContent
 
@@ -49,6 +49,8 @@ class TeamOut(BaseModel):
     """Browsers that are signed in."""
     assistants: int
     """Live tokens and signed-in assistants."""
+    second_step: bool
+    """Their sign-in asks for a code: false until they set it up, at their next sign-in."""
     you: bool
 
 
@@ -177,7 +179,8 @@ async def list_team(owner: OwnerCtx, request: Request) -> list[TeamOut]:
                 "  where t.owner_id = o.id and t.revoked_at is null)"
                 " + (select count(*) from platform.mcp_oauth_grants g"
                 "  where g.owner_id = o.id and g.revoked_at is null) as assistants,"
-                " o.id = :me as you from platform.owners o"
+                " o.step_secret is not null as second_step, o.id = :me as you"
+                " from platform.owners o"
                 " order by o.status <> 'active', o.name, o.id"
             ),
             {"me": owner.owner_id},
@@ -185,7 +188,7 @@ async def list_team(owner: OwnerCtx, request: Request) -> list[TeamOut]:
         return [TeamOut(**r) for r in rows.mappings()]
 
 
-@routes.post("/team", status_code=201)
+@routes.post("/team", status_code=201, dependencies=[second_step.Confirmed])
 async def invite_owner(
     body: NewOwnerIn, owner: OwnerCtx, request: Request, response: Response
 ) -> LinkOut:
@@ -209,7 +212,7 @@ async def invite_owner(
     return LinkOut(url=page(raw), expires_at=until)
 
 
-@routes.post("/team/{owner_id}/link", status_code=201)
+@routes.post("/team/{owner_id}/link", status_code=201, dependencies=[second_step.Confirmed])
 async def owner_link(
     owner_id: UUID, owner: OwnerCtx, request: Request, response: Response
 ) -> LinkOut:
@@ -349,8 +352,11 @@ async def _forgot(engine: Any, email: str) -> None:
 
 
 @public.post("/link")
-async def take_link(body: OwnerLinkIn, request: Request, response: Response) -> auth.TokenOut:
-    """Sets a password by an invite or a password link, once, and signs in."""
+async def take_link(
+    body: OwnerLinkIn, request: Request, response: Response
+) -> auth.TokenOut | auth.SignInStep:
+    """Sets a password by an invite or a password link, once. The link stands for the password, and
+    not for the second step: that is asked for next."""
     auth._count(request.app.state.sign_in_address_limit, visitor.address(request))
     live = (
         "select l.owner_id, l.kind, b.name as by from platform.owner_links l"
@@ -371,6 +377,9 @@ async def take_link(body: OwnerLinkIn, request: Request, response: Response) -> 
         if link is None:
             raise NotFound(GONE)
         raw = await _set(conn, link["owner_id"], hashed, link["by"])
+        if settings.owner_second_step():
+            await auth._revoke(conn, auth.OWNER, raw)
+            return second_step.ask(await auth._one(conn, second_step.ROW, id=link["owner_id"]))
     auth._set_cookie(response, auth.OWNER, raw)
     return auth.access_token(link["owner_id"], "owner")
 

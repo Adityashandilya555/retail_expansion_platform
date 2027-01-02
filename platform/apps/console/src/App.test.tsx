@@ -885,6 +885,7 @@ test("a rehearsal client shows its banner and a Rehearsal tab instead of the cli
   expect(screen.queryByRole("button", { name: "Invite client admin" })).toBeNull();
   await user.click(await screen.findByRole("tab", { name: "Rehearsal" }));
   expect(await screen.findByText("No members yet: create the cast.")).toBeDefined();
+  await user.click(await screen.findByRole("button", { name: "Show" })); // a password is read on Show only (issue 727)
   await user.click(await screen.findByRole("button", { name: "Set a password" }));
   expect(await screen.findByText("new-test-pw")).toBeDefined();
   expect(screen.getByRole("button", { name: "New password" })).toBeDefined();

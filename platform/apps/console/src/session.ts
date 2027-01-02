@@ -46,33 +46,49 @@ export const signedIn = () => token !== null;
 const wait = (status: number): string | null =>
   status === 429 ? "Too many attempts. Wait a few minutes and try again." : status === 503 ? "Z-Matrix is busy. Try again in a moment." : null;
 
-export async function signIn(email: string, password: string): Promise<string | null> {
-  try {
-    const { data, response } = await api.POST("/owner/auth/login", { body: { email, password } });
-    if (!data) return wait(response.status) ?? "Wrong email or password.";
-    keep(data);
-    return null;
-  } catch {
-    return "Can't reach Z-Matrix right now. Check your connection and try again.";
-  }
-}
+type Step = components["schemas"]["SignInStep"];
+const UNREACHED = "Can't reach Z-Matrix right now. Check your connection and try again.";
+/** What a password, a link or a code answers: signed in (null), the second step (issue 727), or an error's words. */
+export type Entered = null | { step: Step } | { error: string };
 
-/** A new password, and the session that comes with it; an error's words, or null. */
-async function renew(call: Promise<{ data?: TokenOut; error?: { detail?: string | null }; response: Response }>): Promise<string | null> {
+async function enter(call: Promise<{ data?: TokenOut | Step; error?: { detail?: string | null }; response: Response }>, refused: string): Promise<Entered> {
   try {
     const { data, error, response } = await call;
-    if (!data) return wait(response.status) ?? error?.detail ?? "Couldn't set the password. Try again.";
-    generation += 1; // a refresh under way holds a cookie that no longer counts
-    inflight = null;
-    keep(data);
+    if (!data) return { error: wait(response.status) ?? (response.status === 401 ? refused : (error?.detail ?? refused)) };
+    if ("step" in data) return { step: data };
+    begin(data);
     return null;
   } catch {
-    return "Can't reach Z-Matrix right now. Check your connection and try again.";
+    return { error: UNREACHED };
   }
 }
 
-export const changePassword = (current: string, password: string) => renew(api.POST("/owner/me/password", { body: { current, password } }));
-export const takeLink = (token: string, password: string) => renew(api.POST("/owner/auth/link", { body: { token, password } }));
+/** A session that takes the place of any other: a refresh under way holds a cookie that no longer counts. */
+function begin(t: TokenOut) {
+  generation += 1;
+  inflight = null;
+  keep(t);
+}
+
+export const signIn = (email: string, password: string) => enter(api.POST("/owner/auth/login", { body: { email, password } }), "Wrong email or password.");
+export const takeLink = (token: string, password: string) => enter(api.POST("/owner/auth/link", { body: { token, password } }), "Couldn't set the password. Try again.");
+
+export async function giveCode(ticket: string, code: string): Promise<{ recovery: string[] } | { error: string }> {
+  try {
+    const { data, error, response } = await api.POST("/owner/auth/code", { body: { ticket, code } });
+    if (!data) return { error: wait(response.status) ?? error?.detail ?? "That code isn't right." };
+    begin(data);
+    return { recovery: data.recovery_codes };
+  } catch {
+    return { error: UNREACHED };
+  }
+}
+
+/** One's own new password; an error's words, or null. */
+export async function changePassword(current: string, password: string): Promise<string | null> {
+  const entered = await enter(api.POST("/owner/me/password", { body: { current, password } }), "Couldn't change the password. Try again.");
+  return entered && "error" in entered ? entered.error : null;
+}
 
 export function refresh(): Promise<boolean> {
   const started = generation;
