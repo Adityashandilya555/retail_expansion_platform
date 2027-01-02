@@ -30,7 +30,7 @@ def env(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv(k, v)
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture
 def world() -> Iterator[World]:
     doc = holder_workflow()
     flow = doc["flows"][0]
@@ -106,3 +106,31 @@ def test_who_is_told_who_has_it(world: World) -> None:
     everywhere = {"team", "inbox", "step", "draft", "case", "activity", "list", "dialog"}
     assert told("sup") == told("zoya") == everywhere
     world.ok("sup", step, "unclaim")
+
+
+def test_a_field_only_the_start_form_hides_still_lets_them_reassign() -> None:
+    """Issue 804: the page hides its value from them, and offers to reassign as the API does."""
+    doc = holder_workflow()
+    flow = doc["flows"][0]
+    step = flow["stages"][0]["tasks"][0]
+    doc["fields"]["lead"] = {"type": "user", "label": "Lead", "required": True}
+    who = {"key": "who", "title": "Who", "rows": [[{"field": "lead"}]]}
+    hidden = {"hidden_below_level": {"department": "bd", "level": 1}}
+    doc["forms"][flow["start"]["form"]]["sections"].append(who | hidden)
+    doc["forms"][step["form"]]["sections"].append(who)
+    flow["start"]["performers"] = [{"department": "bd", "level": 1, "or_above": True}]
+    step["performer"] = {"from_field": "lead"}
+    flow["reassign"] = {"by": [{"department": "legal", "level": 3}]}
+    with built(doc, PEOPLE) as w:
+        started = w.http.post(
+            "/app/cases",
+            json={"flow": "store_launch", "values": {**START, "lead": w.ids["asha"]}},
+            headers=w.auth("zoya"),
+        )
+        assert started.status_code == 201, started.text
+        code = started.json()["code"]
+        task = w.step(code, "asha")
+        page = w.http.get(f"/app/cases/{code}", headers=w.auth("sup")).json()
+        assert "lead" not in page["fields"]
+        assert [t["can_reassign"] for t in page["tasks"] if t["id"] == task] == [True]
+        w.ok("sup", task, "assignee", user_id=w.ids["bina"], reason="ill")

@@ -430,7 +430,8 @@ async def download(
                 raise NotFound("No such file")
     inline = not attachment and extension(row.name) in INLINE
     signed = await storage_of(ctx).signed_download(row.key, None if inline else row.name)
-    await _note_open(ctx, file_id, user_id, "preview" if inline else "download")
+    if row.task_def_key != COMMENT:  # a comment shows nobody who opened its files
+        await _note_open(ctx, file_id, user_id, "preview" if inline else "download")
     return signed
 
 

@@ -176,9 +176,8 @@ async def hidden_for(
     workflow: Mapping[str, Any],
     levels: Mapping[str, int],
 ) -> set[str]:
-    """The fields hidden from a viewer, as `cases.get_case` hides values: those the start form
-    (the one `get_case` uses) hides, and those every form of the case's release or the active
-    one hides from them (`tasks.hidden_now`)."""
+    """The fields hidden from a viewer, as `cases.get_case` hides values (`cases.unseen_fields`):
+    by the case's own release (`workflow`, `start_form`) or by the active one."""
     active = await releases.active_release(conn)
     return cases.unseen_fields(flow_key, start_form, workflow, active, levels)
 

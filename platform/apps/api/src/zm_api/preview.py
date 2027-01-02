@@ -619,7 +619,7 @@ def get_case(view: View, code: str) -> cases.CaseDetail:
     asked = _asked(view, flow, found.case) - unseen
     filled = {k: v for k, v in found.case.values.items() if k in asked}
     done = {e.task for e in found.case.events if e.kind == "submitted"}
-    steps = cases.step_forms(view.workflow, flow, view.release.forms, view.levels, (), done)
+    steps = cases.step_forms(view.workflow, flow, view.release.forms, view.levels, unseen, done)
     names = _names(found.case)
     known = _supervised(view, flow, found.case)
     lines = [

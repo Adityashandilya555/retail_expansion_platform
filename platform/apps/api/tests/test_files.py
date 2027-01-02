@@ -796,11 +796,13 @@ def test_an_open_is_noted_once_in_five_minutes_as_what_it_was(downloading: Any) 
         assert noted[1][1]["u"] == someone and noted[1][1]["k"] == kind
 
 
-def test_a_refused_open_leaves_no_line(downloading: Any) -> None:
-    db = NotedDb(stored("noc.pdf", code="MX-0002"), 0)
+def test_a_refused_open_or_a_comments_file_leaves_no_line(downloading: Any) -> None:
+    refused = NotedDb(stored("noc.pdf", code="MX-0002"), 0)
     with pytest.raises(NotFound):
-        downloading(db.row, uuid.uuid4(), db=db)
-    assert not [s for s in db.statements if "file_opens" in s]
+        downloading(refused.row, uuid.uuid4(), db=refused)
+    comment = NotedDb(stored("note.pdf", version=None, task_def_key="comment", attached=True), 0)
+    assert "token" in downloading(comment.row, uuid.uuid4(), db=comment)
+    assert not [s for s in refused.statements + comment.statements if "file_opens" in s]
 
 
 @pytest.mark.parametrize(("fault", "error"), [("fails", "RuntimeError"), ("hangs", "TimeoutError")])

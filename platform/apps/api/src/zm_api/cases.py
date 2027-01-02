@@ -2698,6 +2698,10 @@ async def get_case(
         for item, _, _ in await tasks._items(ctx, held, None):
             seen.setdefault(item.id, item)
             movable.add(item.id)
+    # what the start form alone hides stays theirs to reassign by, as `reassign` itself has it
+    unseen_on_steps = tasks.hidden_fields(workflow, me.levels)
+    if active is not None:
+        unseen_on_steps |= tasks.hidden_fields(active.workflow, me.levels)
     open_tasks = [
         OpenTask(
             t.id,
@@ -2705,7 +2709,7 @@ async def get_case(
             t.stage,
             _assignee_shown(workflow, flow_def, t, blind, user_id),
             t.id in mine_ids or t.id in takes,
-            t.id in movable and _assigned_from(flow_def, t) not in blind,
+            t.id in movable and _assigned_from(flow_def, t) not in unseen_on_steps,
             t.item,
             row.status == "open"
             and not row.on_hold
