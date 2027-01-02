@@ -49,24 +49,7 @@ def lock_free(monkeypatch: pytest.MonkeyPatch) -> None:
 # them hold the vault's pool and wait for each other (#749). These places still do, each for a lock
 # or a write that has to outlive what runs within it. By the function that holds the connection:
 # which functions may take another meanwhile (None: whatever it runs), and why.
-_CASE_START = {
-    "cases.visible",
-    "imports.start_imported",
-    "limits.at_start",
-    "tasks._next_seq",
-    "tasks._start_case",
-    "uniques._seen",
-}
 NESTED_ON_PURPOSE: dict[str, tuple[set[str] | None, str]] = {
-    "uniques.guard": (
-        _CASE_START,
-        "the locks on the case's unique values last until the case is saved, by a transaction of"
-        " its own, and its number is kept even when the start fails",
-    ),
-    "tasks.start_case": (None, "the idempotency key's lock, around the whole start"),
-    "imports.run": (None, "one tab runs an import; each row is saved on its own"),
-    "imports.undo_import": (None, "no batch of the import runs meanwhile"),
-    "rehearsal.undo_samples": (None, "as the import's undo, by an owner"),
     "agent/loop._claimed": (None, "one turn of a conversation at a time; what it says is kept"),
     "org_moves.finish": (
         {"org_moves._finish"},

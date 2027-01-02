@@ -1689,30 +1689,41 @@ async def start_case(
     case the first one started (other values: 409); the bool says whether this call started it.
     Requests with one key run one at a time: a retry sent while the first is still running (a
     server slower than the browser's wait) waits for it, so it never starts a second process.
-    `record` writes what else says of a new case, with its id, in the transaction that saves it."""
-    if start_key is None:
-        return await _start_case(ctx, user_id, flow_key, values, None, check_starter, record=record)
-    async with ctx.db.begin() as conn:
-        # held until the first request's case is committed (its own transaction, below)
-        await conn.execute(
-            text("select pg_advisory_xact_lock(hashtext(:k))"),
-            {"k": f"zm_start:{user_id}:{start_key}"},
-        )
-        return await _start_case(
-            ctx, user_id, flow_key, values, start_key, check_starter, conn, record
-        )
+    `record` writes what else says of a new case, with its id, in the transaction that saves it.
+
+    All of it on one connection, and none while it waits for another start (#749): a client's few
+    are everyone's, and a case takes a while to start."""
+    from zm_api import handovers, locks  # handovers reads this module
+
+    key = None if start_key is None else locks.Lock(f"zm_start:{user_id}:{start_key}")
+
+    async def attempt() -> tuple[Case, bool]:
+        async with locks.holding(ctx, key) as held:
+            return await _start_case(
+                handovers.on(ctx, held),
+                held,
+                user_id,
+                flow_key,
+                values,
+                start_key,
+                check_starter,
+                record,
+            )
+
+    return await locks.again(attempt)
 
 
 async def _start_case(
     ctx: ClientContext,
+    held: AsyncConnection,
     user_id: UUID,
     flow_key: str,
     values: Mapping[str, Any],
     start_key: str | None,
     check_starter: bool = True,
-    held: AsyncConnection | None = None,
     record: Callable[[AsyncConnection, UUID], Awaitable[None]] | None = None,
 ) -> tuple[Case, bool]:
+    """`ctx` is `handovers.on` `held`. `locks.InUse`: nothing has started, start again."""
     async with ctx.db.connect() as conn:
         # before validation: the first request claimed the form's uploads, so a retry's values
         # would no longer pass
@@ -1751,7 +1762,7 @@ async def _start_case(
 
     # #481: refused before a number is taken or the engine starts anything; nobody else can take
     # the values until the case is recorded
-    async with uniques.guard(ctx, flow_key, values, user_id, held):
+    async with uniques.guard(ctx, held, flow_key, values, user_id):
         pattern = flow["case_code"]["pattern"]
         code = case_code(pattern, await _next_seq(ctx, counter_key(pattern)))
         engine_values = {

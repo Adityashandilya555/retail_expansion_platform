@@ -21,7 +21,7 @@ from alembic.config import Config
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 
-from zm_api import corrections, hooks, reassign, tasks, uniques
+from zm_api import corrections, hooks, locks, reassign, tasks, uniques
 from zm_api.context import ClientContext
 from zm_api.errors import Conflict, UnprocessableContent
 from zm_api.main import create_app
@@ -314,6 +314,72 @@ def test_two_starts_at_once_make_one_case(world: World, keyed: bool) -> None:
     got = together(*[lambda u=u: start(u) for u in ("asha", "ravi", "asha", "ravi")])
     assert got == [201, 422, 422, 422]
     assert cases() == 1
+
+
+@pytest.mark.parametrize("same", [False, True])
+def test_a_start_holds_one_connection_and_one_that_waits_none(
+    world: World, monkeypatch: pytest.MonkeyPatch, same: bool
+) -> None:
+    """#749: the client's five are everyone's. Four starts wait for Operaton (`same`: one does, and
+    five more wait for its CA code): whoever opens a page meanwhile gets a connection at once."""
+    real, going = OperatonClient.start, 1 if same else 4
+
+    async def work(ctx: ClientContext, _: Stack) -> list[Any]:
+        arrived, answer = asyncio.Semaphore(0), asyncio.Event()
+
+        async def slow(self: OperatonClient, *args: Any, **kw: Any) -> Any:
+            arrived.release()
+            await answer.wait()
+            return await real(self, *args, **kw)
+
+        monkeypatch.setattr(OperatonClient, "start", slow)
+
+        def start(n: int) -> Any:
+            values = {"site_name": f"Site {n}", "ca_code": "one" if same else f"ca-{n}"}
+            return tasks.start_case(ctx, world.users["asha"], "launch", values, f"start-{n}")
+
+        async with asyncio.TaskGroup() as group:
+            starts = [group.create_task(_caught(start(n))) for n in range(going)]
+            async with asyncio.timeout(4):  # less than the pool's own wait
+                for _n in range(going):
+                    await arrived.acquire()
+                if same:
+                    starts += [group.create_task(_caught(start(n))) for n in range(1, 6)]
+                    await asyncio.sleep(0.5)
+                async with ctx.db.connect() as conn:
+                    await conn.execute(text("select 1"))
+            answer.set()
+        return [t.result() for t in starts]
+
+    done = world.run(work)
+    started = [d for d in done if isinstance(d, tuple)]
+    assert len(started) == cases() == going, done
+    assert all(isinstance(d, uniques.UniqueRefused) for d in done if d not in started), done
+
+
+async def _caught(start: Awaitable[Any]) -> Any:
+    try:
+        return await start
+    except UnprocessableContent as e:
+        return e
+
+
+def test_a_lock_that_cant_be_given_back_goes_with_its_connection(world: World) -> None:
+    """Back in the pool, the connection would keep everyone else out for good."""
+
+    class Stuck(locks.Lock):
+        def sql(self, function: str) -> str:
+            return "select 1 / 0" if "unlock" in function else super().sql(function)
+
+    async def work(ctx: ClientContext, _: Stack) -> bool:
+        async with locks.holding(ctx, Stuck("zm_test")):
+            pass
+        async with ctx.db.connect() as mine, ctx.db.connect() as other:
+            free = [await locks.take(c, locks.Lock("zm_test")) for c in (mine, other)]
+            await locks.give_back(mine, locks.Lock("zm_test"))
+            return free == [True, False]
+
+    assert world.run(work)
 
 
 def test_two_steps_at_once_only_one_moves(world: World) -> None:

@@ -1793,9 +1793,11 @@ def test_a_linked_start_skips_the_starter_check(monkeypatch: pytest.MonkeyPatch)
         found = real(rel, key, groups, **kw)  # raises Forbidden for a person who may not start
         raise Stop(found["key"])
 
+    async def rollback() -> None: ...
+
     @asynccontextmanager
     async def connect() -> Any:
-        yield None
+        yield SimpleNamespace(rollback=rollback)
 
     monkeypatch.setattr(tasks, "person", person)
     monkeypatch.setattr(tasks, "_active", active)

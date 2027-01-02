@@ -62,7 +62,7 @@ from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import approvals, notifications, scope, takeover, tasks
+from zm_api import approvals, locks, notifications, scope, takeover, tasks
 from zm_api.context import ClientContext
 from zm_api.errors import (
     ApiError,
@@ -827,15 +827,15 @@ async def moving(
     `LOCK_WAIT`: the lock is held across engine calls, and an engine that hangs would hang everyone
     else on the case too. `on`: the connection the caller holds already, for another lock: this one
     is taken on it too, and not on a second (#749), and its open transaction goes on."""
-    lock = f"zm_reassign:{case_id}"
+    lock = locks.Lock(f"zm_reassign:{case_id}")
     wait, until = 0.02, time.monotonic() + LOCK_WAIT
     while on is not None:
-        if await _try_lock(on, lock):
+        if await locks.take(on, lock):
             try:
                 async with on.begin_nested():  # a statement that fails leaves the unlock possible
                     yield on
             finally:
-                await _unlock(on, lock)
+                await locks.give_back(on, lock, within=True)
             return
         if time.monotonic() >= until:
             raise Busy
@@ -843,29 +843,18 @@ async def moving(
         wait = min(wait * 2, 0.25)
     while True:
         async with ctx.db.connect() as held:
-            got = await _try_lock(held, lock)
+            got = await locks.take(held, lock)
             await held.commit()  # the lock outlives the transaction that took it
             if got:
                 try:
                     yield held
                 finally:
-                    await held.rollback()  # whatever a failed statement left open first
-                    await _unlock(held, lock)
-                    await held.commit()
+                    await locks.give_back(held, lock)
                 return
         if time.monotonic() >= until:
             raise Busy
         await asyncio.sleep(wait)
         wait = min(wait * 2, 0.25)
-
-
-async def _try_lock(conn: AsyncConnection, lock: str) -> bool:
-    found = await conn.execute(text("select pg_try_advisory_lock(hashtext(:k))"), {"k": lock})
-    return bool(found.scalar_one())
-
-
-async def _unlock(conn: AsyncConnection, lock: str) -> None:
-    await conn.execute(text("select pg_advisory_unlock(hashtext(:k))"), {"k": lock})
 
 
 async def hold(conn: AsyncConnection, case_ids: Collection[UUID]) -> None:

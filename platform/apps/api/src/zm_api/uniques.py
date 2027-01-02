@@ -20,8 +20,8 @@ case's values, so a write either comes before it (and is read) or after it (and 
 A holder whose state the rule doesn't count (`counts`) is found when someone else wants its value:
 nothing has to watch cases close. Its row goes then; if it is reopened, `repair` checks again.
 
-A transaction holds `RULES` once. Never take it on a second connection while the first is open
-(`settle(locked=True)`): a publish waiting between the two would stop both for good.
+`RULES` is never taken on a second connection while a first has it (`settle(locked=True)`): a
+publish waiting between the two would stop both for good.
 """
 
 import hashlib
@@ -39,7 +39,7 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import releases
+from zm_api import locks, releases
 from zm_api.context import (
     ClientContext,
     ClientCtx,
@@ -115,8 +115,7 @@ async def live(conn: AsyncConnection, case_id: UUID, *, lock: bool = True) -> li
 
 
 async def live_for(conn: AsyncConnection, flow: str) -> list[Rule]:
-    """The same for a case of `flow` about to start."""
-    await _rules_lock(conn)
+    """The same for a case of `flow` about to start, whose `guard` has `RULES`."""
     workflow = (
         await conn.execute(text(f"select {_LIVE} from app.releases r where r.active"))
     ).scalar_one_or_none()
@@ -348,8 +347,12 @@ def _wanted(
 async def _lock(conn: AsyncConnection, rule: Rule, value: str) -> None:
     await conn.execute(
         text("select pg_advisory_xact_lock(hashtextextended(:k, 0))"),
-        {"k": f"zm_unique:{rule.id}:{value}"},
+        {"k": _value_key(rule, value)},
     )
+
+
+def _value_key(rule: Rule, value: str) -> str:
+    return f"zm_unique:{rule.id}:{value}"
 
 
 async def _rules_lock(conn: AsyncConnection, *, exclusive: bool = False) -> None:
@@ -416,7 +419,7 @@ async def settle(
 ) -> None:
     """After the case's values are written (or a submission's fate is known), in the same
     transaction: it holds what they say now, what waiting submissions may still make of them, and
-    nothing older. `locked`: another connection holds `RULES` and the values' locks (`guard`).
+    nothing older. `locked`: `RULES` and the values' locks are held already (`guard`).
     `state`: a case restored from the archive (issue 555) takes back only what counts in it."""
     rules = [r for r in await live(conn, case_id, lock=not locked) if _binds(r, state)]
     if not rules:
@@ -504,29 +507,36 @@ async def release(conn: AsyncConnection, submission: UUID) -> None:
 @asynccontextmanager
 async def guard(
     ctx: ClientContext,
+    held: AsyncConnection,
     flow: str,
     values: Mapping[str, Any],
     user_id: UUID | None,
-    conn: AsyncConnection | None = None,
 ) -> AsyncIterator[None]:
     """Around starting a case of `flow`: its values are free, and stay so until the block has
     committed the case with its rows (`settle(locked=True)`). No rule is added meanwhile either.
-    `conn`: an open transaction to hold the locks on, so a start doesn't take one more
-    connection."""
-    if conn is None:
-        async with ctx.db.begin() as own, guard(ctx, flow, values, user_id, own):
-            yield
-        return
-    async with said(ctx, user_id, values):
-        clashes = []
-        for rule, value in _wanted(await live_for(conn, flow), values, (), values):
-            await _lock(conn, rule, value)
-            others = await _others(conn, rule, value, None)
-            if others and rule.on_clash == "refuse":
-                clashes.append(Clash(rule, others[0]))
-        if clashes:
-            raise Taken(clashes)
-    yield
+    The locks are `held`'s, which `ctx` is `handovers.on`. `locks.InUse`, and none of them kept,
+    while another start or write has one of the values, or a publish the rules."""
+    taken: list[locks.Lock] = []
+
+    async def take(lock: locks.Lock) -> None:
+        if not await locks.take(held, lock):
+            raise locks.InUse
+        taken.append(lock)
+
+    try:
+        async with said(ctx, user_id, values), ctx.db.connect() as conn:
+            await take(locks.Lock(RULES, shared=True, extended=True))
+            clashes = []
+            for rule, value in _wanted(await live_for(conn, flow), values, (), values):
+                await take(locks.Lock(_value_key(rule, value), extended=True))
+                others = await _others(conn, rule, value, None)
+                if others and rule.on_clash == "refuse":
+                    clashes.append(Clash(rule, others[0]))
+            if clashes:
+                raise Taken(clashes)
+        yield
+    finally:
+        await locks.give_back(held, *taken)
 
 
 # --- what people read ----------------------------------------------------------------------------

@@ -26,8 +26,9 @@ import io
 import logging
 import re
 from collections import Counter
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Collection, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from typing import Any, Literal
@@ -45,7 +46,19 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.exc import TimeoutError as PoolTimeout
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import endings, limits, lists, people, releases, sheets, step_gates, tasks, uniques
+from zm_api import (
+    endings,
+    handovers,
+    limits,
+    lists,
+    locks,
+    people,
+    releases,
+    sheets,
+    step_gates,
+    tasks,
+    uniques,
+)
 from zm_api.auth import Membership
 from zm_api.context import ClientContext, ClientCtx, UserId, client_context
 from zm_api.errors import (
@@ -1236,7 +1249,26 @@ async def start_imported(
     p: Planned,
     import_id: UUID,
 ) -> str:
-    """Start the row's case at its stage, record it; its new code."""
+    """Start the row's case at its stage, record it; its new code. On one connection, as
+    `tasks.start_case`: the batch's own (`_holding`), else one it takes."""
+
+    async def attempt() -> str:
+        async with locks.holding(ctx) as held:
+            within = handovers.on(ctx, held)
+            return await _start_imported(within, held, release, flow_key, importer, p, import_id)
+
+    return await locks.again(attempt)
+
+
+async def _start_imported(
+    ctx: ClientContext,
+    held: AsyncConnection,
+    release: ReleaseRow,
+    flow_key: str,
+    importer: tasks.Person,
+    p: Planned,
+    import_id: UUID,
+) -> str:
     flow = tasks._flow(release.workflow, flow_key)
     assert flow is not None  # planned against this release
     names = tasks.flow_routing_names(release.routing_vars, flow)
@@ -1262,7 +1294,7 @@ async def start_imported(
         ahead = [s for s in flow["stages"] if (s.get("via") or s["key"]) not in p.done]
         # issue 256: as the submit of the person's field would set them; 422 with no manager
         engine_values |= await tasks.field_managers(ctx, {**flow, "stages": ahead}, p.values)
-    async with uniques.guard(ctx, flow_key, p.values, importer.id):  # #481
+    async with uniques.guard(ctx, held, flow_key, p.values, importer.id):  # #481
         pattern = flow["case_code"]["pattern"]
         code = tasks.case_code(pattern, await tasks._next_seq(ctx, tasks.counter_key(pattern)))
         definition = await ctx.operaton.definition_in(
@@ -1809,29 +1841,24 @@ async def problems_xlsx(import_id: UUID, ctx: ClientCtx) -> Response:
     return Response(problems_sheet(batch, planned), media_type=XLSX, headers=_attachment(name))
 
 
-async def _hold(conn: AsyncConnection, import_id: UUID, busy: str) -> None:
-    """The import's lock, held until `conn`'s transaction ends: a batch running and an undo never
+@asynccontextmanager
+async def holding(ctx: ClientContext, import_id: UUID, busy: str) -> AsyncIterator[ClientContext]:
+    """`ctx` on the one connection that has the import's lock: a batch running and an undo never
     overlap (an undo meanwhile would be overwritten by the batch, and its new rows would stay)."""
-    free = (
-        await conn.execute(
-            text("select pg_try_advisory_xact_lock(hashtext(:k))"),
-            {"k": f"zm_import:{import_id}"},
-        )
-    ).scalar_one()
-    if not free:
-        raise Conflict(busy)
+    async with locks.holding(ctx, locks.Lock(f"zm_import:{import_id}"), Conflict(busy)) as held:
+        yield handovers.on(ctx, held)
 
 
 @routes.post("/{import_id}/run")
 async def run(import_id: UUID, ctx: ClientCtx, uid: UserId) -> ProgressOut:
     """Import the next rows (20) with the last dry run's mapping; call again until `done`. A row
     imported before is skipped, a refused one counted as failed with its reason."""
-    async with ctx.db.begin() as lock:
-        await _hold(lock, import_id, "This import is running in another tab")
-        batch = await _batch(lock, import_id)
+    async with holding(ctx, import_id, "This import is running in another tab") as within:
+        async with within.db.connect() as conn:
+            batch = await _batch(conn, import_id)
         if batch.status in ("done", "undone"):
             raise Conflict("This import has run")
-        return await run_batch(ctx, uid, batch)
+        return await run_batch(within, uid, batch)
 
 
 @routes.post("/{import_id}/undo")
@@ -1839,7 +1866,8 @@ async def undo_import(import_id: UUID, ctx: ClientCtx, uid: UserId) -> lists.Cou
     """Remove what the import made, while nothing has been done on it since (in rehearsal, whatever
     was done); who undid it and when are kept on the import. Refused while a batch of it is
     importing; the next batch then finds it undone and stops."""
-    async with ctx.db.begin() as lock:
-        await _hold(lock, import_id, "This import is importing rows: undo it once they're in")
-        batch = await _batch(lock, import_id)
-        return lists.Count(count=await undo(ctx, batch, uid))
+    busy = "This import is importing rows: undo it once they're in"
+    async with holding(ctx, import_id, busy) as within:
+        async with within.db.connect() as conn:
+            batch = await _batch(conn, import_id)
+        return lists.Count(count=await undo(within, batch, uid))

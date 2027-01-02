@@ -27,7 +27,7 @@ from alembic.config import Config
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 
-from zm_api import attention, delegation, handovers, lookups, reassign, tasks
+from zm_api import attention, delegation, handovers, locks, lookups, reassign, tasks
 from zm_api.context import ClientContext, PlatformRegistry, Resolver
 from zm_api.errors import Conflict
 from zm_api.main import create_app
@@ -1362,13 +1362,15 @@ def test_idempotency_two_starts_with_one_key_at_once_make_one_case(
     async def both() -> list:
         async with Stack() as stack:
             ctx = await stack.ctx(world.slugs["pilot"])
-            return await asyncio.gather(
-                *(
-                    tasks._start_case(ctx, world.users["bd1"], "audit", values, "double-click")
-                    for _ in range(2)
-                ),
-                return_exceptions=True,
-            )
+
+            async def start() -> Any:
+                async with locks.holding(ctx) as held:
+                    within, who = handovers.on(ctx, held), world.users["bd1"]
+                    return await tasks._start_case(
+                        within, held, who, "audit", values, "double-click"
+                    )
+
+            return await asyncio.gather(start(), start(), return_exceptions=True)
 
     before = _running()
     results = asyncio.run(both())
