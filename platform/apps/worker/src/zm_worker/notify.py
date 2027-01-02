@@ -31,6 +31,7 @@ from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 import httpx
 from sqlalchemy import text
@@ -58,7 +59,7 @@ from zm_compiler.compile import STEP_UNMET, UNMET
 from zm_schema import approvals as policy
 from zm_schema import flat_stages, group_id, role_group
 from zm_schema.blocks import tasks_in
-from zm_schema.models import Escalation, Sla
+from zm_schema.models import DEFAULT_TIMEZONE, Escalation, Sla
 from zm_schema.semantics import sla_later, sla_offset, watch_of_start
 from zm_worker import invites, reminders, working_days
 
@@ -87,6 +88,8 @@ ATTENTION = "/app/admin/attention"
 TO_ADMINS = (unreachable.KIND, attention.STUCK)
 """For the client admins, whatever the flow's rules: steps no one can take (#423), and cases a
 failure holds up (issue 756)."""
+MY_ATTENTION = "/app/needs-attention"
+"""Everyone's own, where a request for more time is answered (issue 720)."""
 ASKED = (missing_details.OPENED, missing_approvals.OPENED)
 """For the people a request names, whatever the flow's rules (#424, issue 844)."""
 WATCH_START = "conditionalStartEvent"
@@ -847,6 +850,8 @@ def title(
         return f"{code} is now {label or kind.split(':', 1)[1]}"
     if kind == "deadline_action":
         return _late_words(workflow, case, event)
+    if kind in notifications.MORE_TIME:
+        return _time_words(workflow, f"{name} ({code})", kind, event["payload"])
     if kind == notifications.STEP_REOPENED:
         did, why = event["payload"], REOPENED[event["payload"]["how"]]
         return f"{did['of']} was reopened: {did['reason']}. {name} ({code}) {why}"
@@ -882,6 +887,25 @@ def title(
         missing_approvals.OPENED: f"Approval missing: {(event['payload'] or {}).get('name')}"
         f" ({code})",
     }.get(kind, f"{code}: {kind}")
+
+
+def _time_words(
+    workflow: Mapping[str, Any], step: str, kind: str, payload: Mapping[str, Any]
+) -> str:
+    """More time for a step (issue 720), its dates as the client's days."""
+    zone = ((workflow.get("org") or {}).get("calendar") or {}).get("timezone") or DEFAULT_TIMEZONE
+
+    def day(key: str) -> str:
+        at = datetime.fromisoformat(payload[key]).astimezone(ZoneInfo(zone))
+        return f"{at.day} {at:%b}"
+
+    why = f": {payload['reason']}" if payload.get("reason") else ""
+    return {
+        notifications.TIME_ASKED: f"More time asked for {step}, until {day('due')}{why}",
+        notifications.TIME_GIVEN: f"{step} is due {day('due')} now, was {day('was')}{why}",
+        notifications.TIME_REFUSED: f"No more time for {step}{why}",
+        notifications.TIME_TOO_LATE: f"Too late for more time: {step} has ended already",
+    }[kind]
 
 
 REOPENED = {
@@ -1066,6 +1090,10 @@ async def _wanted(
         pairs = [(to, "in_app"), (to, "email")]
     elif kind == notifications.STEP_REOPENED:  # issue 550: whoever has the step it touches
         pairs = [("performer", "in_app")]
+    elif kind in notifications.MORE_TIME:  # issue 720: whom it concerns, by name
+        concerned: list[Any] = [{"users": payload["tell"]}]
+        concerned += ["performer"] if payload.get("performer") else []
+        pairs = [(t, channel) for t in concerned for channel in ("in_app", "email")]
     elif kind in TO_ADMINS:
         pairs = [({"client_admins": True}, "in_app"), ({"client_admins": True}, "email")]
     elif kind in ASKED:  # the people it is asked of
@@ -1088,7 +1116,7 @@ async def _wanted(
     for to, channel in pairs:
         people = (
             await reminders.recipients_for(ctx, to)
-            if isinstance(to, dict) and "user" in to
+            if isinstance(to, dict) and ("user" in to or "users" in to)
             else await _recipients(ctx, to, event, case)
         )
         for uid, email in people:
@@ -1121,6 +1149,8 @@ async def _has_it(ctx: ClientContext, payload: Mapping[str, Any]) -> list[tuple[
 def _link(event: Mapping[str, Any], case: Mapping[str, Any]) -> str:
     if event["kind"] in TO_ADMINS:
         return ATTENTION
+    if event["kind"] == notifications.TIME_ASKED:  # they may not be able to open the step
+        return MY_ATTENTION
     if event["kind"] == missing_details.OPENED:  # #424: the request's own page
         return f"/app/missing-details/{(event['payload'] or {}).get('id')}"
     if event["kind"] == missing_approvals.OPENED:  # issue 844: it opens as a step does
@@ -1263,7 +1293,7 @@ async def mail_out(ctx: ClientContext, mail: httpx.AsyncClient | None, out: Coun
             await invites.email(
                 mail,
                 row["email"],
-                row["title"],
+                " ".join(row["title"].split()),  # a subject is one line; a reason may be several
                 f"{row['title']}\n\nOpen it: {base}{row['link']}\n",
                 f"zm-notify:{row['id']}",
             )

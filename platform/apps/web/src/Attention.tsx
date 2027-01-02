@@ -13,6 +13,7 @@ import { must } from "./People";
 import { api } from "./session";
 import { MissingApprovals } from "./MissingApprovals";
 import { MissingDetails } from "./MissingDetails";
+import { MyAttentionList } from "./MyAttention";
 import { ReleaseChange } from "./ReleaseChange";
 import { Unreachable } from "./Unreachable";
 
@@ -152,9 +153,16 @@ export function Attention() {
     queryFn: () => must(api.GET("/app/admin/attention")),
     refetchInterval: POLL_MS,
   });
+  const extended = useQuery({ queryKey: [...KEY, "more-time"], queryFn: () => must(api.GET("/app/admin/attention/more-time")) });
   return (
     <Stack gap="lg">
-      <PageHeader title="Needs attention" description="Cases that can't move because an automatic step failed, or what a stage waits for can't happen any more, the longest wait first." />
+      <PageHeader title="Needs attention" description="What waits for you, then cases that can't move because an automatic step failed, or what a stage waits for can't happen any more, the longest wait first." />
+      <MyAttentionList />
+      {extended.data && extended.data.open + extended.data.month > 0 && (
+        <Text size="sm" c="dimmed">
+          Given more time: {extended.data.month} {extended.data.month === 1 ? "step" : "steps"} in the last 30 days, {extended.data.open} open now.
+        </Text>
+      )}
       <DataTable
         caption="Stuck cases"
         rows={found.data ?? []}

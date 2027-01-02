@@ -562,6 +562,56 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         "reassign",
     ),
     (
+        "set_flow_policy",  # issue 720: who gives a step more time, and how much
+        {
+            "flow": "store_launch",
+            "extend_by": {
+                "rungs": [{"who": "level_above", "max_days": 3}, {"who": "top_level"}],
+                "exceptions": [
+                    {
+                        "stage": "legal",
+                        "rungs": [
+                            {
+                                "who": {"department": "legal", "level": 2, "or_above": True},
+                                "max_days": 5,
+                            }
+                        ],
+                    }
+                ],
+            },
+        },
+        lambda d: d["flows"][0]["extend_by"],
+        {
+            "rungs": [{"who": "level_above", "max_days": 3}, {"who": "top_level"}],
+            "exceptions": [
+                {
+                    "stage": "legal",
+                    "rungs": [
+                        {
+                            "who": {"department": "legal", "level": 2, "or_above": True},
+                            "max_days": 5,
+                        }
+                    ],
+                }
+            ],
+        },
+    ),
+    (
+        "set_flow_controls",  # issue 720: and while a case is on hold
+        {
+            "flow": "store_launch",
+            "withdraw": None,
+            "hold": {
+                "who": [{"initiator": True}],
+                "clock": "pause",
+                "extend_by": [{"department": "legal", "level": 2, "or_above": False}],
+            },
+            "close": None,
+        },
+        lambda d: d["flows"][0]["controls"]["hold"]["extend_by"],
+        [{"department": "legal", "level": 2, "or_above": False}],
+    ),
+    (
         "set_delegable",
         {"flow": "store_launch", "task": "bd_upload_loi", "delegable": False},
         lambda d: task(d, "bd_upload_loi")["delegable"],
@@ -3073,6 +3123,7 @@ def test_renumber_levels_moves_every_place_a_level_is_named(held: SimpleNamespac
     flow["reassign"] = {"by": [{**bd}]}
     flow["controls"] = {"hold": {"who": [{**bd}]}}
     flow["escalate_to"] = [{**bd}]
+    flow["extend_by"] = {"rungs": [{"who": {**bd}}]}
     flow["notify"] = [{"on": "completed", "to": {**bd}, "channel": "email"}]
     held.doc["fields"]["picked"] = {"type": "user", "label": "P", "pick_from": {"department": "bd"}}
     uses = tools._department_uses(held.doc, "bd", 2)
@@ -3081,7 +3132,15 @@ def test_renumber_levels_moves_every_place_a_level_is_named(held: SimpleNamespac
         "approval chain of nso_readiness",
         *(
             f"{k} of flow {flow['key']}"
-            for k in ("repair_by", "correct_by", "reassign", "controls", "escalate_to", "notify")
+            for k in (
+                "repair_by",
+                "correct_by",
+                "reassign",
+                "controls",
+                "escalate_to",
+                "extend_by",
+                "notify",
+            )
         ),
     } <= set(uses)
     assert "field picked (who it may pick)" in tools._department_uses(held.doc, "bd", 1)
@@ -3090,6 +3149,7 @@ def test_renumber_levels_moves_every_place_a_level_is_named(held: SimpleNamespac
     after = [x["level"] for x in tools._level_refs(held.doc) if x["department"] == "bd"]
     assert sorted(after) == sorted([2, *({1: 2, 2: 1}.get(n, n) for n in before)])  # the pick's
     assert flow["repair_by"] == [{"department": "bd", "level": 1}]
+    assert flow["extend_by"]["rungs"][0]["who"]["level"] == 1  # issue 720
     assert region["level"] == 1 and held.doc["fields"]["picked"]["pick_from"]["level"] == 2
 
 

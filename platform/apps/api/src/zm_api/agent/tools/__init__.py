@@ -692,6 +692,28 @@ class EscalateLevel(_Args):
     """That level and the ones above it get the escalation."""
 
 
+class ExtendRung(_Args):
+    who: Literal["level_above", "top_level", "client_admins"] | LevelPerformer | RolePerformer
+    """`level_above`: the step's department above its level; `top_level`: that department's
+    highest level; `client_admins`; or a level (and above, with `or_above`) or a role by name."""
+    max_days: int | None = None
+    """The most days a step gets in all with their word; the last one alone may have no limit."""
+
+
+class ExtendException(_Args):
+    stage: str | None = None
+    step: str | None = None
+    """A stage or a step, one of them."""
+    rungs: list[ExtendRung]
+
+
+class ExtendPolicy(_Args):
+    rungs: list[ExtendRung]
+    """In order, each able to give more days than the one before."""
+    exceptions: list[ExtendException] = []
+    """Other people for one stage or one step; a step's beats its stage's."""
+
+
 class FlowPolicy(_Edit):
     """Only the keys you give change; a key given as null is removed (back to its default)."""
 
@@ -702,6 +724,9 @@ class FlowPolicy(_Edit):
     reassign: ReassignPolicy | None = None
     """Who may see, take, reassign and release a step that isn't theirs; unset: `level_above`,
     with a reason. Replaced whole."""
+    extend_by: ExtendPolicy | None = None
+    """Who may give an open step more time than its deadline, and up to how many days; unset:
+    whoever may reassign the step, no limit. Replaced whole."""
     correct_by: list[CorrectLevel | CorrectRole] | None = None
     """Who may correct a submitted value of any step, each maybe `only` some fields; unset: client
     admins, any value."""
@@ -730,6 +755,8 @@ class HoldControl(_Args):
     dates and timers move by the time held, and days in stage leave it out; a due date read from a
     date field stays.
     `keep_running`: nothing moves, and what fell due while held happens on resume."""
+    extend_by: list[LevelPerformer | RolePerformer] | None = None
+    """Who alone may give a step more time while the case is held; left out: client admins."""
 
 
 class CloseControl(_Args):
@@ -3227,6 +3254,8 @@ def set_flow_policy(doc: Doc, a: FlowPolicy) -> Patch:
             dumped = (
                 _step_policy(value)
                 if isinstance(value, ReassignPolicy)
+                else value.model_dump(exclude_defaults=True)
+                if isinstance(value, ExtendPolicy)
                 else [
                     v if isinstance(v, str) else v.model_dump(exclude_defaults=True) for v in value
                 ]
@@ -3242,7 +3271,7 @@ def set_flow_controls(doc: Doc, a: FlowControlsIn) -> Patch:
     (`set_archiving`)."""
     fi = _flow(doc, a.flow)
     value = {
-        k: v.model_dump()
+        k: v.model_dump(exclude_none=True)
         for k, v in (("withdraw", a.withdraw), ("hold", a.hold), ("close", a.close))
         if v is not None
     }
@@ -6731,6 +6760,7 @@ TOOLS: dict[str, Tool] = {
         "Set who may repair a flow's cases (repair_by), see, take, reassign and release steps"
         " that aren't theirs (reassign: levels or roles, each maybe on a condition, with"
         " exceptions per stage or step; `holder`: whoever holds one may give it away),"
+        " give a step more time (extend_by: who, in order, each up to so many days),"
         " correct submitted values (correct_by), receive a"
         " step escalated by hand (escalate_to; escalate_action: whether they do it instead) and"
         ' see "Taken by <name>" (taken_visible_to).'
@@ -6750,7 +6780,8 @@ TOOLS: dict[str, Tool] = {
         "Set who may withdraw a flow's running cases (they end as withdrawn, every open task"
         " goes; optionally with a required reason), who may put one on hold and resume it (its"
         " tasks can't be done and its timers wait; its deadlines wait too unless `clock` is"
-        " keep_running), and who may close one at any point with a reason (it ends as closed;"
+        " keep_running; `extend_by`: who may give a step more"
+        " time meanwhile), and who may close one at any point with a reason (it ends as closed;"
         " platform owners always may). All three replace what the flow"
         " has: send the ones to keep too; null = nobody.",
         FlowControlsIn,

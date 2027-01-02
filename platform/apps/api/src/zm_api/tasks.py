@@ -1930,7 +1930,7 @@ async def _items(
     get it from their call activity). Tasks of no case of ours are left out, and those of an
     archived case (issue 555) unless `archived`. A task inside a
     for-each block costs one engine call each and one query (`_for_each_items`)."""
-    from zm_api import case_controls, case_priority  # they read this module
+    from zm_api import case_controls, case_priority, more_time  # they read this module
 
     instances = await ctx.operaton.process_instances(
         sorted({t["processInstanceId"] for t in tasks if t.get("processInstanceId")})
@@ -1946,6 +1946,8 @@ async def _items(
         held = {business.get(t.get("processInstanceId")) for t in tasks if t.get("suspended")}
         ids = [c.id for c in cases.values() if c.code in held]
         on_hold = await pauses.holds(conn, ids) if ids else {}
+        # issue 720: time given during the hold, which the engine takes only on the resume
+        agreed = await more_time.agreed_dues(conn, ids) if ids else {}
     slas = {
         cases[code].release_version: case_controls.task_slas(
             workflows.get(cases[code].release_version) or {}
@@ -1973,6 +1975,7 @@ async def _items(
         ):
             was = (hold.dues or {}).get(t["id"])  # a resume that failed part-way moved some
             due = time_of(was) + hold.held if was else due + hold.held - hold.moved
+        due = agreed.get(t["id"], due)
         item = TaskItem(
             id=t["id"],
             name=t.get("name") or t["taskDefinitionKey"],

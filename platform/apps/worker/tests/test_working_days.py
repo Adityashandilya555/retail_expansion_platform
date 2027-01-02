@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from zm_api import pauses, releases
+from zm_api import deadlines, pauses, releases, workdays
 from zm_api.errors import NotFound
 from zm_schema import WorkflowV1
 from zm_schema.approvals import step_ids
@@ -29,7 +29,7 @@ def ist(*args: int) -> datetime:
 
 
 def cal(holidays: list[tuple[date, str | None]] = (), region: str | None = None, **kw: Any):  # type: ignore[assignment]
-    return wd.WorkCalendar.of(Calendar(**kw) if kw else SAT_SUN, holidays, region)
+    return workdays.WorkCalendar.of(Calendar(**kw) if kw else SAT_SUN, holidays, region)
 
 
 # ── arithmetic ──
@@ -37,57 +37,57 @@ def cal(holidays: list[tuple[date, str | None]] = (), region: str | None = None,
 
 def test_two_working_days_from_friday_evening_is_tuesday_evening() -> None:
     friday = ist(2026, 12, 11, 17, 0)
-    assert wd.add(friday, "P2D", cal()) == ist(2026, 12, 15, 17, 0)
+    assert workdays.add(friday, "P2D", cal()) == ist(2026, 12, 15, 17, 0)
     # the default calendar: Asia/Kolkata, only Sunday off
-    assert wd.add(friday, "P2D", wd.WorkCalendar.of(None)) == ist(2026, 12, 14, 17, 0)
+    assert workdays.add(friday, "P2D", workdays.WorkCalendar.of(None)) == ist(2026, 12, 14, 17, 0)
     # calendar time would have been Sunday
     assert friday + timedelta(days=2) == ist(2026, 12, 13, 17, 0)
 
 
 def test_a_monday_holiday_moves_it_to_wednesday() -> None:
     off = [(date(2026, 12, 14), None)]
-    assert wd.add(ist(2026, 12, 11, 17, 0), "P2D", cal(off)) == ist(2026, 12, 16, 17, 0)
+    assert workdays.add(ist(2026, 12, 11, 17, 0), "P2D", cal(off)) == ist(2026, 12, 16, 17, 0)
 
 
 def test_a_regional_holiday_moves_only_its_regions_cases() -> None:
     off = [(date(2026, 12, 14), "ka")]
     friday = ist(2026, 12, 11, 17, 0)
-    assert wd.add(friday, "P2D", cal(off, "ka")) == ist(2026, 12, 16, 17, 0)
-    assert wd.add(friday, "P2D", cal(off, "mh")) == ist(2026, 12, 15, 17, 0)
-    assert wd.add(friday, "P2D", cal(off)) == ist(2026, 12, 15, 17, 0)
+    assert workdays.add(friday, "P2D", cal(off, "ka")) == ist(2026, 12, 16, 17, 0)
+    assert workdays.add(friday, "P2D", cal(off, "mh")) == ist(2026, 12, 15, 17, 0)
+    assert workdays.add(friday, "P2D", cal(off)) == ist(2026, 12, 15, 17, 0)
 
 
 def test_the_timezone_decides_the_day() -> None:
     """23:30 UTC on Friday is 05:00 Saturday in India: counting starts from Saturday."""
     late = datetime(2026, 12, 11, 23, 30, tzinfo=UTC)
-    assert wd.add(late, "P1D", cal()) == ist(2026, 12, 14, 5, 0)
+    assert workdays.add(late, "P1D", cal()) == ist(2026, 12, 14, 5, 0)
     # in London it's still Friday
-    london = wd.WorkCalendar.of(Calendar(timezone="Europe/London", weekly_off=["sat", "sun"]))
-    assert wd.add(late, "P1D", london) == datetime(2026, 12, 14, 23, 30, tzinfo=UTC)
+    london = workdays.WorkCalendar.of(Calendar(timezone="Europe/London", weekly_off=["sat", "sun"]))
+    assert workdays.add(late, "P1D", london) == datetime(2026, 12, 14, 23, 30, tzinfo=UTC)
 
 
 def test_month_and_year_ends_and_hours() -> None:
     off = [(date(2027, 1, 1), None)]
-    assert wd.add(ist(2026, 12, 31, 10, 0), "P1D", cal(off)) == ist(2027, 1, 4, 10, 0)
-    assert wd.add(ist(2026, 11, 30, 10, 0), "P1D", cal()) == ist(2026, 12, 1, 10, 0)
+    assert workdays.add(ist(2026, 12, 31, 10, 0), "P1D", cal(off)) == ist(2027, 1, 4, 10, 0)
+    assert workdays.add(ist(2026, 11, 30, 10, 0), "P1D", cal()) == ist(2026, 12, 1, 10, 0)
     # hours are clock time; landing on a day off moves to the next working day
-    assert wd.add(ist(2026, 12, 11, 20, 0), "PT6H", cal()) == ist(2026, 12, 14, 2, 0)
-    assert wd.add(ist(2026, 12, 10, 9, 0), "P1DT2H", cal()) == ist(2026, 12, 11, 11, 0)
+    assert workdays.add(ist(2026, 12, 11, 20, 0), "PT6H", cal()) == ist(2026, 12, 14, 2, 0)
+    assert workdays.add(ist(2026, 12, 10, 9, 0), "P1DT2H", cal()) == ist(2026, 12, 11, 11, 0)
     # from a day off, the next working day is the first one counted
-    assert wd.add(ist(2026, 12, 12, 9, 0), "P1D", cal()) == ist(2026, 12, 14, 9, 0)
+    assert workdays.add(ist(2026, 12, 12, 9, 0), "P1D", cal()) == ist(2026, 12, 14, 9, 0)
 
 
 def test_subtract_is_the_reverse_for_reminders() -> None:
-    assert wd.subtract(ist(2026, 12, 15, 17, 0), "P2D", cal()) == ist(2026, 12, 11, 17, 0)
-    assert wd.subtract(ist(2026, 12, 15, 17, 0), "PT4H", cal()) == ist(2026, 12, 15, 13, 0)
+    assert workdays.subtract(ist(2026, 12, 15, 17, 0), "P2D", cal()) == ist(2026, 12, 11, 17, 0)
+    assert workdays.subtract(ist(2026, 12, 15, 17, 0), "PT4H", cal()) == ist(2026, 12, 15, 13, 0)
     # 12 hours before Monday 10:00 is Sunday night: back to Friday, same time
-    assert wd.subtract(ist(2026, 12, 14, 10, 0), "PT12H", cal()) == ist(2026, 12, 11, 22, 0)
+    assert workdays.subtract(ist(2026, 12, 14, 10, 0), "PT12H", cal()) == ist(2026, 12, 11, 22, 0)
 
 
 def test_a_year_of_holidays_is_refused() -> None:
     every = [(date(2026, 1, 1) + timedelta(days=i), None) for i in range(800)]
     with pytest.raises(ValueError, match="no working day"):
-        wd.add(ist(2026, 1, 1, 9, 0), "P1D", cal(every))
+        workdays.add(ist(2026, 1, 1, 9, 0), "P1D", cal(every))
 
 
 # ── issue 515: a deadline that is a date ──
@@ -95,11 +95,11 @@ def test_a_year_of_holidays_is_refused() -> None:
 
 def test_a_date_is_due_when_its_day_ends_in_the_clients_timezone() -> None:
     thursday, sunday = date(2026, 12, 17), date(2026, 12, 13)
-    assert wd.date_due(thursday, "calendar", cal()) == ist(2026, 12, 17, 23, 59)
-    assert wd.date_due(sunday, "calendar", cal()) == ist(2026, 12, 13, 23, 59)
+    assert workdays.date_due(thursday, "calendar", cal()) == ist(2026, 12, 17, 23, 59)
+    assert workdays.date_due(sunday, "calendar", cal()) == ist(2026, 12, 13, 23, 59)
     london = cal(timezone="Europe/London", day_end="18:00")
     for month, utc_hour in ((1, 18), (7, 17)):  # winter and summer time
-        due = wd.date_due(date(2027, month, 14), "working", london)
+        due = workdays.date_due(date(2027, month, 14), "working", london)
         assert due == datetime(2027, month, 14, utc_hour, tzinfo=UTC)
 
 
@@ -108,15 +108,15 @@ def test_a_date_on_a_day_off_goes_where_the_calendar_says(where: str, day: int) 
     """Sunday the 13th, with the weekend off and Monday a holiday."""
     off = [(date(2026, 12, 14), None)]
     calendar = cal(off, weekly_off=["sat", "sun"], day_end="18:00", date_on_day_off=where)
-    due = wd.date_due(date(2026, 12, 13), "working", calendar)
+    due = workdays.date_due(date(2026, 12, 13), "working", calendar)
     assert due == ist(2026, 12, day, 18, 0)
 
 
 def test_a_reminder_before_a_moved_date_counts_working_days() -> None:
     """Due on Sunday, so Monday: a day before that is Friday."""
-    due = wd.date_due(date(2026, 12, 13), "working", cal())
+    due = workdays.date_due(date(2026, 12, 13), "working", cal())
     assert due == ist(2026, 12, 14, 23, 59)
-    assert wd.subtract(due, "P1D", cal()) == ist(2026, 12, 11, 23, 59)
+    assert workdays.subtract(due, "P1D", cal()) == ist(2026, 12, 11, 23, 59)
 
 
 @pytest.mark.parametrize("zero", [{"after": "PT0S"}, {"before": "P0D"}])
@@ -126,9 +126,9 @@ def test_what_happens_as_the_step_falls_due_does_so_on_a_day_off_too(
 ) -> None:
     """No time from the due date is the due date: on the kept Sunday, not the Monday after."""
     calendar = cal(weekly_off=["sat", "sun"], date_on_day_off=where)
-    due = wd.date_due(date(2026, 12, 13), "working", calendar)
+    due = workdays.date_due(date(2026, 12, 13), "working", calendar)
     sla = Sla.model_validate({"due": {"field": "d"}, "count": "working"})
-    assert wd.moment(sla, Reminder.model_validate(zero), None, due, calendar) == due
+    assert deadlines.moment(sla, Reminder.model_validate(zero), None, due, calendar) == due
     assert due == ist(2026, 12, day, 23, 59)
 
 
@@ -192,7 +192,7 @@ WORKFLOW: dict[str, Any] = {
 
 
 def test_plan_names_the_compilers_ids() -> None:
-    found = wd.plan(doc(WORKFLOW))
+    found = deadlines.plan(doc(WORKFLOW))
     assert {k: s.count for k, s in found.slas.items()} == {"check": "working", "plain": "calendar"}
     # holders_manager is the worker's: next_level is the compiled `_esc0`
     timers = {k: (key, x.after, x.from_) for k, (key, x) in found.timers.items()}
@@ -209,7 +209,7 @@ def test_plan_of_an_approvals_steps() -> None:
         "chain": [{"approver": {"department": "bd", "level": 1}}],
         "sla": {"count": "working", "escalate": [{"after": "P1D", "to": "next_level"}]},
     }
-    found = wd.plan(doc(wf))
+    found = deadlines.plan(doc(wf))
     (aid,) = [k for k in found.timers if k != "check_esc0" and k != "check_breach"]
     assert aid.startswith("plain__appr") and aid.endswith("_esc0")
 
@@ -217,9 +217,9 @@ def test_plan_of_an_approvals_steps() -> None:
 def test_timer_key_reads_the_job_definition() -> None:
     """As the engine gives them (test_working_days_engine.py): the timer's own text."""
     listener = {"activityId": "check", "jobConfiguration": "DURATION: P3650DT1S"}
-    assert wd.timer_key(listener) == "check_esc1"
+    assert deadlines.timer_key(listener) == "check_esc1"
     breach = {"activityId": "check_breach", "jobConfiguration": "DURATION: P3650D"}
-    assert wd.timer_key(breach) == "check_breach"
+    assert deadlines.timer_key(breach) == "check_breach"
 
 
 # ── the pass ──
@@ -585,10 +585,12 @@ def on_hold(monkeypatch: pytest.MonkeyPatch, *spans: tuple[datetime, datetime | 
 
 def test_working_time_and_forward_keep_the_time_left() -> None:
     fri, mon = ist(2026, 12, 11, 17, 0), ist(2026, 12, 14, 17, 0)
-    assert wd.working_time(fri, mon, cal()) == timedelta(days=1)  # 7 h of Friday, 17 h of Monday
-    assert wd.working_time(ist(2026, 12, 12), ist(2026, 12, 14), cal()) == timedelta()
-    assert wd.forward(mon, timedelta(days=1), cal()) == ist(2026, 12, 15, 17, 0)
-    assert wd.forward(mon, timedelta(), cal()) == mon
+    assert workdays.working_time(fri, mon, cal()) == timedelta(
+        days=1
+    )  # 7 h of Friday, 17 h of Monday
+    assert workdays.working_time(ist(2026, 12, 12), ist(2026, 12, 14), cal()) == timedelta()
+    assert workdays.forward(mon, timedelta(days=1), cal()) == ist(2026, 12, 15, 17, 0)
+    assert workdays.forward(mon, timedelta(), cal()) == mon
 
 
 def test_working_day_deadlines_move_by_the_working_time_held(
@@ -665,7 +667,7 @@ def test_each_approval_step_has_its_own_deadline() -> None:
         ],
         "sla": {"due": "P1D", "count": "working", "escalate": [up]},
     }
-    found = wd.plan(WorkflowV1.model_validate(raw))
+    found = deadlines.plan(WorkflowV1.model_validate(raw))
     first, top, none = step_ids("plain", task["approval"]["chain"])
     assert [found.slas[k].due for k in (first, top, none)] == ["P1D", "P5D", None]
     assert [found.slas[k].count for k in (first, top)] == ["working", "calendar"]

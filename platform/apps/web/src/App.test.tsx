@@ -101,7 +101,7 @@ test("keyboard only: workspace code, then email and password, then the app", asy
   await user.keyboard("s3cret{Enter}");
 
   expect(await screen.findByRole("region", { name: "task_inbox" })).toBeDefined(); // Home, the first nav item
-  await waitFor(() => expect(calls).toEqual(["POST /auth/workspace", "POST /auth/login", "GET /app/me", "GET /app/ui", "GET /app/notifications/count", "GET /app/tasks"]));
+  await waitFor(() => expect(calls).toEqual(["POST /auth/workspace", "POST /auth/login", "GET /app/me", "GET /app/ui", "GET /app/notifications/count", "GET /app/tasks", "GET /app/attention/count"]));
 });
 
 test("the console's Open the app as link (#359) lands on the sign-in with the member's email filled in", async () => {
@@ -242,10 +242,10 @@ test("Legal L1 opens /app/legal: the nav comes from the release, the layout and 
   renderAt("/app/legal");
   expect(await screen.findByRole("region", { name: "task_inbox" })).toBeDefined();
   expect(blockNames()).toEqual(["task_inbox", "case_table"]);
-  expect(nav().getAllByRole("button").map((b) => b.textContent)).toEqual(["Home", "Legal"]);
+  expect(nav().getAllByRole("button").map((b) => b.textContent)).toEqual(["Home", "Legal", "Needs attention"]);
   expect(nav().getByRole("button", { name: "Legal" }).getAttribute("aria-current")).toBe("page");
   // the user's tasks, once, for the nav's count badges
-  await waitFor(() => expect(calls).toEqual(["POST /auth/refresh", "GET /app/me", "GET /app/ui", "GET /app/notifications/count", "GET /app/tasks"]));
+  await waitFor(() => expect(calls).toEqual(["POST /auth/refresh", "GET /app/me", "GET /app/ui", "GET /app/notifications/count", "GET /app/tasks", "GET /app/attention/count"]));
 
   await userEvent.setup().click(nav().getByRole("button", { name: "Home" }));
   expect(screen.getByRole("region", { name: "task_inbox" }).textContent).toContain('"scope":"mine"');
@@ -342,7 +342,7 @@ test("a BD-only user has no Legal nav item, and /app/legal is not found (the API
   });
   renderAt("/app/legal");
   expect(await screen.findByRole("heading", { name: "Page not found" })).toBeDefined();
-  expect(nav().getAllByRole("button").map((b) => b.textContent)).toEqual(["Home", "Business development"]);
+  expect(nav().getAllByRole("button").map((b) => b.textContent)).toEqual(["Home", "Business development", "Needs attention"]);
 });
 
 test("an unknown block or invalid props show a placeholder; the rest of the page works", async () => {
@@ -2137,6 +2137,60 @@ test("S3-58: with regions the Holidays page shows a region column and picks a re
   await user.click(await screen.findByRole("option", { name: "Karnataka", hidden: true }));
   await user.click(screen.getByRole("button", { name: "Add holiday" }));
   await vi.waitFor(async () => expect((await bodies(seen, "POST")).at(-1)).toEqual({ date: "2027-11-01", name: "Rajyotsava", region: "ka" }));
+});
+
+test("issue 720: everyone's Needs attention lists what waits for them, and a request is answered there", async () => {
+  let items = [
+    { kind: "decide", task_id: "t1", name: "Sign lease", item: null, case_code: "MX-0007", flow: "store_launch", stage: "legal", mine: false, due: "2026-12-18T18:29:00Z", ending: "2099-12-20T18:29:00Z", request: { id: "r1", by_name: "Omar", mine: false, reason: "landlord is travelling", due: "2026-12-23T18:29:00Z", days: 5, answer_by: "2099-12-18T09:00:00Z", may_answer: true } },
+    { kind: "late", task_id: "t2", name: "Recce", item: null, case_code: "MX-0008", flow: "store_launch", stage: "bd", mine: true, due: "2026-12-10T18:29:00Z", ending: null, request: null },
+    { kind: "ending", task_id: "t4", name: "Permits", item: null, case_code: "MX-0010", flow: "store_launch", stage: "bd", mine: true, due: "2026-12-10T18:29:00Z", ending: "2026-12-11T18:29:00Z", request: null },
+    { kind: "asked", task_id: "t3", name: "Budget", item: null, case_code: "MX-0009", flow: "store_launch", stage: "bd", mine: true, due: "2026-12-10T18:29:00Z", ending: null, request: { id: "r3", by_name: "Me", mine: true, reason: "x", due: "2026-12-23T18:29:00Z", days: 5, answer_by: null, may_answer: false } },
+  ];
+  const sent: unknown[] = [];
+  signedInApi(sampleUi, {
+    "GET /app/attention": () => json(items),
+    "GET /app/attention/count": () => json({ decide: items.filter((i) => i.kind === "decide").length }),
+    "GET /app/tasks/t2/more-time": () => json({ due: "2026-12-10T18:29:00Z", ending: null, why_not: null, may: false, left: null, skip_days_off: false, on_hold: false, agreed: null, request: null }),
+    "GET /app/tasks/t1/more-time": () => json({ due: "2026-12-18T18:29:00Z", ending: null, why_not: null, may: true, left: null, skip_days_off: false, on_hold: false, agreed: null, request: items[0]?.request }),
+    "POST /app/more-time/r1/answer": async (r) => {
+      sent.push(await r.json());
+      items = items.slice(1);
+      return json({ state: "done", due: "2026-12-23T18:29:00Z", deciders: [] });
+    },
+  });
+  renderAt("/app");
+  const user = userEvent.setup();
+  await screen.findByRole("navigation", { name: "Main" });
+  await user.click(await nav().findByRole("button", { name: /Needs attention.*1/ })); // only what I decide
+  const table = await screen.findByRole("table", { name: "Waiting for you" });
+  expect(await within(table).findByText(/Omar asks for more time, until .*: landlord is travelling/)).toBeDefined();
+  expect(within(table).getByText(/Waits for an answer until .*18 Dec.*\. Without more time it ends by itself .*20 Dec/)).toBeDefined();
+  expect(within(table).getByText("Late · Yours")).toBeDefined();
+  expect(within(table).getByText("Ends by itself soon · Yours")).toBeDefined(); // its time has come: not a date gone by
+  // who may do nothing about a step's time is told so, without a form
+  await user.click(within(table).getByRole("button", { name: "More time for Recce" }));
+  expect(await screen.findByText("You can't ask for more time on this step.")).toBeDefined();
+  await user.keyboard("{Escape}");
+  await user.click(within(table).getByRole("button", { name: "Answer about more time for Sign lease" }));
+  await user.click(await screen.findByRole("button", { name: "Send answer" }));
+  await vi.waitFor(() => expect(sent).toEqual([{ yes: true }]));
+  await vi.waitFor(() => expect(within(table).queryByText("Sign lease")).toBeNull()); // it leaves the list
+  await vi.waitFor(() => expect(nav().getByRole("button", { name: "Needs attention" })).toBeDefined()); // and the count
+});
+
+test("issue 720: a request that arrives while Needs attention is open shows by itself", async () => {
+  let items: unknown[] = [];
+  signedInApi(sampleUi, { "GET /app/attention": () => json(items), "GET /app/attention/count": () => json({ decide: items.length }) });
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    renderAt("/app/needs-attention");
+    expect(await screen.findByText("Nothing waits for you")).toBeDefined();
+    items = [{ kind: "late", task_id: "t2", name: "Recce", item: null, case_code: "MX-0008", flow: "store_launch", stage: "bd", mine: true, due: null, ending: null, request: null }];
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(await screen.findByText("Recce")).toBeDefined();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test("#245: an admin's nav counts the stuck cases; the page says where each stopped, and Retry tries it again", async () => {
