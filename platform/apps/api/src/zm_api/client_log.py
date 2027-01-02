@@ -25,18 +25,28 @@ What = Literal[
 ]
 
 ADD = (
-    "insert into platform.client_log (client_id, name, slug, what, by_owner, by_name, detail)"
-    " select c.id, c.name, c.slug, :what, cast(:by as uuid), coalesce((select o.name from"
+    "insert into platform.client_log (at, client_id, name, slug, what, by_owner, by_name, detail)"
+    " select coalesce(cast(:at as timestamptz), now()), c.id, c.name, c.slug, :what,"
+    " cast(:by as uuid), coalesce((select o.name from"
     " platform.owners o where o.id = cast(:by as uuid)), 'The platform'), :detail"
     " from platform.clients c where c.id = :client"
+    # a version is published once, however often its publish is tried again
+    " on conflict (client_id, detail) where what = 'published' do nothing"
 )
 
 
 async def add(
-    conn: AsyncConnection, client: UUID, what: What, by: UUID | None, detail: str | None = None
+    conn: AsyncConnection,
+    client: UUID,
+    what: What,
+    by: UUID | None,
+    detail: str | None = None,
+    at: datetime | None = None,
 ) -> None:
-    """One line, in the caller's transaction."""
-    await conn.execute(text(ADD), {"client": client, "what": what, "by": by, "detail": detail})
+    """One line, in the caller's transaction. `at`: when it was, if not now."""
+    await conn.execute(
+        text(ADD), {"client": client, "what": what, "by": by, "detail": detail, "at": at}
+    )
 
 
 class LogLine(BaseModel):

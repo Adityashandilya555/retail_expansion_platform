@@ -73,6 +73,16 @@ async def tell(conn: AsyncConnection, kind: str, **detail: Any) -> None:
 async def ask(conn: AsyncConnection, client: Any, reason: str, by: UUID) -> None:
     """`client`: its locked row (`id, name, slug, status`)."""
     pauses = client["status"] != "revoked"
+    resuming = await conn.execute(
+        text(
+            "select 1 from platform.client_pauses"
+            " where client_id = :c and ended_at is null and resume_at is not null"
+        ),
+        {"c": client["id"]},
+    )
+    if not pauses and resuming.first() is not None:
+        # the worker is moving its dates, and lets people in at the end of that
+        raise Conflict("This client is being resumed; delete once that ends")
     made = await conn.execute(
         text(
             "insert into platform.client_deletions (client_id, reason, by_name, due_at, paused)"
@@ -105,6 +115,17 @@ async def ask(conn: AsyncConnection, client: Any, reason: str, by: UUID) -> None
     await tell(
         conn, "client_delete_asked", client=client["name"], by=found["by_name"], reason=reason,
         due=found["due_at"],
+    )  # fmt: skip
+
+
+async def at_once(conn: AsyncConnection, client: Any, reason: str, by: UUID) -> None:
+    """One that was never live: to the worker now, and the others hear of it now."""
+    await queue(conn, client["id"])
+    await client_log.add(conn, client["id"], "delete_asked", by, reason)
+    who = await conn.execute(text("select name from platform.owners where id = :o"), {"o": by})
+    await tell(
+        conn, "client_delete_now", client=client["name"], by=who.scalar_one_or_none() or "An owner",
+        reason=reason,
     )  # fmt: skip
 
 

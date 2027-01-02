@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from zm_api import client_deletion
+from zm_api import client_deletion, client_log
 
 from .test_owner_team import Us, us  # noqa: F401 (us: the fixture)
 from .test_publish import PLATFORM_URL, platform_sql
@@ -123,6 +123,31 @@ def test_one_that_was_paused_stays_paused_when_it_is_kept(us: Us, world: Any) ->
     assert (kept["status"], kept["pause"]["resume_at"]) == ("revoked", None)
 
 
+def test_one_that_is_being_resumed_isnt_deleted_at_the_same_time(us: Us, world: Any) -> None:  # noqa: F811
+    """The worker would let people in again, in the middle of its last week."""
+    asha, client = us.auth("asha"), world()
+    assert client.do(asha, "revoke", reason="A bill").status_code == 200
+    assert client.do(asha, "resume").status_code == 202
+    assert client.delete(asha).status_code == 409
+    assert sql("select 1 from platform.client_deletions where client_id = :c", c=client.id) == []
+
+
+def test_a_version_is_in_the_log_once_however_often_it_is_published(us: Us, world: Any) -> None:  # noqa: F811
+    client = world()
+
+    async def publish(version: str) -> None:
+        engine = create_async_engine(PLATFORM_URL)
+        try:
+            async with engine.begin() as conn:
+                await client_log.add(conn, client.id, "published", us.ids["asha"], version)
+        finally:
+            await engine.dispose()
+
+    for version in ("v1", "v1", "v2"):
+        asyncio.run(publish(version))
+    assert client.log() == [("published", "Asha")] * 2
+
+
 def test_after_the_week_it_goes_once_and_the_log_stays(us: Us, world: Any) -> None:  # noqa: F811
     asha, client = us.auth("asha"), world()
     client.delete(asha)
@@ -183,6 +208,7 @@ def test_one_that_was_never_live_goes_at_once_with_its_name_on_it(us: Us, world:
     gone = client.delete(asha)
     assert gone.status_code == 202 and client.status() == "deleting"
     assert gone.json()["deletion"] is None and client.log() == [("delete_asked", "Asha")]
+    assert [m["kind"] for m in us.mail("ben")] == ["client_delete_now"]  # and Ben hears of it now
     other = world()
     missing = other.do(asha, "delete", confirm=other.slug)
     assert missing.status_code == 422  # a reason is asked for

@@ -30,6 +30,11 @@ CLIENT = {  # issue 704: every owner hears of each step
         " and their cases stand still. On {due} its engine, database and files are removed."
         + _KEPT,
     ),
+    "client_delete_now": (
+        "{client} is being deleted",
+        "{by} asked to delete {client}, with the reason: {reason}\n\nIt was never live, so its"
+        " engine, database and files are removed now. This can't be cancelled.\n",
+    ),
     "client_delete_tomorrow": (
         "{client} is deleted tomorrow",
         "{client} is removed for good on {due}. {by} asked for it, with the reason: {reason}\n\n"
