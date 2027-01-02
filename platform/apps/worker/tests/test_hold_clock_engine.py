@@ -27,9 +27,15 @@ from zm_worker import reminders
 from zm_worker import working_days as wd
 
 from .test_working_days import WORKFLOW, doc
-from .test_working_days_engine import AUTH, REST, _at
+from .test_working_days_engine import _at
 
 pytestmark = pytest.mark.integration
+# one client's engine and its own vault: what reads the engine's tables needs the two together
+REST = f"http://localhost:{os.environ.get('OPERATON_ISO_PORT', 8081)}/engine-rest"
+AUTH = (
+    os.environ.get("ZM_ADMIN_USER_ID", "zm-service"),
+    os.environ.get("ZM_ISO_ADMIN_USER_PASSWORD", "zm-iso-local-only"),
+)
 PG = f"localhost:{os.environ.get('PG_ISO_PORT', 5434)}/postgres"
 PASSWORD = os.environ.get("ZM_ISO_API_DB_PASSWORD", "zm-api-iso-local")
 DAY = timedelta(days=1)

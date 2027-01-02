@@ -102,9 +102,16 @@ def run(
     raw: dict[str, Any], check: Callable[[World, People], Awaitable[None]], **more: Any
 ) -> None:
     async def with_people(w: World) -> None:
-        people = People(w)
+        people, everyone = People(w), reassign.people
+
+        async def ours(ctx: Any) -> Any:  # not those other suites left in the vault
+            mine = set(people.ids.values())
+            return {u: x for u, x in (await everyone(ctx)).items() if u in mine}
+
         try:
-            await check(w, people)
+            with pytest.MonkeyPatch.context() as patch:
+                patch.setattr(reassign, "people", ours)
+                await check(w, people)
         finally:
             w.vault.execute("delete from app.users where id = any(%s)", [list(people.ids.values())])
 
@@ -675,8 +682,8 @@ def test_the_notices() -> None:
         rows = w.vault.execute(
             "select u.name, n.channel, n.title, n.link, e.kind from app.notifications n"
             " join app.events e on e.id = n.event_id join app.users u on u.id = n.user_id"
-            " where e.case_id = %s and e.kind like 'more_time%%'",
-            [w.case.id],
+            " where e.case_id = %s and e.kind like 'more_time%%' and u.id = any(%s)",
+            [w.case.id, list(p.ids.values())],
         ).fetchall()
         by = {(name, channel, kind): (title, link) for name, channel, title, link, kind in rows}
         step, until = f"plain ({w.case.code})", ends(today() + 3 * DAY, w)
