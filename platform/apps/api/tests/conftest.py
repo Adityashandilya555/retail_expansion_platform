@@ -77,10 +77,11 @@ def no_pauses(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -
 
 @pytest.fixture(autouse=True)
 def no_more_time(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Nobody gave a step of the fake databases more time (issue 720)."""
+    """Nobody gave a step of the fake databases more time (issue 720), and none of their steps is
+    offered to somebody by name."""
     if request.node.get_closest_marker("integration"):
         return
-    from zm_api import more_time
+    from zm_api import more_time, team
 
     async def none(*_: object) -> list[object]:
         return []
@@ -89,6 +90,7 @@ def no_more_time(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
         return {}
 
     monkeypatch.setattr(more_time, "open_rows", none)
+    monkeypatch.setattr(team, "_offered_by_name", none)
     monkeypatch.setattr(more_time, "agreed_dues", nothing)
 
 

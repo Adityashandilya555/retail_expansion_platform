@@ -57,11 +57,13 @@ _ACTIVE = "select u.id::text, u.email from app.users u {} and u.status = 'active
 
 
 async def recipients_for(ctx: ClientContext, target: Mapping[str, Any]) -> list[tuple[str, str]]:
-    """(user id, email) of the active people a target names: `{user: id}`, `{department, level}`
-    (that level's members, `app.memberships`), `{role: key}` (`app.role_holders`) or
-    `{client_admins: true}`. The one
-    resolution reminders (#219) and notifications (#231) share."""
-    if "user" in target:
+    """(user id, email) of the active people a target names: `{user: id}`, `{users: ids}`,
+    `{department, level}` (that level's members, `app.memberships`), `{role: key}`
+    (`app.role_holders`) or `{client_admins: true}`. The one resolution reminders (#219) and
+    notifications (#231) share."""
+    if "users" in target:  # issue 720: several by name, in one read
+        where, params = "where u.id::text = any(:a)", {"a": target["users"]}
+    elif "user" in target:
         where, params = "where u.id::text = :a", {"a": target["user"]}
     elif "department" in target:
         join = "join app.memberships m on m.user_id = u.id where m.department = :a"

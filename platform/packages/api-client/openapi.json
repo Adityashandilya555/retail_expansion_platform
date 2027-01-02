@@ -10660,6 +10660,20 @@
         "title": "Moved",
         "type": "object"
       },
+      "MyAttentionCount": {
+        "properties": {
+          "decide": {
+            "description": "Requests for more time that wait for my decision.",
+            "title": "Decide",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "decide"
+        ],
+        "title": "MyAttentionCount",
+        "type": "object"
+      },
       "MyAttentionItem": {
         "properties": {
           "case_code": {
@@ -21840,6 +21854,38 @@
           }
         },
         "summary": "My Needs Attention",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/attention/count": {
+      "get": {
+        "description": "How many requests wait for my decision, for the menu: the engine isn't asked.",
+        "operationId": "count_my_attention_app_attention_count_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MyAttentionCount"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Count My Attention",
         "tags": [
           "app"
         ]

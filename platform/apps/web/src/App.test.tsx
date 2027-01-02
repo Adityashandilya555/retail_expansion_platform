@@ -101,7 +101,7 @@ test("keyboard only: workspace code, then email and password, then the app", asy
   await user.keyboard("s3cret{Enter}");
 
   expect(await screen.findByRole("region", { name: "task_inbox" })).toBeDefined(); // Home, the first nav item
-  await waitFor(() => expect(calls).toEqual(["POST /auth/workspace", "POST /auth/login", "GET /app/me", "GET /app/ui", "GET /app/notifications/count", "GET /app/tasks", "GET /app/attention"]));
+  await waitFor(() => expect(calls).toEqual(["POST /auth/workspace", "POST /auth/login", "GET /app/me", "GET /app/ui", "GET /app/notifications/count", "GET /app/tasks", "GET /app/attention/count"]));
 });
 
 test("the console's Open the app as link (#359) lands on the sign-in with the member's email filled in", async () => {
@@ -245,7 +245,7 @@ test("Legal L1 opens /app/legal: the nav comes from the release, the layout and 
   expect(nav().getAllByRole("button").map((b) => b.textContent)).toEqual(["Home", "Legal", "Needs attention"]);
   expect(nav().getByRole("button", { name: "Legal" }).getAttribute("aria-current")).toBe("page");
   // the user's tasks, once, for the nav's count badges
-  await waitFor(() => expect(calls).toEqual(["POST /auth/refresh", "GET /app/me", "GET /app/ui", "GET /app/notifications/count", "GET /app/tasks", "GET /app/attention"]));
+  await waitFor(() => expect(calls).toEqual(["POST /auth/refresh", "GET /app/me", "GET /app/ui", "GET /app/notifications/count", "GET /app/tasks", "GET /app/attention/count"]));
 
   await userEvent.setup().click(nav().getByRole("button", { name: "Home" }));
   expect(screen.getByRole("region", { name: "task_inbox" }).textContent).toContain('"scope":"mine"');
@@ -2148,6 +2148,8 @@ test("issue 720: everyone's Needs attention lists what waits for them, and a req
   const sent: unknown[] = [];
   signedInApi(sampleUi, {
     "GET /app/attention": () => json(items),
+    "GET /app/attention/count": () => json({ decide: items.filter((i) => i.kind === "decide").length }),
+    "GET /app/tasks/t2/more-time": () => json({ due: "2026-12-10T18:29:00Z", ending: null, why_not: null, may: false, left: null, skip_days_off: false, on_hold: false, agreed: null, request: null }),
     "GET /app/tasks/t1/more-time": () => json({ due: "2026-12-18T18:29:00Z", ending: null, why_not: null, may: true, left: null, skip_days_off: false, on_hold: false, agreed: null, request: items[0]?.request }),
     "POST /app/more-time/r1/answer": async (r) => {
       sent.push(await r.json());
@@ -2158,14 +2160,19 @@ test("issue 720: everyone's Needs attention lists what waits for them, and a req
   renderAt("/app");
   const user = userEvent.setup();
   await screen.findByRole("navigation", { name: "Main" });
-  await user.click(await nav().findByRole("button", { name: /Needs attention.*2/ })); // not what I only asked
+  await user.click(await nav().findByRole("button", { name: /Needs attention.*1/ })); // only what I decide
   const table = await screen.findByRole("table", { name: "Waiting for you" });
   expect(await within(table).findByText(/Omar asks for more time, until .*: landlord is travelling/)).toBeDefined();
   expect(within(table).getByText("Late · Yours")).toBeDefined();
+  // who may do nothing about a step's time is told so, without a form
+  await user.click(within(table).getByRole("button", { name: "More time for Recce" }));
+  expect(await screen.findByText("You can't ask for more time on this step.")).toBeDefined();
+  await user.keyboard("{Escape}");
   await user.click(within(table).getByRole("button", { name: "Answer about more time for Sign lease" }));
   await user.click(await screen.findByRole("button", { name: "Send answer" }));
   await vi.waitFor(() => expect(sent).toEqual([{ yes: true }]));
   await vi.waitFor(() => expect(within(table).queryByText("Sign lease")).toBeNull()); // it leaves the list
+  await vi.waitFor(() => expect(nav().getByRole("button", { name: "Needs attention" })).toBeDefined()); // and the count
 });
 
 test("#245: an admin's nav counts the stuck cases; the page says where each stopped, and Retry tries it again", async () => {

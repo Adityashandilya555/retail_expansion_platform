@@ -4,6 +4,7 @@ the engine's timers by it) and the API (issue 720). Nothing here changes the eng
 database."""
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -183,6 +184,23 @@ class Calendars:
             value = await self.ctx.operaton.variable(instance, name)
             self.values[instance, name] = value if isinstance(value, str) else None
         return self.values[instance, name]
+
+    async def read_regions(self, of: Iterable[tuple[str, str]]) -> None:
+        """Before `of` is asked for many cases: the region each one's calendar reads, in one call
+        instead of one each. `of`: (process definition, instance) pairs."""
+        wanted: dict[str, set[str]] = {}
+        for definition, instance in of:
+            plan = await self.plan(definition)
+            name = plan.calendar.region_field if plan and plan.calendar else None
+            if name is not None and (instance, name) not in self.values:
+                wanted.setdefault(name, set()).add(instance)
+        for name, instances in wanted.items():
+            self.values |= dict.fromkeys(((i, name) for i in instances), None)
+            query = {"variableName": name, "processInstanceIdIn": sorted(instances)}
+            for v in await self.ctx.operaton.variable_instances(query):
+                # the case's own, not one of the same name inside a block
+                if v["executionId"] == v["processInstanceId"] and isinstance(v["value"], str):
+                    self.values[v["processInstanceId"], name] = v["value"]
 
     async def off(self) -> Holidays:
         if self.days_off is None:

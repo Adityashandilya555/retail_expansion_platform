@@ -7,16 +7,31 @@ case on hold is left out: its clock stands still, or its steps wait anyway. Each
 once dealt with. The client admins' own list of stuck cases is `zm_api.attention`.
 """
 
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 from uuid import UUID
 
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import cases, deadlines, more_time, reassign, scope, tasks, team, workdays
+from zm_api import (
+    cases,
+    deadlines,
+    hooks,
+    more_time,
+    reassign,
+    releases,
+    scope,
+    takeover,
+    tasks,
+    team,
+    workdays,
+)
 from zm_api.context import ClientContext
 from zm_api.more_time import Extension
+from zm_schema.models import DueField
 
 Kind = Literal["decide", "ending", "late", "not_taken", "asked"]
 ORDER: tuple[Kind, ...] = ("decide", "ending", "late", "not_taken", "asked")
@@ -43,110 +58,171 @@ class Item:
 
 async def items(ctx: ClientContext, user_id: UUID, now: datetime | None = None) -> list[Item]:
     now = now or datetime.now(UTC)
-    mine = await tasks.list_tasks(ctx, user_id, "mine")
-    found = await _requests(ctx, user_id, mine) + await _steps(ctx, user_id, mine, now)
+    found = await _requests(ctx, user_id) + await _steps(ctx, user_id, now)
     found.sort(key=lambda i: (ORDER.index(i.kind), i.ending or i.task.due or now))
     return found[:MOST]
 
 
-async def _requests(ctx: ClientContext, user_id: UUID, mine: list[tasks.TaskItem]) -> list[Item]:
-    """In as many reads for a hundred requests as for one: everybody's menu counts them."""
+@dataclass(frozen=True)
+class Waiting:
+    """A request that waits for the person's decision, or for somebody else's on their step."""
+
+    kind: Literal["decide", "asked"]
+    request: Extension
+    task: str
+    mine: bool
+    hides_item: bool
+
+
+async def waiting(ctx: ClientContext, user_id: UUID) -> list[Waiting]:
+    """Read from the vault alone, all at once: every menu counts them, every few minutes. Who
+    decides is who is on the request's rung now, asked by name then or not."""
     async with ctx.db.connect() as conn:
-        rows = [
-            x
-            for x in await more_time.open_rows(conn)
-            if x.state == "asked" and (user_id in x.told or x.asked_by == user_id)
-        ][:MOST]
+        rows = await more_time.open_rows(conn, asked=True)
         if not rows:
             return []
-        names = await more_time.names(conn, {x.asked_by for x in rows})
-        person, me = await more_time.who_is(conn, user_id)
-    ids = sorted({t for x in rows for t in x.task_ids})
-    raw = {t["id"]: t for t in await ctx.operaton.all_tasks({"taskIdIn": ids})}
-    found = {i.id: (i, c) for i, c, _ in await tasks._items(ctx, list(raw.values()), None)}
-    async with ctx.db.connect() as conn:
-        workflows = await tasks._workflows(conn, [c.release_version for _, c in found.values()])
-        holders = {u for t in raw.values() if (u := reassign._uuid(t.get("assignee")))}
-        levels: dict[UUID, dict[str, int]] = {u: {} for u in holders}
-        for r in await conn.execute(
-            text("select user_id, department, level from app.memberships where user_id = any(:u)"),
-            {"u": sorted(holders)},
-        ):
-            levels[r.user_id][r.department] = r.level
-        sees = await scope.viewer(conn, user_id, person.levels, {t.case_code for t in mine})
+        found = await more_time.cases_of(conn, rows)
+        open_ = await more_time.open_tasks(conn, {t for x in rows for t in x.task_ids})
+        workflows = await tasks._workflows(conn, [c.release_version for c in found.values()])
+        held = await hooks.held(conn, found)
+        _, me = await more_time.who_is(conn, user_id)
+        holders = {u for t in open_.values() if (u := reassign._uuid(t.assignee))}
+        levels = await team._levels(conn, holders)
+        facts = await _facts(conn, user_id, found.values(), workflows)
+        release = await releases.active_release(conn)
+    active = release.workflow if release else None
+    newly = tasks.hidden_fields(active, me.levels) if active else set()
+    viewer: scope.Viewer | None = None
     out = []
     for x in rows:
-        open_ = [raw[t] for t in x.task_ids if t in found]
-        if not open_:  # it ended
+        case, group = found.get(x.case_id), [open_[t] for t in x.task_ids if t in open_]
+        if case is None or not group:  # archived, or it ended
             continue
-        item, case = found[open_[0]["id"]]
-        workflow, holder = workflows[case.release_version], reassign._uuid(open_[0].get("assignee"))
-        stage = tasks.stage_of(workflow, open_[0]["taskDefinitionKey"]) or {}
-        # as `team.in_scope`: a step that is open has reached its department
-        near = sees.admits(case.code) or stage.get("department") in sees.departments
-        if not near and not await cases.visible(ctx, user_id, case, person.levels):
-            continue
-        steps = more_time.ladder_of(
-            ctx, workflow, case, open_, bool(open_[0].get("suspended")), levels.get(holder, {})
-        )
-        if x.asked_by == user_id:
-            kind: Kind = "asked"
-        elif await more_time.decides(steps, me, x):
-            kind = "decide"
-        else:
-            continue
-        hidden = tasks.hidden_fields(workflow, me.levels)
-        if tasks.for_each_field(workflow, steps.step.key) in hidden:
-            item = replace(item, item=None)
-        own = user_id in steps.step.holders
-        out.append(Item(kind, item, own, request=x, asker=names.get(x.asked_by)))
+        workflow = workflows[case.release_version]
+        steps = more_time.ladder_of(ctx, workflow, case, group, case.id in held, levels)
+        steps.facts[user_id] = facts.get(case.id, takeover.NOTHING)
+        mine = user_id in steps.step.holders
+        if x.asked_by != user_id:
+            theirs = await steps.of(me)
+            asked = user_id in x.told or x.rung in theirs or x.rung >= len(steps.rungs)
+            if not asked or not await more_time.decides(steps, me, x):
+                continue
+        stage = tasks.stage_of(workflow, x.task_key) or {}
+        if not (mine or me.admin or scope.by_level(active, me.levels, stage.get("department", ""))):
+            if viewer is None:
+                inbox = await tasks.list_tasks(ctx, user_id, "mine")
+                viewer = await cases.viewer(ctx, user_id, me.levels, inbox)
+            if not viewer.admits(case.code):
+                continue
+        hidden = newly | tasks.hidden_fields(workflow, me.levels)
+        secret = tasks.for_each_field(workflow, x.task_key) in hidden
+        kind: Literal["decide", "asked"] = "asked" if x.asked_by == user_id else "decide"
+        out.append(Waiting(kind, x, group[0].id, mine, secret))
     return out
 
 
-async def _steps(
-    ctx: ClientContext, user_id: UUID, mine: list[tasks.TaskItem], now: datetime
-) -> list[Item]:
+async def _facts(
+    conn: AsyncConnection,
+    user_id: UUID,
+    found: Collection[tasks.Case],
+    workflows: Mapping[int, dict[str, Any]],
+) -> dict[UUID, takeover.Facts]:
+    """What the flows' `reassign` policies read of each case and the person (`reassign.facts`)."""
+    reads = {}
+    for c in found:
+        workflow = workflows[c.release_version]
+        if fields := takeover.reads(workflow, tasks._flow(workflow, c.flow)):
+            reads[c.id] = fields
+    if not reads:
+        return {}
+    values = await team._values(conn, reads, set().union(*reads.values()))
+    holdings = await scope.holdings(conn, user_id)
+    return {c: takeover.Facts(values[c], holdings) for c in reads}
+
+
+async def _requests(ctx: ClientContext, user_id: UUID) -> list[Item]:
+    found = (await waiting(ctx, user_id))[:MOST]
+    if not found:
+        return []
+    raw = await ctx.operaton.all_tasks({"taskIdIn": [w.task for w in found]})
+    items = {i.id: i for i, _, _ in await tasks._items(ctx, raw, None)}
+    async with ctx.db.connect() as conn:
+        names = await more_time.names(conn, {w.request.asked_by for w in found})
+    out = []
+    for w in found:
+        if (item := items.get(w.task)) is not None:
+            item = replace(item, item=None) if w.hides_item else item
+            by = names.get(w.request.asked_by)
+            out.append(Item(w.kind, item, w.mine, request=w.request, asker=by))
+    return out
+
+
+async def _steps(ctx: ClientContext, user_id: UUID, now: datetime) -> list[Item]:
+    mine = await tasks.list_tasks(ctx, user_id, "mine")
     found = {t.id: t for t in mine if t.kind == "step"}
     if (led := await team.find(ctx, user_id)) is not None:
-        for s in await team.in_scope(ctx, led.me, led.steps):
+        for s in await team.in_scope(ctx, led.me, led.steps, mine=mine):
             if s.may or s.takes:
                 found.setdefault(s.item.id, s.item)
-    running = [t for t in found.values() if not t.on_hold]
+    running = {t.id: t for t in found.values() if not t.on_hold}
     if not running:
         return []
     async with ctx.db.connect() as conn:
-        endings = await more_time.endings_by(conn, [t.id for t in running], now + NEAR)
-    free = [t for t in running if t.assignee is None and not t.held and t.created <= now - NEAR]
-    wanted = {*endings, *(t.id for t in free)}
-    cals, raw = deadlines.Calendars(ctx), dict[str, Any]()
-    if wanted:
+        endings = await more_time.endings_by(conn, running, now + NEAR)
+        shown = {
+            t.id
+            for t in running.values()
+            if t.id in endings or (t.due is not None and t.due <= now) or _free(t, now)
+        }
+        open_ = await more_time.open_tasks(conn, shown)
+        of = await tasks._cases_by_code(conn, {running[t].case_code for t in open_})
+        workflows = await tasks._workflows(conn, [c.release_version for c in of.values()])
+        levels = (await tasks.person(conn, user_id)).levels
+        hidden = {v: await tasks.hidden_now(conn, wf, levels) for v, wf in workflows.items()}
+    cals = deadlines.Calendars(ctx)
+    free = [t for i, t in open_.items() if _free(running[i], now)]
+    if free:
         await cals.read_pauses()
-        raw = {t["id"]: t for t in await ctx.operaton.all_tasks({"taskIdIn": sorted(wanted)})}
-        await cals.read_cases(list(raw.values()))
-    untaken = {t.id for t in free if t.id in raw and await _waited(cals, raw[t.id], now)}
+        await cals.read_cases([{"processInstanceId": t.instance} for t in free])
+        await cals.read_regions({(t.definition, t.instance) for t in free})
     out = []
-    for t in running:
-        own = t.assignee == str(user_id)
-        if t.id in endings and t.id in raw:
-            plan = await cals.plan(raw[t.id]["processDefinitionId"])
-            ends = plan.timers.get(f"{raw[t.id]['taskDefinitionKey']}_breach") if plan else None
-            does = getattr(ends[1], "do", None) if ends else None
-            out.append(Item("ending", t, own, endings[t.id], does))
+    for id_, task in open_.items():
+        t, own = running[id_], running[id_].assignee == str(user_id)
+        version = of[t.case_code].release_version
+        if tasks.for_each_field(workflows[version], task.key) in hidden[version]:
+            t = replace(t, item=None)
+        plan = await cals.plan(task.definition)
+        sla = plan.slas.get(task.key) if plan else None
+        # issue 463: a date they may not see is a secret here too, and so is being late for it
+        dated = sla.due if sla and isinstance(sla.due, DueField) else None
+        secret = dated is not None and dated.field in hidden[version]
+        if secret:
+            t = replace(t, due=None)
+        if id_ in endings and not secret:
+            ends = plan.timers.get(f"{task.key}_breach") if plan else None
+            out.append(
+                Item("ending", t, own, endings[id_], getattr(ends[1], "do", None) if ends else None)
+            )
         elif t.due is not None and t.due <= now:
             out.append(Item("late", t, own))
-        elif t.id in untaken:
+        elif _free(t, now) and await _waited(cals, task, now):
             out.append(Item("not_taken", t, own))
     return out
 
 
-async def _waited(cals: deadlines.Calendars, task: dict[str, Any], now: datetime) -> bool:
+def _free(t: tasks.TaskItem, now: datetime) -> bool:
+    """Nobody has it, and it may have been open for a working day."""
+    return t.assignee is None and not t.held and t.created <= now - NEAR
+
+
+async def _waited(cals: deadlines.Calendars, task: more_time.Task, now: datetime) -> bool:
     """Whether the free step has been open for a working day, its case's pauses left out."""
-    plan, instance = await cals.plan(task["processDefinitionId"]), task["processInstanceId"]
-    if plan is None or cals.is_paused(instance):
+    plan = await cals.plan(task.definition)
+    if plan is None or cals.is_paused(task.instance):
         return False
-    cal, opened = await cals.of(plan, instance), tasks.time_of(task["created"])
-    after = workdays.add(opened, UNTAKEN, cal)
-    return cals.later(after, opened, instance, "working", cal) <= now
+    cal = await cals.of(plan, task.instance)
+    after = workdays.add(task.opened, UNTAKEN, cal)
+    return cals.later(after, task.opened, task.instance, "working", cal) <= now
 
 
 @dataclass(frozen=True)

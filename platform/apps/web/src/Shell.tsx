@@ -126,7 +126,7 @@ function CaseRoute({ ui }: { ui: AppUi }) {
 }
 
 const BELL_POLL_MS = 60_000;
-/** The bell says what is new within a minute; this only keeps the count right. */
+/** The bell says what is new within a minute; this only keeps the count right, and not each time the tab is looked at. */
 const ATTENTION_POLL_MS = 5 * 60_000;
 
 /** The bell (S3-33): the unread count, polled every minute; opened, the last 50 with a link each,
@@ -247,18 +247,19 @@ export function Shell({ workspace }: { workspace: Workspace | null }) {
     enabled: Boolean(me.data?.is_client_admin && !me.data.preview),
     refetchInterval: BELL_POLL_MS,
   });
-  // what waits for this person (issue 720), what they only asked left out
+  // the requests that wait for this person's decision (issue 720); their own steps are on Home
   const waiting = useQuery({
-    queryKey: ["app", "attention"],
+    queryKey: ["app", "attention", "count"],
     queryFn: async () => {
-      const { data } = await api.GET("/app/attention");
+      const { data } = await api.GET("/app/attention/count");
       if (!data) throw new Error("attention");
       return data;
     },
     enabled: Boolean(ui.data && me.data && !me.data.preview), // nothing runs before the first publish
     refetchInterval: ATTENTION_POLL_MS,
+    staleTime: ATTENTION_POLL_MS,
   });
-  const due = waiting.data?.filter((i) => i.kind !== "asked").length;
+  const due = waiting.data?.decide;
   const path = useParams()["*"] ?? "";
   const section = path.split("/")[0] || undefined;
   const brand = brandLook(ui.data?.client.brand) ?? brandLook(workspace?.brand);

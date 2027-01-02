@@ -149,6 +149,11 @@ class MyAttentionItem(_Model):
     request: MoreTimeRequest | None
 
 
+class MyAttentionCount(_Model):
+    decide: int
+    """Requests for more time that wait for my decision."""
+
+
 class MoreTimeCount(_Model):
     open: int
     """Open steps with an agreed date."""
@@ -158,7 +163,7 @@ class MoreTimeCount(_Model):
 
 def _does(step: more_time.Step) -> Any:
     found = step.plan.timers.get(f"{step.key}_breach") if step.plan else None
-    return getattr(found[1], "do", None) if found and step.ending_job() else None
+    return getattr(found[1], "do", None) if found and step.ending_timer() else None
 
 
 def _request(x: more_time.Extension, me: UUID, by: str | None, may: bool) -> MoreTimeRequest:
@@ -287,6 +292,13 @@ async def my_needs_attention(ctx: ClientCtx, user: UserId) -> list[MyAttentionIt
         )
         for i in await my_attention.items(ctx, user)
     ]
+
+
+@routes.get("/attention/count")
+async def count_my_attention(ctx: ClientCtx, user: UserId) -> MyAttentionCount:
+    """How many requests wait for my decision, for the menu: the engine isn't asked."""
+    found = await my_attention.waiting(ctx, user)
+    return MyAttentionCount(decide=sum(w.kind == "decide" for w in found))
 
 
 @routes.get("/admin/attention/more-time")

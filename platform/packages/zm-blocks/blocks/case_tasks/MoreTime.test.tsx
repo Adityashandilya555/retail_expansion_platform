@@ -106,6 +106,33 @@ test("a request is answered from the step; a no needs a reason", async () => {
   await waitFor(() => expect(sent).toEqual([{ yes: false, note: "the offer ends Friday" }]));
 });
 
+test("another date beyond what I may give can't be sent", async () => {
+  let gives = false;
+  drawPage(page, { path: PATH, routes: routes({ [TIME]: () => ({ ...time, request }), [PREVIEW]: () => ({ ...preview, gives }) }) });
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Answer about more time for Fill DD checklist" }));
+  const dialog = await screen.findByRole("dialog");
+  await user.click(await within(dialog).findByText("Another date"));
+  await user.type(within(dialog).getByRole("spinbutton", { name: "Days from today" }), "9");
+  expect(await within(dialog).findByText("That is more than you can give. Pick an earlier date.")).toBeDefined();
+  const send = within(dialog).getByRole("button", { name: "Send answer" }) as HTMLButtonElement;
+  expect(send.disabled).toBe(true);
+  gives = true;
+  await user.clear(within(dialog).getByRole("spinbutton", { name: "Days from today" }));
+  await user.type(within(dialog).getByRole("spinbutton", { name: "Days from today" }), "2");
+  await waitFor(() => expect(send.disabled).toBe(false));
+});
+
+test("who decides is a whole level: a few names, and how many more", async () => {
+  const deciders = ["Asha", "Meena", "Omar", "Ravi", "Zoya"];
+  drawPage(page, { path: PATH, routes: routes({ [TIME]: () => time, [PREVIEW]: () => ({ ...preview, gives: false, deciders }) }) });
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "More time for Fill DD checklist" }));
+  const dialog = await screen.findByRole("dialog");
+  await user.type(await within(dialog).findByRole("spinbutton", { name: "Days from today" }), "9");
+  expect(await within(dialog).findByText("Asha or Meena or Omar or 2 others will be asked to decide.")).toBeDefined();
+});
+
 test("a step due on a date field points to that date", async () => {
   drawPage(page, { path: PATH, routes: routes({ [TIME]: () => ({ ...time, why_not: "This step is due on the date “Visit”. Correct that date instead" }) }) });
   await screen.findByRole("group", { name: "Fill DD checklist" });

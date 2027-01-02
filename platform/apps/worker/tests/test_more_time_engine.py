@@ -8,6 +8,7 @@ import uuid
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from uuid import UUID
@@ -15,6 +16,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
+from sqlalchemy import event
 
 from zm_api import (
     archives,
@@ -24,11 +26,15 @@ from zm_api import (
     more_time,
     my_attention,
     reassign,
+    scope,
+    tasks,
+    team,
     workdays,
 )
 from zm_api import more_time_routes as routes
 from zm_api.errors import Conflict, Forbidden, NotFound, UnprocessableContent
 from zm_api.more_time import Answer, Ask
+from zm_api.operaton import OperatonError
 from zm_compiler import compile
 from zm_schema import WorkflowV1
 from zm_worker import notify
@@ -979,28 +985,242 @@ def test_an_ending_a_new_release_adds_is_never_before_the_agreed_date() -> None:
 
 
 def test_a_long_list_of_requests_is_read_in_one_go() -> None:
-    """Everybody's menu counts them: the engine is asked as often for five as for one."""
+    """Everybody's menu counts them: as many reads for five as for one, and the engine not asked.
+    The worker's pass over steps with nothing to do reads once for all of them too."""
 
     async def check(w: World, p: People) -> None:
-        async def calls() -> tuple[int, int]:
-            seen, every = 0, type(w.op).__getattr__
+        async def reads(what: Callable[[], Awaitable[Any]]) -> tuple[Any, int, int]:
+            engine, sql, every = 0, 0, type(w.op).__getattr__
 
             def counted(self: Any, name: str) -> Any:
-                nonlocal seen
-                seen += 1
+                nonlocal engine
+                engine += 1
                 return every(self, name)
 
-            with pytest.MonkeyPatch.context() as patch:
-                patch.setattr(type(w.op), "__getattr__", counted)
-                found = await my_attention._requests(w.ctx, p.meena, [])
-            return len(found), seen
+            def query(*_: Any) -> None:
+                nonlocal sql
+                sql += 1
 
+            event.listen(w.ctx.db.sync_engine, "before_cursor_execute", query)
+            try:
+                with pytest.MonkeyPatch.context() as patch:
+                    patch.setattr(type(w.op), "__getattr__", counted)
+                    return await what(), engine, sql
+            finally:
+                event.remove(w.ctx.db.sync_engine, "before_cursor_execute", query)
+
+        def count() -> Awaitable[Any]:
+            return routes.count_my_attention(w.ctx, p.ravi)
+
+        def follow() -> Awaitable[Any]:
+            return more_time.follow(w.ctx)
+
+        none, *_ = await reads(count)
+        assert none.decide == 0
         await more_time.give(w.ctx, p.omar, (await task(w, "plain"))["id"], Ask(False, days=3), WHY)
-        one = await calls()
+        await follow()
+        one, one_pass = await reads(count), await reads(follow)
         await more_time.give(
             w.ctx, p.omar, (await task(w, "worked"))["id"], Ask(False, days=12), WHY
         )
-        two = await calls()
-        assert (one[0], two[0]) == (1, 2) and two[1] == one[1]
+        await follow()
+        two, two_pass = await reads(count), await reads(follow)
+        assert (one[0].decide, two[0].decide) == (1, 2)
+        assert one[1] == two[1] == 0 and one[2] == two[2]
+        assert one_pass[1] == two_pass[1] == 0 and one_pass[2] == two_pass[2]
+
+        async def locks(*_: Any, **__: Any) -> None:
+            raise AssertionError("nothing to do: no case is locked")
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(more_time, "settle", locks)
+            assert (await follow())["time_failed"] == 0
+
+    run(flow(), check)
+
+
+def add_person(w: World, p: People, name: str, **levels: int) -> UUID:
+    (uid,) = w.vault.execute(
+        "insert into app.users (email, name, status) values (%s, %s, 'active') returning id",
+        [f"{name}-{uuid.uuid4().hex[:8]}@example.test", name.title()],
+    ).fetchone()
+    p.ids[name] = uid
+    for department, level in levels.items():
+        w.vault.execute(
+            "insert into app.memberships (user_id, department, level) values (%s, %s, %s)",
+            [uid, department, level],
+        )
+    return uid
+
+
+def test_a_request_is_shown_to_whoever_decides_now() -> None:
+    """Somebody who came to the level since it was asked has it; somebody who left has not."""
+
+    async def check(w: World, p: People) -> None:
+        async def waits(who: UUID) -> int:
+            return (await routes.count_my_attention(w.ctx, who)).decide
+
+        t = await task(w, "plain")
+        row, _ = await more_time.give(w.ctx, p.omar, t["id"], Ask(False, days=9), WHY)
+        assert row.told == [p.ravi] and await waits(p.ravi) == 1
+        assert await waits(p.meena) == 0  # so many days aren't hers to give
+        asha = add_person(w, p, "asha", bd=3)
+        assert await waits(asha) == 1
+        assert [i.kind for i in await my_attention.items(w.ctx, asha)][0] == "decide"
+        w.vault.execute("update app.memberships set level = 1 where user_id = %s", [p.ravi])
+        assert await waits(p.ravi) == 0
+
+    run(flow(extend=LIMITS), check)
+
+
+def test_a_date_a_newer_release_hides_is_no_longer_told() -> None:
+    """A running case follows the active release's rule too, as on its page (issue 56)."""
+    sla = {"due": {"field": "inspection_date"}, "on_breach": {"after": "PT1H", "do": "close_case"}}
+    raw = flow(extend=LIMITS, plain=sla)
+
+    async def check(w: World, p: People) -> None:
+        t, late = await task(w, "plain"), datetime.now(UTC) + 9 * DAY
+        w.vault.execute("update app.releases set active = version = %s", [w.case.release_version])
+        seen = await routes.get_more_time(w.ctx, p.meena, t["id"])
+        assert seen.due is not None and seen.ending is not None
+
+        async def told_of(who: UUID) -> list[Any]:
+            found = await my_attention.items(w.ctx, who, late)
+            return [(i.kind, i.task.due, i.ending) for i in found if i.task.name == "plain"]
+
+        assert [k for k, *_ in await told_of(p.meena)] == ["ending"]
+
+        def hides(workflow: dict[str, Any], levels: Any) -> set[str]:
+            return {"inspection_date"} if workflow.get("newer") else set()
+
+        newer, version = {**copy.deepcopy(raw), "newer": True}, w.case.release_version + 1
+        w.vault.execute("update app.releases set active = false")
+        w.vault.execute(
+            "insert into app.releases (version, deployment_id, workflow, forms, ui, routing_vars,"
+            " process_keys, sha256, active)"
+            " values (%s, 'x', %s, '{}', '{}', '{}', '{}', 'x', true)",
+            [version, json.dumps(newer)],
+        )
+        try:
+            with pytest.MonkeyPatch.context() as patch:
+                patch.setattr(tasks, "hidden_fields", hides)
+                seen = await routes.get_more_time(w.ctx, p.meena, t["id"])
+                assert (seen.due, seen.ending) == (None, None)
+                assert "nspection" not in (seen.why_not or "")
+                assert all(due is None and at is None for _, due, at in await told_of(p.meena))
+        finally:
+            w.vault.execute("delete from app.releases where version = %s", [version])
+
+    run(raw, check)
+
+
+def test_who_is_asked_is_who_may_see_the_case_however_it_is_worked_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A level that shows the case is told from the releases alone: never more people, or fewer,
+    than by asking for each (`cases.visible`)."""
+    raw = flow(extend={"rungs": [{"who": "level_above"}]})
+    for level, sees in zip(
+        raw["org"]["departments"][0]["levels"], ("own", "own", "department"), strict=True
+    ):
+        level["scope"] = sees
+
+    async def check(w: World, p: People) -> None:
+        w.vault.execute("update app.releases set active = version = %s", [w.case.release_version])
+        add_person(w, p, "asha", bd=3)
+        t = await task(w, "plain")
+        step = await more_time.read_step(w.ctx, w.case, t["id"])
+
+        async def asked() -> set[UUID]:
+            return await (await more_time.ladder(w.ctx, raw, step)).members({"who": "level_above"})
+
+        quick = await asked()
+        monkeypatch.setattr(scope, "by_level", lambda *_: False)
+        assert quick == await asked() == {p.ravi, p.asha}  # Meena sees her own cases alone
+
+    run(raw, check)
+
+
+def test_the_teams_named_candidates_are_those_the_engine_finds() -> None:
+    """By name or through a group of theirs: what one `candidateUser` query a person found."""
+
+    async def check(w: World, p: People) -> None:
+        plain, worked = await task(w, "plain"), await task(w, "worked")
+        group = f"g{uuid.uuid4().hex[:8]}"
+        await w.op.create_group(group, "A group")
+        person = {"first_name": "O", "last_name": "M", "email": "o@example.test"}
+        await w.op.create_user(str(p.omar), **person, password=uuid.uuid4().hex)
+        try:
+            await w.op.add_member(group, str(p.omar))
+            await w.op.add_candidate_user(plain["id"], str(p.ravi))
+            w.vault.execute(
+                "insert into operaton.act_ru_identitylink (id_, rev_, type_, group_id_, task_id_)"
+                " values (%s, 1, 'candidate', %s, %s)",
+                [uuid.uuid4().hex, group, worked["id"]],
+            )
+            people = [p.omar, p.ravi, p.meena]
+            async with w.ctx.db.connect() as conn:
+                found = set(await team._offered_by_name(conn, people))
+            one_by_one = [
+                await w.op.all_tasks({"candidateUser": str(u), "includeAssignedTasks": True})
+                for u in people
+            ]
+            assert (
+                found == {t["id"] for ts in one_by_one for t in ts} == {plain["id"], worked["id"]}
+            )
+        finally:
+            await w.op.delete_user(str(p.omar))
+            w.vault.execute("delete from operaton.act_id_group where id_ = %s", [group])
+
+    run(flow(), check)
+
+
+def test_the_engine_is_never_waited_for_with_a_connection_in_hand() -> None:
+    """Opening a step takes no connection from everybody else while the engine is slow."""
+
+    async def check(w: World, p: People) -> None:
+        t, every, held = await task(w, "plain"), type(w.op).__getattr__, list[str]()
+
+        def watched(self: Any, name: str) -> Any:
+            if w.ctx.db.pool.checkedout():
+                held.append(name)
+            return every(self, name)
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(type(w.op), "__getattr__", watched)
+            await routes.preview_more_time(w.ctx, p.omar, t["id"], days=3)
+            await more_time.follow(w.ctx)
+        assert held == []
+
+    run(flow(), check)
+
+
+def test_an_engine_that_is_away_is_asked_once_a_pass(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Not once for each case, as each would wait for it; any other failure is that case's own."""
+
+    async def check(w: World, p: People) -> None:
+        t = await task(w, "plain")
+        await more_time.give(w.ctx, p.omar, t["id"], Ask(False, days=20), WHY)
+        step, tried = await more_time.read_step(w.ctx, w.case, t["id"]), 0
+        both = [w.case, replace(w.case, id=uuid.uuid4(), code="other")]
+        failure: Exception = OperatonError("jobs", None, None)
+
+        async def cases_of(*_: Any) -> dict[UUID, Any]:
+            return {c.id: c for c in both}
+
+        async def steps(*_: Any) -> list[more_time.Step]:
+            return [replace(step, case=c) for c in both]
+
+        async def fails(*_: Any) -> None:
+            nonlocal tried
+            tried += 1
+            raise failure
+
+        monkeypatch.setattr(more_time, "cases_of", cases_of)
+        monkeypatch.setattr(more_time, "_steps", steps)
+        monkeypatch.setattr(more_time, "_ask_on", fails)
+        assert (await more_time.follow(w.ctx))["time_failed"] == tried == 1
+        failure, tried = ValueError("only this one"), 0
+        assert (await more_time.follow(w.ctx))["time_failed"] == tried == 2
 
     run(flow(), check)

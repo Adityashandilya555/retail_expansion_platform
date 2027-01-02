@@ -1091,7 +1091,7 @@ async def _wanted(
     elif kind == notifications.STEP_REOPENED:  # issue 550: whoever has the step it touches
         pairs = [("performer", "in_app")]
     elif kind in notifications.MORE_TIME:  # issue 720: whom it concerns, by name
-        concerned: list[Any] = [{"user": u} for u in payload["tell"]]
+        concerned: list[Any] = [{"users": payload["tell"]}]
         concerned += ["performer"] if payload.get("performer") else []
         pairs = [(t, channel) for t in concerned for channel in ("in_app", "email")]
     elif kind in TO_ADMINS:
@@ -1116,7 +1116,7 @@ async def _wanted(
     for to, channel in pairs:
         people = (
             await reminders.recipients_for(ctx, to)
-            if isinstance(to, dict) and "user" in to
+            if isinstance(to, dict) and ("user" in to or "users" in to)
             else await _recipients(ctx, to, event, case)
         )
         for uid, email in people:

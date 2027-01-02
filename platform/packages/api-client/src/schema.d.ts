@@ -1157,6 +1157,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/app/attention/count": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Count My Attention
+         * @description How many requests wait for my decision, for the menu: the engine isn't asked.
+         */
+        get: operations["count_my_attention_app_attention_count_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/app/case-code": {
         parameters: {
             query?: never;
@@ -9596,6 +9616,14 @@ export interface components {
              */
             unplaced: number;
         };
+        /** MyAttentionCount */
+        MyAttentionCount: {
+            /**
+             * Decide
+             * @description Requests for more time that wait for my decision.
+             */
+            decide: number;
+        };
         /** MyAttentionItem */
         MyAttentionItem: {
             /** Case Code */
@@ -15137,6 +15165,35 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MyAttentionItem"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    count_my_attention_app_attention_count_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MyAttentionCount"];
                 };
             };
             /** @description Problem details (RFC 9457) */

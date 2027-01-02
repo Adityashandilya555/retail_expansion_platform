@@ -23,7 +23,9 @@ const ENDS: Record<NonNullable<Time["ending_does"]>, string> = {
 };
 const day = (at: string) => dateFormat({ day: "numeric", month: "short" }).format(new Date(at));
 const days = (n: number) => `${n} day${n === 1 ? "" : "s"}`;
-const or = (names: string[]) => names.join(" or ") || "whoever decides on it";
+/** A whole level may decide: a few by name, and how many more. */
+const or = (names: string[]) =>
+  (names.length > 4 ? [...names.slice(0, 3), `${names.length - 3} others`] : names).join(" or ") || "whoever decides on it";
 
 function useMoreTime(task: string) {
   const api = useBlocksApi();
@@ -152,6 +154,7 @@ export function MoreTimeForm({ task, busy, setBusy, done }: StepDialogForm) {
   if (time.isPending) return <Loading />;
   if (time.data.why_not) return <Text size="sm">{time.data.why_not}.</Text>;
   if (time.data.request) return <Text size="sm">{asked(time.data.request)}. That is answered first.</Text>;
+  if (!time.data.may) return <Text size="sm">You can't ask for more time on this step.</Text>;
   return <Give task={task} time={time.data} busy={busy} setBusy={setBusy} done={done} />;
 }
 
@@ -223,7 +226,7 @@ function Answer({ request, time, task, busy, setBusy, done }: StepDialogForm & {
       setBusy(false);
     }
   };
-  const ready = say === "yes" || (say === "other" ? preview !== undefined : note.trim() !== "");
+  const ready = say === "yes" || (say === "other" ? preview?.gives === true : note.trim() !== "");
   return (
     <>
       <Text size="sm">{asked(request)}</Text>
@@ -243,6 +246,7 @@ function Answer({ request, time, task, busy, setBusy, done }: StepDialogForm & {
       />
       {say === "other" && <WhenPicker value={when} set={setWhen} error={error} />}
       {say === "other" && <Says preview={preview} />}
+      {say === "other" && preview?.gives === false && <Text size="sm">That is more than you can give. Pick an earlier date.</Text>}
       <Textarea label={say === "no" ? "Why not" : "Note (optional)"} required={say === "no"} value={note} maxLength={500} onChange={(e) => setNote(e.currentTarget.value)} autosize minRows={2} />
       <Group justify="flex-end">
         <Button onClick={() => void send()} disabled={!ready} loading={busy}>

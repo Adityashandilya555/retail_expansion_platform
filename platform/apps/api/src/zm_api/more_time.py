@@ -30,20 +30,38 @@ from contextlib import asynccontextmanager
 from copy import copy
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
-from types import MappingProxyType
 from typing import Any, Literal
 from uuid import UUID
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import cases, endings, hooks, notifications, pauses, reassign, takeover, tasks, workdays
+from zm_api import (
+    cases,
+    endings,
+    hooks,
+    notifications,
+    pauses,
+    reassign,
+    releases,
+    scope,
+    takeover,
+    tasks,
+    team,
+    workdays,
+)
 from zm_api.context import ClientContext
 from zm_api.deadlines import Calendars, Plan, moment, remind_key
-from zm_api.errors import Conflict, FieldError, Forbidden, NotFound, UnprocessableContent
-from zm_api.operaton import time_of
+from zm_api.errors import (
+    Conflict,
+    FieldError,
+    Forbidden,
+    NotFound,
+    UnprocessableContent,
+)
+from zm_api.operaton import OperatonError
 from zm_api.workdays import WorkCalendar
-from zm_schema.models import DueField, Sla
+from zm_schema.models import Breach, DueField, Escalation, Sla
 
 _log = logging.getLogger(__name__)
 Json = dict[str, Any]
@@ -103,16 +121,29 @@ _COLUMNS = ", ".join(f"x.{name}" for name in Extension.__dataclass_fields__)
 _OPEN = "x.closed_at is null and x.state in ('asked', 'agreed', 'done')"
 
 
-async def open_rows(conn: AsyncConnection, case_id: UUID | None = None) -> list[Extension]:
-    """Those whose step is open still, as far as is known, oldest first."""
+async def open_rows(
+    conn: AsyncConnection, case_id: UUID | None = None, *, asked: bool = False
+) -> list[Extension]:
+    """Those whose step is open still, as far as is known, oldest first. `asked`: only the requests
+    that wait for an answer."""
     found = await conn.execute(
         text(
             f"select {_COLUMNS} from app.deadline_extensions x where {_OPEN}"
-            " and (cast(:c as uuid) is null or x.case_id = :c) order by x.asked_at, x.id"
+            " and (cast(:c as uuid) is null or x.case_id = :c)"
+            " and (not :asked or x.state = 'asked') order by x.asked_at, x.id"
         ),
-        {"c": case_id},
+        {"c": case_id, "asked": asked},
     )
     return [Extension(**r) for r in found.mappings()]
+
+
+async def cases_of(conn: AsyncConnection, rows: Iterable[Extension]) -> dict[UUID, tasks.Case]:
+    """The cases of these rows by id, the archived ones left out."""
+    codes = await conn.execute(
+        text("select code from app.cases where id = any(:ids) and archived_at is null"),
+        {"ids": sorted({x.case_id for x in rows})},
+    )
+    return {c.id: c for c in (await tasks._cases_by_code(conn, list(codes.scalars()))).values()}
 
 
 async def agreed_dues(conn: AsyncConnection, case_ids: Sequence[UUID]) -> dict[str, datetime]:
@@ -165,6 +196,53 @@ async def _locked(ctx: ClientContext, case: tasks.Case) -> AsyncIterator[ClientC
 
 # --- the engine ----------------------------------------------------------------------------------
 
+# Read from its tables in the vault, as many steps at once as are asked for; only told over REST.
+
+
+@dataclass(frozen=True)
+class Task:
+    """An open task, as the engine has it."""
+
+    id: str
+    key: str
+    instance: str
+    definition: str
+    opened: datetime
+    due: datetime | None
+    assignee: str | None
+    owner: str | None
+    suspended: bool
+
+
+async def open_tasks(conn: AsyncConnection, ids: Collection[str]) -> dict[str, Task]:
+    """Those of `ids` that are open still."""
+    found = await conn.execute(
+        text(
+            "select id_ as id, task_def_key_ as key, proc_inst_id_ as instance,"
+            " proc_def_id_ as definition, create_time_ at time zone 'UTC' as opened,"
+            " due_date_ at time zone 'UTC' as due, assignee_ as assignee, owner_ as owner,"
+            " suspension_state_ = 2 as suspended"
+            " from operaton.act_ru_task where id_ = any(:ids) order by id_"
+        ),
+        {"ids": sorted(set(ids))},
+    )
+    return {r["id"]: Task(**r) for r in found.mappings()}
+
+
+@dataclass(frozen=True)
+class Timer:
+    key: str
+    """Its id in the compiled process, as `Plan.timers` has it."""
+    due: datetime
+    opened: datetime
+    suspended: bool
+
+    @property
+    def ends(self) -> bool:
+        """Whether it is the step's ending (`on_breach`)."""
+        return self.key.endswith("_breach")
+
+
 # A timer of a step hangs on its task's own execution, or on the body around the tasks of an
 # approval several people give at once (one ending for all of them); each item of a for-each has its
 # own. Its job names it (TimerEventJobHandler.java:29-57 at v2.2.2): an escalation is
@@ -179,17 +257,19 @@ with recursive up (task, key, execution) as (
 )
 select distinct u.task, j.id_ as job, case when j.handler_cfg_ like '%$taskListener~%'
   then split_part(split_part(j.handler_cfg_, '$taskListener~', 2), '$', 1)
-  else split_part(j.handler_cfg_, '$', 1) end as key
+  else split_part(j.handler_cfg_, '$', 1) end as key,
+  j.duedate_ at time zone 'UTC' as due, j.create_time_ at time zone 'UTC' as opened,
+  j.suspension_state_ = 2 as suspended
 from up u join operaton.act_ru_job j on j.execution_id_ = u.execution and j.type_ = 'timer'
-where split_part(j.handler_cfg_, '$', 1) in (u.key, u.key || '_breach')
+where split_part(j.handler_cfg_, '$', 1) in (u.key, u.key || '_breach') and j.duedate_ is not null
 """
 
 
-async def _timers(conn: AsyncConnection, ids: Collection[str]) -> dict[str, dict[str, str]]:
-    """Task -> its timer jobs, each with its id in the compiled process, as `Plan.timers` has it."""
-    out: dict[str, dict[str, str]] = {}
+async def _timers(conn: AsyncConnection, ids: Collection[str]) -> dict[str, dict[str, Timer]]:
+    """Task -> its timers, by the id of their job."""
+    out: dict[str, dict[str, Timer]] = {}
     for r in await conn.execute(text(_TIMERS), {"ids": sorted(ids)}):
-        out.setdefault(r.task, {})[r.job] = r.key
+        out.setdefault(r.task, {})[r.job] = Timer(r.key, r.due, r.opened, r.suspended)
     return out
 
 
@@ -203,10 +283,10 @@ class Step:
     """One open step, with all its dates hang on. Every time is as if its case woke up now."""
 
     case: tasks.Case
-    tasks: list[Json]
+    tasks: list[Task]
     """Several for an approval several people give at once: they move together."""
-    jobs: dict[str, tuple[str, Json]]
-    """Timer job id -> its id in the compiled process, and the job."""
+    timers: dict[str, Timer]
+    """By the id of their job."""
     plan: Plan | None
     sla: Sla | None
     cal: WorkCalendar
@@ -223,20 +303,20 @@ class Step:
 
     @property
     def ids(self) -> list[str]:
-        return sorted(t["id"] for t in self.tasks)
+        return sorted(t.id for t in self.tasks)
 
     @property
     def key(self) -> str:
-        return str(self.tasks[0]["taskDefinitionKey"])
+        return self.tasks[0].key
 
     @property
     def instance(self) -> str:
-        return str(self.tasks[0]["processInstanceId"])
+        return self.tasks[0].instance
 
     @property
     def holders(self) -> set[UUID]:
         """Who has it, and whoever asked a colleague to help with it."""
-        found = {reassign._uuid(t.get(k)) for t in self.tasks for k in ("assignee", "owner")}
+        found = {reassign._uuid(u) for t in self.tasks for u in (t.assignee, t.owner)}
         return {u for u in found if u is not None}
 
     @property
@@ -259,73 +339,84 @@ class Step:
         """When it is due; never the placeholder of a step that has just opened or woken up."""
         if (at := self.agreed_due()) is not None:
             return at
-        at = tasks.time_or_none(self.tasks[0].get("due"))
+        at = self.tasks[0].due
         if at is not None and not self.stops and at - self.now < DORMANT:
             return at
         if self.sla is None:
             return None
-        opened = time_of(self.tasks[0]["created"])
-        return await self.cals.due(self.sla, opened, self.instance, self.cal)
+        return await self.cals.due(self.sla, self.tasks[0].opened, self.instance, self.cal)
 
-    def ending_job(self) -> Json | None:
-        return next((job for key, job in self.jobs.values() if key.endswith("_breach")), None)
+    def _sets(self, timer: Timer) -> Escalation | Breach | None:
+        """What of the step's SLA the timer carries out."""
+        found = self.plan.timers.get(timer.key) if self.plan else None
+        return found[1] if found and self.sla is not None else None
 
-    async def _own_time(self, key: str, job: Json) -> datetime | None:
-        """When a timer of the step is due by its SLA alone."""
-        x = self.plan.timers.get(key) if self.plan else None
-        at = tasks.time_or_none(job.get("dueDate"))
-        if at is not None and not self.stops and at - self.now < DORMANT:
-            return at
+    def ending_timer(self) -> tuple[str, Timer] | None:
+        return next(((job, t) for job, t in self.timers.items() if t.ends), None)
+
+    async def _by_sla(self, timer: Timer) -> datetime | None:
+        x = self._sets(timer)
         if x is None or self.sla is None:
             return None
-        return await self.cals.timer(
-            self.sla, x[1], time_of(job["createTime"]), self.instance, self.cal
-        )
+        return await self.cals.timer(self.sla, x, timer.opened, self.instance, self.cal)
+
+    async def _own_time(self, timer: Timer) -> datetime | None:
+        """When a timer of the step is due by its SLA alone."""
+        if not self.stops and timer.due - self.now < DORMANT:
+            return timer.due
+        return await self._by_sla(timer)
 
     async def ending(self) -> datetime | None:
         """When its `on_breach` happens, a request that waits for an answer left out."""
-        if (job := self.ending_job()) is None:
+        if (found := self.ending_timer()) is None:
             return None
         if self.asked is None and self.agreed is None:
-            return await self._own_time(f"{self.key}_breach", job)
+            return await self._own_time(found[1])
         alone = replace(self, asked=replace(self.asked, waits=False) if self.asked else None)
-        return (await alone.times()).get(job["id"])
+        return (await alone.times()).get(found[0])
 
     async def times(self) -> dict[str, datetime]:
         """Where the timers the extension decides belong: what counts from the due date, and the
         ending. Whatever else counts from the opening keeps its time."""
         out: dict[str, datetime] = {}
         due = self.agreed_due()
-        for job_id, (key, job) in self.jobs.items():
-            x = self.plan.timers[key][1] if self.plan and key in self.plan.timers else None
-            ends, at = key.endswith("_breach"), None
+        for job, timer in self.timers.items():
+            x, at = self._sets(timer), None
             if due is not None:
                 if x is not None and self.sla is not None and x.from_ == "due":
-                    at = moment(self.sla, x, time_of(job["createTime"]), due, self.cal)
-                elif ends and x is not None and self.sla is not None:
-                    at = await self.cals.timer(
-                        self.sla, x, time_of(job["createTime"]), self.instance, self.cal
-                    )
-                elif ends:
-                    at = tasks.time_or_none(job.get("dueDate"))
-                if ends:
+                    at = moment(self.sla, x, timer.opened, due, self.cal)
+                elif timer.ends:
+                    at = timer.due if x is None else await self._by_sla(timer)
+                if timer.ends:
                     at = max(at, due) if at is not None else due
-            if self.asked is not None and ends:
+            if self.asked is not None and timer.ends:
                 if at is None and self.asked.ending_at is None:
-                    at = await self._own_time(key, job)
+                    at = await self._own_time(timer)
                 elif at is None and self.asked.ending_at is not None:
                     at = self.later(self.asked.ending_at, self.asked.asked_at)
                     # a holiday added since moved the due date: never before what counts from it
                     if x is not None and self.sla is not None and x.from_ == "due":
-                        due_ = await self.due()
-                        own = moment(self.sla, x, time_of(job["createTime"]), due_, self.cal)
+                        own = moment(self.sla, x, timer.opened, await self.due(), self.cal)
                         at = max(at, own) if own is not None else at
                 if at is not None and self.asked.waits and self.asked.answer_by is not None:
                     until = self.later(self.asked.answer_by, self.asked.rung_at)
                     at = max(at, until + ROUND)
             if at is not None:
-                out[job_id] = at
+                out[job] = at
         return out
+
+    async def timers_off(self, back: timedelta = timedelta(0)) -> dict[str, datetime]:
+        """The timers that aren't where they belong, and where that is, each `back` earlier."""
+        return {
+            job: at - back
+            for job, at in (await self.times()).items()
+            if abs(at - back - self.timers[job].due) > SAME
+        }
+
+    def dues_off(self) -> list[Task]:
+        """The tasks that don't have the agreed due date."""
+        due = self.agreed_due()
+        return [t for t in self.tasks if due and (t.due is None or abs(due - t.due) > SAME)]
 
     def handed_on(self, due: datetime) -> bool:
         """Whether an escalation that counts from the due date has happened by now."""
@@ -338,61 +429,53 @@ class Step:
         )
 
 
-async def _calendars(
-    ctx: ClientContext, conn: AsyncConnection, case: tasks.Case, found: list[Json], now: datetime
-) -> Calendars:
-    cals = Calendars(ctx)
-    cals.days_off = await workdays.holidays(conn)
-    stood = _stood((await pauses.of_cases(conn, [case.id])).get(case.id, []), now)
-    cals.stood = {t["processInstanceId"]: stood for t in found}
-    return cals
-
-
 async def _steps(
     ctx: ClientContext,
-    conn: AsyncConnection,
-    case: tasks.Case,
-    groups: Sequence[list[Json]],
+    groups: Sequence[tuple[tasks.Case, Collection[str]]],
     rows: Sequence[Extension],
     now: datetime,
 ) -> list[Step]:
-    """Each group of open tasks as its step."""
-    every = [t for g in groups for t in g]
-    if not every:
-        return []
-    cals = await _calendars(ctx, conn, case, every, now)
-    timers = await _timers(conn, [t["id"] for t in every])
-    on_hold = await hooks._held(conn, case.id)
-    stops = bool(await pauses.holds(conn, [case.id]))
-    instances = ",".join(sorted({t["processInstanceId"] for t in every}))
-    found = await ctx.operaton.all_jobs({"processInstanceIds": instances, "timers": "true"})
-    jobs = {j["id"]: j for j in found if j.get("dueDate")}
+    """The step of each group of tasks, those no longer open left out: in as many reads for
+    hundreds of cases as for one. The engine is asked at most for the cases' regions, once the
+    vault's connection is free again."""
+    async with ctx.db.connect() as conn:
+        found = await open_tasks(conn, {t for _, ids in groups for t in ids})
+        timers = await _timers(conn, found) if found else {}
+        cases_ = [c.id for c, _ in groups]
+        cals = Calendars(ctx)
+        cals.days_off = await workdays.holidays(conn)
+        stood = await pauses.of_cases(conn, cases_)
+        stops = await pauses.holds(conn, cases_)
+        held = await hooks.held(conn, cases_)
+    open_ = []
+    for case, ids in groups:  # several rows of one step name it several times
+        group = [t for i, t in found.items() if i in ids]
+        if group and (case, group) not in open_:
+            open_.append((case, group))
+    for case, group in open_:
+        cals.stood |= {t.instance: _stood(stood.get(case.id, []), now) for t in group}
+    await cals.read_regions({(t.definition, t.instance) for _, g in open_ for t in g})
     out = []
-    for group in groups:
-        ids = {t["id"] for t in group}
-        mine = [x for x in rows if ids & set(x.task_ids)]
+    for case, group in open_:
+        ids, first = {t.id for t in group}, group[0]
+        mine = [x for x in rows if x.case_id == case.id and ids & set(x.task_ids)]
         given = [x for x in mine if x.state in ("agreed", "done")]
-        plan = await cals.plan(group[0].get("processDefinitionId") or "")
+        plan = await cals.plan(first.definition)
         out.append(
             Step(
                 case,
                 group,
-                {
-                    j: (key, jobs[j])
-                    for t in group
-                    for j, key in timers.get(t["id"], {}).items()
-                    if j in jobs
-                },
+                {job: timer for t in group for job, timer in timers.get(t.id, {}).items()},
                 plan,
-                plan.slas.get(group[0]["taskDefinitionKey"]) if plan else None,
-                await cals.of(plan or Plan(), group[0]["processInstanceId"]),
+                plan.slas.get(first.key) if plan else None,
+                await cals.of(plan or Plan(), first.instance),
                 cals,
                 now,
                 max(given, key=lambda x: x.decided_at or x.asked_at, default=None),
                 next((x for x in mine if x.state == "asked"), None),
                 sum(x.days for x in given),
-                on_hold,
-                stops,
+                case.id in held,
+                case.code in stops,
             )
         )
     return out
@@ -402,20 +485,12 @@ async def endings_by(
     conn: AsyncConnection, ids: Collection[str], by: datetime
 ) -> dict[str, datetime]:
     """Task -> when its `on_breach` happens, of those that do by `by` and aren't suspended."""
-    timers = await _timers(conn, ids)
-    # one for all the tasks of an approval several people give at once
-    breaches: dict[str, list[str]] = {}
-    for t, jobs in timers.items():
-        for j in (j for j, k in jobs.items() if k.endswith("_breach")):
-            breaches.setdefault(j, []).append(t)
-    rows = await conn.execute(
-        text(
-            "select id_, duedate_ at time zone 'UTC' as at from operaton.act_ru_job"
-            " where id_ = any(:jobs) and suspension_state_ = 1 and duedate_ <= :by"
-        ),
-        {"jobs": sorted(breaches), "by": by.astimezone(UTC).replace(tzinfo=None)},
-    )
-    return {t: r.at for r in rows for t in breaches[r.id_]}
+    return {
+        task: t.due
+        for task, timers in (await _timers(conn, ids)).items()
+        for t in timers.values()
+        if t.ends and not t.suspended and t.due <= by
+    }
 
 
 _TOGETHER = """
@@ -429,18 +504,17 @@ where t.id_ = :id and e.is_concurrent_ and t.task_def_key_ like '%\\_\\_appr\\_%
 side by side. The items of a for-each have a sub-process each, so they never match."""
 
 
-async def read_step(
-    ctx: ClientContext, conn: AsyncConnection, case: tasks.Case, task_id: str
-) -> Step:
+async def read_step(ctx: ClientContext, case: tasks.Case, task_id: str) -> Step:
     """The open step of a task, with the others of the same approval; 404 once it ended."""
-    others = set((await conn.execute(text(_TOGETHER), {"id": task_id})).scalars()) | {task_id}
-    found = await ctx.operaton.all_tasks({"processInstanceBusinessKey": case.code})
-    group = [t for t in found if t["id"] in others]
-    if not any(t["id"] == task_id for t in group):
+    async with ctx.db.connect() as conn:
+        others = (await conn.execute(text(_TOGETHER), {"id": task_id})).scalars()
+        ids = {*others, task_id}
+        rows = await open_rows(conn, case.id)
+    found = await _steps(ctx, [(case, ids)], rows, datetime.now(UTC))
+    if not found or task_id not in found[0].ids:
         raise NotFound("No such task")
-    group.sort(key=lambda t: (t["id"] != task_id, t["id"]))
-    rows = await open_rows(conn, case.id)
-    return (await _steps(ctx, conn, case, [group], rows, datetime.now(UTC)))[0]
+    found[0].tasks.sort(key=lambda t: (t.id != task_id, t.id))
+    return found[0]
 
 
 async def owned(
@@ -451,18 +525,13 @@ async def owned(
     if not rows:
         return frozenset()
     given = {t for x in rows if x.state != "asked" for t in x.task_ids}
-    timers = await _timers(conn, {t for x in rows for t in x.task_ids})
-    of = await conn.execute(
-        text("select id_, proc_def_id_ from operaton.act_ru_task where id_ = any(:ids)"),
-        {"ids": sorted(timers)},
-    )
+    found = await open_tasks(conn, {t for x in rows for t in x.task_ids})
     cals, out = Calendars(ctx), set(given)
-    for task, definition in of.all():
-        plan = await cals.plan(definition)
-        for job, key in timers[task].items():
-            x = plan.timers.get(key) if plan else None
-            from_due = x is not None and x[1].from_ == "due"
-            if key.endswith("_breach") or (task in given and from_due):
+    for task, timers in (await _timers(conn, found)).items():
+        plan = await cals.plan(found[task].definition)
+        for job, timer in timers.items():
+            x = plan.timers.get(timer.key) if plan else None
+            if timer.ends or (task in given and x is not None and x[1].from_ == "due"):
                 out.add(job)
     return frozenset(out)
 
@@ -512,29 +581,21 @@ async def _set(
     come before the new date; `back`: each so much earlier. Returns when its ending was about to
     happen, if that was moved. `timers` False: only its due date."""
     was: datetime | None = None
-    for job_id, at in (await step.times()).items() if timers else ():
-        key, job = step.jobs[job_id]
-        at, is_at = at - back, time_of(job["dueDate"])
-        if abs(at - is_at) <= SAME:
-            continue
+    for job, at in (await step.timers_off(back)).items() if timers else ():
         try:
-            await ctx.operaton.set_job_due(job_id, at)
+            await ctx.operaton.set_job_due(job, at)
         except NotFound:
             continue  # it fired meanwhile
-        if key.endswith("_breach"):
-            was = is_at
-    due = step.agreed_due()
-    for t in step.tasks if due is not None else []:
-        is_due = tasks.time_or_none(t.get("due"))
-        if is_due is not None and abs(due - is_due) <= SAME:
-            continue
+        if step.timers[job].ends:
+            was = step.timers[job].due
+    for t in step.dues_off():
         # a new date: what was sent for the old one may be sent again. Not for one a hold moved on
         if step.sla is not None and step.agreed is not None and step.agreed.state == "agreed":
-            await forget_sent(conn, t["id"], step.sla)
-        if t.get("suspended"):
+            await forget_sent(conn, t.id, step.sla)
+        if t.suspended:
             continue  # the engine refuses a suspended one: on the resume
         try:
-            await ctx.operaton.set_task_due(t["id"], due)
+            await ctx.operaton.set_task_due(t.id, step.agreed_due())
         except NotFound:
             continue
     return was
@@ -550,25 +611,20 @@ async def settle(ctx: ClientContext, case: tasks.Case, *, timers: bool = True) -
         if not rows:
             return out
         now = datetime.now(UTC)
-        found = {
-            t["id"]: t
-            for t in await ctx.operaton.all_tasks({"processInstanceBusinessKey": case.code})
-        }
-        groups: dict[tuple[str, ...], list[Json]] = {}
+        steps = await _steps(ctx, [(case, x.task_ids) for x in rows], rows, now)
+        open_ = {t for step in steps for t in step.ids}
         for x in rows:
-            if open_ := [found[t] for t in x.task_ids if t in found]:
-                groups.setdefault(tuple(sorted(t["id"] for t in open_)), open_)
-            else:
+            if not open_ & set(x.task_ids):
                 out += await _ended(ctx, conn, case, x)
-        for step in await _steps(ctx, conn, case, list(groups.values()), rows, now):
+        for step in steps:
             was = await _set(ctx, conn, step, timers=timers)
             out["time_set"] += was is not None
             if not timers or step.agreed is None or step.agreed.state != "agreed":
                 continue
-            sure = step.tasks[0].get("suspended")  # nothing of a held case fires
+            sure = step.tasks[0].suspended  # nothing of a held case fires
             if was is None:
                 sure = sure or now - (step.agreed.decided_at or now) > CLOSE
-                sure = sure or step.ending_job() is None
+                sure = sure or step.ending_timer() is None
             else:
                 sure = sure or was - now > CLOSE
             if sure:
@@ -688,6 +744,10 @@ class Ladder:
     barred: set[UUID]
     """They hold the step."""
     everyone: dict[UUID, Who] | None = None
+    active: Mapping[str, Any] | None = None
+    """The active release, whose levels say who sees which cases."""
+    facts: dict[UUID, takeover.Facts] = field(default_factory=dict)
+    """What the flow's `reassign` reads of the case and a person, of those it was read for."""
 
     async def on(self, rung: Rung, who: Who) -> bool:
         if who.id in self.barred:
@@ -696,9 +756,14 @@ class Ladder:
         stage = tasks.stage_of(self.workflow, key) or {}
         mine = who.levels.get(stage.get("department", ""), 0)
         if by is None:
-            facts = await reassign.facts(self.ctx, who.id, self.workflow, flow, self.step.case.id)
+            if who.id not in self.facts:
+                case = self.step.case.id
+                self.facts[who.id] = await reassign.facts(
+                    self.ctx, who.id, self.workflow, flow, case
+                )
+            known = self.facts[who.id]
             return reassign.may_reassign(
-                self.workflow, flow, key, who.levels, who.roles, self.holder_levels, facts
+                self.workflow, flow, key, who.levels, who.roles, self.holder_levels, known
             )
         if by == "client_admins":
             return who.admin
@@ -721,27 +786,44 @@ class Ladder:
 
     async def _all(self) -> dict[UUID, Who]:
         if self.everyone is None:
+            found = await reassign.people(self.ctx)
+            reads = takeover.reads(self.workflow, tasks._flow(self.workflow, self.step.case.flow))
             async with self.ctx.db.connect() as conn:
-                found = await conn.execute(
-                    text("select id from app.users where is_client_admin and not is_system")
+                admins = set(
+                    (
+                        await conn.execute(
+                            text("select id from app.users where is_client_admin and not is_system")
+                        )
+                    ).scalars()
                 )
-                admins = set(found.scalars())
+                if reads:
+                    values = await tasks.latest_values(conn, self.step.case.id, sorted(reads))
+                    held = await scope.holdings_of_all(conn, found)
+                    self.facts = {u: takeover.Facts(values, held.get(u, {})) for u in found}
+                active = await releases.active_release(conn)
+            self.active = active.workflow if active else None
             self.everyone = {
                 uid: Who(uid, levels, roles, uid in admins)
-                for uid, (_, levels, roles, _) in (await reassign.people(self.ctx)).items()
+                for uid, (_, levels, roles, _) in found.items()
             }
         return self.everyone
 
     async def members(self, rung: Rung, but: Collection[UUID] = ()) -> set[UUID]:
         """Everyone on a rung who may see the case."""
-        # shortcut: the case's scope is read for each of them; in bulk if a rung has hundreds
-        return {
-            uid
-            for uid, who in (await self._all()).items()
-            if uid not in but
-            and await self.on(rung, who)
-            and (who.admin or await cases.visible(self.ctx, uid, self.step.case, dict(who.levels)))
-        }
+        stage = tasks.stage_of(self.workflow, self.step.key) or {}
+        out = set()
+        for uid, who in (await self._all()).items():
+            if uid in but or not await self.on(rung, who):
+                continue
+            # shortcut: one by one for whom their level alone doesn't show it (another department,
+            # a role's region); in bulk if a rung ever has hundreds of those
+            if (
+                who.admin
+                or scope.by_level(self.active, who.levels, stage.get("department", ""))
+                or await cases.visible(self.ctx, uid, self.step.case, dict(who.levels))
+            ):
+                out.add(uid)
+        return out
 
     async def first(
         self, total: int, start: int = 0, but: Collection[UUID] = ()
@@ -760,7 +842,7 @@ class Ladder:
 
 
 async def ladder(ctx: ClientContext, workflow: Mapping[str, Any], step: Step) -> Ladder:
-    holder = next((u for t in step.tasks if (u := reassign._uuid(t.get("assignee")))), None)
+    holder = next((u for t in step.tasks if (u := reassign._uuid(t.assignee))), None)
     levels = await reassign._memberships(ctx, holder) if holder else {}
     return Ladder(ctx, workflow, step, rungs_of(workflow, step), levels, step.holders)
 
@@ -769,15 +851,17 @@ def ladder_of(
     ctx: ClientContext,
     workflow: Mapping[str, Any],
     case: tasks.Case,
-    open_: list[Json],
+    open_: list[Task],
     on_hold: bool,
-    levels: Mapping[str, int] = MappingProxyType({}),
+    levels: Mapping[UUID, Mapping[str, int]],
 ) -> Ladder:
-    """`ladder` for the lists: of a step whose dates aren't asked for, so nothing is read. `levels`:
-    its holder's."""
+    """`ladder` for the lists: of a step whose dates aren't asked for, so nothing is read.
+    `levels`: each holder's."""
     now, cals = datetime.now(UTC), Calendars(ctx)
     step = Step(case, open_, {}, None, None, WorkCalendar(), cals, now, on_hold=on_hold)
-    return Ladder(ctx, workflow, step, rungs_of(workflow, step), levels, step.holders)
+    holder = next((u for t in open_ if (u := reassign._uuid(t.assignee))), None)
+    theirs = levels.get(holder, {}) if holder else {}
+    return Ladder(ctx, workflow, step, rungs_of(workflow, step), theirs, step.holders)
 
 
 async def offered(
@@ -790,12 +874,19 @@ async def offered(
 ) -> set[str]:
     """The tasks of `lines` (`holders.Line`) the person is on a rung for: who may give them time,
     beside whoever may act on them. What they then may is `look`'s to say."""
+    flow = tasks._flow(workflow, case.flow) or {}
+    lines = [x for x in lines if x.due is not None]
+    if not lines or not (on_hold or flow.get("extend_by")):  # whoever may reassign: no rung's name
+        return set()
+    async with ctx.db.connect() as conn:
+        open_ = await open_tasks(conn, [x.id for x in lines])
+        holders = {u for t in open_.values() if (u := reassign._uuid(t.assignee))}
+        levels = await team._levels(conn, holders)
     out: set[str] = set()
     for line in lines:
-        if line.due is None:
+        if line.id not in open_:
             continue
-        task = {"id": line.id, "taskDefinitionKey": line.key, "assignee": line.holder.user_id}
-        steps = ladder_of(ctx, workflow, case, [task], on_hold)
+        steps = ladder_of(ctx, workflow, case, [open_[line.id]], on_hold, levels)
         # who may reassign the step (no name on the rung) may act on it, and is offered it already
         if any([await steps.on(r, who) for r in steps.rungs if r["who"] is not None]):
             out.add(line.id)
@@ -884,9 +975,7 @@ class Open:
     ladder: Ladder
     due: datetime | None
     why_not: str | None
-    may_ask: bool
-    hidden: set[str]
-    """The fields they may not see."""
+    may_ask: bool = False
     rungs: list[int] = field(default_factory=list)
     """Those the person is on."""
 
@@ -920,29 +1009,17 @@ async def look(ctx: ClientContext, user_id: UUID, task_id: str) -> Open:
         raise NotFound("No such task")
     async with ctx.db.connect() as conn:
         workflow = (await tasks._workflows(conn, [case.release_version]))[case.release_version]
-        one = within(ctx, conn)
-        step = await read_step(one, conn, case, task_id)
-        steps = await ladder(one, workflow, step)
-        hidden = tasks.hidden_fields(workflow, me.levels)
-        due = await step.due()
-        why = why_not(step, due, workflow.get("fields") or {})
-        # issue 463: when a step is due on a date they may not see is a secret too
-        if step.agreed is None and step.sla and isinstance(step.sla.due, DueField):
-            if step.sla.due.field in hidden:
-                due, why = None, SECRET_DATE
-        out = Open(
-            step,
-            item,
-            workflow,
-            me,
-            steps,
-            due,
-            why,
-            False,
-            hidden,
-            await steps.of(me),
-        )
-    steps.ctx = ctx
+        hidden = await tasks.hidden_now(conn, workflow, me.levels)
+    # no connection is held while the engine answers: a slow one must not stop everybody else
+    step = await read_step(ctx, case, task_id)
+    steps = await ladder(ctx, workflow, step)
+    due = await step.due()
+    why = why_not(step, due, workflow.get("fields") or {})
+    # issue 463: when a step is due on a date they may not see is a secret too
+    if step.agreed is None and step.sla and isinstance(step.sla.due, DueField):
+        if step.sla.due.field in hidden:
+            due, why = None, SECRET_DATE
+    out = Open(step, item, workflow, me, steps, due, why, rungs=await steps.of(me))
     links = await ctx.operaton.identity_links(task_id)
     offered = {x.get("groupId") for x in links} & person.groups
     offered |= {x.get("userId") for x in links} & {str(user_id)}
@@ -987,6 +1064,8 @@ async def choose(seen: Open, ask: Ask, *, answers: bool = False) -> Chosen:
     for i in seen.rungs:
         if steps.covers(i, total):
             return Chosen(new, total, True, i, set())
+    if answers and seen.step.asked and last_word(steps, seen.me, seen.step.asked):
+        return Chosen(new, total, True, len(steps.rungs), set())
     rung, deciders = await steps.first(total, 0, {seen.me.id})
     if not deciders or rung == len(steps.rungs):
         # nobody on any rung: a client admin decides, this one too unless it is their step
@@ -1026,11 +1105,10 @@ def _same(before: Step, now: Step) -> None:
 async def _again(ctx: ClientContext, seen: Open, decides: bool) -> Step:
     """Within the locks: the step as it is now; 409 when it isn't what the person saw, or is their
     own by now and they decide."""
-    async with ctx.db.connect() as conn:
-        try:
-            now = await read_step(ctx, conn, seen.step.case, seen.item.id)
-        except NotFound:
-            raise Conflict(ENDED) from None
+    try:
+        now = await read_step(ctx, seen.step.case, seen.item.id)
+    except NotFound:
+        raise Conflict(ENDED) from None
     _same(seen.step, now)
     if decides and seen.me.id in now.holders:
         raise Conflict(CHANGED)
@@ -1138,10 +1216,15 @@ async def may_answer(seen: Open) -> bool:
     return seen.step.asked is not None and await decides(seen.ladder, seen.me, seen.step.asked)
 
 
+def last_word(steps: Ladder, me: Who, asked: Extension) -> bool:
+    """Whether the request went past every rung, to the client admins."""
+    return me.admin and asked.rung >= len(steps.rungs)
+
+
 async def decides(steps: Ladder, me: Who, asked: Extension) -> bool:
     if asked.asked_by == me.id or me.id in steps.barred:
         return False
-    return bool(await steps.of(me)) or (me.admin and asked.rung >= len(steps.rungs))
+    return bool(await steps.of(me)) or last_word(steps, me, asked)
 
 
 async def answer(ctx: ClientContext, user_id: UUID, row: UUID, said: Answer) -> Extension:
@@ -1172,7 +1255,7 @@ async def answer(ctx: ClientContext, user_id: UUID, row: UUID, said: Answer) -> 
         if not said.note:
             why = "Say why"
             raise UnprocessableContent(why, errors=[FieldError(path="/note", message=why)])
-        last = seen.me.admin and asked.rung >= len(seen.ladder.rungs)
+        last = last_word(seen.ladder, seen.me, asked)
         wanted = seen.step.used + asked.days
         if not last and not any(seen.ladder.covers(i, wanted) for i in seen.rungs):
             raise Forbidden("So many days are for someone higher up to refuse. Give fewer instead")
@@ -1187,7 +1270,7 @@ async def answer(ctx: ClientContext, user_id: UUID, row: UUID, said: Answer) -> 
     total = seen.step.used + new.days
     _within_limit(seen.ladder, total)
     mine = [i for i in seen.rungs if seen.ladder.covers(i, total)]
-    if not mine and not (seen.me.admin and asked.rung >= len(seen.ladder.rungs)):
+    if not mine and not last_word(seen.ladder, seen.me, asked):
         left = seen.left or 0
         why = f"You can give {left} more day{'' if left == 1 else 's'} at most"
         raise UnprocessableContent(why, errors=[FieldError(path="/days", message=why)])
@@ -1264,53 +1347,63 @@ async def _refuse(
 async def follow(ctx: ClientContext) -> Counter[str]:
     """Every open row of the client, each pass: a request nobody answered goes up, one of a case
     that was held or resumed since goes to whoever decides now, and the engine has every agreed
-    date. Counts `time_set`, `time_done`, `time_too_late`, `time_asked_on` and `time_failed` (the
+    date. All are read at once, and only a case with something to do is locked: most passes change
+    nothing. Counts `time_set`, `time_done`, `time_too_late`, `time_asked_on` and `time_failed` (the
     next pass tries again)."""
     out: Counter[str] = Counter()
     async with ctx.db.connect() as conn:
         rows = await open_rows(conn)
         if not rows:
             return out
-        codes = await conn.execute(
-            text("select code from app.cases where id = any(:ids) and archived_at is null"),
-            {"ids": sorted({x.case_id for x in rows})},
-        )
-        found = await tasks._cases_by_code(conn, list(codes.scalars()))
-        holds = await pauses.holds(conn, [c.id for c in found.values()])
-    # shortcut: some engine calls for each case with an open row; read them all at once if a client
-    # has hundreds
+        found = await cases_of(conn, rows)
+        holds = await pauses.holds(conn, list(found))
+    rows = [x for x in rows if x.case_id in found]
+    now = datetime.now(UTC)
+    steps = await _steps(ctx, [(found[x.case_id], x.task_ids) for x in rows], rows, now)
+    open_ = {t for step in steps for t in step.ids}
+    ended = {x.case_id for x in rows if not open_ & set(x.task_ids)}
     for case in found.values():
+        mine, stopped = [x for x in steps if x.case.id == case.id], case.code in holds
         try:
-            for x in rows:
-                if x.case_id == case.id and x.state == "asked":
-                    out["time_asked_on"] += await _ask_on(ctx, case, x, case.code in holds)
-            if case.code in holds:  # nothing fires: the resume sets its dates
+            moved = [x for s in mine if (x := await _ask_on(ctx, s, stopped)) is not None]
+            out.update(["time_asked_on"] * sum(moved))
+            # of a case whose clock stands still nothing fires: the resume sets its dates
+            if stopped or not (
+                moved or case.id in ended or any([await _unsettled(x) for x in mine])
+            ):
                 continue
             async with _locked(ctx, case) as held:
                 out += await settle(held, case)
-        except Exception:
+        except Exception as exc:
             _log.warning("more time not followed (%s)", case.code, exc_info=True)
             out["time_failed"] += 1
+            if isinstance(exc, OperatonError) and exc.upstream_status is None:
+                break  # the engine is away: each other case would wait for it too
     return out
 
 
-async def _ask_on(ctx: ClientContext, case: tasks.Case, x: Extension, stopped: bool) -> bool:
+async def _unsettled(step: Step) -> bool:
+    """Whether `settle` has anything to do for the step."""
+    if step.agreed is not None and step.agreed.state == "agreed":
+        return True
+    return any(not t.suspended for t in step.dues_off()) or bool(await step.timers_off())
+
+
+async def _ask_on(ctx: ClientContext, step: Step, stopped: bool) -> bool | None:
     """A request goes to the next who decide, once, when its first ones didn't answer in time; after
-    that the step ends as its SLA says. To others at once when the case was held or resumed."""
-    async with ctx.db.connect() as conn:
-        one = within(ctx, conn)
-        found = await one.operaton.all_tasks({"processInstanceBusinessKey": case.code})
-        if not (open_ := [t["id"] for t in found if t["id"] in x.task_ids]):
-            return False  # `settle` closes it
-        step = await read_step(one, conn, case, open_[0])
-        workflow = (await tasks._workflows(conn, [case.release_version]))[case.release_version]
-        steps = await ladder(one, workflow, step)
-    steps.ctx = ctx
+    that the step ends as its SLA says. To others at once when the case was held or resumed. Whether
+    anybody was asked; None when nothing changed."""
+    case, x = step.case, step.asked
+    if x is None:
+        return None
     other = step.on_hold != x.on_hold
     by = step.later(x.answer_by, x.rung_at) if x.answer_by else None
     late = by is not None and by <= step.now and not stopped
     if not other and not late:
-        return False
+        return None
+    async with ctx.db.connect() as conn:
+        workflow = (await tasks._workflows(conn, [case.release_version]))[case.release_version]
+    steps = await ladder(ctx, workflow, step)
     rung, who, total = x.rung, set[UUID](), step.used + x.days
     if other:
         rung, who = await steps.first(total, 0, {x.asked_by})
@@ -1336,7 +1429,7 @@ async def _ask_on(ctx: ClientContext, case: tasks.Case, x: Extension, stopped: b
             },
         )
         if changed.scalar_one_or_none() is None:  # answered meanwhile
-            return False
+            return None
         if who:
             again = f":{step.now.isoformat()}"
             await _tell(conn, notifications.TIME_ASKED, case, x, who, x.asked_by, again=again)
