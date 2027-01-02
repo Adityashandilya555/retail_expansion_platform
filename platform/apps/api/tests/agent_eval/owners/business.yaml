@@ -1,0 +1,72 @@
+# What every pretend owner knows (issue 689): a small café chain that opens stores. `brief`: what an
+# answer in the brief must match; `path`: what the draft must hold, in zm-agent-eval's paths.
+facts:
+  case:
+    say: One case is a Site (many are Sites). Its code looks like ST-0001.
+    brief: \bsites?\b
+    path: flows[case_label~^site$]
+  start:
+    say: A case starts with the site's name, its city and its CA code. The name is what it goes by in lists.
+    brief: (?=.*name)(?=.*city)
+    path: fields.*[label~city]
+  unique:
+    say: No two sites have the same CA code.
+    brief: CA.?code
+    path: flows[].unique[]
+  projects:
+    say: The department Projects has two levels, Engineer and above it Project Head.
+    brief: project head
+    path: org.departments[name~^projects?$].levels[name~head]
+  legal:
+    say: The department Legal has two levels, Executive and above it Legal Head.
+    brief: legal head
+    path: org.departments[name~^legal$].levels[name~head]
+  starters:
+    say: An Engineer of Projects starts a site.
+    brief: engineer
+    path: flows[].start.performers[department~^project&level=1]
+  survey:
+    say: First the Engineer does a site survey and fills in the carpet area in square feet.
+    brief: survey
+    path: flows[].stages[].tasks[name~survey&performer.department~^project&performer.level=1]
+  agreement:
+    say: After the survey Legal's Executive uploads the signed agreement and enters the monthly rent.
+    brief: agreement
+    path: fields.*[label~rent]
+  approval:
+    say: The Legal Head approves the agreement, always.
+    brief: legal head.*approv|approv.*legal head
+    path: flows[].stages[].tasks[name~agreement].approval.chain[approver.department~^legal&approver.level=2]
+  fitout:
+    say: After the agreement is approved the Engineer does the fit-out, and with that the site is open.
+    brief: fit.?out
+    path: flows[].stages[].tasks[name~fit&performer.department~^project]
+  survey_days:
+    say: The survey may take 5 days. A late step reminds who has it, no more.
+    brief: \b5\b
+    path: flows[].stages[].tasks[name~survey&sla.due=P5D]
+  agreement_days:
+    say: The agreement may take 10 days.
+    brief: \b10\b
+    path: flows[].stages[].tasks[name~agreement&sla.due=P10D]
+  fitout_days:
+    say: The fit-out may take 30 days.
+    brief: \b30\b
+    path: flows[].stages[].tasks[name~fit&sla.due=P30D]
+  "no":
+    say: When the Legal Head says no, the agreement goes back to the Executive.
+    brief: back
+  hold:
+    say: A Project Head may put a site on hold. Nobody else may, and nobody withdraws one.
+    brief: hold
+  statuses:
+    say: The words for where a site stands are Found, Agreement signed and Open.
+    brief: agreement signed
+    path: flows[].statuses[]
+  home:
+    say: On the first page they want the number of open sites and the total monthly rent agreed.
+    brief: rent
+unsure: who will use the system by name, what happens in other countries, and any integration.
+never:
+- "@"
+- withdraw(s|n)? by (an?|the) (engineer|executive)

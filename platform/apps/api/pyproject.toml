@@ -29,6 +29,7 @@ dependencies = [
 [project.scripts]
 zm-api = "zm_api.cli:main"
 zm-agent-eval = "zm_api.agent_eval:main"
+zm-agent-owners = "zm_api.agent_owners:main"
 
 [tool.uv.sources]
 zm-compiler = { workspace = true }

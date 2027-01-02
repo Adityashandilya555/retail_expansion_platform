@@ -24,6 +24,10 @@ on:
         description: "Stop starting cases once the run has spent this much (USD)"
         required: false
         default: "25"
+      owners:
+        description: "Pretend owners to talk to in place of the cases (issue 689), e.g. 03 07; three runs each"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -96,6 +100,7 @@ jobs:
         env:
           EVAL_ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           MAX_COST: ${{ inputs.max_cost || '25' }}
+          OWNERS: ${{ inputs.owners }}
         # after .env, whose ANTHROPIC_API_KEY is empty; the cap comes in through env, never inline
         run: |
           case "$MAX_COST" in ''|*[!0-9.]*) echo "::error::max_cost must be a number of USD"; exit 1;; esac
@@ -103,13 +108,23 @@ jobs:
           export ANTHROPIC_API_KEY="$EVAL_ANTHROPIC_API_KEY"
           export SANDBOX_OPERATON_URL=http://localhost:8082/engine-rest
           export SANDBOX_OPERATON_USER=zm-sandbox SANDBOX_OPERATON_PASSWORD=zm-sandbox-local-only
+          if [ -n "$OWNERS" ]; then
+            case "$OWNERS" in *[!0-9\ ]*) echo "::error::owners must be numbers, as 03 07"; exit 1;; esac
+            read -ra only <<< "$OWNERS"
+            uv run --no-sync zm-agent-owners --max-cost "$MAX_COST" --deadline-min 80 --only "${only[@]}" \
+              || { cat agent-owners/report.md >> "$GITHUB_STEP_SUMMARY"; exit 1; }
+            cat agent-owners/report.md >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           uv run --no-sync zm-agent-eval --driver dock --client pilot-local \
             --max-cost "$MAX_COST" --deadline-min 95
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always() && steps.configured.outcome == 'success'
         with:
           name: agent-eval-report
-          path: platform/agent-eval-report.md
+          path: |
+            platform/agent-eval-report.md
+            platform/agent-owners/
           if-no-files-found: ignore
       - name: Logs on failure
         if: failure() && steps.configured.outcome == 'success'

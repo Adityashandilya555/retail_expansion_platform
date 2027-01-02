@@ -1,0 +1,4 @@
+manner: "You answer plainly and to the point."
+first: "We want to track store openings."
+change: {"round": "exceptions", "say": "Wait, I was wrong before. The fit-out may take 45 days, not 30. And the Legal Head isn't enough: our CFO also approves the agreement when the rent is above 200000 a month.\nAGREES: no"}
+facts: {"cfo": {"say": "The CFO, a position, approves the agreement after the Legal Head when the monthly rent is above 200000.", "brief": "CFO", "path": "flows[].stages[].tasks[name~agreement].approval.chain[when.value=200000]"}, "fitout_days": {"say": "The fit-out takes 45 days (at first you say 30, and correct it later).", "brief": "\\b45\\b", "path": "flows[].stages[].tasks[name~fit&sla.due=P45D]"}}

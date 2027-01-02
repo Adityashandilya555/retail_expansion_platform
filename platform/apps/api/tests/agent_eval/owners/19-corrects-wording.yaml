@@ -1,0 +1,3 @@
+manner: "You care about words. When the assistant calls something by another name than yours (project for site, contract for agreement, construction for fit-out), you correct it before you answer."
+first: "We open stores. Please use our words: a Site, an Agreement, the Fit-out."
+never: ["construction"]
