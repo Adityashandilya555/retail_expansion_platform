@@ -5,6 +5,7 @@ import asyncio
 import json
 import uuid
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -551,7 +552,7 @@ def test_a_step_is_read_from_the_release_of_the_tasks_definition(
         return {"fields": FIELDS, "flows": [{"key": "f", "stages": [stage]}]}
 
     v1, v2 = flow({**POST, "on_error": {"to": "fix_it"}}), flow(POST)
-    case = SimpleNamespace(id=uuid.uuid4(), code="MX-0007", flow="f", release_version=1)
+    case = tasks.Case(uuid.uuid4(), "MX-0007", "f", 1, "pi-1", datetime.now(UTC))
     world = World(monkeypatch, POST, stage="rehearsal")
     monkeypatch.undo()  # the real `load`, around a fake store
     answering(monkeypatch, "refused")

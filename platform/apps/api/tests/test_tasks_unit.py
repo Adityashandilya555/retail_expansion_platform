@@ -21,10 +21,12 @@ from fastapi.testclient import TestClient
 from sqlalchemy.exc import IntegrityError
 
 from zm_api import (
+    approval_requests,
     approvals,
     errors,
     handovers,
     missing_details,
+    notifications,
     one_value,
     reassign,
     returned,
@@ -44,7 +46,7 @@ from zm_schema import approvals as policy
 from zm_schema import forms as form_rules
 from zm_schema import migrate
 
-from .conftest import bearer, token
+from .conftest import bearer, lock_free, token
 
 START = {
     "site_name": "Indiranagar",
@@ -440,12 +442,13 @@ class FakeEngine:
         self.offered, self.lands = offered, lands
         self.took: list[str] = []  # the submission the completion names; none named: an old one
         self.calls: list[str] = []
+        self.told: dict[str, dict] = {}  # what it was told before the completion, by whom it is on
 
     async def get_task(self, task_id: str) -> dict:
         self.calls.append("get_task")
         if self.task is None:
             raise NotFound()
-        return {"processInstanceId": "pi-2", **self.task}
+        return {"processInstanceId": "pi-2", "taskDefinitionKey": "fin_supervisor", **self.task}
 
     async def history_task(self, task_id: str) -> list[dict]:
         self.calls.append("history_task")
@@ -461,6 +464,14 @@ class FakeEngine:
     async def claim(self, task_id: str, user_id: str) -> None:
         self.calls.append("claim")
 
+    async def set_variables(self, instance_id: str, values: dict) -> None:
+        self.calls.append("set_variables")
+        self.told[instance_id] = values
+
+    async def set_task_local(self, task_id: str, values: dict) -> None:
+        self.calls.append("set_task_local")
+        self.told[task_id] = values
+
     async def complete(self, task_id: str, values: dict) -> None:
         self.calls.append("complete")
         if self.lands:
@@ -470,7 +481,19 @@ class FakeEngine:
 
 
 class Within:
-    """The connection of the case's lock, for what is stubbed."""
+    """The connection of the case's lock, for what is stubbed: a case with one step."""
+
+    chain: list[dict] | None = None
+    bosses: dict[str, str | None] = {}
+
+    async def execute(self, query: Any, params: dict[str, Any]) -> Any:
+        if "app.users" in str(query):
+            row = {"name": f"Person {params['id']}", "manager": self.bosses[params["id"]]}
+            return SimpleNamespace(mappings=lambda: SimpleNamespace(one_or_none=lambda: row))
+        step = {"id": "fin", **({"approval": {"chain": self.chain}} if self.chain else {})}
+        flow = {"key": "f", "stages": [{"key": "s", "tasks": [step]}]}
+        case = SimpleNamespace(flow_key="f", workflow={"flows": [flow], "org": {}})
+        return SimpleNamespace(one=lambda: case)
 
     @asynccontextmanager
     async def begin(self) -> Any:
@@ -500,8 +523,13 @@ def ledger(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]]:
     async def pending(conn: Any, sid: uuid.UUID) -> bool:
         return True
 
-    async def cancel(conn: Any, task_ids: list[str], only: Any = None) -> None:
+    async def cancel(conn: Any, task_ids: list[str], only: Any = None) -> list[str]:
         out.append(("cancelled", *task_ids))
+        return ["fin_supervisor"]
+
+    async def emit(conn: Any, kind: str, case_id: uuid.UUID, dedupe: str, **more: Any) -> bool:
+        out.append((kind, more["task_id"], more["task_key"], more["payload"]))
+        return True
 
     async def engine_values(ctx: Any, sub: tasks.Submission) -> dict[str, Any]:
         return sub.engine_values(["fin_supervisor_outcome"])
@@ -512,6 +540,7 @@ def ledger(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]]:
     monkeypatch.setattr(one_value, "of_submission", nothing_shared)
     monkeypatch.setattr(reassign, "moving", moving)
     monkeypatch.setattr(handovers, "cancel", cancel)
+    monkeypatch.setattr(notifications, "emit", emit)
     monkeypatch.setattr(tasks, "commit", commit)
     monkeypatch.setattr(tasks, "_still_pending", pending)
     monkeypatch.setattr(tasks, "_set_status", set_status)
@@ -520,15 +549,15 @@ def ledger(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]]:
     return out
 
 
-def settle(engine: FakeEngine, sub: tasks.Submission) -> str:
-
-    @asynccontextmanager
-    async def begin() -> Any:
-        yield None
-
-    ctx = SimpleNamespace(
-        operaton=engine, client=SimpleNamespace(slug="pilot-local"), db=SimpleNamespace(begin=begin)
-    )
+def settle(
+    engine: FakeEngine,
+    sub: tasks.Submission,
+    chain: list[dict] | None = None,
+    bosses: dict[str, str | None] | None = None,
+) -> str:
+    """`chain`: the approval of the case's one step; `bosses`: each person's manager."""
+    Within.chain, Within.bosses = chain, bosses or {}
+    ctx = SimpleNamespace(operaton=engine, client=SimpleNamespace(slug="pilot-local"), db=None)
     return asyncio.run(tasks._reconcile_one(ctx, sub))  # type: ignore[arg-type]
 
 
@@ -660,6 +689,65 @@ def test_reconcile_retry_refused_fails_but_no_answer_waits(ledger: list) -> None
     silent = FakeEngine({"assignee": None}, [], OperatonError("complete", None, None))
     assert settle(silent, submission()) == "retried"
     assert ledger == [("attempt",), ("status", "failed"), ("attempt",)]
+
+
+def test_the_second_try_names_the_manager_of_the_person_in_these_answers(ledger: list) -> None:
+    """Issue 739: the first may have ended before Operaton heard who that is."""
+    engine = FakeEngine({"assignee": None}, [])
+    chain = [{"approver": {"manager_of": "owner"}}]
+    sub = submission(values={"owner": "dev"})
+    assert settle(engine, sub, chain, {"dev": "ravi"}) == "committed"
+    assert engine.told == {"pi-2": {"owner_manager_1": "ravi"}}
+    assert engine.calls == ["get_task", "claim", "set_variables", "complete"]
+
+
+def test_the_second_try_of_someone_without_a_manager_now_gives_the_step_back(
+    ledger: list, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Issue 739: nothing is taken or completed, and the sender hears why."""
+    engine, sub = FakeEngine({"assignee": None}, []), submission(values={"owner": "dev"})
+    chain = [{"approver": {"manager_of": "owner"}}]
+    assert settle(engine, sub, chain, {"dev": None}) == "failed"
+    assert engine.calls == ["get_task"] and engine.told == {}
+    why = "Person dev has no manager set; ask your client admin"
+    assert ledger == [
+        ("cancelled", "t1"),  # looked at until the step ends: the first try may land yet
+        (
+            "submission_failed",
+            "t1",
+            "fin_supervisor",
+            {"user": str(sub.submitted_by), "reason": why},
+        ),
+    ]
+    assert "Person dev" not in caplog.text
+
+
+def test_a_second_try_cut_off_before_the_completion_isnt_used_up(ledger: list) -> None:
+    """Greptile on #840: what comes before it can be told again."""
+    engine, sub = FakeEngine({"assignee": None}, []), submission(values={"owner": "dev"})
+    chain, real = [{"approver": {"manager_of": "owner"}}], engine.set_variables
+
+    async def silent(*_: Any) -> None:
+        raise OperatonError("set_variables", None, None)
+
+    engine.set_variables = silent  # type: ignore[method-assign]
+    assert settle(engine, sub, chain, {"dev": "ravi"}) == "retried"
+    assert "complete" not in engine.calls and ledger == []
+    engine.set_variables = real  # type: ignore[method-assign]
+    assert settle(engine, sub, chain, {"dev": "ravi"}) == "committed"
+
+
+def test_the_second_try_notes_who_decided_a_step_of_several(ledger: list) -> None:
+    """Issue 739: as the first does, for the audit (#218)."""
+    engine = FakeEngine({"assignee": None, "taskDefinitionKey": "fin__appr_legal_L2"}, [])
+    chain = [{"approver": {"department": "legal", "level": 2}, "mode": "at_least", "k": 2}]
+    sub = submission(outcome="approve")
+    assert settle(engine, sub, chain) == "committed"
+    assert engine.told == {"t1": {"zm_decided_by": str(sub.submitted_by), "zm_outcome": "approve"}}
+    # one approver is enough: no note
+    alone = FakeEngine({"assignee": None, "taskDefinitionKey": "fin__appr_legal_L2"}, [])
+    assert settle(alone, sub, [{"approver": {"department": "legal", "level": 2}}]) == "committed"
+    assert alone.told == {}
 
 
 @pytest.mark.parametrize("was", ["offered to others", "theirs, now nobody's", "before 0070"])
@@ -855,13 +943,19 @@ def _submit_world(monkeypatch: pytest.MonkeyPatch, *, stuck: bool) -> tuple[Any,
         offered=frozenset(),
         item=SimpleNamespace(item_key=None),
         case=SimpleNamespace(
-            id=sub.case_id, flow="launch", code="MX-0054", process_instance_id="pi-1"
+            id=sub.case_id,
+            flow="launch",
+            code="MX-0054",
+            process_instance_id="pi-1",
+            started_version=1,
+            release_version=1,
         ),
         release=SimpleNamespace(workflow={"flows": []}, forms={}, version=1, routing_vars={}),
         form={"schema": {}},
         read_only_reason=None,
         editable=True,
         form_key="fin_supervisor",
+        hidden=frozenset(),
         assignee_name=None,
     )
 
@@ -1551,7 +1645,7 @@ def test_an_approver_who_does_not_approve_fills_in_nothing(monkeypatch: pytest.M
     view.form_key, view.form, view.task["taskDefinitionKey"] = key, form, key
     # the date assigns a later step (Greptile on #662): needed with Approve, never with another
     flow = {"key": "store_launch", "stages": [], "start": {"performers": []}}
-    view.release = SimpleNamespace(forms={key: form}, workflow={"flows": [flow]})
+    view.release = SimpleNamespace(forms={key: form}, workflow={"flows": [flow], "org": {}})
     monkeypatch.setattr(tasks, "assignee_fields", lambda _: ["cost"])
     monkeypatch.setattr(tasks, "people_for", none)
     view = make_dataclass("View", vars(view))(**vars(view))
@@ -1789,6 +1883,7 @@ class InboxEngine:
         self.found = found
         self.queries: list[dict] = []
         self.follow_ups: list[tuple[str, Any]] = []
+        self.holder: str | None = None
 
     async def all_tasks(self, query: dict) -> list[dict]:
         self.queries.append(query)
@@ -1805,6 +1900,9 @@ class InboxEngine:
 
     async def process_instances(self, ids: list[str]) -> list[dict]:
         return [{"id": "p1", "businessKey": "C-1"}]
+
+    async def get_task(self, task_id: str) -> dict:
+        return {"assignee": self.holder}
 
     async def set_follow_up(self, task_id: str, at: Any) -> None:
         self.follow_ups.append((task_id, at))
@@ -1836,6 +1934,7 @@ def inbox(
     monkeypatch.setattr(tasks, "person", person)
     monkeypatch.setattr(tasks, "names_of", names_of)
     monkeypatch.setattr(missing_details, "items", no_requests)
+    monkeypatch.setattr(approval_requests, "items", no_requests)
     return SimpleNamespace(operaton=engine, db=_Db())
 
 
@@ -1901,7 +2000,11 @@ def held_view(me: tasks.Person, assignee: str | None, holder_name: str | None = 
         form_key=None,
     )
     return SimpleNamespace(
-        item=item, task={"id": "t1", "assignee": assignee}, assignee_name=holder_name, me=me
+        item=item,
+        task={"id": "t1", "assignee": assignee},
+        assignee_name=holder_name,
+        me=me,
+        case=SimpleNamespace(id=None),
     )
 
 
@@ -1924,8 +2027,10 @@ def test_follow_up_only_by_the_assignee_and_moves_to_later(
         return views[task_id]
 
     monkeypatch.setattr(tasks, "open_task", open_task)
+    lock_free(monkeypatch)
     views["mine"] = held_view(me, str(me.id))
     views["free"] = held_view(me, None)
+    engine.holder = str(me.id)
     views["theirs"] = held_view(me, str(uuid.uuid4()), "Ravi")
 
     item = asyncio.run(tasks.set_follow_up(ctx, me.id, "mine", later))
@@ -1943,6 +2048,9 @@ def test_follow_up_only_by_the_assignee_and_moves_to_later(
     assert e.value.errors[0].path == "/at"
     with pytest.raises(NotFound):
         asyncio.run(tasks.set_follow_up(ctx, me.id, "elsewhere", later))
+    engine.holder = "ravi"  # since it was opened (issue 858)
+    with pytest.raises(errors.Conflict, match="changed hands just now"):
+        asyncio.run(tasks.set_follow_up(ctx, me.id, "mine", later))
     assert len(engine.follow_ups) == 2  # none of the refusals reached Operaton
 
 
@@ -1981,8 +2089,8 @@ def test_a_multiple_user_field_is_sent_to_the_engine_as_a_comma_list() -> None:
 
 
 def test_a_lead_sees_named_candidate_tasks_under_team(monkeypatch: pytest.MonkeyPatch) -> None:
-    """#250: `team` also asks Operaton for each team member's `candidateUser` tasks, so a step
-    naming people (not a group) shows to the lead."""
+    """#250: `team` also has the tasks offered to a team member by name, so a step naming people
+    (not a group) shows to the lead: in one query, however many they are (issue 720)."""
     lead = tasks.Person(uuid.uuid4(), {"bd": 2})
     ana, raj = uuid.uuid4(), uuid.uuid4()
     t = op_task("review", candidates=[str(ana)])
@@ -2004,11 +2112,17 @@ def test_a_lead_sees_named_candidate_tasks_under_team(monkeypatch: pytest.Monkey
 
     monkeypatch.setattr(tasks.releases, "active_release", active)
     monkeypatch.setattr(tasks, "team_members", members)
+
+    async def named(conn: Any, people: Any, groups: Any, case: Any) -> list[str]:
+        assert set(people) == {ana, raj} and set(groups) == {"bd__L1", "bd__L2"} and case is None
+        return [t["id"]]
+
+    monkeypatch.setattr(team, "_offered_by_name", named)
     monkeypatch.setattr(team, "_policies", none)
     monkeypatch.setattr(scope, "viewer", everything)
     asyncio.run(tasks.list_tasks(ctx, lead.id, "team"))
-    asked = {q.get("candidateUser") for q in engine.queries}
-    assert {str(ana), str(raj)} <= asked
+    assert [q["taskIdIn"] for q in engine.queries if "taskIdIn" in q] == [[t["id"]]]
+    assert not any("candidateUser" in q for q in engine.queries[:2])
 
 
 class _Created:

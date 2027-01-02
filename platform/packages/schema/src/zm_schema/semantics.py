@@ -71,6 +71,8 @@ from zm_schema.models import (
     DeptLevel,
     DueField,
     Escalation,
+    ExtendPolicy,
+    ExtendRung,
     FieldApprover,
     FieldCondition,
     FieldDef,
@@ -2320,6 +2322,26 @@ def semantic_errors(
             to = ", ".join(dict.fromkeys(f"'{o.to}'" for o in task.outcomes))
             err(at, f"every button of '{step}' leads elsewhere ({to}): name a step they lead to")
 
+    def check_needed_by(
+        stage: Stage, sp: str, keys: list[str], order: dict[str, set[str]], label: str
+    ) -> None:
+        """Issue 844: an approval names stages that can still be ahead of its own."""
+        before = ancestors(order, stage.key)
+        for t, tp, _ in stage_tasks(stage, sp):
+            for ci, link in enumerate(t.approval.chain if t.approval else []):
+                for ni, k in enumerate(link.needed_by):
+                    at = join(tp, "approval.chain", ci, "needed_by", ni)
+                    if is_cleanup(tp):
+                        err(at, "a clean-up step runs as the case closes: no stage waits for it")
+                    elif k not in keys:
+                        err(at, f"unknown stage '{k}' in {label}")
+                    elif k == stage.key:
+                        err(at, "this is the approval's own stage: name a later one")
+                    elif k in before:
+                        err(at, f"stage '{k}' starts before '{stage.key}': name a later one")
+                    elif k in link.needed_by[:ni]:
+                        err(at, "listed twice")
+
     def check_not_done_by(flow: Flow | Subflow, fp: str) -> None:
         """Issue 504: a step is kept apart from steps that are surely over when it opens, or their
         doer could still do them after it. One that opens on demand (a watch's, a broadcast) has no
@@ -2561,6 +2583,37 @@ def semantic_errors(
             seen.add((x.stage, x.step, x.only))
             check_by(x.by, join(xp, "by"))
 
+    def check_extend_by(flow: Flow, policy: ExtendPolicy, at: str) -> None:
+        """Who may give more time (issue 720): levels and roles that exist, each able to give more
+        days than the one before, and exceptions for a stage or a step of the flow, once each."""
+
+        def check_rungs(rungs: list[ExtendRung], path: str) -> None:
+            for ri, rung in enumerate(rungs):
+                if not isinstance(rung.who, str):
+                    check_performer(rung.who, join(path, ri, "who"))
+                if rung.max_days is None and ri < len(rungs) - 1:
+                    err(join(path, ri), "only the last one may have no limit: give `max_days`")
+                before = rungs[ri - 1].max_days if ri else None
+                if before and rung.max_days is not None and rung.max_days <= before:
+                    err(join(path, ri, "max_days"), f"more than the one before ({before}) can give")
+
+        check_rungs(policy.rungs, join(at, "rungs"))
+        stages = flat_stage_models(doc, flow)
+        known = {"stage": {s.key for s in stages}, "step": set[str]()}
+        known["step"] = {t.id for s in stages for t, _, _ in stage_tasks(s, "")}
+        seen: set[tuple[str | None, str | None]] = set()
+        for xi, x in enumerate(policy.exceptions):
+            xp = join(at, "exceptions", xi)
+            if (x.stage is None) == (x.step is None):
+                err(xp, "an exception names a stage or a step: one of them")
+            for kind, name in (("stage", x.stage), ("step", x.step)):
+                if name is not None and name not in known[kind]:
+                    err(join(xp, kind), f"'{name}' is not a {kind} of the flow")
+            if (x.stage, x.step) in seen:
+                err(xp, "another exception already covers exactly this")
+            seen.add((x.stage, x.step))
+            check_rungs(x.rungs, join(xp, "rungs"))
+
     def check_correct_by(flow: Flow, at: str) -> None:
         """Each entry names a level or a role that may act, and `only` (issue 476) fields, forms and
         departments that reach a field a form of the flow holds."""
@@ -2673,6 +2726,9 @@ def semantic_errors(
             ):
                 for wi, perf in enumerate(control.who if control else []):
                     check_performer(perf, join(fp, "controls", kind, "who", wi))
+            held = flow.controls.hold if flow.controls else None
+            for wi, perf in enumerate((held and held.extend_by) or []):  # issue 720
+                check_performer(perf, join(fp, "controls.hold.extend_by", wi))
             for vi, seen_by in enumerate(flow.taken_visible_to or []):  # issue 500
                 if seen_by in (flow.taken_visible_to or [])[:vi]:
                     err(join(fp, "taken_visible_to", vi), "listed twice")
@@ -3050,6 +3106,8 @@ def semantic_errors(
                 del pending[k]
             for deps in pending.values():
                 deps.difference_update(ready)
+        for si, stage in own:
+            check_needed_by(stage, join(fp, "stages", si), keys, order, label)
         check_not_done_by(flow, fp)
         if not pending and (loop := trigger_loop(flow.stages)):
             err(join(fp, "stages"), f"these wait for each other in a loop: {', '.join(loop)}")
@@ -3504,6 +3562,8 @@ def semantic_errors(
             check_start_rules(flow, fp, pending | {b.step.id for b in flow.broadcasts})
             if rules and flow.reassign is not None:
                 check_step_policy(flow, flow.reassign, join(fp, "reassign"))
+            if flow.extend_by is not None:
+                check_extend_by(flow, flow.extend_by, join(fp, "extend_by"))
         if not isinstance(flow, Flow):
             sub_filled[str(ref)] = set().union(*filled_by_stage.values())
             sub_tasks[str(ref)] = set().union(*tasks_by_stage.values())

@@ -1,11 +1,11 @@
-import { screen, within } from "@testing-library/react";
+import { cleanup, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expectNoAxeViolations, renderWithZm } from "@zm/ui/test";
 import { MemoryRouter, useLocation } from "react-router";
 import { afterEach, expect, test, vi } from "vitest";
 import { PageRenderer, casePageFor, defaultCasePage, layouts, type BlockEntry, type UiPage } from "./index";
 import { sampleUi, testBlocks } from "./test";
-import { casePage } from "./test/render";
+import { casePage, drawPage } from "./test/render";
 
 const pageOf = (key: string) => sampleUi.pages.find((p) => p.key === key) as UiPage;
 
@@ -291,13 +291,30 @@ test("a case page with no block falls back to the built-in one; one with blocks 
   expect(casePageFor([other, placed], "store_launch")).toBe(placed);
 });
 
-test("layout manifests: names match their keys, standard has hero (max 1), main, aside; case needs a flow", () => {
+test("layout manifests: names match their keys, standard has hero (max 1), main, aside, below; case needs a flow", () => {
   for (const [key, { manifest }] of Object.entries(layouts)) expect(manifest.name).toBe(key);
   expect(layouts.standard?.manifest.regions.map((r) => [r.key, r.max])).toEqual([
     ["hero", 1],
     ["main", undefined],
     ["aside", undefined],
+    ["below", undefined],
   ]);
   expect(layouts.case?.manifest.requires).toEqual(["flow"]);
   expect(layouts.case?.manifest.regions.map((r) => r.key)).toEqual(["header", "overview", "tasks", "activity", "documents"]);
+});
+
+test("issue 731: `below` is as wide as the page, under main and aside; a page without one has none", () => {
+  const inbox = { block: "task_inbox", props: {} };
+  const page: UiPage = { key: "legal", layout: "standard", regions: { main: [inbox], aside: [{ block: "stage_pipeline", props: {} }], below: [{ block: "case_table", props: {} }] } };
+  drawPage(page, { routes: {} });
+  const at = (region: string) => document.querySelector(`[data-region="${region}"]`);
+  expect(at("main")?.getAttribute("data-span")).toBe("8");
+  const below = at("below");
+  expect(below?.closest(".mantine-Grid-root")).toBeNull();
+  expect(at("aside")?.compareDocumentPosition(below as Node)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  expect(below?.textContent).not.toContain("not allowed"); // it takes what main takes
+  cleanup();
+  drawPage({ ...page, regions: { main: [inbox] } }, { routes: {} });
+  expect(at("below")).toBeNull();
+  expect(at("main")?.getAttribute("data-span")).toBe("12");
 });

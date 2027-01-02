@@ -7,6 +7,7 @@ import json
 import string
 import threading
 from typing import Any
+from urllib.parse import quote_plus
 
 import httpx
 import pytest
@@ -14,7 +15,7 @@ import respx
 from cryptography.fernet import Fernet
 
 import zm_worker.__main__ as worker_main
-from zm_api import files
+from zm_api import db_tls, files
 from zm_api.storage import BUCKET_TYPES
 from zm_worker import dsn, provision, vault_migrate
 from zm_worker.provision import runner, supabase
@@ -590,5 +591,10 @@ def test_settings_from_env(monkeypatch) -> None:
 
 
 def test_libpq_dsn() -> None:
+    ca = quote_plus(str(db_tls.CA_FILE))
+    assert (  # issue 678: a hosted one is verified, whatever its address says
+        dsn.libpq("postgresql+asyncpg://u.ref:p@pooler.supabase.com:5432/db?sslmode=disable")
+        == f"postgresql://u.ref:p@pooler.supabase.com:5432/db?sslmode=verify-full&sslrootcert={ca}"
+    )
     assert dsn.libpq("postgresql+asyncpg://u:p@h:5432/db") == "postgresql://u:p@h:5432/db"
     assert dsn.libpq("postgresql+psycopg://u:p@h/db") == "postgresql://u:p@h/db"

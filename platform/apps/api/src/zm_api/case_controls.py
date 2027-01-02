@@ -30,7 +30,7 @@ case's activity; a hold that fails part-way activates what it suspended.
 import json
 import logging
 from collections import Counter
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Collection, Mapping
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal
@@ -270,10 +270,14 @@ async def move_timers(
     instances: list[dict[str, Any]],
     held: timedelta,
     dues: Mapping[str, str] | None = None,
+    but: Collection[str] = (),
 ) -> None:
     """Moves the suspended instances' timers by `held`, so none fires for the time on hold; `dues`
-    names the ones to move, with their due dates before the first try (None: all, as they are)."""
+    names the ones to move, with their due dates before the first try (None: all, as they are),
+    `but` the ones an agreed date sets (`more_time.owned`)."""
     for job, definition in await _timers(engine, instances):
+        if job["id"] in but:
+            continue
         if reset_on_recalculate(definition):
             await engine.recalculate_due(job["id"])
         elif dues is None or job["id"] in dues:
@@ -370,14 +374,19 @@ async def _tasks(ctx: ClientContext, case: tasks.Case) -> list[dict[str, Any]]:
 
 
 async def _move_tasks(
-    ctx: ClientContext, conn: AsyncConnection, case: tasks.Case, hold: pauses.Hold
+    ctx: ClientContext,
+    conn: AsyncConnection,
+    case: tasks.Case,
+    hold: pauses.Hold,
+    but: Collection[str],
 ) -> None:
-    """The active tasks' due dates; a working-day one is dormant until the worker's next pass."""
+    """The active tasks' due dates, `but` those of an agreed date; a working-day one is dormant
+    until the worker's next pass."""
     dues = _kept(hold)
     slas = task_slas(await _workflow(conn, case))
     dormant = datetime.now(UTC) + timedelta(seconds=duration_seconds(DORMANT))
     for t in await _tasks(ctx, case):
-        if t["id"] not in dues:
+        if t["id"] not in dues or t["id"] in but:
             continue
         working = slas.get(t["taskDefinitionKey"], {}).get("count") == "working"
         try:
@@ -486,19 +495,29 @@ async def resume_case(
     """Go on with a held case, without a permission check. 409 when it isn't on hold or has
     ended. Deadlines first, unless the hold let the clock run; see the module. Whatever fails puts
     the case back on hold, to be resumed again."""
+    from zm_api import handovers, more_time, reassign  # they read this module
+
     await _write_down(ctx, case)
-    async with _alone(ctx, case.code) as conn:
+    # nobody hands a step on while its due date is written (issue 858); the order is `more_time`'s
+    async with (
+        reassign.moving(ctx, case.id) as held,
+        _alone(handovers.on(ctx, held), case.code) as conn,
+    ):
+        here = more_time.within(ctx, conn)
+        extended = await more_time.owned(here, conn, case.id)
         instances = await _running(ctx, case)
         hold = await _paused(conn, case)
         began = hold is not None and hold.dues is not None  # maybe a resume that was cut short
         if not instances[0].get("suspended") and not began:
             raise Conflict("The case isn't on hold")
         if hold is not None:
-            await move_timers(ctx.operaton, instances, hold.held, _kept(hold))
+            await move_timers(ctx.operaton, instances, hold.held, _kept(hold), extended)
+            await more_time.settle(here, case)  # issue 720: before any of them may fire
         await activate_case(ctx.operaton, case.process_instance_id, instances)
         try:
             if hold is not None:
-                await _move_tasks(ctx, conn, case, hold)
+                await _move_tasks(ctx, conn, case, hold, extended)
+            await more_time.settle(here, case)  # the due dates: a suspended task takes none
             await _record(conn, case, "resume", reason, by)
         except BaseException:
             active = [{**i, "suspended": False} for i in instances]

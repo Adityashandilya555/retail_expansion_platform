@@ -10,11 +10,10 @@ from typing import Any
 
 import pytest
 
-from zm_api import releases
+from zm_api import deadlines, releases
 from zm_schema.models import Reminder, Sla
 from zm_schema.semantics import before_opening
 from zm_worker import notify
-from zm_worker import working_days as wd
 
 from .test_new_holidays import MONDAY, TUESDAY, a_pass
 from .test_working_days import (
@@ -69,14 +68,14 @@ def test_thirty_calendar_days_with_working_day_reminders() -> None:
             "escalate": [{"after": "P2D", "to": "initiator", "count": "working"}],
         }
     )
-    plain, worked = [wd.moment(sla, r, FRIDAY, SUNDAY, cal()) for r in sla.reminders]
+    plain, worked = [deadlines.moment(sla, r, FRIDAY, SUNDAY, cal()) for r in sla.reminders]
     assert plain == ist(2027, 1, 5, 17, 0)
     assert worked == ist(2027, 1, 4, 17, 0)  # Friday to Monday, the 8th to the 4th
-    assert wd.moment(sla, sla.escalate[0], FRIDAY, SUNDAY, cal()) == ist(2027, 1, 12, 17, 0)
+    assert deadlines.moment(sla, sla.escalate[0], FRIDAY, SUNDAY, cal()) == ist(2027, 1, 12, 17, 0)
     # two reminders, so two claims; one that counts as its deadline is named as before
-    assert [wd.remind_key(sla, r) for r in sla.reminders] == ["432000", "432000:working"]
+    assert [deadlines.remind_key(sla, r) for r in sla.reminders] == ["432000", "432000:working"]
     same = Reminder.model_validate({"before": "P5D", "count": "calendar"})
-    assert wd.remind_key(sla, same) == "432000"
+    assert deadlines.remind_key(sla, same) == "432000"
 
 
 def test_a_calendar_due_with_a_working_day_escalation(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -221,8 +220,8 @@ def test_the_draft_check_refuses_just_what_can_fall_before_the_opening(
         assert sla.on_breach is not None
         early = False
         for at in openings:
-            is_due = wd._plus(at, due, count, days)
-            when = wd.moment(sla, sla.on_breach, at, is_due, days)
+            is_due = deadlines._plus(at, due, count, days)
+            when = deadlines.moment(sla, sla.on_breach, at, is_due, days)
             assert when is not None
             if when < at:
                 early = True

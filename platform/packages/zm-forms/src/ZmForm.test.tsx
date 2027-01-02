@@ -130,6 +130,30 @@ describe("legal_dd_checklist", () => {
     expect(submit.disabled).toBe(false);
   });
 
+  test("a file taken off while another uploads stays off", async () => {
+    let stored = () => {};
+    class Xhr {
+      upload = {};
+      onload: (() => void) | null = null;
+      status = 200;
+      open() {}
+      setRequestHeader() {}
+      send() {
+        stored = () => act(() => this.onload?.());
+      }
+    }
+    vi.stubGlobal("XMLHttpRequest", Xhr);
+    const file = (name: string) => ({ key: name, sha256: "a".repeat(64), name });
+    const files = { upload: vi.fn(async () => ({ file_id: "f1", upload_url: "http://storage.test/put" })), confirm: vi.fn(async () => file("b.pdf")), url: vi.fn() };
+    const schema: FormSchema = { type: "object", properties: { nocs: { type: "array", title: "NOCs", "x-zm-type": "document", "x-zm-document": { accept: ["pdf"], max_mb: 5 } } } };
+    const { user, container } = renderForm({ schema, layout: [{ key: "s", title: "Files", rows: [[{ field: "nocs" }]] }], files, values: { nocs: [file("a.pdf")] } });
+    await user.upload(container.querySelector("input[type=file]") as HTMLInputElement, new File(["%PDF-"], "b.pdf", { type: "application/pdf" }));
+    await user.click(screen.getByRole("button", { name: "Remove a.pdf" }));
+    stored();
+    await screen.findByText("b.pdf");
+    expect(screen.queryByText("a.pdf")).toBeNull();
+  });
+
   test("outcome buttons are off while a file uploads, and on again if it fails", async () => {
     let fail = () => {};
     const files = { upload: vi.fn(() => new Promise<never>((_, reject) => (fail = () => reject(new Error("down"))))), confirm: vi.fn(), url: vi.fn() };

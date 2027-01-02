@@ -492,10 +492,11 @@ def _platform(request: Request) -> Any:
     return request.app.state.platform.engine()
 
 
-async def _context(request: Request, client_id: UUID) -> ClientContext | None:
+async def _context(
+    request: Request, client_id: UUID, conn: AsyncConnection
+) -> ClientContext | None:
     """The client's resources, or None while it isn't ready (no vault to read yet)."""
-    async with _platform(request).connect() as conn:
-        row = await get_client(conn, "id", client_id)
+    row = await get_client(conn, "id", client_id)
     if row is None or row.status != "ready":
         return None
     return await request.app.state.resolver.context(row)
@@ -532,7 +533,7 @@ async def get_review(change_request_id: UUID, request: Request) -> ReviewDetail:
     """The request with its dry run on the client's draft and how many draft edits it has."""
     async with _platform(request).connect() as conn:
         found = await _one(conn, change_request_id)
-    ctx = await _context(request, found.client_id)
+        ctx = await _context(request, found.client_id, conn)
     if ctx is None:
         return ReviewDetail(**found.model_dump(), impact=None, linked_changes=0)
     async with ctx.db.connect() as conn:
@@ -585,7 +586,7 @@ async def apply(change_request_id: UUID, owner: OwnerCtx, request: Request) -> R
             raise Conflict(DECIDED.format(status=found.status))
         if found.kind != FLOW:
             raise Conflict("The agent applies this kind of request")
-        ctx = await _context(request, found.client_id)
+        ctx = await _context(request, found.client_id, conn)
         if ctx is None:
             raise Conflict("This client isn't ready")
         if await linked_changes(ctx, change_request_id):
@@ -634,7 +635,7 @@ async def _decide(
         if found.status not in allowed:
             raise Conflict(DECIDED.format(status=found.status))
         if to == "approved":
-            ctx = await _context(request, found.client_id)
+            ctx = await _context(request, found.client_id, conn)
             if ctx is None or await linked_changes(ctx, change_request_id) == 0:
                 raise Conflict(NO_CHANGES)
         await conn.execute(

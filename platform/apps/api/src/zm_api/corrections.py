@@ -453,6 +453,9 @@ async def correct(
     ):
         out, workflow = await _correct(handovers.on(ctx, held), actor, kind, shown, name, body)
     await _move_waits(ctx, workflow, name, code)
+    from zm_api import missing_approvals  # it reads this module
+
+    await missing_approvals.after(ctx, shown.case)  # issue 844: a rule may ask for it, or not, now
     return out
 
 
@@ -462,6 +465,8 @@ async def _correct(
     """`correct` within `reassign.moving`, on its connection (`handovers.on`): with the case as it
     is now, and the release's workflow. Checked and reserved, then the engine, then written; no
     transaction is open while the engine is called."""
+    from zm_api import migration  # it reads this module
+
     code = shown.case.code
     found = await _load(ctx, actor, kind, code, name)
     old = found.current.get(name)
@@ -477,7 +482,9 @@ async def _correct(
         # all that may refuse it, before the engine is touched: once a write fires an exit watch
         # (#392) the case has ended and can't be put back, so after that the correction is recorded
         archived = await conn.execute(
-            text("select archived_at from app.cases where id = :c for update"),
+            # not `for update`: that waits for whoever writes a row about the case, as a move does
+            # that waits for this correction (`migration.refresh`)
+            text("select archived_at from app.cases where id = :c for no key update"),
             {"c": found.case.id},
         )
         if archived.scalar_one() is not None:
@@ -495,6 +502,7 @@ async def _correct(
         await tasks.groups_too(ctx, found.workflow, written),
         counts=tasks.count_names(found.workflow),
     )
+    sent |= await migration.read_ahead(ctx, found.case.id, found.case.release_version, written)
     done = _Done()
     try:
         if sent:

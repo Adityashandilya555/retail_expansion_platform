@@ -21,6 +21,7 @@ from typing import Any
 import httpx
 import psycopg
 
+from zm_api import quiet
 from zm_api import secrets as sealed
 from zm_api.context import SERVICE_ACCOUNT
 from zm_worker.dsn import libpq
@@ -120,7 +121,7 @@ def run(
                 else ensure(http, base, service, person, password)
             )
         except Exception as exc:
-            message = str(exc) or type(exc).__name__
+            message = quiet.text_of(exc) or type(exc).__name__
             if password:
                 message = message.replace(password, "***")
             log.error("ops account failed: %s", message, extra={"client": slug})

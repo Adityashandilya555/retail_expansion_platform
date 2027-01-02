@@ -163,7 +163,7 @@ class FakeConn:
         if "distinct on" in sql:
             now = self.db.values | (self.db.fresh if self.db.locked else {})
             return Result([SimpleNamespace(field=k, value=v) for k, v in now.items()])
-        if "for update" in sql:
+        if "for no key update" in sql:
             self.db.locked = True
             return Result([None])  # not archived (#555)
         if "from app.submissions" in sql:
@@ -796,6 +796,7 @@ def case_page(
     ]
     answers = {
         "is_client_admin": [admin],
+        "from app.overwrite_reviews": [],  # issue 644; it reads the corrections too, so first
         "value_corrections": fixes,
         "case_repairs": [],
         "case_statuses": [],
@@ -812,6 +813,7 @@ def case_page(
                 to_group="legal__L2",
                 action="handover",
                 to_name=None,
+                to_user=None,
                 deadline="2 days after it was due",
                 actor=None,
                 by_name=None,
@@ -825,6 +827,7 @@ def case_page(
                 to_group=None,
                 action="handover",
                 to_name=None,
+                to_user=None,
                 deadline=None,
                 actor=ASHA,
                 by_name="Asha",
@@ -838,6 +841,7 @@ def case_page(
                 to_group=None,
                 action=None,
                 to_name=None,
+                to_user=None,
                 told="holders_manager",
                 deadline="when it was due",
                 actor=None,
@@ -848,7 +852,9 @@ def case_page(
         ],
         "case_broadcasts": [],
         "from app.missing_details d": [],  # #424
+        "from app.missing_approvals a": [],  # issue 844
         "from app.task_delegations d": [],  # issue 500
+        "from app.deadline_extensions x": [],  # issue 720
         "from app.submissions": [],
         "task_reassignments": [
             SimpleNamespace(
@@ -860,9 +866,12 @@ def case_page(
                 by_name="Asha",
                 from_name="Asha",
                 to_name="Bob",
+                from_user=ASHA,
+                to_user=None,
                 to_group=None,
                 by_kind="client",
                 later=later,
+                own=False,
             )
             for field, later in (("owner", True), ("owner", False), ("secret", True))
         ],

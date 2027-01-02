@@ -43,15 +43,17 @@ import json
 import logging
 import re
 from collections import Counter
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+from functools import partial
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import Query
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import text
+from sqlalchemy.engine import Row
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -59,8 +61,12 @@ from zm_api import (
     cases,
     corrections,
     imports,
+    missing_approvals,
     missing_details,
+    one_value,
     org_moves,
+    quiet,
+    reassign,
     recheck,
     releases,
     repair,
@@ -77,6 +83,8 @@ from zm_compiler.compile import (
     GATE_TURN,
     UNDOABLE,
     cleanup_marks,
+    hold_node,
+    hold_rule_node,
     milestone_flag,
     step_ref,
     trigger_marks,
@@ -252,6 +260,7 @@ def to_open(
         for k in gated(new, flow_key)
         if k not in before
         and not {f"after_{k}", f"early_{k}", f"call_{k}", f"unmet_{k}"} & at
+        and not {hold_node(k), hold_rule_node(k)} & at
         and marks.get(k) is None
     ]
 
@@ -799,6 +808,11 @@ class Running:
     """Issue 434: per problem, whether it clears by itself and what that means for the site."""
     asks: list[str] = field(default_factory=list)
     """#424: the labels of the fields asked as missing details once it moved."""
+    can_ask: bool = False
+    """The new release's processes wait where an approval is missing (issue 844)."""
+    held_at: list[tuple[str, str, str]] = field(default_factory=list)
+    """Where it waits for an approval the new release doesn't ask for before that stage: (process
+    instance, waiting point, definition). `release_change` lets it on there, then moves it."""
 
     @property
     def moves(self) -> bool:
@@ -1077,6 +1091,41 @@ async def _skipped(
     return skipped_steps(old.workflow, new.workflow, case.flow, finished, at)
 
 
+def _again(workflow: Mapping[str, Any], flow_key: str, at: set[str]) -> set[str]:
+    """The stages a case at `at` comes to again though their mark may still say `done`: the engine
+    goes on to them from one it was sent back to."""
+    if (flow := tasks._flow(workflow, flow_key)) is None:
+        return set()
+    entries = repair._entries(workflow, flow_key)  # a sub-flow's stages: by its use
+    onward = repair._onward(entries, repair._early(flow), at) - at
+    return {s["key"] for s in flow["stages"] if (s.get("via") or s["key"]) in onward}
+
+
+def _left(
+    workflow: Mapping[str, Any], flow_key: str, at: set[str], nodes: Collection[str]
+) -> set[str]:
+    """The stages a case neither is at nor comes to. Their mark says so, unless a repair took it out
+    of a sub-flow, whose marks went with it. `nodes`: what its main process is at. None between two
+    stages: it can't be told there."""
+    if (flow := tasks._flow(workflow, flow_key)) is None:
+        return set()
+    entries = repair._entries(workflow, flow_key)
+    here = at | {e["key"] for e in entries if repair._gate_nodes(e["key"]) & set(nodes)}
+    if not here and hold_node(policy.END) not in nodes:
+        return set()
+    onward = repair._onward(entries, repair._early(flow), here)
+    return {s["key"] for s in flow["stages"] if (s.get("via") or s["key"]) not in onward}
+
+
+async def _mark(operaton: OperatonClient, holders: Iterable[str], stage: str) -> Any:
+    """The stage's `m_<stage>` mark on the first of `holders` that has it: the main process, or a
+    sub-flow's own while that runs."""
+    for holder in holders:
+        if (mark := await operaton.variable(holder, f"m_{stage}")) is not None:
+            return mark
+    return None
+
+
 async def _keep_groups(
     operaton: OperatonClient,
     old: ReleaseRow,
@@ -1114,6 +1163,14 @@ async def _keep_groups(
     return counts, saved
 
 
+def _new_names(old: ReleaseRow, new: ReleaseRow, flow_key: str) -> set[str]:
+    """What the steps of the flow send the engine on `new` and didn't on `old`: a rule of `new` may
+    read it, and fails on a case that has no such variable."""
+    flows = [(r, tasks._flow(r.workflow, flow_key)) for r in (new, old)]
+    now, was = (tasks.flow_routing_names(r.routing_vars, f) if f else set() for r, f in flows)
+    return now - was
+
+
 async def _assess(
     operaton: OperatonClient,
     plans: Plans,
@@ -1125,15 +1182,22 @@ async def _assess(
     gate: asyncio.Semaphore,
     counts: Mapping[str, float | str | None] | None = None,
     rec: recheck.CaseRecords | None = None,
+    org: Sequence[org_moves.Plan] = (),
+    release_of: Callable[[str], Awaitable[ReleaseRow]] | None = None,
+    imported: Collection[str] = (),
+    lacks: Collection[str] = (),
 ) -> Running:
     """The case as it runs now (`instance`: its main process in Operaton), and whether it can move
-    from `old` to `new`. `rec`: its values and submissions, for the rules it passed (issue 366)."""
+    from `old` to `new`. `rec`: its values and submissions, for the rules it passed (issue 366);
+    `org`: the releases with org moves; `release_of`: finds a process definition's release;
+    `imported`: the stages done before it was imported; `lacks`: the approval steps it waits for, as
+    `new` names them."""
     flow = next((f for f in old.workflow.get("flows", []) if f.get("key") == case.flow), {})
     stage_names = {
         s["key"]: s.get("name", s["key"]) for s in tasks.flat_flow(old.workflow, flow)["stages"]
     }
     uses = {e["key"] for e in flow.get("stages", []) if "use" in e}
-    out = Running(case.code, case.flow)
+    out = Running(case.code, case.flow, can_ask=new.waits)
     main_key = old.process_keys.get(case.flow)
     # a sub-flow's process (S3-54) runs its stages one level further down
     subflows = (
@@ -1185,7 +1249,9 @@ async def _assess(
         out.instances[child["id"]] = key
         instances.append((child["id"], key, tree))
     at: dict[str, set[str]] = {}  # issue 333: stage key → where in it the case is
-    for _, key, tree in instances:
+    now = next((f for f in new.workflow.get("flows", []) if f.get("key") == case.flow), None)
+    wanted = policy.points(new.workflow, now) if now else {}  # where the new release waits
+    for instance_id, key, tree in instances:
         plan = await plans.of(key) if key else None
         callers = key == main_key or key in subflows
         if key and not callers:
@@ -1214,7 +1280,25 @@ async def _assess(
                     )
                 continue
             if a.get("activityId") not in plan.mapped:
-                if kind == "parallelGateway":  # its id means nothing to the owner
+                # a release from before there were waits has none to compare with
+                held = re.match("hold(?:rule)?_(.+)", str(a.get("activityId")))
+                point = held[1] if held and new.waits else ""
+                ends = point == policy.END  # all its stages are done: it finishes instead of moving
+                if not {*lacks}.isdisjoint(wanted.get(point, ())):  # asked for there still
+                    out.block(
+                        "later",
+                        "It waits for an approval",
+                        "moves once the approval it waits for is given or waived",
+                    )
+                elif ends or f"call_{point}" in plan.mapped:
+                    out.held_at.append((instance_id, point, plan.source_id))
+                    out.block(
+                        "later",
+                        f"It waits for an approval v{new.version} doesn't ask for there",
+                        f"{'finishes' if ends else 'moves'} once it is let on: it waits for an"
+                        f" approval v{new.version} doesn't ask for there",
+                    )
+                elif kind == "parallelGateway":  # its id means nothing to the owner
                     out.block(
                         "later",
                         "A step is waiting for its other lane; move it once that lane finishes",
@@ -1231,11 +1315,17 @@ async def _assess(
             operaton, old, new, case.flow, [i for i, _, _ in instances], counts or {}
         )
     out.skipped = await _skipped(operaton, plans, old, new, case, children, subflows, at)
-    changed = recheck.changed_rules(old.workflow, new.workflow, case.flow)
+    rec = rec or recheck.CaseRecords()
+    at_new = missing_details.places(
+        new.workflow, new.forms, case.flow, case.started_version, rec.values
+    )
+    moved = org_moves.since(org, old.version)
+    changed = recheck.changed_rules(old.workflow, new.workflow, case.flow, moved)
     if changed or out.skipped:  # issue 366: what the changed rules it passed would decide now
-        rec = rec or recheck.CaseRecords()
         main = case.process_instance_id
+        holders = [main, *(i for i, key in out.instances.items() if key in subflows)]
         read = recheck.reads_initiator(new.workflow, case.flow, changed, out.skipped)
+        beside = {str(a.get("activityId")) for a in activities(trees[0])}
         async with gate:  # its Operaton reads count against _PARALLEL like the ones above
             facts = recheck.Facts(
                 values={
@@ -1248,12 +1338,21 @@ async def _assess(
                 types=tasks.field_types(new.workflow, new.workflow.get("fields", {})),
                 levels=tasks._org_levels(new.workflow),
                 zone=timezone_of(new.workflow),
-                done=rec.done,
+                done=dict(rec.done),
+                sent=dict(rec.sent),
                 at=at,
-                # ponytail: the main process's marks; a sub-flow's stage marks its own process
-                marks={
-                    k: await operaton.variable(main, f"m_{k}") for k in {r.stage for r in changed}
-                },
+                marks={k: await _mark(operaton, holders, k) for k in {r.stage for r in changed}},
+                beside=beside,
+                again=_again(new.workflow, case.flow, set(at)),
+                left=_left(new.workflow, case.flow, set(at), beside),
+                due=set(at_new),
+                on=old.version,
+                moves=org,
+                imported=set(imported),
+            )
+            fired_on = release_of if case.started_version != old.version else None
+            await recheck.deadlines(
+                operaton, old, plans.key_of, fired_on, case.flow, case.code, changed, facts
             )
             facts.tables = await recheck.tables(
                 operaton, new, case.flow, case.code, changed, facts.values
@@ -1266,10 +1365,6 @@ async def _assess(
             for x in out.skipped
         ]
     # #424: the fields no step ahead of it places are asked as missing details after the move
-    rec = rec or recheck.CaseRecords()
-    at_new = missing_details.places(
-        new.workflow, new.forms, case.flow, case.started_version, rec.values
-    )
     behind = {s.task for s in out.skipped} | set(rec.done)
     async with gate:
         finished = {
@@ -1310,6 +1405,15 @@ async def _assess(
             )
         except UnprocessableContent as e:
             out.block("fix", e.detail or str(e))
+    if names := _new_names(old, new, case.flow) - out.counts.keys():
+        encode = tasks.encodes_lists(new.workflow)
+        sent = tasks.routing_values(names, rec.values, encode=encode)
+        # without a value, null as from the start, unless the engine has one (a rule table's answer)
+        if empty := names - sent.keys():
+            async with gate:
+                for i in out.instances:
+                    out.saved.setdefault(i, set()).update(empty & (await operaton.values(i)).keys())
+        out.counts |= dict.fromkeys(empty) | sent
     # a rule approver (#228) whose table no step of this case looked up yet: had it passed that
     # step, its approvals go to the table's default row. A rule step sets its variable in its
     # stage's own process, which hands it to the case's only when the stage ends
@@ -1377,6 +1481,9 @@ async def _valued(conn: AsyncConnection, case_ids: list[UUID]) -> dict[UUID, set
     return out
 
 
+FINISHING = ("Someone is finishing a step in it", "moves in a few minutes")
+
+
 async def impact(
     ctx: ClientContext, *, from_version: int | None = None, codes: Iterable[str] | None = None
 ) -> Impact:
@@ -1401,14 +1508,28 @@ async def impact(
         counts = await tasks.case_counts(conn, [c.id for c in found], new.workflow)
         recs = await recheck.records(conn, [c.id for c in found])
         pending = await _pending_reopens(conn, [c.code for c in found])
+        finishing = await _unsaved(conn, [c.id for c in found])
+        ending = {c.code for c in found if c.id in finishing}
+        org = await org_moves._move_releases(conn, new.version)
+        rows = await conn.execute(
+            text(
+                "select case_id, array_agg(stage) from app.case_stage_imports"
+                " where case_id = any(:ids) group by case_id"
+            ),
+            {"ids": [c.id for c in found]},
+        )
+        imported = {case_id: stages for case_id, stages in rows}
+        lacks = await missing_approvals.live_steps(
+            conn, [c.id for c in found], org, missing_approvals.HOLDS
+        )
     gate = asyncio.Semaphore(_PARALLEL)
     out = []
     for version, old in olds.items():
         plans = await Plans.between(ctx.operaton, old, new)
-        mine = [c for c in found if c.release_version == version]
-        assessed = await asyncio.gather(
-            *(
-                _assess(
+
+        async def one(c: _Case, old: ReleaseRow = old, plans: Plans = plans) -> Running:
+            try:
+                return await _assess(
                     ctx.operaton,
                     plans,
                     old,
@@ -1419,11 +1540,21 @@ async def impact(
                     gate,
                     counts.get(c.id),
                     recs.get(c.id),
+                    org,
+                    partial(releases.release_for_task, ctx),
+                    imported.get(c.id, ()),
+                    lacks.get(c.id, ()),
                 )
-                for c in mine
-            )
-        )
+            except NotFound:  # a stage of it ended between two reads: the others still move
+                r = Running(c.code, c.flow, can_ask=new.waits)
+                r.block("later", *FINISHING)
+                return r
+
+        mine = [c for c in found if c.release_version == version]
+        assessed = await asyncio.gather(*map(one, mine))
         for r in assessed:
+            if r.code in ending:
+                r.block("later", *FINISHING)
             if r.code in pending:  # a later move first, and the old reopen would restart its work
                 r.block(
                     "later",
@@ -1494,7 +1625,7 @@ _MOVE_COLUMNS = (
     " started_by, skipped, rechecks, change_id, (select coalesce(rc.started_as, 'publish') from"
     " app.release_changes rc where rc.id = change_id) as change_by"
 )
-Choice = Literal["keep", "reopen"]
+Choice = Literal["ask", "keep", "reopen"]
 
 
 def _move(row: Mapping[str, Any]) -> Move:
@@ -1543,11 +1674,15 @@ def reopen_target(
 
 
 def settled(
-    workflow: Mapping[str, Any], running: Iterable[Running], settle: Mapping[str, Choice]
+    workflow: Mapping[str, Any],
+    running: Iterable[Running],
+    settle: Mapping[str, Choice],
+    asks: Mapping[str, Collection[str]] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """`app.case_migrations.rechecks` (#367): per case with changed decisions, the owner's choice
     and the stage "Reopen the stage" reopens: the earliest stage a changed rule is in (in a
-    sub-flow: its use, as a repair reaches it)."""
+    sub-flow: its use, as a repair reaches it). `asks`: per case to `ask`, the approval steps it is
+    asked for (issue 844); left out, every one it missed."""
     out: dict[str, dict[str, Any]] = {}
     for r in running:
         if not r.rechecks:
@@ -1555,6 +1690,9 @@ def settled(
         first, why = reopen_target(workflow, r.flow, r.rechecks)
         if settle[r.code] == "reopen" and why:
             raise UnprocessableContent(f"{r.code}: {why}, so it can't be reopened: keep it")
+        missed = [x.rule for x in r.rechecks if x.missing]
+        if settle[r.code] == "ask" and not (missed and r.can_ask):
+            raise UnprocessableContent(f"{r.code}: there is no approval to ask for: keep it")
         out[r.code] = {
             "choice": settle[r.code],
             "stage": first.get("via") or first.get("key") or r.rechecks[0].stage,
@@ -1562,6 +1700,8 @@ def settled(
             "rechecks": [x.__dict__ for x in r.rechecks],
             "outcome": None,
         }
+        if settle[r.code] == "ask":
+            out[r.code]["asks"] = sorted((asks or {}).get(r.code) or missed)
     return out
 
 
@@ -1581,7 +1721,7 @@ async def reopen_stage(ctx: ClientContext, by: UUID, code: str, stage: str, reas
     except ApiError as e:
         return f"Not reopened: {e.detail or e}"
     except Exception as e:  # a transport error: say so, the next cases still run
-        log.warning("reopen failed", extra={"code": code, "error": repr(e)})
+        log.warning("reopen failed", extra={"code": code, "error": quiet.named(e)})
         return "Not reopened: the process engine didn't answer; reopen it by hand"
 
 
@@ -1589,6 +1729,22 @@ def skipped_of(running: Iterable[Running]) -> dict[str, list[dict[str, Any]]]:
     """`app.case_migrations.skipped` (issue 333): case code → its skipped steps, for the cases
     that skip any."""
     return {r.code: [s.__dict__ for s in r.skipped] for r in running if r.skipped}
+
+
+async def chosen_release(conn: AsyncConnection, slug: str, change_id: UUID | None) -> int | None:
+    """Keeps publish out until `conn`'s transaction ends, then says which release the release change
+    moves cases to; None once it isn't open, or that release isn't the active one."""
+    from zm_api import checks  # it reads modules that read this one
+
+    await checks.hold(conn, slug)
+    found = await conn.execute(
+        text(
+            "select r.version from app.releases r join app.release_changes c"
+            " on c.to_version = r.version where r.active and c.id = :id and c.status = 'open'"
+        ),
+        {"id": change_id},
+    )
+    return found.scalar_one_or_none()
 
 
 async def start(
@@ -1599,6 +1755,7 @@ async def start(
     *,
     to_version: int | None = None,
     choices: Mapping[str, Choice] | None = None,
+    asks: Mapping[str, Collection[str]] | None = None,
     change_id: UUID | None = None,
 ) -> Move:
     """Move `codes` (cases of `from_version`) to the active release: each must still move
@@ -1607,8 +1764,8 @@ async def start(
     a release change (issue 434, `release_change.carry_out`) names it (`change_id`) and the
     release it moves to (`to_version`): 409 unless that release is still the active one and the
     change still open. A case with changed decisions (issue 366) moves only once `choices` holds
-    the choice for it (#367): keep what was decided, or reopen the stage once the move finished
-    (`refresh`)."""
+    the choice for it (#367): keep what was decided, ask for the approvals it missed (`asks`, issue
+    844), or reopen the stage once the move finished (`refresh`)."""
     codes = sorted(set(codes))
     choices = choices or {}
     if not codes:
@@ -1620,22 +1777,9 @@ async def start(
             text("select pg_advisory_xact_lock(hashtext(:k))"), {"k": f"zm_migrate:{slug}"}
         )
         if to_version is not None or change_id is not None:
-            # the worker's move holds publish's lock too (taken after this one; publish never
-            # takes the move lock): no publish changes the active release or supersedes the
-            # change until this move is recorded
-            await lock.execute(
-                text("select pg_advisory_xact_lock(hashtext(:k))"), {"k": f"zm_publish:{slug}"}
-            )
-            chosen = (
-                await lock.execute(
-                    text(
-                        "select r.version from app.releases r join app.release_changes c"
-                        " on c.to_version = r.version where r.active and c.id = :id"
-                        " and c.status = 'open'"
-                    ),
-                    {"id": change_id},
-                )
-            ).scalar_one_or_none()
+            # taken after the move lock, which publish never takes: no publish changes the active
+            # release or supersedes the change until this move is recorded
+            chosen = await chosen_release(lock, slug, change_id)
             if chosen is None or chosen != to_version:
                 raise Conflict(f"The release change to v{to_version} is no longer open")
         if await settle(ctx):
@@ -1661,19 +1805,54 @@ async def start(
             old = await _release(conn, from_version)
             new = await _release(conn, found.to_version)
         # refuses a choice it can't carry out (422) before the engine changes anything
-        rechecks = settled(new.workflow, running.values(), choices)
+        rechecks = settled(new.workflow, running.values(), choices, asks)
         plans = await Plans.between(ctx.operaton, old, new)
         main_keys = {old.process_keys[r.flow] for r in running.values()}
         by_key: dict[str, list[str]] = {}
         for r in running.values():
             for instance, key in r.instances.items():
                 by_key.setdefault(key, []).append(instance)
-        for r in running.values():  # before the move: the steps it reaches resolve them
-            for instance in r.instances if r.ups or r.counts else ():
-                kept = r.saved.get(instance, set())
-                sets = {k: v for k, v in r.counts.items() if k not in kept}
-                if r.ups or sets:
-                    await ctx.operaton.set_variables(instance, {**r.ups, **sets})
+        begun = (await lock.execute(text("select now()"))).scalar_one()  # before any was looked at
+        ids_of = {c: k.id for c, k in (await tasks._cases_by_code(lock, running)).items()}
+
+        async def give(r: Running) -> None:
+            """What the rules the move brings read: the steps it reaches resolve them."""
+            if await _unsaved(lock, [ids_of[r.code]]):
+                raise reassign.Busy  # the engine has newer values than are saved
+            fresh = _new_names(old, new, r.flow)
+            late = await _since(lock, new, ids_of[r.code], fresh | r.counts.keys(), begun)
+            for instance in r.instances:
+                # kept as it was, but for an answer that came since
+                kept = r.saved.get(instance, set()) - (fresh & late.keys())
+                sets = r.ups | {k: v for k, v in (r.counts | late).items() if k not in kept}
+                if sets:
+                    await one_value.seed(ctx.operaton, instance, sets)
+
+        at = ""
+        try:
+            for r in running.values():
+                if r.ups or r.counts:
+                    at = f" in {r.code}"
+                    # in the case's turn: the engine refuses a step that ends as its stage is
+                    # written to
+                    async with reassign.moving(ctx, ids_of[r.code], on=lock):
+                        await give(r)
+            # from here until the move is recorded nobody changes them: a step sent in between
+            # wouldn't know that the engine has its case on `new` (`on_the_way`)
+            at = ""
+            await reassign.hold(lock, list(ids_of.values()))
+            if await _unsaved(lock, list(ids_of.values())):
+                raise reassign.Busy
+            came = await _came(lock, list(ids_of.values()), begun)
+            for r in running.values():
+                if ids_of[r.code] in came:
+                    at = f" in {r.code}"
+                    await give(r)
+        except (NotFound, reassign.Busy, OperatonError) as e:
+            if isinstance(e, OperatonError) and not e.locked:
+                raise
+            # a stage of it ended, or is about to; nothing has moved yet
+            raise Conflict(f"Someone is finishing a step{at}: look again") from e
         batches = []
         error: Exception | None = None
         try:
@@ -1769,8 +1948,210 @@ async def _poll(operaton: OperatonClient, batch: Batch) -> Batch:
     return Batch(batch.id, batch.process, batch.total, completed, failed, stalled)
 
 
+async def _since(
+    conn: AsyncConnection, new: ReleaseRow, case_id: UUID, names: Collection[str], begun: datetime
+) -> dict[str, Any]:
+    """Those of the engine's `names` that an answer saved since `begun` gives, as `new` sends them.
+    Never a limit: a case keeps the one it started with (`_keep_groups`). Nor what a step gives
+    anew that the engine may have taken, until that is settled. Within the case's lock."""
+    if not names:
+        return {}
+    rows = await conn.execute(
+        text(
+            "select distinct on (field) field, value from app.case_values"
+            " where case_id = :c and at >= :at and field not in (select jsonb_object_keys(values)"
+            " from app.submissions where case_id = :c and status in ('pending', 'completed'))"
+            " order by field, at desc, id desc"
+        ),
+        {"c": case_id, "at": begun},
+    )
+    late = await tasks.with_groups(conn, new.workflow, {r.field: r.value for r in rows})
+    sent = tasks.routing_values(
+        names,
+        late,
+        encode=tasks.encodes_lists(new.workflow),
+        counts=tasks.count_names(new.workflow),
+    )
+    if steps := [s for s in doers_read(new.workflow) if did_var(s) in names]:  # who did it last
+        done = await conn.execute(
+            text(
+                "select distinct on (task_def_key) task_def_key, submitted_by from app.submissions"
+                " where case_id = :c and task_def_key = any(:t) and status = 'committed'"
+                " and updated_at >= :at and task_def_key not in (select task_def_key"
+                " from app.submissions where case_id = :c and status in ('pending', 'completed'))"
+                " order by task_def_key, created_at desc, id desc"
+            ),
+            {"c": case_id, "t": steps, "at": begun},
+        )
+        for r in done.all():
+            sent |= await tasks.with_groups(
+                conn, new.workflow, {}, (r.task_def_key, r.submitted_by)
+            )
+    return sent
+
+
+async def _unsaved(conn: AsyncConnection, case_ids: list[UUID]) -> set[UUID]:
+    """The cases with a step the engine may have taken, its values not saved yet: none that is
+    moved, as nobody could say which of its values count. The reconciler settles it."""
+    rows = await conn.execute(
+        text(
+            "select distinct case_id from app.submissions"
+            " where case_id = any(:c) and status in ('pending', 'completed')"
+        ),
+        {"c": case_ids},
+    )
+    return set(rows.scalars())
+
+
+async def _came(conn: AsyncConnection, case_ids: list[UUID], since: datetime) -> set[UUID]:
+    """The cases something was saved for since."""
+    rows = await conn.execute(
+        text(
+            "select case_id from app.case_values where case_id = any(:c) and at >= :at"
+            " union select case_id from app.submissions where case_id = any(:c)"
+            " and status = 'committed' and updated_at >= :at"
+        ),
+        {"c": case_ids, "at": since},
+    )
+    return set(rows.scalars())
+
+
+@dataclass(frozen=True)
+class _Ahead:
+    """The release a case is on, or on its way to, while something still goes by an earlier one."""
+
+    new: ReleaseRow
+    names: set[str]
+    """What only `new` sends the engine."""
+    begun: datetime | None
+    """When the move to it began."""
+
+
+async def _ahead(conn: AsyncConnection, case_id: UUID, version: int) -> _Ahead | None:
+    """None for a case that isn't moving, and is on `version`."""
+    row = (
+        await conn.execute(
+            text(
+                "select c.flow_key, c.release_version, m.started_at, case when m.status = 'running'"
+                " then m.to_version else c.release_version end as now_on from app.cases c"
+                " left join lateral (select started_at, status, to_version from app.case_migrations"
+                " where c.id = any(case_ids) and (status = 'running' or c.release_version <> :v)"
+                " order by started_at desc limit 1) m on true where c.id = :c"
+            ),
+            {"c": case_id, "v": version},
+        )
+    ).one_or_none()
+    if row is None or not (before := {row.release_version, version} - {row.now_on}):
+        return None
+    new = await _release(conn, row.now_on)
+    olds = [await _release(conn, v) for v in sorted(before)]
+    names = set[str]().union(*(_new_names(old, new, row.flow_key) for old in olds))
+    return _Ahead(new, names, row.started_at)
+
+
+async def on_the_way(
+    ctx: ClientContext,
+    case_id: UUID,
+    version: int,
+    values: Mapping[str, Any],
+    did: tuple[str, UUID] | None = None,
+) -> dict[str, Any]:
+    """What a step of the case sent by release `version` must give the engine besides: a move may
+    have the case on a later release there already, whose rules read more (`_new_names`) and are
+    worked out as the step ends. That is every answer saved since the move began, which went by the
+    release the case was recorded on, and the step's own `values`, if it was opened before. `did`:
+    the step and who submits it. Within `reassign.moving`; nothing for a case that isn't moving."""
+    async with ctx.db.connect() as conn:
+        if (ahead := await _ahead(conn, case_id, version)) is None:
+            return {}
+        late: dict[str, Any] = {}
+        if ahead.begun is not None:
+            late = await _since(conn, ahead.new, case_id, ahead.names, ahead.begun)
+        return late | await _own(conn, ahead, values, did)
+
+
+async def _own(
+    conn: AsyncConnection,
+    ahead: _Ahead,
+    values: Mapping[str, Any],
+    did: tuple[str, UUID] | None = None,
+) -> dict[str, Any]:
+    return tasks.routing_values(
+        ahead.names,
+        await tasks.with_groups(conn, ahead.new.workflow, values, did),
+        encode=tasks.encodes_lists(ahead.new.workflow),
+        counts=tasks.count_names(ahead.new.workflow),
+    )
+
+
+async def read_ahead(
+    ctx: ClientContext,
+    case_id: UUID,
+    version: int,
+    values: Mapping[str, Any],
+    did: tuple[str, UUID] | None = None,
+) -> dict[str, Any]:
+    """`on_the_way` for a change that ends no step (a correction, a detail): its own `values` only,
+    for the rules that may run meanwhile. What else came the move sends, or the next step."""
+    async with ctx.db.connect() as conn:
+        ahead = await _ahead(conn, case_id, version)
+        return {} if ahead is None else await _own(conn, ahead, values, did)
+
+
+async def as_it_is(ctx: ClientContext, case_id: UUID, version: int, names: Iterable[str]) -> Json:
+    """Those of `names` that `on_the_way` gave, as the case's saved values have them."""
+    async with ctx.db.connect() as conn:
+        ahead = await _ahead(conn, case_id, version)
+        if ahead is None:
+            return {}
+        wanted = ahead.names & set(names)
+        did = {v for s in doers_read(ahead.new.workflow) if (v := did_var(s)) in wanted}
+        last = (
+            await tasks.case_counts(conn, [case_id], ahead.new.workflow) if did else {case_id: {}}
+        )
+    back = await one_value.current(ctx, case_id, ahead.new.version, wanted - did)
+    return back | {k: last[case_id][k] for k in did}
+
+
+async def _send_answers(
+    ctx: ClientContext,
+    conn: AsyncConnection,
+    old: ReleaseRow,
+    new: ReleaseRow,
+    begun: datetime,
+    case: Row[Any],
+) -> None:
+    """Gives the engine what came while it moved the case and only `new` sends (`_new_names`):
+    whoever filled it in went by `old`, which leaves it out. Within the case's lock."""
+    sent = await _since(conn, new, case.id, _new_names(old, new, case.flow_key), begun)
+    await one_value.tell_others(ctx.operaton, case.code, sent)
+
+
 async def refresh(ctx: ClientContext, move: Move) -> Move:
-    """`move` as Operaton has it now; once no batch runs, the cases it moved are recorded."""
+    """`move` as Operaton has it now; once no batch runs, the cases it moved are recorded. Still
+    running while someone, or a job of the engine, is at work on one of them, or another read
+    records it now: the next read has it."""
+    try:
+        return await _refresh(ctx, move)
+    except reassign.Busy:
+        return move
+    except OperatonError as e:
+        if not e.locked:
+            raise
+        return move
+
+
+def _brings(old: ReleaseRow, new: ReleaseRow, flow_key: str) -> bool:
+    """Whether recording a move has anything to do in the engine for a case of the flow."""
+    return bool(
+        _new_names(old, new, flow_key)
+        or new_triggers(old, new, flow_key)
+        or new_step_gates(old, new, flow_key)
+        or _undoable(old.workflow, flow_key) != _undoable(new.workflow, flow_key)
+    )
+
+
+async def _refresh(ctx: ClientContext, move: Move) -> Move:
     if move.status != "running":
         return move
     batches = list(await asyncio.gather(*(_poll(ctx.operaton, b) for b in move.batches)))
@@ -1837,40 +2218,70 @@ async def refresh(ctx: ClientContext, move: Move) -> Move:
         ],
         skipped,
     )
+    # issue 844: the approvals it added to steps those cases finished
+    here = moved_instances & running
+    asking = await missing_approvals.to_open(
+        ctx,
+        old,
+        new,
+        [r.code for r in rows if r.process_instance_id in here],
+        move.rechecks,
+        move.change_id,
+        half=status == "failed",
+    )
     async with ctx.db.begin() as conn:
         # #410: one reader finishes the move at a time, so the first one opens the new gates
         # before recording it; a pass cut off before that left it running, and the next opens
-        # what is still closed (`open_gates` opens nothing twice)
+        # what is still closed (`open_gates` opens nothing twice). The others don't wait for it:
+        # each would keep a connection
         lock = {"k": f"zm_move_done:{move.id}"}
-        await conn.execute(text("select pg_advisory_xact_lock(hashtext(:k))"), lock)
+        mine = await conn.execute(text("select pg_try_advisory_xact_lock(hashtext(:k))"), lock)
+        if not mine.scalar_one():
+            return move
         still = await conn.execute(
             text("select status = 'running' from app.case_migrations where id = :id"),
             {"id": move.id},
         )
-        if still.scalar_one():
-            for r in rows:
-                if (
-                    r.process_instance_id not in running
-                    or r.process_instance_id not in moved_instances
-                ):
-                    continue
+        if still := still.scalar_one():
+            went = [r for r in rows if r.process_instance_id in here]
+            flows = {r.flow_key for r in went}
+            bring = {f for f in flows if _brings(old, new, f)}
+
+            async def tried(r: Row[Any], what: Awaitable[Any]) -> None:
                 try:
-                    where = (r.flow_key, r.code, r.process_instance_id)
-                    await open_gates(ctx.operaton, old, new, *where)
-                    await keep_undoable(ctx.operaton, old, new, *where)
+                    await what
                 except OperatonError as e:
-                    if e.upstream_status is None:  # unreachable: the next pass tries again
+                    if e.upstream_status is None or e.locked:  # the next pass tries again
                         raise
                     # refused: recording the move anyway, so later moves aren't held up
                     log.error(
-                        "%s: the move to v%s couldn't open its gates: %s",
+                        "%s: the move to v%s couldn't tell the engine all it brings: %s",
                         r.code,
                         new.version,
-                        e.upstream_message,
+                        e.fault,
                     )
                 except NotFound:  # it ended meanwhile
                     pass
-        if moved:
+
+            turns = (await conn.execute(text("select clock_timestamp()"))).scalar_one()
+            for r in went:
+                if r.flow_key in bring:
+                    where = (r.flow_key, r.code, r.process_instance_id)
+                    async with reassign.moving(ctx, r.id, on=conn):
+                        await tried(r, _send_answers(ctx, conn, old, new, move.started_at, r))
+                        await tried(r, open_gates(ctx.operaton, old, new, *where))
+                        await tried(r, keep_undoable(ctx.operaton, old, new, *where))
+            # before the cases are held, as nobody can work on them from then on
+            await missing_details.open_requests(conn, new, opening)
+            await missing_approvals.open_requests(conn, old, new, asking)
+            # until it is recorded no step, correction or approval changes them, and after that what
+            # they send goes by the new release: once more what came since the turns began
+            await reassign.hold(conn, [r.id for r in went])
+            came = await _came(conn, [r.id for r in went], turns) if bring else set[UUID]()
+            for r in went:
+                if r.id in came:
+                    await tried(r, _send_answers(ctx, conn, old, new, move.started_at, r))
+        if still and moved:  # else another read recorded it, and they may have moved on since
             await conn.execute(
                 text("update app.cases set release_version = :v where id = any(:ids)"),
                 {"v": move.to_version, "ids": moved},
@@ -1898,8 +2309,16 @@ async def refresh(ctx: ClientContext, move: Move) -> Move:
             .mappings()
             .one_or_none()
         )
-        if row is not None:  # opened once: by the read that records the move
-            await missing_details.open_requests(conn, new, opening)
+        if row is not None:
+            # those the cases had already, which the new release may not ask for: read again now
+            await conn.execute(
+                text(
+                    "update app.missing_approvals a set checked_at = '-infinity' from app.cases c"
+                    " where c.id = a.case_id and a.closed_at is null and c.code = any(:codes)"
+                    " and a.release_version < :v"
+                ),
+                {"codes": sorted(codes), "v": new.version},
+            )
     if row is None:  # another read finished it first
         return await _get(ctx, move.id)
     if codes:
