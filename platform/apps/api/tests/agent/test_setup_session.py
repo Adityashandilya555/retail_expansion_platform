@@ -242,7 +242,8 @@ def test_a_refresh_goes_on_from_the_first_unsettled_part(new: SimpleNamespace) -
 def test_going_back_reopens_the_part_and_keeps_the_later_ones(new: SimpleNamespace) -> None:
     for _, op in ROUNDS[:3]:
         do(new, op)
-    do(new, answers(associated_objects=("open", "")))
+    back = do(new, answers(associated_objects=("open", "")))
+    assert "round_over" not in back  # the steps are still open
     found = part(new)
     assert found["part"] == "people" and [q["id"] for q in found["ask"]] == ["associated_objects"]
     assert [p["state"] for p in found["parts"][:3]] == ["open", "settled", "waiting"]

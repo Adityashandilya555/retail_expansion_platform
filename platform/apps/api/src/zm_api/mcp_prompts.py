@@ -36,8 +36,10 @@ def _which(asked: str, clients: Sequence[Mapping[str, Any]]) -> str:
     """The client an owner named, in words for the prompt (issue 689): nobody knows an id by heart.
     Two of one name are both offered, and one that isn't there is said."""
     want = asked.strip().casefold()
-    hits = [c for c in clients if want in (str(c["id"]).casefold(), str(c["slug"]).casefold())]
-    hits = hits or [c for c in clients if str(c["name"]).strip().casefold() == want]
+    hits = [c for c in clients if str(c["id"]).casefold() == want]
+    hits = hits or [
+        c for c in clients if want in (str(c["slug"]).casefold(), str(c["name"]).strip().casefold())
+    ]
 
     def listed(found: Sequence[Mapping[str, Any]]) -> str:
         return "; ".join(f"{c['name']} (`{c['slug']}`, `{c['id']}`)" for c in found)
