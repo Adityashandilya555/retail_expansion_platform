@@ -145,11 +145,14 @@ async def _with_case(
                 key = release.process_keys["f"]
                 started = await rest.post(f"/process-definition/key/{key}/start", json=body)
                 assert started.status_code == 200, started.text
+                forms = {
+                    k: {"schema": f.schema, "layout": f.layout} for k, f in release.forms.items()
+                }
                 vault.execute(
                     "insert into app.releases (version, deployment_id, workflow, forms, ui,"
                     " routing_vars, process_keys, sha256)"
-                    " values (%s, %s, %s, '{}', '{}', '{}', '{}', 'x')",
-                    [version, deployment, json.dumps(raw)],
+                    " values (%s, %s, %s, %s, '{}', '{}', '{}', 'x')",
+                    [version, deployment, json.dumps(raw), json.dumps(forms)],
                 )
                 vault.execute(
                     "insert into app.cases (flow_key, code, release_version, process_instance_id,"

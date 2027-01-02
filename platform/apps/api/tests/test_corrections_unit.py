@@ -796,6 +796,7 @@ def case_page(
     ]
     answers = {
         "is_client_admin": [admin],
+        "from app.overwrite_reviews": [],  # issue 644; it reads the corrections too, so first
         "value_corrections": fixes,
         "case_repairs": [],
         "case_statuses": [],

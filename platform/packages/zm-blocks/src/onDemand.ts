@@ -5,4 +5,5 @@ export { EscalateForm, EscalationNote } from "../blocks/case_tasks/Escalate";
 export { AnswerForm, MoreTimeForm, TimeLine } from "../blocks/case_tasks/MoreTime";
 export { ReassignForm } from "../blocks/case_tasks/Reassign";
 export { StepForm } from "../blocks/case_tasks/StepForm";
+export { Overwritten } from "../blocks/case_header/Overwritten";
 export { CaseApprovals, MissedApproval, WaitingSteps, WaitsAfter } from "./MissingApprovals";

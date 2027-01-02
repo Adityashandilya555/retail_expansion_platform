@@ -1,6 +1,21 @@
 {
   "components": {
     "schemas": {
+      "AcceptIn": {
+        "additionalProperties": false,
+        "properties": {
+          "seen": {
+            "description": "The review's `seen`: what the case said when the user looked.",
+            "title": "Seen",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "seen"
+        ],
+        "title": "AcceptIn",
+        "type": "object"
+      },
       "ActivityOut": {
         "properties": {
           "at": {
@@ -1172,13 +1187,14 @@
           },
           "kind": {
             "default": "incident",
-            "description": "`unsaved` (issue 446): the engine took the step but its details weren't saved; `id` is the\nsubmission's. Retry saves them again. `waiting` (issue 546): the stage's trigger, or the\n`step`'s own (issue 548), can't be met any more and someone has to start it; `id` is the process\ninstance that waits, `start` the stage or step. `refused` (issue 756): someone sent the step and\nthe engine refused it, not for their answers; `id` is the submission's. No Retry: they send it\nagain once the cause is mended. `unheard` (issue 724): the case the step opened has ended, but\nthe engine can't go on with this one; no Retry, as it is tried again all the time.",
+            "description": "`unsaved` (issue 446): the engine took the step but its details weren't saved; `id` is the\nsubmission's. Retry saves them again. `waiting` (issue 546): the stage's trigger, or the\n`step`'s own (issue 548), can't be met any more and someone has to start it; `id` is the process\ninstance that waits, `start` the stage or step. `refused` (issue 756): someone sent the step and\nthe engine refused it, not for their answers; `id` is the submission's. No Retry: they send it\nagain once the cause is mended. `unheard` (issue 724): the case the step opened has ended, but\nthe engine can't go on with this one; no Retry, as it is tried again all the time.\n`replaced` (issue 644): nothing is stuck; one person's answer replaced another's although a rule\nreads it, `overwrite`, to accept or correct.",
             "enum": [
               "incident",
               "unsaved",
               "waiting",
               "refused",
-              "unheard"
+              "unheard",
+              "replaced"
             ],
             "title": "Kind",
             "type": "string"
@@ -1194,6 +1210,16 @@
             ],
             "description": "Why. Null for a client admin when the reason is the engine's own, which can carry\ninternals; the worker's reasons are written for people.",
             "title": "Message"
+          },
+          "overwrite": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OverwriteOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "since": {
             "format": "date-time",
@@ -2296,6 +2322,15 @@
             "title": "Open Tasks",
             "type": "integer"
           },
+          "overwrites": {
+            "default": [],
+            "description": "Answers one person replaced for another although both steps were open, and a rule reads them\n(issue 644): for a client admin and whoever may correct the field, to accept (`POST\n/app/cases/{code}/overwrites/{id}/accept`) or correct. Gone once either is done.",
+            "items": {
+              "$ref": "#/components/schemas/OverwriteOut"
+            },
+            "title": "Overwrites",
+            "type": "array"
+          },
           "priority": {
             "anyOf": [
               {
@@ -3315,6 +3350,12 @@
           "label": {
             "title": "Label",
             "type": "string"
+          },
+          "needs_reason": {
+            "default": false,
+            "description": "A rule reads it, so the submit also says why, in `replace_reason` (issue 644).",
+            "title": "Needs Reason",
+            "type": "boolean"
           },
           "saved": {
             "description": "The case's value now, and `yours`, the one sent: people by name.",
@@ -11636,6 +11677,158 @@
         "title": "OverviewOut",
         "type": "object"
       },
+      "OverwriteOut": {
+        "description": "An answer replaced by another person's, for somebody to accept or correct (issue 644).",
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "by_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "By Name"
+          },
+          "changed": {
+            "default": false,
+            "description": "The case says something else by now: `now`, saved by `now_by_name`.",
+            "title": "Changed",
+            "type": "boolean"
+          },
+          "field": {
+            "title": "Field",
+            "type": "string"
+          },
+          "had": {
+            "description": "What it was, and `value`, what replaced it: people by name.",
+            "title": "Had"
+          },
+          "had_by_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Had By Name"
+          },
+          "hidden": {
+            "default": false,
+            "description": "The field is hidden from this user: neither answer is told.",
+            "title": "Hidden",
+            "type": "boolean"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "now": {
+            "title": "Now"
+          },
+          "now_by_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Now By Name"
+          },
+          "property": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The field's schema on its form, to draw both with.",
+            "title": "Property"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "rules": {
+            "default": [],
+            "description": "The rules that read it, in words.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Rules",
+            "type": "array"
+          },
+          "seen": {
+            "description": "Sent back to accept it: what the case said when this was read.",
+            "title": "Seen",
+            "type": "integer"
+          },
+          "type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Type"
+          },
+          "unit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit"
+          },
+          "value": {
+            "title": "Value"
+          }
+        },
+        "required": [
+          "id",
+          "field",
+          "label",
+          "hidden",
+          "had",
+          "value",
+          "changed",
+          "now",
+          "now_by_name",
+          "seen",
+          "had_by_name",
+          "by_name",
+          "reason",
+          "at",
+          "rules",
+          "property",
+          "type",
+          "unit"
+        ],
+        "title": "OverwriteOut",
+        "type": "object"
+      },
       "Overwritten": {
         "properties": {
           "cases": {
@@ -16356,6 +16549,20 @@
             "description": "A rejection's reason id, when the approval lists reasons (#52): required then, and only\nwith `reject`.",
             "title": "Reason"
           },
+          "replace_reason": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why this replaces an answer another person gave while this step was open, needed where\n`changed` says `needs_reason` (issue 644).",
+            "title": "Replace Reason"
+          },
           "seen": {
             "anyOf": [
               {
@@ -19437,7 +19644,7 @@
     },
     "/app/admin/attention": {
       "get": {
-        "description": "The cases a failed step holds up, the longest wait first. Client admins only.",
+        "description": "The cases a failed step holds up, and the answers one person replaced for another (issue\n644), the longest wait first. Client admins only.",
         "operationId": "get_attention_app_admin_attention_get",
         "responses": {
           "200": {
@@ -23352,6 +23559,61 @@
           }
         },
         "summary": "Get Case Approvals",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/cases/{code}/overwrites/{review}/accept": {
+      "post": {
+        "description": "What the case says may stand, though one person's answer replaced another's (issue 644). 404\nfor a case out of the user's scope, a review that isn't theirs to close, or one that is closed;\n409 when the value changed since they looked.",
+        "operationId": "accept_overwrite_app_cases__code__overwrites__review__accept_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "review",
+            "required": true,
+            "schema": {
+              "title": "Review",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AcceptIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Accept Overwrite",
         "tags": [
           "app"
         ]

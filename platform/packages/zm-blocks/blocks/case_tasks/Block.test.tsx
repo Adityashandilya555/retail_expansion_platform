@@ -720,6 +720,34 @@ test("a value saved since the step was opened is shown beside mine, and replaced
   expect(sent.slice(2)).toEqual([{ dd_title_doc: 7, note: 4 }, { dd_title_doc: 8, note: 4 }]);
 });
 
+test("issue 644: where a rule reads it, replacing someone's answer takes a reason", async () => {
+  const sent: { replace_reason?: string; seen: unknown }[] = [];
+  const asked = { type: "about:blank", title: "Conflict", status: 409, code: "value_changed", changed: [{ field: "dd_title_doc", label: "Title document clear", saved: false, yours: true, by_name: "Asha Rao", at: "2026-12-24T09:00:00Z", seen: 7, needs_reason: true }] };
+  drawPage(tasksPage, {
+    path: open,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase(),
+      "GET /app/tasks/t-dd": () => ({ ...sampleTask, seen: { dd_title_doc: 3 } }),
+      "POST /app/tasks/t-dd/submit": async (r) => {
+        sent.push((await r.json()) as { seen: unknown });
+        return sent.length === 1 ? Response.json(asked, { status: 409 }) : { submission_id: "s", status: "committed", case_id: "c", release_version: 1, message: null };
+      },
+    },
+  });
+  const user = userEvent.setup();
+  const form = await screen.findByRole("group", { name: "Fill DD checklist" });
+  await user.click(within(within(form).getByRole("radiogroup", { name: "Title document clear" })).getByRole("radio", { name: "Yes" }));
+  await user.click(screen.getByRole("button", { name: "Submit" }));
+  const dialog = within(await screen.findByRole("dialog", { name: "Someone else answered this too" }));
+  const replace = dialog.getByRole("button", { name: "Replace with mine" });
+  expect(replace).toHaveProperty("disabled", true);
+  await user.type(dialog.getByRole("textbox", { name: /Why is yours right/ }), " I saw the original ");
+  await expectNoAxeViolations();
+  await user.click(replace);
+  await waitFor(() => expect(sent).toHaveLength(2));
+  expect(sent[1]).toMatchObject({ seen: { dd_title_doc: 7 }, replace_reason: "I saw the original" });
+});
+
 test("Release gives a held step back, and an error from the API shows", async () => {
   let refuse = true;
   drawPage(tasksPage, {

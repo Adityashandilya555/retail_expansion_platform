@@ -39,6 +39,8 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from zm_api import (
     cases,
     endings,
+    field_history,
+    holders,
     hooks,
     notifications,
     pauses,
@@ -828,6 +830,13 @@ class Ladder:
         named = by if isinstance(by, list) else [by]
         return any(takeover._names(e, who.levels, who.roles) for e in named)
 
+    async def names_to(self, who: Who, hidden: Collection[str]) -> bool:
+        """Whether `who`, who may not see the fields `hidden`, is told who asked, which may say who
+        holds the step: as `holders.holder_of`. To be asked for more time is no reason to be."""
+        flow = tasks._flow(self.workflow, self.step.case.flow) or {}
+        secret = holders.is_secret(self.workflow, flow, self.step.key, hidden)
+        return not hidden or not secret or await self.on({"who": None}, who)
+
     async def of(self, who: Who) -> list[int]:
         """The rungs the person is on."""
         return [i for i, r in enumerate(self.rungs) if await self.on(r, who)]
@@ -1030,6 +1039,8 @@ class Open:
     may_ask: bool = False
     rungs: list[int] = field(default_factory=list)
     """Those the person is on."""
+    names_asker: bool = True
+    """`Ladder.names_to`."""
 
     @property
     def left(self) -> int | None:
@@ -1061,7 +1072,10 @@ async def look(ctx: ClientContext, user_id: UUID, task_id: str) -> Open:
         raise NotFound("No such task")
     async with ctx.db.connect() as conn:
         workflow = (await tasks._workflows(conn, [case.release_version]))[case.release_version]
-        hidden = await tasks.hidden_now(conn, workflow, me.levels)
+        start = (await cases._start_forms(conn, [case.release_version])).get(
+            (case.release_version, case.flow)
+        )
+        hidden = await field_history.hidden_for(conn, workflow, start, me.levels)
     # no connection is held while the engine answers: a slow one must not stop everybody else
     step = await read_step(ctx, case, task_id)
     steps = await ladder(ctx, workflow, step)
@@ -1077,6 +1091,7 @@ async def look(ctx: ClientContext, user_id: UUID, task_id: str) -> Open:
     offered |= {x.get("userId") for x in links} & {str(user_id)}
     flow = tasks._flow(workflow, case.flow)
     known = await reassign.facts(ctx, user_id, workflow, flow, case.id)
+    steps.facts[user_id] = known
     out.may_ask = (
         user_id in step.holders
         or bool(offered)
@@ -1086,6 +1101,7 @@ async def look(ctx: ClientContext, user_id: UUID, task_id: str) -> Open:
             workflow, flow, step.key, me.levels, me.roles, steps.holder_levels, known
         )
     )
+    out.names_asker = await steps.names_to(me, hidden)
     return out
 
 

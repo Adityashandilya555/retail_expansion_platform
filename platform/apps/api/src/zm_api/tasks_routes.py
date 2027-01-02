@@ -223,6 +223,11 @@ class SubmitIn(_Model):
     """On a decision (`task.decision`), the row (`id`) of each value in the task detail's `watched`
     as the page shows it, null for one with no value: 409 `shown_changed` when one the decision goes
     by is another now. Left out: not compared."""
+    replace_reason: Annotated[
+        str | None, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)
+    ] = None
+    """Why this replaces an answer another person gave while this step was open, needed where
+    `changed` says `needs_reason` (issue 644)."""
 
 
 class WatchedOut(_Model):
@@ -706,6 +711,7 @@ async def submit_task(
         draft_version=body.draft_version,
         seen=body.seen,
         watched=body.watched,
+        replace_reason=body.replace_reason,
     )
     # `pending`: a repeat whose first is still on its way to the engine, or got no clear answer
     taken = sub.status in ("pending", "completed")

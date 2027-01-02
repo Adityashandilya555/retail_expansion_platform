@@ -62,6 +62,8 @@ class ChangedValue(BaseModel):
     at: datetime
     seen: int
     """Sent back as the submit's `seen` of the field, it confirms replacing exactly this value."""
+    needs_reason: bool = False
+    """A rule reads it, so the submit also says why, in `replace_reason` (issue 644)."""
 
 
 class Problem(BaseModel):

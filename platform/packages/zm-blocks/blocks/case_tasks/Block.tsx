@@ -218,13 +218,16 @@ const WAITING: Record<Waiting | "sending", string> = {
   busy: "The app is busy. Still sending your answers, keep this page open.",
 };
 
-type Asking = { changed: NonNullable<Problem["changed"]>; answer: (replace: boolean) => void };
+/** `answer`: why, or no words where none are needed; null: go back. */
+type Asking = { changed: NonNullable<Problem["changed"]>; answer: (replace: { why?: string } | null) => void };
 
 /** Someone saved another value of a field since this form was opened (issue 477): theirs and the user's, to choose. */
 function Changed({ changed, answer, fields }: Asking & { fields: Record<string, FieldSchema> }) {
   const value = (field: string, v: unknown) => <FieldValue flow={undefined} field={field} property={fields[field]} value={v} />;
+  const [why, setWhy] = useState("");
+  const needed = changed.some((c) => c.needs_reason); // issue 644: a rule goes by it
   return (
-    <Modal opened onClose={() => answer(false)} title="Changed since you opened this step">
+    <Modal opened onClose={() => answer(null)} title={needed ? "Someone else answered this too" : "Changed since you opened this step"}>
       <Stack gap="md">
         {changed.map((c) => (
           <Stack key={c.field} gap={4} role="group" aria-label={c.label}>
@@ -235,11 +238,14 @@ function Changed({ changed, answer, fields }: Asking & { fields: Record<string, 
             <Text size="sm">Yours: {value(c.field, c.yours)}</Text>
           </Stack>
         ))}
+        {needed && <Textarea label="Why is yours right?" description="A rule goes by this answer. The other person is told, and your admin sees both." required maxLength={1000} autosize value={why} onChange={(e) => setWhy(e.currentTarget.value)} />}
         <Group justify="flex-end">
-          <Button variant="default" onClick={() => answer(false)}>
+          <Button variant="default" onClick={() => answer(null)}>
             Go back
           </Button>
-          <Button onClick={() => answer(true)}>Replace with mine</Button>
+          <Button disabled={needed && !why.trim()} onClick={() => answer(needed ? { why: why.trim() } : {})}>
+            Replace with mine
+          </Button>
         </Group>
       </Stack>
     </Modal>
@@ -288,7 +294,7 @@ function TaskForm({ id, caseLabel, saver }: { id: string; caseLabel: string; sav
     here.current = true;
     return () => {
       here.current = false;
-      asked.current?.(false); // nobody is left to choose
+      asked.current?.(null); // nobody is left to choose
     };
   }, []);
   const loadPeople = useMemo(() => peopleLoader(api, { task_id: id }), [api, id]);
@@ -340,10 +346,11 @@ function TaskForm({ id, caseLabel, saver }: { id: string; caseLabel: string; sav
   };
   const deliver = async ({ seen: opened, watched, version, saver: own }: Parameters<StepFormProps["onSubmit"]>[0], values: Record<string, unknown>, extra: { reason?: string } | undefined, reason: string) => {
     let seen = opened;
+    let replacing: string | undefined; // why it replaces someone else's answer (issue 644)
     const send = () =>
       sender.send(
         id,
-        { values, seen, watched, ...(extra?.reason !== undefined && { reason: extra.reason }), ...(clashing && reason && { clash_reason: reason }) },
+        { values, seen, watched, ...(extra?.reason !== undefined && { reason: extra.reason }), ...(clashing && reason && { clash_reason: reason }), ...(replacing && { replace_reason: replacing }) },
         version,
       );
     let { sent, earlier } = await send();
@@ -351,13 +358,14 @@ function TaskForm({ id, caseLabel, saver }: { id: string; caseLabel: string; sav
     while (sent?.error?.changed) {
       const { changed } = sent.error;
       if (!here.current) return false;
-      const replace = await new Promise<boolean>((answer) => {
+      const replace = await new Promise<{ why?: string } | null>((answer) => {
         asked.current = answer;
         setAsking({ changed, answer });
       });
       asked.current = null;
       setAsking(null);
       if (!replace) return false;
+      replacing = replace.why ?? replacing;
       seen = { ...seen, ...Object.fromEntries(changed.map((c) => [c.field, c.seen])) };
       ({ sent, earlier } = await send());
     }

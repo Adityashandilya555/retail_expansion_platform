@@ -45,6 +45,8 @@ _TASK_FIELDS = (
     "tenantId",
 )
 _STAMP = "%Y-%m-%dT%H:%M:%S.000+0000"  # the format Operaton reads and writes
+READ_AGAIN = 3
+"""Times a read is asked again that met a write (`OperatonClient._call`)."""
 _NOT_FOUND = re.compile(r"Cannot find \w+ with id|No \w+ found with id|execution \S+ doesn't exist")
 
 
@@ -160,7 +162,17 @@ class OperatonClient:
         await self.http.aclose()
 
     async def _call(self, op: str, method: str, path: str, **kwargs: Any) -> Any:
-        """The parsed JSON answer, or None for an empty one (204)."""
+        """The parsed JSON answer, or None for an empty one (204). A read that met a write of the
+        same case, which the engine answers with a 500, is asked again."""
+        for _ in range(READ_AGAIN if method == "GET" else 0):
+            try:
+                return await self._ask(op, method, path, **kwargs)
+            except OperatonError as e:
+                if e.upstream_type != "OptimisticLockingException":
+                    raise
+        return await self._ask(op, method, path, **kwargs)
+
+    async def _ask(self, op: str, method: str, path: str, **kwargs: Any) -> Any:
         start, status, error = time.perf_counter(), None, None
         try:
             response = await self.http.request(method, path, **kwargs)

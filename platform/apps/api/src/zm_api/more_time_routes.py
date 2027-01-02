@@ -185,6 +185,9 @@ async def get_more_time(ctx: ClientCtx, user: UserId, task_id: str) -> MoreTimeO
     async with ctx.db.connect() as conn:
         who = {u for x in (given, step.asked) if x for u in (x.asked_by, x.decided_by) if u}
         names = await more_time.names(conn, who)
+    for x in (given, step.asked):
+        if x and not seen.names_asker and x.asked_by != user:
+            names.pop(x.asked_by, None)
     agreed = given and MoreTimeAgreed(
         due=seen.due or given.new_due,
         was=given.first_due,

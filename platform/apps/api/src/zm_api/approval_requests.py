@@ -42,12 +42,13 @@ from zm_api import (
     escalate,
     handovers,
     holders,
+    hooks,
     migration,
     missing_approvals,
     missing_details,
     notifications,
     org_moves,
-    pauses,
+    overwrite_reviews,
     reassign,
     releases,
     tasks,
@@ -205,12 +206,12 @@ async def _as_items(conn: AsyncConnection, found: list[Found]) -> list[tasks.Tas
     cases = await tasks._cases_by_code(conn, {f.row.code for f in found})
     workflows = {f.release.version: f.release.workflow for f in found}
     levels = await case_priority.levels(conn, cases.values(), workflows)
-    held = await pauses.holds(conn, [c.id for c in cases.values()])
+    held = await hooks.held(conn, [c.id for c in cases.values()])
     return [
         _item(
             f,
             case_priority.for_step(levels.get(f.row.case_id), 50, sets_own=False),
-            f.row.code in held,
+            f.row.case_id in held,
         )
         for f in found
     ]
@@ -306,6 +307,18 @@ def _entries(runs: list[dict[str, Any]]) -> int:
     return int(hashlib.sha256(of.encode()).hexdigest()[:12], 16)  # exact in a browser's number
 
 
+def _asked_at(row: Row[Any]) -> str:
+    """When it was last opened for an answer, as an engine's task has it: one of several approvers
+    deciding leaves it open, and doesn't count."""
+    at = str(row.opened_at.isoformat())
+    was = None
+    for entry in row.log:
+        if entry["status"] == "open" != was:
+            at = entry["at"]
+        was = entry["status"]
+    return at
+
+
 async def _view(ctx: ClientContext, found: Found, user_id: UUID) -> tuple[tasks.TaskView, Standing]:
     """The request as the task page shows it, for someone it is asked of."""
     release, step = found.release, found.step
@@ -329,6 +342,7 @@ async def _view(ctx: ClientContext, found: Found, user_id: UUID) -> tuple[tasks.
         "id": item.id,
         "name": item.name,
         "taskDefinitionKey": step,
+        "created": _asked_at(found.row),
         "processInstanceId": case.process_instance_id,
         "assignee": None,
         "suspended": item.on_hold,
@@ -445,6 +459,7 @@ async def submit(
     idempotency_key: str,
     seen: Mapping[str, int] | None,
     watched: Mapping[str, int | None] | None,
+    replace_reason: str | None,
 ) -> tasks.Submission:
     """`tasks.submit` for a request: 404 as `open_task`, 409 once someone decided it, 403 for
     whoever may not. What fails changes nothing."""
@@ -497,6 +512,7 @@ async def submit(
                 idempotency_key,
                 seen,
                 watched,
+                replace_reason,
             )
     await missing_approvals.after(ctx, view.case)
     return sub
@@ -515,6 +531,7 @@ async def _approve(
     key: str,
     seen: Mapping[str, int] | None,
     watched: Mapping[str, int | None] | None,
+    replace_reason: str | None,
 ) -> tasks.Submission:
     """Within the case's lock: what may refuse it, then the engine, then the record of it."""
     case, release, step = view.case, found.release, found.step
@@ -531,8 +548,7 @@ async def _approve(
     async with uniques.said(ctx, user_id, values):
         async with ctx.db.begin() as conn:
             await _still_open(conn, found)
-            if seen is not None:
-                await tasks.refuse_if_replacing(conn, view, values, seen)
+            replaced = await overwrite_reviews.check(conn, view, values, seen, replace_reason)
             if watched is not None:
                 await tasks.refuse_if_outdated(conn, view, watched)
             await tasks._hold(conn, uploads)
@@ -565,6 +581,7 @@ async def _approve(
                     first = first or sub
                 assert first is not None
                 await tasks._insert_values(conn, case.id, values, release.version, first.id)
+                await replaced.saved(conn, first.id)
                 await tasks._version_files(conn, case.id, values)
                 await uniques.settle(conn, case.id)
                 if accepting and clash_reason is not None:
@@ -860,9 +877,12 @@ async def _stands_at(
 
 
 async def _out(
-    conn: AsyncConnection, found: list[Found], hidden: Mapping[int, set[str]]
+    conn: AsyncConnection,
+    found: list[Found],
+    hidden: Mapping[int, set[str]],
+    answers: bool = True,
 ) -> list[MissingApprovalOut]:
-    """`hidden`: by release, the fields the reader may not see."""
+    """`hidden`: by release, the fields the reader may not see. `answers`: with those given."""
     subs = {r["submission"] for f in found for r in f.row.runs if r["submission"]}
     sent = {
         str(r.id): r
@@ -888,7 +908,7 @@ async def _out(
             kept = {
                 k: values[k]
                 for k in shows
-                if k in values and k not in hidden.get(f.release.version, ())
+                if answers and k in values and k not in hidden.get(f.release.version, ())
             }
             shown[f.row.id, run["item"]] = kept
             ids |= tasks.person_ids(defs, kept)
@@ -923,7 +943,7 @@ async def _out(
                 why=r.why,
                 release_version=r.release_version,
                 status=r.status,
-                asked=_asked_words(f, names),
+                asked=_asked_words(f, names, hidden.get(f.release.version, ())),
                 chosen=r.chosen,
                 waits_before=[b.name for b in _waits_before(f)],
                 since=r.opened_at,
@@ -1121,7 +1141,7 @@ async def _is_admin(conn: AsyncConnection, user_id: UUID) -> bool:
 
 
 async def attention(
-    ctx: ClientContext, now: datetime | None = None
+    ctx: ClientContext, now: datetime | None = None, reader: UUID | None = None
 ) -> list[MissingApprovalAttention]:
     """What a client admin has to do something about: whom to ask, what was refused, what nobody
     may decide, and what waits for more than five working days. The oldest first."""
@@ -1139,8 +1159,8 @@ async def attention(
         }
         cases = await tasks._cases_by_code(conn, {f.row.code for f in found})
         # whose answers they are is for the request's own page: none are listed
-        every = {f.release.version: set(f.release.workflow.get("fields", {})) for f in found}
-        said = await _out(conn, found, every)
+        unseen = await _unseen(conn, found, await tasks.person(conn, reader)) if reader else {}
+        said = await _out(conn, found, unseen, answers=False)
         runs = await _stands_at(conn, set(cases), "call")
     past = await missing_approvals.pasts(ctx, {f.row.case_id for f in found})
     workflow = live.workflow if live is not None else found[0].release.workflow
@@ -1429,7 +1449,7 @@ async def get_missing_approval(request: UUID, ctx: ClientCtx, uid: UserId) -> Mi
 @routes.get("/admin/attention/missing-approvals", dependencies=[Depends(client_admin)])
 async def get_attention(ctx: ClientCtx, uid: UserId) -> list[MissingApprovalAttention]:
     """Missing approvals a client admin has to do something about."""
-    found = await attention(ctx)
+    found = await attention(ctx, reader=uid)
     pairs = {(a.request.case_code, a.request.flow) for a in found}
     codes = await business_codes.seen_by(ctx, uid, pairs)
     return [

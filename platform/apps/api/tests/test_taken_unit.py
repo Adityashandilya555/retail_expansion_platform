@@ -199,6 +199,35 @@ def test_history_hides_the_asker_of_an_approval_a_hidden_field_decides() -> None
         assert cases.question_events(rows, wf, flow, set())[0].by_name == "Asha", approver
 
 
+def test_history_hides_who_asked_for_more_time_when_a_hidden_field_says_who_holds_it() -> None:
+    """Issue 720: whoever asked may hold the step; whoever decided looks after it."""
+    wf, key = decided_by(SAID_BY_PAYER[0])
+    flow = tasks._flow(wf, "spend") or {}
+    at = tasks.time_of("2026-12-01T10:00:00.000+0000")
+    asked = SimpleNamespace(
+        task_ids=["t1"], task_key=key, step_name="Approve", item=None, state="done", reason="away",
+        asked_by=ME, asker="Asha", asked_at=at, decided_by=BOSS, decider="Boss", decided_at=at,
+        old_due=at, asked_due=at, new_due=at, answer="fine", closed_at=None,
+    )  # fmt: skip
+    themselves = SimpleNamespace(**vars(asked) | {"decided_by": ME, "decider": "Asha"})
+
+    def names(hidden: set[str], known: set[str] = frozenset()) -> list[Any]:
+        rows = cases.more_time_events([asked, themselves], wf, flow, hidden, known)
+        return [(e.action, e.by, e.by_name, e.reason) for e in rows]
+
+    told = [
+        ("asked", ME, "Asha", "away"),
+        ("given", BOSS, "Boss", "fine"),
+        ("given", ME, "Asha", "away"),
+    ]
+    assert names(set()) == names({"payer"}, {key}) == told
+    assert names({"payer"}) == [
+        ("asked", None, None, "away"),
+        ("given", BOSS, "Boss", "fine"),
+        ("given", None, None, "away"),
+    ]
+
+
 def test_the_setting_is_read_out_in_words() -> None:
     wf = doc()
     assert "Taken by" not in sandbox.explain(wf, "spend")

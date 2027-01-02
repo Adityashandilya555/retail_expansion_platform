@@ -83,6 +83,22 @@ test("closing the page asks first after an error that doesn't say whether they a
   await user.click(screen.getByRole("button", { name: "Go back" }));
 });
 
+test("issue 644: why it replaces someone's answer goes again with it when the reply is lost", async () => {
+  const { sent, answer } = draw();
+  await press();
+  const changed = [{ field: "dd_title_doc", label: "Title document clear", saved: false, yours: true, by_name: "Dev", at: "2026-12-29T09:00:00Z", seen: 9, needs_reason: true }];
+  await answer(Response.json({ title: "x", status: 409, detail: "x", errors: null, code: "value_changed", changed }, { status: 409 }));
+  await user.type(await screen.findByRole("textbox", { name: /Why is yours right/ }), "I saw the original");
+  await user.click(screen.getByRole("button", { name: "Replace with mine" }));
+  await answer(lost);
+  await answer(committed);
+  expect(await screen.findByText("Fill DD checklist is done.")).toBeDefined();
+  const [first, second, again] = sent;
+  expect(second?.body).toMatchObject({ seen: { dd_title_doc: 9 }, replace_reason: "I saw the original" });
+  expect(second?.key).not.toBe(first?.key); // the first was refused
+  expect(again).toEqual(second);
+});
+
 test("closing the page asks first while something typed isn't saved", async () => {
   draw(saves);
   await user.click(await yes());
