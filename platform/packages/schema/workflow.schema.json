@@ -769,6 +769,21 @@
       "title": "Backdrop",
       "type": "object"
     },
+    "BelongsTo": {
+      "additionalProperties": false,
+      "description": "Each case of the flow belongs to one case of another flow (issue 728): a contract to its\nvendor. The owner's page lists them (the `owned_cases` block); it holds nothing up.",
+      "properties": {
+        "field": {
+          "description": "A required lookup on the flow's start form whose source is the owner's flow. Without this a\nlookup only says that the case uses what it picks.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "field"
+      ],
+      "title": "BelongsTo",
+      "type": "object"
+    },
     "BlockRef": {
       "additionalProperties": false,
       "properties": {
@@ -3759,6 +3774,18 @@
           ],
           "default": null,
           "description": "How urgent its cases are (issue 558): lists show it, and a step that sets no `priority` of\nits own takes it. Unset: cases have no priority."
+        },
+        "belongs_to": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BelongsTo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The case of another flow each of its cases belongs to (issue 728). Unset: none."
         }
       },
       "required": [

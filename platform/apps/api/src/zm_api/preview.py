@@ -61,6 +61,7 @@ from zm_api.releases import ReleaseRow
 from zm_schema import approvals as policy
 from zm_schema import picks
 from zm_schema.blocks import stage_steps, tasks_in
+from zm_schema.owned import owned_flows
 from zm_schema.uniques import code_field
 
 # --- the draft as a release ------------------------------------------------------------------
@@ -595,6 +596,23 @@ def list_cases(
         and status in (None, s.row.status)
         and (status_key is None or status_key in given(s.row))
     ]
+
+
+OWNED = 3
+"""Mock cases shown as belonging to a mock case, of each flow."""
+
+
+def owned(view: View, code: str) -> dict[str, list[cases.CaseRow]]:
+    """Flow -> a few of its mock cases, for what belongs to the case `code` (issue 728): a made-up
+    pick names no case, so they stand for its own."""
+    seen = [s.row for s in _seen(view)]
+    of = next((r.flow for r in seen if r.code == code), None)
+    if of is None:
+        raise NotFound("No such case")
+    return {
+        o.flow: [r for r in seen if r.flow == o.flow and o.field in r.fields][:OWNED]
+        for o in owned_flows(view.workflow, of)
+    }
 
 
 def get_case(view: View, code: str) -> cases.CaseDetail:

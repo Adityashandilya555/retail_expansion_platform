@@ -2116,6 +2116,15 @@ class UniqueRule(_Model):
     """Other flows whose cases share the rule: they are checked too, by the same fields."""
 
 
+class BelongsTo(_Model):
+    """Each case of the flow belongs to one case of another flow (issue 728): a contract to its
+    vendor. The owner's page lists them (the `owned_cases` block); it holds nothing up."""
+
+    field: str
+    """A required lookup on the flow's start form whose source is the owner's flow. Without this a
+    lookup only says that the case uses what it picks."""
+
+
 class Flow(_Model):
     key: Id
     name: Text
@@ -2184,6 +2193,8 @@ class Flow(_Model):
     priority: CasePriority | None = None
     """How urgent its cases are (issue 558): lists show it, and a step that sets no `priority` of
     its own takes it. Unset: cases have no priority."""
+    belongs_to: BelongsTo | None = None
+    """The case of another flow each of its cases belongs to (issue 728). Unset: none."""
 
 
 # ── fields and forms ────────────────────────────────────────────────────────

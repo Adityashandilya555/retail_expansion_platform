@@ -1641,6 +1641,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/app/cases/{code}/owned": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Owned
+         * @description The cases that belong to this one (issue 728), a list for each flow whose cases can, each
+         *     the newest 500. Under a preview token: a few mock cases of each flow.
+         */
+        get: operations["get_owned_app_cases__code__owned_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/app/cases/{code}/priority": {
         parameters: {
             query?: never;
@@ -10166,6 +10187,38 @@ export interface components {
             /** Times */
             times: number;
         };
+        /** OwnedCase */
+        OwnedCase: {
+            /** Code */
+            code: string;
+            /**
+             * Stages
+             * @description The names of the stages it is in; of a case a stage closed or rejected, that stage.
+             */
+            stages: string[];
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "open" | "closing" | "completed" | "rejected" | "closed" | "withdrawn";
+            /** Title */
+            title: string;
+        };
+        /** OwnedCases */
+        OwnedCases: {
+            /**
+             * Cases
+             * @description Newest first, only those the viewer may open.
+             */
+            cases: components["schemas"]["OwnedCase"][];
+            /** Flow */
+            flow: string;
+            /**
+             * Truncated
+             * @description More than these belong to it: the newest are listed.
+             */
+            truncated: boolean;
+        };
         /** OwnerLoginIn */
         OwnerLoginIn: {
             /** Email */
@@ -16248,6 +16301,37 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_owned_app_cases__code__owned_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                code: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OwnedCases"][];
+                };
             };
             /** @description Problem details (RFC 9457) */
             default: {

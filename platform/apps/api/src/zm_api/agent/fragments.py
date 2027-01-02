@@ -935,6 +935,8 @@ def plan(
         for r in new_flow.get("unique", []):  # #481: its own cases only; the others didn't come
             r["fields"] = [maps.fields.get(f, f) for f in r["fields"]]
             r.pop("across", None)
+        if owner := new_flow.get("belongs_to"):  # issue 728
+            owner["field"] = maps.fields.get(owner["field"], owner["field"])
         if of := new_flow["case_code"].get("field"):  # issue 482: only with the rule it needs
             named = maps.fields.get(of, of)
             rules = new_flow.get("unique", [])

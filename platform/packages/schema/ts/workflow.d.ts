@@ -706,6 +706,10 @@ export interface Flow {
    * its own takes it. Unset: cases have no priority.
    */
   priority?: CasePriority | null;
+  /**
+   * The case of another flow each of its cases belongs to (issue 728). Unset: none.
+   */
+  belongs_to?: BelongsTo | null;
 }
 export interface CaseCode {
   /**
@@ -2631,6 +2635,17 @@ export interface PriorityTable {
    * Its output that gives the level: `low`, `normal`, `high` or `urgent` in every row.
    */
   output: string;
+}
+/**
+ * Each case of the flow belongs to one case of another flow (issue 728): a contract to its
+ * vendor. The owner's page lists them (the `owned_cases` block); it holds nothing up.
+ */
+export interface BelongsTo {
+  /**
+   * A required lookup on the flow's start form whose source is the owner's flow. Without this a
+   * lookup only says that the case uses what it picks.
+   */
+  field: string;
 }
 /**
  * A set of stages several flows use (S3-54); one process, called by each user.

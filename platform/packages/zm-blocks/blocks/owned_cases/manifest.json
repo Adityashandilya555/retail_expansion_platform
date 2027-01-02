@@ -1,0 +1,14 @@
+{
+  "name": "owned_cases",
+  "version": 1,
+  "description": "On the page of a case others belong to (a vendor): the cases of `flow` that belong to this one (its contracts), newest first, each with its code, title, stage and status; a click opens it. Only the cases the user may open. `flow` must be a flow whose `belongs_to` picks a case of this page's flow. For a flow's whole list use case_table.",
+  "regions": ["overview"],
+  "props": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["flow"],
+    "properties": {
+      "flow": { "type": "string", "x-zm-holds": "flow" }
+    }
+  }
+}

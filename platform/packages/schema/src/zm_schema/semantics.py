@@ -148,6 +148,8 @@ from zm_schema.models import (
     after_words,
     enough_words,
 )
+from zm_schema.owned import BLOCK as OWNED_BLOCK
+from zm_schema.owned import owned_flows
 from zm_schema.subflows import flat_stage_models
 from zm_schema.uniques import CODE_TYPES, UNIQUE_TYPES, keeps_codes
 
@@ -825,6 +827,20 @@ def _case_table_twin_tabs(block: str, props: dict[str, Any]) -> Iterator[tuple[s
                 f" and stage '{t['stage']}'" if t.get("stage") else ""
             )
             yield join("tabs", i), f"tab {i} has the same {what} as tab {twin}"
+
+
+def _not_owned(
+    ref: BlockRef, owner: str | None, owns: Mapping[str, Collection[str]]
+) -> Iterator[tuple[str, str]]:
+    """An owned_cases block lists cases that belong to the page's (issue 728). An unknown flow is
+    reported as one. `owns`: each flow's own."""
+    listed = ref.props.get("flow") if ref.block == OWNED_BLOCK else None
+    if owner in owns and listed in owns and listed not in owns[owner]:
+        yield (
+            "flow",
+            f"a case of '{listed}' doesn't belong to one of '{owner}': set `belongs_to` on"
+            f" '{listed}', or remove the block",
+        )
 
 
 def roles_used(wf: WorkflowV1) -> dict[str, list[str]]:
@@ -4055,6 +4071,34 @@ def semantic_errors(
                         msg = f"'{k}' copies these fields into a new '{other}' case, which would"
                         err(rp, f"{msg} always be refused: its source holds them")
 
+    # ── cases that belong to a case of another flow (issue 728) ──
+    theirs = {"flows": {"__all__": {"key", "belongs_to"}}, "fields": {"__all__": {"source"}}}
+    plain = doc.model_dump(include=theirs)
+    owns = {f.key: [o.flow for o in owned_flows(plain, f.key)] for f in doc.flows}
+    owner_of = {mine: owner for owner, each in owns.items() for mine in each}
+    for i, flow in enumerate(doc.flows):
+        if flow.belongs_to is None:
+            continue
+        at, name = join("flows", i, "belongs_to.field"), flow.belongs_to.field
+        of, on = doc.fields.get(name), placed_on.get(flow.start.form, {}).get(name, [])
+        if of is None:
+            err(at, f"unknown field '{name}'{page_names.did_you_mean(name, doc.fields)}")
+        elif of.type != "lookup":
+            err(at, f"'{name}' is a {of.type} field: a lookup picks the case it belongs to")
+        elif isinstance(of.source, ListSource):
+            err(at, f"'{name}' picks from a list: a case belongs to a case of another flow")
+        elif not on:
+            err(at, f"'{name}' isn't on the start form '{flow.start.form}', where it is picked")
+        elif of.hidden or of.visible_if or any(s.visible_if for s in on):
+            err(at, f"'{name}' must always show on the start form: every case has an owner")
+        elif not of.required:
+            err(at, f"'{name}' must be required: every case has an owner")
+        chain = [flow.key]
+        while (up := owner_of.get(chain[-1])) is not None and up not in chain:
+            chain.append(up)
+        if up == flow.key:
+            err(at, f"these flows belong to each other in a loop: {', '.join(chain)}")
+
     # ── apps: the look and each page against the UI packages (catalogue.json, #37) ──
     ui = catalogue.load()
     if doc.apps.theme not in ui["presets"]:
@@ -4159,6 +4203,7 @@ def semantic_errors(
                         *(_unknown_names(ref, page, in_doc, in_flow) if rules else ()),
                         *_case_table_twin_tabs(ref.block, ref.props),
                         *_trend_kpi(ref, kpis),
+                        *_not_owned(ref, page.flow, owns),
                     ]:
                         err(
                             join(bp, "props", at),

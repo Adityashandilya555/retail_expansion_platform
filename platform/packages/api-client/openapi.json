@@ -11899,6 +11899,74 @@
         "title": "Overwritten",
         "type": "object"
       },
+      "OwnedCase": {
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "stages": {
+            "description": "The names of the stages it is in; of a case a stage closed or rejected, that stage.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Stages",
+            "type": "array"
+          },
+          "status": {
+            "enum": [
+              "open",
+              "closing",
+              "completed",
+              "rejected",
+              "closed",
+              "withdrawn"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "title",
+          "status",
+          "stages"
+        ],
+        "title": "OwnedCase",
+        "type": "object"
+      },
+      "OwnedCases": {
+        "properties": {
+          "cases": {
+            "description": "Newest first, only those the viewer may open.",
+            "items": {
+              "$ref": "#/components/schemas/OwnedCase"
+            },
+            "title": "Cases",
+            "type": "array"
+          },
+          "flow": {
+            "title": "Flow",
+            "type": "string"
+          },
+          "truncated": {
+            "description": "More than these belong to it: the newest are listed.",
+            "title": "Truncated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "flow",
+          "cases",
+          "truncated"
+        ],
+        "title": "OwnedCases",
+        "type": "object"
+      },
       "OwnerLoginIn": {
         "properties": {
           "email": {
@@ -23626,6 +23694,53 @@
           }
         },
         "summary": "Accept Overwrite",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/cases/{code}/owned": {
+      "get": {
+        "description": "The cases that belong to this one (issue 728), a list for each flow whose cases can, each\nthe newest 500. Under a preview token: a few mock cases of each flow.",
+        "operationId": "get_owned_app_cases__code__owned_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/OwnedCases"
+                  },
+                  "title": "Response Get Owned App Cases  Code  Owned Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Owned",
         "tags": [
           "app"
         ]

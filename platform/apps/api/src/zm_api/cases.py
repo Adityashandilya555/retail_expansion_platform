@@ -970,7 +970,7 @@ async def viewer(
     user_id: UUID,
     levels: Mapping[str, int],
     inbox: Iterable[tasks.TaskItem],
-    only: tasks.Case | None = None,
+    only: Collection[tasks.Case] | None = None,
     limit: int | None = None,
     flow: str | None = None,
     archived: bool | None = False,
@@ -981,7 +981,7 @@ async def viewer(
     a list that shows the newest `limit` cases, only that many of the reached ones are looked up
     (the newest of them, which is all the list can show); `flow` narrows them first, and so does
     `archived`: without the archived cases (issue 555), only those, or None for both (a KPI's); the
-    one case asked about is found either way."""
+    cases asked about are found either way."""
     if only is not None:
         archived = None
     async with ctx.db.connect() as conn:
@@ -995,7 +995,7 @@ async def viewer(
 async def _reached(
     ctx: ClientContext,
     departments: frozenset[str],
-    only: tasks.Case | None,
+    only: Collection[tasks.Case] | None,
     limit: int | None = None,
     flow: str | None = None,
     archived: bool | None = False,
@@ -1018,7 +1018,8 @@ async def _reached(
     if only is not None:
         async with ctx.db.connect() as conn:
             found = await conn.execute(
-                text(f"select {_COLUMNS} from app.cases where id = :only"), {"only": only.id}
+                text(f"select {_COLUMNS} from app.cases where id = any(:only)"),
+                {"only": [c.id for c in only]},
             )
             rows = list(found.mappings())
     else:
@@ -1416,13 +1417,23 @@ async def visible(
     ctx: ClientContext, user_id: UUID, case: tasks.Case, levels: Mapping[str, int]
 ) -> bool:
     """Whether one case is in the user's scope (#56), for routes that name it without reading it
-    whole (its files, a task). Only a restricted scope costs anything: `all` is told from the
-    user and the release alone, with no submissions or task queries."""
+    whole (its files, a task)."""
+    return case.code in await openable(ctx, user_id, [case], levels)
+
+
+async def openable(
+    ctx: ClientContext, user_id: UUID, found: Collection[tasks.Case], levels: Mapping[str, int]
+) -> set[str]:
+    """The codes of those of `found` in the user's scope (#56), asked about together: what it costs
+    follows these cases, not the client's. Only a restricted scope costs anything: `all` is told
+    from the user and the release alone, with no submissions or task queries."""
     async with ctx.db.connect() as conn:
         if (await scope.user_scope(conn, user_id, levels))[0] == "all":
-            return True
-    mine = await tasks.list_tasks(ctx, user_id, "mine", case=case.code, archived=True)
-    return (await viewer(ctx, user_id, levels, mine, case)).admits(case.code)
+            return {c.code for c in found}
+    one = next(iter(found)).code if len(found) == 1 else None
+    mine = await tasks.list_tasks(ctx, user_id, "mine", case=one, archived=True)
+    who = await viewer(ctx, user_id, levels, mine, found)
+    return {c.code for c in found if who.admits(c.code)}
 
 
 async def case_files(
@@ -2316,7 +2327,7 @@ async def get_case(
             raise NotFound(f"More than one case has that code: {names}")
     if case is None:
         raise NotFound("No such case")
-    if not (await viewer(ctx, user_id, me.levels, mine, case)).admits(case.code):
+    if not (await viewer(ctx, user_id, me.levels, mine, [case])).admits(case.code):
         raise NotFound("No such case")
     if case.archived_at is not None:  # they make it theirs, and aren't to be done
         mine = []
