@@ -751,6 +751,103 @@ def test_an_edit_the_agent_still_makes_after_the_answer_is_refused(
         asyncio.run(late())
 
 
+def replace_draft(world: World) -> None:
+    """The whole draft replaced, as `reset_draft` does."""
+    doc = draft_of(world)
+    for key in ("state", "district"):
+        doc["fields"].pop(key, None)
+        for section in doc["forms"]["start"]["sections"]:
+            section["rows"] = [r for r in section["rows"] if r[0]["field"] != key]
+    edit(world, [{"op": "replace", "path": "", "value": doc}], "Reset the draft")
+
+
+@pytest.mark.integration
+def test_a_request_whose_edits_went_with_the_old_draft_holds_nothing_up(world: World) -> None:
+    assert world.publish() == 1
+    cr = world.request(STATE_AND_DISTRICT)
+    apply_with_agent(world, cr)
+    replace_draft(world)
+    assert detail_of(world, cr)["linked_changes"] == 0 and waiting(world)["open"] == []
+    undo_newest(world)  # the old draft is back, and so are its edits
+    assert waiting(world)["open"][0]["edits"] == 3
+    replace_draft(world)
+    assert world.review(cr, "approve").status_code == 409  # nothing of it to approve
+    assert world.publish() == 2
+    assert world.review(cr, "reject", note="No").json()["edits_kept"] is False
+
+    # one approved before it is never called shipped for a release without it
+    other = world.request(STATE_AND_DISTRICT)
+    apply_with_agent(world, other)
+    assert world.review(other, "approve").status_code == 200
+    replace_draft(world)
+    edit(world, [{"op": "replace", "path": "/apps/theme", "value": "warm"}], "Warm theme")
+    assert any("Back in review" in w for w in tried(world).json()["warnings"])
+    assert shipped(world, other) == ("in_review", None)
+
+
+@pytest.mark.integration
+def test_kept_edits_undone_before_any_release_were_not_used(world: World) -> None:
+    def kept(cr: str) -> bool:
+        url = f"/app/admin/change-requests/{cr}"
+        return world.http.get(url, headers=world.as_admin()).json()["edits_kept"]
+
+    assert world.publish() == 1
+    cr = world.request(STATE_AND_DISTRICT)
+    apply_with_agent(world, cr)
+    assert world.review(cr, "reject", note="No", keep_edits=True).json()["edits_kept"] is True
+    undo_newest(world)
+    assert kept(cr) is True  # two are left
+    undo_newest(world)
+    undo_newest(world)
+    assert kept(cr) is False
+
+    live = world.request(STATE_AND_DISTRICT)
+    apply_with_agent(world, live)
+    assert world.review(live, "reject", note="No", keep_edits=True).status_code == 200
+    assert world.publish() == 2
+    replace_draft(world)
+    edit(world, [{"op": "replace", "path": "/apps/theme", "value": "warm"}], "Warm theme")
+    undo_newest(world)
+    assert kept(live) is True  # a release had them
+
+
+@pytest.mark.integration
+def test_no_answer_while_the_client_cant_be_reached(world: World) -> None:
+    """Its edits would stay in the draft and go live once the client is resumed."""
+    assert world.publish() == 1
+    cr = world.request(STATE_AND_DISTRICT)
+    apply_with_agent(world, cr)
+
+    def set_status(to: str) -> None:
+        asyncio.run(
+            platform_sql(
+                "update platform.clients set status = :s where id = :c", s=to, c=world.client_id
+            )
+        )
+
+    set_status("suspended")
+    for answer in ("approve", "reject"):
+        refused = world.review(cr, answer, **({"note": "No"} if answer == "reject" else {}))
+        assert refused.status_code == 409 and "isn't ready" in refused.json()["detail"]
+    set_status("ready")
+    assert detail_of(world, cr)["status"] == "in_review"
+    assert world.review(cr, "reject", note="No").status_code == 200
+    assert "state" not in draft_of(world)["fields"]
+
+
+@pytest.mark.integration
+def test_a_request_with_edits_can_be_approved_whatever_a_crash_left_as_its_status(
+    world: World,
+) -> None:
+    assert world.publish() == 1
+    cr = world.request(STATE_AND_DISTRICT)
+    assert world.review(cr, "approve").status_code == 409  # nothing in the draft yet
+    apply_with_agent(world, cr)
+    sql = "update platform.change_requests set status = 'submitted' where id = :i"
+    asyncio.run(platform_sql(sql, i=uuid.UUID(cr)))
+    assert world.review(cr, "approve").status_code == 200
+
+
 @pytest.mark.integration
 def test_only_owners_take_edits_out_or_read_what_waits(world: World) -> None:
     world.publish()

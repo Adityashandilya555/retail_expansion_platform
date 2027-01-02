@@ -5079,6 +5079,44 @@ class FakeSources:
     async def templates(self) -> list[Any]:
         return self.rows
 
+    async def reopen_undone(self, _ctx: Any) -> list[str]:
+        return ["Add State"] if self.rows == ["approved"] else []
+
+    async def undecided(self, _ctx: Any) -> list[str]:
+        return ["Add District"] if self.rows == ["open"] else []
+
+
+@pytest.mark.parametrize("tool", ["import_fragment", "reset_draft"])
+def test_what_an_assistant_copies_in_for_a_request_is_linked_to_it(
+    held: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, tool: str
+) -> None:
+    """Issue 700: Publish waits for a request only by the edits linked to it."""
+    args, cr = {**ARGS[tool], "draft_sha256": None}, uuid.uuid4()
+    if tool == "reset_draft":
+        args["confirmed"] = True
+    done = asyncio.run(tools.call(held.ctx, OWNER, tool, args, None, cr))
+    assert done["ok"], done
+    assert [c["change_request_id"] for c in held.log] == [cr]
+    # and once the request is answered, nothing more goes in for it
+    before = copy.deepcopy(held.doc)
+    monkeypatch.setattr(drafts, "answered", lambda *_: asyncio.sleep(0, True))
+    late = asyncio.run(tools.call(held.ctx, OWNER, tool, args, None, cr))
+    assert not late["ok"] and held.doc == before
+
+
+def test_next_steps_names_the_requests_publish_waits_for(held: SimpleNamespace) -> None:
+    assert "requests" not in call(held, "next_steps", {})
+    held.ctx.sources = FakeSources(rows=["open"])
+    found = call(held, "next_steps", {})
+    assert found["requests"] == ["Add District"]
+    assert "Publish waits for 1 change request with edits in the draft" in found["summary"]
+
+
+def test_a_reset_says_which_approved_request_lost_its_edits(held: SimpleNamespace) -> None:
+    held.ctx.sources = FakeSources(rows=["approved"])
+    result = call(held, "reset_draft", {**reset_args(template="blank"), "confirmed": True})
+    assert result["summary"].endswith("Back in review, with no edit left in the draft: Add State")
+
 
 def blank() -> Doc:
     return next(t.workflow for t in load_templates() if t.key == "blank")

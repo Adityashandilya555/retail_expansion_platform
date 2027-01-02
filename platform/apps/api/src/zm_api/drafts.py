@@ -592,6 +592,22 @@ _LOGGED = (
     f" after_sha256 = {_DRAFT_SHA} as current"
 )
 _STANDS = "undoes is null and not exists (select from app.draft_changes u where u.undoes = c.id)"
+_WHOLE = """{0}.undoes is null and {0}.patch @> '[{{"op": "replace", "path": ""}}]'"""
+"""A change that put another draft in place of the whole one (`reset_draft`)."""
+IN_DRAFT = (
+    f"c.{_STANDS} and not exists (select from app.draft_changes w where w.id > c.id"
+    f" and {_WHOLE.format('w')}"
+    " and not exists (select from app.draft_changes b where b.undoes = w.id))"
+)
+"""Of a change `c`: it is in the draft, neither undone nor replaced with the rest of it."""
+RELEASED = (
+    "exists (select from app.releases r where r.last_change_id >= c.id"
+    " and not exists (select from app.draft_changes w where w.id > c.id"
+    f" and w.id <= r.last_change_id and (w.undoes = c.id or ({_WHOLE.format('w')}"
+    " and not exists (select from app.draft_changes b where b.undoes = w.id"
+    " and b.id <= r.last_change_id)))))"
+)
+"""Of a change `c`: some release was published while it was in the draft."""
 OUTSIDE = (
     "The draft was changed outside the change log after this change (reseeded or edited directly),"
     " so it can't be undone"
@@ -886,11 +902,11 @@ async def reopen_requests(ctx: ClientContext, change_request_ids: Sequence[UUID]
 async def _standing_of(
     conn: AsyncConnection, change_request_id: UUID
 ) -> Sequence[Mapping[str, Any]]:
-    """The request's edits in the draft (not undone), newest first."""
+    """The request's edits in the draft (`IN_DRAFT`), newest first."""
     found = await conn.execute(
         text(
             f"select {_LOGGED} from app.draft_changes c"
-            f" where change_request_id = :cr and {_STANDS} order by id desc"
+            f" where change_request_id = :cr and {IN_DRAFT} order by id desc"
         ),
         {"cr": change_request_id},
     )

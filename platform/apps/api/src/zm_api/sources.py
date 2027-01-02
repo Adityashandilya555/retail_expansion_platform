@@ -45,6 +45,11 @@ class PlatformSources:
     async def reopen_undone(self, ctx: ClientContext) -> list[str]:
         return await cr_review.reopen_undone(ctx, self._platform.engine())
 
+    async def undecided(self, ctx: ClientContext) -> list[str]:
+        async with ctx.db.connect() as vault:
+            found = await cr_review.asked(vault, self._platform.engine(), ctx.client.id)
+        return [r.summary for r in found.open]
+
     async def templates(self) -> list[TemplateRow]:
         """The templates owners saved from a release (disk ones come from the folder)."""
         async with self._platform.engine().connect() as conn:

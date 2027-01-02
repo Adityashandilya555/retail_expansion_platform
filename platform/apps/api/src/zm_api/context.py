@@ -86,6 +86,10 @@ class Sources(Protocol):
         """After an undo: `cr_review.reopen_undone`, since requests live in the control plane."""
         ...
 
+    async def undecided(self, ctx: "ClientContext") -> list[str]:
+        """The change requests Publish waits for, by their summaries (issue 700)."""
+        ...
+
 
 class WorkingCopy(Protocol):
     """A workflow the agent's tools read and edit in place of the draft: what a client admin is

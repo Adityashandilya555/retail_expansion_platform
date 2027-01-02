@@ -15,7 +15,8 @@ same places (`zm_api.rebase`); else the agent applies it like the others.
 
 What we answer is what happens (issue 700): nothing of a request goes live before it is approved.
 - `rejected` is open from `submitted` and `in_review`, and takes the request's edits back out of the
-  draft, all or none. When a later edit builds on one, nothing is rejected; the owner may keep them
+  draft, all or none. An edit the whole draft was replaced after (`reset_draft`) is in it no more.
+  When a later edit builds on one, nothing is rejected; the owner may keep them
   (`edits_kept`), and the client's admin reads that part of the request was used.
 - Publish is refused while an open request has edits in the draft (`refuse_undecided`): approve it,
   or take them out (`POST …/take-out`, which leaves it in review).
@@ -430,7 +431,7 @@ async def _one(conn: AsyncConnection, cr: UUID, lock: bool = False) -> ReviewOut
 
 LINKED = (
     "select count(*) from app.draft_changes c where c.change_request_id = :cr"
-    " and not exists (select 1 from app.draft_changes u where u.undoes = c.id)"
+    f" and {drafts.IN_DRAFT}"
 )
 
 
@@ -444,13 +445,13 @@ CARRIED = (
     " where r.last_change_id >= max(c.id)) from app.draft_changes c"
     " where c.change_request_id is not null"
     " and (cast(:cr as uuid) is null or c.change_request_id = :cr)"
-    " and not exists (select 1 from app.draft_changes u where u.undoes = c.id)"
+    f" and {drafts.IN_DRAFT}"
     " group by c.change_request_id"
 )
 
 
 async def carried(conn: AsyncConnection, cr: UUID | None = None) -> dict[UUID, int]:
-    """Request → the first release carrying every edit of it still in the draft (not undone),
+    """Request → the first release carrying every edit of it still in the draft,
     for `cr` or for all; a request with an edit no release carries yet is left out. Run on the
     client's vault.
 
@@ -480,14 +481,13 @@ async def ship(conn: AsyncConnection, client_id: UUID, versions: Mapping[UUID, i
 
 STANDING = (
     "select c.change_request_id, count(*) from app.draft_changes c"
-    " where c.change_request_id is not null"
-    " and not exists (select 1 from app.draft_changes u where u.undoes = c.id)"
+    f" where c.change_request_id is not null and {drafts.IN_DRAFT}"
     " group by c.change_request_id"
 )
 
 
 async def standing(vault: AsyncConnection) -> dict[UUID, int]:
-    """Request → how many of its edits are in the draft (not undone)."""
+    """Request → how many of its edits are in the draft (`drafts.IN_DRAFT`)."""
     return {request: n for request, n in await vault.execute(text(STANDING))}
 
 
@@ -554,25 +554,48 @@ def refuse_undecided(found: DraftRequests) -> None:
         )
 
 
+WAS_RELEASED = (
+    "select distinct c.change_request_id from app.draft_changes c"
+    f" where c.change_request_id = any(:ids) and {drafts.RELEASED}"
+)
+
+
 async def reopen_undone(ctx: ClientContext, platform: AsyncEngine) -> list[str]:
     """After an undo, and after each publish: the client's approved requests with no edit left in
-    the draft are in review again; their summaries are answered. The requests are locked before the
-    edits are read, so an approval at the same moment isn't sent back on an old count. What was
-    undone is saved by now, so when this can't be, it is logged and the next publish does it."""
+    the draft are in review again; their summaries are answered. A rejected one whose kept edits
+    are gone before any release had them was not used after all (`edits_kept`).
+    The requests are locked before the edits are read, so an approval at the same moment isn't sent
+    back on an old count. What was undone is saved by now, so when this can't be, it is logged and
+    the next publish does it."""
     try:
         async with platform.begin() as conn:
             rows = await conn.execute(
                 text(
-                    "select id, payload - 'patch' as payload from platform.change_requests"
-                    " where client_id = :c and status = 'approved' order by created_at for update"
+                    "select id, payload - 'patch' as payload, status"
+                    " from platform.change_requests where client_id = :c"
+                    " and (status = 'approved' or status = 'rejected' and edits_kept)"
+                    " order by created_at for update"
                 ),
                 {"c": ctx.client.id},
             )
-            approved = {r.id: summary(r.payload) for r in rows}
-            if not approved:
+            found = list(rows)
+            if not found:
                 return []
+            approved = {r.id: summary(r.payload) for r in found if r.status == "approved"}
+            kept = [r.id for r in found if r.status == "rejected"]
             async with ctx.db.connect() as vault:
                 edits = await standing(vault)
+                live = (
+                    set(await vault.scalars(text(WAS_RELEASED), {"ids": kept})) if kept else set()
+                )
+            if gone := [cr for cr in kept if cr not in edits and cr not in live]:
+                await conn.execute(
+                    text(
+                        "update platform.change_requests set edits_kept = false,"
+                        " updated_at = now() where id = any(:ids)"
+                    ),
+                    {"ids": gone},
+                )
             undone = [cr for cr in approved if cr not in edits]
             if undone:
                 await drafts.reopen_requests(ctx, undone)
@@ -820,12 +843,12 @@ async def _decide(
         if found.status not in allowed:
             raise Conflict(DECIDED.format(status=found.status))
         ctx = await _context(request, found.client_id)
-        if ctx is None and to == "approved":
-            raise Conflict(drafts.NO_CHANGES)
+        if ctx is None:  # its edits are in a draft we can't reach: they would stay, and go live
+            raise Conflict("This client isn't ready: answer its request once it is")
         edits = 0
-        if ctx is not None and to == "approved":
+        if to == "approved":
             await drafts.answer_request(ctx, owner.owner_id, change_request_id, "approve")
-        elif ctx is not None:
+        else:
             how: Literal["keep", "reject"] = "keep" if keep_edits else "reject"
             with _in_the_way("Nothing was rejected"):
                 edits = await drafts.answer_request(ctx, owner.owner_id, change_request_id, how)
@@ -844,7 +867,7 @@ async def _decide(
             },
         )
         # its edits may be out already, by a publish from before it waited for the answer
-        if to == "approved" and ctx is not None:
+        if to == "approved":
             async with ctx.db.connect() as vault:
                 await ship(conn, found.client_id, await carried(vault, change_request_id))
         return await _one(conn, change_request_id)
@@ -869,4 +892,4 @@ async def approve(
     """Once the agent's edits for it are in the draft (409 before). The next publish ships it;
     if a release already carries the edits, it is shipped at once, in that release."""
     note = body.note if body else None
-    return await _decide(request, change_request_id, owner, "approved", note, ("in_review",))
+    return await _decide(request, change_request_id, owner, "approved", note, OPEN)
