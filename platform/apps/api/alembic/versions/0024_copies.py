@@ -27,7 +27,8 @@ UPGRADE = [
         create table platform.own_copy (
             id      int primary key default 1 check (id = 1),
             dump_at timestamptz,
-            error   text
+            error   text,
+            told_at timestamptz
         )
     """,
     "insert into platform.own_copy default values",
