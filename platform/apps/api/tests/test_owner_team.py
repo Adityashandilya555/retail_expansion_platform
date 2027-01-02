@@ -207,20 +207,14 @@ def test_many_sign_ins_refreshes_and_a_sign_out_at_once_all_end(us: Us) -> None:
     codes: list[int] = []
 
     def refresh(cookie: str) -> None:
-        with TestClient(us.api.app, base_url="https://testserver") as own:
-            found = own.post(
-                "/owner/auth/refresh", headers={"Cookie": f"zm_owner_refresh={cookie}"}
-            )
-            codes.append(found.status_code)
-            if found.status_code == 200:
-                made.append({"Authorization": f"Bearer {found.json()['access_token']}"})
+        # the one client, as the app's database pool belongs to its event loop
+        found = us.api.post("/owner/auth/refresh", headers={"Cookie": f"zm_owner_refresh={cookie}"})
+        codes.append(found.status_code)
 
     def sign_in() -> None:
-        with TestClient(us.api.app, base_url="https://testserver") as own:
-            body = {"email": us.email("ben"), "password": PASSWORD}
-            codes.append(own.post("/owner/auth/login", json=body).status_code)
+        body = {"email": us.email("ben"), "password": PASSWORD}
+        codes.append(us.api.post("/owner/auth/login", json=body).status_code)
 
-    made: list[dict[str, str]] = []
     each = [threading.Thread(target=refresh, args=(c,)) for c in cookies]
     each += [threading.Thread(target=sign_in) for _ in range(3)]
     each.append(
