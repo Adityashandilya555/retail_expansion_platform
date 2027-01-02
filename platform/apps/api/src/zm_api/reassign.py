@@ -96,7 +96,9 @@ the vault's `VAULT_POOL` connections while the engine answers: the others stay f
 else. Raise it with the engine's own pool (`infra/operaton/default.yml`)."""
 TURN_WAIT = 240.0
 """Seconds to wait in that line, then 503: Railway ends a request after 5 minutes without an answer,
-and whoever got an error must not have their change made later."""
+and whoever got an error must not have their change made later.
+shortcut: counted for each case, and work on many cases can outlast it; one deadline for the whole
+request when that happens (issue 747, part 2)."""
 _turns: WeakKeyDictionary[AsyncEngine, asyncio.Semaphore] = WeakKeyDictionary()
 
 

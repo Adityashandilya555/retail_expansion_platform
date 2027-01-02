@@ -529,10 +529,10 @@ def test_an_event_waits_for_a_correction_to_end(
             await asyncio.wait({event, delivery}, timeout=20, return_when=asyncio.FIRST_COMPLETED)
             event.cancel()
 
-        def locks(ctx: ClientContext, case_id: uuid.UUID) -> Any:
+        def locks(ctx: ClientContext, case_id: uuid.UUID, **how: Any) -> Any:
             if saving.is_set():
                 waits.set()
-            return moving(ctx, case_id)
+            return moving(ctx, case_id, **how)
 
         async def after() -> Any:
             await asyncio.wait_for(saving.wait(), 20)
