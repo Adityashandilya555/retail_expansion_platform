@@ -470,6 +470,7 @@ def by_hand(engine: Engine, monkeypatch: pytest.MonkeyPatch, held: bool = False)
 
     @asynccontextmanager
     async def moving(ctx: Any, case_id: Any) -> Any:
+        assert engine.posts == []  # the engine's lock would run out in a long line (issue 747)
         yield None  # nobody else is changing the case
 
     monkeypatch.setattr(reassign, "moving", moving)

@@ -8,8 +8,9 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 
-from zm_api import handovers, reassign
+from zm_api import handovers, missing_approvals, reassign
 from zm_api.context import VAULT_POOL
 
 
@@ -148,6 +149,72 @@ def test_waiting_for_a_turn_is_not_waiting_for_the_case(
         await c.end(*range(4))
         await last
         assert c.began == [0, 1, 2, 3]
+
+    run(work())
+
+
+def test_the_line_between_two_tries_is_no_wait_for_the_case(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(reassign, "LOCK_WAIT", 0.05)
+
+    async def work() -> None:
+        c = Changes()
+        await c.begin(0)
+        await c.begin(1)
+        late = await c.begin(9, on=0)  # one try: case 0 is busy
+        await c.begin(2)
+        await asyncio.sleep(0.1)  # back in line meanwhile, for longer than `LOCK_WAIT`
+        await c.end(1)  # its second try: case 0 is still busy
+        assert not late.done()
+        await c.end(0, 2, 9)
+        await late
+        assert c.began == [0, 1, 2, 9]
+
+    run(work())
+
+
+def test_a_line_that_does_not_move_ends_in_busy_try_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(reassign, "TURN_WAIT", 0.05)
+
+    async def work() -> None:
+        c = Changes()
+        for n in range(3):
+            await c.begin(n)
+        assert reassign.full(c.ctx)
+        last = await c.begin(3)
+        with pytest.raises(PoolTimeout):  # 503, as `errors._busy`
+            await last
+        await c.end(0)
+        assert not reassign.full(c.ctx)
+        await c.begin(4)
+        assert c.began == [0, 1, 2, 4]  # whoever was told so has nothing done later
+        await c.end(1, 2, 4)
+
+    run(work())
+
+
+def test_what_follows_a_change_waits_in_no_second_line(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A moved case is let on right after a correction, or by the worker when the line is long."""
+    went: list[Any] = []
+
+    async def go_on(ctx: Any, moved: Any) -> bool:
+        went.append(moved)
+        return True
+
+    monkeypatch.setattr(missing_approvals, "go_on", go_on)
+    moved: Any = SimpleNamespace(id=case(9), code="S-9", started_version=1, release_version=2)
+
+    async def work() -> None:
+        c = Changes()
+        for n in range(3):
+            await c.begin(n)
+        await missing_approvals.after(c.ctx, moved)
+        assert went == []
+        await c.end(0)
+        await missing_approvals.after(c.ctx, moved)
+        assert went == [moved]
+        await c.end(1, 2)
 
     run(work())
 

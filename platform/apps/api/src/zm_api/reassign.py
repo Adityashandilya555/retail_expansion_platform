@@ -61,6 +61,7 @@ from weakref import WeakKeyDictionary
 
 from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from zm_api import approvals, notifications, scope, takeover, tasks
@@ -93,6 +94,9 @@ AT_ONCE = 3
 """Changes of a client's cases at the same time, in each API process (issue 747). Each keeps one of
 the vault's `VAULT_POOL` connections while the engine answers: the others stay free for everyone
 else. Raise it with the engine's own pool (`infra/operaton/default.yml`)."""
+TURN_WAIT = 240.0
+"""Seconds to wait in that line, then 503: Railway ends a request after 5 minutes without an answer,
+and whoever got an error must not have their change made later."""
 _turns: WeakKeyDictionary[AsyncEngine, asyncio.Semaphore] = WeakKeyDictionary()
 
 
@@ -837,10 +841,10 @@ async def moving(
     `LOCK_WAIT`, or `up_to` seconds: the lock is held across engine calls, and an engine that hangs
     would hang everyone else on the case too. `on`: the connection the caller holds already, for
     another lock: this one is taken on it too, and not on a second (#749), and its open transaction
-    goes on. Without it, `AT_ONCE` of a client's run at once and the others wait in line first, for
-    as long as it takes: that is no wait for the case."""
-    lock, limit = f"zm_reassign:{case_id}", LOCK_WAIT if up_to is None else up_to
-    wait, until = 0.02, time.monotonic() + limit
+    goes on. Without it, `AT_ONCE` of a client's run at once and the others wait in line, up to
+    `TURN_WAIT`: that is no wait for the case."""
+    lock = f"zm_reassign:{case_id}"
+    wait, until = 0.02, time.monotonic() + (LOCK_WAIT if up_to is None else up_to)
     while on is not None:
         if await _try_lock(on, lock):
             try:
@@ -853,12 +857,12 @@ async def moving(
             raise Busy
         await asyncio.sleep(wait)
         wait = min(wait * 2, 0.25)
-    turns, tried = _turns.setdefault(ctx.db, asyncio.Semaphore(AT_ONCE)), False
+    last = time.monotonic() + TURN_WAIT
     while True:
+        asked = time.monotonic()
         # given back between two tries, so those waiting for one busy case hold up no other
-        async with turns, ctx.db.connect() as held:
-            if not tried:
-                tried, until = True, time.monotonic() + limit
+        async with _turn(ctx.db, last - asked), ctx.db.connect() as held:
+            until += time.monotonic() - asked
             got = await _try_lock(held, lock)
             await held.commit()  # the lock outlives the transaction that took it
             if got:
@@ -873,6 +877,30 @@ async def moving(
             raise Busy
         await asyncio.sleep(wait)
         wait = min(wait * 2, 0.25)
+
+
+def _line(db: AsyncEngine) -> asyncio.Semaphore:
+    return _turns.setdefault(db, asyncio.Semaphore(AT_ONCE))
+
+
+def full(ctx: ClientContext) -> bool:
+    """Whether a change of a case would wait in line now."""
+    return _line(ctx.db).locked()
+
+
+@asynccontextmanager
+async def _turn(db: AsyncEngine, up_to: float) -> AsyncIterator[None]:
+    """One of the client's `AT_ONCE` turns; no turn in time is answered as no connection is."""
+    turns = _line(db)
+    try:
+        async with asyncio.timeout(up_to):
+            await turns.acquire()
+    except TimeoutError:
+        raise PoolTimeout("no turn to change a case came free") from None
+    try:
+        yield
+    finally:
+        turns.release()
 
 
 async def _try_lock(conn: AsyncConnection, lock: str) -> bool:

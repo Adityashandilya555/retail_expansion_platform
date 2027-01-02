@@ -1133,6 +1133,9 @@ async def after(ctx: ClientContext, case: tasks.Case, held: AsyncConnection | No
         if held is not None:
             await go_on(handovers.on(ctx, held), case)
             return
+        if reassign.full(ctx):  # whoever asked has their answer already: no second wait in line
+            _log.info("%s: letting it on is left to the worker", case.code)
+            return
         async with reassign.moving(ctx, case.id) as held:
             await go_on(handovers.on(ctx, held), case)
     except Exception:
