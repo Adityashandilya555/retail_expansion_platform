@@ -113,13 +113,15 @@ First rules (since #539 every rule, its phase and what it stops by default are i
 
 | Rule | Severity |
 |---|---|
-| every flow has a **list page** (`case_table` whose `flow` is it) **and a nav item** to it | **error** (the Sites miss) |
+| every flow has a **list page** (a `case_table` or `case_search` whose `flow` is it, #730) **and a nav item** to it | **error** (the Sites miss) |
 | every flow has a **case page** (`layout: case`, `flow` set) | **error** |
 | every flow has a stage and every stage a step (#536: a draft may hold an empty one, nothing that runs may) | **error**, phase 3 |
 | every brief item is `answered`, `default` or `not_needed` | error before Publish |
 | no step replaces another's answer unseen: open at once, items of a for-each, or after a rule went by it (`zm_schema/overwrite.py`, #644) | stops Release to client, and a live client's Publish, where nobody is asked and a rule reads it; else a warning |
 | every department that owns a stage has its department page and nav item (recipe `configure.md:160`) | warning |
 | a home page with a hero; every KPI shown by some tile | warning |
+| with several flows, every list, search, chart, count and map says which flow it shows (#730) | error |
+| pages that don't work well (`page_warnings`: a lone table, two searches, a third strong colour, two moving backgrounds, open cases by status, another flow's map on a case page, #730) | warning |
 | every flow has business statuses, and something sets them | warning |
 | every lookup's source and every `options_from` list exists | error (#539) |
 | every connector step's connection is set in the console, and its last test worked (`connections.py`, #533) | stops Release to client (a rehearsal never calls out, C2), and a live client's Publish (#539) |

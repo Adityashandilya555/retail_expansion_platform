@@ -650,6 +650,55 @@ def test_a_long_stage_name_with_no_short_one_warns_once_its_flow_shows_cards(
     assert warnings(minimal, page("sites", main=[CARDS])) == []
 
 
+def block(name: str, **props: Any) -> dict[str, Any]:
+    return {"block": name, "props": props}
+
+
+def test_what_doesnt_go_together_names_the_page_and_the_block(minimal: dict[str, Any]) -> None:
+    """Issue 730. These were rules of the design library that nothing checked on a draft."""
+    rail = block("case_search", layout="filter_rail", filters=["stage"], ground="light")
+    line = block("case_search", layout="one_line", filters=["stage"], ground="light")
+    ranked = {"design": "ranked", "by": "stage"}
+
+    def said(**regions: list[dict[str, Any]]) -> list[str]:
+        return warnings(copy.deepcopy(minimal), page("home", **regions))
+
+    at = "apps.pages[0].regions.{}: page 'home', region '{}': block '{}' "
+    [two] = said(hero=[rail], main=[rail])
+    assert two.startswith(at.format("main[0]", "main", "case_search") + "is a second search")
+    strong = [block("case_chart", **ranked, tone=t) for t in ("solid", "deep", "bright", "soft")]
+    [third] = said(main=strong)
+    assert third.startswith(at.format("main[2]", "main", "case_chart") + "is the third in a strong")
+    # the search is in the look's strong colour unless it says light; a map is drawn deep
+    bold = block("case_search", layout="filter_rail", filters=["stage"])
+    city = block("case_chart", design="map", by="stage")
+    assert len(said(main=[bold, city, strong[0]])) == 1 and said(main=[bold, city]) == []
+    greet = block("welcome_hero", behind="ripple")
+    [moving] = said(hero=[greet], main=[line])
+    assert "brings a second moving background" in moving
+    assert said(hero=[greet], main=[rail]) == [] and said(main=[line]) == []
+    unused = block(rail["block"], **rail["props"], behind="dither")  # a rail draws none
+    assert said(hero=[greet], main=[unused]) == []
+    [bar] = said(main=[block("case_chart", design="ranked", by="status")])
+    assert "always one bar" in bar
+    assert said(main=[block("case_chart", design="ranked", by="status", count="all")]) == []
+
+
+def test_a_case_page_draws_its_own_flow(minimal: dict[str, Any]) -> None:
+    first = minimal["flows"][0]["key"]
+
+    def said(**props: str) -> list[str]:
+        regions = {"overview": [block("flow_map", **props)]}
+        case = {"key": "case", "layout": "case", "flow": first, "regions": regions}
+        minimal["apps"] = {"pages": [case]}
+        read = WorkflowV1.model_validate(minimal, context={"structural_only": True})
+        return [str(e) for e in page_warnings(read)]
+
+    assert said() == [] and said(flow=first) == []
+    [other] = said(flow="vendor")
+    assert f"draws flow 'vendor' on a case page of flow '{first}'" in other
+
+
 def test_the_design_library_names_what_the_client_has(minimal: dict[str, Any]) -> None:
     """case_search and case_chart are checked by their manifests (`x-zm-holds`), and a chart takes
     either a measure over time or what it counts by."""

@@ -189,6 +189,32 @@ for (const view of VIEWS) {
   }
 }
 
+// Issue 730: 1024 px is the narrowest page with a side column, so the list beside it has the least room.
+test("a list beside a side column at 1024px: no number breaks inside, and its cards keep their room", async ({ page }, info) => {
+  await page.setViewportSize({ width: 1024, height: 900 });
+  await page.goto("/dev/layouts?new=beside");
+  await expect(page.getByRole("heading", { name: "48 sites" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Open sites by stage" })).toBeVisible();
+  await settle(page);
+  const { numbers, broken, narrowest } = await page.evaluate(() => {
+    const main = document.querySelector<HTMLElement>("[data-region=main]") as HTMLElement;
+    const texts = document.createTreeWalker(main, NodeFilter.SHOW_TEXT);
+    const found: Text[] = [];
+    while (texts.nextNode()) if (/^\s*[₹$€]?[\d.,]*\d%?\s*$/.test(texts.currentNode.textContent ?? "")) found.push(texts.currentNode as Text);
+    const lines = (t: Text) => {
+      const range = document.createRange();
+      range.selectNodeContents(t);
+      return new Set([...range.getClientRects()].map((r) => Math.round(r.top))).size;
+    };
+    const cards = [...main.querySelectorAll<HTMLElement>(".zl-site")].map((c) => c.getBoundingClientRect().width);
+    return { numbers: found.length, broken: found.filter((t) => lines(t) > 1).map((t) => t.textContent), narrowest: Math.min(...cards) };
+  });
+  await page.screenshot({ path: info.outputPath("beside-1024.png"), fullPage: true });
+  expect(numbers).toBeGreaterThan(5);
+  expect(broken).toEqual([]);
+  expect(narrowest).toBeGreaterThan(260);
+});
+
 // Motion (S3-37), in a real browser: jsdom runs no CSS.
 const [uiView, standardView] = VIEWS as [View, View];
 

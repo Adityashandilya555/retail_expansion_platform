@@ -16,13 +16,13 @@ from typing import Any, Literal, Protocol
 
 from pydantic import ValidationError
 
-from zm_schema import process
+from zm_schema import page_names, process
 from zm_schema.errors import join
 from zm_schema.models import FieldDef, RuleCell, WorkflowV1
 from zm_schema.overwrite import overwrites
 from zm_schema.paths import paths
 from zm_schema.rules import CELL_OPS, _cell_problem
-from zm_schema.semantics import filled_before
+from zm_schema.semantics import filled_before, page_warnings
 
 Severity = Literal["error", "warning"]
 Doc = Mapping[str, Any]
@@ -93,8 +93,10 @@ RULES: dict[str, Rule] = {
     "flow_list_page": Rule(6, "Flows nobody can list", "publish"),
     "flow_case_page": Rule(6, "Cases nobody can open", "publish"),
     "feature_place": Rule(6, "Features with no place on a page", "publish"),
+    "block_flow": Rule(6, "Blocks that don't say which flow they show", "publish"),
     "department_page": Rule(6, "Department pages"),
     "home_hero": Rule(6, "Home and KPI tiles"),
+    "page_design": Rule(6, "Pages that don't work well"),
     # issue 644: one a rule may go by and nobody is asked about; the others only advise
     "value_overwrite": Rule(7, "Answers one step replaces for another", "release"),
     "paths_proved": Rule(7, "Paths not proved", "release"),
@@ -222,6 +224,8 @@ def coverage(doc: WorkflowV1 | Doc, proved: Collection[str] | None = None) -> li
         *_feature_places(doc),
         *_department_pages(doc),
         *_home_hero(doc),
+        *_block_flows(doc),
+        *_page_design(doc),
         *_central_objects(doc),
         *_flow_statuses(doc),
         *_flow_exits(doc),
@@ -303,9 +307,10 @@ def _props(block: Mapping[str, Any]) -> Mapping[str, Any]:
 
 def _flow_pages(doc: Doc) -> Iterator[Gap]:
     """`flow_list_page` and `flow_case_page`: each flow has a page listing all its cases (a
-    case_table for it, one naming no flow lists the first, with no `stages` filter, on a page that
-    isn't a department's) that a nav item reaches, and a case page (`layout: case` with the flow
-    set). A department page's table shows that department's share, so it doesn't count."""
+    case_table or case_search for it, one naming no flow lists the first, with no `stages` filter,
+    on a page that isn't a department's) that a nav item reaches, and a case page (`layout: case`
+    with the flow set). A department page's table shows that department's share, so it doesn't
+    count."""
     flows = _flows(doc)
     first = _str(flows[0][1].get("key")) if flows else None
     pages = _pages(doc)
@@ -317,9 +322,7 @@ def _flow_pages(doc: Doc) -> Iterator[Gap]:
             continue
         for _, block in _blocks(page):
             props = _props(block)
-            # only an absent `stages` lists every case: the table shows none for `[]` (the
-            # browser's inTableScope keeps a case whose stage is one of them)
-            if block.get("block") == "case_table" and props.get("stages") is None:
+            if page_names.lists_all(_str(block.get("block")) or "", props):
                 listed = _str(props.get("flow", first))
                 if listed is not None:
                     listing.setdefault(listed, []).append(page_key)
@@ -339,7 +342,7 @@ def _flow_pages(doc: Doc) -> Iterator[Gap]:
                 "error",
                 path,
                 f"flow '{key}' has no list page: no page outside the department pages holds a"
-                " case_table of all its cases, so nobody can find them",
+                " case_table or case_search of all its cases, so nobody can find them",
                 PAGES_TOOL,
             )
         elif not nav & set(lists):
@@ -371,6 +374,41 @@ def _flow_pages(doc: Doc) -> Iterator[Gap]:
                 " its header region, so a case opens on an empty page",
                 CASE_PAGE_TOOL,
             )
+
+
+def _block_flows(doc: Doc) -> Iterator[Gap]:
+    """`block_flow` (issue 730): with several flows, a block that names none shows the first one's
+    cases, whatever its page is about."""
+    if len(_flows(doc)) < 2:
+        return
+    for pi, page in _pages(doc):
+        for region, refs in _dict(page.get("regions")).items():
+            for bi, ref in enumerate(_list(refs)):
+                block, props = _str(_dict(ref).get("block")) or "", _props(_dict(ref))
+                if page_names.names_no_flow(block, props, _str(page.get("flow"))):
+                    yield Gap(
+                        "block_flow",
+                        "error",
+                        join("apps.pages", pi, "regions", region, bi, "props.flow"),
+                        f"page '{_str(page.get('key'))}', region '{region}': block '{block}'"
+                        " doesn't say which flow it shows, so it shows the first one:"
+                        " give it a `flow`",
+                        "update_block",
+                    )
+
+
+def _page_design(doc: Doc) -> Iterator[Gap]:
+    """`page_design` (issue 730): `semantics.page_warnings`, so that the console, the assistant and
+    Publish say the same about a page."""
+    try:
+        found = page_warnings(WorkflowV1.model_validate(doc, context={"structural_only": True}))
+    except ValidationError:
+        return
+    for e in found:
+        tool = "update_block" if ".regions." in e.path else "place_block"
+        if e.path.startswith("flows"):
+            tool = "update_stage"
+        yield Gap("page_design", "warning", e.path, e.message, tool)
 
 
 def _has_case_header(page: Mapping[str, Any]) -> bool:

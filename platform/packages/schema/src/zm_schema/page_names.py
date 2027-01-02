@@ -114,3 +114,34 @@ def flow_of(block: str, props: Any, page_flow: str | None, first: str | None) ->
         named = props.get("flow") if isinstance(props, dict) else None
         return first if named is None else named
     return page_flow or first
+
+
+OF_PAGE = frozenset({"flow_map", "stage_pipeline"})
+"""Blocks that show their page's flow when they name none (cases.tsx, `props.flow ?? page.flow`)."""
+OF_FLOW = frozenset({"case_table", "case_search", "case_chart", "trend_chart"}) | OF_PAGE
+"""Blocks that are all about one flow."""
+
+
+def lists_all(block: str, props: Any) -> bool:
+    """Whether a block lists every case of its flow, so a person can find any of them there: a
+    table, or a search (issue 730). Only an absent `stages` lists every case: a table shows none
+    for `[]` (the browser's inTableScope keeps a case whose stage is one of them)."""
+    return block in ("case_table", "case_search") and _get(props, "stages") is None
+
+
+def names_no_flow(block: str, props: Any, page_flow: str | None) -> bool:
+    """Whether what the block shows is the release's first flow only because nothing says which
+    (issue 730). A KPI has a flow of its own, and what covers every flow needs none."""
+    if _get(props, "flow") is not None or (block in OF_PAGE and page_flow is not None):
+        return False
+    if block in OF_FLOW:
+        return _get(_get(props, "measure"), "kpi") is None
+    if block in ("kpi_strip", "welcome_hero"):
+        tiles = _get(props, "tiles")  # of a draft that may not be valid yet
+        kinds = [_get(t, "kind") for t in tiles] if isinstance(tiles, list) else []
+        return bool(_get(props, "start")) or any(kind != "kpi" for kind in kinds)
+    return False
+
+
+def _get(props: Any, key: str) -> Any:
+    return props.get(key) if isinstance(props, dict) else None

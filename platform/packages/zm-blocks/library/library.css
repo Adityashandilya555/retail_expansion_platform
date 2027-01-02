@@ -208,7 +208,11 @@ button.zl-row {
   padding: 0.25rem 1rem;
 }
 
-/* Search: a rail of filters */
+/* Search: a rail of filters, beside what it finds where the search itself has the room: a side column on the page takes a
+   third of it. Else the filters are behind their button, above. */
+.zl-rail-fit {
+  container: zl-rail / inline-size;
+}
 .zl-rail {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -228,12 +232,12 @@ button.zl-row {
   display: grid;
   gap: inherit;
 }
-@media (min-width: 62em) {
+@container zl-rail (min-width: 43rem) {
   .zl-rail-side > .zl-rail-open {
     display: none;
   }
 }
-@media (max-width: 61.99em) {
+@container zl-rail (max-width: 42.99rem) {
   .zl-rail-filters:not([data-open]) {
     display: none;
   }
@@ -272,7 +276,7 @@ button.zl-row {
 .zl-rail-top .zl-title {
   margin-inline-end: 0.4rem;
 }
-@media (min-width: 62em) {
+@container zl-rail (min-width: 43rem) {
   .zl-rail {
     grid-template-columns: 18.5rem minmax(0, 1fr);
   }
@@ -619,13 +623,17 @@ button.zl-row {
   justify-content: space-between;
   gap: 0.75rem;
 }
+/* the label gives way first: a value breaks only between words, or where it is longer than the whole line */
 .zl-pairs dt {
+  min-width: 0;
   color: var(--zk-quiet);
+  overflow-wrap: anywhere;
 }
 .zl-pairs dd {
+  max-width: 100%;
   margin: 0;
   text-align: end;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 .zl-site-foot {
   display: flex;

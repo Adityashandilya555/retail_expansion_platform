@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 from zm_schema import WorkflowV1, coverage
-from zm_schema.coverage import Gap, reaches_nobody
+from zm_schema.coverage import RULES, Gap, reaches_nobody
 from zm_schema.models import Checks
 
 TEMPLATES = Path(__file__).resolve().parents[2] / "templates"
@@ -48,6 +48,7 @@ def full() -> dict[str, Any]:
     home = doc["apps"]["pages"][0]
     assert home["key"] == "home"
     home["regions"]["hero"] = [{"block": "welcome_hero"}]
+    doc["apps"]["pages"][1]["regions"]["aside"] = [{"block": "activity_feed"}]  # no lone table
     flow = doc["flows"][0]
     flow["statuses"] = [{"key": "open", "label": "Open"}]
     flow["stages"][0]["sets_status"] = {"start": "open"}
@@ -814,6 +815,100 @@ def test_an_unproved_path_is_a_new_problem_once_the_process_changes() -> None:
     moved = copy.deepcopy(doc)
     moved["flows"][0]["stages"][0]["key"] = "another"
     assert not set(ids(moved)) & set(before)
+
+
+# --- issue 730: pages that won't work, named before Publish -------------------------------------
+
+SEARCH = {"block": "case_search", "props": {"layout": "filter_rail", "filters": ["stage"]}}
+
+
+def test_a_search_of_every_case_is_the_flows_list_page(full: dict[str, Any]) -> None:
+    """The guide says to use one as the main list, and Publish refused the page."""
+    listing = full["apps"]["pages"][1]
+    search = copy.deepcopy(SEARCH)
+    listing["regions"] = {"main": [search]}
+    assert gaps(full, "flow_list_page") == []
+    search["props"]["stages"] = [full["flows"][0]["stages"][0]["key"]]  # not every case
+    assert [g.rule for g in gaps(full, "flow_list_page")] == ["flow_list_page"]
+    del search["props"]["stages"]
+    listing["department"] = "admin"  # nor a department's share
+    assert [g.rule for g in gaps(full, "flow_list_page")] == ["flow_list_page"]
+
+
+def second_flow(doc: dict[str, Any]) -> None:
+    flow = copy.deepcopy(doc["flows"][0])
+    doc["flows"].append({**flow, "key": "vendor", "name": "Vendors"})
+
+
+@pytest.mark.parametrize(
+    ("block", "props"),
+    [
+        ("case_table", {}),
+        ("case_search", SEARCH["props"]),
+        ("case_chart", {"design": "ranked", "by": "stage"}),
+        ("trend_chart", {"measure": {"started": True}}),
+        ("flow_map", {}),
+        ("stage_pipeline", {}),
+        ("kpi_strip", {"tiles": [{"kind": "kpi", "kpi": "k"}, {"kind": "open_cases"}]}),
+        ("welcome_hero", {"start": True}),
+    ],
+)
+def test_with_several_flows_a_block_says_which_it_shows(
+    full: dict[str, Any], block: str, props: dict[str, Any]
+) -> None:
+    page = {"key": "p", "layout": "standard", "regions": {"main": [{"block": block}]}}
+    placed = page["regions"]["main"][0]
+    placed["props"] = props
+    full["apps"]["pages"].append(page)
+    assert gaps(full, "block_flow") == []  # one flow: nothing to mistake it for
+    second_flow(full)
+    [gap] = [g for g in gaps(full, "block_flow") if "page 'p'" in g.message]
+    at = len(full["apps"]["pages"]) - 1
+    assert gap.path == f"apps.pages[{at}].regions.main[0].props.flow" and gap.severity == "error"
+    assert f"block '{block}'" in gap.message and gap.tool == "update_block"
+    assert RULES["block_flow"].stop == "publish"
+    placed["props"] = {**props, "flow": "vendor"}
+    assert not [g for g in gaps(full, "block_flow") if "page 'p'" in g.message]
+
+
+@pytest.mark.parametrize("bad", [3, "x", None, [3], [None], {"kpi": 3}, {}])
+def test_a_draft_whose_props_make_no_sense_is_still_read(full: dict[str, Any], bad: Any) -> None:
+    """`coverage` reads a draft that isn't valid yet: its problems are named, not a crash."""
+    second_flow(full)
+    props = dict.fromkeys(("tiles", "measure", "start", "stages", "behind", "by"), bad)
+    blocks = ("welcome_hero", "kpi_strip", "case_chart", "trend_chart", "case_search")
+    odd: list[Any] = [{"block": b, "props": props} for b in blocks]
+    odd += [{"block": "case_chart", "props": bad}, {"block": bad}, bad]
+    full["apps"]["pages"].append({"key": "p", "layout": "standard", "regions": {"main": odd}})
+    coverage(full)
+
+
+def test_a_block_that_needs_no_flow_or_takes_its_pages_isnt_stopped(full: dict[str, Any]) -> None:
+    second_flow(full)
+    regions = {
+        "main": [
+            {"block": "task_inbox"},
+            {"block": "activity_feed"},
+            {"block": "kpi_strip", "props": {"tiles": [{"kind": "kpi", "kpi": "k"}]}},
+            {"block": "welcome_hero", "props": {"summary": "tasks"}},
+            {"block": "trend_chart", "props": {"measure": {"kpi": "k"}}},
+            {"block": "stage_pipeline"},
+            {"block": "flow_map"},
+        ]
+    }
+    full["apps"]["pages"].append(
+        {"key": "p", "layout": "standard", "flow": "vendor", "regions": regions}
+    )
+    assert not [g for g in gaps(full, "block_flow") if "page 'p'" in g.message]
+
+
+def test_a_page_that_doesnt_work_well_is_a_gap_that_stops_nothing(full: dict[str, Any]) -> None:
+    """So the console, `next_steps` and Publish list what `validate_draft` says of a page."""
+    full["apps"]["pages"][1]["regions"] = {"hero": [SEARCH], "main": [copy.deepcopy(SEARCH)]}
+    [gap] = gaps(full, "page_design")
+    assert gap.path == "apps.pages[1].regions.main[0]" and gap.severity == "warning"
+    assert "page 'list'" in gap.message and "block 'case_search'" in gap.message
+    assert RULES["page_design"].stop is None
 
 
 def test_a_problem_that_got_worse_is_a_new_one() -> None:

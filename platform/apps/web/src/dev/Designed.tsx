@@ -32,6 +32,11 @@ export const PAGES = {
     aside: [{ block: "case_chart", props: { design: "ranked", by: "stage" } }],
   }),
   sites: page("sites", { main: [{ block: "case_search", props: { layout: "filter_rail", filters: ["city", "stage", "format"], range: "rent", subtitle_fields: ["city", "format"], detail_fields: ["rent"] } }] }),
+  // a side column leaves the cards least room at 1024 px, where it first stands beside them (issue 730)
+  beside: page("beside", {
+    main: [{ block: "case_search", props: { layout: "filter_rail", filters: ["city", "stage", "format"], range: "rent", ground: "light", subtitle_fields: ["city"], detail_fields: ["rent", "format"], most: 6 } }],
+    aside: [{ block: "case_chart", props: { design: "ranked", by: "stage" } }],
+  }),
   cities: page("cities", {
     hero: [{ block: "case_search", props: { layout: "photo_search", filters: ["city", "stage", "format"], subtitle_fields: ["city"], most: 6 } }],
     main: [{ block: "case_chart", props: { design: "map", by: "city" } }],

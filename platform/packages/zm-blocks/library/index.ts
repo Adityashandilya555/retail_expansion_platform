@@ -10,7 +10,7 @@ export { chartColors, chartVariables } from "./charts/colours";
 export { chartColour, colourCharts } from "./charts/sets";
 export { headline, type ChartData, type ChartDelta, type ChartPoint } from "./charts/data";
 export { placeOf } from "./charts/drawings";
-export { CHART_SET_USES, FAMILIES, PATTERN_USES, PIECES, PLACES, piece, placementProblems, type PagePlan, type Piece, type Place } from "./pieces";
+export { CHART_SET_USES, FAMILIES, PATTERN_USES, PIECES, PLACES, piece, type Piece, type Place } from "./pieces";
 export { photoUrl } from "./photos/files";
 export { CITIES, cityOf, CityPhoto, PHOTO_KINDS, photoFor, PhotoFiles, type City, type Photo, type PhotoKind } from "./photos/photos";
 export { casesSource, countText, found, NOTHING_PICKED, tally, useFinder, type Finder, type SearchField, type SearchRow, type SearchSource, type SearchState } from "./search/finder";
