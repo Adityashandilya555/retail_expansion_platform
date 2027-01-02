@@ -13,7 +13,16 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from zm_api import archives, case_controls, cases, more_time, my_attention, reassign, workdays
+from zm_api import (
+    archives,
+    case_controls,
+    cases,
+    cases_routes,
+    more_time,
+    my_attention,
+    reassign,
+    workdays,
+)
 from zm_api import more_time_routes as routes
 from zm_api.errors import Conflict, Forbidden, NotFound, UnprocessableContent
 from zm_api.more_time import Answer, Ask
@@ -589,7 +598,9 @@ def test_what_each_person_is_shown() -> None:
         assert await attention(p.admin) == []  # not asked
         (waits,) = await routes.my_needs_attention(w.ctx, p.ravi)
         assert waits.request and waits.request.may_answer and waits.request.by_name == "Omar"
-        answer = routes.AnswerIn(yes=True, when=routes.WhenIn(days=2), note="two will do")
+        answer = routes.MoreTimeAnswer(
+            yes=True, when=routes.MoreTimeWhen(days=2), note="two will do"
+        )
         done = await routes.answer_more_time(w.ctx, p.meena, waits.request.id, answer)
         assert done.state == "done" and await attention(p.ravi) == []
         line = (await routes.get_more_time(w.ctx, p.omar, t["id"])).agreed
@@ -604,6 +615,13 @@ def test_what_each_person_is_shown() -> None:
         assert told_ == [("asked", "Omar"), ("given", "Meena")]
         found = await cases.get_case(w.ctx, p.meena, w.case.code)
         assert sum(e.kind == "more_time" for e in found.events) == 2
+
+        async def offered(who: UUID) -> set[str]:
+            found = await cases.get_case(w.ctx, who, w.case.code)
+            return {x["name"] for x in cases_routes._steps(found) if x["more_time"]}
+
+        # the last rung is the client admins', who have no part in the step itself
+        assert "plain" in await offered(p.admin) and "plain" in await offered(p.meena)
         count = await my_attention.extended(w.ctx)
         assert count.open >= 1 and count.month >= 1
         # someone who may not see the site

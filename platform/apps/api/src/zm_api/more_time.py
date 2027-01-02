@@ -735,6 +735,32 @@ async def ladder(ctx: ClientContext, workflow: Mapping[str, Any], step: Step) ->
     return Ladder(ctx, workflow, step, rungs_of(workflow, step), levels, step.holders)
 
 
+async def offered(
+    ctx: ClientContext,
+    case: tasks.Case,
+    workflow: Mapping[str, Any],
+    who: Who,
+    lines: Iterable[Any],
+    on_hold: bool,
+) -> set[str]:
+    """The tasks of `lines` (`holders.Line`) the person is on a rung for: who may give them time,
+    beside whoever may act on them. What they then may is `look`'s to say."""
+    out: set[str] = set()
+    for line in lines:
+        if line.due is None:
+            continue
+        task = {"id": line.id, "taskDefinitionKey": line.key, "assignee": line.holder.user_id}
+        cals = Calendars(ctx)
+        step = Step(
+            case, [task], {}, None, None, WorkCalendar(), cals, datetime.now(UTC), on_hold=on_hold
+        )
+        steps = Ladder(ctx, workflow, step, rungs_of(workflow, step), {}, step.holders)
+        # who may reassign the step (no name on the rung) may act on it, and is offered it already
+        if any([await steps.on(r, who) for r in steps.rungs if r["who"] is not None]):
+            out.add(line.id)
+    return out
+
+
 # --- one date ------------------------------------------------------------------------------------
 
 

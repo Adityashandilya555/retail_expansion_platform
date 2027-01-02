@@ -206,6 +206,8 @@ class OpenStepOut(_Model):
     """Its deadline; null without one, or when `due_hidden`."""
     due_hidden: bool = False
     """The deadline is a date field the user may not see."""
+    more_time: str | None = None
+    """Its task id when the user may give it more time, or ask for it (issue 720)."""
 
 
 class DecisionOut(_Model):
@@ -407,7 +409,8 @@ def _steps(detail: cases.CaseDetail) -> list[dict[str, Any]]:
     for s in detail.open_steps:
         line = asdict(s)
         task = line.pop("id")
-        out.append({**line, "task": task if task in listed else None})
+        line |= {"task": task if task in listed else None}
+        out.append({**line, "more_time": task if s.more_time else None})
     return out
 
 

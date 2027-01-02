@@ -2643,6 +2643,13 @@ async def get_case(
     held_by = {s.id: s.holder.user_id for s in steps}
     for t in open_tasks:
         t.assignee = held_by.get(t.id, t.assignee)
+    from zm_api import more_time  # it reads this module
+
+    asks = mine_ids | takes | movable
+    if live and row.status == "open":
+        who_ = more_time.Who(user_id, me.levels, me.roles, bool(admin))
+        asks |= await more_time.offered(ctx, case, workflow, who_, steps, row.on_hold)
+    steps = [replace(s, more_time=s.due is not None and s.id in asks) for s in steps]
     row.holders = list(dict.fromkeys(s.holder for s in steps))
     row.open_tasks = len(steps)  # as in the list: all of them
     row.my_tasks = len(mine_ids)

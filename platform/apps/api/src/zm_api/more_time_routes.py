@@ -27,7 +27,7 @@ class _Model(BaseModel):
     model_config = ConfigDict(use_attribute_docstrings=True)
 
 
-class WhenIn(_Model):
+class MoreTimeWhen(_Model):
     days: int | None = None
     """So many days from today."""
     date: day | None = None
@@ -36,7 +36,7 @@ class WhenIn(_Model):
     """`days` are working days: weekends and the client's holidays aren't counted."""
 
     @model_validator(mode="after")
-    def _one(self) -> "WhenIn":
+    def _one(self) -> "MoreTimeWhen":
         if (self.days is None) == (self.date is None):
             raise ValueError("give days or a date, and not both")
         if self.days is not None and not 1 <= self.days <= 730:
@@ -47,25 +47,25 @@ class WhenIn(_Model):
         return more_time.Ask(self.skip_days_off, self.days, self.date)
 
 
-class MoreTimeIn(WhenIn):
+class MoreTimeIn(MoreTimeWhen):
     reason: Words
 
 
-class AnswerIn(_Model):
+class MoreTimeAnswer(_Model):
     yes: bool
-    when: WhenIn | None = None
+    when: MoreTimeWhen | None = None
     """Another date than the one asked for, e.g. fewer days."""
     note: Words | None = None
     """Why; required for a no."""
 
     @model_validator(mode="after")
-    def _why(self) -> "AnswerIn":
+    def _why(self) -> "MoreTimeAnswer":
         if not self.yes and self.note is None:
             raise ValueError("note: say why")
         return self
 
 
-class AgreedOut(_Model):
+class MoreTimeAgreed(_Model):
     due: datetime
     """The agreed date."""
     was: datetime
@@ -76,7 +76,7 @@ class AgreedOut(_Model):
     """Saved, and the step may have ended meanwhile: known within a minute or so."""
 
 
-class RequestOut(_Model):
+class MoreTimeRequest(_Model):
     id: UUID
     by_name: str | None
     mine: bool
@@ -103,8 +103,8 @@ class MoreTimeOut(_Model):
     skip_days_off: bool
     """Whether its own deadline counts working days: the choice to start with."""
     on_hold: bool
-    agreed: AgreedOut | None
-    request: RequestOut | None
+    agreed: MoreTimeAgreed | None
+    request: MoreTimeRequest | None
     """The one that waits for an answer."""
 
 
@@ -131,7 +131,7 @@ class MoreTimeSent(_Model):
     deciders: list[str] = []
 
 
-class AttentionOut(_Model):
+class MyAttentionItem(_Model):
     kind: my_attention.Kind
     """`decide`: a request for more time waits for me. `ending`: the step ends by itself within a
     day. `late`. `not_taken`: nobody took it for a working day. `asked`: my request waits."""
@@ -146,10 +146,10 @@ class AttentionOut(_Model):
     due: datetime | None
     ending: datetime | None
     ending_does: Does | None = None
-    request: RequestOut | None
+    request: MoreTimeRequest | None
 
 
-class ExtendedOut(_Model):
+class MoreTimeCount(_Model):
     open: int
     """Open steps with an agreed date."""
     month: int
@@ -161,8 +161,8 @@ def _does(step: more_time.Step) -> Any:
     return getattr(found[1], "do", None) if found and step.ending_job() else None
 
 
-def _request(x: more_time.Extension, me: UUID, by: str | None, may: bool) -> RequestOut:
-    return RequestOut(
+def _request(x: more_time.Extension, me: UUID, by: str | None, may: bool) -> MoreTimeRequest:
+    return MoreTimeRequest(
         id=x.id,
         by_name=by,
         mine=x.asked_by == me,
@@ -174,7 +174,7 @@ def _request(x: more_time.Extension, me: UUID, by: str | None, may: bool) -> Req
     )
 
 
-@routes.get("/app/tasks/{task_id}/more-time")
+@routes.get("/tasks/{task_id}/more-time")
 async def get_more_time(ctx: ClientCtx, user: UserId, task_id: str) -> MoreTimeOut:
     """An open step's deadline, who moved it, and what I may do about it (issue 720)."""
     seen = await more_time.look(ctx, user, task_id)
@@ -182,7 +182,7 @@ async def get_more_time(ctx: ClientCtx, user: UserId, task_id: str) -> MoreTimeO
     async with ctx.db.connect() as conn:
         who = {u for x in (given, step.asked) if x for u in (x.asked_by, x.decided_by) if u}
         names = await more_time.names(conn, who)
-    agreed = given and AgreedOut(
+    agreed = given and MoreTimeAgreed(
         due=seen.due or given.new_due,
         was=given.first_due,
         by_name=names.get(given.decided_by) if given.decided_by else None,
@@ -210,7 +210,7 @@ async def get_more_time(ctx: ClientCtx, user: UserId, task_id: str) -> MoreTimeO
     )
 
 
-@routes.get("/app/tasks/{task_id}/more-time/preview")
+@routes.get("/tasks/{task_id}/more-time/preview")
 async def preview_more_time(
     ctx: ClientCtx,
     user: UserId,
@@ -242,7 +242,7 @@ async def preview_more_time(
     )
 
 
-@routes.post("/app/tasks/{task_id}/more-time")
+@routes.post("/tasks/{task_id}/more-time")
 async def give_more_time(
     ctx: ClientCtx, user: UserId, task_id: str, body: MoreTimeIn
 ) -> MoreTimeSent:
@@ -255,9 +255,9 @@ async def give_more_time(
     return MoreTimeSent(state=row.state, due=row.new_due, deciders=sorted(names.values()))
 
 
-@routes.post("/app/more-time/{request}/answer")
+@routes.post("/more-time/{request}/answer")
 async def answer_more_time(
-    ctx: ClientCtx, user: UserId, request: UUID, body: AnswerIn
+    ctx: ClientCtx, user: UserId, request: UUID, body: MoreTimeAnswer
 ) -> MoreTimeSent:
     """Yes, yes to another date, or no with a reason. 403 when it isn't mine to answer, 409 once it
     was answered, its step ended or changed."""
@@ -266,12 +266,12 @@ async def answer_more_time(
     return MoreTimeSent(state=row.state, due=row.new_due)
 
 
-@routes.get("/app/attention")
-async def my_needs_attention(ctx: ClientCtx, user: UserId) -> list[AttentionOut]:
+@routes.get("/attention")
+async def my_needs_attention(ctx: ClientCtx, user: UserId) -> list[MyAttentionItem]:
     """What waits for me: requests to decide, steps late, about to end or not taken, and what I
     asked (issue 720)."""
     return [
-        AttentionOut(
+        MyAttentionItem(
             kind=i.kind,
             task_id=i.task.id,
             name=i.task.name,
@@ -289,8 +289,10 @@ async def my_needs_attention(ctx: ClientCtx, user: UserId) -> list[AttentionOut]
     ]
 
 
-@routes.get("/app/admin/attention/more-time")
-async def count_more_time(ctx: ClientCtx, _: Annotated[UUID, Depends(client_admin)]) -> ExtendedOut:
+@routes.get("/admin/attention/more-time")
+async def count_more_time(
+    ctx: ClientCtx, _: Annotated[UUID, Depends(client_admin)]
+) -> MoreTimeCount:
     """How many steps were given more time (issue 720), for the client admin."""
     found = await my_attention.extended(ctx)
-    return ExtendedOut(open=found.open, month=found.month)
+    return MoreTimeCount(open=found.open, month=found.month)
