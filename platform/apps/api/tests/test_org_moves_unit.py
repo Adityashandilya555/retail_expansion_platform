@@ -152,6 +152,9 @@ class Result(list):
     def scalars(self) -> list[Any]:
         return [r[0] for r in self]
 
+    def scalar_one(self) -> Any:
+        return self[0]
+
 
 class FakeConn:
     def __init__(
@@ -176,6 +179,8 @@ class FakeConn:
     async def execute(self, stmt: Any, params: dict[str, Any] | None = None) -> Result:
         sql = str(stmt)
         self.sql.append((sql, params or {}))
+        if sql.startswith("select pg_try_advisory_lock"):
+            return Result([self.free])
         if sql.startswith("select distinct department, level from app.memberships"):
             return Result({(r[1], r[2]) for r in self.members})
         if sql.startswith("select user_id, department, level, scope, region"):
@@ -187,9 +192,17 @@ class FakeConn:
             return Result((*g[:4], done(g)) for g in self.groups if g[1] in params["ids"])
         if sql.startswith("select version, workflow -> 'org' from app.releases"):
             return Result(r for r in self.releases if r[0] <= params["v"])
-        if "from app.task_group_moves where done_at is null" in sql:
-            return Result(g[:4] for g in self.groups if not done(g))
+        if "from app.task_group_moves m" in sql:  # with the case of each task, if it is found
+            return Result((*g[:4], None) for g in self.groups if not done(g))
         return Result()
+
+    async def commit(self) -> None: ...
+
+    async def rollback(self) -> None: ...
+
+    @asynccontextmanager
+    async def begin(self):  # noqa: ANN202
+        yield self
 
     def ran(self, start: str) -> list[dict[str, Any]]:
         return [p for s, p in self.sql if s.startswith(start)]
@@ -337,9 +350,10 @@ def test_a_task_an_earlier_release_has_yet_to_move_follows_the_next_move_too() -
     asyncio.run(org_moves.apply(ctx_of(engine), conn, 3, draft, live))
     planned = {p["t"]: (p["a"], p["r"]) for p in conn.ran("insert into app.task_group_moves")}
     assert planned == {"t9": (["legal__L1"], ["compliance__L1"])}
-    assert org_moves.pending_groups(["audit__L1"], [(["compliance__L1"], ["audit__L1"])]) == {
-        "compliance__L1"
-    }
+    assert org_moves.after_plan({"audit__L1"}, None, ["compliance__L1"], ["audit__L1"]) == (
+        {"compliance__L1"},
+        None,
+    )
 
 
 def test_apply_with_nowhere_to_go_is_422_and_writes_nothing() -> None:
@@ -386,7 +400,7 @@ def test_finish_runs_one_at_a_time_and_leaves_the_work_to_the_run_going() -> Non
     assert asyncio.run(org_moves.finish(ctx_of(engine, conn))) == Counter()
     assert engine.writes == [] and conn.ran("update app.task_group_moves") == []
     (lock,) = [s for s, _ in conn.sql if "advisory" in s]
-    assert "pg_try_advisory_xact_lock" in lock
+    assert "pg_try_advisory_lock" in lock
 
 
 def test_a_failed_plan_holds_the_tasks_later_plans_for_the_next_run() -> None:

@@ -1,5 +1,5 @@
-"""Steps that may be open at the same time and fill the same field (issue 477): the second to
-submit replaces what the first one saved, or is asked first (`FieldDef.on_conflict`)."""
+"""Which steps of a flow may be open at the same time, and which are surely over once another opens
+(issue 477). `zm_schema.overwrite` compares what they write."""
 
 from __future__ import annotations
 
@@ -9,13 +9,12 @@ from collections.abc import Mapping, Sequence
 from itertools import combinations, product
 from typing import Any
 
-from zm_schema.errors import Error, join
+from zm_schema.errors import join
 from zm_schema.models import (
     AnyTrigger,
     Broadcast,
     Decision,
     Flow,
-    IntegrationStep,
     OpensStage,
     Parallel,
     Stage,
@@ -24,7 +23,6 @@ from zm_schema.models import (
     SubflowUse,
     Task,
     Trigger,
-    WaitStep,
     WorkflowV1,
     after_key,
 )
@@ -37,41 +35,11 @@ Step = tuple[Any, str, Place]
 class _Pairs:
     def __init__(self, doc: WorkflowV1) -> None:
         self.doc = doc
-        self.sets = {e.key: {s.field for s in e.sets} for e in doc.events}
-        self.found: dict[tuple[str, str], str] = {}
-        """(where, field) → the warning."""
         self.ended: dict[int, set[tuple[str, str]]] = {}
         """What `over` found for each stage, and `waited` for each step, by its `id()`."""
 
-    def fills(self, step: Any) -> set[str]:
-        """The fields a step saves an answer of that someone else's may differ from."""
-        keys: set[str] = set()
-        if isinstance(step, Task):
-            forms = [self.doc.forms[k] for k in step.forms if k in self.doc.forms]
-            keys = {c.field for f in forms for s in f.sections for r in s.rows for c in r}
-        elif isinstance(step, IntegrationStep):
-            keys = set(step.integration.outputs.values())
-        elif isinstance(step, WaitStep):
-            keys = self.sets.get(step.wait.event or "", set())
-        return {
-            k
-            for k in keys
-            if (f := self.doc.fields.get(k)) is not None
-            and f.type not in {"computed", "info"}
-            and f.on_conflict != "last_wins"
-        }
-
     def clash(self, a: Step, b: Step) -> None:
-        """`a` and `b` may be open at once."""
-        (one, _, _), (two, path, _) = a, b
-        for field in self.fills(one) & self.fills(two):
-            who = f"'{one.id}' and '{two.id}'" if one.id != two.id else f"'{one.id}', used twice,"
-            self.found.setdefault(
-                (path, field),
-                f"{who} may be open at once and both fill '{field}': whoever submits second is"
-                " asked before replacing the other's answer. Give each step a field of its own, or"
-                " set the field's on_conflict to last_wins",
-            )
+        """`a` and `b` may be open at once: `zm_schema.overwrite` says what that does."""
 
     def stage(
         self, st: Stage, p: str, sent: Sequence[Step] = ()
@@ -281,16 +249,6 @@ def surely_over(
     surely over, or were skipped, once it opens."""
     pairs, early = _Pairs(doc), _early(flow) if isinstance(flow, Flow) else set[str]()
     return pairs.before(flow.stages, pairs.laid(flow.stages, p, early)[0], early)
-
-
-def shared_fields(doc: WorkflowV1) -> list[Error]:
-    """Advice, not an error: often it is meant, and the field's `on_conflict` settles it."""
-    pairs = _Pairs(doc)
-    for fi, flow in enumerate(doc.flows):
-        p = join("flows", fi)
-        pairs.stages(flow.stages, p, _early(flow), flow.broadcasts)
-        pairs.cleanups(flow.stages, p)
-    return [Error(path, message) for (path, _), message in sorted(pairs.found.items())]
 
 
 def _early(flow: Flow) -> set[str]:

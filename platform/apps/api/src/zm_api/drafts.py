@@ -54,10 +54,10 @@ from zm_schema import (
     WorkflowV1,
     coverage,
     flat_stage_models,
+    process,
     semantics,
     validate,
 )
-from zm_schema.at_once import shared_fields
 from zm_schema.errors import join
 from zm_schema.missing import MAY_BE_EMPTY, missing_values
 from zm_schema.models import Backdrop, Decision, FieldType, ForEachBlock, Parallel, RuleStep
@@ -451,14 +451,16 @@ async def record_check(
     ok: bool,
     created_by: UUID | None,
     release_sha256: str,
+    process_sha256: str,
 ) -> None:
     """A sandbox run on the draft (#354): what it ran and the path ids it took.
-    `release_sha256`: the digest of the draft as compiled, which its release keeps."""
+    `release_sha256`: the digest of the draft as compiled, which its release keeps.
+    `process_sha256`: its `process.digest`, by which the proof outlives a renamed label."""
     await conn.execute(
         text(
             "insert into app.draft_checks (draft_sha256, kind, flow_key, script, paths, ok,"
-            " created_by, release_sha256) values (:sha, :kind, :flow, cast(:script as jsonb),"
-            " :paths, :ok, :by, :release)"
+            " created_by, release_sha256, process_sha256) values (:sha, :kind, :flow,"
+            " cast(:script as jsonb), :paths, :ok, :by, :release, :process)"
         ),
         {
             "sha": draft_sha256,
@@ -469,35 +471,35 @@ async def record_check(
             "ok": ok,
             "by": created_by,
             "release": release_sha256,
+            "process": process_sha256,
         },
     )
 
 
-async def proved(conn: AsyncConnection, draft_sha256: str) -> set[str]:
-    """The path ids the runs recorded on this draft took (#354)."""
-    rows = await conn.execute(
-        text("select distinct unnest(paths) from app.draft_checks where draft_sha256 = :sha"),
-        {"sha": draft_sha256},
-    )
-    return set(rows.scalars())
-
-
-async def proved_now(conn: AsyncConnection) -> set[str]:
-    """`proved` for the draft as it is now, in one statement (#354)."""
+async def proved(conn: AsyncConnection, doc: Any, draft_sha256: str | None = None) -> set[str]:
+    """The path ids the runs on a draft with `doc`'s process took (#354, issue 735). By the draft
+    itself too, `draft_sha256` or else the one stored: a run from before migration 0083 has no
+    process."""
     rows = await conn.execute(
         text(
-            "select distinct unnest(c.paths) from app.draft_checks c join app.drafts d on d.id = 1"
-            " and c.draft_sha256 = encode(sha256(convert_to(d.workflow::text, 'UTF8')), 'hex')"
-        )
+            "select distinct unnest(paths) from app.draft_checks"
+            " where process_sha256 = :process"
+            f" or draft_sha256 = coalesce(cast(:sha as text), {_DRAFT_SHA})"
+        ),
+        {"process": process.digest(doc), "sha": draft_sha256},
     )
     return set(rows.scalars())
 
 
-async def proved_release(conn: AsyncConnection, release_sha256: str) -> set[str]:
-    """The path ids the runs on any draft that compiles to this release took (issue 539)."""
+async def proved_release(conn: AsyncConnection, doc: Any, release_sha256: str) -> set[str]:
+    """The path ids the runs on any draft with the process of this release (`doc`) took, or that
+    compiles to it (issue 539)."""
     rows = await conn.execute(
-        text("select distinct unnest(paths) from app.draft_checks where release_sha256 = :sha"),
-        {"sha": release_sha256},
+        text(
+            "select distinct unnest(paths) from app.draft_checks"
+            " where process_sha256 = :process or release_sha256 = :sha"
+        ),
+        {"process": process.digest(doc), "sha": release_sha256},
     )
     return set(rows.scalars())
 
@@ -897,8 +899,7 @@ async def draft_warnings(ctx: ClientContext) -> list[FieldError]:
     """Advice (issue 249: a watch no stage can set off; issue 498: combinations no row of a rule
     table covers; issue 479: an answer a form must have that also blocks Reject; S3-43: a page
     that doesn't look finished;
-    #350: what the draft is missing; issue 488: a value a rule or `show` reads that may be empty;
-    issue 477: two steps that may be open at once fill the same field);
+    #350: what the draft is missing; issue 488: a value a rule or `show` reads that may be empty);
     none for a draft that isn't valid."""
     async with ctx.db.connect() as conn:
         doc = await _draft(conn)
@@ -916,7 +917,6 @@ async def draft_warnings(ctx: ClientContext) -> list[FieldError]:
         + priority_warnings(wf)
         + limit_warnings(wf)
         + missing_values(wf)
-        + shared_fields(wf)
         + gap_errors(wf)
     )
 

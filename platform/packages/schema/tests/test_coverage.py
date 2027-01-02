@@ -816,7 +816,19 @@ def test_an_unproved_path_is_a_new_problem_once_the_process_changes() -> None:
     before = ids(doc)
     looks = copy.deepcopy(doc)
     looks["apps"]["nav"][0]["label"] = "Start here"
+    looks["flows"][0]["stages"][0]["name"] = "Another stage"
     assert before and ids(looks) == before
     moved = copy.deepcopy(doc)
-    moved["flows"][0]["stages"][0]["name"] = "Another stage"
+    moved["flows"][0]["stages"][0]["key"] = "another"
     assert not set(ids(moved)) & set(before)
+
+
+def test_a_problem_that_got_worse_is_a_new_one() -> None:
+    """Greptile on #735's PR: only a path goes by its id; the headcount is in the message."""
+
+    def gap(rule: str, message: str) -> Gap:
+        return Gap(rule, "warning", "flows", message, "", "Legal L2", "same steps")
+
+    three, one = "Legal L2 has 3 people and needs 4", "Legal L2 has 1 person and needs 4"
+    assert gap("approver_alone", three).id != gap("approver_alone", one).id
+    assert gap("paths_proved", "step 'A'").id == gap("paths_proved", "step 'B'").id

@@ -639,6 +639,7 @@ PICKS = {
     "case_values": ("value",),
     "submissions": ("values",),
     "value_corrections": ("old", "new"),
+    "overwrite_reviews": ("had", "value"),
     "task_delegations": ("values",),
     "step_drafts": ("values",),
 }

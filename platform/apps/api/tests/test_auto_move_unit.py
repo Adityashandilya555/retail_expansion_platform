@@ -20,7 +20,7 @@ from zm_api import migration, publish
 from zm_api.errors import Conflict
 from zm_api.registry import Client
 
-from .conftest import bearer, token
+from .conftest import bearer, lock_free, token
 from .test_draft import live
 from .test_migration_unit import STAGE, FakeOperaton, act, assess, release, tree
 from .test_org_moves_unit import Platform, Result, publishing  # noqa: F401 - the fixture
@@ -314,9 +314,11 @@ class FinishingVault:
         sql = str(statement)
         if sql.startswith("select c.id, c.code"):
             return Mappings(self.cases)
-        if "pg_advisory_xact_lock" in sql or sql.startswith("select status = 'running'"):
+        if "pg_try_advisory_xact_lock" in sql or sql.startswith("select status = 'running'"):
             return Mappings(True)  # #410: one reader finishes the move, and it still runs
-        if sql.startswith("update app.cases set release_version"):
+        if "clock_timestamp()" in sql:
+            return Mappings(datetime.now(UTC))
+        if sql.startswith(("update app.cases set release_version", "update app.missing_approvals")):
             return Mappings(None)
         if sql.startswith("update app.case_migrations set status"):
             self.written = dict(params or {})
@@ -345,6 +347,7 @@ async def no_follow(_ctx: Any, codes: list[str]) -> Counter[str]:
 def test_a_finished_move_keeps_the_skipped_steps_of_the_cases_that_moved_only(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    lock_free(monkeypatch)
     step = {"stage": "legal", "stage_name": "Legal", "task": "fire_noc", "name": "Fire NOC upload"}
     row = {
         "id": uuid.uuid4(),
@@ -377,7 +380,9 @@ def test_a_finished_move_keeps_the_skipped_steps_of_the_cases_that_moved_only(
     ]
 
     async def release_of(conn: Any, version: int) -> Any:
-        return SimpleNamespace(deployment_id="d2", workflow={}, version=version)
+        return SimpleNamespace(
+            deployment_id="d2", workflow={"flows": []}, version=version, waits=False
+        )
 
     class Engine:
         async def definitions_in(self, deployment: str) -> list[dict[str, Any]]:
@@ -402,6 +407,7 @@ def test_a_site_that_moved_then_closed_before_the_pass_keeps_its_skipped_steps(
 ) -> None:
     """Running instances only come back while they run: one that moved and then ended is read
     from the history, by the definition it ended on."""
+    lock_free(monkeypatch)
     step = {"stage": "legal", "stage_name": "Legal", "task": "fire_noc", "name": "Fire NOC upload"}
     ids = [uuid.uuid4(), uuid.uuid4(), uuid.uuid4()]
     row = {
@@ -442,7 +448,9 @@ def test_a_site_that_moved_then_closed_before_the_pass_keeps_its_skipped_steps(
     ]
 
     async def release_of(conn: Any, version: int) -> Any:
-        return SimpleNamespace(deployment_id="d2", workflow={}, version=version)
+        return SimpleNamespace(
+            deployment_id="d2", workflow={"flows": []}, version=version, waits=False
+        )
 
     asked: list[str] = []
 
@@ -499,7 +507,8 @@ def test_publish_stores_the_choice_on_the_release(
     assert written == [{"m": choice, "v": result.version}]
     # issue 434: checked, a release change with the defaults replaces an open one
     opened = [(sql.split()[0], p) for sql, p in db.sql if "app.release_changes" in sql]
-    assert opened == ([("update", None), ("insert", {"v": result.version})] if choice else [])
+    new = {"v": result.version, "changed": "{}"}
+    assert opened == ([("update", None), ("insert", new)] if choice else [])
     db.sql.clear()
     asyncio.run(publish.publish(publishing["ctx"], Platform(), None))  # type: ignore[arg-type]
     assert [p for sql, p in db.sql if "set move_running" in sql] == [{"m": False, "v": 2}]
@@ -511,9 +520,11 @@ def test_the_publish_route_passes_the_box_and_no_body_means_false(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     seen: list[tuple[bool, str | None]] = []
+    answered: list[dict[str, Any]] = []
 
-    async def fake_publish(ctx: Any, platform: Any, by: Any, *choices: Any) -> Any:
+    async def fake_publish(ctx: Any, platform: Any, by: Any, *choices: Any, **answers: Any) -> Any:
         seen.append(choices)
+        answered.append(answers)
         return publish.PublishResult(2, "dep-2", True, "s", ())
 
     async def context(_row: Client) -> Any:
@@ -530,6 +541,11 @@ def test_the_publish_route_passes_the_box_and_no_body_means_false(
     assert seen == [(True, None), *[(False, None)] * 3, (False, "Railway is down")]
     blank = api.post(url, headers=owner, json={"without_sandbox": "  "})
     assert blank.status_code == 422 and len(seen) == 5
+    assert answered[0] == {"changed": None, "draft_sha256": None}
+    # issue 844: what the owner answered about the approvals running sites missed
+    answers = {"changed": {"approval:legal:check": "leave"}, "draft_sha256": "ab"}
+    assert api.post(url, headers=owner, json={"move_running": True, **answers}).status_code == 200
+    assert answered[-1] == answers
 
 
 async def no_missing(*_: Any) -> list[Any]:

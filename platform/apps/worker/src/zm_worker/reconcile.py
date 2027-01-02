@@ -31,6 +31,8 @@ from zm_api import (
     client_setup,
     junk,
     migration,
+    missing_approvals,
+    more_time,
     org_moves,
     release_change,
     tasks,
@@ -39,7 +41,7 @@ from zm_api import (
 )
 from zm_api.context import PlatformRegistry, Resolver
 from zm_api.registry import ready_clients
-from zm_worker import invites, notify, reminders, working_days
+from zm_worker import invites, notify, reminders, untaken, working_days
 
 log = logging.getLogger("zm_worker.reconcile")
 
@@ -84,10 +86,14 @@ async def reconcile_all(older_than: float = 120.0) -> dict[str, Counter[str]]:
                     out[row.slug] += await working_days.adjust(ctx)
                     # issue 522: holidays added or removed since those were set
                     out[row.slug] += await working_days.follow_holidays(ctx)
+                    # issue 720: and the steps with an agreed date, or a request for one
+                    out[row.slug] += await more_time.follow(ctx)
                     # due_soon events are emitted every pass; the reminder email only with mail
                     out[row.slug] += await reminders.send(ctx, mail)
                     # issue 256: a held task's holder's manager, when its escalation is due
                     out[row.slug] += await reminders.escalate_to_managers(ctx)
+                    # issue 712: a step given to several people that none of them has taken
+                    out[row.slug] += await untaken.announce(ctx)
                     # issue 503: an approval everyone is barred from goes to its fallback, before
                     # anyone is told of it
                     out[row.slug] += await barred.fall_back(ctx)
@@ -106,6 +112,8 @@ async def reconcile_all(older_than: float = 120.0) -> dict[str, Counter[str]]:
                         # issue 434: the open release change moves its sites here, one move per
                         # pass, once the running one is recorded
                         out[row.slug] += await release_change.carry_out(ctx)
+                    # issue 844: sites at a waiting point go on once nothing they need is missing
+                    out[row.slug] += await missing_approvals.sweep(ctx)
                 except Exception:
                     log.exception("reconcile failed", extra={"client": row.slug})
                     out[row.slug] = Counter(error=1)

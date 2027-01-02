@@ -469,6 +469,14 @@
           ],
           "default": null,
           "description": "What the approver fills in (issue 505), e.g. the date of the approval: asked for and saved\nonly with Approve. Mode `one` only: several people would write over each other's answers."
+        },
+        "needed_by": {
+          "default": [],
+          "description": "The later stages of the same flow that need this approval (issue 844), by key. When a new\nrelease adds the approval, a running site already past its step is asked for it and goes on; it\nwaits only before these stages, and at its end. None: it waits only at its end.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -2522,6 +2530,121 @@
       "title": "EventSet",
       "type": "object"
     },
+    "ExtendException": {
+      "additionalProperties": false,
+      "description": "Who decides for one stage's or one step's work instead; a step's own counts first.",
+      "properties": {
+        "stage": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "step": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "rungs": {
+          "items": {
+            "$ref": "#/$defs/ExtendRung"
+          },
+          "maxItems": 5,
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "rungs"
+      ],
+      "title": "ExtendException",
+      "type": "object"
+    },
+    "ExtendPolicy": {
+      "additionalProperties": false,
+      "description": "Who may give a step more time (issue 720), always with a reason. A request goes to the first\nwhose `max_days` covers it, all the extensions of that step together, and up from there when\nthey don't answer. Nobody gives time to a step they hold.",
+      "properties": {
+        "rungs": {
+          "items": {
+            "$ref": "#/$defs/ExtendRung"
+          },
+          "maxItems": 5,
+          "minItems": 1,
+          "type": "array"
+        },
+        "exceptions": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ExtendException"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "rungs"
+      ],
+      "title": "ExtendPolicy",
+      "type": "object"
+    },
+    "ExtendRung": {
+      "additionalProperties": false,
+      "description": "Who may give a step more time, and how much (issue 720).",
+      "properties": {
+        "who": {
+          "anyOf": [
+            {
+              "enum": [
+                "level_above",
+                "top_level",
+                "client_admins"
+              ],
+              "type": "string"
+            },
+            {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/LevelPerformer"
+                },
+                {
+                  "$ref": "#/$defs/RolePerformer"
+                }
+              ]
+            }
+          ],
+          "description": "`level_above`: a member of the stage's department above the step's level; `top_level`: at\nthe department's highest level; or a department level or a role that is named."
+        },
+        "max_days": {
+          "anyOf": [
+            {
+              "maximum": 365,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The most days a step gets in all with their word. Unset, on the last one only: no limit."
+        }
+      },
+      "required": [
+        "who"
+      ],
+      "title": "ExtendRung",
+      "type": "object"
+    },
     "FieldApprover": {
       "additionalProperties": false,
       "properties": {
@@ -3446,6 +3569,18 @@
           "default": null,
           "description": "Who may see, take, reassign and release this flow's steps besides the people they are for\n(#232, issue 501). Unset: `level_above`, and level 2 and above of the department see them."
         },
+        "extend_by": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ExtendPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Who may give an open step more time than its deadline, and up to how many days (issue 720).\nUnset: whoever `reassign` lets move the step, without a limit."
+        },
         "correct_by": {
           "anyOf": [
             {
@@ -4019,6 +4154,29 @@
             "keep_running"
           ],
           "type": "string"
+        },
+        "extend_by": {
+          "anyOf": [
+            {
+              "items": {
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/LevelPerformer"
+                  },
+                  {
+                    "$ref": "#/$defs/RolePerformer"
+                  }
+                ]
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Who may give a step more time while the case is held (issue 720): only they, however many\ndays. Unset, or nobody of them can (the only one holds the step): client admins."
         }
       },
       "required": [
@@ -6077,6 +6235,11 @@
         },
         "reason_required": {
           "default": true,
+          "type": "boolean"
+        },
+        "holder": {
+          "default": false,
+          "description": "Whoever holds a step may give it to others who could do it (issue 712), and nothing else.",
           "type": "boolean"
         },
         "exceptions": {

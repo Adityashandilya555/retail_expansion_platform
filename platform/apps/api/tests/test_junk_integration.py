@@ -8,6 +8,7 @@ looks for it and for the code in every table of the vault, the engine's too.
 
 import argparse
 import asyncio
+import contextvars
 import dataclasses
 import json
 import urllib.parse
@@ -536,7 +537,9 @@ def test_an_agreement_during_a_publish_that_changes_the_rule_waits_for_it(
 
         async def late(conn: Any) -> None:  # the publish has removed the values by now
             body = junk.AgreeIn(code=code)
-            agreeing.append(asyncio.create_task(junk.agree(ctx, world.users["vic"], code, body)))
+            agree = junk.agree(ctx, world.users["vic"], code, body)
+            # another person's request, so it holds none of the publish's connections
+            agreeing.append(asyncio.create_task(agree, context=contextvars.Context()))
             await until_it_waits(agreeing[0])
             await lapse(conn)
 

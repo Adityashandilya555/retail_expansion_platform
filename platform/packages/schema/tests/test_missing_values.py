@@ -5,8 +5,8 @@ from typing import Any
 import pytest
 
 from zm_schema import WorkflowV1, validate
-from zm_schema.at_once import shared_fields
 from zm_schema.missing import Placed, missing_values
+from zm_schema.overwrite import overwrites
 from zm_schema.semantics import roles_used
 
 Doc = dict[str, Any]
@@ -682,7 +682,8 @@ BRANCH = {"field": "size", "op": "gt", "value": 1}
 
 def clashes(doc: Doc) -> list[str]:
     assert validate(doc) == []
-    return [f"{e.path}: {e.message}" for e in shared_fields(WorkflowV1.model_validate(doc))]
+    found = overwrites(WorkflowV1.model_validate(doc))
+    return [f"{o.path}: {o.message}" for o in found if o.kind == "at_once"]
 
 
 A, B = step("a", "amount"), step("b", "amount")

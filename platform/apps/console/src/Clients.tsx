@@ -25,6 +25,7 @@ import { useNavigate, useParams, useSearchParams } from "react-router";
 import { Dock } from "./agent/Dock";
 import { Brand } from "./Brand";
 import { BuildChecks, type Place } from "./Checks";
+import { Overwritten } from "./Overwritten";
 import { ClientCards } from "./ClientCards";
 import { EngineHistory } from "./EngineHistory";
 import { StorageUse } from "./StorageUse";
@@ -700,6 +701,7 @@ export function ClientPage() {
             )}
 
             {c.status === "ready" && <BuildChecks clientId={id} />}
+            {c.status === "ready" && <Overwritten clientId={id} />}
 
             {/* an older release can have running sites to move (#66); on any, one can be repaired or closed (#526) */}
             {/* #362: before go-live they are in the Rehearsal tab, with the rehearsal log */}

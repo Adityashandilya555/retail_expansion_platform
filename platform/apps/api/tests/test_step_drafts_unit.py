@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from zm_api import reassign, step_drafts, tasks
+from zm_api import holders, reassign, step_drafts, tasks
 from zm_api.errors import Conflict, Forbidden, FormInvalid, NotFound, UnprocessableContent
 
 from .test_reassign_unit import finance
@@ -106,7 +106,11 @@ class Vault:
             return Result(
                 [
                     SimpleNamespace(
-                        id=uuid.uuid4(), field="bill", name="a.pdf", by_name=NAMES[self.uploads[k]]
+                        id=uuid.uuid4(),
+                        field="bill",
+                        name="a.pdf",
+                        uploaded_by=self.uploads[k],
+                        by_name=NAMES[self.uploads[k]],
                     )
                     for k in p["k"]
                 ]
@@ -267,7 +271,7 @@ def test_the_later_of_two_saves_is_refused_and_writes_nothing(world: World) -> N
     world.save(ASHA, 0, note="first")
     with pytest.raises(Conflict) as late:
         world.save(ASHA, 0, note="second")
-    assert late.value.code == step_drafts.CHANGED_CODE and "Reload" in str(late.value.detail)
+    assert late.value.code == step_drafts.CHANGED_CODE and "Sync" in str(late.value.detail)
     assert world.db.drafts["t1"]["values"] == {"note": "first"}
     # both first saves at the same moment: the insert that lost is the later one
     world.db.drafts.clear()
@@ -275,6 +279,26 @@ def test_the_later_of_two_saves_is_refused_and_writes_nothing(world: World) -> N
     with pytest.raises(Conflict) as raced:
         world.save(ASHA, 0, note="second")
     assert raced.value.code == step_drafts.CHANGED_CODE
+
+
+def test_the_same_save_sent_again_is_answered_and_writes_nothing(world: World) -> None:
+    """Its first reply was lost. Anything else over the older version is still refused."""
+    world.save(ASHA, 0, note="first")
+    before = dict(world.db.drafts["t1"])
+    assert world.save(ASHA, 0, note="first").version == 1
+    assert world.db.drafts["t1"] == before
+    for values in ({"note": "second"}, {"note": "first", "amount": 1}, {"amount": 1}):
+        with pytest.raises(Conflict):
+            world.save(ASHA, 0, **values)
+    world.save(ASHA, 1, amount=5)
+    with pytest.raises(Conflict):  # a later save came in between
+        world.save(ASHA, 0, note="first")
+    with pytest.raises(Conflict):  # the last save had more in it than this one
+        world.save(ASHA, 1, note="first")
+    assert world.save(ASHA, 1, amount=5).version == 2
+    world.holder = BINA
+    with pytest.raises(Conflict):  # the same answer, typed by someone else
+        world.save(BINA, 1, amount=5)
 
 
 def test_a_submit_of_an_older_form_is_refused(world: World) -> None:
@@ -345,6 +369,27 @@ def test_who_sees_a_draft_follows_the_setting(world: World) -> None:
     world.holder = None  # the group sees it before anyone takes the step
     group = world.seen(BINA)
     assert group is not None and group.visible and group.values == {"note": "n"}
+
+
+def test_a_draft_names_nobody_a_hidden_field_decides(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue 712: who saved it has the step. The answers and the times stay, and one's own name."""
+    world.visible_to("step_group")
+    world.save(ASHA, 0, note="n")
+    told = world.seen(BINA)
+    assert told is not None and told.fields is not None
+    assert told.saved_by_name and told.fields["note"].by == ASHA
+    monkeypatch.setattr(holders, "decided_by", lambda *_: True)
+    told = world.seen(BINA)
+    assert told is not None and told.fields is not None
+    assert (told.values, told.saved_by_name) == ({"note": "n"}, None) and told.saved_at
+    assert (told.fields["note"].by, told.fields["note"].by_name) == (None, None)
+    own = world.seen(ASHA)
+    assert own is not None and own.saved_by_name
+    world.visible_to("holder_and_supervisors")
+    lead = world.seen(SUP)  # whoever may reassign the step knows who has it
+    assert lead is not None and lead.saved_by_name == "Asha"
 
 
 def test_whoever_asked_a_colleague_still_sees_it(world: World) -> None:

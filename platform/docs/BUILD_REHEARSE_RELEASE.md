@@ -119,6 +119,7 @@ First rules (since #539 every rule, its phase and what it stops by default are i
 | every brief item is `answered`, `default` or `not_needed` | error before Publish |
 | the owner gave or accepted the size of every upload: a brief item names it in `refs` (`uploads.py`, #752) | stops Release to client; a live client isn't asked |
 | no upload is bigger than the client's Supabase plan takes (`storage_limits.py`, #752); at Publish the worker raises the project's limit when it is lower | error |
+| no step replaces another's answer unseen: open at once, items of a for-each, or after a rule went by it (`zm_schema/overwrite.py`, #644) | stops Release to client, and a live client's Publish, where nobody is asked and a rule reads it; else a warning |
 | every department that owns a stage has its department page and nav item (recipe `configure.md:160`) | warning |
 | a home page with a hero; every KPI shown by some tile | warning |
 | every flow has business statuses, and something sets them | warning |
@@ -156,9 +157,11 @@ the same behaviour with no prompt changes, since it is a tool. MCP `prompts` (`b
 ### A4. Proof is a record, not a claim
 
 Today "simulate each branch and each reject" (`configure.md:68-70`) is something the agent says it
-did. Instead, every `simulate_case` and `test_rule_table` run is recorded against the
-`draft_sha256` it ran on (client table `app.draft_checks`). Coverage then lists the paths no
-recorded run took on the current draft:
+did. Instead, every `simulate_case` and `test_rule_table` run is recorded against the process it
+ran on (client table `app.draft_checks`): `zm_schema.process.digest`, a fingerprint of the draft
+without what people only read (names, labels, help texts, icons, pages, KPIs, the brief; issue 735).
+So renaming a KPI keeps every proof, and changing an approval, a required field or a deadline undoes
+them. Coverage then lists the paths no recorded run took on the current process:
 
 - the normal path;
 - each decision branch;

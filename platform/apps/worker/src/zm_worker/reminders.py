@@ -24,16 +24,16 @@ import httpx
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import notifications, pauses
+from zm_api import deadlines, notifications, pauses
 from zm_api.context import ClientContext
 from zm_api.words import deadline_words
-from zm_schema.models import DEFAULT_TIMEZONE, Calendar, DueField, Escalation, Sla
+from zm_schema.models import DEFAULT_TIMEZONE, Calendar, Escalation, Sla
 from zm_schema.semantics import (
     LEVEL_GROUP,
     REGION_GROUP,
     ROLE_GROUP,
 )
-from zm_worker import invites, working_days
+from zm_worker import invites
 
 log = logging.getLogger("zm_worker.reminders")
 
@@ -57,11 +57,13 @@ _ACTIVE = "select u.id::text, u.email from app.users u {} and u.status = 'active
 
 
 async def recipients_for(ctx: ClientContext, target: Mapping[str, Any]) -> list[tuple[str, str]]:
-    """(user id, email) of the active people a target names: `{user: id}`, `{department, level}`
-    (that level's members, `app.memberships`), `{role: key}` (`app.role_holders`) or
-    `{client_admins: true}`. The one
-    resolution reminders (#219) and notifications (#231) share."""
-    if "user" in target:
+    """(user id, email) of the active people a target names: `{user: id}`, `{users: ids}`,
+    `{department, level}` (that level's members, `app.memberships`), `{role: key}`
+    (`app.role_holders`) or `{client_admins: true}`. The one resolution reminders (#219) and
+    notifications (#231) share."""
+    if "users" in target:  # issue 720: several by name, in one read
+        where, params = "where u.id::text = any(:a)", {"a": target["users"]}
+    elif "user" in target:
         where, params = "where u.id::text = :a", {"a": target["user"]}
     elif "department" in target:
         join = "join app.memberships m on m.user_id = u.id where m.department = :a"
@@ -173,7 +175,7 @@ def _did(sla: Sla, e: Escalation, task: dict[str, Any]) -> dict[str, Any]:
 
 async def missed(
     ctx: ClientContext,
-    cals: working_days.Calendars,
+    cals: deadlines.Calendars,
     conn: AsyncConnection,
     case_id: UUID,
     task: dict[str, Any],
@@ -195,7 +197,7 @@ async def missed(
     cals.stood[instance] = [p for p in stood if p.start < ended]
     late: list[int] = []
     for i, e in enumerate(sla.escalate):
-        at = working_days.moment(sla, e, opened, due, cal) if e.action == "notify" else None
+        at = deadlines.moment(sla, e, opened, due, cal) if e.action == "notify" else None
         if at is not None and e.from_ == "created":
             at = cals.later(at, opened, instance, sla.counts(e), cal)
         if at is not None and at <= ended:
@@ -262,7 +264,7 @@ async def send(
     # A task is reminded as its own release says (its process definition's deployment), not the
     # active one: a case on an older release keeps that release's SLA. A task with no release or
     # no reminders is left alone.
-    cals = working_days.Calendars(ctx)
+    cals = deadlines.Calendars(ctx)
 
     def _local(calendar: Calendar | None, due: datetime) -> str:
         """The due date in the client's timezone (issue 257), e.g. `15 Dec 2026 17:00 IST`."""
@@ -293,14 +295,14 @@ async def send(
         opened = _time(task["created"]) if task.get("created") else None
         cal = await cals.of(plan, instance)
         for r in sla.reminders:
-            opens = working_days.moment(sla, r, opened, due, cal)
+            opens = deadlines.moment(sla, r, opened, due, cal)
             if opens is not None and opened is not None and r.from_ == "created":
                 opens = cals.later(opens, opened, instance, sla.counts(r), cal)
             if opens is None or now < opens:
                 continue
             if due is not None and opens < due <= now:
                 continue  # meant for before the due date: too late to send
-            which = working_days.remind_key(sla, r)
+            which = deadlines.remind_key(sla, r)
             kind = f"remind:{which}"
             if due is None:
                 head, says = "Reminder", "is still open"
@@ -343,8 +345,7 @@ async def send(
                 out["remind_suppressed"] += 1
                 continue
             # the mail service drops a key it saw within a day: a moved date is another mail
-            moves = isinstance(sla.due, DueField)
-            mail_key = f"{task['id']}:{kind}:" + (f"{task.get('due')}:" if moves else "")
+            mail_key = f"{task['id']}:{kind}:{task.get('due')}:"
             left = [uid for uid, _ in who]
             try:
                 for _, to in who:
@@ -399,7 +400,7 @@ async def escalate_to_managers(ctx: ClientContext, now: datetime | None = None) 
     `escalated_to_manager`, `no_manager`, `escalate_failed`, `deadline_notified`."""
     now = now or datetime.now(UTC)
     out: Counter[str] = Counter()
-    cals = working_days.Calendars(ctx)
+    cals = deadlines.Calendars(ctx)
     await cals.read_pauses()
     found = await ctx.operaton.all_tasks({"active": "true"})
     await cals.read_cases(found)
@@ -419,7 +420,7 @@ async def escalate_to_managers(ctx: ClientContext, now: datetime | None = None) 
             if cals.is_paused(instance):
                 break
             cal = await cals.of(plan, instance)
-            at = working_days.moment(sla, e, opened, due, cal)
+            at = deadlines.moment(sla, e, opened, due, cal)
             if at is not None and e.from_ == "created":
                 at = cals.later(at, opened, instance, sla.counts(e), cal)
             if at is None or at > now:

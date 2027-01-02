@@ -33,8 +33,8 @@
    `cr_review.ship`): `shipped`, with the first release that carried them as
    `shipped_in_version`. A retried publish ships what the failed one didn't.
    The release records the owner's "Move running sites" choice (`move_running`, issue 333);
-   checked, it opens a release change with the defaults (issue 434, `release_change`), which the
-   worker carries out.
+   checked, it opens a release change (issue 434, `release_change`) with what the owner answered
+   about the approvals running sites missed (issue 844), which the worker carries out.
 6. Mirror the people the moves moved into Operaton and apply the planned task changes; either
    failing is a warning, not a failed publish (the reconciler finishes both), and publishing
    again finishes the task changes too. People still in a department or level the release lacks
@@ -47,13 +47,13 @@ the deploy is a 503, and publishing again completes it (the deploy is then a dup
 import json
 import logging
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import Request
-from pydantic import BaseModel, ConfigDict, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -63,6 +63,7 @@ from zm_api import (
     cr_review,
     decisions,
     drafts,
+    missing_approvals,
     org_moves,
     release_change,
     releases,
@@ -341,9 +342,13 @@ async def publish(
     move_running: bool = False,
     without_sandbox: str | None = None,
     pass_reason: str | None = None,
+    *,
+    changed: Mapping[str, release_change.Choice] | None = None,
+    draft_sha256: str | None = None,
 ) -> PublishResult:
-    """`pass_reason`: the command line's, which passes every check that stops a local stack's
-    first Publish; a person passes them one by one in the console (`zm_api.checks`)."""
+    """`changed` and `draft_sha256` as in `PublishIn`. `pass_reason`: the command line's, which
+    passes every check that stops a local stack's first Publish; a person passes them one by one in
+    the console (`zm_api.checks`)."""
     from zm_api import junk  # which imports this module
 
     slug = ctx.client.slug
@@ -361,6 +366,8 @@ async def publish(
             draft = await releases.get_draft(conn, lock=True)
             if draft is None:
                 raise Conflict("This client has no draft to publish yet")
+            if draft_sha256 and draft_sha256 != (await drafts.read(conn))[1]:
+                raise Conflict(drafts.STALE)
             if ctx.client.supabase_ref is not None:
                 client = await storage_limits.settled(platform, ctx.client, draft)
                 ctx = replace(ctx, client=client)
@@ -425,8 +432,8 @@ async def publish(
                 text("update app.releases set move_running = :m where version = :v"),
                 {"m": move_running, "v": row.version},
             )
-            if move_running:  # issue 434: a release change with the defaults, in place of one open
-                await release_change.open_on_publish(conn, row.version)
+            if move_running:  # issue 434: a release change, in place of one open
+                await release_change.open_on_publish(conn, row.version, changed or {}, published_by)
             # read on every publish, not only a new release: a retry after the control plane
             # failed still ships them (`ship` only touches approved requests)
             shipping = await cr_review.carried(conn)
@@ -540,6 +547,12 @@ class PublishIn(BaseModel):
     """Issue 531: why this one Publish may go on if the sandbox engine can't check the release,
     kept on the release (`ReleaseOut.engine_check_skipped`). Ignored when the check runs. Without
     it a live client's Publish is a 503 with code `no_engine_check`."""
+    changed: dict[release_change.Group, release_change.Choice] | None = Field(None, max_length=200)
+    """With `move_running`: what to do with the sites that missed an approval this release adds
+    (issue 844), by the `key` `GET …/publish/missing-approvals` gave it. One not named: `ask`, or
+    `keep` for sites that did the step before they were imported."""
+    draft_sha256: str | None = Field(None, max_length=64)
+    """The draft those answers were given for: 409 when it has changed since."""
 
 
 class PublishOut(BaseModel):
@@ -561,6 +574,58 @@ class PublishOut(BaseModel):
 routes = owner_router()
 
 
+class PublishAskOut(BaseModel):
+    """An approval the draft adds to a step that running sites have already done."""
+
+    model_config = ConfigDict(use_attribute_docstrings=True)
+
+    key: str
+    """What `PublishIn.changed` names it by."""
+    approval: str
+    """e.g. "Agreement check: Legal L3 approval"."""
+    step: str
+    sites: list[str]
+    """The codes of the running sites past the step."""
+    imported: bool
+    """They did it before they were imported."""
+    choice: release_change.Choice
+    """What Publish does when it is told nothing."""
+
+
+class PublishAsksOut(BaseModel):
+    draft_sha256: str
+    asks: list[PublishAskOut]
+
+
+@routes.get("/clients/{client_id}/publish/missing-approvals")
+async def publish_asks(client_id: UUID, ctx: drafts.OwnedClient) -> PublishAsksOut:
+    """What moving the running sites to the draft would ask of whom (issue 844), for the question
+    before Publish: `PublishIn.changed` takes the answers."""
+    from zm_api import preview  # which imports this module
+
+    async with ctx.db.connect() as conn:
+        draft, sha = await drafts.read(conn)
+        published = await releases.published_fields(conn)
+        active = await releases.active_release(conn)
+        version = await releases.next_version(conn)
+    new = preview.build(ctx.client.slug, draft, published, active, version)
+    found = await missing_approvals.on_publish(ctx, new)
+    return PublishAsksOut(
+        draft_sha256=sha,
+        asks=[
+            PublishAskOut(
+                key=p.key,
+                approval=missing_approvals.title(new.workflow, p.rule),
+                step=p.rule.item["name"],
+                sites=p.codes,
+                imported=p.imported,
+                choice="keep" if p.imported else "ask",
+            )
+            for p in found
+        ],
+    )
+
+
 @routes.post("/clients/{client_id}/publish")
 async def publish_client(
     client_id: UUID, owner: OwnerCtx, request: Request, body: PublishIn | None = None
@@ -574,6 +639,14 @@ async def publish_client(
         raise NotFound("No such client")
     ctx = await request.app.state.resolver.context(row)
     asked = body or PublishIn()
-    result = await publish(ctx, platform, owner.owner_id, asked.move_running, asked.without_sandbox)
+    result = await publish(
+        ctx,
+        platform,
+        owner.owner_id,
+        asked.move_running,
+        asked.without_sandbox,
+        changed=asked.changed,
+        draft_sha256=asked.draft_sha256,
+    )
     forget_overview(request)  # the dashboard shows the new release
     return PublishOut(**result.__dict__)

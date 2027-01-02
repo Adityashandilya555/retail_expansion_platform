@@ -13,6 +13,7 @@ import { Notice, notifyError, notifyInfo } from "@zm/ui";
 import { useEffect, useRef, useState } from "react";
 import { ENGINE, Reason, StepChecks, useChecks } from "./Checks";
 import { DroppedFlows } from "./DroppedFlows";
+import { AsksUnknown, MissedApprovals, type MissedChoice } from "./MissedApprovals";
 import { api, must } from "./session";
 import { CASES, cap, nounsOf, useCaseNouns, type CaseNouns } from "./nouns";
 
@@ -259,6 +260,15 @@ export function PublishDialog({
   });
   const nouns = nounsOf(overview.data, clientId);
   const [moveRunning, setMoveRunning] = useState(true);
+  // approvals the draft adds to steps running sites have done (issue 844): it asks the engine, so once per opening
+  const asks = useQuery({
+    queryKey: ["publish-asks", clientId],
+    queryFn: () => must(api.GET("/owner/clients/{client_id}/publish/missing-approvals", path)),
+    enabled: opened && next > 1 && moveRunning,
+    refetchOnWindowFocus: false,
+  });
+  const [choices, setChoices] = useState<Record<string, MissedChoice>>({});
+  const missed = moveRunning ? (asks.data?.asks ?? []) : [];
   const moved = moves.data ? moveLines(moves.data) : [];
   const stuck = moves.data?.problems ?? [];
   const [busy, setBusy] = useState(false);
@@ -279,7 +289,7 @@ export function PublishDialog({
   // a check that failed doesn't block: publishing checks the draft again; a cached one waits for its
   // refetch, so the summary on screen is the one that gets published
   const blocked =
-    problems.isFetching || diff.isFetching || decisions.isFetching || clashes.isFetching || moves.isFetching || dropped.isFetching || checks.isFetching || found.some((c) => c.stops && c.passable) || (problems.data?.length ?? 0) > 0 || stuck.length > 0 || (dropped.data?.flows.length ?? 0) > 0;
+    asks.isFetching || problems.isFetching || diff.isFetching || decisions.isFetching || clashes.isFetching || moves.isFetching || dropped.isFetching || checks.isFetching || found.some((c) => c.stops && c.passable) || (problems.data?.length ?? 0) > 0 || stuck.length > 0 || (dropped.data?.flows.length ?? 0) > 0;
   // a type change waiting for the owner is asked for above, not listed again as a problem
   const asked = new Set((decisions.data ?? []).filter((d) => d.kind === "type").map((d) => `fields.${d.field}.type`));
   for (const c of clashes.data ?? []) asked.add(`unique.${c.rule}`);
@@ -287,6 +297,7 @@ export function PublishDialog({
 
   function close() {
     setMoveRunning(true);
+    setChoices({});
     setFailed(null);
     setEngine([]);
     setUnchecked(false);
@@ -302,17 +313,20 @@ export function PublishDialog({
     setEngine([]);
     try {
       const why = askEngine && reason.trim();
-      const body = { move_running: live > 0 && moveRunning, ...(why ? { without_sandbox: why } : {}) };
+      // the answers hold for the draft they were asked about: the API refuses them for another one
+      const answers = missed.length > 0 ? { changed: Object.fromEntries(missed.map((a) => [a.key, choices[a.key] ?? a.choice])), draft_sha256: asks.data?.draft_sha256 } : {};
+      const body = { move_running: live > 0 && moveRunning, ...answers, ...(why ? { without_sandbox: why } : {}) };
       const { data: done, error } = await api.POST("/owner/clients/{client_id}/publish", { ...path, body });
       if (done === undefined) {
         setEngine(error?.engine ?? []);
         setUnchecked(error?.code === "no_engine_check");
         // the draft changed since the dialog looked (an agent's edit): show what stops it now
         if (error?.code === "checks") await queries.invalidateQueries({ queryKey: ["checks", clientId] });
+        if (missed.length > 0) void queries.invalidateQueries({ queryKey: ["publish-asks", clientId] });
         throw new Error(error?.detail ?? "Request failed");
       }
       await Promise.all(
-        ["client", "diff", "draft", "decisions", "unique-clashes", "dropped-flows", "migration", "moves", "org-moves", "checks"].map((key) => queries.invalidateQueries({ queryKey: [key, clientId] })),
+        ["client", "diff", "draft", "decisions", "unique-clashes", "dropped-flows", "migration", "moves", "org-moves", "checks", "publish-asks"].map((key) => queries.invalidateQueries({ queryKey: [key, clientId] })),
       );
       const people = done.moved?.people ? ` ${count(done.moved.people, "person", "people")} moved with the org changes.` : "";
       if (done.created) notifyInfo("Published", `Release v${done.version} is live.${people}`);
@@ -360,6 +374,8 @@ export function PublishDialog({
             onChange={(e) => setMoveRunning(e.currentTarget.checked)}
           />
         ) : null}
+        <MissedApprovals asks={missed} chosen={choices} choose={(key, c) => setChoices((was) => ({ ...was, [key]: c }))} nouns={nouns} />
+        {asks.isError && moveRunning && problems.data?.length === 0 && <AsksUnknown nouns={nouns} />}
         <Text size="sm">
           {`New ${nouns.many} start on v${next}.`}{" "}
           {live > 0 && !moveRunning

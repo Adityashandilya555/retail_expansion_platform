@@ -16,7 +16,7 @@ import jwt
 import pytest
 from fastapi.testclient import TestClient
 
-from zm_api import auth, drafts, preview, preview_mock, publish, scope, tasks, ui
+from zm_api import auth, drafts, holders, preview, preview_mock, publish, scope, tasks, ui
 from zm_api.context import PREVIEW_ROUTES, Preview, Resolver
 from zm_api.errors import Forbidden, NotFound
 from zm_api.main import create_app
@@ -875,6 +875,27 @@ def test_a_region_persona_has_the_approvals_of_its_region_only() -> None:
         )
     no_region = _view("qsr", release, Preview.of("legal", 2, ""))
     assert not {t.id for _, t in _open(no_region, step)} & _mine(no_region)
+
+
+def test_the_preview_names_a_hidden_holder_to_whoever_may_reassign_the_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """As live (issue 712): a field the persona can't see decides every step."""
+    monkeypatch.setattr(holders, "is_secret", lambda *_: True)
+    monkeypatch.setattr(holders, "offer_is_secret", lambda *_: True)
+    doc = qsr_extended()
+    for flow in doc["flows"]:
+        flow["reassign"] = {"by": [{"department": "legal", "level": 2}]}
+    release = preview.build("qsr", doc)
+
+    def states(level: int) -> set[str]:
+        view = _view("qsr", release, Preview.of("legal", level, ""))
+        flow = doc["flows"][0]
+        cases = [c for c in view.data.cases if c.flow == flow["key"]]
+        return {h.state for c in cases for h in preview._holders(view, flow, c, set())}
+
+    assert states(1) == {"hidden"}
+    assert "taken" in states(2)
 
 
 def test_a_step_someone_else_holds_opens_for_its_own_group_and_is_in_no_list() -> None:

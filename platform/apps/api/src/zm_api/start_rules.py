@@ -15,7 +15,7 @@ from uuid import UUID
 from pydantic import BaseModel, TypeAdapter
 from sqlalchemy import text
 
-from zm_api import cases, tasks
+from zm_api import cases, handovers, tasks
 from zm_api.context import ClientContext
 from zm_api.errors import Conflict, Forbidden, NotFound
 from zm_compiler import process_key, start_message
@@ -262,7 +262,7 @@ async def start(ctx: ClientContext, user_id: UUID, code: str, key: str) -> Offer
         await conn.execute(
             text("select pg_advisory_xact_lock(hashtext(:k))"), {"k": f"{code}:{key}"}
         )
-        state = await case_state(ctx, workflow, case)
+        state = await case_state(handovers.reading(ctx, conn), workflow, case)
         where = _why_not(rule, workflow, flow, state)
         if not isinstance(where, tuple):
             raise Conflict(where)

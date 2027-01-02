@@ -289,6 +289,9 @@ test("issue 367 review: a move's settled decisions read as kept, or as the stage
             // Greptile on PR 381: not yet reopened, or refused, isn't read as reopened
             { ...settled, at: "2026-12-18T09:00:00Z", label: "v5", action: "reopen" },
             { ...settled, at: "2026-12-19T09:00:00Z", label: "v6", action: "reopen", reason: "Not reopened: no such case" },
+            { ...settled, at: "2026-12-20T09:00:00Z", label: "v7", action: "ask" }, // issue 844, and what came of it
+            { kind: "details", by: "u-1", by_name: "Asha", label: "Check: Legal L3 approval", at: "2026-12-21T09:00:00Z", action: "refused", reason: "Rent is wrong" },
+            { kind: "details", by: "u-2", by_name: "Dev", label: "Check: Legal L3 approval", at: "2026-12-22T09:00:00Z", action: "waived", reason: "Checked on paper" },
           ],
         }),
     },
@@ -298,6 +301,9 @@ test("issue 367 review: a move's settled decisions read as kept, or as the stage
     "Moved to v4: Legal reopened for its changed decisions",
     "Moved to v5: reopening Legal asked for its changed decisions",
     "Moved to v6: reopening Legal asked for its changed decisions (Not reopened: no such case)",
+    "Moved to v7: the approvals it was done without are asked for",
+    "Check: Legal L3 approval refused by Asha: Rent is wrong",
+    "Check: Legal L3 approval waived by Dev: Checked on paper",
   ]);
 });
 

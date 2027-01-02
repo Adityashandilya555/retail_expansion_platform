@@ -184,6 +184,14 @@ QUESTIONS: tuple[Question, ...] = (
         "Only the person who has it sees it is late.",
     ),
     Question(
+        "deadlines_more_time",
+        "deadlines",
+        "When someone needs more time for a step, who may give it, and up to how many days? Who"
+        " decides beyond that, and who while a case is on hold?",
+        "Whoever may reassign the step gives it, with a reason and no limit; client admins while a"
+        " case is on hold.",
+    ),
+    Question(
         "deadlines_told",
         "deadlines",
         "Who else is told of what happens to a case?",

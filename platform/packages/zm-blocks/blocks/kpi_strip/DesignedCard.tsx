@@ -20,7 +20,7 @@ export default function DesignedCard({ metric: m, noun, card, tone = "plain", ac
       data={value === undefined ? undefined : { value, of, series, groups }}
       label={m.label}
       // the template's own words are about its sample ("Being worked on right now"): these are about the figure
-      caption={m.note ? m.note : of ? `Of ${of}${m.plus ? "+" : ""} ${m.tile.kind === "done" ? "" : "open "}${noun}` : top ? `Most: ${top.label}` : ""}
+      caption={m.note ? m.note : of ? `Of ${of}${m.plus ? "+" : ""} ${m.tile.kind === "done" ? "" : "open "}${of === 1 && !m.plus ? (m.flow?.case_label.toLowerCase() ?? noun) : noun}` : top ? `Most: ${top.label}` : ""}
       period={[m.wide, m.plus && "At least"].filter(Boolean).join(", ")}
       unit={(value != null && wordOf(value, m.unit, m.fieldUnit)) || ""}
       format={written(value ?? 0, m.unit)}

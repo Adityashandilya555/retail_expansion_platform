@@ -243,3 +243,19 @@ def test_an_unconfirmed_upload_size_holds_up_going_live_and_nothing_else(
     found = decide([gap], Kept(), stage)
     assert [c.stops for c in found] == stops
     assert not any(c.stop("publish") for c in found)
+
+
+@pytest.mark.parametrize(
+    ("advice", "stage", "stops"),
+    [(False, "rehearsal", "release"), (False, "live", "publish"), (True, "rehearsal", None),
+     (True, "live", None)],
+)  # fmt: skip
+def test_only_a_silent_overwrite_holds_up_going_live(
+    advice: bool, stage: str, stops: str | None
+) -> None:
+    """Issue 644: the check has both, those nobody is asked about and those that only advise."""
+    gap = Gap("value_overwrite", "warning", "flows[0]", "m", "add_field", advice=advice)
+    [found] = decide([gap], Kept(), stage)
+    assert found.stops == stops
+    [set_to_stop] = decide([gap], Kept({"value_overwrite": "stop"}), stage)
+    assert set_to_stop.stops == stops
