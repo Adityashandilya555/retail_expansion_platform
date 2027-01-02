@@ -1,11 +1,9 @@
 """Shared unit-test fixtures: two fake registry rows (pilot-local, qsr-local) and their tokens."""
 
-import sys
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
-from contextvars import ContextVar
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
@@ -13,9 +11,8 @@ from typing import Any
 import jwt
 import pytest
 from cryptography.fernet import Fernet
-from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import handovers, reassign, secrets, uniques
+from zm_api import handovers, nesting, reassign, secrets, uniques
 from zm_api.registry import Client
 
 JWT_SECRET = "test-jwt-secret-0123456789abcdef0123456789abcdef"
@@ -45,70 +42,16 @@ def lock_free(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(handovers, "on", lambda ctx, held: ctx)
 
 
-# A request that waits for a second connection while it holds one can stop the whole client: five of
-# them hold the vault's pool and wait for each other (#749). These places still do, each for a lock
-# or a write that has to outlive what runs within it. By the function that holds the connection:
-# which functions may take another meanwhile (None: whatever it runs), and why.
-NESTED_ON_PURPOSE: dict[str, tuple[set[str] | None, str]] = {
-    "agent/loop._claimed": (None, "one turn of a conversation at a time; what it says is kept"),
-    "org_moves.finish": (
-        {"org_moves._finish"},
-        "one finisher at a time; each step moved is recorded on its own",
-    ),
-    "migration.start": (None, "one move at a time; the move before it is settled on its own"),
-    "repair.repair": (
-        {"repair._reopen"},
-        "the case's lock is held; the new process is linked in a transaction of its own, on a"
-        " connection taken before the engine restarts the case",
-    ),
-    "rehearsal._casting": (None, "one cast is made at a time, by an owner"),
-    "tasks.reconcile": ({"reassign.moving"}, "the worker's pass, one task after another"),
-}
-
-_held: ContextVar[tuple[tuple[AsyncConnection, str], ...]] = ContextVar("held", default=())
-"""The connections the running request took, and where. A task it starts inherits them; two tasks
-side by side don't count against each other."""
-
-
-def _place() -> str:
-    """Where the app is: `module.function:line`, innermost first; empty for a test's own code."""
-    out: list[str] = []
-    frame = sys._getframe(2)
-    while frame is not None:
-        code = frame.f_code
-        if "/zm_api/" in code.co_filename:
-            module = code.co_filename.rsplit("/zm_api/", 1)[1].removesuffix(".py")
-            out.append(f"{module}.{code.co_name}:{frame.f_lineno}")
-        frame = frame.f_back
-    return " < ".join(out[:4])
-
-
-def _function(place: str) -> str:
-    return place.split(":", 1)[0]
-
-
 @pytest.fixture(scope="session")
 def _nested() -> Iterator[list[str]]:
-    """Each connection the app took while it held another of the same pool."""
-    found: list[str] = []
-    start = AsyncConnection.start
-
-    async def counted(self: AsyncConnection, is_ctxmanager: bool = False) -> AsyncConnection:
-        place = _place()
-        held = [(c, p) for c, p in _held.get() if c.sync_connection is not None and not c.closed]
-        for conn, holder in held:
-            if not holder or not place or conn.engine.pool is not self.engine.pool:
-                continue
-            allowed, _ = NESTED_ON_PURPOSE.get(_function(holder), (set(), ""))
-            if allowed is not None and _function(place) not in allowed:
-                found.append(f"{place}\n    while holding the one from {holder}")
-        await start(self, is_ctxmanager)
-        _held.set((*held, (self, place)))
-        return self
-
-    AsyncConnection.start = counted  # type: ignore[method-assign]
-    yield found
-    AsyncConnection.start = start  # type: ignore[method-assign]
+    """Each connection the app took while it held another of the same pool (`zm_api.nesting`)."""
+    places: list[str] = []
+    found = nesting.found
+    nesting.found = lambda place, holder: places.append(
+        f"{place}\n    while holding the one from {holder}"
+    )
+    yield places
+    nesting.found = found
 
 
 @pytest.fixture(autouse=True)

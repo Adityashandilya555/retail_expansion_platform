@@ -17,6 +17,8 @@ from typing import Any
 from sqlalchemy import URL, make_url
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
+from zm_api import nesting
+
 CA_FILE = Path(__file__).parent / "certs" / "supabase-prod-ca.pem"
 _TLS = ("ssl", "sslmode", "sslrootcert")
 """An address' own TLS settings, which these replace."""
@@ -47,9 +49,11 @@ def asyncpg_args(url: URL) -> tuple[URL, dict[str, Any]]:
 
 
 def engine(url: URL | str, **options: Any) -> AsyncEngine:
-    """`create_async_engine`, verified. Every engine of the API is made here."""
+    """`create_async_engine`, verified and watched (`nesting`). Every engine of the API is made
+    here."""
     plain, args = asyncpg_args(make_url(url))
-    return create_async_engine(plain, connect_args=args, **options)
+    made = create_async_engine(plain, connect_args=args, **options)
+    return nesting.WatchedEngine(made.sync_engine)
 
 
 def libpq_url(url: URL) -> URL:

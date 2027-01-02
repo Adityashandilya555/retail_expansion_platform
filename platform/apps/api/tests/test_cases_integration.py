@@ -28,9 +28,8 @@ from alembic import command
 from alembic.config import Config
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
-from sqlalchemy.ext.asyncio import create_async_engine
 
-from zm_api import attention, cases, repair, tasks
+from zm_api import attention, cases, db_tls, repair, tasks
 from zm_api.context import POOL_WAIT, PlatformRegistry, Resolver
 from zm_api.errors import NotFound
 from zm_api.main import create_app
@@ -1137,7 +1136,7 @@ def test_a_second_connection_while_holding_one_is_found(nested: list[str]) -> No
     exec(app, code)
 
     async def go(name: str) -> None:
-        engine = create_async_engine(PLATFORM_URL, pool_size=2)
+        engine = db_tls.engine(PLATFORM_URL, pool_size=2)
         await code[name](engine)
         await engine.dispose()
 
