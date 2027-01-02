@@ -57,8 +57,16 @@ from zm_api.errors import (
     UnprocessableContent,
 )
 from zm_api.releases import ReleaseRow
-from zm_compiler.compile import GATE_TURN, UNDOABLE, cleanup_marks, milestone_flag, step_ref
+from zm_compiler.compile import (
+    GATE_TURN,
+    UNDOABLE,
+    cleanup_marks,
+    milestone_flag,
+    pass_var,
+    step_ref,
+)
 from zm_schema import picks
+from zm_schema.approvals import points
 from zm_schema.conditions import rows_vars
 from zm_schema.missing import Placed
 from zm_schema.models import WorkflowV1, after_keys, after_step, after_triggers, gated
@@ -341,6 +349,13 @@ def done_marks(workflow: Mapping[str, Any], flow_key: str, done: Collection[str]
         if after_step(e) and e["stage"] in done:
             out[milestone_flag(step_ref(e, workflow.get("schema_version")))] = "true"
     return out
+
+
+def passes(workflow: Mapping[str, Any], flow_key: str, definition_id: str) -> dict[str, str]:
+    """A case started past the flow's start event passes its waiting points as one that starts there
+    does (issue 844): nothing was asked before it came in that this release doesn't know of."""
+    flow = next(f for f in workflow["flows"] if f["key"] == flow_key)
+    return {pass_var(p): definition_id for p in points(workflow, flow)}
 
 
 def case_fields(workflow: Mapping[str, Any], required: Iterable[str] = ()) -> list[ImportField]:
@@ -1253,6 +1268,7 @@ async def start_imported(
         definition = await ctx.operaton.definition_in(
             release.deployment_id, release.process_keys[flow_key]
         )
+        engine_values |= passes(release.workflow, flow_key, definition["id"])
         instance = await ctx.operaton.start(
             definition["id"], business_key=code, values=engine_values, before=p.before
         )
@@ -1444,7 +1460,14 @@ async def run_batch(ctx: ClientContext, uid: UUID, batch: Batch) -> ProgressOut:
     )
 
 
-WORK = ("submissions", "comments", "value_corrections", "files", "task_reassignments")
+WORK = (
+    "submissions",
+    "comments",
+    "value_corrections",
+    "files",
+    "task_reassignments",
+    "deadline_extensions",
+)
 """Tables whose rows on a case mean someone worked on it: undo refuses then (deleting the case
 would delete them too)."""
 

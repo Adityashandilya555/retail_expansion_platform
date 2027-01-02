@@ -9,5 +9,6 @@ export { Holidays } from "./Holidays";
 export { Import } from "./Import";
 export { Limits } from "./Limits";
 export { Lists } from "./Lists";
+export { MyAttention } from "./MyAttention"; // for everyone (issue 720)
 export { People } from "./People";
 export { Workflow } from "./Workflow";

@@ -38,6 +38,7 @@ from zm_api import (
     cases,
     endings,
     hooks,
+    more_time,
     releases,
     start_rules,
     tasks,
@@ -423,10 +424,13 @@ async def _moves(
     assert (archived := case.archived_at) is not None
     workflow = (await tasks._workflows(conn, [case.release_version]))[case.release_version]
     real = dated(workflow)
+    extended = await more_time.owned(more_time.within(ctx, conn), conn, case.id)
     jobs: dict[str, datetime] = {}
     anew: list[str] = []
     fixed: dict[str, datetime] = {}
     for j in await _timers(ctx, case.code):
+        if j["id"] in extended:  # issue 720: `_wake` sets those
+            continue
         timer = await _definition(ctx, j)
         if str(timer.get("jobConfiguration") or "").startswith("DATE: "):
             # a wait until a date, or a deadline counted from one; as written down, in case an
@@ -448,6 +452,7 @@ async def _moves(
         t["id"]: due
         for t in await _tasks(ctx, case.code)
         if t["taskDefinitionKey"] not in real
+        and t["id"] not in extended
         and (due := moved(state["tasks"].get(t["id"]), t.get("due"), t["created"], archived, now))
     }
     return jobs, dues, anew, fixed
@@ -477,15 +482,24 @@ async def _wake(
         await _set_job(ctx, job, due)
     for job in anew:
         await engine.recalculate_due(job)
+    here = more_time.within(ctx, conn)
+    await more_time.settle(here, case)
     if held and not dues:
         return
+    if held:  # issue 720: those of an agreed date too
+        extended = await more_time.owned(here, conn, case.id)
+        for j in await _timers(ctx, case.code):
+            if j["id"] in extended and time_of(j["dueDate"]) < now + PARKED:
+                await _set_job(ctx, j["id"], now + PARKED)
     await case_controls.activate_case(engine, main, instances)
     for task, due in dues.items():
         await engine.set_task_due(task, due)
+    await more_time.settle(here, case, timers=not held)  # a suspended task took no due date
     if held:
         await case_controls.suspend_case(engine, case.code, main, await _running(ctx, case.code))
         for job, due in jobs.items():
             await _set_job(ctx, job, due)
+        await more_time.settle(here, case)
 
 
 async def _write_down(ctx: ClientContext, code: str) -> None:

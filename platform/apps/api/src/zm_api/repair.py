@@ -67,6 +67,8 @@ from zm_compiler import process_key
 from zm_compiler.compile import (
     UNDOABLE,
     cleanup_marks,
+    hold_node,
+    hold_rule_node,
     kept_flag,
     side_flag,
     side_node,
@@ -76,6 +78,7 @@ from zm_compiler.compile import (
     unruled_node,
 )
 from zm_schema import flat_stages
+from zm_schema.approvals import END, needed_by
 from zm_schema.blocks import tasks_in, waiting_steps
 from zm_schema.models import after_keys, gated
 
@@ -221,6 +224,18 @@ def _running(node: Mapping[str, Any]) -> list[tuple[str, str]]:
     return out
 
 
+def _held(tree: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """(instance id, stage) of the points the case waits at for an approval it missed (issue 844):
+    directly before a stage, or before its end (`END`)."""
+    nodes = ("holdrule_", "hold_")
+    return [
+        (str(a["id"]), str(a["activityId"]).removeprefix(n))
+        for a in tree.get("childActivityInstances", [])
+        for n in nodes
+        if str(a.get("activityId")).startswith(n)
+    ]
+
+
 def _waiting(node: Mapping[str, Any]) -> set[str]:
     """The ids of the tree's transition instances: they're cancelled by `transitionInstanceId`."""
     out = {str(t.get("id")) for t in node.get("childTransitionInstances", [])}
@@ -239,8 +254,14 @@ def _before(stages: list[Mapping[str, Any]], key: str) -> set[str]:
     return {s["key"] for s in stages if key in cases._after(stages, s["key"])}
 
 
-def _start(stage: str) -> Json:
-    return {"type": "startBeforeActivity", "activityId": f"call_{stage}"}
+def _call(stages: list[Mapping[str, Any]], stage: str) -> str:
+    """The activity a stage starts at: its call, or the point before it where a case waits for an
+    approval the stage needs (issue 844), which lets it pass at once when it lacks none."""
+    return hold_node(stage) if stage in needed_by(stages) else f"call_{stage}"
+
+
+def _start(stages: list[Mapping[str, Any]], stage: str) -> Json:
+    return {"type": "startBeforeActivity", "activityId": _call(stages, stage)}
 
 
 def _undoables(stages: list[Mapping[str, Any]]) -> list[Json]:
@@ -271,8 +292,10 @@ def _onward(stages: list[Mapping[str, Any]], early: set[str], keys: set[str]) ->
 
 
 def _gate_nodes(stage: str) -> set[str]:
-    """Where a stage that hasn't started can wait: at its gate, or past it for its `run_if`."""
-    return {f"after_{stage}", f"early_{stage}", unruled_node(stage)}
+    """Where a stage that hasn't started can wait: at its gate, or past it for its `run_if`, or for
+    an approval it needs (issue 844)."""
+    waits = {hold_node(stage), hold_rule_node(stage)}
+    return {f"after_{stage}", f"early_{stage}", unruled_node(stage)} | waits
 
 
 def _joins(
@@ -303,9 +326,8 @@ def _joins(
             continue
         have, stay = there.get(f"join_{k}", []), before - coming
         out += [_cancel(i, set()) for i in have[: max(0, len(have) - len(stay))]]
-        if k != "end":
-            missing = len(stay & done) - len(have)
-            out += [{"type": "startBeforeActivity", "activityId": f"join_{k}"}] * missing
+        missing = len(stay & done) - len(have)
+        out += [{"type": "startBeforeActivity", "activityId": f"join_{k}"}] * missing
     return out
 
 
@@ -314,7 +336,8 @@ def _entry(stages: list[Mapping[str, Any]], early: set[str], key: str) -> str:
     early (#394) waits at a gate of its own from the case's start; any other at its call."""
     if key in early:
         return f"early_{key}"
-    return f"after_{key}" if gated(next(s for s in stages if s["key"] == key)) else f"call_{key}"
+    gate = gated(next(s for s in stages if s["key"] == key))
+    return f"after_{key}" if gate else _call(stages, key)
 
 
 def _apart(stages: list[Mapping[str, Any]], early: set[str], stage: str) -> set[str]:
@@ -426,7 +449,10 @@ def _again(
     cut = [r for r in running if r[1] in keys]
     waiting = _waiting(tree)
     nodes = {
-        unruled_node(e.stage): e.stage for e in redo.effects if e.how == "waits" and not e.tasks
+        node(e.stage): e.stage
+        for e in redo.effects
+        if e.how == "waits" and not e.tasks
+        for node in (unruled_node, hold_node, hold_rule_node)
     }
     past = [
         (str(a["id"]), nodes[a["activityId"]])
@@ -484,6 +510,7 @@ def _by_stage(workflow: Mapping[str, Any], open_tasks: list[Json]) -> dict[str, 
 def _cancelled(
     cut: list[tuple[str, str]], by_stage: Mapping[str, list[Json]]
 ) -> tuple[list[dict[str, Any]], list[CancelOut]]:
+    cut = [(i, k) for i, k in cut if k != END]
     return [
         {"activity_instance_id": i, "stage": k, "task_ids": [t["id"] for t in by_stage.get(k, [])]}
         for i, k in cut
@@ -568,10 +595,13 @@ async def plan(
     if status != "open":
         raise Conflict("Only an open case can be moved or have a stage skipped")
     tree = await ctx.operaton.activity_instances(case.process_instance_id)
-    running, waiting = _running(tree), _waiting(tree)
+    # a stage that waits for an approval (issue 844) is next, though none of its work has started
+    held, waiting = _held(tree), _waiting(tree)
+    running = [*_running(tree), *held]
+    unstarted = {k for _, k in held}
     on = {k for _, k in running}
     open_tasks = await ctx.operaton.all_tasks({"processInstanceBusinessKey": case.code})
-    if action == "move" and stage in on and restart_running:
+    if action == "move" and stage in on - unstarted and restart_running:
         return await _plan_restart(ctx, case, stage, branches, tree, open_tasks, workflow, flow)
     by_stage = _by_stage(workflow, open_tasks)
     notes: list[str] = []
@@ -596,7 +626,7 @@ async def plan(
     else:
         if not running:
             raise Conflict("No stage is running")
-        if branches is not None and (unknown := set(branches) - on):
+        if branches is not None and (unknown := set(branches) - on | set(branches) & {END}):
             raise UnprocessableContent(
                 "Some of those stages aren't running",
                 errors=[
@@ -610,18 +640,23 @@ async def plan(
         # default it keeps running, and cancelled by name it starts again at its entry (#410)
         early = _early(flow)
         apart = _apart(stages, early, stage)
-        cut = [r for r in running if (r[1] not in apart if branches is None else r[1] in branches)]
+        cut = [
+            r
+            for r in running
+            # one that waits for its end has nothing else left
+            if r[1] == END or (r[1] not in apart if branches is None else r[1] in branches)
+        ]
         if stage in on and stage not in {k for _, k in cut}:
             raise Conflict("That stage is running and isn't among the ones to cancel")
         again = [k for k in dict.fromkeys(k for _, k in cut) if k in apart]
         starts = [stage, *again]
         done, left = await _done(ctx, case), on - {k for _, k in cut}
         started = sorted(_onward(stages, early, set(starts)) - left)
-        redo = await _redo(ctx, case, workflow, {}, set(started), left, done - left)
+        redo = await _redo(ctx, case, workflow, {}, set(started), left - unstarted, done - left)
         more, restarts = _again(redo, stages, early, running, tree)
         cut, left = [*cut, *more], left - {k for _, k in more}
         instructions = [  # start first: above
-            _start(stage),
+            _start(stages, stage),
             *[
                 {"type": "startBeforeActivity", "activityId": _entry(stages, early, k)}
                 for k in again
@@ -634,6 +669,7 @@ async def plan(
                 _cancel(str(a["id"]), waiting)
                 for a in tree.get("childActivityInstances", [])
                 if a.get("activityId") in _gate_nodes(stage)
+                and str(a["id"]) not in {i for i, _ in cut}
             ],
         ]
         # a skip continues through the join itself, as the stage finishing does
@@ -688,6 +724,14 @@ async def _plan_step(
     async with ctx.db.connect() as conn:
         if await hooks._held(conn, case.id):
             raise Conflict("The case is on hold: resume it before you reopen a step")
+        asked_apart = await conn.execute(
+            text(
+                "select task, not bool_or(closed_at is null) as has from app.missing_approvals"
+                " where case_id = :c and status <> 'not_needed' group by task"
+            ),
+            {"c": case.id},
+        )
+        apart = {r.task: r.has for r in asked_apart.all()}
     key = found.get("via") or stage
     tree = await ctx.operaton.activity_instances(case.process_instance_id)
     running = _running(tree)
@@ -709,7 +753,7 @@ async def _plan_step(
     open_tasks = await ctx.operaton.all_tasks({"processInstanceBusinessKey": case.code})
     here = [t for t in open_tasks if t["processInstanceId"] == mine[0]]
     live = {tasks.step_id(t["taskDefinitionKey"]) for t in here}
-    stands = rework.kept(every, ran, live, await ctx.operaton.values(mine[0]))
+    stands = rework.kept(every, ran, live, await ctx.operaton.values(mine[0]), apart)
     keeps = [t["id"] for t in every if (t.get("approval") or {}).get("if_reopened") == "keep"]
     if keeps:
         plan.instructions[0]["variables"] = variables(
@@ -808,11 +852,11 @@ async def _plan_restart(
     waiting = _waiting({"childTransitionInstances": tree.get("childTransitionInstances", [])})
     now = [*tree.get("childActivityInstances", []), *tree.get("childTransitionInstances", [])]
     by_stage = _by_stage(workflow, open_tasks)
-    running = _running(main)
+    running, held = _running(main), {k for _, k in _held(main)}
     others = {k for _, k in running} - {stage}
     stages = _entries(workflow, case.flow)
     done = await _done(ctx, case) if any(map(gated, stages)) else set[str]()
-    redo = await _redo(ctx, case, workflow, {}, {stage}, others, done - others)
+    redo = await _redo(ctx, case, workflow, {}, {stage}, others, done - others - held)
     cut, restarts = _again(redo, stages, _early(flow), running, main)
     cancelled, cancels = _cancelled(cut, by_stage)
     notes = ["The other running stages keep running"] if others - {k for _, k in cut} else []
@@ -870,10 +914,15 @@ async def _plan_reopen(
     found = await ctx.operaton.history_activities(case.process_instance_id)
     if not found:
         raise Conflict("The case has no history to reopen from")
+    # the instance's, not its activities': those keep the release they ran on, before a move
+    main = await ctx.operaton.history_instance(case.process_instance_id)
     did = await cases.without_idle_cleanups(ctx, found, stages)
     last: dict[str, Json] = {}
     for a in found:  # sorted by start: the last run of a stage wins
-        last[_stage_key(str(a.get("activityId", "")))] = a
+        key = str(a.get("activityId", ""))
+        # one that waited for an approval (issue 844) waits for it again
+        last[_stage_key(key.removeprefix("holdrule_").removeprefix("hold_"))] = a
+    last.pop(END, None)
     # the runs the close cut short (not those an earlier repair cancelled)
     closed = {k: a for k, a in last.items() if a.get("canceled") and a["id"] not in earlier}
     # parallel branches resume with it: neither before the stage nor after it
@@ -881,7 +930,7 @@ async def _plan_reopen(
     others = [s["key"] for s in stages if s["key"] in apart]
     joins = _joins(stages, set(), {stage, *others}, set(), await _done(ctx, case), {})
     if await ctx.operaton.find_instances(
-        {"businessKey": case.code, "processDefinitionId": found[0]["processDefinitionId"]}
+        {"businessKey": case.code, "processDefinitionId": main["processDefinitionId"]}
     ):
         raise Conflict("The case is already running again")
     # a side step the close cut short opens again, unless its stage comes again and opens it
@@ -902,8 +951,8 @@ async def _plan_reopen(
         "reopen",
         stage,
         case.process_instance_id,
-        found[0]["processDefinitionId"],
-        [_start(stage), *[_start(k) for k in others], *joins, *_undoables(stages)],
+        main["processDefinitionId"],
+        [*[_start(stages, k) for k in (stage, *others)], *joins, *_undoables(stages)],
         [{"activity_instance_id": a["id"], "stage": k, "task_ids": []} for k, a in closed.items()],
         [],
         [stage, *others],
@@ -1127,6 +1176,9 @@ async def repair(
         row = await _record(conn, case, found, body, actor, kind)
         workflow = (await tasks._workflows(conn, [case.release_version]))[case.release_version]
     await _wake(ctx, case, now, workflow)
+    from zm_api import missing_approvals  # it reads this module
+
+    await missing_approvals.after(ctx, case)  # issue 844: what it lacks, where it stands now
     # #231: notify
     return RepairOut(id=row, case_code=case.code, process_instance_id=now)
 

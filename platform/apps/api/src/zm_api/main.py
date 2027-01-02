@@ -7,6 +7,7 @@ from starlette.routing import Route
 
 from zm_api import (
     activity,
+    approval_requests,
     archives,
     attention,
     auth,
@@ -43,6 +44,7 @@ from zm_api import (
     mcp_oauth,
     migration,
     missing_details,
+    more_time_routes,
     notifications_routes,
     org_moves,
     outbox,
@@ -120,6 +122,7 @@ def create_app(resolver: Resolver | None = None) -> FastAPI:
         preview.routes,
         tasks_routes.routes,
         notifications_routes.routes,
+        more_time_routes.routes,
         cases_routes.routes,
         archives.routes,
         junk.routes,
@@ -143,6 +146,7 @@ def create_app(resolver: Resolver | None = None) -> FastAPI:
         holidays.routes,
         limits_routes.routes,
         missing_details.routes,
+        approval_requests.routes,
         imports.routes,
         lookups.routes,
         people.people_routes,

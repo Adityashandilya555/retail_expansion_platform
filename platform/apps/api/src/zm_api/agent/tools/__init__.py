@@ -658,6 +658,9 @@ class ReassignPolicy(_Args):
     department level and above, or a role's holders) see, take, reassign and release the steps,
     and no other head does: name the department heads too if they should."""
     reason_required: bool
+    holder: bool = False
+    """Whoever holds a step may also give it to others who could do it, only that step; left out:
+    only those `by` names may."""
     exceptions: list[PolicyException] = []
     """Other people for one stage, one step, or every approval; a step's beats its stage's."""
 
@@ -689,6 +692,28 @@ class EscalateLevel(_Args):
     """That level and the ones above it get the escalation."""
 
 
+class ExtendRung(_Args):
+    who: Literal["level_above", "top_level", "client_admins"] | LevelPerformer | RolePerformer
+    """`level_above`: the step's department above its level; `top_level`: that department's
+    highest level; `client_admins`; or a level (and above, with `or_above`) or a role by name."""
+    max_days: int | None = None
+    """The most days a step gets in all with their word; the last one alone may have no limit."""
+
+
+class ExtendException(_Args):
+    stage: str | None = None
+    step: str | None = None
+    """A stage or a step, one of them."""
+    rungs: list[ExtendRung]
+
+
+class ExtendPolicy(_Args):
+    rungs: list[ExtendRung]
+    """In order, each able to give more days than the one before."""
+    exceptions: list[ExtendException] = []
+    """Other people for one stage or one step; a step's beats its stage's."""
+
+
 class FlowPolicy(_Edit):
     """Only the keys you give change; a key given as null is removed (back to its default)."""
 
@@ -699,6 +724,9 @@ class FlowPolicy(_Edit):
     reassign: ReassignPolicy | None = None
     """Who may see, take, reassign and release a step that isn't theirs; unset: `level_above`,
     with a reason. Replaced whole."""
+    extend_by: ExtendPolicy | None = None
+    """Who may give an open step more time than its deadline, and up to how many days; unset:
+    whoever may reassign the step, no limit. Replaced whole."""
     correct_by: list[CorrectLevel | CorrectRole] | None = None
     """Who may correct a submitted value of any step, each maybe `only` some fields; unset: client
     admins, any value."""
@@ -727,6 +755,8 @@ class HoldControl(_Args):
     dates and timers move by the time held, and days in stage leave it out; a due date read from a
     date field stays.
     `keep_running`: nothing moves, and what fell due while held happens on resume."""
+    extend_by: list[LevelPerformer | RolePerformer] | None = None
+    """Who alone may give a step more time while the case is held; left out: client admins."""
 
 
 class CloseControl(_Args):
@@ -1574,6 +1604,11 @@ class ChainStep(_Args):
     (issue 505), e.g. the date the board approved it: make it first with `arrange_form`, with
     fields the approved task doesn't ask for. Mode one only. Null keeps what this step has, ""
     takes the form away."""
+    needed_by: list[str] | None = None
+    """Later stages of the same flow that can't start without this approval (issue 844), by key,
+    e.g. ["fitout"]. It matters for sites that are already past the step when a release adds the
+    approval: they move, the approver is asked for what they missed, and they wait only before
+    these stages and at their very end. [] = only at the end. Null keeps what this step has."""
 
     @model_validator(mode="after")
     def _one_approver(self) -> "ChainStep":
@@ -3189,8 +3224,9 @@ def remove_flow(doc: Doc, a: FlowRef) -> Patch:
 def _step_policy(policy: ReassignPolicy) -> Doc:
     """A `reassign` policy as the draft holds it: no empty members, its rules checked (422)."""
     value = policy.model_dump(exclude_none=True)
-    if not value["exceptions"]:
-        del value["exceptions"]
+    for key in ("exceptions", "holder"):
+        if not value[key]:
+            del value[key]
     for by in [value["by"], *(x["by"] for x in value.get("exceptions", []))]:
         for entry in by if isinstance(by, list) else []:
             if "when" in entry:
@@ -3218,6 +3254,8 @@ def set_flow_policy(doc: Doc, a: FlowPolicy) -> Patch:
             dumped = (
                 _step_policy(value)
                 if isinstance(value, ReassignPolicy)
+                else value.model_dump(exclude_defaults=True)
+                if isinstance(value, ExtendPolicy)
                 else [
                     v if isinstance(v, str) else v.model_dump(exclude_defaults=True) for v in value
                 ]
@@ -3233,7 +3271,7 @@ def set_flow_controls(doc: Doc, a: FlowControlsIn) -> Patch:
     (`set_archiving`)."""
     fi = _flow(doc, a.flow)
     value = {
-        k: v.model_dump()
+        k: v.model_dump(exclude_none=True)
         for k, v in (("withdraw", a.withdraw), ("hold", a.hold), ("close", a.close))
         if v is not None
     }
@@ -4393,7 +4431,8 @@ def set_approval_chain(doc: Doc, a: ApprovalChain) -> Patch:
         for new, was in sorted(_same_steps(chain, value["chain"]).items()):
             if chain[was].get("sla") is not None:
                 value["chain"][new]["sla"] = chain[was]["sla"]
-            for key in ("name", "form") if was not in named else ():  # as told, else what it had
+            kept = ("name", "form", "needed_by")
+            for key in kept if was not in named else ():  # as told, else what it had
                 if getattr(a.chain[new], key) is None and chain[was].get(key):
                     value["chain"][new][key] = chain[was][key]
             named.add(was)
@@ -4432,7 +4471,7 @@ def _chain_step(c: ChainStep) -> Doc:
         step |= {"mode": "all", "of": c.of}
     elif c.mode == "at_least":
         step |= {"mode": "at_least", "of": c.of, "k": c.k}
-    return step | {k: v for k in ("name", "form") if (v := getattr(c, k))}  # issue 505
+    return step | {k: v for k in ("name", "form", "needed_by") if (v := getattr(c, k))}
 
 
 def _chain_words(c: ChainStep) -> str:
@@ -4445,6 +4484,7 @@ def _chain_words(c: ChainStep) -> str:
         who += f" ({c.k} of {c.of})"
     who += f" as '{c.name}'" if c.name else ""
     who += f" with form {c.form}" if c.form else ""
+    who += f" before {' and '.join(c.needed_by)}" if c.needed_by else ""
     return who + (f" when {sandbox.rule_words(_rule(c.when), {}, {}, {})}" if c.when else "")
 
 
@@ -6719,7 +6759,9 @@ TOOLS: dict[str, Tool] = {
     "set_flow_policy": Tool(
         "Set who may repair a flow's cases (repair_by), see, take, reassign and release steps"
         " that aren't theirs (reassign: levels or roles, each maybe on a condition, with"
-        " exceptions per stage or step), correct submitted values (correct_by), receive a"
+        " exceptions per stage or step; `holder`: whoever holds one may give it away),"
+        " give a step more time (extend_by: who, in order, each up to so many days),"
+        " correct submitted values (correct_by), receive a"
         " step escalated by hand (escalate_to; escalate_action: whether they do it instead) and"
         ' see "Taken by <name>" (taken_visible_to).'
         " Give only the keys to change; a key given as null"
@@ -6738,7 +6780,8 @@ TOOLS: dict[str, Tool] = {
         "Set who may withdraw a flow's running cases (they end as withdrawn, every open task"
         " goes; optionally with a required reason), who may put one on hold and resume it (its"
         " tasks can't be done and its timers wait; its deadlines wait too unless `clock` is"
-        " keep_running), and who may close one at any point with a reason (it ends as closed;"
+        " keep_running; `extend_by`: who may give a step more"
+        " time meanwhile), and who may close one at any point with a reason (it ends as closed;"
         " platform owners always may). All three replace what the flow"
         " has: send the ones to keep too; null = nobody.",
         FlowControlsIn,
@@ -7091,7 +7134,8 @@ TOOLS: dict[str, Tool] = {
         " above an amount), and `approver` names someone by the case (a level above the initiator,"
         " their manager). A step's mode asks several people of the level: all of `of` must"
         " approve, or at_least `k` of `of`; each is a different person. A step may have its own"
-        " `name` and a small `form` the approver fills in as they approve. The chain replaces the"
+        " `name` and a small `form` the approver fills in as they approve, and `needed_by` names"
+        " the later stages that can't start without it. The chain replaces the"
         " old one whole: read it with get_task first.",
         ApprovalChain,
         edit=set_approval_chain,

@@ -31,16 +31,19 @@ from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 import httpx
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from zm_api import (
+    approval_requests,
     approvals,
     attention,
     cases,
     holders,
+    missing_approvals,
     missing_details,
     notifications,
     reassign,
@@ -56,7 +59,7 @@ from zm_compiler.compile import STEP_UNMET, UNMET
 from zm_schema import approvals as policy
 from zm_schema import flat_stages, group_id, role_group
 from zm_schema.blocks import tasks_in
-from zm_schema.models import Escalation, Sla
+from zm_schema.models import DEFAULT_TIMEZONE, Escalation, Sla
 from zm_schema.semantics import sla_later, sla_offset, watch_of_start
 from zm_worker import invites, reminders, working_days
 
@@ -85,6 +88,10 @@ ATTENTION = "/app/admin/attention"
 TO_ADMINS = (unreachable.KIND, attention.STUCK)
 """For the client admins, whatever the flow's rules: steps no one can take (#423), and cases a
 failure holds up (issue 756)."""
+MY_ATTENTION = "/app/needs-attention"
+"""Everyone's own, where a request for more time is answered (issue 720)."""
+ASKED = (missing_details.OPENED, missing_approvals.OPENED)
+"""For the people a request names, whatever the flow's rules (#424, issue 844)."""
 WATCH_START = "conditionalStartEvent"
 """The history activity type of a watch's start event (Operaton's `ActivityTypes`)."""
 
@@ -843,6 +850,8 @@ def title(
         return f"{code} is now {label or kind.split(':', 1)[1]}"
     if kind == "deadline_action":
         return _late_words(workflow, case, event)
+    if kind in notifications.MORE_TIME:
+        return _time_words(workflow, f"{name} ({code})", kind, event["payload"])
     if kind == notifications.STEP_REOPENED:
         did, why = event["payload"], REOPENED[event["payload"]["how"]]
         return f"{did['of']} was reopened: {did['reason']}. {name} ({code}) {why}"
@@ -865,6 +874,9 @@ def title(
         "escalated": f"Escalated to you: {name} ({code})",
         "mentioned": f"You were mentioned on {code}",
         reassign.HELP_CANCELLED: f"No longer needed: {name} ({code}) changed hands",
+        notifications.NOT_TAKEN: f"Nobody has taken {name} ({code}) yet",
+        notifications.NOT_SENT: f"Not sent: {name} ({code})."
+        f" {(event['payload'] or {}).get('reason', '')}",
         "follow_up_due": f"Back on your list: {name} ({code})",
         "watch_fired": f"{code}: {_watch_words(workflow, case, event)}",
         unreachable.KIND: _nobody(event["payload"] or {}),
@@ -872,7 +884,28 @@ def title(
         missing_details.OPENED: "Missing details: "
         + ", ".join((event["payload"] or {}).get("fields") or [])
         + f" ({code})",
+        missing_approvals.OPENED: f"Approval missing: {(event['payload'] or {}).get('name')}"
+        f" ({code})",
     }.get(kind, f"{code}: {kind}")
+
+
+def _time_words(
+    workflow: Mapping[str, Any], step: str, kind: str, payload: Mapping[str, Any]
+) -> str:
+    """More time for a step (issue 720), its dates as the client's days."""
+    zone = ((workflow.get("org") or {}).get("calendar") or {}).get("timezone") or DEFAULT_TIMEZONE
+
+    def day(key: str) -> str:
+        at = datetime.fromisoformat(payload[key]).astimezone(ZoneInfo(zone))
+        return f"{at.day} {at:%b}"
+
+    why = f": {payload['reason']}" if payload.get("reason") else ""
+    return {
+        notifications.TIME_ASKED: f"More time asked for {step}, until {day('due')}{why}",
+        notifications.TIME_GIVEN: f"{step} is due {day('due')} now, was {day('was')}{why}",
+        notifications.TIME_REFUSED: f"No more time for {step}{why}",
+        notifications.TIME_TOO_LATE: f"Too late for more time: {step} has ended already",
+    }[kind]
 
 
 REOPENED = {
@@ -929,14 +962,49 @@ def _nobody(payload: Mapping[str, Any]) -> str:
 
 def _stuck(code: str, payload: Mapping[str, Any]) -> str:
     """Issue 756: "Create vendor didn't finish: MX-0002 and 2 more", in Needs attention's words."""
+    step = payload.get("step")
+    if payload.get("kind") == "approval":  # issue 844
+        what = {
+            "to_choose": f"Choose whom to ask: {step}",
+            "refused": f"{step} was refused",
+            "nobody": f"Nobody asked can decide it: {step}",
+            "late": f"Still waiting: {step}",
+        }.get(payload.get("cause", ""), f"{step} can't be asked")
+    else:
+        what = _held_up(payload)
+    more = payload.get("cases", 1) - 1
+    return f"{what}: {code}" + (f" and {more} more" if more > 0 else "")
+
+
+def _held_up(payload: Mapping[str, Any]) -> str:
     step, stage = payload.get("step"), payload.get("stage")
-    what = {
+    return {
         "waiting": f"{step or stage} waits for someone to start it",
         "unsaved": f"{step}: its details weren't saved",
         "refused": f"{step} couldn't be sent",
+        "unheard": f"{step}: its case ended, but this one can't go on",
     }.get(payload.get("kind", ""), f"{step} didn't finish" if step else f"{stage} couldn't start")
-    more = payload.get("cases", 1) - 1
-    return f"{what}: {code}" + (f" and {more} more" if more > 0 else "")
+
+
+_GIVEN = text(
+    "select 1 from (select r.kind, r.to_user, exists (select 1 from app.users u"
+    # `to_group` holds people, not groups
+    " where u.id::text = any(string_to_array(r.to_group, ','))) as people,"
+    " row_number() over (order by r.at desc, r.id desc) as latest"
+    " from app.task_reassignments r"
+    " where r.case_id = :c and r.operaton_task_id = :t and r.kind <> 'claim') g"
+    " having bool_or(g.kind = 'reassign' and g.to_user is null and g.people)"
+    # not opened to its group since
+    " and bool_or(g.latest = 1 and (g.to_user is not null or g.people))"
+)
+
+
+async def _given_by_hand(ctx: ClientContext, event: Mapping[str, Any]) -> bool:
+    """Whether the new step was given to several people before this pass (issue 712), and not
+    opened to its group since: the event of that tells them, once."""
+    async with ctx.db.connect() as conn:
+        found = await conn.execute(_GIVEN, {"c": event["case_id"], "t": event["task_id"]})
+        return found.first() is not None
 
 
 async def _performer(ctx: ClientContext, event: Mapping[str, Any]) -> list[tuple[str, str]]:
@@ -944,6 +1012,10 @@ async def _performer(ctx: ClientContext, event: Mapping[str, Any]) -> list[tuple
     step that moved or a question, whom it happened to, and nobody else (issue 500)."""
     payload = event["payload"] or {}
     found: dict[str, str] = {}
+    # only the poll's own event has `assignee`: whoever took it meanwhile was told by hand too
+    if event["kind"] == "task_assigned" and "assignee" in payload:
+        if await _given_by_hand(ctx, event):
+            return []
 
     async def add(target: Mapping[str, Any]) -> None:
         for uid, email in await reminders.recipients_for(ctx, target):
@@ -1007,15 +1079,24 @@ async def _wanted(
     rule drives. Active users only; never the one who did it."""
     kind, payload = event["kind"], event["payload"] or {}
     pairs: list[tuple[Any, str]]
-    if kind in ("mentioned", "follow_up_due"):
+    if kind in ("mentioned", "follow_up_due", notifications.NOT_SENT):
         pairs = [({"user": payload["user"]}, "in_app"), ({"user": payload["user"]}, "email")]
     elif kind == reassign.HELP_CANCELLED:  # #553: the colleague whose question was withdrawn
         pairs = [({"user": payload["user"]}, "in_app")]
+    elif kind == notifications.NOT_TAKEN:  # issue 712: who gave it, else the client admins
+        to = {"user": payload["user"]}
+        if not await reminders.recipients_for(ctx, to):
+            to = {"client_admins": True}
+        pairs = [(to, "in_app"), (to, "email")]
     elif kind == notifications.STEP_REOPENED:  # issue 550: whoever has the step it touches
         pairs = [("performer", "in_app")]
+    elif kind in notifications.MORE_TIME:  # issue 720: whom it concerns, by name
+        concerned: list[Any] = [{"users": payload["tell"]}]
+        concerned += ["performer"] if payload.get("performer") else []
+        pairs = [(t, channel) for t in concerned for channel in ("in_app", "email")]
     elif kind in TO_ADMINS:
         pairs = [({"client_admins": True}, "in_app"), ({"client_admins": True}, "email")]
-    elif kind == missing_details.OPENED:  # #424: the people it is asked of
+    elif kind in ASKED:  # the people it is asked of
         targets = [{"user": u} for u in payload.get("users") or []] + [
             t for g in payload.get("groups") or [] if (t := reminders.group_target(g))
         ]
@@ -1035,7 +1116,7 @@ async def _wanted(
     for to, channel in pairs:
         people = (
             await reminders.recipients_for(ctx, to)
-            if isinstance(to, dict) and "user" in to
+            if isinstance(to, dict) and ("user" in to or "users" in to)
             else await _recipients(ctx, to, event, case)
         )
         for uid, email in people:
@@ -1068,8 +1149,16 @@ async def _has_it(ctx: ClientContext, payload: Mapping[str, Any]) -> list[tuple[
 def _link(event: Mapping[str, Any], case: Mapping[str, Any]) -> str:
     if event["kind"] in TO_ADMINS:
         return ATTENTION
+    if event["kind"] == notifications.TIME_ASKED:  # they may not be able to open the step
+        return MY_ATTENTION
     if event["kind"] == missing_details.OPENED:  # #424: the request's own page
         return f"/app/missing-details/{(event['payload'] or {}).get('id')}"
+    if event["kind"] == missing_approvals.OPENED:  # issue 844: it opens as a step does
+        request = approval_requests.PREFIX + str((event["payload"] or {}).get("id"))
+        return f"/app/cases/{case['code']}?tab=tasks&task={request}"
+    # the step itself: with their answers, or to give it to someone else
+    if event["kind"] in (notifications.NOT_SENT, notifications.NOT_TAKEN):
+        return f"/app/cases/{case['code']}?tab=tasks&task={event['task_id']}"
     comment = (event["payload"] or {}).get("comment") if event["kind"] == "mentioned" else None
     if comment is not None:  # issue 470: the case page opens its comments at this one
         return f"/app/cases/{case['code']}?comment={int(comment)}"
@@ -1204,7 +1293,7 @@ async def mail_out(ctx: ClientContext, mail: httpx.AsyncClient | None, out: Coun
             await invites.email(
                 mail,
                 row["email"],
-                row["title"],
+                " ".join(row["title"].split()),  # a subject is one line; a reason may be several
                 f"{row['title']}\n\nOpen it: {base}{row['link']}\n",
                 f"zm-notify:{row['id']}",
             )

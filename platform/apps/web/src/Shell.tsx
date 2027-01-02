@@ -36,6 +36,7 @@ const Holidays = adminPage((pages) => pages.Holidays);
 const Limits = adminPage((pages) => pages.Limits);
 const Import = adminPage((pages) => pages.Import);
 const Lists = adminPage((pages) => pages.Lists);
+const MyAttention = adminPage((pages) => pages.MyAttention);
 const People = adminPage((pages) => pages.People);
 const Workflow = adminPage((pages) => pages.Workflow);
 
@@ -50,6 +51,9 @@ const HOLIDAYS = "admin/holidays";
 const LIMITS = "admin/limits";
 const BULK = "admin/bulk";
 const IMPORT = "admin/import";
+// everyone's own (issue 720); the client admin's page shows it above theirs
+const MY_ATTENTION = "needs-attention"; // a page's key has no "-": no client page is hidden by it
+const MY_ATTENTION_NAV = { key: MY_ATTENTION, label: "Needs attention", icon: CircleAlert };
 // the lead's page (S3-34): level 2 and above anywhere
 const TEAM = "team";
 const TEAM_NAV = { key: TEAM, label: "Team", icon: UsersRound };
@@ -122,6 +126,8 @@ function CaseRoute({ ui }: { ui: AppUi }) {
 }
 
 const BELL_POLL_MS = 60_000;
+/** The bell says what is new within a minute; this only keeps the count right, and not each time the tab is looked at. */
+const ATTENTION_POLL_MS = 5 * 60_000;
 
 /** The bell (S3-33): the unread count, polled every minute; opened, the last 50 with a link each,
  * "Mark all read" and the switch for notification mail. Preview sessions have none. */
@@ -241,6 +247,19 @@ export function Shell({ workspace }: { workspace: Workspace | null }) {
     enabled: Boolean(me.data?.is_client_admin && !me.data.preview),
     refetchInterval: BELL_POLL_MS,
   });
+  // the requests that wait for this person's decision (issue 720); their own steps are on Home
+  const waiting = useQuery({
+    queryKey: ["app", "attention", "count"],
+    queryFn: async () => {
+      const { data } = await api.GET("/app/attention/count");
+      if (!data) throw new Error("attention");
+      return data;
+    },
+    enabled: Boolean(ui.data && me.data && !me.data.preview), // nothing runs before the first publish
+    refetchInterval: ATTENTION_POLL_MS,
+    staleTime: ATTENTION_POLL_MS,
+  });
+  const due = waiting.data?.decide;
   const path = useParams()["*"] ?? "";
   const section = path.split("/")[0] || undefined;
   const brand = brandLook(ui.data?.client.brand) ?? brandLook(workspace?.brand);
@@ -288,8 +307,8 @@ export function Shell({ workspace }: { workspace: Workspace | null }) {
       <AppFrame
         clientName={release?.client.name ?? me.data.client.name}
         brand={brand ?? { seed: me.data.client.slug }}
-        nav={[...nav, ...(lead ? [TEAM_NAV] : []), ...(release?.archive ? [ARCHIVE_NAV] : []), ...(admin ? ADMIN_NAV.map((n) => (n.key === ATTENTION ? { ...n, badge: stuck.data?.length } : n)) : [])]}
-        activeKey={path === TEAM || path === ARCHIVE || ADMIN_NAV.some((n) => n.key === path) ? path : (section ?? home)}
+        nav={[...nav, ...(admin || !release || me.data.preview ? [] : [{ ...MY_ATTENTION_NAV, badge: due }]), ...(lead ? [TEAM_NAV] : []), ...(release?.archive ? [ARCHIVE_NAV] : []), ...(admin ? ADMIN_NAV.map((n) => (n.key === ATTENTION ? { ...n, badge: stuck.data && stuck.data.length + (due ?? 0) } : n)) : [])]}
+        activeKey={admin && path === MY_ATTENTION ? ATTENTION : path === TEAM || path === ARCHIVE || ADMIN_NAV.some((n) => n.key === path) ? path : (section ?? home)}
         onNavigate={(key) => navigate(`/app/${key}`)}
         user={{ name: me.data.name, email: me.data.email }}
         notifications={me.data.preview ? undefined : <NotificationsBell me={me.data} />}
@@ -334,8 +353,10 @@ export function Shell({ workspace }: { workspace: Workspace | null }) {
           <BlocksApi value={api}>
             <Archive ui={release} />
           </BlocksApi>
-        ) : admin && path === ATTENTION ? (
+        ) : admin && (path === ATTENTION || path === MY_ATTENTION) ? (
           <Attention />
+        ) : !me.data.preview && path === MY_ATTENTION ? (
+          <MyAttention />
         ) : admin && path === PEOPLE ? (
           <People selfId={me.data.id} />
         ) : admin && path === LISTS ? (

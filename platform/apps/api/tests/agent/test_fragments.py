@@ -778,11 +778,16 @@ def test_a_copied_flows_step_policy_reads_the_renamed_fields_stages_and_steps() 
         ],
     }
     only = {"fields": ["amount"], "forms": ["pay"], "departments": ["finance"]}
+    time = {
+        "rungs": [{"who": "level_above", "max_days": 3}, {"who": {"role": "coo"}}],
+        "exceptions": [{"step": "sign", "rungs": [{"who": {"department": "legal", "level": 1}}]}],
+    }
     flow = {"key": "f", "reassign": policy, "correct_by": [{"role": "cfo", "only": only}]}
+    flow["extend_by"] = time  # issue 720
     src: Doc = {
         "org": {
             "departments": [{"key": "legal", "levels": [{"n": 1}, {"n": 2}]}, {"key": "finance"}],
-            "roles": [{"key": "cfo", "name": "CFO"}],
+            "roles": [{"key": "cfo", "name": "CFO"}, {"key": "coo", "name": "COO"}],
         },
         "fields": {"amount": {"type": "currency"}},
         "forms": {"pay": {"sections": []}},
@@ -790,7 +795,8 @@ def test_a_copied_flows_step_policy_reads_the_renamed_fields_stages_and_steps() 
     needs = fragments._Needs(src)
     needs.flow_policy(flow)
     assert (needs.forms, needs.departments) == (["pay"], ["finance", "legal"])  # issue 476
-    assert (needs.fields, needs.roles, needs.levels) == (["amount"], ["cfo"], [("legal", 2)])
+    assert (needs.fields, needs.roles) == (["amount"], ["cfo", "coo"])
+    assert sorted(needs.levels) == [("legal", 1), ("legal", 2)]
     maps = SimpleNamespace(
         fields={"amount": "x_amount"},
         forms={"pay": "x_pay"},
@@ -801,6 +807,7 @@ def test_a_copied_flows_step_policy_reads_the_renamed_fields_stages_and_steps() 
     assert policy["by"][0]["when"]["field"] == "x_amount"
     assert (only["fields"], only["forms"]) == (["x_amount"], ["x_pay"])
     assert [x.get("stage") or x.get("step") for x in policy["exceptions"]] == ["x_legal", "x_sign"]
+    assert time["exceptions"][0]["step"] == "x_sign"
 
 
 def test_the_triggers_of_an_any_are_renamed_too() -> None:

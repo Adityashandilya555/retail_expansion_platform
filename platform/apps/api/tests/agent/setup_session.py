@@ -167,6 +167,7 @@ DEADLINES: Op = batch(
     "Deadlines",
     answers(
         deadlines_late=("default", "Only the person who has it sees it is late"),
+        deadlines_more_time=("default", "Whoever may reassign the step, with a reason"),
         deadlines_told=("default", "The usual notifications"),
     ),
     ("set_sla", {"task_id": "a1", "on": "task", "sla": {"due": "P3D"}}),

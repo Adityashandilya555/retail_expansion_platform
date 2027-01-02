@@ -185,6 +185,9 @@ class OpenTaskOut(_Model):
     """The item the task is for inside a for-each block (a store, a vendor); null outside one."""
     can_escalate: bool = False
     """The user may escalate it by hand (issue 248): `POST /app/tasks/{id}/escalate`."""
+    kind: Literal["step", "missing_details", "missing_approval"] = "step"
+    """`missing_details`: not a step but a request with its own page,
+    `/app/missing-details/{id}` (issue 718). `missing_approval` (issue 844) opens as a task."""
 
 
 class OpenStepOut(_Model):
@@ -203,6 +206,8 @@ class OpenStepOut(_Model):
     """Its deadline; null without one, or when `due_hidden`."""
     due_hidden: bool = False
     """The deadline is a date field the user may not see."""
+    more_time: str | None = None
+    """Its task id when the user may give it more time, or ask for it (issue 720)."""
 
 
 class DecisionOut(_Model):
@@ -247,27 +252,34 @@ class EventOut(_Model):
             "reopen",
             "step",
             "keep",
+            "ask",
             "filled",
             "waived",
+            "refused",
             "later_steps",
             "handover",
             "by_rule",
+            "asked",
+            "given",
+            "too_late",
         ]
         | None
     ) = None
     """`repaired`: what was done; `stage` is its target. `settled` (issue 367): the owner's choice
-    on a move with changed decisions, `keep` or `reopen` (of `stage`). `details` (issue 424):
-    missing details `filled` in or `waived` (with its `reason`), `label` their fields.
+    on a move with changed decisions, `keep`, `reopen` (of `stage`) or `ask` for the approvals it
+    lacks (issue 844). `details` (issue 424): missing details `filled` in or `waived` (with its
+    `reason`), `label` their fields; or a missing approval `refused` or `waived`, `label` its name.
     `reassigned` (issue 499): `later_steps`, its person field changed too. `escalated`: `handover`
     when the SLA, or a person by hand (issue 506), gave the step to `to_name` alone. `priority`:
-    `by_rule` when someone gave the case back to its flow's rule."""
+    `by_rule` when someone gave the case back to its flow's rule. `more_time` (issue 720): `asked`,
+    `given`, `refused`, or `too_late` when the step had ended."""
     reason: str | None = None
     """`repaired`, `corrected`: why. `settled`: how the reopen went, once the worker ran it; its
     `label` is the release it moved to."""
     field: str | None = None
     """`corrected`: the field's key and label, and its values (null when hidden from the user).
     `priority` (issue 558): the levels in `old` and `new`; nobody in `by`: a new value changed
-    it."""
+    it. `more_time`: the due dates before and after."""
     label: str | None = None
     old: JsonValue | None = None
     new: JsonValue | None = None
@@ -397,7 +409,8 @@ def _steps(detail: cases.CaseDetail) -> list[dict[str, Any]]:
     for s in detail.open_steps:
         line = asdict(s)
         task = line.pop("id")
-        out.append({**line, "task": task if task in listed else None})
+        line |= {"task": task if task in listed else None}
+        out.append({**line, "more_time": task if s.more_time else None})
     return out
 
 
