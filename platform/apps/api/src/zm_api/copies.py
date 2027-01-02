@@ -33,7 +33,7 @@ class CopiesOut(BaseModel):
     model_config = ConfigDict(use_attribute_docstrings=True)
 
     made: bool
-    """A copy was ever made: false while nobody has set them up."""
+    """One was ever tried, well or not: false while nobody has set them up."""
     platform_late: bool
     platform_error: str | None
     clients: list[CopyOut]
@@ -50,7 +50,10 @@ async def list_copies(request: Request) -> CopiesOut:
             await conn.execute(
                 text(
                     "select dump_at, error, coalesce(dump_at, now() - interval '1 year')"
-                    f" < now() - interval '{LATE}' as late from platform.own_copy"
+                    f" < now() - interval '{LATE}' as late,"
+                    " dump_at is not null or error is not null or exists (select 1 from"
+                    "  platform.client_copies where files_at is not null or dump_at is not null"
+                    "  or error is not null) as tried from platform.own_copy"
                 )
             )
         ).one()
@@ -68,7 +71,7 @@ async def list_copies(request: Request) -> CopiesOut:
         )
         found = [CopyOut(**r) for r in rows.mappings()]
     return CopiesOut(
-        made=own.dump_at is not None,
+        made=own.tried,
         platform_late=own.late,
         platform_error=own.error,
         clients=found,

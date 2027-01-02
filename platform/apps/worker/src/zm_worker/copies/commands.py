@@ -117,6 +117,9 @@ def check_copy(dump: Path, counts: Path, dsn: str) -> list[str]:
         ).fetchone()
         if found and found[0]:
             sys.exit("that database isn't empty: give a new one, which is thrown away after")
+        # what the schemas in a dump use from outside them, as Supabase has it
+        conn.execute("create schema if not exists extensions")
+        conn.execute("create extension if not exists citext with schema extensions")
     env = {"PATH": os.environ.get("PATH", ""), **nightly.pg_env(dsn)}
     done = subprocess.run(  # noqa: S603
         ["pg_restore", "--no-owner", "--no-privileges", "--dbname", env["PGDATABASE"], str(dump)],  # noqa: S607

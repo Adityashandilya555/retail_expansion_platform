@@ -7361,7 +7361,7 @@ export interface components {
             clients: components["schemas"]["CopyOut"][];
             /**
              * Made
-             * @description A copy was ever made: false while nobody has set them up.
+             * @description One was ever tried, well or not: false while nobody has set them up.
              */
             made: boolean;
             /** Platform Error */

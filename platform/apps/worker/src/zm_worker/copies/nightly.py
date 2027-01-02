@@ -304,12 +304,38 @@ async def _copy_platform(platform: AsyncEngine, to: Bucket, public: str) -> None
     )
 
 
+# Clients that are gone for good; their dumps leave by the bucket's rule
+_GONE = """
+select distinct l.client_id from platform.client_log l
+where l.what = 'deleted' and l.at > now() - interval '60 days'
+  and not exists (select 1 from platform.clients c where c.id = l.client_id)
+"""
+
+
+async def retire(platform: AsyncEngine, to: Bucket) -> int:
+    """Nobody visits the folder of a client that was deleted any more: its files go from the copy
+    here, tried again each night. As with a case's, the bucket keeps them 30 days as older
+    versions, so there is that long to undo a mistake."""
+    async with platform.connect() as conn:
+        gone = list((await conn.execute(text(_GONE))).scalars())
+    deleted = 0
+    for client_id in gone:
+        try:
+            for folder in (files_at(client_id), f"deleted-cases/{client_id}"):
+                for key in [key async for key, _ in to.keys(folder)]:
+                    await to.delete(key)
+                    deleted += 1
+        except CopyFailed as e:
+            log.warning("the copy of a deleted client isn't gone yet: %s", e)
+    return deleted
+
+
 _LATE = f"""
 update platform.client_copies k set told_at = now() from platform.clients c
 where c.id = k.client_id and c.stage = 'live' and c.status in ('ready', 'revoked')
   and (k.told_at is null or k.told_at < now() - interval '1 day')
-  and coalesce(least(k.files_at, k.dump_at), c.created_at) < now() - interval '{LATE}'
-  and coalesce(k.files_at, k.dump_at, c.created_at) is not null
+  and least(coalesce(k.files_at, c.created_at), coalesce(k.dump_at, c.created_at))
+    < now() - interval '{LATE}'
 returning c.name
 """
 
@@ -350,6 +376,8 @@ async def run(now: datetime | None = None, only: str | None = None) -> None:
                     log.exception("copy failed", extra={"client": client.slug})
             if only is None:
                 await _copy_platform(engine, to, public)
+                if hour in NIGHT:
+                    await retire(engine, to)
         async with engine.begin() as conn:
             for name in (await conn.execute(text(_LATE))).scalars():
                 await tell(conn, "copy_late", client=name)

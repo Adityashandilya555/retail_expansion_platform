@@ -85,6 +85,9 @@ def test_a_long_upload_goes_in_parts_and_a_failed_one_is_given_up(
 
     def answer(r: httpx.Request) -> httpx.Response:
         seen.append((r.method, r.url.query.decode(), r.content))
+        # a transport that isn't pretend refuses a body of another length than it was told
+        assert int(r.headers.get("content-length", 0)) == len(r.content)
+        assert len(r.headers.get_list("content-length")) <= 1
         assert r.headers["authorization"].startswith("AWS4-HMAC-SHA256 Credential=AKIA/")
         if r.url.query == b"uploads=":
             ns = 'xmlns="http://s3.amazonaws.com/doc/2006-03-01/"'

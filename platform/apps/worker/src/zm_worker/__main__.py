@@ -421,7 +421,7 @@ def deprovision(argv: list[str]) -> None:
     if args.name != name:
         parser.error(
             f"this deletes operaton-{args.slug} on Railway and its Supabase project, and with the"
-            f" project every backup Supabase has of it. Our own last copy: {copied or 'none'}."
+            f" project every backup Supabase has of it. Our own last copy: {copied}."
             " To go on, add --name with the client's full name"
         )
     deleted = provision.deprovision(dsn, settings, args.slug)

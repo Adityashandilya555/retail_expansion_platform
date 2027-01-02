@@ -4536,7 +4536,7 @@
             "type": "array"
           },
           "made": {
-            "description": "A copy was ever made: false while nobody has set them up.",
+            "description": "One was ever tried, well or not: false while nobody has set them up.",
             "title": "Made",
             "type": "boolean"
           },
