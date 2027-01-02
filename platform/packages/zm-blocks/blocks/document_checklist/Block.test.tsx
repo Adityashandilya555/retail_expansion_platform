@@ -34,6 +34,13 @@ test("each slot says uploaded with its latest file, or missing; Download opens a
   await waitFor(() => expect(click).toHaveBeenCalled());
 });
 
+test("issue 804: a client admin sees who opened a document", async () => {
+  const opens = [{ name: "Asha Rao", kind: "preview", at: "2027-01-02T10:00:00Z" }];
+  drawPage(page(), { path: PATH, routes: { ...routes, "GET /app/cases/MX-0001/files": () => [{ ...LOI, opens }] } });
+  await userEvent.setup().click(await screen.findByText("Opened once"));
+  expect(screen.getByRole("list", { name: "Who opened Signed LOI" }).textContent).toContain("Asha Rao previewed it");
+});
+
 test("issue 804: a download that can't be made says why", async () => {
   const gone = { type: "about:blank", title: "x", status: 404, detail: "No such file", request_id: "r", errors: null, code: null };
   const answers = [() => Response.json(gone, { status: 404 }), () => Promise.reject(new TypeError("Failed to fetch"))];

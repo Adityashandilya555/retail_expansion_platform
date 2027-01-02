@@ -56,6 +56,7 @@ class Vault:
     def __init__(self, rows: list[SimpleNamespace]) -> None:
         self.rows = rows
         self.statements: list[str] = []
+        self.opens_fail = False
 
     def begin(self) -> "Vault":
         return self
@@ -85,6 +86,10 @@ class Vault:
                 gone = [r for r in gone if not getattr(r, "drafted", False)]
             self.rows = [r for r in self.rows if r not in gone]
             return Result(gone)
+        if "app.file_opens" in sql:  # issue 804
+            if self.opens_fail:
+                raise RuntimeError("no such table")
+            return Result([])
         assert sql == "select key from app.files"
         return Result(self.rows)
 
@@ -327,6 +332,20 @@ def test_each_client_with_storage_is_cleaned(
     everything = " ".join(f"{r.getMessage()} {r.__dict__}" for r in caplog.records)
     assert "secret-name" not in everything and "cases/" not in everything
     assert "pilot-service-key" not in everything
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_who_opened_a_file_is_forgotten_after_a_year_and_never_stops_the_pass(
+    clients: dict[str, Any], fails: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    vault = clients["pilot"].db
+    vault.opens_fail = fails
+    assert asyncio.run(storage_cleanup.clean_all("pilot", NOW)) == {
+        "pilot": counts(pending=1, objects=1, orphans=1)
+    }
+    forget = "delete from app.file_opens where opened_at < now() - interval '12 months'"
+    assert vault.statements.count(forget) == 1
+    assert ("couldn't forget old file opens: RuntimeError" in caplog.messages) == fails
 
 
 def test_one_client_only(clients: dict[str, Any]) -> None:

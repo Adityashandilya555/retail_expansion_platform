@@ -17,6 +17,8 @@ export type FileVersion = {
   uploaded_by: string;
   uploaded_by_name: string | null;
   uploaded_at: string;
+  /** Who opened it, newest first and at most 50; only a client admin is told (issue 804). */
+  opens?: { name: string; kind: "preview" | "download"; at: string }[] | null;
 };
 
 /** What a file call rejects with: the API's status, its message and its problem `code` (S3-11), e.g. `preview` or
@@ -141,6 +143,24 @@ export function put(url: string, file: File, onProgress: (fraction: number) => v
   });
 }
 
+/** "Opened 3 times" under a file, and by whom once opened up: nothing where the API doesn't say, or nobody has (issue 804). */
+export function FileOpens({ name, opens }: { name: string; opens: FileVersion["opens"] }) {
+  if (!opens?.length) return null;
+  const times = opens.length >= 50 ? "50+ times" : opens.length === 1 ? "once" : `${opens.length} times`;
+  return (
+    <Text component="details" size="xs" c="dimmed" w="100%">
+      <summary aria-label={`${name} opened ${times}`}>Opened {times}</summary>
+      <Stack component="ul" gap={2} m={0} pl="md" style={{ listStyle: "none" }} aria-label={`Who opened ${name}`}>
+        {opens.map((o) => (
+          <li key={`${o.name} ${o.at}`}>
+            {o.name} {o.kind === "download" ? "downloaded it" : "previewed it"} · {timeText(o.at)}
+          </li>
+        ))}
+      </Stack>
+    </Text>
+  );
+}
+
 /** A slot's versions on the case, with preview and download: under its slot, and in a task's case data panel (where the
  * approver opens what they approve). `uploads` lists them again; `onUnavailable` gets why this workspace has no files. */
 export function FileVersions({ name, label, files, uploads = 0, onUnavailable }: { name: string; label: string; files: FileApi; uploads?: number; onUnavailable?: (why: string) => void }) {
@@ -214,6 +234,7 @@ export function FileVersions({ name, label, files, uploads = 0, onUnavailable }:
               <Button variant="subtle" size="compact-xs" aria-label={`Download ${v.name} v${v.version}`} onClick={() => download(v)}>
                 Download
               </Button>
+              <FileOpens name={`${v.name} v${v.version}`} opens={v.opens} />
             </Group>
           ))}
         </Stack>

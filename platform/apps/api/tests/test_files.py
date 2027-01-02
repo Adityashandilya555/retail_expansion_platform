@@ -21,7 +21,7 @@ import jwt
 import pytest
 from fastapi.testclient import TestClient
 
-from zm_api import cases, files, handovers, missing_details, secrets, tasks
+from zm_api import cases, files, handovers, missing_details, people, secrets, tasks
 from zm_api import storage as storage_module
 from zm_api.context import Resolver, open_context
 from zm_api.errors import Conflict, FormInvalid, NotFound, UnprocessableContent
@@ -693,8 +693,11 @@ def downloading(monkeypatch: pytest.MonkeyPatch):
 
     monkeypatch.setattr(files.step_drafts, "may_read_file", in_a_draft)
 
-    def run(row: SimpleNamespace, user: uuid.UUID, attachment: bool = False) -> dict[str, list]:
-        ctx = SimpleNamespace(db=FakeDb(FakeResult(row)), storage=FakeStorage().client())
+    def run(
+        row: SimpleNamespace, user: uuid.UUID, attachment: bool = False, db: Any = None
+    ) -> dict[str, list]:
+        db = db or FakeDb(FakeResult(row))
+        ctx = SimpleNamespace(db=db, storage=FakeStorage().client())
         url, _ = asyncio.run(files.download(ctx, user, uuid.uuid4(), attachment))  # type: ignore[arg-type]
         return parse_qs(urlsplit(url).query)
 
@@ -754,6 +757,100 @@ def test_an_unattached_comment_upload_is_only_its_uploaders(downloading: Any) ->
     assert "token" in downloading(draft, draft.uploaded_by)
     with pytest.raises(NotFound):
         downloading(draft, uuid.uuid4())
+
+
+# --- who opened it (issue 804) ----------------------------------------------------------------
+
+
+class NotedDb(FakeDb):
+    """Answers the file's row first, and `noted` rows for the person's line of the last 5 minutes;
+    writing one can fail or hang."""
+
+    def __init__(self, row: Any, noted: int, fault: str = "") -> None:
+        super().__init__()
+        self.row, self.noted, self.fault = row, noted, fault
+
+    async def execute(self, statement: Any, params: Any = None) -> FakeResult:
+        await super().execute(statement, params)
+        if "file_opens" not in self.statements[-1]:
+            return FakeResult(self.row if len(self.statements) == 1 else None)
+        if self.fault == "fails":
+            raise RuntimeError("secret-name")
+        if self.fault == "hangs":
+            await asyncio.sleep(60)
+        return FakeResult(rowcount=self.noted)
+
+
+def test_an_open_is_noted_once_in_five_minutes_as_what_it_was(downloading: Any) -> None:
+    someone = uuid.uuid4()
+    for name, attachment, already, kind in (
+        ("noc.pdf", False, 0, "preview"),
+        ("noc.pdf", True, 1, "download"),
+        ("sheet.xlsx", False, 0, "download"),  # never served inline
+    ):
+        db = NotedDb(stored(name), already)
+        downloading(stored(name), someone, attachment, db)
+        both = zip(db.statements, db.params, strict=True)
+        noted = [(s, p) for s, p in both if "file_opens" in s]
+        assert [s.split()[0] for s, _ in noted] == ["select", "update", "insert"][: 3 - already]
+        assert noted[1][1]["u"] == someone and noted[1][1]["k"] == kind
+
+
+def test_a_refused_open_leaves_no_line(downloading: Any) -> None:
+    db = NotedDb(stored("noc.pdf", code="MX-0002"), 0)
+    with pytest.raises(NotFound):
+        downloading(db.row, uuid.uuid4(), db=db)
+    assert not [s for s in db.statements if "file_opens" in s]
+
+
+@pytest.mark.parametrize(("fault", "error"), [("fails", "RuntimeError"), ("hangs", "TimeoutError")])
+def test_a_line_that_cant_be_written_never_keeps_the_file_shut(
+    downloading: Any,
+    fault: str,
+    error: str,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setattr(files, "NOTE_WITHIN", 0.05)
+    with caplog.at_level(logging.WARNING, logger=files.__name__):
+        db = NotedDb(stored("noc.pdf"), 0, fault)
+        assert "token" in downloading(db.row, uuid.uuid4(), db=db)
+    # the error's kind, never its words, which can quote a value
+    assert caplog.messages == [f"couldn't note who opened a file: {error}"]
+
+
+def test_only_a_client_admin_is_told_who_opened_a_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    who, at, one, two = uuid.uuid4(), datetime(2027, 1, 3, tzinfo=UTC), uuid.uuid4(), uuid.uuid4()
+    found = [
+        cases.CaseFile(i, "dd_report", v, "dd.pdf", 1, None, who, "Bina", at)
+        for v, i in ((2, two), (1, one))
+    ]
+
+    async def case_files(*_: Any) -> list[cases.CaseFile]:
+        return found
+
+    async def is_client_admin(_: Any, uid: uuid.UUID) -> bool:
+        return uid == who
+
+    monkeypatch.setattr(cases, "case_files", case_files)
+    monkeypatch.setattr(people, "is_client_admin", is_client_admin)
+
+    class Opens(FakeDb):
+        async def execute(self, statement: Any, params: Any = None) -> Any:
+            await super().execute(statement, params)
+            row = {"file_id": one, "kind": "preview", "opened_at": at}
+            return [SimpleNamespace(**row, name=name) for name in ("Asha", None)]
+
+    def listed(uid: uuid.UUID) -> tuple[list[Any], Opens]:
+        ctx = SimpleNamespace(db=Opens(), storage=object())
+        out = asyncio.run(files.list_case_files("MX-0001", ctx, uid))  # type: ignore[arg-type]
+        return [f.opens and [o.name for o in f.opens] for f in out], ctx.db
+
+    opens, db = listed(who)
+    assert opens == [[], ["Asha", "Unknown person"]]  # nobody has opened the newest
+    assert db.params == [{"ids": [two, one], "n": 50}]
+    opens, db = listed(uuid.uuid4())
+    assert opens == [None, None] and db.statements == []
 
 
 # --- routes ----------------------------------------------------------------------------------

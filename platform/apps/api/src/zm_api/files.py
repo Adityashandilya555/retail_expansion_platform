@@ -16,14 +16,16 @@ Submit and start then take a document value only for a confirmed upload of that 
 (`tasks._validate`). Committing the submission, or the start claiming its uploads (S3-D3), makes
 the file the next version of its (case, field), so an upload nobody submits never becomes the
 case's document. `GET /app/files/{id}/download` gives a 60 s signed URL to whoever may see the
-case and the field, inline only for pdf / png / jpg; `GET /app/cases/{code}/files` lists a case's
-versions (`cases.case_files`).
+case and the field, inline only for pdf / png / jpg, and notes who asked for it (issue 804);
+`GET /app/cases/{code}/files` lists a case's versions (`cases.case_files`), for a client admin
+with who opened each.
 
 Keys (§09, S3-D3): `cases/<case code>/<task>/<field>/<uuid>-<safe name>`, and for a start form
 `start/<flow>/<user id>/<field>/<uuid>-<safe name>`. The database holds keys and checksums, never
 URLs. A workspace without Storage (qsr-local, D11) answers 503; another client's id is 404.
 """
 
+import asyncio
 import hashlib
 import logging
 import re
@@ -31,7 +33,7 @@ import uuid
 from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
@@ -427,7 +429,74 @@ async def download(
             if not await cases.step_shows(ctx, user_id, row.code, row.field, task_id):
                 raise NotFound("No such file")
     inline = not attachment and extension(row.name) in INLINE
-    return await storage_of(ctx).signed_download(row.key, None if inline else row.name)
+    signed = await storage_of(ctx).signed_download(row.key, None if inline else row.name)
+    await _note_open(ctx, file_id, user_id, "preview" if inline else "download")
+    return signed
+
+
+NOTE_WITHIN = 2.0
+"""Seconds an open may wait for its line, a free connection included."""
+OPENS = 50
+"""The newest opens of a file that are listed."""
+
+
+async def _note_open(ctx: ClientContext, file_id: UUID, user_id: UUID, kind: str) -> None:
+    """Who opened the file, once in 5 minutes: a download after a preview makes that line a
+    download. Best effort: a line that can't be written never keeps the file shut."""
+    ids = {"f": file_id, "u": user_id, "k": kind}
+    try:
+        async with asyncio.timeout(NOTE_WITHIN), ctx.db.begin() as conn:
+            await conn.execute(  # two clicks at once are one line
+                text("select pg_advisory_xact_lock(hashtext('app.file_opens:' || :f || :u))"),
+                {"f": str(file_id), "u": str(user_id)},
+            )
+            noted = await conn.execute(
+                text(
+                    "update app.file_opens set kind = case when :k = 'download' then :k else kind"
+                    " end where file_id = :f and user_id = :u"
+                    " and opened_at > now() - interval '5 minutes'"
+                ),
+                ids,
+            )
+            if not noted.rowcount:
+                await conn.execute(
+                    text("insert into app.file_opens (file_id, user_id, kind) values (:f, :u, :k)"),
+                    ids,
+                )
+    except Exception as e:
+        _log.warning("couldn't note who opened a file: %s", type(e).__name__)
+
+
+async def _opens(ctx: ClientContext, ids: list[UUID]) -> dict[UUID, list["FileOpen"]]:
+    """Each file's newest `OPENS` opens of the last 12 months, newest first."""
+    out: dict[UUID, list[FileOpen]] = {i: [] for i in ids}
+    async with ctx.db.connect() as conn:
+        rows = await conn.execute(
+            text(
+                "select o.file_id, u.name, o.kind, o.opened_at"
+                " from unnest(cast(:ids as uuid[])) f(id)"
+                " cross join lateral (select * from app.file_opens where file_id = f.id"
+                " and opened_at > now() - interval '12 months'"
+                " order by opened_at desc limit :n) o"
+                " left join app.users u on u.id = o.user_id order by o.opened_at desc"
+            ),
+            {"ids": ids, "n": OPENS},
+        )
+        for r in rows:
+            name = r.name or tasks.UNKNOWN_PERSON
+            out[r.file_id].append(FileOpen(name=name, kind=r.kind, at=r.opened_at))
+    return out
+
+
+async def forget_opens(ctx: ClientContext) -> None:
+    """The lines older than 12 months. Tried again daily, so a failure stops nothing else."""
+    try:
+        async with ctx.db.begin() as conn:
+            await conn.execute(
+                text("delete from app.file_opens where opened_at < now() - interval '12 months'")
+            )
+    except Exception as e:
+        _log.warning("couldn't forget old file opens: %s", type(e).__name__)
 
 
 # --- routes ----------------------------------------------------------------------------------
@@ -476,6 +545,12 @@ class SignedUrl(_Model):
     """60 seconds after it was made; then Storage refuses it."""
 
 
+class FileOpen(_Model):
+    name: str
+    kind: Literal["preview", "download"]
+    at: datetime
+
+
 class FileOut(_Model):
     id: UUID
     field: str
@@ -486,6 +561,9 @@ class FileOut(_Model):
     uploaded_by: UUID
     uploaded_by_name: str | None
     uploaded_at: datetime
+    opens: list[FileOpen] | None = None
+    """Who opened it in the last 12 months, newest first, at most 50 (issue 804): a client admin's;
+    null for anyone else."""
 
 
 @routes.post("/files/upload", status_code=201)
@@ -540,5 +618,10 @@ async def list_case_files(
 ) -> list[FileOut]:
     """The case's confirmed files by field, newest version first; a field whose rule doesn't
     keep versions lists only its latest. Fields hidden from the user's level are left out."""
+    from zm_api import people  # it imports auth, which reads this module
+
     storage_of(ctx)
-    return [FileOut(**f.__dict__) for f in await cases.case_files(ctx, uid, code, field, task_id)]
+    found = await cases.case_files(ctx, uid, code, field, task_id)
+    admin = bool(found) and await people.is_client_admin(ctx, uid)
+    opens = await _opens(ctx, [f.id for f in found]) if admin else {}
+    return [FileOut(**f.__dict__, opens=opens.get(f.id)) for f in found]

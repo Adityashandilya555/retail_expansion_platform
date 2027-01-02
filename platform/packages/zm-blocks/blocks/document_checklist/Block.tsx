@@ -1,6 +1,6 @@
 import { Button, Group, Stack, Text } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
-import { downloadFile } from "@zm/forms";
+import { downloadFile, FileOpens } from "@zm/forms";
 import { dayText, notifyError, StatusPill } from "@zm/ui";
 import { fileApi, useBlocksApi } from "../../src/api";
 import { Failed, flowOf, Loading, useCase } from "../../src/cases";
@@ -73,6 +73,7 @@ export function DocumentChecklist({ props, ui, page }: BlockProps) {
                   </Button>
                 </Group>
               )}
+              {file && <FileOpens name={s.label} opens={file.opens} />}
             </Group>
           );
         })}

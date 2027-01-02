@@ -36,7 +36,7 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import text
 
-from zm_api import step_drafts
+from zm_api import files, step_drafts
 from zm_api.context import ClientContext, PlatformRegistry, open_context
 from zm_api.registry import ready_clients
 from zm_api.storage import Storage
@@ -139,6 +139,7 @@ async def clean_all(only: str | None = None, now: datetime | None = None) -> dic
                     "storage cleanup: orphan sweep skipped, another client may use this bucket",
                     extra={"client": slug},
                 )
+            await files.forget_opens(ctx)
             try:
                 done = await clean(ctx, now or datetime.now(UTC), sweep)
             except Exception:

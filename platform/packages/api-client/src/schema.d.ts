@@ -7944,6 +7944,21 @@ export interface components {
              */
             field: string;
         };
+        /** FileOpen */
+        FileOpen: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "preview" | "download";
+            /** Name */
+            name: string;
+        };
         /** FileOut */
         FileOut: {
             /** Content Type */
@@ -7957,6 +7972,12 @@ export interface components {
             id: string;
             /** Name */
             name: string;
+            /**
+             * Opens
+             * @description Who opened it in the last 12 months, newest first, at most 50 (issue 804): a client admin's;
+             *     null for anyone else.
+             */
+            opens?: components["schemas"]["FileOpen"][] | null;
             /** Size Bytes */
             size_bytes: number;
             /**

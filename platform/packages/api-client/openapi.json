@@ -6820,6 +6820,34 @@
         "title": "FieldRef",
         "type": "object"
       },
+      "FileOpen": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "preview",
+              "download"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "kind",
+          "at"
+        ],
+        "title": "FileOpen",
+        "type": "object"
+      },
       "FileOut": {
         "properties": {
           "content_type": {
@@ -6845,6 +6873,21 @@
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "opens": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/FileOpen"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who opened it in the last 12 months, newest first, at most 50 (issue 804): a client admin's;\nnull for anyone else.",
+            "title": "Opens"
           },
           "size_bytes": {
             "title": "Size Bytes",

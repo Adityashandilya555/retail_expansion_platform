@@ -112,6 +112,11 @@ def workflow() -> dict[str, Any]:
         }
     )
     forms["start"]["sections"][0]["rows"].append([{"field": "site_plan"}])
+    # issue 804: BD's on the start form, and Legal's DD takes it again
+    fields["survey"] = slot("Survey", ["pdf"], 5, True)
+    bds = {"key": "bds", "title": "BD's", "visible_to": ["bd"], "rows": [[{"field": "survey"}]]}
+    forms["start"]["sections"].append(bds)
+    forms["legal_dd_checklist"]["sections"][0]["rows"].append([{"field": "survey"}])
     # the verdict (Legal L2) takes the annexure and the photo again: their second versions
     forms["dd_verdict"] = {
         "sections": [
@@ -745,6 +750,116 @@ def test_an_upload_saved_in_a_draft_is_the_next_holders_to_submit(world: World) 
     assert vault_sql(
         "pilot", "select ended_at is not null from app.step_drafts where operaton_task_id = %s", tid
     ) == [(True,)]
+
+
+def test_a_file_the_start_form_hides_opens_only_from_a_step_that_shows_it(world: World) -> None:
+    """Issue 804: BD's survey, which Legal's DD shows. Legal 1 is offered the step, takes it and
+    asks Legal 2, who reads it all along; the case itself never shows Legal the file."""
+    survey = confirmed_value(
+        world, "bd1", "survey.pdf", pdf(2048), flow="store_launch", field="survey"
+    )
+    started = world.http.post(
+        "/app/cases",
+        json={"flow": "store_launch", "values": {**START, "survey": survey}},
+        headers=world.auth("bd1"),
+    )
+    assert started.status_code == 201, started.text
+    code = started.json()["code"]
+    for user, task, body in TO_LEGAL_FROM_L1:
+        world.do(user, task, code, **body)
+    tid = task_id(world, "legal1", code)
+    path = f"/app/cases/{code}/files"
+    [listed] = world.get("bd1", path, field="survey")
+    file = f"/app/files/{listed['id']}/download"
+
+    def opens(user: str, **step: str) -> tuple[int, int]:
+        """What listing its versions, and downloading it, answer."""
+        headers = world.auth(user)
+        versions = world.http.get(path, params={"field": "survey", **step}, headers=headers)
+        return versions.status_code, world.http.get(file, params=step, headers=headers).status_code
+
+    def send(user: str, action: str, body: dict[str, Any]) -> None:
+        headers = {**world.auth(user), "Idempotency-Key": str(uuid.uuid4())}
+        done = world.http.post(f"/app/tasks/{tid}/{action}", json=body, headers=headers)
+        assert done.status_code == 200, done.text
+
+    def on_the_case(user: str) -> list[bool]:
+        case = world.get(user, f"/app/cases/{code}")
+        found = world.get(user, "/app/search", q="survey")["documents"]
+        return [
+            "survey" in {f["field"] for f in world.get(user, path)},
+            "survey" in case["fields"] or "survey.pdf" in json.dumps(case),
+            code in {d["case_code"] for d in found},
+        ]
+
+    assert opens("bd1") == opens("bd2") == (200, 200) and on_the_case("bd1") == [True] * 3
+    for user in ("legal1", "legal2"):
+        assert on_the_case(user) == [False] * 3, user
+        assert opens(user) == opens(user, task_id="guessed") == (404, 404), user
+        assert opens(user, task_id=tid) == (200, 200), user  # offered it, or reads it
+    for action, body in (("claim", {}), ("delegate", {"to": str(world.users["legal2"])})):
+        send("legal1", action, body)
+        assert opens("legal1", task_id=tid) == opens("legal2", task_id=tid) == (200, 200), action
+    refused = world.http.get(file, params={"task_id": "x"}, headers=world.auth("legal1"))
+    assert refused.json()["detail"] == "No such file"
+    send("legal2", "submit", {"values": {}})
+    report = confirmed_value(world, "legal1", "dd.pdf", pdf(1024), task_id=tid, field="dd_report")
+    send("legal1", "submit", {"values": {"dd_report": report}})
+    assert opens("legal1", task_id=tid) == (404, 404)  # the step is done
+
+
+def test_a_client_admin_sees_who_opened_a_file(world: World) -> None:
+    """Issue 804: once in 5 minutes for each person, for 12 months."""
+    plan = {"flow": "store_launch", "field": "site_plan"}
+    value = confirmed_value(world, "bd1", "plan.pdf", pdf(2048), **plan)
+    started = world.http.post(
+        "/app/cases",
+        json={"flow": "store_launch", "values": {**START, "site_plan": value}},
+        headers=world.auth("bd1"),
+    )
+    assert started.status_code == 201, started.text
+    path = f"/app/cases/{started.json()['code']}/files"
+    [listed] = world.get("bd1", path)
+    file = f"/app/files/{listed['id']}/download"
+
+    def seen() -> list[tuple[str, str]] | None:
+        [found] = world.get("bd2", path)
+        opens = found["opens"]
+        return None if opens is None else [(o["name"], o["kind"]) for o in opens]
+
+    def age(by: str) -> None:
+        sql = "update app.file_opens set opened_at = opened_at - %s::interval where file_id = %s"
+        vault_sql("pilot", sql, by, listed["id"])
+
+    assert seen() is None  # BD L2 is no client admin
+    admin = "update app.users set is_client_admin = %s where id = %s"
+    vault_sql("pilot", admin, True, world.users["bd2"])
+    try:
+        assert seen() == []
+        world.get("bd1", file)
+        assert seen() == [("Bd1", "preview")]
+        world.get("bd1", file, attachment="true")
+        world.get("bd1", file)
+        assert seen() == [("Bd1", "download")]
+        world.get("bd2", file)
+        assert seen() == [("Bd2", "preview"), ("Bd1", "download")]
+        age("6 minutes")
+        world.get("bd1", file)
+        assert seen() == [("Bd1", "preview"), ("Bd2", "preview"), ("Bd1", "download")]
+        age("1 year")
+        assert seen() == []
+        kept = "select count(*) from app.file_opens where file_id = %s"
+        assert vault_sql("pilot", kept, listed["id"]) == [(3,)]
+        asyncio.run(storage_cleanup.clean_all(world.slug))
+        assert vault_sql("pilot", kept, listed["id"]) == [(0,)]
+        # a line that can't be written never keeps the file shut
+        vault_sql("pilot", "alter table app.file_opens rename to file_opens_away")
+        try:
+            assert world.get("bd1", file)["url"]
+        finally:
+            vault_sql("pilot", "alter table app.file_opens_away rename to file_opens")
+    finally:
+        vault_sql("pilot", admin, False, world.users["bd2"])
 
 
 def test_the_storage_cleanup_keeps_committed_versions_and_removes_the_rest(

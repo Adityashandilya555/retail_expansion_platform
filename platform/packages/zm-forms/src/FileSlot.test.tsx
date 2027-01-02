@@ -267,6 +267,25 @@ test("issue 804: a version that can't be opened says why", async () => {
   expect(await screen.findByText("Something went wrong. Check your connection and try again.")).toBeDefined();
 });
 
+test("issue 804: who opened a version, where the API says", async () => {
+  const open = (name: string, kind: "preview" | "download") => ({ name, kind, at: "2027-01-02T10:00:00Z" });
+  const many = Array.from({ length: 50 }, (_, i) => open(`Person ${i}`, "preview"));
+  const list = [
+    { ...V2, version: 5, opens: many },
+    { ...V2, id: "f3", version: 4, opens: [open("Asha Rao", "download"), open("Raj Nair", "preview")] },
+    { ...V2, id: "f4", version: 3, opens: [open("Raj Nair", "preview")] },
+    { ...V2, id: "f5", version: 2, opens: [] },
+    { ...V1, opens: null },
+  ];
+  const { user, container } = renderSlot({ readOnly: true, files: api({ versions: async () => list }) });
+  const rows = [...(await screen.findByRole("list", { name: "DD report versions" })).children];
+  expect(rows.map((li) => li.querySelector("summary")?.textContent)).toEqual(["Opened 50+ times", "Opened 2 times", "Opened once", undefined, undefined]);
+  await user.click(screen.getByText("Opened 2 times"));
+  const who = within(screen.getByRole("list", { name: "Who opened site.png v4" })).getAllByRole("listitem");
+  expect(who.map((li) => li.textContent?.split(" · ")[0])).toEqual(["Asha Rao downloaded it", "Raj Nair previewed it"]);
+  await expectNoAxeViolations(container);
+});
+
 test("read-only: the versions show, nothing can be uploaded", async () => {
   renderSlot({ readOnly: true, files: api({ versions: async () => [V1] }) });
   expect(await screen.findByRole("button", { name: "Download dd-v1.pdf v1" })).toBeDefined();
