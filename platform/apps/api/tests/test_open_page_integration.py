@@ -14,7 +14,7 @@ from typing import Any
 import psycopg
 import pytest
 
-from zm_api import tasks
+from zm_api import delegation, tasks
 from zm_api.operaton import OperatonClient, OperatonError
 
 from .conftest import eventually
@@ -281,6 +281,30 @@ def test_a_colleagues_answer_the_engine_took_without_saying_so(
     assert back["delegation"]["values"] == {"area": 640}
     told = "select count(*) from app.events where kind = 'help_answered' and task_id = %s"
     assert vault_sql("pilot", told, step["task"]["id"]) == [(1,)]
+
+
+def test_a_colleagues_answer_repeated_while_the_first_is_on_its_way(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first lands just after the repeat looked for it, and the step is Asha's by then."""
+    step, path = asked_dia(world)
+    key, real = str(uuid.uuid4()), tasks.open_task
+    first: list[Any] = []
+
+    async def late(ctx: Any, user_id: uuid.UUID, task_id: str) -> Any:
+        if not first:
+            first.append(None)
+            said = {"area": 640}
+            first[0] = await delegation.submit_as_delegate(ctx, user_id, task_id, said, key=key)
+        return await real(ctx, user_id, task_id)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(tasks, "open_task", late)
+        again = send(world, "dia", step, key, values={"area": 640})
+    assert first[0] is not None
+    assert (again.status_code, again.json()["status"]) == (200, "resolved"), again.text
+    assert world.get("asha", path)["delegation"]["values"] == {"area": 640}
+    assert send(world, "dia", step, values={"area": 640}).status_code != 200  # another answer
 
 
 def test_a_colleagues_answer_to_a_step_a_deadline_took(

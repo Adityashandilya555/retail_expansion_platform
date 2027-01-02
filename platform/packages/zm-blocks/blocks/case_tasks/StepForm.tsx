@@ -109,7 +109,7 @@ export function StepForm({ detail: t, gone, onSubmit, saverRef, files, ...form }
   const left = useRef({ page, saver, choices });
   useEffect(() => {
     left.current = { page, saver, choices };
-    saver.choose(choices.length > 0);
+    saver.choose(choices);
   }, [page, saver, choices]);
   useEffect(() => {
     saverRef.current = saver;

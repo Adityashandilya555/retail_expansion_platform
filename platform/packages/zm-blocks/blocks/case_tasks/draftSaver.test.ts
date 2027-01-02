@@ -52,6 +52,33 @@ test("two saves asked for at once send one, and what is typed meanwhile goes wit
   ]);
 });
 
+test("typing in a field whose saved value is still to be chosen doesn't save over it; the others go on", async () => {
+  const { s, sent } = saver([], 4);
+  s.allow(true);
+  s.change({ a: 150, b: "" }, { a: 100, b: "" });
+  s.rebase(4, { a: 150 }, { a: 150, b: "" }, {}); // as Sync does: 200 is saved
+  s.choose([{ field: "a", saved: true }]);
+  s.change({ a: 160, b: "x" }, { a: 150, b: "" });
+  await vi.advanceTimersByTimeAsync(AUTOSAVE_MS * 2);
+  expect(sent).toEqual([{ changes: { b: "x" }, version: 4 }]);
+  expect(await s.flush()).toBe(false); // so the step isn't handed on without it
+  expect(s.unsaved).toBe(true);
+  s.rebase(s.version, { a: 200 }, { a: 160, b: "x" }, {}); // Keep mine
+  s.choose([]);
+  await vi.advanceTimersByTimeAsync(AUTOSAVE_MS * 2);
+  expect(sent.slice(1)).toEqual([{ changes: { a: 160 }, version: 5 }]);
+  expect(s.unsaved).toBe(false);
+});
+
+test("a choice against a value that isn't in the saved answers is saved as typed", async () => {
+  const { s, sent } = saver();
+  s.allow(true);
+  s.change({ a: 150 }, { a: 100 });
+  s.choose([{ field: "a", saved: false }]);
+  await vi.advanceTimersByTimeAsync(AUTOSAVE_MS * 2);
+  expect(sent).toEqual([{ changes: { a: 150 }, version: 0 }]);
+});
+
 test("what was typed before taking the step is saved once it is taken", async () => {
   const { s, sent } = saver();
   s.change({ a: 1 }, {});

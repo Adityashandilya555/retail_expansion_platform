@@ -5,6 +5,8 @@ import { pause } from "../../src/untilAnswered";
 
 type Values = Record<string, unknown>;
 type Seen = Record<string, number>;
+/** A value to choose; `saved`: the other one is in the step's saved answers. */
+type Open = { field: string; saved: boolean };
 
 export const AUTOSAVE_MS = 2000;
 
@@ -37,7 +39,7 @@ export class DraftSaver {
   private unanswered: Values | null = null;
   private tries = 0;
   private sent: Values | null = null; // what the form held as it was submitted
-  private choosing = false;
+  private choosing: Open[] = [];
   state: SaveState = "";
 
   constructor(
@@ -60,12 +62,19 @@ export class DraftSaver {
 
   /** Whether closing the page now loses something typed. */
   get unsaved() {
-    return this.choosing || this.unanswered !== null || Object.keys(this.changes()).length > 0;
+    return this.choosing.length > 0 || this.unanswered !== null || Object.keys(this.changes()).length > 0;
   }
 
-  /** While the person has yet to choose between their value and another's: theirs is only in this form. */
-  choose(open: boolean) {
+  /** The fields where the person has yet to choose between their value and another's: theirs is only in this form, and isn't
+   * saved over one in the saved answers before they do. */
+  choose(open: Open[]) {
+    const before = this.choosing.length;
     this.choosing = open;
+    if (before !== open.length) this.schedule();
+  }
+
+  private get undecided() {
+    return this.choosing.flatMap((c) => (c.saved ? [c.field] : []));
   }
 
   /** Something typed that is still to be saved: once whoever typed it may save. */
@@ -165,7 +174,7 @@ export class DraftSaver {
     } else this.schedule();
   }
 
-  /** Save what changed, now. False when it isn't saved: a conflict, or a failure `onState` tells. */
+  /** Save what changed, now. False when it isn't saved: a conflict, a value still to choose, or a failure `onState` tells. */
   async flush(): Promise<boolean> {
     clearTimeout(this.timer);
     while (this.running) await this.running; // of several waiting, one goes on and the others wait for it
@@ -173,20 +182,20 @@ export class DraftSaver {
     if (this.conflict) return false;
     const again = this.unanswered;
     const changes = again ?? this.changes();
-    if (Object.keys(changes).length === 0) return true;
+    if (Object.keys(changes).length === 0) return this.undecided.length === 0;
     this.running = this.save(changes);
     try {
       if (!(await this.running)) return false;
     } finally {
       this.running = null;
     }
-    return again ? this.flush() : true; // and what was typed since
+    return again ? this.flush() : this.undecided.length === 0; // and what was typed since
   }
 
   private changes(): Values {
     return Object.fromEntries(
       Object.entries(this.values ?? {})
-        .filter(([k, v]) => !same(v, this.saved[k]))
+        .filter(([k, v]) => !same(v, this.saved[k]) && !this.undecided.includes(k))
         .map(([k, v]) => [k, empty(v) ? null : v]),
     );
   }

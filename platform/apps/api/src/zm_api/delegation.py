@@ -404,11 +404,20 @@ async def submit_as_delegate(
         waiting = await pending(conn, task_id)
         if waiting is None or waiting.delegate != user_id:
             return None
-    if key is not None and waiting.answer_key == key and await _took_back(ctx, waiting, task_id):
+    if waiting.answer_key == key and await _took_back(ctx, waiting, task_id, key):
         return Resolved(task_id)
-    view = await tasks.open_task(ctx, user_id, task_id)
-    if view.task.get("assignee") != str(user_id):
-        return None
+    try:
+        view = await tasks.open_task(ctx, user_id, task_id)
+        theirs_still = view.task.get("assignee") == str(user_id)
+    except ApiError:
+        if waiting.kind == "away":
+            return None  # the normal submit knows a repeat of its own, and refuses as this would
+        # sent twice at once: the first may have given it back since this one looked
+        if await _took_back(ctx, waiting, task_id, key):
+            return Resolved(task_id)
+        raise
+    if not theirs_still:
+        return Resolved(task_id) if await _took_back(ctx, waiting, task_id, key) else None
     if waiting.kind == "away":  # a cover does the step itself: the normal submit completes it
         await tasks.check(ctx, view, user_id, values, outcome, comment, reason)
         async with ctx.db.begin() as conn:
@@ -468,14 +477,19 @@ async def submit_as_delegate(
     return Resolved(task_id)
 
 
-async def _took_back(ctx: ClientContext, asked: Pending, task_id: str) -> bool:
-    """Whether the engine gave the step back to its owner with the answer saved on `asked`, though
-    its reply was lost: then the rest is done here."""
+async def _took_back(ctx: ClientContext, asked: Pending, task_id: str, key: str | None) -> bool:
+    """Whether the engine gave the step back to its owner with the answer to `asked` sent with
+    `key`, though its reply was lost: then the rest is done here."""
+    if key is None:
+        return False
     async with reassign.moving(ctx, asked.case_id) as held:
         db = handovers.on(ctx, held).db
-        if not await _open(db, task_id, asked.id):
-            async with db.connect() as conn:  # the first was still at it, or the step moved on
-                return await _answered(conn, task_id, asked.delegate, asked.answer_key)
+        async with db.connect() as conn:
+            now = await pending(conn, task_id)
+            if now is None or now.id != asked.id:  # the first was still at it, or the step moved on
+                return await _answered(conn, task_id, asked.delegate, key)
+        if now.answer_key != key:
+            return False
         # a deadline takes it from its holder too, and leaves this as it was for the worker to see
         if (await ctx.operaton.get_task(task_id)).get("delegationState") != "RESOLVED":
             return False
