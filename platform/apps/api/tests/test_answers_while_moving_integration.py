@@ -125,9 +125,9 @@ def once_before(
     if name == "moving":
 
         @asynccontextmanager
-        async def wrapped(*a: Any) -> Any:
+        async def wrapped(*a: Any, **more: Any) -> Any:
             await run()
-            async with real(*a) as held:
+            async with real(*a, **more) as held:
                 yield held
 
         monkeypatch.setattr(module, name, wrapped)

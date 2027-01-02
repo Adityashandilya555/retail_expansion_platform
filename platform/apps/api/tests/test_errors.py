@@ -2,12 +2,15 @@
 
 import json
 import logging
+from unittest.mock import MagicMock
 
 import httpx
 import pytest
 import respx
 from fastapi.testclient import TestClient
 from pydantic import BaseModel
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.pool import QueuePool
 
 from zm_api.context import ClientCtx, Resolver
 from zm_api.logs import JsonFormatter
@@ -172,3 +175,27 @@ def test_cors_is_outermost_and_answers_preflights_itself(
     assert request_lines(caplog) == []  # a preflight never reaches the app, so it isn't logged
     middleware = [m.cls.__name__ for m in api.app.user_middleware]  # type: ignore[attr-defined]
     assert middleware == ["CORSMiddleware", "RequestLogMiddleware", "CrashGuard"]  # outer first
+
+
+def test_no_free_connection_is_503_busy_and_a_failing_database_is_not(
+    api: TestClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    """#749: only the wait for a pooled connection is "busy"; nothing else of the database is."""
+
+    @api.app.get("/app/probe/busy")  # type: ignore[attr-defined]
+    async def busy(ctx: ClientCtx) -> None:
+        pool = QueuePool(lambda: MagicMock(), pool_size=1, max_overflow=0, timeout=0.01)
+        _held = pool.connect()
+        pool.connect()
+
+    @api.app.get("/app/probe/down")  # type: ignore[attr-defined]
+    async def down(ctx: ClientCtx) -> None:
+        raise OperationalError("select 1", {}, TimeoutError("the database went away"))
+
+    caplog.set_level(logging.INFO)
+    r = api.get("/app/probe/busy", headers=bearer(token()))
+    assert r.status_code == 503 and r.headers["content-type"] == "application/problem+json"
+    assert (r.json()["detail"], r.json()["code"]) == ("Busy, try again", "busy")
+    [line] = request_lines(caplog)
+    assert line["status"] == 503 and "QueuePool limit" in json.dumps(line)
+    assert api.get("/app/probe/down", headers=bearer(token())).status_code == 500

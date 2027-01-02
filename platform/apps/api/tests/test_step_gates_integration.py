@@ -165,7 +165,7 @@ def test_a_repair_that_skips_a_stage_wakes_the_steps_waiting_for_it(
     opens(w, "b1")  # the engine doesn't tell the other process
     monkeypatch.setattr(repair, "process_key", lambda slug, flow: w.main_key)
     case = SimpleNamespace(release_version=1, flow="store_launch", code=w.key)
-    ask(lambda e: repair._wake(context(e, w, monkeypatch), case, w.main))  # type: ignore[arg-type]
+    ask(lambda e: repair._wake(context(e, w, monkeypatch), case, w.main, w.old.workflow))  # type: ignore[arg-type]
     opens(w, "b1", "b2")
 
 

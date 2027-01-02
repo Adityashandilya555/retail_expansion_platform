@@ -378,17 +378,17 @@ def test_open_steps_nobody_can_act_on_are_told_by_cause(monkeypatch: pytest.Monk
 
     ctx: Any = None
     monkeypatch.setattr(ready.unreachable, "causes", causes)
-    [gap] = asyncio.run(ready._nobody(ctx, strict=True))
+    [gap] = asyncio.run(ready.nobody(ctx, strict=True))
     assert (gap.rule, gap.phase) == ("step_nobody", 8)
     said = (
         'Nobody is named: nobody can act on 3 open steps of 2 cases, "Audit" (2), "Fill terms" (1)'
     )
     assert gap.message.startswith(said)
     monkeypatch.setattr(ready.unreachable, "causes", down)
-    [gap] = asyncio.run(ready._nobody(ctx, strict=False))
+    [gap] = asyncio.run(ready.nobody(ctx, strict=False))
     assert "didn't answer" in gap.message
     with pytest.raises(OperatonError):
-        asyncio.run(ready._nobody(ctx, strict=True))
+        asyncio.run(ready.nobody(ctx, strict=True))
 
 
 def test_email_names_what_the_worker_lacks_and_is_never_said_to_work() -> None:

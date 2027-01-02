@@ -87,6 +87,7 @@ async def claim(ctx: ClientContext, user_id: UUID, task_id: str) -> Held:
     # names takes it like its own people (issue 501)
     if not view.editable:
         raise Forbidden(view.read_only_reason or "You can't take this step")
+    name = await _name(ctx, user_id)  # before it is theirs: nothing may fail after that (#749)
     async with reassign.moving(ctx, view.case.id) as conn:
         try:
             await reassign.take(ctx, view, user_id)
@@ -104,7 +105,7 @@ async def claim(ctx: ClientContext, user_id: UUID, task_id: str) -> Held:
                 to_user=user_id,
                 kind="claim",
             )
-    return Held(task_id, str(user_id), await _name(ctx, user_id))
+    return Held(task_id, str(user_id), name)
 
 
 async def unclaim(ctx: ClientContext, user_id: UUID, task_id: str) -> Held:
@@ -269,7 +270,7 @@ async def delegate(
                 raise _cannot("Not a field they can fill on this form", f"/fields/{i}")
     async with ctx.db.connect() as conn:
         waiting = await pending(conn, task_id)
-        names = await tasks.names_of(conn, [waiting.delegate] if waiting else [])
+        names = await tasks.names_of(conn, [waiting.delegate if waiting else to])
         if waiting is None:
             colleague = await _active(conn, to)
     if waiting is not None:
@@ -296,7 +297,7 @@ async def delegate(
             except Exception:
                 _log.exception("delegate: couldn't take a task of case %s back", view.case.id)
             raise
-    return Delegated(task_id, str(to), (await _name(ctx, to)))
+    return Delegated(task_id, str(to), names.get(str(to), tasks.UNKNOWN_PERSON))
 
 
 async def colleagues(ctx: ClientContext, user_id: UUID, task_id: str) -> list[tasks.Candidate]:
