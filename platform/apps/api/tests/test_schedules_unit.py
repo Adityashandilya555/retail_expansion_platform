@@ -5,7 +5,7 @@ the database are mocks; the whole round trip runs in CI's integration job."""
 import asyncio
 import copy
 import uuid
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -68,7 +68,14 @@ def test_scheduled_case_has_a_code_values_and_is_created_by_the_system_user(
                     "started_version": None,
                 }
                 return SimpleNamespace(mappings=lambda: SimpleNamespace(one=lambda: row))
-            return SimpleNamespace()
+            return SimpleNamespace(scalar_one=lambda: True)  # the key is free
+
+        async def rollback(self) -> None: ...
+
+        commit = rollback
+
+        def begin(self) -> Any:
+            return nullcontext()
 
     @asynccontextmanager
     async def conn() -> Any:
