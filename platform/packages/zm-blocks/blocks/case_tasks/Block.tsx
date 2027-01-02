@@ -249,8 +249,28 @@ function Changed({ changed, answer, fields }: Asking & { fields: Record<string, 
 /** What was typed goes with the step (issue 478): true once the open form's answers are saved. */
 const saved = async (saver: RefObject<DraftSaver | null>) => (await saver.current?.flush()) ?? true;
 
-/** Said once the site's steps are read again: a kept copy may be from before a new step. */
-const Gone = () => (useIsFetching({ queryKey: ["app", "case"] }) ? <Loading /> : <Notice tone="warning" title={GONE} />);
+/** Said once the site's steps are read again: a kept copy may be from before a new step. Never while its answers are on their
+ * way, which may be why it isn't there. */
+function Gone({ id }: { id: string }) {
+  const sender = senderOf(useBlocksApi());
+  const busy = useSyncExternalStore(sender.subscribe, () => sender.get(id)?.busy);
+  const reading = useIsFetching({ queryKey: ["app", "case"] }) > 0;
+  useEffect(() => void (!busy && !reading && sender.forget(id)), [sender, id, busy, reading]);
+  if (busy) return <OnTheirWay id={id} />;
+  return reading ? <Loading /> : <Notice tone="warning" title={GONE} />;
+}
+
+/** Where the step's answers are, once that takes a while or the form that sent them is gone. */
+function OnTheirWay({ id }: { id: string }) {
+  const sender = senderOf(useBlocksApi());
+  const step = useSyncExternalStore(sender.subscribe, () => sender.get(id));
+  const said = step?.busy && (step.closed || step.waiting) ? WAITING[step.waiting ?? "sending"] : "";
+  return (
+    <Text size="sm" role="status" style={said ? undefined : UNSEEN}>
+      {said}
+    </Text>
+  );
+}
 const requestPath = (id: string) => `/app/missing-details/${encodeURIComponent(id)}`;
 
 /** One task's form, inline: submitting closes it and refreshes the case and the inboxes. */
@@ -263,6 +283,7 @@ function TaskForm({ id, caseLabel, saver }: { id: string; caseLabel: string; sav
   if (before && !step?.busy) setBefore(false);
   const here = useRef(false);
   const asked = useRef<Asking["answer"]>(null);
+  const lost = useRef(false); // the step is no longer theirs to submit
   useEffect(() => {
     here.current = true;
     return () => {
@@ -270,7 +291,6 @@ function TaskForm({ id, caseLabel, saver }: { id: string; caseLabel: string; sav
       asked.current?.(false); // nobody is left to choose
     };
   }, []);
-  const [, setParams] = useSearchParams();
   const loadPeople = useMemo(() => peopleLoader(api, { task_id: id }), [api, id]);
   const task = useQuery({
     queryKey: ["app", "task", id],
@@ -295,15 +315,10 @@ function TaskForm({ id, caseLabel, saver }: { id: string; caseLabel: string; sav
   const why = useRef<HTMLTextAreaElement>(null); // why a clash is accepted (issue 481)
   const [unsaid, setUnsaid] = useState(false);
   const [asking, setAsking] = useState<Asking | null>(null);
-  const waiting = (
-    <Text size="sm" role="status" style={step?.busy && (before || step.waiting) ? undefined : UNSEEN}>
-      {step?.busy && (before || step.waiting) ? WAITING[step.waiting ?? "sending"] : ""}
-    </Text>
-  );
-  if (before) return waiting;
+  if (before) return <OnTheirWay id={id} />;
   if (task.isPending) return <Loading />;
   // one that only couldn't be read again stays open
-  if (!task.data) return task.error?.message === GONE ? <Gone /> : <Failed message={task.error?.message ?? ""} onRetry={() => void task.refetch()} />;
+  if (!task.data) return task.error?.message === GONE ? <Gone id={id} /> : <Failed message={task.error?.message ?? ""} onRetry={() => void task.refetch()} />;
 
   const t = task.data;
   const clashing = (t.clashes ?? []).some((c) => !c.accepted_at);
@@ -317,9 +332,10 @@ function TaskForm({ id, caseLabel, saver }: { id: string; caseLabel: string; sav
       why.current?.focus();
       return false;
     }
-    const said = await sender.press(id, values, () => here.current, () => deliver(over, values, extra, approving ? reason : ""));
+    const said = await sender.press(id, () => deliver(over, values, extra, approving ? reason : ""));
+    if (lost.current) sender.forget(id);
     // the form is gone, and with it where it would say why
-    if (said !== undefined && !here.current && !sender.ended.aborted) notifyError(`${name} wasn't submitted. Open it again: your answers are still there.`);
+    if (said !== undefined && !here.current && !sender.ended.aborted) notifyError(`${name} wasn't submitted. ${lost.current ? GONE : "Open it again: your answers are still there."}`);
     return said;
   };
   const deliver = async ({ seen: opened, watched, saver: own }: Parameters<StepFormProps["onSubmit"]>[0], values: Record<string, unknown>, extra: { reason?: string } | undefined, reason: string) => {
@@ -365,6 +381,7 @@ function TaskForm({ id, caseLabel, saver }: { id: string; caseLabel: string; sav
         void queries.refetchQueries({ queryKey: ["app", "task-now", id] }); // the form shows what changed, with Sync
         return [{ path: "", message: error.detail ?? "Something changed. Sync, then decide" }]; // the bar may be out of sight above a long form
       }
+      lost.current = response.status === 404;
       if (here.current) notifyError(error?.detail ?? "Couldn't submit this task.");
       // issue 446: a 409 may say an earlier step's details are still being saved; the step then waits
       if (response.status === 409) await queries.invalidateQueries({ queryKey: ["app", "task", id] });
@@ -372,18 +389,11 @@ function TaskForm({ id, caseLabel, saver }: { id: string; caseLabel: string; sav
     }
     // 202 (issue 446): the engine took the step, its details are still being saved
     if (earlier) notifyInfo("Submitted", "Your earlier answers had gone through. What you changed since wasn't sent.");
+    else if (own.typedSince) notifyInfo("Submitted", `${name} is done with the answers you sent. What you changed since wasn't sent.`);
     else if (response.status === 202) notifyInfo("Taken", data.message ?? "Its details are being saved.");
     else if (data.status === "resolved") notifyInfo("Sent", "Your answers went back to the person who asked.");
     else notifyInfo("Submitted", `${name} is done.`);
-    // not from a form that is gone: it would take the person back to the page it was on
-    if (here.current)
-      setParams(
-        (p) => {
-          if (p.get("task") === id) p.delete("task"); // not the step opened meanwhile
-          return p;
-        },
-        { replace: true },
-      );
+    sender.done(id);
     await Promise.all([
       queries.invalidateQueries({ queryKey: ["app", "case"] }),
       queries.invalidateQueries({ queryKey: ["app", "tasks"] }),
@@ -417,7 +427,7 @@ function TaskForm({ id, caseLabel, saver }: { id: string; caseLabel: string; sav
           </Stack>
         </Notice>
       )}
-      {waiting}
+      <OnTheirWay id={id} />
       {t.saving ? (
         // issue 446: the message (read_only_reason, in TaskActions) instead of a form missing the earlier step's values
         <Group>
@@ -489,7 +499,23 @@ export function CaseTasks({ props, ui, page }: BlockProps) {
   const open = params.get("task");
   const saver = useRef<DraftSaver | null>(null); // the open form's saved answers (issue 478)
   const api = useBlocksApi();
-  const sending = (id: string) => senderOf(api).get(id)?.busy;
+  const sender = senderOf(api);
+  const sending = (id: string) => sender.get(id)?.busy;
+  // the step that is open closes once it is submitted, whichever form sent it; nobody is brought back to a page they left
+  useEffect(
+    () =>
+      sender.onDone((id) => {
+        if (id !== open) return;
+        setParams(
+          (p) => {
+            p.delete("task");
+            return p;
+          },
+          { replace: true },
+        );
+      }),
+    [sender, open, setParams],
+  );
   const flow = flowOf(ui, page.flow);
   const stageName = (key: string | null) => flow?.stages.find((s) => s.key === key)?.name ?? key;
   return (
@@ -513,7 +539,7 @@ export function CaseTasks({ props, ui, page }: BlockProps) {
               <Title order={2} size="h4">
                 Your tasks
               </Title>
-              {open && !listed.some((t) => t.id === open) && <Gone />}
+              {open && !listed.some((t) => t.id === open) && <Gone id={open} />}
               {requests.map((t) => (
                 <Group key={t.id} gap="sm">
                   <StatusPill tone="warning">Details are missing</StatusPill>

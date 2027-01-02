@@ -180,7 +180,7 @@ test("once the person signed out nothing of theirs goes out", async () => {
     },
   });
   const sender = senderOf(api);
-  const done = sender.press("t-dd", { a: 1 }, () => true, async () => (await sender.send("t-dd", { values: { a: 1 } }, async () => 0)).sent);
+  const done = sender.press("t-dd", async () => (await sender.send("t-dd", { values: { a: 1 } }, async () => 0)).sent);
   await vi.advanceTimersByTimeAsync(10);
   expect([sent, asks()]).toEqual([1, true]);
   stopSending(api);
@@ -188,4 +188,108 @@ test("once the person signed out nothing of theirs goes out", async () => {
   await vi.advanceTimersByTimeAsync(120_000);
   expect([sent, asks()]).toEqual([1, false]);
   expect(senderOf(api).get("t-dd")).toBeUndefined(); // nor does the next person see it
+});
+
+const held477 = (value: boolean | undefined, id: number, more: object = {}) =>
+  held({ prefill: value === undefined ? {} : { dd_title_doc: value }, watched: { dd_title_doc: { id, at: "2026-12-29T09:00:00Z", by_name: "Dev", value } }, seen: { dd_title_doc: id }, ...more });
+const refusedSave = () => problem(502);
+
+test("opened again after a refusal: what someone saved meanwhile is told, not covered by the older answers", async () => {
+  let now = held477(undefined, 1);
+  const { answer, sent } = draw({ "GET /app/tasks/t-dd": () => now, "PATCH /app/tasks/t-dd/draft": refusedSave });
+  await press(); // Yes, before a draft was saved
+  follow("/app/other");
+  now = held477(false, 2);
+  await waitFor(() => expect(sent).toHaveLength(1));
+  follow(path); // read again while it is sent
+  await screen.findByText(/keep this page open/);
+  await answer(problem(409, null, "shown_changed"));
+  expect(await screen.findByText(/^Fill DD checklist wasn't submitted/)).toBeDefined();
+  expect(await screen.findByText("1 value changed since you opened this")).toBeDefined();
+  expect((await yes()).checked).toBe(true);
+  await user.click(screen.getByRole("button", { name: "Sync" }));
+  expect(await screen.findByRole("group", { name: "Choose Title document clear" })).toBeDefined();
+});
+
+test("what was typed offline and couldn't be saved is there when the step is opened again", async () => {
+  let down = true;
+  let saves = 0;
+  draw({ "GET /app/tasks/t-dd": () => held(), "PATCH /app/tasks/t-dd/draft": () => (saves++, down ? Promise.reject(lost) : { version: 1, visible: true, saved_at: null, saved_by_name: null, fields: {}, files: [] }) });
+  await user.click(await yes());
+  follow("/app/other");
+  await waitFor(() => expect(saves).toBeGreaterThan(0));
+  expect(asks()).toBe(true);
+  follow(path);
+  expect((await yes()).checked).toBe(true);
+  down = false;
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(asks()).toBe(false));
+  expect(screen.queryByText("These answers changed elsewhere")).toBeNull();
+});
+
+test("refused because the step is someone else's now: it says so, promises nothing, and closing asks nothing", async () => {
+  const { answer } = draw();
+  await press();
+  follow("/app/other");
+  await answer(problem(404));
+  expect(await screen.findByText(/^Fill DD checklist wasn't submitted.*given to someone else/)).toBeDefined();
+  expect(asks()).toBe(false);
+});
+
+test("its step leaves the page before the answer comes: still on its way, then done, and never given to someone else", async () => {
+  let listed = true;
+  const { answer } = draw({ "GET /app/cases/MX-0001": () => (listed ? sampleCase() : sampleCase({ tasks: [] })) });
+  await press();
+  await answer(lost); // it landed
+  await screen.findByText(/^Weak connection/);
+  listed = false;
+  await lookAgain();
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Submit" })).toBeNull());
+  expect(screen.queryByText(GONE)).toBeNull();
+  expect(screen.getByText(/keep this page open/)).toBeDefined();
+  await answer(committed);
+  expect(await screen.findByText("Fill DD checklist is done.")).toBeDefined();
+  await waitFor(() => expect(location()).toBe("/app/cases/MX-0001?tab=tasks"));
+  expect(screen.queryByText(GONE)).toBeNull();
+});
+
+test("back on the step while it is sent: it closes once it is done", async () => {
+  const { answer } = draw();
+  await press();
+  follow("/app/other");
+  follow(path);
+  await screen.findByText(/keep this page open/);
+  await answer(committed);
+  await waitFor(() => expect(location()).toBe("/app/cases/MX-0001?tab=tasks"));
+});
+
+test("what is changed while the answers are on their way wasn't sent, and it says so", async () => {
+  const { answer, sent } = draw(saves);
+  await press();
+  await waitFor(() => expect(sent).toHaveLength(1));
+  await user.click(within(screen.getByRole("radiogroup", { name: "Title document clear" })).getByRole("radio", { name: "No" }));
+  await answer(committed);
+  expect(await screen.findByText(/What you changed since wasn't sent/)).toBeDefined();
+});
+
+test("a colleague's answer goes though the save before it got no reply", async () => {
+  let tries = 0;
+  const { answer, sent } = draw({
+    "GET /app/tasks/t-dd": () => held({ delegation: { by_name: "Asha Rao", values: null, resolved_at: null, fields: ["dd_title_doc"], kind: "ask" } }),
+    "PATCH /app/tasks/t-dd/draft": () => (++tries < 3 ? Promise.reject(lost) : { version: 1, visible: true, saved_at: null, saved_by_name: null, fields: {}, files: [] }),
+  });
+  await user.click(await yes());
+  await user.click(screen.getByRole("button", { name: "Send your answer" }));
+  await waitFor(() => expect(sent).toHaveLength(1), { timeout: 5000 });
+  await answer({ ...committed, status: "resolved", submission_id: null, case_id: null });
+  expect(await screen.findByText("Your answers went back to the person who asked.")).toBeDefined();
+  expect(tries).toBe(3);
+});
+
+test("a page that was told no rows, from an API older than this app, names none", async () => {
+  const { answer, sent } = draw({ "GET /app/tasks/t-dd": () => ({ ...sampleTask, watched: undefined }) });
+  await press();
+  await answer(committed);
+  await waitFor(() => expect(asks()).toBe(false));
+  expect(sent[0]?.body).not.toHaveProperty("watched"); // `{}` would say that the page showed nothing
 });

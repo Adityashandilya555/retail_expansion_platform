@@ -1,12 +1,16 @@
 // The steps' submits on their way, apart from the pages that sent them: closing a form neither loses its answers nor their
 // Idempotency-Key, and opening the step again finds both.
-import type { ApiClient, paths } from "@zm/api-client";
+import type { ApiClient, components, paths } from "@zm/api-client";
+import type { Choice } from "../blocks/case_tasks/Sync";
+import type { DraftSaver } from "../blocks/case_tasks/draftSaver";
 import { untilAnswered, type Waiting } from "./untilAnswered";
 
 export type SubmitBody = NonNullable<paths["/app/tasks/{task_id}/submit"]["post"]["requestBody"]>["content"]["application/json"];
 type Version = () => Promise<number | undefined>;
 /** A submit as the person pressed it. `body` is null until its first try, which names the version of the saved answers. */
 type Sending = { key: string; wanted: SubmitBody; version: Version; body: SubmitBody | null };
+/** A step's form that was closed: what its answers were given over, and what was typed. */
+export type Closed = { page: components["schemas"]["TaskDetail"]; saver: DraftSaver; choices: Choice[] };
 export type Step = {
   /** From the press until the person knows what came of it. */
   busy: boolean;
@@ -14,8 +18,8 @@ export type Step = {
   waiting: Waiting | null;
   /** What was sent and may have landed or not: nobody knows yet. */
   last: Sending | null;
-  /** The answers, for a form opened again. */
-  values: Record<string, unknown>;
+  /** The form the answers are in, while the step is closed: opened again, it goes on from there. */
+  closed: Closed | null;
 };
 
 /** Whether an answer says what became of the submit. After any other the same one goes under the same key. */
@@ -24,6 +28,7 @@ const clear = (status: number) => status < 500 && ![401, 408, 429].includes(stat
 class Sender {
   private readonly steps = new Map<string, Step>();
   private readonly listeners = new Set<() => void>();
+  private readonly pages = new Set<(id: string) => void>();
   private readonly end = new AbortController();
   /** Aborted once the person signed out: nothing of theirs goes out after that. */
   readonly ended = this.end.signal;
@@ -35,29 +40,62 @@ class Sender {
     this.listeners.add(listener);
     return () => void this.listeners.delete(listener);
   };
+  /** `done` hears which step was submitted, whichever page sent it. */
+  readonly onDone = (done: (id: string) => void) => {
+    this.pages.add(done);
+    return () => void this.pages.delete(done);
+  };
+  done(id: string) {
+    this.pages.forEach((done) => done(id));
+  }
   private readonly ask = (e: BeforeUnloadEvent) => e.preventDefault(); // closing the page now would lose them
 
   private set(id: string, change: Partial<Step> | null) {
     if (this.ended.aborted) return;
-    if (change) this.steps.set(id, { busy: false, waiting: null, last: null, values: {}, ...this.steps.get(id), ...change });
+    if (change) this.steps.set(id, { busy: false, waiting: null, last: null, closed: null, ...this.steps.get(id), ...change });
     else this.steps.delete(id);
     if (this.steps.size > 0) window.addEventListener("beforeunload", this.ask);
     else window.removeEventListener("beforeunload", this.ask);
     this.listeners.forEach((l) => l());
   }
 
-  /** `work`: from the press until the person knows what came of it; undefined once the step is submitted. The answers are kept when
-   * nobody knows whether they landed, or when the form that holds them is gone (`open`). */
-  async press<T>(id: string, values: Step["values"], open: () => boolean, work: () => Promise<T>): Promise<T> {
-    this.set(id, { busy: true, values });
+  /** `work`: from the press until the person knows what came of it; undefined once the step is submitted. */
+  async press<T>(id: string, work: () => Promise<T>): Promise<T> {
+    this.set(id, { busy: true });
     let done = false;
     try {
       const said = await work();
       done = said === undefined;
       return said;
     } finally {
-      this.set(id, !done && (this.get(id)?.last || !open()) ? { busy: false, waiting: null } : null);
+      if (done) this.set(id, null);
+      else {
+        this.set(id, { busy: false, waiting: null });
+        this.tidy(id);
+      }
     }
+  }
+
+  /** Kept only while nobody knows whether its answers landed, or what was typed is nowhere else. */
+  private tidy(id: string) {
+    const step = this.get(id);
+    if (step && !step.busy && !step.last && !step.closed?.saver.unsaved) this.set(id, null);
+  }
+
+  /** The step's form was closed: what wasn't saved goes on being saved. */
+  close(id: string, closed: Closed) {
+    const { saver } = closed;
+    if (!this.get(id) && !saver.owed) return;
+    this.set(id, { closed });
+    saver.tellTo(() => this.tidy(id));
+    void saver.flush().then(() => this.tidy(id));
+  }
+
+  /** It is open again, and holds its answers itself. */
+  reopened(id: string) {
+    if (!this.get(id)?.closed) return;
+    this.set(id, { closed: null });
+    this.tidy(id);
   }
 
   /** What `wanted` was answered; null after an hour without a clear answer. When an earlier press with other answers may have

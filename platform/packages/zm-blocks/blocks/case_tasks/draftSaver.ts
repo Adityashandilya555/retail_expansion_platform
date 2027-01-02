@@ -35,18 +35,45 @@ export class DraftSaver {
    * which the API knows for the same save. */
   private unanswered: Values | null = null;
   private tries = 0;
+  private sent: Values | null = null; // what the form held as it was submitted
+  state: SaveState = "";
 
   constructor(
     public version: number, // of the saved answers this form shows
     private readonly send: (changes: Values, version: number, over: Seen) => Promise<SaveResult>,
-    private readonly onState: (state: SaveState) => void,
+    private onState: (state: SaveState) => void,
     public over: Seen = {}, // the case's rows its answers are given over (issue 477): as the form was opened, or last synced
     private readonly ended?: AbortSignal, // the person signed out: the next one saves nothing of theirs
   ) {}
 
+  /** Whoever draws it from now on: a form that was closed may be opened again. */
+  tellTo(onState: (state: SaveState) => void) {
+    this.onState = onState;
+  }
+
+  private tell(state: SaveState) {
+    this.state = state;
+    this.onState(state);
+  }
+
   /** Whether closing the page now loses something typed. */
   get unsaved() {
     return this.unanswered !== null || Object.keys(this.changes()).length > 0;
+  }
+
+  /** Something typed that is still to be saved: once whoever typed it may save. */
+  get owed() {
+    return this.allowed && this.unsaved;
+  }
+
+  /** What the form holds; null while nothing was typed. */
+  get typed() {
+    return this.values;
+  }
+
+  /** Whether something was typed after the submit's `pause`. */
+  get typedSince() {
+    return !same(this.values, this.sent);
   }
 
   /** What the form held when its answers were last in step with the saved ones; `now` while nothing was typed. */
@@ -62,7 +89,7 @@ export class DraftSaver {
     this.values ??= now;
     this.conflict = false;
     this.unanswered = null;
-    this.onState("");
+    this.tell("");
     this.schedule();
   }
 
@@ -72,6 +99,7 @@ export class DraftSaver {
     const result = await this.send(this.unanswered, this.version, this.over);
     if ("version" in result) this.took(this.unanswered, result.version);
     else if ("conflict" in result) this.lost();
+    else this.unanswered = null; // refused: it wasn't saved
   }
 
   private took(changes: Values, version: number) {
@@ -89,7 +117,7 @@ export class DraftSaver {
   /** Saving or submitting found newer answers: nothing goes over them until this form is synced. */
   lost() {
     this.conflict = true;
-    this.onState(CONFLICT);
+    this.tell(CONFLICT);
   }
 
   /** Only whoever holds the step may save; what was typed before taking it is saved once they do. */
@@ -109,6 +137,7 @@ export class DraftSaver {
   async pause(paused: boolean) {
     this.paused = paused;
     if (paused) {
+      this.sent = this.values;
       clearTimeout(this.timer);
       while (this.running) await this.running;
     } else this.schedule();
@@ -144,32 +173,32 @@ export class DraftSaver {
     clearTimeout(this.timer);
     if (!this.allowed || this.paused || this.conflict) return;
     const changed = Object.keys(this.changes()).length > 0;
-    if (!this.running) this.onState(this.unanswered ? WEAK : changed ? CHANGED : "");
+    if (!this.running) this.tell(this.unanswered ? WEAK : changed ? CHANGED : "");
     if (!changed && !this.unanswered) return;
     this.timer = setTimeout(() => void this.flush(), AUTOSAVE_MS);
   }
 
   private async save(changes: Values): Promise<boolean> {
-    this.onState(SAVING);
+    this.tell(SAVING);
     let result: SaveResult;
     try {
       result = await this.send(changes, this.version, this.over);
     } catch {
       this.unanswered = changes;
-      this.onState(WEAK);
+      this.tell(WEAK);
       clearTimeout(this.timer);
       if (!this.paused && this.tries < MOST_TRIES) this.timer = setTimeout(() => void this.flush(), pause(this.tries++));
       return false;
     }
     if ("version" in result) {
       this.took(changes, result.version);
-      this.onState("");
+      this.tell("");
       this.schedule(); // typed while it was on its way
       return true;
     }
     this.unanswered = null; // refused: it wasn't saved
     if ("conflict" in result) this.lost();
-    else this.onState(`Not saved: ${result.message}`); // the next change, or Save, tries again
+    else this.tell(`Not saved: ${result.message}`); // the next change, or Save, tries again
     return false;
   }
 }
