@@ -81,6 +81,8 @@ def test_two_forms_never_share_a_question() -> None:
     d["fields"]["noc"] = slot("NOC", max_mb=5)
     rows = [[{"field": "noc"}]]
     d["forms"]["visit_2"] = {"sections": [{"key": "files", "title": "Files", "rows": rows}]}
+    by = {"approver": {"department": "admin", "level": 1}, "form": "visit_2"}
+    d["flows"][0]["stages"][0]["tasks"][0]["approval"] = {"chain": [by]}
     ids = [q.id for q in session(d).ask]
     assert ids == ["files_visit_3", "files_visit_2", "sites_per_month"]
 
@@ -165,3 +167,17 @@ def test_a_slot_in_words(rule: dict[str, Any], words: str) -> None:
 def test_a_draft_half_made_never_raises(broken: dict[str, Any]) -> None:
     d = doc() | broken
     coverage(d), session(d), uploads.space(d)
+
+
+def test_a_removed_upload_and_a_form_nobody_fills_in_are_asked_nothing_about() -> None:
+    """Greptile on issue 752's PR: a removed field stays in the draft as `hidden`."""
+    d = doc()
+    assert unsaid(d) == ["fields.loi", "fields.photos"]
+    d["fields"]["photos"]["hidden"] = True
+    assert unsaid(d) == ["fields.loi"]
+    space = uploads.space(d)
+    assert space is not None and space["mb_per_case"] == 25
+    del d["flows"][0]["stages"][0]["tasks"][0]["form"]  # the step went, its form is left behind
+    assert unsaid(d) == [] and uploads.space(d) is None
+    d["subflows"] = {"s": {"stages": [{"tasks": [{"key": "b", "lanes": [[{"form": "visit"}]]}]}]}}
+    assert uploads.by_form(d)["visit"][0].key == "loi"  # wherever a step is
