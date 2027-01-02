@@ -18,6 +18,8 @@ const withoutDescriptions = {
 // don't wait on a dynamic import under a busy run
 export default defineConfig({
   plugins: [react(), withoutDescriptions],
+  // Sentry's own switches: we send errors only, so its debug log and its tracing stay out of the build
+  define: { __SENTRY_DEBUG__: false, __SENTRY_TRACING__: false },
   server: { port: 5173 },
   test: { alias: [{ find: /^\.\/LazyZmForm$/, replacement: fileURLToPath(new URL("../../packages/zm-forms/src/ZmForm.tsx", import.meta.url)) }], environment: "jsdom", setupFiles: ["../../packages/zm-ui/src/test/setup.ts"] },
 });
