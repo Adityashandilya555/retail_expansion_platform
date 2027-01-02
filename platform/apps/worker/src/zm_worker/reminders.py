@@ -27,7 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from zm_api import deadlines, notifications, pauses
 from zm_api.context import ClientContext
 from zm_api.words import deadline_words
-from zm_schema.models import DEFAULT_TIMEZONE, Calendar, DueField, Escalation, Sla
+from zm_schema.models import DEFAULT_TIMEZONE, Calendar, Escalation, Sla
 from zm_schema.semantics import (
     LEVEL_GROUP,
     REGION_GROUP,
@@ -343,8 +343,7 @@ async def send(
                 out["remind_suppressed"] += 1
                 continue
             # the mail service drops a key it saw within a day: a moved date is another mail
-            moves = isinstance(sla.due, DueField)
-            mail_key = f"{task['id']}:{kind}:" + (f"{task.get('due')}:" if moves else "")
+            mail_key = f"{task['id']}:{kind}:{task.get('due')}:"
             left = [uid for uid, _ in who]
             try:
                 for _, to in who:

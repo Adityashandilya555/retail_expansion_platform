@@ -1,0 +1,655 @@
+"""Issue 720 on the engine and a client's vault (`-m integration`): one open step is given more
+time, asked about, refused, held, and ended too early."""
+
+import asyncio
+import uuid
+from collections import Counter
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
+from datetime import UTC, date, datetime, timedelta
+from typing import Any
+from uuid import UUID
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from zm_api import archives, case_controls, cases, more_time, my_attention, reassign, workdays
+from zm_api import more_time_routes as routes
+from zm_api.errors import Conflict, Forbidden, NotFound, UnprocessableContent
+from zm_api.more_time import Answer, Ask
+from zm_worker import notify
+from zm_worker import working_days as wd
+
+from .test_hold_clock_engine import DAY, L1, World, _with_case, workflow
+from .test_working_days import doc
+from .test_working_days_engine import _at
+
+pytestmark = pytest.mark.integration
+SAME = timedelta(minutes=2)
+WHY = "the landlord is travelling"
+
+
+class People:
+    """Meena (L2), Ravi (L3), Omar (L1) and an admin with no department; the steps are L1's."""
+
+    def __init__(self, w: World) -> None:
+        self.w, self.ids = w, dict[str, UUID]()
+        for name, level in (("meena", 2), ("ravi", 3), ("omar", 1), ("admin", None)):
+            (uid,) = w.vault.execute(
+                "insert into app.users (email, name, status, is_client_admin)"
+                " values (%s, %s, 'active', %s) returning id",
+                [f"{name}-{uuid.uuid4().hex[:8]}@example.test", name.title(), level is None],
+            ).fetchone()
+            self.ids[name] = uid
+            if level:
+                w.vault.execute(
+                    "insert into app.memberships (user_id, department, level)"
+                    " values (%s, 'bd', %s)",
+                    [uid, level],
+                )
+
+    def __getattr__(self, name: str) -> UUID:
+        return self.ids[name]
+
+
+def flow(
+    clock: str | None = None, extend: Any = None, held: Any = None, **slas: Any
+) -> dict[str, Any]:
+    raw = workflow(clock)
+    raw["org"]["departments"][0]["levels"].append({"n": 3, "name": "Head"})
+    f = raw["flows"][0]
+    if extend is not None:
+        f["extend_by"] = extend
+    if held is not None:
+        f["controls"]["hold"]["extend_by"] = held
+    for (step,) in f["stages"][0]["tasks"][0]["lanes"]:
+        if step["id"] in slas:
+            step["sla"] = slas[step["id"]]
+    return raw
+
+
+LIMITS = {
+    "rungs": [
+        {"who": "level_above", "max_days": 3},
+        {"who": "top_level", "max_days": 15},
+        {"who": "client_admins"},
+    ]
+}
+
+
+def run(
+    raw: dict[str, Any], check: Callable[[World, People], Awaitable[None]], **more: Any
+) -> None:
+    async def with_people(w: World) -> None:
+        people = People(w)
+        try:
+            await check(w, people)
+        finally:
+            w.vault.execute("delete from app.users where id = any(%s)", [list(people.ids.values())])
+
+    asyncio.run(_with_case(raw, with_people, **more))
+
+
+async def task(w: World, key: str) -> dict[str, Any]:
+    found = await w.op.all_tasks({"processInstanceBusinessKey": w.case.code})
+    return next(t for t in found if t["taskDefinitionKey"] == key)
+
+
+def ends(day: date, w: World) -> datetime:
+    """The end of that day for the client."""
+    return workdays.date_due(day, "calendar", workdays.WorkCalendar.of(doc(flow()).org.calendar))
+
+
+def today() -> date:
+    return datetime.now(workdays.WorkCalendar.of(doc(flow()).org.calendar).tz).date()
+
+
+@contextmanager
+def holiday(w: World, day: date) -> Iterator[None]:
+    w.vault.execute("insert into app.holidays (date, name) values (%s, 'Bandh')", [day])
+    try:
+        yield
+    finally:
+        w.vault.execute("delete from app.holidays where date = %s", [day])
+
+
+def told(w: World, kind: str) -> list[set[str]]:
+    found = w.vault.execute(
+        "select payload from app.events where case_id = %s and kind = %s order by id",
+        [w.case.id, kind],
+    )
+    return [set(p["tell"]) for (p,) in found]
+
+
+def test_an_agreed_date_moves_the_due_date_and_what_counts_from_it_and_stays() -> None:
+    sla = {
+        "due": "P2D",
+        "remind": ["P1D"],
+        "escalate": [
+            {"after": "P1D", "from": "due", "to": "next_level"},
+            {"after": "P4D", "from": "created", "to": "next_level"},
+        ],
+        "on_breach": {"after": "P3D", "from": "due", "do": "close_case"},
+    }
+
+    async def check(w: World, p: People) -> None:
+        t, before = await task(w, "plain"), await w.dues()
+        seen = await more_time.look(w.ctx, p.meena, t["id"])
+        ask = Ask(False, days=10)
+        chosen = await more_time.choose(seen, ask)
+        assert chosen.gives and chosen.new.days == 8  # from the day it is due now
+        row, given = await more_time.give(w.ctx, p.meena, t["id"], ask, WHY)
+        assert given and row.state == "done" and row.new_due == chosen.new.due
+        due = ends(today() + 10 * DAY, w)
+        assert row.new_due == due and abs(chosen.new.ending - due - 3 * DAY) < SAME
+        after = await w.dues()
+        want = {"plain": due, "plain_breach/DURATION": due + 3 * DAY}
+        for name, at in want.items():
+            assert abs(after[name] - at) < SAME, (name, after[name], at)
+        timers = [_at(j["dueDate"]) for j in await w.jobs()]
+        assert any(abs(at - due - DAY) < SAME for at in timers)  # counts from the due date
+        opened = _at(t["created"])
+        assert any(abs(at - opened - 4 * DAY) < SAME for at in timers)  # from the opening
+        for name in before.keys() - {"plain", "plain_breach/DURATION", "plain/DURATION"}:
+            assert after[name] == before[name]  # the other steps
+        # nothing of it follows a holiday, or any other pass
+        with holiday(w, today() + 3 * DAY):
+            for _ in range(2):
+                await wd.follow_dates(w.ctx)
+                await wd.adjust(w.ctx)
+                await wd.follow_holidays(w.ctx)
+                assert await more_time.follow(w.ctx) == {}
+            again = await w.dues()
+            assert {k: again[k] for k in want} == {k: after[k] for k in want}
+        # something else moved them: the next pass puts them back
+        for j in await w.jobs():
+            if abs(_at(j["dueDate"]) - due - 3 * DAY) < SAME:
+                await w.op.set_job_due(j["id"], opened + 5 * DAY)
+        await w.op.set_task_due(t["id"], opened + 2 * DAY)
+        assert await more_time.follow(w.ctx) == {"time_set": 1}
+        again = await w.dues()
+        assert all(abs(again[k] - at) < SAME for k, at in want.items())
+        # a second one counts from there, and keeps the first date
+        row, _ = await more_time.give(w.ctx, p.meena, t["id"], Ask(False, days=12), "again")
+        assert row.days == 2 and row.old_due == due and abs(row.first_due - opened - 2 * DAY) < SAME
+
+    run(flow(plain=sla), check)
+
+
+def test_days_off_are_skipped_only_when_asked_for() -> None:
+    async def check(w: World, p: People) -> None:
+        cal = workdays.WorkCalendar.of(doc(flow()).org.calendar)
+        t = await task(w, "worked")
+        with holiday(w, wd_next(cal)):
+            seen = await more_time.look(w.ctx, p.meena, t["id"])
+            here = seen.step.cal
+            plain = await more_time.new_date(seen.step, Ask(False, days=9))
+            skips = await more_time.new_date(seen.step, Ask(True, days=9))
+        assert plain.due == ends(today() + 9 * DAY, w)
+        day = today()
+        for _ in range(9):
+            day += DAY
+            while not here.working(day):
+                day += DAY
+        assert skips.due == ends(day, w) and day > today() + 9 * DAY
+
+    run(flow(), check)
+
+
+def wd_next(cal: workdays.WorkCalendar) -> date:
+    day = today() + DAY
+    while not cal.working(day):
+        day += DAY
+    return day
+
+
+def test_an_ending_never_comes_before_the_agreed_date() -> None:
+    """One counted from the opening, in calendar days, and one in working days."""
+    end = {"after": "P3D", "from": "created", "do": "close_case"}
+    plain = {"due": "P2D", "on_breach": end}
+    worked = {"due": "P2D", "count": "working", "on_breach": end}
+
+    async def check(w: World, p: People) -> None:
+        before = await w.dues()
+        for key in ("plain", "worked"):
+            t = await task(w, key)
+            row, _ = await more_time.give(w.ctx, p.meena, t["id"], Ask(False, days=20), WHY)
+            assert row.state == "done"
+            assert abs((await w.dues())[f"{key}_breach/DURATION"] - row.new_due) < SAME
+        assert before.keys() == (await w.dues()).keys()
+
+    run(flow(plain=plain, worked=worked), check)
+
+
+def test_what_cant_be_extended_says_why() -> None:
+    async def check(w: World, p: People) -> None:
+        dated, t = await task(w, "dated"), await task(w, "plain")
+        with pytest.raises(Conflict, match="Inspection"):
+            await more_time.give(w.ctx, p.meena, dated["id"], Ask(False, days=9), WHY)
+        with pytest.raises(UnprocessableContent, match="after the one"):
+            await more_time.give(w.ctx, p.meena, t["id"], Ask(False, days=1), WHY)
+        with pytest.raises(UnprocessableContent, match="still to come"):
+            await more_time.give(w.ctx, p.meena, t["id"], Ask(False, day=today() - DAY), WHY)
+        with pytest.raises(NotFound):
+            await more_time.look(w.ctx, p.meena, str(uuid.uuid4()))
+        worked = await task(w, "worked")  # no due date
+        seen = await more_time.look(w.ctx, p.meena, worked["id"])
+        assert seen.due is None and seen.why_not == more_time.NO_DUE
+        assert not w.vault.execute(
+            "select 1 from app.deadline_extensions where case_id = %s", [w.case.id]
+        ).fetchall()
+
+    run(flow(worked={"escalate": [{"after": "P1D", "from": "created", "to": "next_level"}]}), check)
+
+
+def test_the_size_decides_who_gives_it() -> None:
+    """Limits 3, 15 and none: all the extensions of a step together; never to one's own step."""
+    sla = {"due": "P1D", "on_breach": {"after": "P2D", "from": "due", "do": "close_case"}}
+
+    async def check(w: World, p: People) -> None:
+        t = await task(w, "plain")
+
+        async def rung(who: UUID, days: int) -> tuple[bool, int, set[UUID]]:
+            chosen = await more_time.choose(
+                await more_time.look(w.ctx, who, t["id"]), Ask(False, days=days)
+            )
+            return chosen.gives, chosen.rung, chosen.deciders
+
+        # due tomorrow: 3 days from today are 2 more
+        assert await rung(p.omar, 3) == (False, 0, {p.meena, p.ravi})
+        assert await rung(p.omar, 6) == (False, 1, {p.ravi})
+        assert await rung(p.omar, 21) == (False, 2, {p.admin})
+        assert (await rung(p.meena, 3))[0] and not (await rung(p.meena, 6))[0]
+        assert (await rung(p.admin, 21))[0]
+        row, given = await more_time.give(w.ctx, p.meena, t["id"], Ask(False, days=3), WHY)
+        assert given and row.days == 2
+        assert await rung(p.omar, 5) == (False, 1, {p.ravi})  # 2 more after 2 are 4
+        # whoever holds it gives it nothing, and a rung with nobody else is passed over
+        await w.op.set_assignee(t["id"], str(p.ravi))
+        assert await rung(p.ravi, 6) == (False, 2, {p.admin})
+        w.vault.execute("update app.users set is_client_admin = false where id = %s", [p.admin])
+        with pytest.raises(Conflict, match="Nobody else"):
+            await rung(p.ravi, 6)
+
+    run(flow(extend=LIMITS, plain=sla), check)
+
+
+def test_no_more_than_the_last_limit() -> None:
+    limits = {"rungs": [{"who": "level_above", "max_days": 3}]}
+
+    async def check(w: World, p: People) -> None:
+        t = await task(w, "plain")
+        with pytest.raises(UnprocessableContent, match="At most 3 more days"):
+            await more_time.give(w.ctx, p.meena, t["id"], Ask(False, days=9), WHY)
+
+    run(flow(extend=limits), check)
+
+
+def test_a_request_holds_the_ending_back_until_it_is_answered() -> None:
+    sla = {"due": "P1D", "on_breach": {"after": "PT1H", "from": "due", "do": "close_case"}}
+
+    async def check(w: World, p: People) -> None:
+        t = await task(w, "plain")
+        ending = (await w.dues())["plain_breach/DURATION"]
+        row, given = await more_time.give(w.ctx, p.omar, t["id"], Ask(False, days=3), WHY)
+        assert (
+            not given
+            and row.state == "asked"
+            and told(w, "more_time_asked") == [{str(p.meena), str(p.ravi)}]
+        )
+        waits = (await w.dues())["plain_breach/DURATION"]
+        assert abs(waits - max(ending, row.answer_by)) < SAME
+        assert abs((await w.dues())["plain"] - _at(t["due"])) < SAME  # the due date stands
+        with pytest.raises(Conflict, match="already"):
+            await more_time.give(w.ctx, p.meena, t["id"], Ask(False, days=3), WHY)
+        with pytest.raises(Forbidden):
+            await more_time.answer(w.ctx, p.omar, row.id, Answer(True))
+        with pytest.raises(UnprocessableContent):
+            await more_time.answer(w.ctx, p.meena, row.id, Answer(False))
+        no = await more_time.answer(w.ctx, p.meena, row.id, Answer(False, note="not this time"))
+        assert no.state == "refused" and told(w, "more_time_refused") == [{str(p.omar)}]
+        assert abs((await w.dues())["plain_breach/DURATION"] - ending) < SAME
+        with pytest.raises(Conflict, match="answered already"):
+            await more_time.answer(w.ctx, p.ravi, row.id, Answer(True))
+        # asked again, fewer days are given, by someone higher up
+        row, _ = await more_time.give(w.ctx, p.omar, t["id"], Ask(False, days=4), WHY)
+        yes = await more_time.answer(
+            w.ctx, p.ravi, row.id, Answer(True, Ask(False, days=2), "two will do")
+        )
+        assert yes.state == "done" and yes.new_due == ends(today() + 2 * DAY, w) and yes.days == 1
+        assert abs((await w.dues())["plain_breach/DURATION"] - yes.new_due - DAY / 24) < SAME
+        assert told(w, "more_time_given") == [{str(p.omar), str(p.meena), str(p.ravi)}]
+
+    run(flow(extend=LIMITS, plain=sla), check)
+
+
+def test_no_answer_goes_up_once_and_then_the_step_ends() -> None:
+    sla = {"due": "P1D", "on_breach": {"after": "PT1H", "from": "due", "do": "close_case"}}
+
+    async def check(w: World, p: People) -> None:
+        t = await task(w, "plain")
+        ending = (await w.dues())["plain_breach/DURATION"]
+        row, _ = await more_time.give(w.ctx, p.omar, t["id"], Ask(False, days=3), WHY)
+        silent = "update app.deadline_extensions set answer_by = now() - interval '1 second'"
+        assert (await more_time.follow(w.ctx))["time_asked_on"] == 0
+        w.vault.execute(f"{silent} where id = %s", [row.id])
+        assert (await more_time.follow(w.ctx))["time_asked_on"] == 1
+        assert told(w, "more_time_asked")[1] == {str(p.admin)}  # Ravi was asked with Meena
+        (rung, by) = w.vault.execute(
+            "select rung, answer_by from app.deadline_extensions where id = %s", [row.id]
+        ).fetchone()
+        assert rung == 2 and abs((await w.dues())["plain_breach/DURATION"] - max(ending, by)) < SAME
+        w.vault.execute(f"{silent} where id = %s", [row.id])
+        await more_time.follow(w.ctx)
+        assert abs((await w.dues())["plain_breach/DURATION"] - ending) < SAME
+        assert len(told(w, "more_time_asked")) == 2
+        # the ending's time comes: it wins, and the asker is told
+        job = next(j for j in await w.jobs() if abs(_at(j["dueDate"]) - ending) < SAME)
+        await w.op.set_job_due(job["id"], datetime.now(UTC) - DAY)
+        for _ in range(60):
+            if await cases.status_of(w.ctx, w.case) == "closed":
+                break
+            await asyncio.sleep(0.5)
+        assert (await more_time.follow(w.ctx))["time_too_late"] == 1
+        assert told(w, "more_time_too_late") == [{str(p.omar)}]
+
+    limits = {
+        "rungs": [
+            {"who": "level_above", "max_days": 3},
+            {"who": "top_level", "max_days": 15},
+            {"who": "client_admins"},
+        ]
+    }
+    run(flow(extend=limits, plain=sla), check)
+
+
+def test_the_ending_fires_at_the_same_moment() -> None:
+    """One wins, and the row says which."""
+    sla = {"due": "P1D", "on_breach": {"after": "PT1H", "from": "due", "do": "close_case"}}
+
+    async def check(w: World, p: People) -> None:
+        t = await task(w, "plain")
+        ending = (await w.dues())["plain_breach/DURATION"]
+        job = next(j for j in await w.jobs() if abs(_at(j["dueDate"]) - ending) < SAME)
+        await w.op.set_job_due(job["id"], datetime.now(UTC) + timedelta(seconds=1))
+        row, given = await more_time.give(w.ctx, p.meena, t["id"], Ask(False, days=3), WHY)
+        assert given and row.state in ("agreed", "too_late")  # never sure so near to it
+        await asyncio.sleep(8)
+        gone = await cases.status_of(w.ctx, w.case) == "closed"
+        w.vault.execute(
+            "update app.deadline_extensions set decided_at = decided_at - interval '1 minute'"
+            " where id = %s",
+            [row.id],
+        )
+        await more_time.follow(w.ctx)
+        (state,) = w.vault.execute(
+            "select state from app.deadline_extensions where id = %s", [row.id]
+        ).fetchone()
+        assert state == ("too_late" if gone else "done")
+        assert told(w, "more_time_too_late") == ([{str(p.meena)}] if gone else [])
+
+    run(flow(plain=sla), check)
+
+
+@pytest.mark.parametrize("clock", [None, "keep_running"])
+def test_time_given_on_hold_is_right_once_the_site_resumes(clock: str | None) -> None:
+    sla = {"due": "P2D", "on_breach": {"after": "P3D", "from": "due", "do": "close_case"}}
+    worked = {**sla, "count": "working"}
+
+    async def check(w: World, p: People) -> None:
+        early = await task(w, "worked")  # agreed before the hold
+        first, _ = await more_time.give(w.ctx, p.meena, early["id"], Ask(False, days=20), WHY)
+        await case_controls.hold_case(w.ctx, w.case, "landlord", None)
+        w.vault.execute(
+            "update app.case_controls set at = at - interval '10 days' where case_id = %s",
+            [w.case.id],
+        )
+        t = await task(w, "plain")
+        assert not (await more_time.look(w.ctx, p.meena, t["id"])).rungs  # the usual one
+        row, given = await more_time.give(w.ctx, p.ravi, t["id"], Ask(False, days=30), WHY)
+        assert given and row.state == "done"  # nothing of a held case fires
+        agreed = ends(today() + 30 * DAY, w)
+        assert row.new_due == agreed
+        shown = {i.name: i.due for i in await w.inbox()}
+        assert abs(shown["plain"] - agreed) < SAME
+        # as if it had been given six days into the hold
+        w.vault.execute(
+            "update app.deadline_extensions set decided_at = decided_at - interval '4 days'"
+            " where id = %s",
+            [row.id],
+        )
+        await case_controls.resume_case(w.ctx, w.case, None, None)
+        rest = 4 * DAY if clock is None else 0 * DAY  # the hold's rest moves it
+        dues = await w.dues()
+        assert abs(dues["plain"] - agreed - rest) < SAME
+        assert abs(dues["plain_breach/DURATION"] - agreed - rest - 3 * DAY) < SAME
+        before = dues["worked"]
+        await wd.follow_dates(w.ctx)
+        await wd.adjust(w.ctx)
+        await wd.follow_holidays(w.ctx)
+        await more_time.follow(w.ctx)
+        again = await w.dues()
+        assert abs(again["worked"] - before) < SAME and abs(again["plain"] - dues["plain"]) < SAME
+        assert abs(again["worked"] - first.new_due) < SAME
+        assert await cases.status_of(w.ctx, w.case) == "open"
+
+    held = [{"department": "bd", "level": 3}]
+    run(flow(clock, held=held, plain=sla, worked=worked), check)
+
+
+def test_on_hold_the_client_admin_decides_when_nobody_is_set() -> None:
+    async def check(w: World, p: People) -> None:
+        t = await task(w, "plain")
+        row, _ = await more_time.give(w.ctx, p.omar, t["id"], Ask(False, days=3), WHY)
+        await case_controls.hold_case(w.ctx, w.case, "landlord", None)
+        # a request still waiting goes to whoever decides now
+        assert (await more_time.follow(w.ctx))["time_asked_on"] == 1
+        assert told(w, "more_time_asked")[-1] == {str(p.admin)}
+        with pytest.raises(Forbidden):
+            await more_time.answer(w.ctx, p.ravi, row.id, Answer(True))
+        done = await more_time.answer(w.ctx, p.admin, row.id, Answer(True))
+        assert done.state == "done"
+
+    run(flow(extend=LIMITS), check)
+
+
+def test_a_restore_keeps_an_agreed_date_as_far_away_as_it_was() -> None:
+    sla = {"due": "P2D", "on_breach": {"after": "P3D", "from": "due", "do": "close_case"}}
+
+    async def check(w: World, p: People) -> None:
+        t = await task(w, "plain")
+        row, _ = await more_time.give(w.ctx, p.meena, t["id"], Ask(False, days=9), WHY)
+        code = w.case.code
+        with pytest.MonkeyPatch.context() as patch:
+
+            async def may(*_: Any, **__: Any) -> dict[str, Any]:
+                return {"open": True}
+
+            patch.setattr(archives, "allowed", may)
+            await archives.archive_case(w.ctx, code, "on ice", by=uuid.uuid4())
+            w.vault.execute(
+                "update app.cases set archived_at = archived_at - interval '4 days'"
+                " where code = %s",
+                [code],
+            )
+            w.vault.execute(
+                "update app.deadline_extensions set decided_at = decided_at - interval '5 days'"
+                " where id = %s",
+                [row.id],
+            )
+            await archives.restore_case(w.ctx, code, None, by=None)
+        dues = await w.dues()
+        assert abs(dues["plain"] - row.new_due - 4 * DAY) < SAME
+        assert abs(dues["plain_breach/DURATION"] - row.new_due - 7 * DAY) < SAME
+        assert await more_time.follow(w.ctx) == {}
+
+    run(flow(plain=sla), check)
+
+
+def test_an_approval_by_two_people_moves_for_both() -> None:
+    raw = flow()
+    (step,) = raw["flows"][0]["stages"][0]["tasks"][0]["lanes"][1]
+    step["approval"] = {
+        "chain": [{"approver": L1, "mode": "all", "of": 2}],
+        "sla": {"due": "P2D", "on_breach": {"after": "P1D", "from": "due", "do": "reject"}},
+    }
+
+    async def check(w: World, p: People) -> None:
+        await w.op.complete((await task(w, "worked"))["id"], {})
+        mine = {"processInstanceBusinessKey": w.case.code}
+
+        async def step() -> list[dict[str, Any]]:
+            return await w.op.all_tasks({**mine, "taskDefinitionKeyLike": "worked__appr%"})
+
+        one, other = await step()
+        await w.op.set_assignee(other["id"], str(p.meena))  # she holds the other half
+        assert not (await more_time.look(w.ctx, p.meena, one["id"])).rungs
+        row, _ = await more_time.give(w.ctx, p.ravi, one["id"], Ask(False, days=9), WHY)
+        assert row.task_ids == sorted([one["id"], other["id"]]) and row.state == "done"
+        assert all(abs(_at(t["due"]) - row.new_due) < SAME for t in await step())
+        (breach,) = [v for k, v in (await w.dues()).items() if "_breach/" in k and "appr" in k]
+        assert abs(breach - row.new_due - DAY) < SAME
+        await w.op.complete(one["id"], {f"{one['taskDefinitionKey']}_outcome": "approve"})
+        assert await more_time.follow(w.ctx) == {}  # the other half still has it
+
+    run(raw, check)
+
+
+def test_only_the_chosen_item_of_a_repeated_step_moves() -> None:
+    raw = flow()
+    sla = {"due": "P2D", "on_breach": {"after": "P1D", "from": "due", "do": "close_case"}}
+    raw["fields"]["shops"] = {
+        "type": "multi_select",
+        "label": "Shops",
+        "options": [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}],
+    }
+    raw["forms"]["start"]["sections"][0]["rows"].append([{"field": "shops"}])
+    stage = raw["flows"][0]["stages"][0]
+    visit = {"id": "visit", "name": "Visit", "performer": L1, "sla": sla}
+    stage["tasks"] = [{"key": "each", "for_each": "shops", "steps": [visit]}]
+
+    async def check(w: World, p: People) -> None:
+        found = await w.op.all_tasks({"processInstanceBusinessKey": w.case.code})
+        one, other = [t for t in found if t["taskDefinitionKey"] == "visit"]
+        row, _ = await more_time.give(w.ctx, p.meena, one["id"], Ask(False, days=9), WHY)
+        assert row.task_ids == [one["id"]] and row.state == "done"
+        now = {
+            t["id"]: _at(t["due"])
+            for t in await w.op.all_tasks({"processInstanceBusinessKey": w.case.code})
+        }
+        assert abs(now[one["id"]] - row.new_due) < SAME and now[other["id"]] == _at(other["due"])
+        breaches = sorted(_at(j["dueDate"]) for j in await w.jobs())
+        assert abs(breaches[-1] - row.new_due - DAY) < SAME
+        assert abs(breaches[0] - _at(other["due"]) - DAY) < SAME
+
+    run(raw, check, steps=2, shops_count="2")
+
+
+def test_given_as_someone_reassigns_it_both_stand() -> None:
+    async def check(w: World, p: People) -> None:
+        t = await task(w, "plain")
+
+        async def hand_over() -> None:
+            async with reassign.moving(w.ctx, w.case.id):
+                await asyncio.sleep(0.3)
+                await w.op.set_assignee(t["id"], str(p.omar))
+
+        (row, _), _ = await asyncio.gather(
+            more_time.give(w.ctx, p.meena, t["id"], Ask(False, days=9), WHY), hand_over()
+        )
+        now = await task(w, "plain")
+        assert now["assignee"] == str(p.omar) and abs(_at(now["due"]) - row.new_due) < SAME
+
+    run(flow(), check)
+
+
+def test_what_each_person_is_shown() -> None:
+    """The dialog's reads, the history and Needs attention; nothing of a site one may not see."""
+    sla = {"due": "P1D", "on_breach": {"after": "PT1H", "from": "due", "do": "close_case"}}
+
+    async def check(w: World, p: People) -> None:
+        t = await task(w, "plain")
+        w.vault.execute("update app.releases set active = version = %s", [w.case.release_version])
+
+        async def attention(who: UUID, now: datetime | None = None) -> list[tuple[str, str]]:
+            return [(i.kind, i.task.name) for i in await my_attention.items(w.ctx, who, now)]
+
+        seen = await routes.get_more_time(w.ctx, p.meena, t["id"])
+        assert seen.may and seen.left == 3 and seen.ending_does == "close_case"
+        assert seen.agreed is None and not seen.skip_days_off
+        want = await routes.preview_more_time(w.ctx, p.omar, t["id"], days=3)
+        assert (want.gives, want.deciders, want.days) == (False, ["Meena", "Ravi"], 2)
+        assert want.due == ends(today() + 3 * DAY, w) and want.ending == want.due + DAY / 24
+        sent = await routes.give_more_time(
+            w.ctx, p.omar, t["id"], routes.MoreTimeIn(days=3, reason=WHY)
+        )
+        assert sent.state == "asked" and sent.deciders == ["Meena", "Ravi"]
+        assert await attention(p.meena) == [("decide", "plain")]
+        assert await attention(p.omar) == [("asked", "plain")]
+        assert await attention(p.admin) == []  # not asked
+        (waits,) = await routes.my_needs_attention(w.ctx, p.ravi)
+        assert waits.request and waits.request.may_answer and waits.request.by_name == "Omar"
+        answer = routes.AnswerIn(yes=True, when=routes.WhenIn(days=2), note="two will do")
+        done = await routes.answer_more_time(w.ctx, p.meena, waits.request.id, answer)
+        assert done.state == "done" and await attention(p.ravi) == []
+        line = (await routes.get_more_time(w.ctx, p.omar, t["id"])).agreed
+        assert line and line.by_name == "Meena" and line.due == ends(today() + 2 * DAY, w)
+        assert abs(line.was - _at(t["due"])) < SAME
+        # as its days go by: about to end, late, and never taken
+        assert ("ending", "plain") in await attention(p.meena, line.due - DAY / 2)
+        assert ("ending", "plain") in await attention(p.omar, line.due + DAY)
+        assert ("not_taken", "worked") in await attention(p.meena, datetime.now(UTC) + 9 * DAY)
+        async with w.ctx.db.connect() as conn:
+            told_ = [(e.action, e.by_name) for e in await cases.more_time_events(conn, w.case.id)]
+        assert told_ == [("asked", "Omar"), ("given", "Meena")]
+        found = await cases.get_case(w.ctx, p.meena, w.case.code)
+        assert sum(e.kind == "more_time" for e in found.events) == 2
+        count = await my_attention.extended(w.ctx)
+        assert count.open >= 1 and count.month >= 1
+        # someone who may not see the site
+        w.vault.execute("update app.memberships set department = 'hr' where user_id = %s", [p.ravi])
+        assert await attention(p.ravi, datetime.now(UTC) + 9 * DAY) == []
+        with pytest.raises(NotFound):
+            await routes.get_more_time(w.ctx, p.ravi, t["id"])
+        with pytest.raises(NotFound):
+            await more_time.answer(w.ctx, p.ravi, waits.request.id, Answer(True))
+
+    no_due = {"escalate": [{"after": "P1D", "from": "created", "to": "next_level"}]}
+    raw = flow(extend=LIMITS, plain=sla, worked=no_due)
+    for level in raw["org"]["departments"][0]["levels"]:
+        level["scope"] = "department"
+    run(raw, check)
+
+
+def test_the_notices() -> None:
+    """Each reaches the people it names, in the app and by mail, with words and a link."""
+    sla = {"due": "P1D"}
+
+    async def check(w: World, p: People) -> None:
+        t = await task(w, "plain")
+        row, _ = await more_time.give(w.ctx, p.omar, t["id"], Ask(False, days=3), WHY)
+        await more_time.answer(w.ctx, p.ravi, row.id, Answer(False, note="ask legal first"))
+        await more_time.give(w.ctx, p.ravi, t["id"], Ask(False, days=9), "a second look")
+        await notify.fan_out(w.ctx, Counter())
+        rows = w.vault.execute(
+            "select u.name, n.channel, n.title, n.link, e.kind from app.notifications n"
+            " join app.events e on e.id = n.event_id join app.users u on u.id = n.user_id"
+            " where e.case_id = %s and e.kind like 'more_time%%'",
+            [w.case.id],
+        ).fetchall()
+        by = {(name, channel, kind): (title, link) for name, channel, title, link, kind in rows}
+        step, until = f"plain ({w.case.code})", ends(today() + 3 * DAY, w)
+        day = until.astimezone(ZoneInfo("Asia/Kolkata"))
+        asked = f"More time asked for {step}, until {day.day} {day:%b}: {WHY}"
+        for name in ("Meena", "Ravi"):
+            for channel in ("in_app", "email"):
+                assert by[name, channel, "more_time_asked"] == (asked, "/app/attention")
+        assert by["Omar", "email", "more_time_refused"][0] == (
+            f"No more time for {step}: ask legal first"
+        )
+        # nobody holds it: whoever may do it; and the lower rung
+        given = {name for name, _, kind in by if kind == "more_time_given"}
+        assert given == {"Omar", "Meena"}
+        assert by["Omar", "in_app", "more_time_given"][1] == f"/app/cases/{w.case.code}"
+
+    run(flow(extend=LIMITS, plain=sla), check)

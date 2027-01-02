@@ -1094,6 +1094,116 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/app/app/admin/attention/more-time": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Count More Time
+         * @description How many steps were given more time (issue 720), for the client admin.
+         */
+        get: operations["count_more_time_app_app_admin_attention_more_time_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/app/attention": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * My Needs Attention
+         * @description What waits for me: requests to decide, steps late, about to end or not taken, and what I
+         *     asked (issue 720).
+         */
+        get: operations["my_needs_attention_app_app_attention_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/app/more-time/{request}/answer": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Answer More Time
+         * @description Yes, yes to another date, or no with a reason. 403 when it isn't mine to answer, 409 once it
+         *     was answered, its step ended or changed.
+         */
+        post: operations["answer_more_time_app_app_more_time__request__answer_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/app/tasks/{task_id}/more-time": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get More Time
+         * @description An open step's deadline, who moved it, and what I may do about it (issue 720).
+         */
+        get: operations["get_more_time_app_app_tasks__task_id__more_time_get"];
+        put?: never;
+        /**
+         * Give More Time
+         * @description Gives an open step a new due date, or asks whoever decides for it. 403 for someone who can do
+         *     neither, 409 when it can't be moved or changed meanwhile, 422 for a date that gives no more time
+         *     or more than anyone may give.
+         */
+        post: operations["give_more_time_app_app_tasks__task_id__more_time_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/app/tasks/{task_id}/more-time/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Preview More Time
+         * @description The exact due date and ending a choice makes, and whether I give it or ask for it: shown
+         *     before anyone confirms. Refusals are those of the real one. While a request waits it shows what
+         *     answering with that date gives.
+         */
+        get: operations["preview_more_time_app_app_tasks__task_id__more_time_preview_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/app/archive": {
         parameters: {
             query?: never;
@@ -4980,18 +5090,34 @@ export interface components {
             /** Code */
             code: string;
         };
+        /** AgreedOut */
+        AgreedOut: {
+            /** By Name */
+            by_name: string | null;
+            /**
+             * Checking
+             * @description Saved, and the step may have ended meanwhile: known within a minute or so.
+             */
+            checking: boolean;
+            /**
+             * Due
+             * Format: date-time
+             * @description The agreed date.
+             */
+            due: string;
+            /** Reason */
+            reason: string;
+            /**
+             * Was
+             * Format: date-time
+             * @description When it was due before anyone gave it more time.
+             */
+            was: string;
+        };
         /** AllOf */
         AllOf: {
             /** All */
             all: (components["schemas"]["FieldCondition"] | components["schemas"]["SumCondition"] | components["schemas"]["CountCondition"] | components["schemas"]["AllOf"] | components["schemas"]["AnyOf"] | components["schemas"]["NotOf"] | components["schemas"]["InitiatorAtLeastRule"] | components["schemas"]["InitiatorInRule"] | components["schemas"]["PersonRule"] | components["schemas"]["OutcomeRule"] | components["schemas"]["StageRule"] | components["schemas"]["RuleOutputRule"] | components["schemas"]["LegacyRule"])[];
-        };
-        /** AnswerIn */
-        AnswerIn: {
-            /**
-             * Answer
-             * @enum {string}
-             */
-            answer: "done" | "refused" | "stop";
         };
         /** AnyOf */
         AnyOf: {
@@ -5364,6 +5490,40 @@ export interface components {
              * @description The step's name; null when the stage itself couldn't start.
              */
             step: string | null;
+        };
+        /** AttentionOut */
+        AttentionOut: {
+            /** Case Code */
+            case_code: string;
+            /** Due */
+            due: string | null;
+            /** Ending */
+            ending: string | null;
+            /** Ending Does */
+            ending_does?: ("approve" | "reject" | "send_back" | "outcome" | "end_stage" | "reject_case" | "close_case") | null;
+            /** Flow */
+            flow: string;
+            /** Item */
+            item: string | null;
+            /**
+             * Kind
+             * @description `decide`: a request for more time waits for me. `ending`: the step ends by itself within a
+             *     day. `late`. `not_taken`: nobody took it for a working day. `asked`: my request waits.
+             * @enum {string}
+             */
+            kind: "decide" | "ending" | "late" | "not_taken" | "asked";
+            /**
+             * Mine
+             * @description I hold it.
+             */
+            mine: boolean;
+            /** Name */
+            name: string;
+            request: components["schemas"]["RequestOut"] | null;
+            /** Stage */
+            stage: string | null;
+            /** Task Id */
+            task_id: string;
         };
         /** AuthorizeIn */
         AuthorizeIn: {
@@ -7480,9 +7640,10 @@ export interface components {
              *     `reason`), `label` their fields; or a missing approval `refused` or `waived`, `label` its name.
              *     `reassigned` (issue 499): `later_steps`, its person field changed too. `escalated`: `handover`
              *     when the SLA, or a person by hand (issue 506), gave the step to `to_name` alone. `priority`:
-             *     `by_rule` when someone gave the case back to its flow's rule.
+             *     `by_rule` when someone gave the case back to its flow's rule. `more_time` (issue 720): `asked`,
+             *     `given`, `refused`, or `too_late` when the step had ended.
              */
-            action?: ("move" | "skip" | "reopen" | "step" | "keep" | "ask" | "filled" | "waived" | "refused" | "later_steps" | "handover" | "by_rule") | null;
+            action?: ("move" | "skip" | "reopen" | "step" | "keep" | "ask" | "filled" | "waived" | "refused" | "later_steps" | "handover" | "by_rule" | "asked" | "given" | "too_late") | null;
             /**
              * At
              * Format: date-time
@@ -7510,7 +7671,7 @@ export interface components {
              * Field
              * @description `corrected`: the field's key and label, and its values (null when hidden from the user).
              *     `priority` (issue 558): the levels in `old` and `new`; nobody in `by`: a new value changed
-             *     it.
+             *     it. `more_time`: the due dates before and after.
              */
             field?: string | null;
             /**
@@ -7526,7 +7687,7 @@ export interface components {
              *     `deadline_notice` (issue 516): a deadline told `to_name` that `task_name` is still open.
              * @enum {string}
              */
-            kind: "created" | "stage_started" | "stage_done" | "stage_closed" | "cleanup_started" | "cleanup_done" | "submitted" | "reassigned" | "repaired" | "corrected" | "sla_breach" | "deadline_notice" | "rejected" | "withdrawn" | "closed" | "flow_changed" | "archived" | "restored" | "junked" | "unjunked" | "held" | "resumed" | "escalated" | "broadcast" | "settled" | "details" | "help_asked" | "help_answered" | "priority";
+            kind: "created" | "stage_started" | "stage_done" | "stage_closed" | "cleanup_started" | "cleanup_done" | "submitted" | "reassigned" | "repaired" | "corrected" | "sla_breach" | "deadline_notice" | "rejected" | "withdrawn" | "closed" | "flow_changed" | "archived" | "restored" | "junked" | "unjunked" | "held" | "resumed" | "escalated" | "broadcast" | "settled" | "details" | "help_asked" | "help_answered" | "priority" | "more_time";
             /** Label */
             label?: string | null;
             new?: components["schemas"]["JsonValue"] | null;
@@ -7559,6 +7720,19 @@ export interface components {
              *     (issue 463); null when a field the user may not see names that person.
              */
             to_name?: string | null;
+        };
+        /** ExtendedOut */
+        ExtendedOut: {
+            /**
+             * Month
+             * @description Steps given more time in the last 30 days.
+             */
+            month: number;
+            /**
+             * Open
+             * @description Open steps with an agreed date.
+             */
+            open: number;
         };
         /** FieldChangeOut */
         FieldChangeOut: {
@@ -9171,6 +9345,118 @@ export interface components {
                 [key: string]: unknown;
             };
         };
+        /** MoreTimeIn */
+        MoreTimeIn: {
+            /**
+             * Date
+             * @description Or that day: the step is due when it ends.
+             */
+            date?: string | null;
+            /**
+             * Days
+             * @description So many days from today.
+             */
+            days?: number | null;
+            /** Reason */
+            reason: string;
+            /**
+             * Skip Days Off
+             * @description `days` are working days: weekends and the client's holidays aren't counted.
+             * @default false
+             */
+            skip_days_off: boolean;
+        };
+        /** MoreTimeOut */
+        MoreTimeOut: {
+            agreed: components["schemas"]["AgreedOut"] | null;
+            /** Due */
+            due: string | null;
+            /**
+             * Ending
+             * @description When the step ends by itself, as things are.
+             */
+            ending: string | null;
+            /** Ending Does */
+            ending_does?: ("approve" | "reject" | "send_back" | "outcome" | "end_stage" | "reject_case" | "close_case") | null;
+            /**
+             * Left
+             * @description How many more days I may give myself; null: no limit. 0: whatever I send is a request.
+             */
+            left: number | null;
+            /**
+             * May
+             * @description I may give it, or ask for it.
+             */
+            may: boolean;
+            /** On Hold */
+            on_hold: boolean;
+            /** @description The one that waits for an answer. */
+            request: components["schemas"]["RequestOut"] | null;
+            /**
+             * Skip Days Off
+             * @description Whether its own deadline counts working days: the choice to start with.
+             */
+            skip_days_off: boolean;
+            /**
+             * Why Not
+             * @description Why it can't be given more time at all; null: it can.
+             */
+            why_not: string | null;
+        };
+        /** MoreTimePreview */
+        MoreTimePreview: {
+            /**
+             * Days
+             * @description How many days more that is.
+             */
+            days: number;
+            /** Deciders */
+            deciders: string[];
+            /**
+             * Due
+             * Format: date-time
+             * @description When it will be due.
+             */
+            due: string;
+            /** Ending */
+            ending: string | null;
+            /** Ending Does */
+            ending_does?: ("approve" | "reject" | "send_back" | "outcome" | "end_stage" | "reject_case" | "close_case") | null;
+            /**
+             * Gives
+             * @description Sending it gives it; else it is asked of `deciders`.
+             */
+            gives: boolean;
+            /**
+             * Handed On
+             * @description An escalation happened already: more time doesn't take that back.
+             */
+            handed_on: boolean;
+            /**
+             * Moves With Hold
+             * @description The case is on hold and its clock stands still: the date moves on with the rest of it.
+             */
+            moves_with_hold: boolean;
+        };
+        /** MoreTimeSent */
+        MoreTimeSent: {
+            /**
+             * Deciders
+             * @default []
+             */
+            deciders: string[];
+            /**
+             * Due
+             * Format: date-time
+             */
+            due: string;
+            /**
+             * State
+             * @description `agreed`: saved, and the step may have ended meanwhile (checking). `too_late`: it had.
+             * @enum {string}
+             */
+            state: "asked" | "agreed" | "done" | "refused" | "too_late";
+        };
         /** MoveIn */
         MoveIn: {
             /** Codes */
@@ -10638,6 +10924,37 @@ export interface components {
             stage_name: string;
             /** Step */
             step: string;
+        };
+        /** RequestOut */
+        RequestOut: {
+            /**
+             * Answer By
+             * @description Who was asked has until then; after that the next in line, and then the step's own ending.
+             */
+            answer_by: string | null;
+            /** By Name */
+            by_name: string | null;
+            /** Days */
+            days: number;
+            /**
+             * Due
+             * Format: date-time
+             */
+            due: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** May Answer */
+            may_answer: boolean;
+            /**
+             * Mine
+             * @description I asked for it.
+             */
+            mine: boolean;
+            /** Reason */
+            reason: string;
         };
         /** RequestedFlow */
         RequestedFlow: {
@@ -12685,6 +13002,25 @@ export interface components {
             /** Secret Set At */
             secret_set_at: string | null;
         };
+        /** WhenIn */
+        WhenIn: {
+            /**
+             * Date
+             * @description Or that day: the step is due when it ends.
+             */
+            date?: string | null;
+            /**
+             * Days
+             * @description So many days from today.
+             */
+            days?: number | null;
+            /**
+             * Skip Days Off
+             * @description `days` are working days: weekends and the client's holidays aren't counted.
+             * @default false
+             */
+            skip_days_off: boolean;
+        };
         /** WithdrawIn */
         WithdrawIn: {
             /** Reason */
@@ -12729,6 +13065,14 @@ export interface components {
             /** Confirm */
             confirm: string;
         };
+        /** AnswerIn */
+        zm_api__connections__AnswerIn: {
+            /**
+             * Answer
+             * @enum {string}
+             */
+            answer: "done" | "refused" | "stop";
+        };
         /** AskedOut */
         zm_api__junk__AskedOut: {
             /**
@@ -12753,6 +13097,18 @@ export interface components {
              * @description Stays in the log for good: nothing personal.
              */
             reason: string;
+        };
+        /** AnswerIn */
+        zm_api__more_time_routes__AnswerIn: {
+            /**
+             * Note
+             * @description Why; required for a no.
+             */
+            note?: string | null;
+            /** @description Another date than the one asked for, e.g. fewer days. */
+            when?: components["schemas"]["WhenIn"] | null;
+            /** Yes */
+            yes: boolean;
         };
         /**
          * AskedOut
@@ -14685,6 +15041,200 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ChangeRequestOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    count_more_time_app_app_admin_attention_more_time_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExtendedOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    my_needs_attention_app_app_attention_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AttentionOut"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    answer_more_time_app_app_more_time__request__answer_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                request: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["zm_api__more_time_routes__AnswerIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MoreTimeSent"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_more_time_app_app_tasks__task_id__more_time_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MoreTimeOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    give_more_time_app_app_tasks__task_id__more_time_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MoreTimeIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MoreTimeSent"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    preview_more_time_app_app_tasks__task_id__more_time_preview_get: {
+        parameters: {
+            query?: {
+                days?: number | null;
+                date?: string | null;
+                skip_days_off?: boolean;
+            };
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MoreTimePreview"];
                 };
             };
             /** @description Problem details (RFC 9457) */
@@ -20187,7 +20737,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["AnswerIn"];
+                "application/json": components["schemas"]["zm_api__connections__AnswerIn"];
             };
         };
         responses: {

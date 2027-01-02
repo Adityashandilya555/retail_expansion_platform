@@ -1487,6 +1487,7 @@ EventKind = Literal[
     "help_asked",
     "help_answered",
     "priority",
+    "more_time",
 ]
 
 
@@ -1552,6 +1553,8 @@ class Event:
     # rejected the case: its step, the picked reason in `label`, the comment in `reason`; with no
     # step, a stage's trigger that failed (issue 546), its `if_not_met`'s words in `reason`; those
     # of a step's own trigger (issue 548) name that step, with nobody in `by`
+    # issue 720: `more_time`: `action` is `asked`, `given`, `refused` or `too_late`, the due dates
+    # before and after in `old` and `new`, the reason in `reason`
     # #367: `settled`, the owner's choice for a case moved with changed decisions: `action` keep or
     # reopen, `label` the release it moved to, `stage` the one reopened, `reason` how that went;
     # `ask` (issue 844): the approvals it passed without are asked for
@@ -1621,6 +1624,43 @@ def settled_events(moves: Iterable[Any]) -> list[Event]:
         )
         for m in moves
     ]
+
+
+async def more_time_events(conn: AsyncConnection, case_id: UUID) -> list[Event]:
+    """Issue 720: who asked for more time for which step, and what came of it."""
+    rows = await conn.execute(
+        text(
+            "select x.*, a.name as asker, d.name as decider from app.deadline_extensions x"
+            " left join app.users a on a.id = x.asked_by"
+            " left join app.users d on d.id = x.decided_by where x.case_id = :c"
+        ),
+        {"c": case_id},
+    )
+    out: list[Event] = []
+    for x in rows:
+        every = Event(
+            "more_time",
+            x.asked_at,
+            task=x.task_ids[0],
+            task_name=f"{x.step_name} ({x.item})" if x.item else x.step_name,
+            by=x.asked_by,
+            by_name=x.asker,
+            action="asked",
+            reason=x.reason,
+            old=x.old_due.isoformat(),
+            new=x.new_due.isoformat(),
+        )
+        direct = x.decided_by == x.asked_by  # given without asking anyone
+        if not direct:
+            out.append(every)
+        if x.decided_at is not None:
+            action = "refused" if x.state == "refused" else "given"
+            by = {"at": x.decided_at, "by": x.decided_by, "by_name": x.decider, "action": action}
+            out.append(replace(every, **by, reason=x.reason if direct else x.answer))
+        if x.state == "too_late" and x.closed_at is not None:
+            ended = {"at": x.closed_at, "by": None, "by_name": None, "reason": None}
+            out.append(replace(every, **ended, action="too_late"))
+    return out
 
 
 def trigger_rejection(
@@ -2298,6 +2338,7 @@ async def get_case(
             )
         ).one()
         still = (await pauses.of_cases(conn, [case.id])).get(case.id, [])
+        longer = await more_time_events(conn, case.id)
         targets = await Targets.read(conn, active.workflow if active is not None else {})
         latest = await uniques._current(conn, case.id)
         rated = {case.release_version: release.workflow}
@@ -2711,6 +2752,7 @@ async def get_case(
             + raised
             + trigger_rejection(workflow, case.flow, variables, activities)
             + await step_rejection(ctx, workflow, flow_def, variables, activities)
+            + longer
             + [hand_over_event(workflow, flow_def, m, hidden, told) for m in moves]
             + [
                 Event(

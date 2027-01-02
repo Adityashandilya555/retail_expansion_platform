@@ -630,6 +630,11 @@ export interface Flow {
    */
   reassign?: ReassignPolicy | null;
   /**
+   * Who may give an open step more time than its deadline, and up to how many days (issue 720).
+   * Unset: whoever `reassign` lets move the step, without a limit.
+   */
+  extend_by?: ExtendPolicy | null;
+  /**
    * Who may correct a submitted value (#260), each entry any field or only some (issue 476).
    * Unset: client admins, any field.
    */
@@ -2055,6 +2060,55 @@ export interface PolicyException {
   by: ("level_above" | "same_or_above") | (PolicyLevel | PolicyRole)[];
 }
 /**
+ * Who may give a step more time (issue 720), always with a reason. A request goes to the first
+ * whose `max_days` covers it, all the extensions of that step together, and up from there when
+ * they don't answer. Nobody gives time to a step they hold.
+ */
+export interface ExtendPolicy {
+  /**
+   * @minItems 1
+   * @maxItems 5
+   */
+  rungs:
+    | [ExtendRung]
+    | [ExtendRung, ExtendRung]
+    | [ExtendRung, ExtendRung, ExtendRung]
+    | [ExtendRung, ExtendRung, ExtendRung, ExtendRung]
+    | [ExtendRung, ExtendRung, ExtendRung, ExtendRung, ExtendRung];
+  exceptions?: ExtendException[];
+}
+/**
+ * Who may give a step more time, and how much (issue 720).
+ */
+export interface ExtendRung {
+  /**
+   * `level_above`: a member of the stage's department above the step's level; `top_level`: at
+   * the department's highest level; or a department level or a role that is named.
+   */
+  who: ("level_above" | "top_level" | "client_admins") | (LevelPerformer1 | RolePerformer);
+  /**
+   * The most days a step gets in all with their word. Unset, on the last one only: no limit.
+   */
+  max_days?: number | null;
+}
+/**
+ * Who decides for one stage's or one step's work instead; a step's own counts first.
+ */
+export interface ExtendException {
+  stage?: string | null;
+  step?: string | null;
+  /**
+   * @minItems 1
+   * @maxItems 5
+   */
+  rungs:
+    | [ExtendRung]
+    | [ExtendRung, ExtendRung]
+    | [ExtendRung, ExtendRung, ExtendRung]
+    | [ExtendRung, ExtendRung, ExtendRung, ExtendRung]
+    | [ExtendRung, ExtendRung, ExtendRung, ExtendRung, ExtendRung];
+}
+/**
  * A department level (that level and above) that may correct values.
  */
 export interface CorrectLevel {
@@ -2195,6 +2249,11 @@ export interface HoldControl {
    * meanwhile happens on resume.
    */
   clock?: "pause" | "keep_running";
+  /**
+   * Who may give a step more time while the case is held (issue 720): only they, however many
+   * days. Unset: client admins.
+   */
+  extend_by?: [LevelPerformer1 | RolePerformer, ...(LevelPerformer1 | RolePerformer)[]] | null;
 }
 export interface CloseControl {
   /**

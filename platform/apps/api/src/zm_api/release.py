@@ -55,6 +55,7 @@ CASE_TABLES = (
     "task_delegations",
     "step_drafts",
     "task_reassignments",
+    "deadline_extensions",
     "files",
     "unique_values",  # #481: before the submissions they name
     "case_values",

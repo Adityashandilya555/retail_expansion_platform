@@ -853,6 +853,7 @@ def case_page(
         "from app.missing_details d": [],  # #424
         "from app.missing_approvals a": [],  # issue 844
         "from app.task_delegations d": [],  # issue 500
+        "from app.deadline_extensions x": [],  # issue 720
         "from app.submissions": [],
         "task_reassignments": [
             SimpleNamespace(

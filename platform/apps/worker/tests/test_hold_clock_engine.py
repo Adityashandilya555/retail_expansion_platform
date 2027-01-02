@@ -104,7 +104,9 @@ class World:
         )
 
 
-async def _with_case(raw: dict[str, Any], check: Callable[[World], Awaitable[None]]) -> None:
+async def _with_case(
+    raw: dict[str, Any], check: Callable[[World], Awaitable[None]], steps: int = 3, **values: str
+) -> None:
     slug, code = f"t{uuid.uuid4().hex[:6]}", f"T-{uuid.uuid4().hex[:6]}"
     version = uuid.uuid4().int % 10**9
     release = compile(WorkflowV1.model_validate(copy.deepcopy(raw)), slug)
@@ -124,10 +126,10 @@ async def _with_case(raw: dict[str, Any], check: Callable[[World], Awaitable[Non
         with psycopg.connect(f"postgresql://postgres:postgres@{PG}", autocommit=True) as vault:
             try:
                 tomorrow = f"{datetime.now(UTC) + DAY:%Y-%m-%d}"
-                values = {"initiator_groups": ",bd__L1,", "inspection_date": tomorrow}
+                given = {"initiator_groups": ",bd__L1,", "inspection_date": tomorrow} | values
                 body = {
                     "businessKey": code,
-                    "variables": {k: {"value": v, "type": "String"} for k, v in values.items()},
+                    "variables": {k: {"value": v, "type": "String"} for k, v in given.items()},
                 }
                 key = release.process_keys["f"]
                 started = await rest.post(f"/process-definition/key/{key}/start", json=body)
@@ -152,8 +154,11 @@ async def _with_case(raw: dict[str, Any], check: Callable[[World], Awaitable[Non
                     def __getattr__(self, name: str) -> Any:
                         return getattr(op, name)
 
-                    async def all_tasks(self, query: dict[str, Any]) -> list[dict[str, Any]]:
-                        return await op.all_tasks({**query, "processInstanceBusinessKey": code})
+                    async def all_tasks(
+                        self, query: dict[str, Any], **page: Any
+                    ) -> list[dict[str, Any]]:
+                        mine = {**query, "processInstanceBusinessKey": code}
+                        return await op.all_tasks(mine, **page)
 
                     async def all_jobs(self, query: dict[str, Any]) -> list[dict[str, Any]]:
                         if "processInstanceId" in query:
@@ -165,7 +170,7 @@ async def _with_case(raw: dict[str, Any], check: Callable[[World], Awaitable[Non
                 client = SimpleNamespace(slug=slug, stage="live")
                 ctx = SimpleNamespace(db=db, operaton=Mine(), client=client)
                 for _ in range(100):  # a stage starts as an async job
-                    if len(await op.all_tasks({"processInstanceBusinessKey": code})) == 3:
+                    if len(await op.all_tasks({"processInstanceBusinessKey": code})) == steps:
                         break
                     await asyncio.sleep(0.2)
                 await wd.adjust(ctx)

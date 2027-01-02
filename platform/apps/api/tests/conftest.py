@@ -76,6 +76,23 @@ def no_pauses(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -
 
 
 @pytest.fixture(autouse=True)
+def no_more_time(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nobody gave a step of the fake databases more time (issue 720)."""
+    if request.node.get_closest_marker("integration"):
+        return
+    from zm_api import more_time
+
+    async def none(*_: object) -> list[object]:
+        return []
+
+    async def nothing(*_: object) -> dict[str, object]:
+        return {}
+
+    monkeypatch.setattr(more_time, "open_rows", none)
+    monkeypatch.setattr(more_time, "agreed_dues", nothing)
+
+
+@pytest.fixture(autouse=True)
 def no_reworks(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
     """The fake databases hold no case a repair paused a stage of (issue 550), and no answers saved
     on a step it cancelled."""

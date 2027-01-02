@@ -31,6 +31,9 @@ A hold that paused the case's clock (issue 521) moves what counts from a step's 
 due date that does, by the time held (`Calendars.later`). The resume moves the due dates and the
 calendar timers itself (`zm_api.case_controls`); until it is recorded, nothing here touches the
 case's deadlines, and `zm_worker.reminders` sends nothing for it.
+
+A step that was given more time (issue 720) has an agreed date: none of these touches it, or what
+counts from it. `zm_api.more_time.follow` does, after them.
 """
 
 import json
@@ -41,13 +44,12 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import case_controls
+from zm_api import case_controls, more_time
 from zm_api.context import ClientContext
-from zm_api.deadlines import Calendars, moment, remind_key, timer_key
+from zm_api.deadlines import Calendars, moment, timer_key
 from zm_api.workdays import Holidays
-from zm_schema.models import DueField, Sla
+from zm_schema.models import DueField
 
 log = logging.getLogger("zm_worker.working_days")
 
@@ -85,37 +87,10 @@ async def _record(
         )
 
 
-async def _forget_sent(conn: AsyncConnection, task_id: str, sla: Sla) -> None:
-    """The step's reminders and the worker's escalations that count from its due date, and its
-    `overdue` event, may happen again: their claims go, and their events (kept: the bell lists
-    them) give up the `dedupe` key. The keys hold no date, so nothing sent before this existed is
-    sent twice."""
-    reminds = [remind_key(sla, r) for r in sla.reminders if r.from_ == "due"]
-    managers = [
-        f"escalate_manager:{i}"
-        for i, e in enumerate(sla.escalate)
-        if e.by_worker and e.from_ == "due"
-    ]
-    await conn.execute(
-        text("delete from app.sla_notices where operaton_task_id = :t and kind = any(:kinds)"),
-        {"t": task_id, "kinds": [*(f"remind:{k}" for k in reminds), *managers]},
-    )
-    await conn.execute(
-        text("update app.events set dedupe = dedupe || :moved where dedupe = any(:keys)"),
-        {
-            "moved": f"@{datetime.now(UTC).isoformat()}",
-            "keys": [
-                *(f"due_soon:{task_id}:{k}" for k in reminds),
-                *(f"escalated:{task_id}:{k}" for k in managers),
-                *(
-                    f"deadline_action:{task_id}:esc{i}"
-                    for i, e in enumerate(sla.escalate)
-                    if e.from_ == "due"
-                ),
-                f"overdue:{task_id}",
-            ],
-        },
-    )
+async def _extended(ctx: ClientContext) -> frozenset[str]:
+    """Issue 720: the steps with an agreed date, and its timers: `more_time.follow` sets those."""
+    async with ctx.db.connect() as conn:
+        return await more_time.owned(more_time.within(ctx, conn), conn)
 
 
 async def _known_dues(ctx: ClientContext, tasks: list[str]) -> dict[str, Any]:
@@ -145,7 +120,10 @@ async def follow_dates(ctx: ClientContext) -> Counter[str]:
     # `/variable-instance` query if a client has thousands of them
     found_tasks = await ctx.operaton.all_tasks({"active": "true"})
     known = await _known_dues(ctx, [t["id"] for t in found_tasks])
+    extended = await _extended(ctx)
     for task in found_tasks:
+        if task["id"] in extended:
+            continue
         try:
             found = await cals.plan(task.get("processDefinitionId") or "")
             key, instance = task.get("taskDefinitionKey") or "", task.get("processInstanceId") or ""
@@ -175,7 +153,7 @@ async def follow_dates(ctx: ClientContext) -> Counter[str]:
                     elif case_controls.reset_on_recalculate(jd):
                         await ctx.operaton.recalculate_due(job["id"], from_creation=True)
             async with ctx.db.begin() as conn:  # undone when the due date can't be set
-                await _forget_sent(conn, task["id"], sla)
+                await more_time.forget_sent(conn, task["id"], sla)
                 await ctx.operaton.set_task_due(task["id"], due)
             if by_holidays and due is not None:
                 await _record(ctx, task["id"], "due", due, await cals.off())
@@ -204,6 +182,8 @@ async def adjust(ctx: ClientContext, now: datetime | None = None) -> Counter[str
     tasks = await ctx.operaton.all_tasks({"dueAfter": dormant, "active": "true"})
     if not jobs and not tasks:
         return out
+    extended = await _extended(ctx)
+    jobs, tasks = ([x for x in found if x["id"] not in extended] for found in (jobs, tasks))
     await cals.read_cases(jobs + tasks)
     definitions: dict[str, dict[str, Any]] = {}
     for job in jobs:
@@ -283,7 +263,12 @@ async def follow_holidays(ctx: ClientContext, now: datetime | None = None) -> Co
         rows = found.all()
     if not rows:
         return out
-    old = {r.operaton_id: _read(r.holidays) for r in rows if r.holidays is not None}
+    extended = await _extended(ctx)
+    old = {
+        r.operaton_id: _read(r.holidays)
+        for r in rows
+        if r.holidays is not None and r.operaton_id not in extended
+    }
     await cals.read_pauses()
     tasks = await ctx.operaton.all_tasks({})
     jobs = await ctx.operaton.all_jobs({"timers": "true"})

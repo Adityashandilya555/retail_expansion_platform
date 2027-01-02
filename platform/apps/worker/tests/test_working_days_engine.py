@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 import httpx
 import pytest
 
-from zm_api import releases
+from zm_api import more_time, releases
 from zm_api.operaton import OperatonClient
 from zm_compiler import compile
 from zm_schema import WorkflowV1
@@ -28,6 +28,16 @@ AUTH = (
     os.environ.get("ZM_ADMIN_USER_ID", "zm-service"),
     os.environ.get("ZM_ADMIN_USER_PASSWORD", "zm-local-only"),
 )
+
+
+@pytest.fixture(autouse=True)
+def nobody_gave_more_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The stand-in for the client's database has no extensions (issue 720)."""
+
+    async def none(*_: object) -> list[object]:
+        return []
+
+    monkeypatch.setattr(more_time, "open_rows", none)
 
 
 def _at(value: str) -> datetime:

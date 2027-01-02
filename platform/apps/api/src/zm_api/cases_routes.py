@@ -257,6 +257,9 @@ class EventOut(_Model):
             "later_steps",
             "handover",
             "by_rule",
+            "asked",
+            "given",
+            "too_late",
         ]
         | None
     ) = None
@@ -266,14 +269,15 @@ class EventOut(_Model):
     `reason`), `label` their fields; or a missing approval `refused` or `waived`, `label` its name.
     `reassigned` (issue 499): `later_steps`, its person field changed too. `escalated`: `handover`
     when the SLA, or a person by hand (issue 506), gave the step to `to_name` alone. `priority`:
-    `by_rule` when someone gave the case back to its flow's rule."""
+    `by_rule` when someone gave the case back to its flow's rule. `more_time` (issue 720): `asked`,
+    `given`, `refused`, or `too_late` when the step had ended."""
     reason: str | None = None
     """`repaired`, `corrected`: why. `settled`: how the reopen went, once the worker ran it; its
     `label` is the release it moved to."""
     field: str | None = None
     """`corrected`: the field's key and label, and its values (null when hidden from the user).
     `priority` (issue 558): the levels in `old` and `new`; nobody in `by`: a new value changed
-    it."""
+    it. `more_time`: the due dates before and after."""
     label: str | None = None
     old: JsonValue | None = None
     new: JsonValue | None = None
