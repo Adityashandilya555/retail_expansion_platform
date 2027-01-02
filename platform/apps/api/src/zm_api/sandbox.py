@@ -476,7 +476,8 @@ class _Case:
         self.known: dict[str, Any] = {}
         """The routing values the case has: with them a move is the same move in another run."""
         self.sent: list[tuple[str, dict[str, Any]]] = []
-        """Each form the script filled in, and with what."""
+        """Each form the script filled in, and with what; an event's values under no form, as
+        later forms' limits read them too."""
         self.passed: list[str] = [RELEASE_MARK]
         self.now: tuple[str, str] = "", ""
         """The mark and the step of the move being made."""
@@ -560,11 +561,15 @@ class _Case:
     def wrong(self) -> str | None:
         """What a form would have refused of what the script sent: a real case never gets there, so
         the engine's trouble with it says nothing about the draft."""
+        given: dict[str, Any] = {}  # what the case held by then, for the limits that read it
         for form, values in self.sent:
+            plain = {k: v for k, v in values.items() if v is not None}
+            given = {k: v for k, v in {**given, **values}.items() if v is not None}
             if (shape := self.release.forms.get(form)) is None:
                 continue
-            plain = {k: v for k, v in values.items() if v is not None}
-            if errors := submission_errors(shape.schema, plain):
+            fields = {*shape.schema.get("properties", {}), *given}
+            given = tasks.with_computed({"schema": shape.schema}, given, fields)
+            if errors := submission_errors(shape.schema, plain, given=given):
                 said = ", ".join(f"{e['path'].lstrip('/')}: {e['message']}" for e in errors[:3])
                 return f"its form refuses what the script sends for '{form}' ({said})"
         return None
@@ -884,6 +889,7 @@ class _Case:
                 told.taken = bool(await self._correlate(message, sent))
             if told.taken:
                 self.learns(sent)
+                self.sent.append(("", dict(checked)))
                 return None
         return f"nothing waits for {event}"
 

@@ -698,6 +698,29 @@ def test_a_person_named_by_their_place_is_no_wrong_script(monkeypatch: pytest.Mo
     assert "buyer" in (case.wrong() or "")
 
 
+def test_an_answer_over_an_earlier_forms_limit_is_the_scripts_fault() -> None:
+    """The real form refuses a cost above the budget of the step before, or one an event gave."""
+    workflow = migrate(matrix_retail()).model_dump(mode="json", by_alias=True, exclude_unset=True)
+    shapes = {
+        k: {"properties": {f: {"type": "number"}}} for k, f in (("a", "budget"), ("b", "cost"))
+    }
+    built = replace(release(), forms={k: SimpleNamespace(schema=v) for k, v in shapes.items()})
+    asked: list[dict[str, Any]] = []
+
+    def errors(_schema: Any, _values: Any, given: Any = None) -> list[dict[str, str]]:
+        asked.append(dict(given))
+        return []
+
+    case = sandbox._Case(FakeEngine(), workflow, built, "k", "m", "store_launch")  # type: ignore[arg-type]
+    case.fills("a", {"budget": 100}, {})
+    case.sent.append(("", {"rent": 5}))  # an event's
+    case.fills("b", {"cost": 101}, {})
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(sandbox, "submission_errors", errors)
+        assert case.wrong() is None
+    assert asked == [{"budget": 100}, {"budget": 100, "rent": 5, "cost": 101}]
+
+
 def test_the_same_step_with_other_values_is_another_move() -> None:
     workflow = migrate(matrix_retail()).model_dump(mode="json", by_alias=True, exclude_unset=True)
     case = sandbox._Case(FakeEngine(), workflow, release(), "k", "m", "store_launch")  # type: ignore[arg-type]
