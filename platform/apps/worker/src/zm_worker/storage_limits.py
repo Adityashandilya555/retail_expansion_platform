@@ -15,13 +15,13 @@ Management API: `GET`/`PATCH /v1/projects/{ref}/config/storage` with `fileSizeLi
 import asyncio
 import logging
 import os
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 
 import httpx
-from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncConnection
+from sqlalchemy import RowMapping, text
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 from sqlalchemy.pool import NullPool
 
 from zm_api import secrets
@@ -39,6 +39,8 @@ VAULT_TIMEOUT = 60
 BUCKET_TRIES = 5
 """Storage takes up the project's new limit a little after the PATCH: until then it refuses a
 bucket limit above the old one (413)."""
+AT_ONCE = 5
+"""Clients answered side by side."""
 STALE = timedelta(minutes=10)
 """A Publish waits seconds: a size asked for longer ago is nobody's any more."""
 
@@ -152,6 +154,20 @@ async def _keep(
     )
 
 
+async def _side_by_side(work: Sequence[Awaitable[None]]) -> None:
+    """A slow project mustn't use up the time another client's Publish waits. A client has one row,
+    so its own raises stay in order. All of them end before an error of one is raised."""
+    room = asyncio.Semaphore(AT_ONCE)
+
+    async def one(todo: Awaitable[None]) -> None:
+        async with room:
+            await todo
+
+    for done in await asyncio.gather(*map(one, work), return_exceptions=True):
+        if isinstance(done, BaseException):
+            raise done
+
+
 async def answer_requests(registry: PlatformRegistry, mgmt: httpx.AsyncClient | None) -> int:
     """Answers every size a Publish waits for; how many there were."""
     engine = registry.engine()
@@ -171,34 +187,37 @@ async def answer_requests(registry: PlatformRegistry, mgmt: httpx.AsyncClient | 
             .mappings()
             .all()
         )
-    for row in rows:
-        client, found, problem = from_row(row), None, None
-        try:
-            if mgmt is None:
-                raise RuntimeError("SUPABASE_ACCESS_TOKEN isn't set")
-            key = secrets.unseal(client.secrets or b"")["service_role_key"]
-            async with httpx.AsyncClient(timeout=20) as http:
-                found = await raise_to(mgmt, http, str(client.supabase_ref), key, row["wanted_mb"])
-        except Exception as exc:  # said to whoever publishes, who may try again
-            problem = type(exc).__name__
-            log.error("storage limit not checked (%s)", problem, extra={"client": client.slug})
-        async with engine.begin() as conn:
-            if found is not None:
-                await _keep(conn, client, found.limit_mb, found.plan)
-            await conn.execute(  # only this asking: another Publish may have asked meanwhile
-                text(
-                    "update platform.client_storage set wanted_mb = null, wanted_at = null,"
-                    " refused_mb = :refused, problem = :problem"
-                    " where client_id = :id and wanted_at = :at"
-                ),
-                {
-                    "id": client.id,
-                    "at": row["wanted_at"],
-                    "refused": row["wanted_mb"] if found and found.refused else None,
-                    "problem": problem,
-                },
-            )
+    await _side_by_side([_answer(engine, mgmt, row) for row in rows])
     return len(rows)
+
+
+async def _answer(engine: AsyncEngine, mgmt: httpx.AsyncClient | None, row: RowMapping) -> None:
+    client, found, problem = from_row(row), None, None
+    try:
+        if mgmt is None:
+            raise RuntimeError("SUPABASE_ACCESS_TOKEN isn't set")
+        key = secrets.unseal(client.secrets or b"")["service_role_key"]
+        async with httpx.AsyncClient(timeout=20) as http:
+            found = await raise_to(mgmt, http, str(client.supabase_ref), key, row["wanted_mb"])
+    except Exception as exc:  # said to whoever publishes, who may try again
+        problem = type(exc).__name__
+        log.error("storage limit not checked (%s)", problem, extra={"client": client.slug})
+    async with engine.begin() as conn:
+        if found is not None:
+            await _keep(conn, client, found.limit_mb, found.plan)
+        await conn.execute(  # only this asking: another Publish may have asked meanwhile
+            text(
+                "update platform.client_storage set wanted_mb = null, wanted_at = null,"
+                " refused_mb = :refused, problem = :problem"
+                " where client_id = :id and wanted_at = :at"
+            ),
+            {
+                "id": client.id,
+                "at": row["wanted_at"],
+                "refused": row["wanted_mb"] if found and found.refused else None,
+                "problem": problem,
+            },
+        )
 
 
 async def used(client: Client) -> tuple[int, int]:

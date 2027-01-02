@@ -137,3 +137,32 @@ def test_a_failed_look_is_tried_again_and_measuring_has_a_thread_of_its_own(
     stop.set()
     for thread in threads:
         thread.join(5)
+
+
+def test_a_slow_client_holds_up_no_other_and_only_so_many_go_at_once() -> None:
+    """Greptile on issue 752's PR: one after another, a slow one gave the rest a 503."""
+    most, now, ended = 0, 0, []
+
+    async def go() -> None:
+        slow = asyncio.Event()
+
+        async def work(n: int) -> None:
+            nonlocal most, now
+            now += 1
+            most = max(most, now)
+            if n == 0:
+                await slow.wait()
+            await asyncio.sleep(0)
+            now -= 1
+            ended.append(n)
+            if n == 1:
+                raise RuntimeError("the registry went away")
+            if len(ended) == 11:
+                slow.set()
+
+        with pytest.raises(RuntimeError, match="went away"):
+            await storage_limits._side_by_side([work(n) for n in range(12)])
+
+    asyncio.run(asyncio.wait_for(go(), timeout=10))
+    assert ended[-1] == 0 and len(ended) == 12  # the slow one last, the others long before
+    assert most == storage_limits.AT_ONCE
