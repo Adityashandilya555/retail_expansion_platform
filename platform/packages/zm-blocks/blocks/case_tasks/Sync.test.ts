@@ -41,3 +41,20 @@ test("answers saved elsewhere: what I left is taken, a person by id; what I type
   expect(found.choices).toMatchObject([{ field: "note", mine: "mine", theirs: "theirs", saved: true }]); // rent is only mine
   expect(found.saved).toEqual({ owner: "u-2", note: "mine" }); // so mine isn't saved over theirs before I choose
 });
+
+test("a locked field follows what it takes its value from, which the page names", () => {
+  const from = { terms: { title: "Agreed terms", "x-zm-default-from": { field: "loi_terms", edit: "locked" } } } as unknown as Record<string, FieldSchema>;
+  const shows = (value: string, id: number) => page({ show: {}, prefill: { terms: value }, show_labels: { loi_terms: "LOI terms" }, watched: { loi_terms: row(id, value) } });
+  const [then, now] = [shows("Old", 1), shows("New", 2)];
+  expect(changedOn(then, now, from)).toMatchObject([{ field: "loi_terms", label: "LOI terms", was: "Old", now: "New" }]);
+  const found = merged({ page: then, now, props: from, typed: { terms: "Old" }, base: { terms: "Old" }, version: 0 });
+  expect(found).toMatchObject({ take: { terms: "New" }, choices: [] });
+  const empty = { ...now, prefill: {} };
+  expect(merged({ page: then, now: empty, props: from, typed: { terms: "By hand" }, base: {}, version: 0 }).take).toEqual({});
+});
+
+test("a missing approval asked for other entries: told before, and not as a value after", () => {
+  const [then, now] = [page({ watched: { "*": row(1) } }), page({ watched: { "*": row(2) } })];
+  expect(changedOn(then, now, props)).toMatchObject([{ label: "What you are asked to approve" }]);
+  expect(merged({ page: then, now, props, typed: {}, base: {}, version: 0 }).news).toEqual([]);
+});

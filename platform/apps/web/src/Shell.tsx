@@ -2,7 +2,7 @@
 // pages, already filtered to this user's departments by the API.
 import { ActionIcon, Alert, Anchor, Box, Button, Center, Group, Indicator, Loader, Menu, Popover, Stack, Switch, Text, Title } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { BlocksApi, PageRenderer, casePageFor, caseQuery, tasksQuery } from "@zm/blocks";
+import { BlocksApi, PageRenderer, casePageFor, caseQuery, stopSending, tasksQuery } from "@zm/blocks";
 import { AppFrame, ZmProvider, iconFor, setLocale } from "@zm/ui";
 import { setCaseNouns } from "./nouns";
 import { Archive as ArchiveIcon, Bell, Bot, CalendarOff, CircleAlert, FilePen, Gauge, Layers, ListTree, LogOut, UsersRound, Users, Workflow as FlowIcon } from "lucide-react";
@@ -260,6 +260,8 @@ export function Shell({ workspace }: { workspace: Workspace | null }) {
     staleTime: ATTENTION_POLL_MS,
   });
   const due = waiting.data?.decide;
+  const person = me.data?.id;
+  useEffect(() => () => stopSending(api), [person]); // what this person was sending never goes as the next one's
   const path = useParams()["*"] ?? "";
   const section = path.split("/")[0] || undefined;
   const brand = brandLook(ui.data?.client.brand) ?? brandLook(workspace?.brand);
@@ -270,7 +272,8 @@ export function Shell({ workspace }: { workspace: Workspace | null }) {
   const userId = me.data?.preview ? undefined : me.data?.id;
   const look = ui.data?.client ?? workspace ?? undefined;
   let body;
-  if (me.isError) {
+  // not when only reading it again failed: a form may be open
+  if (me.isError && !me.data) {
     body = (
       <Center mih="100vh">
         <Stack align="center">
@@ -381,7 +384,7 @@ export function Shell({ workspace }: { workspace: Workspace | null }) {
             Your department or level changed in the latest release. Your admin gives you your new
             place on People, and your pages and tasks appear here.
           </Alert>
-        ) : ui.isError ? (
+        ) : ui.isError && !release ? (
           <Alert color="red" title="Couldn't load this workspace.">
             <Button mt="sm" variant="default" onClick={() => void ui.refetch()}>
               Retry

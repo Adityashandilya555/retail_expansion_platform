@@ -41,7 +41,13 @@ export class DraftSaver {
     private readonly send: (changes: Values, version: number, over: Seen) => Promise<SaveResult>,
     private readonly onState: (state: SaveState) => void,
     public over: Seen = {}, // the case's rows its answers are given over (issue 477): as the form was opened, or last synced
+    private readonly ended?: AbortSignal, // the person signed out: the next one saves nothing of theirs
   ) {}
+
+  /** Whether closing the page now loses something typed. */
+  get unsaved() {
+    return this.unanswered !== null || Object.keys(this.changes()).length > 0;
+  }
 
   /** What the form held when its answers were last in step with the saved ones; `now` while nothing was typed. */
   base(now: Values): Values {
@@ -112,7 +118,7 @@ export class DraftSaver {
   async flush(): Promise<boolean> {
     clearTimeout(this.timer);
     while (this.running) await this.running; // of several waiting, one goes on and the others wait for it
-    if (this.paused || !this.allowed) return true; // nothing of theirs to save
+    if (this.paused || !this.allowed || this.ended?.aborted) return true; // nothing of theirs to save
     if (this.conflict) return false;
     const again = this.unanswered;
     const changes = again ?? this.changes();

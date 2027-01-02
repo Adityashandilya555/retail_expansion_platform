@@ -28,6 +28,22 @@ test("Retry-After is waited for", async () => {
   expect(send).toHaveBeenCalledTimes(2);
 });
 
+test("a server that says to come back tomorrow is asked again within the minute", async () => {
+  const send = vi.fn().mockResolvedValueOnce(answer(503, { "Retry-After": "86400" })).mockResolvedValue(answer(200));
+  void untilAnswered(send, () => {});
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(send).toHaveBeenCalledTimes(2);
+});
+
+test("someone else changing the case, and too many requests, say nothing about this one: it goes again", async () => {
+  const busy = { ...answer(409), error: { code: "case_busy" } };
+  const send = vi.fn().mockResolvedValueOnce(busy).mockResolvedValueOnce(answer(429)).mockResolvedValueOnce(answer(408)).mockResolvedValue({ ...answer(409), error: { code: null } });
+  const done = untilAnswered(send, () => {});
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect((await done)?.response.status).toBe(409);
+  expect(send).toHaveBeenCalledTimes(4);
+});
+
 test("a request nobody answers is given up on, and goes again", async () => {
   const send = vi.fn((signal: AbortSignal) => new Promise<never>((_, no) => signal.addEventListener("abort", () => no(new Error("aborted")))));
   const why: Waiting[] = [];

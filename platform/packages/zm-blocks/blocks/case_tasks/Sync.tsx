@@ -26,7 +26,10 @@ const drawn = (d: TaskDetail, props: Props, field: string): Drawn => ({
 });
 
 /** What the page of `d` says of `field`: a form's own field by the case's newest value. */
-const valueOn = (d: TaskDetail, props: Props, field: string) => (own(props, field) ? d.watched?.[field]?.value : (d.show[field] ?? d.given[field]));
+const valueOn = (d: TaskDetail, props: Props, field: string) => (own(props, field) ? d.watched?.[field]?.value : (d.show[field] ?? d.given[field] ?? d.watched?.[field]?.value));
+
+/** In `watched`, what a missing approval is asked for (issue 844): one number for all its entries, which stand above the form. */
+const ENTRIES = "*";
 
 /** The values of `page` that `now`, read later, has another of. */
 export function changedOn(page: TaskDetail, now: TaskDetail, props: Props): News[] {
@@ -34,6 +37,7 @@ export function changedOn(page: TaskDetail, now: TaskDetail, props: Props): News
     const old = page.watched?.[field];
     // `now` may be the older of the two: a read that was on its way as the page synced
     if (!w || old?.id === w.id || (old && Date.parse(w.at) < Date.parse(old.at))) return [];
+    if (field === ENTRIES) return [{ field, label: "What you are asked to approve", property: {} as FieldSchema, was: old?.id, now: w.id, by: null, at: w.at }];
     const [was, is] = [valueOn(page, props, field), valueOn(now, props, field)];
     return same(was, is) ? [] : [{ ...drawn(now, props, field), was, now: is, by: w.by_name, at: w.at }];
   });
@@ -56,7 +60,7 @@ export function merged({ page, now, props, typed, base, version }: Merge) {
   const saved: Record<string, unknown> = {};
   const seen: Record<string, number> = {};
   const choices: Choice[] = [];
-  const news = changed.filter((c) => !own(props, c.field));
+  const news = changed.filter((c) => !own(props, c.field) && c.field !== ENTRIES);
 
   // `before`: what the person's answer started from, to tell whether they changed it
   const one = (field: string, theirs: unknown, before: unknown, inDraft: boolean, by: string | null, at: string, id?: number) => {
@@ -79,6 +83,12 @@ export function merged({ page, now, props, typed, base, version }: Merge) {
   // not one that is as this form last saw it saved: there only the person has changed it, or nobody
   const elsewhere = Object.keys(answers).filter((k) => own(props, k) && !same(asked(props[k], now.prefill[k]), base[k]));
   for (const [field, f] of Object.entries(answers)) if (elsewhere.includes(field)) one(field, now.prefill[field], base[field], true, f.by_name, f.at, now.seen[field]);
+  // nobody types a locked one: it follows the field it takes its value from
+  for (const [field, p] of Object.entries(props)) {
+    const from = p["x-zm-default-from"] as { edit?: string } | undefined;
+    const held = asked(p, now.prefill[field]);
+    if (from?.edit === "locked" && !same(held, undefined) && !same(typed[field], held)) take[field] = held;
+  }
   for (const c of changed) if (own(props, c.field) && !elsewhere.includes(c.field)) one(c.field, c.now, asked(c.property, c.was), false, c.by, c.at, now.watched?.[c.field]?.id);
   return { take, saved, seen, choices, news };
 }
@@ -92,6 +102,10 @@ const Value = ({ of, value }: { of: Drawn; value: unknown }) =>
   ) : (
     <FieldValue flow={undefined} field={of.field} property={of.property} value={value} />
   );
+
+/** An empty status takes no room between its neighbours. It is there before it has something to say: a screen reader tells what changes
+ * in one it knows. */
+export const UNSEEN = { position: "absolute" } as const;
 
 type SyncBarProps = { changed: News[]; conflict: boolean; news: News[]; choices: Choice[]; busy: boolean; onSync: () => void; onChoose: (c: Choice, theirs: boolean) => void };
 
@@ -124,15 +138,13 @@ export function SyncBar({ changed, conflict, news, choices, busy, onSync, onChoo
           </Group>
         </Stack>
       ))}
-      {news.length > 0 && (
-        <Stack gap={2} role="status" aria-label="Synced">
-          {news.map((c) => (
-            <Text key={c.field} size="sm">
-              {c.label} is now <Value of={c} value={c.now} /> (was <Value of={c} value={c.was} />; {by(c)})
-            </Text>
-          ))}
-        </Stack>
-      )}
+      <Stack gap={2} role="status" aria-label="Synced" style={news.length > 0 ? undefined : UNSEEN}>
+        {news.map((c) => (
+          <Text key={c.field} size="sm">
+            {c.label} is now <Value of={c} value={c.now} /> (was <Value of={c} value={c.was} />; {by(c)})
+          </Text>
+        ))}
+      </Stack>
     </>
   );
 }

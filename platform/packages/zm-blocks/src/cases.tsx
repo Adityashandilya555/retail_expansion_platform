@@ -498,6 +498,7 @@ export function WithCase({ ui, page, children }: { ui: AppUi; page: UiPage; chil
   const found = useCase();
   const label = flowOf(ui, page.flow)?.case_label ?? "Case";
   if (found.isPending) return <Loading />;
-  if (found.isError) return <Failed message={`Couldn't load this ${label.toLowerCase()}.`} onRetry={() => void found.refetch()} />;
+  // not when only reading it again failed: a form may be open on it
+  if (!found.data) return <Failed message={`Couldn't load this ${label.toLowerCase()}.`} onRetry={() => void found.refetch()} />;
   return children(found.data, label);
 }

@@ -2,15 +2,17 @@ import { Alert, Button, Group, Stack, Text } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
 import { ZmForm, type FormHandle, type FormSchema, type ZmFormProps } from "@zm/forms";
-import { notifyError, timeText } from "@zm/ui";
+import { Notice, notifyError, timeText } from "@zm/ui";
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { useBlocksApi } from "../../src/api";
+import { senderOf } from "../../src/sender";
 import { ANSWER_MS } from "../../src/untilAnswered";
 import { CONFLICT, DraftSaver, SAVING, type SaveResult } from "./draftSaver";
 import { asked as unwrapped, changedOn, merged, SyncBar, type Choice, type News } from "./Sync";
 
 /** How often an open form asks whether what it shows is still so. */
 export const LOOK_MS = 30_000;
+export const GONE = "This step is done or was given to someone else.";
 
 type TaskDetail = components["schemas"]["TaskDetail"];
 type Draft = NonNullable<TaskDetail["draft"]>;
@@ -20,19 +22,26 @@ const KEEPALIVE_MAX = 20_000;
 
 export type StepFormProps = Pick<ZmFormProps, "caseLabel" | "files" | "loadPeople" | "loadPicks" | "checkUnique"> & {
   detail: TaskDetail;
-  /** `seen`: what the case held as the form was opened; `watched`: the rows of what the page shows. Resolves with the API's
-   * 422 errors; false when the step wasn't submitted for another reason. */
-  onSubmit: (over: { seen: TaskDetail["seen"]; watched: Record<string, number | null> }, ...args: Parameters<ZmFormProps["onSubmit"]>) => Promise<Exclude<Awaited<ReturnType<ZmFormProps["onSubmit"]>>, void> | false | undefined>;
+  /** Reading the step again found it isn't theirs any more. */
+  gone: boolean;
+  /** `seen`: what the case held as the form was opened; `watched`: the rows of what the page shows; `saver`: this form's.
+   * Resolves with the API's 422 errors; false when the step wasn't submitted for another reason. */
+  onSubmit: (over: { seen: TaskDetail["seen"]; watched: Record<string, number | null>; saver: DraftSaver }, ...args: Parameters<ZmFormProps["onSubmit"]>) => Promise<Exclude<Awaited<ReturnType<ZmFormProps["onSubmit"]>>, void> | false | undefined>;
   /** The open form's saver, for the actions that hand the step on. */
   saverRef: RefObject<DraftSaver | null>;
 };
 
 /** A step's form with its saved answers (issue 478): saved as its holder types, on Save, and before the step moves; they
  * stay with the step whoever holds it next. */
-export function StepForm({ detail: t, onSubmit, saverRef, files, ...form }: StepFormProps) {
+export function StepForm({ detail: t, gone, onSubmit, saverRef, files, ...form }: StepFormProps) {
   const api = useBlocksApi();
   const queries = useQueryClient();
   const id = t.task.id;
+  const sender = senderOf(api);
+  const props = (t.form.schema as FormSchema).properties;
+  // what this step was sent with from a form since closed, when it didn't arrive; its button is pressed again
+  const [kept] = useState(() => Object.fromEntries(Object.entries(sender.get(id)?.values ?? {}).filter(([k]) => props[k]?.["x-zm-type"] !== "outcome")));
+  const [every] = useState(() => LOOK_MS * (0.85 + Math.random() * 0.3)); // open pages don't all ask at once
   const draft = t.draft ?? null;
   const holds = t.editable && t.task.assignee !== null;
   const waiting = draft !== null && !draft.visible; // saved answers taking the step opens: nothing to fill over them
@@ -53,16 +62,15 @@ export function StepForm({ detail: t, onSubmit, saverRef, files, ...form }: Step
     queryKey: ["app", "task-now", id],
     queryFn: async () => {
       const { data, response } = await api.GET("/app/tasks/{task_id}", { params: { path: { task_id: id } } });
-      if (!data) throw new Error(`GET /app/tasks/${id} answered ${response.status}`);
+      if (!data) throw new Error(response.status === 404 ? GONE : `GET /app/tasks/${id} answered ${response.status}`);
       return data;
     },
     enabled: t.editable,
     initialData: t,
     staleTime: LOOK_MS,
     gcTime: 0,
-    refetchInterval: () => LOOK_MS * (0.85 + Math.random() * 0.3), // open pages don't all ask at once
+    refetchInterval: (q) => (q.state.error?.message === GONE ? false : every),
   });
-  const props = (t.form.schema as FormSchema).properties;
   const newer = t.editable ? ([t, now.data].map((d) => changedOn(page, d, props)).find((c) => c.length > 0) ?? []) : [];
   const [saver] = useState(() => {
     const send = async (values: Record<string, unknown>, version: number, over: TaskDetail["seen"]): Promise<SaveResult> => {
@@ -92,15 +100,18 @@ export function StepForm({ detail: t, onSubmit, saverRef, files, ...form }: Step
       });
       return { version: data.version };
     };
-    return new DraftSaver(draft?.version ?? 0, send, setState, t.seen);
+    return new DraftSaver(draft?.version ?? 0, send, setState, t.seen, sender.ended);
   });
 
   useEffect(() => saver.allow(holds), [saver, holds]);
   useEffect(() => {
     saverRef.current = saver;
     const hidden = () => document.visibilityState === "hidden" && void saver.flush(); // a closed tab or a locked phone
+    const ask = (e: BeforeUnloadEvent) => void (saver.unsaved && e.preventDefault());
     document.addEventListener("visibilitychange", hidden);
+    window.addEventListener("beforeunload", ask);
     return () => {
+      window.removeEventListener("beforeunload", ask);
       document.removeEventListener("visibilitychange", hidden);
       saverRef.current = null; // a form that takes its place sets its own after this
       void saver.flush();
@@ -117,7 +128,7 @@ export function StepForm({ detail: t, onSubmit, saverRef, files, ...form }: Step
       failed();
       return saver.conflicted ? [{ path: "", message: "These answers changed elsewhere. Sync, then submit." }] : choices.map((c) => ({ path: `/${c.field}`, message: "Choose which value to keep" }));
     }
-    const errors = await onSubmit({ seen: saver.over, watched: Object.fromEntries(Object.entries(page.watched ?? {}).map(([k, w]) => [k, w?.id ?? null])) }, values, extra).catch((e: unknown) => {
+    const errors = await onSubmit({ saver, seen: saver.over, watched: Object.fromEntries(Object.entries(page.watched ?? {}).map(([k, w]) => [k, w?.id ?? null])) }, values, extra).catch((e: unknown) => {
       failed();
       throw e;
     });
@@ -140,6 +151,7 @@ export function StepForm({ detail: t, onSubmit, saverRef, files, ...form }: Step
     setNews((was) => [...was.filter((w) => !found.news.some((n) => n.field === w.field)), ...found.news]);
     setChoices((was) => [...was.filter((w) => !found.choices.some((c) => c.field === w.field)), ...found.choices]);
     setPage(data);
+    if (data.task.kind === "missing_approval") void queries.invalidateQueries({ queryKey: ["app", "missing-approval"] }); // its entries, above the form
   };
   const choose = (c: Choice, theirs: boolean) => {
     // over the value they saw: keeping mine is a change to save, taking theirs isn't one when the step's answers have it
@@ -151,8 +163,12 @@ export function StepForm({ detail: t, onSubmit, saverRef, files, ...form }: Step
   // with each field's type and unit, so a value reads as its type does (a currency with ₹, issue 338; 1,200 sq ft, issue 339)
   const caseData = Object.fromEntries(Object.keys({ ...page.show_labels, ...page.show }).map((key) => [key, { label: page.show_labels[key] ?? key, value: page.show[key], type: page.show_types[key], unit: page.show_units[key] }]));
 
+  // while it is being sent, that is likely this very submit, whose reply is on its way
+  const ended = !sender.get(id)?.busy && (gone || now.error?.message === GONE);
+
   return (
     <Stack gap="sm">
+      {ended && <Notice tone="warning" title={GONE} />}
       <SyncBar changed={newer} conflict={state === CONFLICT} news={news} choices={choices} busy={syncing} onSync={() => void sync()} onChoose={choose} />
       {state !== CONFLICT && (
         <Group gap="sm">
@@ -188,7 +204,7 @@ export function StepForm({ detail: t, onSubmit, saverRef, files, ...form }: Step
         readOnly={!t.editable || waiting}
         // a line items list seeded from the case's earlier one, to fill (S2-12), the answers of a step that came back
         // (issue 474), and those saved so far
-        values={t.editable || draft?.visible || earlier ? t.prefill : undefined}
+        values={t.editable || draft?.visible || earlier ? { ...t.prefill, ...kept } : undefined}
         given={page.given}
         onChange={(values, before) => saver.change(values, before)}
         onSubmit={submit}
