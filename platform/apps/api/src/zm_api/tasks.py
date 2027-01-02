@@ -3589,15 +3589,19 @@ async def set_follow_up(
     ctx: ClientContext, user_id: UUID, task_id: str, at: datetime | None
 ) -> TaskItem:
     """Put the task aside until `at` (or back with None): only for the one who holds it. 404
-    for a task the user can't open, 409 "Take it first" for an unassigned one and "With <name>"
-    for another person's, 422 for a time that is not in the future."""
+    for a task the user can't open, 409 "Take it first" for an unassigned one, "With <name>" for
+    another person's and when it changed hands just now, 422 for a time not in the future."""
+    from zm_api import handovers, reassign  # they read this module
+
     view = await open_task(ctx, user_id, task_id)
     if view.task.get("assignee") is None:
         raise Conflict("Take it first")
     refuse_if_with_another(view, user_id)
     if at is not None and at <= datetime.now(UTC):
         raise FormInvalid([FieldError(path="/at", message="Pick a time in the future")])
-    await ctx.operaton.set_follow_up(task_id, at)
+    async with reassign.moving(ctx, view.case.id):
+        await handovers.refuse_if_moved(ctx, view.task)
+        await ctx.operaton.set_follow_up(task_id, at)
     # the holder hears when it returns: the worker emits `follow_up_due` (zm_worker.notify)
     return replace(view.item, follow_up=at)
 

@@ -815,17 +815,19 @@ async def _move_case(
 
 
 @asynccontextmanager
-async def moving(ctx: ClientContext, case_id: UUID) -> AsyncIterator[AsyncConnection]:
+async def moving(
+    ctx: ClientContext, case_id: UUID, up_to: float | None = None
+) -> AsyncIterator[AsyncConnection]:
     """One change of who holds a case's steps, or submission of one, at a time: two at once would
     split its steps between people, or submit one just handed on (issue 506). Whoever waits holds no
     connection meanwhile, or a few on one slow case would starve the client's pool. A session-level
     lock on a connection of its own, which also reads and writes the rows (a second
     pooled connection could starve the pool), so no transaction is open while the engine is called
     (a transaction-scoped lock would hold one across every HTTP call). `Busy` (409) after
-    `LOCK_WAIT`: the lock is held across engine calls, and an engine that hangs would hang everyone
-    else on the case too."""
+    `LOCK_WAIT`, or `up_to` seconds: the lock is held across engine calls, and an engine that hangs
+    would hang everyone else on the case too."""
     lock = f"zm_reassign:{case_id}"
-    wait, until = 0.02, time.monotonic() + LOCK_WAIT
+    wait, until = 0.02, time.monotonic() + (LOCK_WAIT if up_to is None else up_to)
     while True:
         async with ctx.db.connect() as held:
             got = (
