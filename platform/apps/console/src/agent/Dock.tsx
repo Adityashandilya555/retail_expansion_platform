@@ -369,7 +369,7 @@ export function Dock({
 
   const rounds = mode === "configure" ? (setup.data ?? []) : [];
   // the assistant says when it reads answers back (`read_back`): only then is a button a yes to them (issue 689)
-  const readBack = running === null && chat.readBack && chat.entries.at(-1)?.kind === "agent";
+  const readBack = rounds.length > 0 && running === null && chat.readBack && chat.entries.at(-1)?.kind === "agent";
   const first = problems.data?.[0];
   const unchecked = problems.isError ? reason(problems.error, OFFLINE) : null;
   const diff = changes.data?.find((c) => c.id === shown);

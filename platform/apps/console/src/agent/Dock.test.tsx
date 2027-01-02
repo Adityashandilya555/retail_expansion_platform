@@ -730,6 +730,18 @@ test("the owner sees the client's token limit coming at 80%, and goes on past it
   expect(calls.filter((c) => c === `POST ${AGENT}`)).toHaveLength(1);
 });
 
+test("an edit has no setup buttons, though the assistant read something back", async () => {
+  dockApi({
+    [`GET ${AGENT}`]: () => json([{ id: CID, owner_id: OWNER, mode: "edit", started_at: AT, change_request_id: null }]),
+    [`GET ${AGENT}/${CID}`]: () => json({ entries: [{ kind: "agent", text: "You want the CFO out. Right?" }], usage: USAGE, running: false, read_back: true }),
+  });
+  renderDock();
+  await screen.findByRole("option", { name: /^(?!New)/ });
+  await userEvent.setup().selectOptions(screen.getByRole("combobox", { name: "Conversation" }), CID);
+  expect(await screen.findByText("You want the CFO out. Right?")).toBeDefined();
+  expect(screen.queryByRole("button", { name: "Yes, save it" })).toBeNull();
+});
+
 test("a setup shows its rounds, and a read-back is answered with a button (issue 689)", async () => {
   const words = { ask: "Which approvals are needed only sometimes?", answer: "CFO above 10 lakh, for Mumbai not sure", state: "open" };
   const round = (title: string, state: string, more: object = {}) => ({ title, state, agreed: [], said: [], later: [], ...more });
