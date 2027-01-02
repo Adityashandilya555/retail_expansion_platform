@@ -710,7 +710,7 @@ def test_deprovision_asks_for_the_full_name_and_says_what_goes_with_it(monkeypat
     """Issue 701: Supabase deletes a project's backups with it."""
     calls: list[str] = []
     monkeypatch.setattr(provision, "deprovision", lambda dsn, s, slug: calls.append(slug) or [])
-    named = ("Pilot Stores", "2027-01-02 21:10 UTC")
+    named = ("Pilot Stores", "files 2027-01-02 21:10 UTC, database NEVER")
     monkeypatch.setattr(provision, "named", lambda dsn, slug: named)
     for var, value in {
         "PLATFORM_DATABASE_URL": "postgresql://unused/postgres",
@@ -724,7 +724,10 @@ def test_deprovision_asks_for_the_full_name_and_says_what_goes_with_it(monkeypat
         with pytest.raises(SystemExit):
             worker_main.main(["deprovision", "pilot", *typed])
         said = capsys.readouterr().err
-        assert "every backup Supabase has" in said and "last copy: 2027-01-02" in said
+        assert (
+            "every backup Supabase has" in said
+            and "last copy: files 2027-01-02 21:10 UTC, database NEVER" in said
+        )
     assert calls == []
 
     worker_main.main(["deprovision", "pilot", "--name", "Pilot Stores"])

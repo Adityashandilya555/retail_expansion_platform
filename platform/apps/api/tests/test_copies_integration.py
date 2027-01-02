@@ -6,9 +6,10 @@ import uuid
 from typing import Any
 
 import pytest
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from zm_worker.copies import marks
+from zm_worker.copies import marks, nightly
 
 from .test_client_deletion import Gone, sql
 from .test_owner_team import Us, us  # noqa: F401 (us: the fixture)
@@ -74,3 +75,29 @@ def test_a_live_client_with_no_good_copy_is_named(us: Us) -> None:  # noqa: F811
     finally:
         sql("delete from platform.clients where id = :c", c=client.id)
     assert uuid.UUID(str(client.id))
+
+
+def test_a_half_that_was_never_copied_is_late_and_a_deleted_clients_folder_is_found(us: Us) -> None:  # noqa: F811
+    client = Gone(us)
+
+    async def asked(query: str) -> list[Any]:
+        engine = create_async_engine(PLATFORM_URL)
+        try:
+            async with engine.begin() as conn:
+                return list((await conn.execute(text(query))).scalars())
+        finally:
+            await engine.dispose()
+
+    try:
+        sql("update platform.clients set name = :n, created_at = now() - interval '3 days'"
+            " where id = :c", n=client.slug, c=client.id)  # fmt: skip
+        client.copied()
+        assert client.slug not in asyncio.run(asked(nightly._LATE))
+        sql("update platform.client_copies set files_at = null where client_id = :c", c=client.id)
+        assert client.slug in asyncio.run(asked(nightly._LATE))
+        sql("insert into platform.client_log (client_id, name, slug, what, by_name)"
+            " values (:c, 'x', 'x', 'deleted', 'x')", c=client.id)  # fmt: skip
+        assert client.id not in asyncio.run(asked(nightly._GONE))
+    finally:
+        sql("delete from platform.clients where id = :c", c=client.id)
+    assert client.id in asyncio.run(asked(nightly._GONE))

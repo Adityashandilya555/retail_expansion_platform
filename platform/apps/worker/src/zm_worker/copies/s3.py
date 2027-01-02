@@ -69,11 +69,13 @@ class Bucket:
     http: httpx.AsyncClient
 
     def _signed(
-        self, method: str, key: str, query: Mapping[str, str], payload: str, more: Mapping[str, str]
+        self, method: str, key: str, query: Mapping[str, str], data: bytes | None
     ) -> httpx.Request:
+        """`data`: None for a request with no body."""
+        payload = hashlib.sha256(data).hexdigest() if data else EMPTY
         host = f"{self.name}.s3.{self.region}.amazonaws.com"
         at = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-        headers = {"host": host, "x-amz-content-sha256": payload, "x-amz-date": at, **more}
+        headers = {"host": host, "x-amz-content-sha256": payload, "x-amz-date": at}
         path = f"/{key}"
         scope, names, sign = signature(
             self.secret_key, self.region, method, path, query, headers, payload, at
@@ -84,7 +86,8 @@ class Bucket:
         )
         asked = "&".join(f"{_quote(k)}={_quote(v)}" for k, v in sorted(query.items()))
         url = httpx.URL(f"https://{host}", raw_path=f"{_quote(path, '/')}?{asked}".encode())
-        return self.http.build_request(method, url, headers={**headers, "authorization": auth})
+        headers["authorization"] = auth
+        return self.http.build_request(method, url, headers=headers, content=data)
 
     async def _send(
         self,
@@ -92,15 +95,9 @@ class Bucket:
         method: str,
         key: str = "",
         query: Mapping[str, str] | None = None,
-        data: bytes = b"",
-        more: Mapping[str, str] | None = None,
+        data: bytes | None = None,
     ) -> httpx.Response:
-        payload = hashlib.sha256(data).hexdigest() if data else EMPTY
-        request = self._signed(method, key, query or {}, payload, more or {})
-        if data:
-            request = self.http.build_request(
-                method, request.url, headers=request.headers, content=data
-            )
+        request = self._signed(method, key, query or {}, data)
         try:
             answer = await self.http.send(request)
         except httpx.HTTPError as e:
@@ -175,7 +172,7 @@ class Bucket:
 
     @asynccontextmanager
     async def read(self, key: str) -> AsyncIterator[AsyncIterator[bytes]]:
-        request = self._signed("GET", key, {}, EMPTY, {})
+        request = self._signed("GET", key, {}, None)
         try:
             answer = await self.http.send(request, stream=True)
         except httpx.HTTPError as e:

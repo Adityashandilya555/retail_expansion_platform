@@ -219,3 +219,19 @@ def test_a_new_key_never_takes_the_place_of_one(
     assert out.stat().st_mode & 0o777 == 0o600 and "PRIVATE KEY" in out.read_text()
     with pytest.raises(FileExistsError):
         commands.main("copy-key", ["--out", str(out)])
+
+
+def test_the_files_of_a_client_that_was_deleted_leave_the_copy_and_nobody_elses() -> None:
+    class Platform:
+        @asynccontextmanager
+        async def connect(self) -> AsyncIterator[Any]:
+            async def execute(_sql: Any) -> Any:
+                return SimpleNamespace(scalars=lambda: [ID])
+
+            yield SimpleNamespace(execute=execute)
+
+    to = S3({AT + "cases/1/a": b"a", f"deleted-cases/{ID}": b"l", "files/other/x": b"x",
+             f"databases/{ID}/2027-01-02.dump": b"d"})  # fmt: skip
+    assert asyncio.run(nightly.retire(Platform(), to)) == 2  # type: ignore[arg-type]
+    assert set(to.held) == {"files/other/x", f"databases/{ID}/2027-01-02.dump"}
+    assert asyncio.run(nightly.retire(Platform(), to)) == 0  # type: ignore[arg-type]

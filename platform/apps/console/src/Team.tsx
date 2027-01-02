@@ -48,7 +48,7 @@ export function TeamPage() {
   async function invite(e: FormEvent) {
     e.preventDefault();
     await act(async () => {
-      const made = await must(api.POST("/owner/team", { body: { email: email.trim(), name: name.trim() } }));
+      const made = await must(code.run((header) => api.POST("/owner/team", { params: { header }, body: { email: email.trim(), name: name.trim() } })));
       setLink({ who: name.trim(), ...made });
       setInviting(false);
       setEmail("");
@@ -109,7 +109,7 @@ export function TeamPage() {
                   ) : (
                     <>
                       {!o.you && (
-                        <Menu.Item onClick={() => void act(async () => setLink({ who: o.name, ...(await must(api.POST("/owner/team/{owner_id}/link", of(o)))) }))}>
+                        <Menu.Item onClick={() => void act(async () => setLink({ who: o.name, ...(await must(code.run((header) => api.POST("/owner/team/{owner_id}/link", { params: { ...of(o).params, header } })))) }))}>
                           {o.status === "invited" ? "New invite link" : "Link to set a new password"}
                         </Menu.Item>
                       )}

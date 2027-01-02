@@ -10,10 +10,22 @@ export function CopiesNotice() {
   const queries = useQueryClient();
   const copies = useQuery({ queryKey: ["copies"], queryFn: () => must(api.GET("/owner/copies")) });
   const [busy, setBusy] = useState(false);
-  if (!copies.data) return null; // the clients below say it when the API is down
+  if (copies.isError) {
+    return (
+      <Notice tone="warning" title="Couldn't see whether clients are copied">
+        <Text size="sm">A copy that failed, or a client whose database was restored, would be named here.</Text>
+        <Button size="xs" variant="default" mt="sm" loading={copies.isFetching} onClick={() => void copies.refetch()}>
+          Try again
+        </Button>
+      </Notice>
+    );
+  }
+  if (!copies.data) return null;
   const { made, clients, platform_late, platform_error } = copies.data;
   const held = clients.filter((c) => c.held_since);
   const late = clients.filter((c) => c.late);
+  const ours = made && platform_late; // without any set up, the clients are what matters
+  const shown = late.length > 0 || ours;
 
   async function allow(id: string, name: string) {
     setBusy(true);
@@ -30,7 +42,7 @@ export function CopiesNotice() {
   }
 
   return (
-    <Stack gap="sm" mb={held.length > 0 || late.length > 0 ? "md" : undefined}>
+    <Stack gap="sm" mb={held.length > 0 || shown ? "md" : undefined}>
       {held.map((c) => (
         <Notice key={c.client_id} tone="warning" title={`${c.name}'s database was restored to an earlier moment`}>
           <Text size="sm">
@@ -43,11 +55,11 @@ export function CopiesNotice() {
           </Group>
         </Notice>
       ))}
-      {late.length > 0 && (
+      {shown && (
         <Notice tone={made ? "error" : "warning"} title={made ? "No good copy for two days" : "Clients' files and databases aren't copied yet"}>
           {made ? (
-            <List size="sm" aria-label="Clients with no good copy">
-              {platform_late && <List.Item>Our own database{platform_error && `: ${platform_error}`}</List.Item>}
+            <List size="sm" aria-label="What has no good copy">
+              {ours && <List.Item>Our own database{platform_error && `: ${platform_error}`}</List.Item>}
               {late.map((c) => (
                 <List.Item key={c.client_id}>
                   {c.name}

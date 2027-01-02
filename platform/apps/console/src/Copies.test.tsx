@@ -45,6 +45,23 @@ test("says which clients have no good copy and why, and what waits after a resto
   expect(sent).toContain("POST /owner/clients/b/allow-cleanup");
 });
 
+test("our own database is named though every client is copied", async () => {
+  draw(() => ({ made: true, platform_late: true, platform_error: "Database: upload: answered 403", clients: [] }));
+  expect(await screen.findByText("Our own database: Database: upload: answered 403")).toBeDefined();
+});
+
+test("says so when it can't tell, and tries again", async () => {
+  let down = true;
+  draw(() => {
+    if (down) throw new TypeError("offline");
+    return { made: true, platform_late: false, platform_error: null, clients: [] };
+  });
+  await screen.findByText("Couldn't see whether clients are copied");
+  down = false;
+  await userEvent.setup().click(screen.getByRole("button", { name: "Try again" }));
+  await waitFor(() => expect(screen.queryByText("Couldn't see whether clients are copied")).toBeNull());
+});
+
 test("before copies are set up, it names the live clients without one; with all well it says nothing", async () => {
   draw(() => ({ made: false, platform_late: true, platform_error: null, clients: [client("a", "Alpha", { late: true })] }));
   expect(await screen.findByText(/Live without one: Alpha/)).toBeDefined();
