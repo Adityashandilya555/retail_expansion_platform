@@ -4,7 +4,7 @@ import { Button, Group, Stack, Text } from "@mantine/core";
 import type { components } from "@zm/api-client";
 import type { FieldSchema } from "@zm/forms";
 import { Notice, numberFormat, timeText } from "@zm/ui";
-import { FieldValue } from "../../src/cases";
+import { FieldValue, UNSEEN } from "../../src/cases";
 import { same } from "./draftSaver";
 
 type TaskDetail = components["schemas"]["TaskDetail"];
@@ -102,10 +102,6 @@ const Value = ({ of, value }: { of: Drawn; value: unknown }) =>
   ) : (
     <FieldValue flow={undefined} field={of.field} property={of.property} value={value} />
   );
-
-/** An empty status takes no room between its neighbours. It is there before it has something to say: a screen reader tells what changes
- * in one it knows. */
-export const UNSEEN = { position: "absolute" } as const;
 
 type SyncBarProps = { changed: News[]; conflict: boolean; news: News[]; choices: Choice[]; busy: boolean; onSync: () => void; onChoose: (c: Choice, theirs: boolean) => void };
 

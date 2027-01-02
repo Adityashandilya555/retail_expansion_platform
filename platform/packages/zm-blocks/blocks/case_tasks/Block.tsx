@@ -7,18 +7,18 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState, useSyncExternalSt
 import { Link, Navigate, useSearchParams } from "react-router";
 import { fileApi, peopleLoader, picksLoader, uniqueChecker, useBlocksApi } from "../../src/api";
 import { CommentThread } from "../../src/CommentThread";
-import { Failed, FieldValue, flowOf, HiddenValue, holderText, Loading, WithCase, type CaseDetail } from "../../src/cases";
+import { Failed, FieldValue, flowOf, GONE, HiddenValue, holderText, Loading, UNSEEN, WithCase, type CaseDetail } from "../../src/cases";
 import type { BlockProps } from "../../src/registry";
 import { TakenSteps } from "../../src/Taken";
 import { senderOf } from "../../src/sender";
 import type { Waiting } from "../../src/untilAnswered";
 import type { DraftSaver } from "./draftSaver";
-import { GONE, StepForm, type StepFormProps } from "./StepForm";
-import { UNSEEN } from "./Sync";
+import type { StepFormProps } from "./StepForm";
 
 // issue 248: each step dialog's form loads when it first opens, outside the initial bundle
 const forms = () => import("../../src/onDemand");
 const EscalateForm = lazy(() => forms().then((m) => ({ default: m.EscalateForm })));
+const StepForm = lazy(() => forms().then((m) => ({ default: m.StepForm })));
 const ReassignForm = lazy(() => forms().then((m) => ({ default: m.ReassignForm })));
 const EscalationNote = lazy(() => forms().then((m) => ({ default: m.EscalationNote })));
 const MoreTimeForm = lazy(() => forms().then((m) => ({ default: m.MoreTimeForm })));
@@ -426,20 +426,22 @@ function TaskForm({ id, caseLabel, saver }: { id: string; caseLabel: string; sav
           </Button>
         </Group>
       ) : (
-        <StepForm
-          // the form reads its values once: start over when the step becomes theirs, and when taking it opens the answers
-          // saved for it
-          key={`${id}:${t.editable}:${t.draft?.visible === false}`}
-          detail={t}
-          gone={task.error?.message === GONE}
-          saverRef={saver}
-          caseLabel={caseLabel}
-          onSubmit={submit}
-          files={files}
-          loadPeople={loadPeople}
-          loadPicks={loadPicks}
-          checkUnique={checkUnique}
-        />
+        <Suspense fallback={<Loading />}>
+          <StepForm
+            // the form reads its values once: start over when the step becomes theirs, and when taking it opens the answers
+            // saved for it
+            key={`${id}:${t.editable}:${t.draft?.visible === false}`}
+            detail={t}
+            gone={task.error?.message === GONE}
+            saverRef={saver}
+            caseLabel={caseLabel}
+            onSubmit={submit}
+            files={files}
+            loadPeople={loadPeople}
+            loadPicks={loadPicks}
+            checkUnique={checkUnique}
+          />
+        </Suspense>
       )}
     </Stack>
   );

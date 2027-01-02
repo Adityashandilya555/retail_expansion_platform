@@ -493,6 +493,13 @@ export function Loading() {
   );
 }
 
+/** An open step that isn't there any more, or not this person's. */
+export const GONE = "This step is done or was given to someone else.";
+
+/** An empty status takes no room between its neighbours. It is there before it has something to say: a screen reader tells what changes
+ * in one it knows. */
+export const UNSEEN = { position: "absolute" } as const;
+
 /** The case once loaded (with what the flow calls a case), or its loading and error states. */
 export function WithCase({ ui, page, children }: { ui: AppUi; page: UiPage; children: (c: CaseDetail, label: string) => ReactNode }) {
   const found = useCase();

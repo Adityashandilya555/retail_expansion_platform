@@ -5,6 +5,7 @@ import { ZmForm, type FormHandle, type FormSchema, type ZmFormProps } from "@zm/
 import { Notice, notifyError, timeText } from "@zm/ui";
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { useBlocksApi } from "../../src/api";
+import { GONE } from "../../src/cases";
 import { senderOf } from "../../src/sender";
 import { ANSWER_MS } from "../../src/untilAnswered";
 import { CONFLICT, DraftSaver, SAVING, type SaveResult } from "./draftSaver";
@@ -12,7 +13,6 @@ import { asked as unwrapped, changedOn, merged, SyncBar, type Choice, type News 
 
 /** How often an open form asks whether what it shows is still so. */
 export const LOOK_MS = 30_000;
-export const GONE = "This step is done or was given to someone else.";
 
 type TaskDetail = components["schemas"]["TaskDetail"];
 type Draft = NonNullable<TaskDetail["draft"]>;

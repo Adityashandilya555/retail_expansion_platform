@@ -4,8 +4,9 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test, vi } from "vitest";
 import { fixtureApi, problem, sampleCase, sampleTask } from "../../src/test";
 import { casePage, drawPage, follow, location } from "../../src/test/render";
+import { GONE } from "../../src/cases";
 import { senderOf, stopSending } from "../../src/sender";
-import { GONE, LOOK_MS } from "./StepForm";
+import { LOOK_MS } from "./StepForm";
 
 const page = casePage({ tasks: [{ block: "case_tasks", props: {} }] });
 const path = "/app/cases/MX-0001?tab=tasks&task=t-dd";
