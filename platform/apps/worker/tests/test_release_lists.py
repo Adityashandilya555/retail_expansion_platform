@@ -323,6 +323,49 @@ def test_the_preview_says_whose_rows_they_are_and_which_list_a_compulsory_field_
     }
 
 
+def test_a_row_that_names_only_test_people_goes_and_a_blank_one_stays(
+    vault: Vault, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def add(label: str, values: dict[str, Any], source: str | None = None) -> None:
+        vault.sql(
+            'insert into app.list_rows (list_key, label, "values", import_id)'
+            " values ('approvers', %s, %s, %s)",
+            (label, Jsonb(values), source),
+        )
+
+    t, p = vault.tester, vault.person
+    add(f"{t}", {"first": t})
+    add(f"{t} {t}", {"first": t, "second": t.upper()}, vault.imported("list", "approvers", "a.csv"))
+    add("blank before", {})
+    add("with a name", {"first": t, "region": "North"})
+    add("with a real person", {"first": t, "second": p})
+    found = preview(vault)
+    assert found.list_rows == 7  # with the 5 samples
+    [approvers] = [x for x in found.lists if x.key == "approvers"]
+    assert (approvers.imported, approvers.typed, approvers.typed_active) == (0, 3, 3)
+
+    with monkeypatch.context() as patched:  # the check counts them too
+        without = tuple(s for s in release.PURGE if not s.startswith("delete from app.list_rows"))
+        patched.setattr(release, "PURGE", without)
+        with pytest.raises(RuntimeError, match="list rows 7"):
+            purge(vault)
+
+    purge(vault)
+    assert vault.left("approvers") == {"blank before": 1, "with a name": 1, "with a real person": 1}
+
+
+def test_an_import_that_stopped_part_way_says_so(vault: Vault) -> None:
+    part = vault.imported("list", "vendors", "more.xlsx")
+    vault.rows("vendors", "more ", 200, part)
+    vault.sql(
+        "update app.imports set status = 'running', position = 200, total = 500 where id = %s",
+        (part,),
+    )
+    [vendors] = preview(vault).lists
+    assert vendors.imported == 240
+    assert vendors.files == ["more.xlsx (import not finished: 200 of 500)", "our-vendors.xlsx"]
+
+
 def test_only_a_list_the_client_has_can_be_chosen(vault: Vault) -> None:
     async def go() -> list[str]:
         db = create_async_engine(vault.api.replace("postgresql:", "postgresql+asyncpg:"))

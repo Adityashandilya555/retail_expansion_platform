@@ -72,6 +72,7 @@ CASE_TABLES = (
     "sla_adjusted",
 )
 TEST_USERS = "select id from app.users where rehearsal"
+TEST_USERS_TEXT = "select id::text from app.users where rehearsal"
 COUNT_TEST_USERS = "select count(*) from app.users where rehearsal"
 SAMPLE = "Sample "
 """A sample batch's `app.imports.file_name` starts with it (#360): "Sample 20 Store launch"."""
@@ -81,10 +82,16 @@ IS_SAMPLE = f"i.kind = 'cases' and starts_with(i.file_name, '{SAMPLE}')"
 # issue 736: a sample batch's rows, and those an undone sheet import left switched off (one a person
 # brought back since is theirs again)
 ALWAYS_GOES = f"(({IS_SAMPLE}) or (i.kind = 'list' and i.status = 'undone' and not active))"
+# a row whose every value names a test person would be left blank; one blank before has no value to
+# go by, and stays
+ONLY_TEST_USERS = (
+    f"coalesce((select bool_and(lower(e.v) in ({TEST_USERS_TEXT}))"
+    ' from jsonb_each_text("values") e(k, v)), false)'
+)
 # and the sheets' rows of the lists chosen to go (:lists); any other row stays, one whose origin
 # isn't clear too
 ROWS_THAT_GO = (
-    "app.list_rows where import_id in (select i.id from app.imports i"
+    f"app.list_rows where {ONLY_TEST_USERS} or import_id in (select i.id from app.imports i"
     f" where {ALWAYS_GOES} or (i.kind = 'list' and list_key = any(cast(:lists as text[]))))"
 )
 # a kept row's `user` column may name a test person: that value goes, and its id from the label
@@ -92,7 +99,7 @@ FORGET_TEST_USERS = f"""
 update app.list_rows r set
   "values" = (
     select coalesce(jsonb_object_agg(e.k, e.v), '{{}}') from jsonb_each(r."values") e(k, v)
-    where lower(e.v #>> '{{}}') not in (select u.id::text from ({TEST_USERS}) u)
+    where lower(e.v #>> '{{}}') not in ({TEST_USERS_TEXT})
   ),
   label = btrim(regexp_replace(r.label, t.ids, '', 'gi'))
 from (
@@ -100,7 +107,7 @@ from (
 ) t
 where exists (
   select 1 from jsonb_each_text(r."values") e(k, v)
-  where lower(e.v) in (select u.id::text from ({TEST_USERS}) u)
+  where lower(e.v) in ({TEST_USERS_TEXT})
 )
 """
 DELETE_IMPORTS = "delete from app.imports"
@@ -110,10 +117,10 @@ PURGE = (
     f"delete from app.away where user_id in ({TEST_USERS}) or cover in ({TEST_USERS})",
     f"delete from {ROWS_THAT_GO}",
     f"update app.list_rows set updated_by = null where updated_by in ({TEST_USERS})",
-    FORGET_TEST_USERS,
     # issue 494: a rehearsal admin's limits go too, back to the published ones
     f"delete from app.limit_changes where changed_by in ({TEST_USERS})",
     *(f"delete from app.{table}" for table in CASE_TABLES),
+    FORGET_TEST_USERS,  # after the count before the imports go, which reads who a row names
     "delete from app.users where rehearsal",
 )
 ENGINE_COUNTS = (
@@ -143,6 +150,7 @@ class ListPreview(BaseModel):
     """Rows from the client's own sheets: kept, unless the owner chooses to delete them."""
     imported_active: int
     files: list[str]
+    """Their names, an import that stopped part-way marked as not finished."""
     typed: int
     """Rows typed by hand, always kept."""
     typed_active: int
@@ -161,7 +169,7 @@ class ReleasePreview(BaseModel):
     imports: int
     notifications: int
     list_rows: int
-    """Those of the sample batches and of undone imports."""
+    """Those of the sample batches, of undone imports, and naming only test people."""
     lists: list[ListPreview]
     schedule_runs: int
     date_rule_runs: int
@@ -191,15 +199,18 @@ async def _lists(conn: AsyncConnection) -> list[ListPreview]:
         text(
             "select list_key, count(*) filter (where sheet) as imported,"
             " count(*) filter (where sheet and active) as imported_active,"
-            " coalesce(array_agg(distinct file_name) filter (where sheet), '{}') as files,"
+            " coalesce(array_agg(distinct file) filter (where sheet), '{}') as files,"
             " count(*) filter (where not sheet) as typed,"
             " count(*) filter (where not sheet and active) as typed_active,"
             " to_jsonb((array_agg(name order by updated_at desc, id)"
             "  filter (where not sheet and name is not null))[1:cast(:shown as int)]) as typed_rows"
             ' from (select r.*, r."values" -> (cast(:first as jsonb) ->> r.list_key) as name,'
-            "  i.file_name, coalesce(i.kind = 'list', false) as sheet"
+            "  i.file_name || case when i.status = 'running' then ' (import not finished: '"
+            "  || i.position || ' of ' || i.total || ')' else '' end as file,"
+            "  coalesce(i.kind = 'list', false) as sheet"
             "  from app.list_rows r left join app.imports i on i.id = r.import_id"
-            f"  where i.id is null or not {ALWAYS_GOES}) kept group by list_key"
+            f"  where not {ONLY_TEST_USERS} and (i.id is null or not {ALWAYS_GOES})) kept"
+            " group by list_key"
         ),
         {"shown": TYPED_SHOWN, "first": json.dumps(first)},
     )
