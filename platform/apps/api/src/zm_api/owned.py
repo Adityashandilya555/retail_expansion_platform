@@ -20,14 +20,16 @@ from zm_api.errors import NotFound
 from zm_api.lookups import CASE_STATUS_SQL
 from zm_schema.owned import Owned, owned_flows
 
-# the `like` is the index's own condition: without it every value of the client is read
+# the `like` is the index's own condition: without it every value of the client is read.
+# `materialized`: the picks come first, or with old statistics Postgres goes through every case
 OWNED_SQL = f"""
-select {tasks._CASE_COLUMNS} from app.cases join (
+with p as materialized (
   select v.case_id, v.field from app.case_values v
   where v.value ->> 'source' like 'flow:%' and v.value ->> 'id' = :code and v.field = any(:fields)
     and not exists (select 1 from app.case_values l where l.case_id = v.case_id
       and l.field = v.field and (l.at, l.id) > (v.at, v.id))
-) p on p.case_id = cases.id
+)
+select {tasks._CASE_COLUMNS} from app.cases join p on p.case_id = cases.id
 where (flow_key, p.field) in
   (select * from unnest(cast(:flows as text[]), cast(:fields as text[])))
   and archived_at is null and junked_at is null and deleting_at is null
