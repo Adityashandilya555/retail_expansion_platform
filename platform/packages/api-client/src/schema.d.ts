@@ -4987,6 +4987,90 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/owner/clients/{client_id}/try": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Try
+         * @description Whether the client's change has to be tried, and how its try is going.
+         */
+        get: operations["get_try_owner_clients__client_id__try_get"];
+        put?: never;
+        /**
+         * Start Try
+         * @description Makes the copy. The worker does the work; real people go on with the live version.
+         */
+        post: operations["start_try_owner_clients__client_id__try_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/try/draft": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Take Draft
+         * @description The live client's draft, as it is now, in place of the copy's. Publish it there next.
+         */
+        post: operations["take_draft_owner_clients__client_id__try_draft_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/try/end": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * End Try
+         * @description Gives the try up: the worker removes the copy. The draft stays as it is.
+         */
+        post: operations["end_try_owner_clients__client_id__try_end_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/try/keep": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Keep Try
+         * @description Keeps the copy after its week, or no longer.
+         */
+        post: operations["keep_try_owner_clients__client_id__try_keep_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/owner/copies": {
         parameters: {
             query?: never;
@@ -9015,6 +9099,11 @@ export interface components {
             /** Title */
             title: string;
         };
+        /** KeepIn */
+        KeepIn: {
+            /** Keep */
+            keep: boolean;
+        };
         /** KeyChanges */
         KeyChanges: {
             /** Added */
@@ -9449,7 +9538,7 @@ export interface components {
              * What
              * @enum {string}
              */
-            what: "created" | "paused" | "resumed" | "released" | "published" | "delete_asked" | "delete_cancelled" | "deleted" | "cleanup_allowed" | "restored";
+            what: "created" | "paused" | "resumed" | "released" | "published" | "delete_asked" | "delete_cancelled" | "deleted" | "cleanup_allowed" | "restored" | "try_started" | "try_given_up" | "urgent";
         };
         /** LoginIn */
         LoginIn: {
@@ -11287,6 +11376,12 @@ export interface components {
              */
             move_running: boolean;
             /**
+             * Urgent
+             * @description Issue 748: why a live client's change goes out though nobody tried it on a copy, kept on the
+             *     release. Without it that is a 409 with code `try_first`.
+             */
+            urgent?: string | null;
+            /**
              * Without Sandbox
              * @description Issue 531: why this one Publish may go on if the sandbox engine can't check the release,
              *     kept on the release (`ReleaseOut.engine_check_skipped`). Ignored when the check runs. Without
@@ -11613,6 +11708,12 @@ export interface components {
             published_at: string;
             /** Published By */
             published_by: string | null;
+            /** Tried At */
+            tried_at?: string | null;
+            /** Tried By */
+            tried_by?: string | null;
+            /** Urgent Reason */
+            urgent_reason?: string | null;
             /** Version */
             version: number;
         };
@@ -13306,6 +13407,40 @@ export interface components {
             /** @description The conversation's sums, as `done {usage}` gives a turn's. */
             usage: components["schemas"]["Usage"];
         };
+        /** TrialOut */
+        TrialOut: {
+            /** Copy Id */
+            copy_id: string | null;
+            /** Copy Name */
+            copy_name: string | null;
+            /**
+             * Ends At
+             * @description When the copy is removed; null while it is kept.
+             */
+            ends_at: string | null;
+            /**
+             * Error
+             * @description The step that failed, in its own words.
+             */
+            error: string | null;
+            /** Keep */
+            keep: boolean;
+            /** Lists */
+            lists: boolean;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "making" | "failed" | "ready";
+            /** Steps */
+            steps: number;
+            /** Steps Done */
+            steps_done: number;
+            /** Tried At */
+            tried_at: string | null;
+            /** Tried By */
+            tried_by: string | null;
+        };
         /**
          * TriggerOut
          * @description One thing a stage waits for before it starts.
@@ -13329,6 +13464,33 @@ export interface components {
             state?: ("met" | "open" | "failed") | null;
             /** Waits For */
             waits_for: string;
+        };
+        /** TryIn */
+        TryIn: {
+            /**
+             * Lists
+             * @default false
+             */
+            lists: boolean;
+        };
+        /** TryOut */
+        TryOut: {
+            /**
+             * Copies
+             * @description How many copies there are of all clients: each costs a database project and an engine.
+             */
+            copies: number;
+            /**
+             * Missing
+             * @description What Release still waits for; empty when it may go out.
+             */
+            missing: string[];
+            /**
+             * Needed
+             * @description A change of this client is tried before it is released.
+             */
+            needed: boolean;
+            trial: components["schemas"]["TrialOut"] | null;
         };
         /** UiClient */
         UiClient: {
@@ -22527,6 +22689,169 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TemplateOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_try_owner_clients__client_id__try_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TryOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    start_try_owner_clients__client_id__try_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TryIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TryOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    take_draft_owner_clients__client_id__try_draft_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TryOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    end_try_owner_clients__client_id__try_end_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TryOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    keep_try_owner_clients__client_id__try_keep_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["KeepIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TryOut"];
                 };
             };
             /** @description Problem details (RFC 9457) */

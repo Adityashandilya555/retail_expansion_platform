@@ -11,12 +11,12 @@ import httpx
 import psycopg
 
 from zm_worker.dsn import libpq
-from zm_worker.provision import railway, release, supabase
+from zm_worker.provision import railway, release, supabase, trial
 from zm_worker.provision.runner import Settings, Step, open_context, run_pending
 
 log = logging.getLogger("zm_worker.provision")
 
-STEPS = {**supabase.STEPS, **railway.STEPS, **release.STEPS}
+STEPS = {**supabase.STEPS, **railway.STEPS, **release.STEPS, **trial.STEPS}
 
 
 def _mgmt(settings: Settings) -> httpx.Client:

@@ -44,6 +44,13 @@ def owner_second_step() -> bool:
     )
 
 
+def try_before_release() -> bool:
+    """Whether a live client's change is tried on a copy before it is released (issue 748). On by
+    itself on Railway, where a copy can be made; `TRY_BEFORE_RELEASE` says otherwise."""
+    there = "on" if os.environ.get("RAILWAY_ENVIRONMENT_ID") else "off"
+    return os.environ.get("TRY_BEFORE_RELEASE", there).lower() == "on"
+
+
 def console_base_url() -> str | None:
     """`CONSOLE_BASE_URL`: the owner console, where `/mcp`'s preview_link points (#179); None while
     it isn't set (no localhost default: that would be a wrong link in a deployed environment)."""

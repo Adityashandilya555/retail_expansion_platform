@@ -325,8 +325,9 @@ A live client's changes are tried with what already exists:
 - the sandbox's `check_publish` and `simulate_case`;
 - the migration impact over the real cases before any move.
 
-A full rehearsal of a live client (a temporary twin client, provisioned and deleted on demand)
-is a later decision (D5), not part of this plan.
+Since issue 748 a full rehearsal of a live client comes before each release: a temporary copy of the
+client (`zm_api.trials`), made from the Publish dialog and removed afterwards. Release takes exactly the
+draft that was tried there, or a reason for an urgent fix.
 
 ## 5. Part D: connectors now, and room for a catalogue
 
@@ -491,7 +492,7 @@ Each issue's acceptance criteria carry the Operaton conditions from the appendix
 | D2 | A flow without its list page or case page: error or warning | error (templates already pass) |
 | D3 | Rehearse in the client's own vault before go-live | yes |
 | D4 | After Release, release numbers continue, or restart at v1 | continue (history stays true) |
-| D5 | Rehearsing a live client's change: preview and sandbox now, or a twin client | preview and sandbox now; twin later if needed |
+| D5 | Rehearsing a live client's change: preview and sandbox now, or a twin client | preview and sandbox first; the twin since issue 748 |
 | D6 | One shared test password, or one per member | one, rotatable |
 | D7 | Connector runtime: our worker on external tasks, or Operaton's connect plugin | our worker (stock image, one rehearsal switch) |
 | D8 | Rule tables that apply to running cases (`latest` binding) | not by default; opt-in per table later |

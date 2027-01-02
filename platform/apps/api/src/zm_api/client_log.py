@@ -24,6 +24,9 @@ What = Literal[
     "deleted",
     "cleanup_allowed",
     "restored",
+    "try_started",
+    "try_given_up",
+    "urgent",
 ]
 
 ADD = (

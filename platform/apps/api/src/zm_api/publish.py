@@ -551,6 +551,9 @@ class PublishIn(BaseModel):
     `keep` for sites that did the step before they were imported."""
     draft_sha256: str | None = Field(None, max_length=64)
     """The draft those answers were given for: 409 when it has changed since."""
+    urgent: Reason | None = None
+    """Issue 748: why a live client's change goes out though nobody tried it on a copy, kept on the
+    release. Without it that is a 409 with code `try_first`."""
 
 
 class PublishOut(BaseModel):
@@ -637,6 +640,9 @@ async def publish_client(
         raise NotFound("No such client")
     ctx = await request.app.state.resolver.context(row)
     asked = body or PublishIn()
+    from zm_api import trials  # which imports this module
+
+    allowed = await trials.let(request, ctx, asked.draft_sha256, asked.urgent)
     result = await publish(
         ctx,
         platform,
@@ -644,7 +650,8 @@ async def publish_client(
         asked.move_running,
         asked.without_sandbox,
         changed=asked.changed,
-        draft_sha256=asked.draft_sha256,
+        draft_sha256=allowed.sha,  # what was tried, and nothing that came in since
     )
+    await trials.after(platform, client_id, allowed, result.version, owner.owner_id)
     forget_overview(request)  # the dashboard shows the new release
     return PublishOut(**result.__dict__)

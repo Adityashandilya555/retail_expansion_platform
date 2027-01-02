@@ -17,6 +17,9 @@ const WHAT: Record<Line["what"], string> = {
   delete_asked: "Asked to delete it",
   delete_cancelled: "Cancelled its deletion",
   deleted: "Deleted for good",
+  try_started: "Began to try a change on a copy",
+  try_given_up: "Gave the try up",
+  urgent: "Released without a try",
   restored: "Moved to a restored database",
   cleanup_allowed: "Allowed its cleanup again",
 };
