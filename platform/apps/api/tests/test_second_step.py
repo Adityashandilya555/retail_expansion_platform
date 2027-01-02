@@ -187,6 +187,16 @@ class TestOnTheDatabase:
             right = on.api.post(url, json=body, headers={**asha, "X-Owner-Code": code})
             assert right.status_code == 404  # no such client: it was let through
 
+    def test_a_new_phones_ticket_is_worthless_once_a_colleague_reset_them(self, on: Us) -> None:
+        phone, asha, _ = set_up(on, "asha")
+        other, ben, _ = set_up(on, "ben")
+        asked = on.api.post("/owner/me/second-step", json={"code": other.code()}, headers=ben)
+        new = Phone(asked.json()["secret"])
+        off = f"/owner/team/{on.ids['ben']}/second-step/off"
+        reset = on.api.post(off, headers={**asha, "X-Owner-Code": phone.code()})
+        assert reset.status_code == 204, reset.text
+        assert give(on, asked.json()["ticket"], new.code()).status_code == 401
+
     def test_a_new_phone_and_a_colleague_who_lost_everything(self, on: Us) -> None:
         phone, asha, _ = set_up(on, "asha")
         step = on.api.post("/owner/me/second-step", json={"code": phone.code()}, headers=asha)
