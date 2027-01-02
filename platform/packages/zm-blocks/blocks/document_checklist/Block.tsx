@@ -45,6 +45,10 @@ export function DocumentChecklist({ props, ui, page }: BlockProps) {
       </Text>
     );
   }
+  const download = async (file: (typeof files.data.rows)[number]) => {
+    const ok = await downloadFile(fileApi(api, { case: found.data.code }), file.id, notifyError);
+    if (ok && file.opens) await files.refetch(); // who opened it, theirs too
+  };
   const have = slots.filter((s) => latest(s.key)).length;
   return (
     <Stack gap="sm">
@@ -68,7 +72,7 @@ export function DocumentChecklist({ props, ui, page }: BlockProps) {
                     {file.name} · v{file.version}
                     {file.uploaded_by_name ? ` · ${file.uploaded_by_name}` : ""} · {dayText(file.uploaded_at)}
                   </Text>
-                  <Button variant="subtle" size="compact-xs" aria-label={`Download ${s.label}`} onClick={() => void downloadFile(fileApi(api, { case: found.data.code }), file.id, notifyError).then((ok) => ok && file.opens && files.refetch())}>
+                  <Button variant="subtle" size="compact-xs" aria-label={`Download ${s.label}`} onClick={() => void download(file)}>
                     Download
                   </Button>
                 </Group>
