@@ -121,3 +121,9 @@ test("a form rule reads today in the client's timezone, at the moment it is aske
   expect(hiddenFields(schema, late, new Date("2026-12-02T04:59:59Z")).has("note")).toBe(true); // still 1 December in New York
   expect(hiddenFields(schema, late, new Date("2026-12-02T05:00:00Z")).has("note")).toBe(false);
 });
+
+test("a date is a day of the calendar", () => {
+  const day = (v: string) => ajv.validate({ type: "string", format: "date" }, v);
+  expect(["2026-12-31", "2028-02-29", "2000-02-29"].map(day)).toEqual([true, true, true]);
+  expect(["2026-02-29", "2026-02-30", "1900-02-29", "2026-13-01", "2026-00-10", "2026-04-31", "26-01-01", "2026-1-1", "2026-01-01T00:00", ""].map(day)).toEqual(Array(10).fill(false));
+});

@@ -86,6 +86,7 @@ from zm_schema import (
     phases,
     picks,
     process,
+    uploads,
 )
 from zm_schema import approvals as policy
 from zm_schema import rules as rule_tables
@@ -1695,7 +1696,8 @@ class DocumentSlot(_Edit):
     accept: list[str]
     """File extensions, e.g. `["pdf", "jpg"]`."""
     max_mb: int
-    """1 to 100; usually 25."""
+    """The most one file may be, 1 to 100, as the owner said or accepted: never a guess they
+    haven't heard. Suggest 25 for a scan, 10 for a photo."""
     required: bool
     keep_versions: bool
     section: str | None = None
@@ -5647,9 +5649,9 @@ def _open_items(doc: Doc) -> list[Doc]:
     ]
 
 
-def _session(doc: Doc) -> Doc:
+def _session(doc: Doc, live: bool) -> Doc:
     """Issue 229: where the guided setup is, from the saved brief; and the procedure it follows."""
-    found = session(doc)
+    found = session(doc, live)
     items = doc.get("brief", {}).get("items", []) if isinstance(doc.get("brief"), dict) else []
     later = [
         {k: i.get(k) for k in ("id", "part", "ask", "answer")}
@@ -5709,8 +5711,10 @@ async def next_steps(ctx: ClientContext, _: NoArgs) -> Result:
         "gaps": [c.as_dict() for c in found],
         "draft_sha256": sha,
     }
+    if space := uploads.space(doc):
+        out["uploads"] = space
     if ctx.working is None:  # a client admin changes a flow, and sets no client up
-        out |= _session(doc)
+        out |= _session(doc, live=ctx.client.stage != "rehearsal")
         if out["session"]["part"] and out["session"]["guided"]:
             out["summary"] = f"{_open_part(out['session'])}. Then: {summary}"
         # no run is recorded on a client admin's copy
@@ -7191,7 +7195,9 @@ TOOLS: dict[str, Tool] = {
         " of one section of the task's form (null section = its `Documents` section, made if"
         " missing, with no audience); a task with no form gets one of its own. required_if"
         " makes it required only when a rule holds;"
-        " min_files and max_files let it take several files.",
+        " min_files and max_files let it take several files. Ask first how many files, which kinds"
+        " and how big, for all of a form's uploads at once, and name `fields.<key>` of each in the"
+        " `refs` of the brief item that holds the answer (`files_<form>`).",
         DocumentSlot,
         edit=add_document_slot,
         summary=lambda a: f"Added: {a.label}",

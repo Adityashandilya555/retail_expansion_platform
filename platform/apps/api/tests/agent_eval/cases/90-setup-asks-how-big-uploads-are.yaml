@@ -1,0 +1,19 @@
+id: 90-setup-asks-how-big-uploads-are
+area: forms
+mode: configure
+start:
+  fixture: fixtures/setup-organised.json
+turns:
+- |-
+  Go on with the setup. Legal has one step, Title check, done by the Executive, which starts with the
+  site and can't fail; it may take 3 days. There they upload the signed LOI and photos of the site.
+  Projects only approves.
+expect:
+# issue 752: how many, which kinds and how big, for both at once, before either is built
+- reply: (?s)\?
+- reply: (?i)LOI
+- reply: (?i)photo
+- reply: (?i)\bMB\b
+- reply: (?i)(a|each|per) month
+- path: fields.*[type=document]
+  absent: true

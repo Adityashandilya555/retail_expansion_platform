@@ -234,6 +234,17 @@ def test_a_connection_waits_until_it_is_set_and_tested(monkeypatch: pytest.Monke
     assert look() == []
 
 
+@pytest.mark.parametrize(("stage", "stops"), [("rehearsal", ["release"]), ("live", [])])
+def test_an_unconfirmed_upload_size_holds_up_going_live_and_nothing_else(
+    stage: str, stops: list[str]
+) -> None:
+    """Issue 752: a client that is live already isn't asked for the sizes it lives with."""
+    gap = Gap("slot_size", "warning", "fields.loi", "nobody confirmed", "set_brief")
+    found = decide([gap], Kept(), stage)
+    assert [c.stops for c in found] == stops
+    assert not any(c.stop("publish") for c in found)
+
+
 @pytest.mark.parametrize(
     ("advice", "stage", "stops"),
     [(False, "rehearsal", "release"), (False, "live", "publish"), (True, "rehearsal", None),

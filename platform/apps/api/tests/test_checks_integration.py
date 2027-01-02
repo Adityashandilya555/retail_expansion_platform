@@ -47,6 +47,9 @@ class Site:
         self.doc = copy.deepcopy(next(t.workflow for t in load_templates() if t.key == "qsr"))
         for item in self.doc["brief"]["items"]:  # else its answers are still the template's
             item["state"] = "answered"
+        # and somebody confirmed how big its uploads may be (issue 752)
+        slots = [k for k, f in self.doc["fields"].items() if f["type"] == "document"]
+        self.doc["brief"]["items"][0]["refs"] = [f"fields.{k}" for k in slots]
         self.auth = bearer(token("owner", client=None, sub=str(owner)))
         self.save()
 

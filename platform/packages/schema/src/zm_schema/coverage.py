@@ -16,7 +16,7 @@ from typing import Any, Literal, Protocol
 
 from pydantic import ValidationError
 
-from zm_schema import process
+from zm_schema import process, uploads
 from zm_schema.errors import join
 from zm_schema.models import FieldDef, RuleCell, WorkflowV1
 from zm_schema.overwrite import overwrites
@@ -83,6 +83,8 @@ RULES: dict[str, Rule] = {
     "flow_statuses": Rule(2, "Business statuses"),
     "empty_stage": Rule(3, "Stages with no steps", "publish", passable=False),
     "step_holder": Rule(3, "Steps that may reach nobody", "publish"),
+    # a rehearsal may try it; a live client's next Publish isn't held up by it (issue 752)
+    "slot_size": Rule(3, "Upload sizes nobody confirmed", "release", release_only=True),
     "list_sources": Rule(3, "Lists that don't exist", "publish"),
     "approver_holder": Rule(4, "Approvals that may reach nobody", "publish"),
     "condition_matrix": Rule(4, "Conditions a rule table should hold"),
@@ -231,6 +233,7 @@ def coverage(doc: WorkflowV1 | Doc, proved: Collection[str] | None = None) -> li
         *_empty_stages(doc),
         *_holders(doc),
         *_condition_matrix(doc),
+        *_slot_sizes(doc),
         *_value_overwrites(doc),
         *_brief(doc),
         *(_paths_proved(doc, proved) if proved is not None else ()),
@@ -580,6 +583,20 @@ def _no_steps(path: str, stage: Mapping[str, Any], tool: str) -> Gap:
 
 def _names(keys: list[Any]) -> str:
     return ", ".join(f"'{k}'" for k in dict.fromkeys(keys))
+
+
+def _slot_sizes(doc: Doc) -> Iterator[Gap]:
+    """`slot_size` (issue 752): an upload whose size the owner never gave or accepted."""
+    for form, slots in uploads.unconfirmed(doc):
+        for slot in slots:
+            yield Gap(
+                "slot_size",
+                "warning",
+                f"fields.{slot.key}",
+                f"nobody confirmed how big the upload may be: {slot.said()} (form '{form}')",
+                "set_brief",
+                name=slot.label,
+            )
 
 
 def _value_overwrites(doc: Doc) -> Iterator[Gap]:

@@ -17,8 +17,10 @@ import hashlib
 import re
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from itertools import count
 from typing import Any
 
+from zm_schema import uploads
 from zm_schema.models import (
     AnyTrigger,
     Approval,
@@ -240,12 +242,15 @@ class Session:
         return {"part": at, "ask": [q.as_dict() for q in self.ask], "parts": parts}
 
 
-def session(doc: Doc) -> Session:
+def session(doc: Doc, live: bool = False) -> Session:
+    """`live`: the client is; it isn't asked again about the uploads it lives with (issue 752)."""
     items = _items(doc)
     guided = any(i in items for i in OBJECT)
     settled, ask = {}, None
     for part in PARTS:
-        left = [q for q in _questions(doc, items, part) if not _answered(q, items.get(q.id))]
+        left = [
+            q for q in _questions(doc, items, part, not live) if not _answered(q, items.get(q.id))
+        ]
         own = [i for i in items.values() if _part(i) == part]
         waiting = [i for i in own if i.get("state", "open") == "open"]
         settled[part] = not waiting and (not left if guided else bool(own))
@@ -295,14 +300,71 @@ def _answered(q: Question, item: Mapping[str, Any] | None) -> bool:
     return item["state"] in ("answered", "default") and bool(str(item.get("answer") or "").strip())
 
 
-def _questions(doc: Doc, items: Mapping[str, Any], part: str) -> list[Question]:
+def _questions(doc: Doc, items: Mapping[str, Any], part: str, uploads_too: bool) -> list[Question]:
     if part != "tasks":
         return [q for q in QUESTIONS if q.part == part]
     found = list(_departments(doc))
     if all(_answered(q, items.get(q.id)) for q in found):
         # what each department does is known, so the draft may hold its steps
         found += _steps(doc)
+        found += _uploads(doc, items) if uploads_too else ()
     return found
+
+
+def _next(items: Mapping[str, Mapping[str, Any]], form: str, others: Collection[str]) -> str:
+    """The item for a form's uploads: one of its own for those that came after the last answer,
+    which keeps what that one confirmed. Never one of `others`: a form may be named `visit_2`."""
+    ids = (_id("files", form if n == 1 else f"{form}_{n}") for n in count(1))
+    return next(i for i in ids if i not in others and items.get(i, {}).get("state") not in SETTLED)
+
+
+def _uploads(doc: Doc, items: Mapping[str, Mapping[str, Any]]) -> Iterator[Question]:
+    """Issue 752: a question for each form with uploads whose sizes nobody confirmed, and once how
+    many cases to expect."""
+    used = {
+        t["form"]: t.get("name")
+        for flow in _maps(doc.get("flows"))
+        for t in _tasks(flow.get("stages"))
+        if isinstance(t.get("form"), str)
+    }
+    firsts = {form: _id("files", form) for form in uploads.by_form(doc)}
+    asked: set[str] = set()
+    for form, slots in uploads.unconfirmed(doc):
+        others = asked | {i for f, i in firsts.items() if f != form}
+        asked.add(item := _next(items, form, others))
+        where = f"in '{used[form]}'" if used.get(form) else "when a case is started"
+        labels = ", ".join(s.label for s in slots)
+        yield Question(
+            item,
+            "tasks",
+            f"What is uploaded {where} ({labels}): for each, how many files, which kinds, how big"
+            " may one be, and is every version kept?",
+            " ".join(f"{s.said()}." for s in slots),
+        )
+    if uploads.by_form(doc):
+        yield Question(
+            uploads.CASES,
+            "tasks",
+            "About how many cases start in a month, as one number? It says how much space the"
+            " uploads need.",
+            "Not known yet.",
+        )
+
+
+def _maps(value: Any) -> list[Mapping[str, Any]]:
+    return [x for x in value if isinstance(x, Mapping)] if isinstance(value, list) else []
+
+
+def _tasks(value: Any) -> Iterator[Mapping[str, Any]]:
+    """Every step inside `value`, in lanes, branches and loops too."""
+    if isinstance(value, list):
+        for x in value:
+            yield from _tasks(x)
+    elif isinstance(value, Mapping):
+        if "performer" in value:
+            yield value
+        for x in value.values():
+            yield from _tasks(x)
 
 
 def _id(kind: str, key: str) -> str:
