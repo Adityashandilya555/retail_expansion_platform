@@ -75,21 +75,20 @@ class _Draft:
 
     def trend(self) -> dict[str, Any] | None:
         """What is counted month by month: a KPI that counts, else cases through the last stage."""
-        counts = {k["key"] for k in self.doc.get("kpis") or [] if k.get("type") == "count"}
+        counts = {
+            k["key"]
+            for k in self.doc.get("kpis") or []
+            if k.get("type") == "count" and k.get("per") == "month"
+        }
         kpi = next((k["kpi"] for k in self.kpis() if k["kpi"] in counts), None)
         if kpi:
             return {"kpi": kpi}
         return {"stage_done": self.all[-1]} if self.all else None
 
     def timed(self) -> bool:
-        """Anything of this flow can be late."""
-
-        def has(node: Any) -> bool:
-            if isinstance(node, Mapping):
-                return any((k in ("sla", "sla_days") and v) or has(v) for k, v in node.items())
-            return isinstance(node, list) and any(has(n) for n in node)
-
-        return has(flat_stages(self.doc, self.flow))
+        """A case of this flow can be overdue: a stage has days of its own. A step's deadline alone
+        makes none of the figures and lists of this page."""
+        return any(s.get("sla_days") for s in flat_stages(self.doc, self.flow))
 
     def details(self) -> list[str]:
         """The fields of its start form, which every case has, in the form's order."""
@@ -219,7 +218,7 @@ def suggest(
     fitting = [key for key, p in load().items() if _fits(p, draft)]
     if wanted not in fitting:
         if wanted == "late":
-            raise CantSuggest("Nothing in this flow has a deadline, so nothing can be late")
+            raise CantSuggest("No stage of this flow has a number of days, so no case can be late")
         raise CantSuggest("A department's page needs a department that has a stage")
     order = [wanted, *(k for k in fitting if k != wanted)][:3]
     built = [

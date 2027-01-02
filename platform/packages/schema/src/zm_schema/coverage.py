@@ -487,8 +487,8 @@ def _page_reads(doc: Doc) -> Iterator[Gap]:
             props = _props(block)
             for tile in _list(props.get("tiles")):
                 asks = {k: v for k, v in _dict(tile).items() if k in ("kind", "stage", "kpi")}
-                # what waits for a person is the same whatever the flow of its strip
-                flow = None if asks.get("kind") in ("kpi", "awaiting_me") else props.get("flow")
+                # a KPI is the same whatever the flow of its strip
+                flow = None if asks.get("kind") == "kpi" else props.get("flow")
                 one = json.dumps([asks, flow], sort_keys=True)
                 if one in seen:
                     what = asks.get("kpi") or asks.get("stage") or asks.get("kind")

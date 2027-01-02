@@ -77,7 +77,7 @@ def test_without_a_page_named_it_is_home_and_a_taken_key_gets_a_number() -> None
 
 def test_what_the_draft_cant_hold_is_said_and_not_made_up() -> None:
     doc = DOCS["blank"]
-    with pytest.raises(pages.CantSuggest, match="nothing can be late"):
+    with pytest.raises(pages.CantSuggest, match="no case can be late"):
         pages.suggest(doc, "late")
     with pytest.raises(pages.CantSuggest, match="No department 'legal'"):
         pages.suggest(doc, department="legal")
@@ -90,6 +90,24 @@ def test_what_the_draft_cant_hold_is_said_and_not_made_up() -> None:
         {"block": "trend_chart",
          "because": "the draft has no stage whose end can be counted each month"}
     ]  # fmt: skip
+
+
+def test_a_chart_takes_a_count_by_month_only_and_late_needs_days_on_a_stage() -> None:
+    doc = copy.deepcopy(DOCS["qsr"])
+    count = next(k for k in doc["kpis"] if k["type"] == "count")
+    weekly = {**count, "key": "each_week", "label": "Each week", "per": "week"}
+    doc["kpis"] = [weekly, *(k for k in doc["kpis"] if k["type"] != "count")]
+    doc["apps"]["pages"] = [p for p in doc["apps"]["pages"] if p["key"] != "home"]
+    doc["apps"]["nav"] = [n for n in doc["apps"]["nav"] if n["page"] != "home"]
+    found = pages.suggest(doc, "overview")
+    [chart] = found["page"]["regions"]["main"]
+    assert (
+        "stage_done" in chart["props"]["measure"] and validate(with_page(doc, found["page"])) == []
+    )
+    for stage in doc["flows"][0]["stages"]:
+        stage.pop("sla_days", None)
+    with pytest.raises(pages.CantSuggest, match="no case can be late"):
+        pages.suggest(doc, "late")
 
 
 def page_reads(doc: dict[str, Any], page: dict[str, Any]) -> list[str]:
@@ -125,6 +143,10 @@ def test_a_page_that_is_hard_to_read_gets_a_warning() -> None:
     assert page_reads(doc, page(main=[table(view="cards")], aside=side)) == []
     assert page_reads(doc, page(main=[table(columns=["code", "stage"])], aside=side)) == []
 
+    waiting = {"block": "kpi_strip", "props": {"flow": "another", "tiles": [
+        {"kind": "awaiting_me"}, {"kind": "done"}]}}  # fmt: skip
+    both = page(hero=[strip("open_cases", "awaiting_me")], main=[waiting])
+    assert page_reads(doc, both) == []  # what waits in another flow is another figure
     twice = page(hero=[strip("open_cases", "done")], main=[strip("open_cases", "overdue")])
     assert page_reads(doc, twice) == [
         "page 'p' shows the figure 'open_cases' twice: take one of them off"
