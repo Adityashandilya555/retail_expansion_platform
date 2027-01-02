@@ -2100,8 +2100,8 @@ def test_a_lead_sees_named_candidate_tasks_under_team(monkeypatch: pytest.Monkey
     monkeypatch.setattr(tasks.releases, "active_release", active)
     monkeypatch.setattr(tasks, "team_members", members)
 
-    async def named(conn: Any, people: Any) -> list[str]:
-        assert set(people) == {ana, raj}
+    async def named(conn: Any, people: Any, groups: Any, case: Any) -> list[str]:
+        assert set(people) == {ana, raj} and set(groups) == {"bd__L1", "bd__L2"} and case is None
         return [t["id"]]
 
     monkeypatch.setattr(team, "_offered_by_name", named)

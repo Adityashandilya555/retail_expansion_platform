@@ -64,13 +64,13 @@ async def find(
         lead = {d for d, n in me.levels.items() if n >= 2}
         members = await tasks.team_members(conn, lead) if lead else []
         policies = await _policies(conn, case, every=bool(lead))
-        named = await _offered_by_name(conn, members)
+        groups = tasks.team_groups(active.workflow if active else None, me)
+        named = await _offered_by_name(conn, members, groups, case)
     keys = {k for wf, forms in policies for k in _reach(wf, forms, me, flow)}
     # a step assigned from a person field has no candidates to be found by (issue 499)
     keys |= {k for wf, _ in policies for k in _from_fields(wf, lead, flow)}
     if not lead and not keys and not leads(active.workflow if active else None, me):
         return None
-    groups = tasks.team_groups(active.workflow if active else None, me)
     queries: list[dict[str, Any]] = []
     if groups:
         queries.append({"candidateGroups": sorted(groups), "includeAssignedTasks": True})
@@ -99,17 +99,26 @@ async def find(
     return Found(me, groups, members, steps, now)
 
 
-async def _offered_by_name(conn: AsyncConnection, people: Iterable[UUID]) -> list[str]:
-    """The open tasks offered to any of these people, by name or through a group of theirs: what
-    the engine's `candidateUser` finds, which takes one person a query, in one read."""
+async def _offered_by_name(
+    conn: AsyncConnection, people: Iterable[UUID], groups: Iterable[str], case: str | None
+) -> list[str]:
+    """The open tasks (of `case`) offered to any of these people by name or through another group
+    of theirs than `groups`, whose tasks the engine is asked for anyway: what its `candidateUser`
+    finds, which takes one person a query, in one read."""
     found = await conn.execute(
         text(
-            "select distinct task_id_ from operaton.act_ru_identitylink"
-            " where type_ = 'candidate' and task_id_ is not null and (user_id_ = any(:people)"
-            " or group_id_ in (select group_id_ from operaton.act_id_membership"
+            "select distinct l.task_id_ from operaton.act_ru_identitylink l"
+            " join operaton.act_ru_task t on t.id_ = l.task_id_"
+            " where l.type_ = 'candidate' and (l.user_id_ = any(:people)"
+            " or l.group_id_ in (select group_id_ from operaton.act_id_membership"
             " where user_id_ = any(:people)))"
+            " and not exists (select 1 from operaton.act_ru_identitylink g"
+            " where g.task_id_ = l.task_id_ and g.type_ = 'candidate'"
+            " and g.group_id_ = any(:groups))"
+            " and (cast(:case as text) is null or t.proc_inst_id_ in"
+            " (select id_ from operaton.act_ru_execution where business_key_ = :case))"
         ),
-        {"people": [str(p) for p in people]},
+        {"people": [str(p) for p in people], "groups": sorted(groups), "case": case},
     )
     return sorted(found.scalars())
 

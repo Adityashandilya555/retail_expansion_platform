@@ -75,8 +75,9 @@ class Waiting:
 
 
 async def waiting(ctx: ClientContext, user_id: UUID) -> list[Waiting]:
-    """Read from the vault alone, all at once: every menu counts them, every few minutes. Who
-    decides is who is on the request's rung now, asked by name then or not."""
+    """Read from the vault, all at once: every menu counts them, every few minutes. The engine is
+    asked only for somebody on the request's rung whose level alone doesn't show them the case. Who
+    decides is who is on that rung now, asked by name then or not."""
     async with ctx.db.connect() as conn:
         rows = await more_time.open_rows(conn, asked=True)
         if not rows:
@@ -104,7 +105,7 @@ async def waiting(ctx: ClientContext, user_id: UUID) -> list[Waiting]:
         mine = user_id in steps.step.holders
         if x.asked_by != user_id:
             theirs = await steps.of(me)
-            asked = user_id in x.told or x.rung in theirs or x.rung >= len(steps.rungs)
+            asked = user_id in x.told or x.rung in theirs or more_time.last_word(steps, me, x)
             if not asked or not await more_time.decides(steps, me, x):
                 continue
         stage = tasks.stage_of(workflow, x.task_key) or {}

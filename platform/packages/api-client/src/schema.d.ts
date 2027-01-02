@@ -1166,7 +1166,7 @@ export interface paths {
         };
         /**
          * Count My Attention
-         * @description How many requests wait for my decision, for the menu: the engine isn't asked.
+         * @description How many requests wait for my decision, for the menu.
          */
         get: operations["count_my_attention_app_attention_count_get"];
         put?: never;

@@ -296,7 +296,7 @@ async def my_needs_attention(ctx: ClientCtx, user: UserId) -> list[MyAttentionIt
 
 @routes.get("/attention/count")
 async def count_my_attention(ctx: ClientCtx, user: UserId) -> MyAttentionCount:
-    """How many requests wait for my decision, for the menu: the engine isn't asked."""
+    """How many requests wait for my decision, for the menu."""
     found = await my_attention.waiting(ctx, user)
     return MyAttentionCount(decide=sum(w.kind == "decide" for w in found))
 

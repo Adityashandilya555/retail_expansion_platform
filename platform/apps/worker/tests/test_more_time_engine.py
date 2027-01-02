@@ -1073,6 +1073,20 @@ def test_a_request_is_shown_to_whoever_decides_now() -> None:
     run(flow(extend=LIMITS), check)
 
 
+def test_a_request_only_the_admins_can_decide_waits_for_nobody_else() -> None:
+    """Nobody is on the rung that gives so many days: it went past Meena, who gives three."""
+
+    async def check(w: World, p: People) -> None:
+        w.vault.execute("delete from app.memberships where user_id = %s", [p.ravi])
+        t = await task(w, "plain")
+        row, _ = await more_time.give(w.ctx, p.omar, t["id"], Ask(False, days=9), WHY)
+        assert (row.rung, row.told) == (2, [p.admin])
+        count = routes.count_my_attention
+        assert [(await count(w.ctx, who)).decide for who in (p.admin, p.meena)] == [1, 0]
+
+    run(flow(extend={"rungs": LIMITS["rungs"][:2]}), check)
+
+
 def test_a_date_a_newer_release_hides_is_no_longer_told() -> None:
     """A running case follows the active release's rule too, as on its page (issue 56)."""
     sla = {"due": {"field": "inspection_date"}, "on_breach": {"after": "PT1H", "do": "close_case"}}
@@ -1160,7 +1174,15 @@ def test_the_teams_named_candidates_are_those_the_engine_finds() -> None:
             )
             people = [p.omar, p.ravi, p.meena]
             async with w.ctx.db.connect() as conn:
-                found = set(await team._offered_by_name(conn, people))
+
+                async def named(groups: set[str], case: str | None) -> set[str]:
+                    return set(await team._offered_by_name(conn, people, groups, case))
+
+                found = await named(set(), None)
+                assert await named(set(), w.case.code) == found
+                assert await named(set(), "MX-9999") == set()
+                # what the engine is asked for by its group isn't sent to it by its id too
+                assert await named({group}, None) == {plain["id"]}
             one_by_one = [
                 await w.op.all_tasks({"candidateUser": str(u), "includeAssignedTasks": True})
                 for u in people
