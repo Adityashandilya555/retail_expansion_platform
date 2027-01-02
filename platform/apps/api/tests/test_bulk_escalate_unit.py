@@ -768,6 +768,7 @@ def test_a_bulk_hold_of_five_cases_suspends_every_main_and_stage_instance(
                 "u": ASHA,
                 "k": "pause",
                 "b": "client",
+                "s": None,
             }
             for c in five
         ),

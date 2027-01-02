@@ -5,7 +5,7 @@ import asyncio
 import json
 import uuid
 from contextlib import asynccontextmanager
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -27,6 +27,8 @@ CASE = tasks.Case(
     created_at=None,  # type: ignore[arg-type]
 )
 ASHA, RAVI = uuid.uuid4(), uuid.uuid4()
+STOPPED = datetime(2027, 1, 1, 9, tzinfo=UTC)
+"""When the engine was told that the case is on hold, by its history."""
 CONTROLS = {
     "withdraw": {"who": [{"initiator": True}], "reason_required": True},
     "hold": {"who": [{"department": "bd", "level": 2}, {"role": "cfo"}]},
@@ -80,6 +82,8 @@ class FakeDb:
                     return Result(db.writes[-1]["a"] if db.writes else None)
                 if "from app.case_controls" in sql:
                     return Result(db.holds)
+                if "from operaton.act_hi_detail" in sql:
+                    return Result(STOPPED)
                 if "insert into app.case_controls" in sql:
                     db.log.append(("recorded", params["a"]))
                     db.writes.append(params)
@@ -210,6 +214,7 @@ def test_the_initiator_withdraws_with_a_reason(monkeypatch: pytest.MonkeyPatch) 
             "u": ASHA,
             "k": None,
             "b": "client",
+            "s": None,
         }
     ]
 
@@ -331,19 +336,43 @@ def test_a_system_hold_needs_no_permission_and_records_no_user(
     out = asyncio.run(case_controls.hold_case(ctx, CASE, "rent changed", None))
     assert out.status == "on_hold"
     assert ctx.db.writes == [
-        {"c": CASE.id, "a": "hold", "r": "rent changed", "u": None, "k": "pause", "b": "client"}
+        {
+            "c": CASE.id,
+            "a": "hold",
+            "r": "rent changed",
+            "u": None,
+            "k": "pause",
+            "b": "client",
+            "s": None,
+        }
     ]
 
 
 def test_a_hold_cut_short_before_it_was_recorded_is_finished(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Issue 732: it read as on hold, and nothing found it again. Recorded, it is on hold."""
+    """Issue 732: it read as on hold, and nothing found it again. Recorded, it is on hold, since
+    the engine stopped it: else the time till then is lost."""
     ctx = world(monkeypatch, engine=Engine(held=True))
     asyncio.run(case_controls.hold_case(ctx, CASE, "audit", None))
-    assert [w["a"] for w in ctx.db.writes] == ["hold"]
+    assert [(w["a"], w["s"]) for w in ctx.db.writes] == [("hold", STOPPED)]
     with pytest.raises(Conflict, match="already on hold"):
         asyncio.run(case_controls.hold_case(ctx, CASE, "audit", None))
+
+
+def test_a_cut_hold_that_cant_be_recorded_either_stays_as_it_was(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue 732: woken, its deadlines that passed meanwhile would act at once."""
+    ctx = world(monkeypatch, engine=Engine(held=True))
+
+    async def down(*_: Any) -> None:
+        raise ConnectionError
+
+    monkeypatch.setattr(case_controls, "_record", down)
+    with pytest.raises(ConnectionError):
+        asyncio.run(case_controls.hold_case(ctx, CASE, "audit", None))
+    assert all(i["suspended"] for i in ctx.operaton.instances)
 
 
 @pytest.mark.parametrize("act", ["hold_case", "resume_case"])

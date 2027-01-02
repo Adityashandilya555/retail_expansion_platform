@@ -172,12 +172,13 @@ async def _record(
     user_id: UUID | None,
     clock: str | None = None,
     owner: bool = False,
+    since: datetime | None = None,
 ) -> None:
     # when it is written, not when the transaction began: that may have waited for the case's lock
     await conn.execute(
         text(
             "insert into app.case_controls (case_id, action, reason, by_user, clock, by_kind, at)"
-            " values (:c, :a, :r, :u, :k, :b, clock_timestamp())"
+            " values (:c, :a, :r, :u, :k, :b, coalesce(:s, clock_timestamp()))"
         ),
         {
             "c": case.id,
@@ -186,6 +187,7 @@ async def _record(
             "u": user_id,
             "k": clock,
             "b": "owner" if owner else "client",
+            "s": since,
         },
     )
 
@@ -475,6 +477,21 @@ async def _recorded(conn: AsyncConnection, case: tasks.Case) -> bool:
     return last.scalar_one_or_none() == "hold"
 
 
+async def _stopped_at(conn: AsyncConnection, case: tasks.Case) -> datetime | None:
+    """When a hold that was never written down stopped the case, as the engine remembers it:
+    `suspend_case` sets the flag first, and so does each retry. None when that hold was undone."""
+    first = await conn.execute(
+        text(
+            "with d as (select long_, time_ from operaton.act_hi_detail"
+            " where proc_inst_id_ = :i and name_ = :n)"
+            " select min(time_) at time zone 'UTC' from d where long_ = 1"
+            " and time_ > coalesce((select max(time_) from d where long_ = 0), '-infinity')"
+        ),
+        {"i": case.process_instance_id, "n": ON_HOLD},
+    )
+    return first.scalar_one()
+
+
 async def hold_case(
     ctx: ClientContext,
     case: tasks.Case,
@@ -504,10 +521,12 @@ async def hold_case(
             if recorded and not on_hold:  # it runs: see `resume_case`
                 await _record(conn, case, "resume", None, None, owner=owner)
             clock = "pause" if owner else hold_clock(await _workflow(conn, case), case.flow)
+            cut = not recorded and any(i.get("suspended") for i in instances)
+            since = await _stopped_at(conn, case) if cut else None  # before the flag is set again
             if not on_hold:
                 await suspend_case(ctx.operaton, case.code, case.process_instance_id, instances)
-                held = True
-            await _record(conn, case, "hold", reason, by, clock, owner)
+                held = not cut  # that one stood still already: the next try finishes it
+            await _record(conn, case, "hold", reason, by, clock, owner, since)
     except BaseException:  # nothing would say since when it is held
         if held:
             found = [{**i, "suspended": True} for i in await _running(ctx, case)]

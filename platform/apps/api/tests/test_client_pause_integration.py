@@ -493,3 +493,41 @@ def test_a_client_whose_cases_all_stand_still_is_left_alone(world: World) -> Non
     assert watched()
     worker(w)
     opened(w)
+
+
+def test_the_time_between_a_crash_and_the_next_pass_counts(world: World) -> None:  # noqa: F811
+    """The case stood still from the moment the engine stopped it, not from when it was recorded."""
+    w = world
+    code = w.start("stops")
+    eventually(lambda: look(code)[2])
+    before = look(code)[2]
+    pause(w)
+    worker(w, DIES_BEFORE="_record")
+    time.sleep(5)  # the worker is away
+    worker(w, DIES_BEFORE="_record")  # and dies again as it finishes the hold
+    worker(w)
+    resume(w)
+    worker(w)
+    opened(w)
+    gaps = moved(before, look(code)[2])
+    assert gaps and all(4 < g < 60 for g in gaps), gaps
+
+
+def test_a_case_that_changed_flow_while_paused_goes_on(world: World) -> None:  # noqa: F811
+    """The move was under way as Pause was pressed. Nobody held the case but this pause, which has
+    to hold it again, as the move ended its clock."""
+    w = world
+    code = w.start("stops")
+    eventually(lambda: look(code)[2])
+    pause(w)
+    worker(w)
+    sql = (
+        "insert into app.case_controls (case_id, action, by_kind)"
+        " select id, 'change_flow', 'owner' from app.cases where code = %s"
+    )
+    vault_sql("qsr", sql, code)
+    worker(w)
+    resume(w)
+    worker(w)
+    opened(w)
+    assert look(code)[1] == {False}

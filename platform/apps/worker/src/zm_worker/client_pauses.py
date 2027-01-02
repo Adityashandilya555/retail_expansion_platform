@@ -25,25 +25,28 @@ BATCH = 20  # cases between two looks at the progress
 SAID = "Workspace paused"
 """What the case's history says; the owner's reason stays with us."""
 
-# Each running case. `still`: it is held with its clock stopped. `ours`: this pause holds it and
-# nobody did before; a case somebody held stays on hold after the resume. `cut`: it stands still, or
-# a stage of it, and nothing says so, as a worker died in between. A held case that changed flow is
-# still on hold, but that ended the hold's clock (`pauses.holds`).
+# Each running case. `still`: it is held with its clock stopped. `ours`: of the holds it is under,
+# the first is the pause's; a case somebody held stays on hold after the resume. `cut`: it stands
+# still, or a stage of it, and nothing says so, as a worker died in between. A held case that
+# changed flow is still on hold, but that ended the hold's clock (`pauses.holds`).
 _CASES = """
 with r as (
   select case_id, action, by_kind, clock, at, id,
     lag(action) over (partition by case_id order by at, id) as before
   from app.case_controls where action in ('hold', 'resume', 'withdraw', 'close')
-), last as (select distinct on (case_id) * from r order by case_id, at desc, id desc)
+), last as (select distinct on (case_id) * from r order by case_id, at desc, id desc),
+first as (select distinct on (case_id) case_id, by_kind from r
+  where action = 'hold' and before is distinct from 'hold' order by case_id, at desc, id desc)
 select c.code, held and coalesce(h.clock, 'pause') = 'pause' and stopped and not exists (
-    select from app.case_controls f where f.case_id = c.id and f.action = 'change_flow'
-    and (f.at, f.id) > (h.at, h.id)) as still,
-  held and h.by_kind = 'owner' and h.before is distinct from 'hold' as ours,
+    select from app.case_controls m where m.case_id = c.id and m.action = 'change_flow'
+    and (m.at, m.id) > (h.at, h.id)) as still,
+  held and f.by_kind = 'owner' as ours,
   not held and exists (select from operaton.act_ru_execution i
     where i.business_key_ = c.code and i.suspension_state_ = 2) as cut
 from app.cases c
 join operaton.act_ru_execution e on e.id_ = c.process_instance_id
 left join last h on h.case_id = c.id
+left join first f on f.case_id = c.id
 cross join lateral (
   select h.action is not distinct from 'hold' as held, e.suspension_state_ = 2 as stopped
 ) x
