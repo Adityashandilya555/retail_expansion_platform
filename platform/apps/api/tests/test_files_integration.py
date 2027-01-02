@@ -152,7 +152,7 @@ def storage(
 async def register() -> tuple[uuid.UUID, str]:
     """pilot with the Supabase CLI's Storage sealed, as `provision-local` leaves it."""
     slug = f"pilot-{uuid.uuid4().hex[:8]}"
-    dsn = f"postgresql://zm_api:{ZM_API_PASSWORDS['pilot']}@localhost:54322/postgres"
+    dsn = f"postgresql://zm_api:{ZM_API_PASSWORDS['pilot']}@localhost:{VAULTS['pilot']}/postgres"
     sealed = secrets.seal(
         {
             "zm_api_dsn": dsn,
@@ -797,12 +797,17 @@ def test_a_file_the_start_form_hides_opens_only_from_a_step_that_shows_it(world:
         assert on_the_case(user) == [False] * 3, user
         assert opens(user) == opens(user, task_id="guessed") == (404, 404), user
         assert opens(user, task_id=tid) == (200, 200), user  # offered it, or reads it
-    for action, body in (("claim", {}), ("delegate", {"to": str(world.users["legal2"])})):
-        send("legal1", action, body)
-        assert opens("legal1", task_id=tid) == opens("legal2", task_id=tid) == (200, 200), action
-    refused = world.http.get(file, params={"task_id": "x"}, headers=world.auth("legal1"))
+    send("legal1", "claim", {})
+    assert opens("legal1", task_id=tid) == opens("legal2", task_id=tid) == (200, 200)
+    send("legal1", "delegate", {"to": str(world.users["legal2"])})
+    assert opens("legal2", task_id=tid) == (200, 200)
+    # Legal 1 sees only their own cases: this one, file or not, is Legal 2's until the answer
+    page = world.http.get(f"/app/cases/{code}", headers=world.auth("legal1"))
+    assert page.status_code == 404 and opens("legal1", task_id=tid) == (404, 404)
+    refused = world.http.get(file, params={"task_id": "x"}, headers=world.auth("legal2"))
     assert refused.json()["detail"] == "No such file"
     send("legal2", "submit", {"values": {}})
+    assert opens("legal1", task_id=tid) == (200, 200)
     report = confirmed_value(world, "legal1", "dd.pdf", pdf(1024), task_id=tid, field="dd_report")
     send("legal1", "submit", {"values": {"dd_report": report}})
     assert opens("legal1", task_id=tid) == (404, 404)  # the step is done
