@@ -231,6 +231,7 @@ def settled(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return seen
 
 
+@pytest.mark.parametrize("table", [True, False])
 def test_one_clients_failure_doesnt_stop_the_others(
     monkeypatch: pytest.MonkeyPatch,
     resynced: list[tuple[str, float]],
@@ -238,6 +239,7 @@ def test_one_clients_failure_doesnt_stop_the_others(
     notified: list[str],
     tasks_moved: list[str],
     reported: list[str],
+    table: bool,
 ) -> None:
     rows = [
         SimpleNamespace(slug="broken", id="broken"),
@@ -258,6 +260,13 @@ def test_one_clients_failure_doesnt_stop_the_others(
     monkeypatch.setattr(reconcile, "ready_clients", fake_ready)
     monkeypatch.setattr(reconcile.tasks, "reconcile", fake_reconcile)
 
+    async def no_table(*_: object) -> None:
+        raise OSError(
+            "no such table"
+        )  # this worker is deployed before the API migrates (issue 732)
+
+    if not table:
+        monkeypatch.setattr(FakeEngine, "execute", no_table)
     out = asyncio.run(reconcile.reconcile_all(older_than=0))
     assert out == {
         "broken": Counter(error=1),

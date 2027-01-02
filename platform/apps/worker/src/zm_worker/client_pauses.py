@@ -26,17 +26,21 @@ SAID = "Workspace paused"
 """What the case's history says; the owner's reason stays with us."""
 
 # Each running case. `still`: it is held with its clock stopped. `ours`: this pause holds it and
-# nobody did before; a case somebody held stays on hold after the resume. `cut`: it stands still and
-# nothing says so, as a worker died in between. A held case that changed flow is still on hold.
+# nobody did before; a case somebody held stays on hold after the resume. `cut`: it stands still, or
+# a stage of it, and nothing says so, as a worker died in between. A held case that changed flow is
+# still on hold, but that ended the hold's clock (`pauses.holds`).
 _CASES = """
 with r as (
   select case_id, action, by_kind, clock, at, id,
     lag(action) over (partition by case_id order by at, id) as before
   from app.case_controls where action in ('hold', 'resume', 'withdraw', 'close')
 ), last as (select distinct on (case_id) * from r order by case_id, at desc, id desc)
-select c.code, held and coalesce(h.clock, 'pause') = 'pause' and stopped as still,
+select c.code, held and coalesce(h.clock, 'pause') = 'pause' and stopped and not exists (
+    select from app.case_controls f where f.case_id = c.id and f.action = 'change_flow'
+    and (f.at, f.id) > (h.at, h.id)) as still,
   held and h.by_kind = 'owner' and h.before is distinct from 'hold' as ours,
-  stopped and not held as cut
+  not held and exists (select from operaton.act_ru_execution i
+    where i.business_key_ = c.code and i.suspension_state_ = 2) as cut
 from app.cases c
 join operaton.act_ru_execution e on e.id_ = c.process_instance_id
 left join last h on h.case_id = c.id
@@ -172,12 +176,17 @@ async def run_client(platform: AsyncEngine, client: registry.Client) -> None:
 
 
 async def paused_clients(platform: AsyncEngine) -> list[registry.Client]:
+    """Those with something left to do; a pause may last for weeks."""
     async with platform.connect() as conn:
         found = await conn.execute(
             text(
                 "select c.* from platform.clients c"
                 " join platform.client_pauses p on p.client_id = c.id"
-                " where c.status = 'revoked' and p.ended_at is null order by c.slug"
+                " where c.status = 'revoked' and p.ended_at is null"
+                # once all stand still nothing starts, but a request under way as it was paused may
+                " and (p.resume_at is not null or p.error is not null"
+                " or p.done is distinct from p.total or p.at > now() - interval '10 minutes')"
+                " order by c.slug"
             )
         )
         return [registry.from_row(r) for r in found.mappings()]

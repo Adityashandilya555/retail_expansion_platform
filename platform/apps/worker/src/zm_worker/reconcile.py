@@ -62,15 +62,19 @@ async def reconcile_all(older_than: float = 120.0) -> dict[str, Counter[str]]:
             log.exception("expiring setup proposals failed")
         async with registry.engine().connect() as conn:
             rows = await ready_clients(conn)
-            over = await conn.execute(
-                text(
-                    "select client_id, at, ended_at from platform.client_pauses"
-                    " where ended_at is not null"
+        client_pauses = defaultdict(list)  # issue 732
+        try:
+            async with registry.engine().connect() as conn:
+                over = await conn.execute(
+                    text(
+                        "select client_id, at, ended_at from platform.client_pauses"
+                        " where ended_at is not null"
+                    )
                 )
-            )
-            client_pauses = defaultdict(list)  # issue 732
-            for p in over:
-                client_pauses[p.client_id].append((p.at, p.ended_at))
+                for p in over:
+                    client_pauses[p.client_id].append((p.at, p.ended_at))
+        except Exception:  # no table until the API's deploy makes it: not the clients' trouble
+            log.exception("client pauses not read")
         for row in rows:
             # one Sentry isolation scope per client: its breadcrumbs stay out of the others' (#60)
             with sentry_sdk.isolation_scope() as scope:

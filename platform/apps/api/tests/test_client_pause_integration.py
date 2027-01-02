@@ -13,6 +13,8 @@ from typing import Any
 
 import pytest
 
+from zm_api.context import PlatformRegistry
+from zm_worker import client_pauses
 from zm_worker.__main__ import pauses_loop
 
 from . import test_close_case_integration as base
@@ -414,3 +416,80 @@ def test_a_typed_date_that_passes_during_the_pause_counts_right_after(
     opened(w)
     assert eventually(lambda: not look(code)[0], wait=30)
     assert w.detail(code)["status"] == "rejected"
+
+
+def test_a_held_case_that_changed_flow_keeps_the_time_of_the_pause(world: World) -> None:  # noqa: F811
+    """Its flow change ended the first hold's clock, so the pause has to stop it again."""
+    w = world
+    code = w.start("stops")
+    eventually(lambda: look(code)[2])
+    w.call("asha", "POST", f"/app/cases/{code}/hold", json={"reason": "landlord"})
+    sql = (
+        "insert into app.case_controls (case_id, action, by_kind)"
+        " select id, 'change_flow', 'owner' from app.cases where code = %s"
+    )
+    vault_sql("qsr", sql, code)
+    before = look(code)[2]
+    pause(w)
+    worker(w)
+    time.sleep(3)
+    resume(w)
+    worker(w)
+    opened(w)
+    assert look(code)[1] == {True}
+    w.call("asha", "POST", f"/app/cases/{code}/resume", json={"reason": "signed"})
+    gaps = moved(before, look(code)[2])
+    assert gaps and all(2 < g < 60 for g in gaps), gaps
+
+
+def test_a_stage_that_stood_still_alone_goes_on_too(world: World) -> None:  # noqa: F811
+    """The engine stopped it, but its answer was lost and Resume came before the next pass."""
+    w = world
+    code = w.start("stops")
+    eventually(lambda: look(code)[2])
+    pause(w)
+    main = vault_sql("qsr", "select process_instance_id from app.cases where code = %s", code)[0][0]
+    with engine_client("qsr") as op:
+        found = op.get("process-instance", params={"businessKey": code}).json()
+        stage = next(i["id"] for i in found if i["id"] != main)
+        op.put(f"process-instance/{stage}/suspended", json={"suspended": True}).raise_for_status()
+    assert look(code)[1] == {True, False}
+    resume(w)
+    worker(w)
+    opened(w)
+    assert look(code)[1] == {False}
+
+
+def test_a_client_whose_cases_all_stand_still_is_left_alone(world: World) -> None:  # noqa: F811
+    w = world
+    w.start("stops")
+
+    def watched() -> bool:
+        async def read() -> bool:
+            platform = PlatformRegistry()
+            try:
+                found = await client_pauses.paused_clients(platform.engine())
+                return w.slug in [c.slug for c in found]
+            finally:
+                await platform.aclose()
+
+        return asyncio.run(read())
+
+    def change(what: str) -> None:
+        sql = f"update platform.client_pauses set {what} where client_id = :i and ended_at is null"
+        asyncio.run(platform_sql(sql, i=w.client_id))
+
+    pause(w)
+    change("at = now() - interval '1 hour'")
+    assert watched()  # not counted yet
+    worker(w)
+    assert not watched()
+    change("at = now()")
+    assert watched()  # a start that was under way may still come
+    change("at = now() - interval '1 hour', error = 'S-1: OperatonError'")
+    assert watched()
+    change("error = null")
+    resume(w)
+    assert watched()
+    worker(w)
+    opened(w)
