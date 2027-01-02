@@ -82,6 +82,13 @@ test("a frame whose preview ended gets a token at once; a message from anywhere 
   await waitFor(() => expect(handed).toHaveBeenCalledWith({ type: "zm:preview-token", token: "t2" }, WEB));
 });
 
+test("a link that names nobody opens as whoever sees the screen", async () => {
+  const first = { key: "legal:1", label: "Legal L1" }; // what the API puts first, asked for that screen
+  open("?open=page:legal", undefined, true, () => json([first, ...PEOPLE]));
+  expect((await frame()).src).toBe(`${WEB}/preview?as=legal%3A1&open=page%3Alegal#t1`);
+  expect(vi.mocked(fetch).mock.calls.some(([r]) => (r as Request).url.endsWith("/preview/personas?screen=page%3Alegal"))).toBe(true);
+});
+
 test("a client app that never takes a token is set up wrong: says what to set", async () => {
   open("?as=legal:1");
   const shown = await frame();

@@ -4416,7 +4416,8 @@ export interface paths {
         /**
          * Preview Personas
          * @description Whom the draft can be previewed as, by `X-Preview-As` or the client app's `?as=` (S3-42);
-         *     422 when the draft can't be published yet.
+         *     422 when the draft can't be published yet. With a `screen` (issue 740), the one who sees it
+         *     comes first: a link made while the draft couldn't be drawn names nobody.
          */
         get: operations["preview_personas_owner_clients__client_id__preview_personas_get"];
         put?: never;
@@ -20900,7 +20901,9 @@ export interface operations {
     };
     preview_personas_owner_clients__client_id__preview_personas_get: {
         parameters: {
-            query?: never;
+            query?: {
+                screen?: string | null;
+            };
             header?: never;
             path: {
                 client_id: string;

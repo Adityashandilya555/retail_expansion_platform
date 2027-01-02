@@ -31146,7 +31146,7 @@
     },
     "/owner/clients/{client_id}/preview/personas": {
       "get": {
-        "description": "Whom the draft can be previewed as, by `X-Preview-As` or the client app's `?as=` (S3-42);\n422 when the draft can't be published yet.",
+        "description": "Whom the draft can be previewed as, by `X-Preview-As` or the client app's `?as=` (S3-42);\n422 when the draft can't be published yet. With a `screen` (issue 740), the one who sees it\ncomes first: a link made while the draft couldn't be drawn names nobody.",
         "operationId": "preview_personas_owner_clients__client_id__preview_personas_get",
         "parameters": [
           {
@@ -31157,6 +31157,22 @@
               "format": "uuid",
               "title": "Client Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "screen",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Screen"
             }
           }
         ],

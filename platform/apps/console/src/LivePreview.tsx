@@ -40,10 +40,10 @@ export function LivePreview() {
   const who = useCallback(async () => {
     if (asked.as && asked.as !== "initiator") return { token: asked.as, shows: asked.as };
     if (chosen.current) return chosen.current; // the draft can't name anybody while it can't be drawn
-    const { data, error } = await api.GET("/owner/clients/{client_id}/preview/personas", { params: { path: { client_id: id } } });
+    const { data, error } = await api.GET("/owner/clients/{client_id}/preview/personas", { params: { path: { client_id: id }, query: asked.open ? { screen: asked.open } : {} } });
     const first = data?.find((p) => p.key !== "initiator")?.key;
     if (!first) throw new Error(error?.detail ?? "The draft has nobody to preview it as yet.");
-    chosen.current = { token: first, shows: asked.as ?? first };
+    chosen.current = { token: first, shows: asked.as ?? (asked.open ? data?.[0]?.key : null) ?? first };
     return chosen.current;
   }, [asked, id]);
 

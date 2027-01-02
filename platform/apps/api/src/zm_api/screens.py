@@ -6,7 +6,7 @@ A screen is named `<kind>:<key>`: `page:legal`, `case:store_launch`, `start:stor
 `step:title_check`. The client app's `/preview?open=` takes the same name.
 """
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from difflib import get_close_matches
 from typing import Any
@@ -14,7 +14,7 @@ from typing import Any
 from zm_api import preview, tasks
 from zm_api.context import Preview
 from zm_api.errors import NotFound
-from zm_schema import audience
+from zm_schema import audience, picks
 from zm_schema.blocks import stage_steps, tasks_in
 
 Doc = Mapping[str, Any]
@@ -80,8 +80,31 @@ def find(doc: Doc, asked: str) -> Screen:
 def _meets(who: Preview, entry: Mapping[str, Any]) -> bool:
     """Whether the persona is whom a start or a step's performer names."""
     if "department" in entry:
-        return who.levels.get(entry["department"]) == entry.get("level", 1)
+        mine, level = who.levels.get(entry["department"]), entry.get("level", 1)
+        return mine == level or bool(mine and entry.get("or_above") and mine > level)
     return entry.get("role") in who.roles
+
+
+def _named(doc: Doc, flow: Doc, step: Doc) -> list[Mapping[str, Any]]:
+    """Whom a step may go to: its performer's level or role; whoever may start its flow, for a
+    step of the case's starter; whoever the picker of its field lists, and its fallback."""
+    does = _performer(step)
+    if does.get("initiator"):
+        return list(flow["start"].get("performers") or [])
+    field = does.get("from_field") or does.get("people_from_field")
+    if field is None:
+        return [does]
+    listed = picks.entries(doc.get("fields", {}).get(field, {}).get("pick_from"))
+    named = [{"level": 1, "or_above": True, **e} for e in listed]
+    if not named and (department := tasks.pickable_department(flow, field)):
+        named = [{"department": department, "level": 1, "or_above": True}]
+    return [*named, *([does["fallback"]] if does.get("fallback") else [])]
+
+
+def _first(people: Sequence[Preview], named: Sequence[Mapping[str, Any]]) -> Preview | None:
+    """The first persona one of `named` names: at its own level before one above it."""
+    exact = [{k: v for k, v in e.items() if k != "or_above"} for e in named]
+    return next((p for e in [*exact, *named] for p in people if _meets(p, e)), None)
 
 
 def _sees(doc: Doc, screen: Screen, who: Preview) -> bool:
@@ -127,17 +150,15 @@ def persona_for(doc: Doc, screen: Screen) -> str:
     ):  # whoever starts it sees some of its cases, also when each sees only theirs
         flow = next(f for f in _flows(doc) if f["key"] == key)
         named = [*flow["start"].get("performers", []), *(_performer(t) for _, t in _steps(flow))]
-        found = next((p for e in named for p in people if _meets(p, e)), None)
-    else:
-        flows = _flows(doc)
-        step = next((t for f in flows for _, t in _steps(f) if t["id"] == key), {})
-        flow = next((f for f in flows if f["key"] == key), {})
-        named = [_performer(step)]
-        if kind == "start":
-            named = flow["start"].get("performers") or []
-        if any(e.get("initiator") for e in named):
+        found = _first(people, named)
+    elif kind == "start":
+        named = next(f for f in _flows(doc) if f["key"] == key)["start"].get("performers") or []
+        found = _first(people, named)
+        if found is None and any(e.get("initiator") for e in named):
             return "initiator"
-        found = next((p for e in named for p in people if _meets(p, e)), None)
+    else:
+        flow, step = next((f, t) for f in _flows(doc) for _, t in _steps(f) if t["id"] == key)
+        found = _first(people, _named(doc, flow, step))
     # a person a field names, or anyone at all: someone of the step's department, else the first
     found = found or next(iter([*own, *people]), None)
     return "initiator" if found is None else preview.key(found)

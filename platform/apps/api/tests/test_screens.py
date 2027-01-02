@@ -83,6 +83,33 @@ def test_a_step_link_adds_a_case_only_for_who_meets_the_step() -> None:
     assert first("legal:1", "no_such_step")[0] == plain
 
 
+def test_a_step_of_the_starter_opens_as_who_may_start_its_own_flow() -> None:
+    """Greptile on issue 740's PR: "Initiator only" is the first flow's starter."""
+    doc = matrix_retail()
+    second = copy.deepcopy(doc["flows"][0])
+    second |= {"key": "upkeep", "name": "Upkeep", "case_label": "Visit"}
+    second["case_code"] = {"pattern": "UP-{seq:4}"}
+    second["start"]["performers"] = [{"department": "design", "level": 1}]
+    stage = second["stages"][0]
+    stage |= {"key": "visit", "after": []}
+    step = copy.deepcopy(next(t for s in second["stages"] for t in s["tasks"] if t.get("form")))
+    stage["tasks"] = [{**step, "id": "visit_notes", "performer": {"initiator": True}}]
+    for key in ("approval", "outcomes", "route", "show", "skip_if"):
+        stage["tasks"][0].pop(key, None)
+    second["stages"] = [stage]
+    for key in ("statuses", "watches", "broadcasts", "start_rules", "cleanup"):
+        second.pop(key, None)
+    doc["flows"].append(second)
+    release = preview.build("t", doc)
+    screen = screens.find(release.workflow, "step:visit_notes")
+    assert (role := screens.persona_for(release.workflow, screen)) == "design:1"
+    who = replace(persona_of(release.workflow, role), step="visit_notes")
+    view = preview.view_of("t", release, who)
+    assert "visit_notes" in {
+        t.id.partition("~")[0] for t in preview.list_tasks(view, "mine", None, None)
+    }
+
+
 def test_who_sees_a_screen() -> None:
     doc = matrix_retail()
     page = next(p for p in doc["apps"]["pages"] if p["key"] == "legal")
