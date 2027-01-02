@@ -155,4 +155,69 @@ def test_the_ways_of_a_flow_in_words_and_what_none_comes_to() -> None:
     assert ways({"flows": 3}) == []
     fine = vendor(choose(None), PAYMENT, SEND)
     assert NONE not in ways(fine)
-    assert "The approval of 'Payment' is rejected" in ways(fine)
+    assert "The approval of 'Payment' is rejected: the case is rejected" in ways(fine)
+
+
+@pytest.mark.parametrize(
+    "path", sorted(TEMPLATES.glob("*/workflow.json")), ids=lambda p: p.parent.name
+)
+def test_every_way_of_a_template_is_said_in_words(path: Path) -> None:
+    doc = json.loads(path.read_text())
+    said = ways(doc)
+    assert said and not [x for x in said if "Path " in x or "path " in x or "_" in x]
+
+
+def test_branches_fallbacks_and_two_flows_keep_their_names() -> None:
+    dear = {"field": "price", "op": "gt", "value": 9}
+    price = task("price", "Agree the price", route=[{"when": dear, "to": "send", "label": "Dear"}])
+    branch = {"label": "Very dear", "when": dear, "steps": [PAYMENT]}
+    block = {"key": "dear", "name": "How dear?", "branches": [branch], "otherwise": [SEND]}
+    doc = vendor(price, block)
+    price["route"][0]["to"] = "@reject"
+    button = choose(None) | {"route": [{"when": dear, "to": "@reject", "outcome": "yes"}]}
+    other = vendor(button, SEND)["flows"][0]
+    doc["flows"][0] |= {"name": "Buy"}
+    doc["flows"].append({**other, "key": "rent", "name": "Rent"})
+    doc["flows"][1]["stages"][0]["name"] = "Renting"
+    said = ways(doc)
+    for line in (
+        "Buy: After 'Agree the price' the rule 'Dear' holds",
+        "Buy: After 'Agree the price' none of its rules holds",
+        "Buy: At 'How dear?' the rule 'Very dear' holds",
+        "Buy: At 'How dear?' none of the rules holds",
+        "Rent: 'Choose vendor' is answered 'Yes', and the rule '1' holds",
+        "Rent: 'Choose vendor' is answered 'Yes', and none of that answer's rules holds",
+    ):
+        assert line in said, said
+    assert sum("The normal way" in x for x in said) == 2
+    assert not any(x.startswith("Rent: ") for x in ways(doc, "rent"))
+
+
+def test_a_flow_isnt_told_of_a_sub_flow_only_another_uses() -> None:
+    doc = vendor(SEND)
+    lost = vendor(choose("send"), PAYMENT, SEND)["flows"][0]["stages"]
+    doc["subflows"] = {"pay": {"name": "Pay", "stages": lost}}
+    doc["flows"].append({**doc["flows"][0], "key": "rent", "name": "Rent",
+                         "stages": [{"key": "p", "use": "pay"}]})  # fmt: skip
+    assert NONE in ways(doc, "rent") and NONE not in ways(doc, doc["flows"][0]["key"])
+
+
+def test_a_stage_a_person_may_start_is_reached_whatever_its_rule() -> None:
+    doc = vendor(choose(None), SEND)
+    first = doc["flows"][0]["stages"][0]
+    doc["flows"][0]["stages"].append(
+        {**first, "key": "late", "name": "Late", "after": [first["key"]], "run_if": NEVER,
+         "if_not_met": "wait", "tasks": [PAYMENT]}
+    )  # fmt: skip
+    assert unreached(doc) == []
+
+
+def test_an_approval_none_of_whose_rules_can_hold_is_named() -> None:
+    never = {"chain": [{"approver": {"role": "cfo"}, "when": NEVER}]}
+    [one] = unreached(vendor(task("payment", "Payment", approval=never), SEND))
+    assert one.steps == ("payment:approval",) and one.tool == "set_approval_chain"
+    assert one.message == (
+        "No case reaches the approval of 'Payment': none of the rules of its approvers can ever"
+        " hold. CFO will never be asked to approve. When should the approval of 'Payment' be asked"
+        " for, and of whom?"
+    )

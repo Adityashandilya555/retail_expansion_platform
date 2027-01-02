@@ -1884,9 +1884,14 @@ def test_each_edit_applies_its_patch_and_logs_its_tool(
     assert result["ok"], result
     assert look(held.doc) == want
     assert [(c["tool"], c["summary"], c["author_owner_id"]) for c in held.log] == [
-        (tool, result["summary"], OWNER)
+        (tool, logged(result), OWNER)
     ]
     assert result["draft_sha256"] == sha(held.doc)
+
+
+def logged(result: Doc) -> str:
+    """The summary without what to tell the owner now (issue 751): the log is of what changed."""
+    return str(result["summary"]).split(". Tell the owner now", 1)[0]
 
 
 @pytest.mark.parametrize(("tool", "args", "look", "want"), READS, ids=[r[0] for r in READS])
@@ -2558,8 +2563,7 @@ def test_every_edit_lands_in_the_vault_logged_with_its_tool(pilot: Clients) -> N
     )
     [(draft,)] = vault_sql("pilot", "select workflow from app.drafts")
     assert log == [
-        (tool, r["summary"], r["draft_sha256"])
-        for (tool, _), r in zip(edits(), results, strict=True)
+        (tool, logged(r), r["draft_sha256"]) for (tool, _), r in zip(edits(), results, strict=True)
     ]
     assert canonical(draft) == canonical(fold())
 
@@ -7045,6 +7049,22 @@ def test_an_edit_that_leaves_a_step_out_of_reach_is_saved_and_says_so(
     assert "'Yes' goes to 'Send contract' and 'No' rejects the case" in done["summary"]
     again = call(held, "set_outcomes", point("Agreed"))
     assert again["ok"] and "No case reaches" not in again["summary"]  # said once, as it began
+    # a client admin's own copy says it as well, though nothing else is checked on one
+    call(held, "set_outcomes", sent("set_outcomes", {"task_id": "choose", "outcomes": [
+        {"id": "yes", "label": "Yes", "to": None, "comment_required": False}]}))  # fmt: skip
+
+    class Copy:
+        async def read(self) -> tuple[Doc, str]:
+            return held.doc, "x"
+
+        async def apply(self, _tool: str, edit: Any, _summary: str, _sha: str) -> Any:
+            edit(held.doc)
+            return SimpleNamespace(id=1, after_sha256="x")
+
+    mine = SimpleNamespace(**{**vars(held.ctx), "working": Copy()})
+    [told] = asyncio.run(agent(mine, OWNER, [("set_outcomes", point("Yes"))]))
+    assert "No case reaches 'Payment'" in told["summary"], told
+    call(held, "set_outcomes", point("Yes"))
     gaps = {g["rule"]: g for g in call(held, "next_steps", {})["gaps"]}
     assert gaps["unreachable_step"]["stops"] == "publish"
     words = call(held, "explain_flow", {"flow": "store_launch"})["data"]

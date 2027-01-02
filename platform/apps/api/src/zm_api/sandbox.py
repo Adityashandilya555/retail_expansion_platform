@@ -521,12 +521,24 @@ class _Case:
         case (issue 546): it never starts."""
         self.triggers: list[str] = []
 
-    def fills(self, form: str, values: Mapping[str, Any], outcome: str | None = None) -> None:
-        """The script fills `form` in (`start:<flow>`, or a step's id): its move begins."""
-        self.sent.append((form, dict(values)))
-        routed = {n for names in self.release.routing_vars.values() for n in names}
-        self.known |= {k: v for k, v in values.items() if k in routed and v is not None}
+    def fills(
+        self,
+        form: str,
+        values: Mapping[str, Any],
+        told: Mapping[str, Any],
+        outcome: str | None = None,
+    ) -> None:
+        """The script fills `form` in (`start:<flow>`, or a step's id), and the engine is `told`
+        so: its move begins. The form is kept as the client app sends it, with its button."""
+        button = {} if outcome is None else {f"{form}_outcome": outcome}
+        self.sent.append((form, {**values, **button}))
+        self.learns(told)
         self.begins(form, outcome)
+
+    def learns(self, told: Mapping[str, Any]) -> None:
+        """What the engine is told, whoever says it: a step, an event or a rule table; a field
+        emptied is no longer known."""
+        self.known = {k: v for k, v in {**self.known, **told}.items() if v is not None}
 
     def begins(self, step: str, *how: Any) -> None:
         """Marks a move: the step, how it was answered, and the routing values it was made with."""
@@ -617,6 +629,7 @@ class _Case:
                 encode=tasks.encodes_lists(self.workflow),
                 counts=tasks.count_names(self.workflow),
             )
+            self.learns(engine_values)
             async with self.everywhere([task["processInstanceId"]], engine_values):
                 await self.engine.complete_external(task["id"], SOURCE, engine_values)
         return bool(found)
@@ -742,8 +755,10 @@ class _Case:
         key = task["taskDefinitionKey"]
         outcome = outcome or _first_outcome(self.workflow, key)
         sent = with_places(self.workflow, values)
-        self.fills(key, values, outcome)
         if key in self.connectors:
+            names = self.release.routing_vars.get(key, [])
+            encode = tasks.encodes_lists(self.workflow)
+            self.fills(key, values, tasks.routing_values(names, sent, encode=encode), outcome)
             return await self.answer(task, sent, outcome)
         if outcome is not None:
             sent[f"{key}_outcome"] = outcome
@@ -756,6 +771,7 @@ class _Case:
             encode=tasks.encodes_lists(self.workflow),
             counts=tasks.count_names(self.workflow),
         )
+        self.fills(key, values, engine_values, outcome)
         self.done.append(await self.traced(task, outcome))
         async with self.everywhere([task["processInstanceId"]], engine_values):
             await self.engine.complete(task["id"], engine_values)
@@ -860,6 +876,7 @@ class _Case:
             async with self.everywhere(waiting, sent) as told:
                 told.taken = bool(await self._correlate(message, sent))
             if told.taken:
+                self.learns(sent)
                 return None
         return f"nothing waits for {event}"
 
@@ -975,7 +992,7 @@ async def simulate(
         refused: list[Refused] = []
         case = _Case(engine, workflow, release, key, "", flow_key)
         try:
-            case.fills(start_key, script.start)
+            case.fills(start_key, script.start, values)
             instance = await engine.start(main["id"], business_key=key, values=values)
             case.main_id = instance["id"]
             await case.settle(definitions)

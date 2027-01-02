@@ -1205,6 +1205,7 @@ def test_every_place_that_can_name_a_case_is_handled() -> None:
         "app.draft_changes.patch",
         "app.draft_changes.inverse",
         "app.draft_checks.script",
+        "app.draft_checks.broken",  # a sandbox case's
         "app.field_decisions.detail",
         "app.import_mappings.mapping",
         "app.list_rows.values",

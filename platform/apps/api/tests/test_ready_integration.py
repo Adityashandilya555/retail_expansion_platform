@@ -6,6 +6,7 @@ import copy
 import json
 import uuid
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -13,6 +14,7 @@ import pytest
 from zm_api import checks, drafts
 from zm_api.operaton import OperatonClient, OperatonError
 from zm_api.users import seed_users
+from zm_schema.coverage import RULES
 
 from .conftest import bearer, eventually, token
 from .test_checks_integration import Site, make  # noqa: F401
@@ -38,7 +40,10 @@ def people() -> Any:
 
 
 @pytest.fixture
-def site(make: Callable[[str], Site]) -> Site:  # noqa: F811
+def site(make: Callable[[str], Site], monkeypatch: pytest.MonkeyPatch) -> Site:  # noqa: F811
+    # nobody can set unproved paths aside for good (issue 697), but they aren't tested here
+    loose = replace(RULES["paths_proved"], firm=False)
+    monkeypatch.setitem(RULES, "paths_proved", loose)
     vault_sql("qsr", "delete from app.mail_state")  # another file's worker pass wrote it
     s = make("rehearsal")
     # a department of its own: another test's people left in this vault hold none of its levels

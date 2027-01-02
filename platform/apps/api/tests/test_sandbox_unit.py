@@ -690,13 +690,31 @@ def test_the_same_step_with_other_values_is_another_move() -> None:
     case = sandbox._Case(FakeEngine(), workflow, release(), "k", "m", "store_launch")  # type: ignore[arg-type]
     name = next(n for names in case.release.routing_vars.values() for n in names)
 
-    def mark(values: dict[str, Any], outcome: str | None) -> str:
+    def mark(values: dict[str, Any], outcome: str | None, before: dict[str, Any] = {}) -> str:  # noqa: B006
         case.known = {}
-        case.fills("a", values, outcome)
+        case.learns(before)  # an event, or an earlier step
+        told = {k: v for k, v in values.items() if k == name}
+        case.fills("a", values, told, outcome)
         return case.now[0]
 
     assert mark({name: 1}, "yes") == mark({name: 1, "a_note_no_rule_reads": "x"}, "yes")
     assert len({mark({name: 1}, "yes"), mark({name: 2}, "yes"), mark({name: 1}, "no")}) == 3
+    # what an event said counts, and a field emptied is as one never filled
+    assert mark({}, "yes", {"amount": 5}) != mark({}, "yes", {"amount": 9})
+    assert mark({name: None}, "yes", {name: 1}) == mark({}, "yes") != mark({}, "yes", {name: 1})
+
+
+def test_a_broken_button_is_the_drafts_fault_when_the_form_asks_for_the_button() -> None:
+    """The client app sends the button with the form, so the script's answer is a whole one."""
+    asks = {
+        "type": "object",
+        "properties": {"bd_review_draft_outcome": {"type": "string"}},
+        "required": ["bd_review_draft_outcome"],
+    }
+    press = sandbox.ScriptStep(task="bd_review_draft", outcome="approve")
+    script = sandbox.Script(start={}, initiator_groups=[], steps=[press])
+    with pytest.raises(sandbox.EngineFailed):
+        simulated(failing("bd_review_draft"), script, bd_review_draft=SimpleNamespace(schema=asks))
 
 
 def test_a_job_that_fails_twice_is_the_drafts_fault_and_a_lost_race_isnt() -> None:
