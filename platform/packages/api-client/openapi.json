@@ -33585,6 +33585,25 @@
       "post": {
         "description": "A colleague's account, which opens once they set a password by the link. 409 for an address\nthat has one.",
         "operationId": "invite_owner_owner_team_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-Owner-Code",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 40,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Owner-Code"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -33636,6 +33655,23 @@
               "format": "uuid",
               "title": "Owner Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Owner-Code",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 40,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Owner-Code"
             }
           }
         ],

@@ -188,7 +188,7 @@ async def list_team(owner: OwnerCtx, request: Request) -> list[TeamOut]:
         return [TeamOut(**r) for r in rows.mappings()]
 
 
-@routes.post("/team", status_code=201)
+@routes.post("/team", status_code=201, dependencies=[second_step.Confirmed])
 async def invite_owner(
     body: NewOwnerIn, owner: OwnerCtx, request: Request, response: Response
 ) -> LinkOut:
@@ -212,7 +212,7 @@ async def invite_owner(
     return LinkOut(url=page(raw), expires_at=until)
 
 
-@routes.post("/team/{owner_id}/link", status_code=201)
+@routes.post("/team/{owner_id}/link", status_code=201, dependencies=[second_step.Confirmed])
 async def owner_link(
     owner_id: UUID, owner: OwnerCtx, request: Request, response: Response
 ) -> LinkOut:
