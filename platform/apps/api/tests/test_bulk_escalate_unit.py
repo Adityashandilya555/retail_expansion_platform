@@ -359,7 +359,7 @@ def hand_world(
     async def moving(ctx: Any, case_id: Any) -> Any:
         yield SimpleNamespace(rollback=lambda: value(None), begin=ctx.db.begin)
 
-    async def cancel(conn: Any, ids: Any, only: Any = None) -> None:
+    async def cancel(conn: Any, ids: Any, only: Any = None, why: Any = None) -> None:
         told.append(("submissions cancelled", list(ids)))
 
     async def people(ctx: Any) -> Any:

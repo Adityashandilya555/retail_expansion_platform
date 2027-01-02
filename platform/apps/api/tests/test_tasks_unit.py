@@ -530,9 +530,11 @@ def ledger(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]]:
         return True
 
     async def cancel(
-        conn: Any, task_ids: list[str], only: Any = None, why: str | None = None
+        conn: Any, task_ids: list[str], only: Any = None, why: str | None = tasks.HANDED_ON
     ) -> list[str]:
         out.append(("cancelled", *task_ids))
+        if why is not None:
+            out.append(("submission_failed", why))
         return ["fin_supervisor"]
 
     async def emit(conn: Any, kind: str, case_id: uuid.UUID, dedupe: str, **more: Any) -> bool:
@@ -1064,7 +1066,8 @@ def test_a_submit_that_meets_a_hand_over_sends_nothing_and_leaves_a_draft(
         ctx.db.status = "failed"
     kept: list[tuple[list[str], Any]] = []
 
-    async def cancel(conn: Any, task_ids: list[str], only: Any = None) -> None:
+    async def cancel(conn: Any, task_ids: list[str], only: Any = None, why: Any = "") -> None:
+        assert why is None  # they hear it as the answer
         kept.append((task_ids, only))
 
     monkeypatch.setattr(handovers, "cancel", cancel)

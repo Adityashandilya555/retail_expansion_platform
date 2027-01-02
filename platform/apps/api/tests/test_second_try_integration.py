@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from zm_api import tasks
+from zm_api import sending, tasks
 from zm_api.operaton import OperatonClient, OperatonError
 
 from . import test_at_once_integration as _once
@@ -114,6 +114,19 @@ def second_try(world: World) -> Counter[str]:  # noqa: F811
     return asyncio.run(run())
 
 
+NO_MANAGER = "Dev has no manager set; ask your client admin"
+
+
+def whys(world: World, code: str) -> list[Any]:  # noqa: F811
+    """Who was told that a submit of the case failed, and why."""
+    return vault_sql(
+        "pilot",
+        "select e.payload ->> 'user', e.payload ->> 'reason' from app.events e"
+        " join app.cases c on c.id = e.case_id where c.code = %s and e.kind = 'submission_failed'",
+        code,
+    )
+
+
 def open_for(world: World, code: str) -> set[str]:  # noqa: F811
     """Who has a step of the case in their inbox."""
     return {p for p in PEOPLE if world.get(p, f"/app/tasks?case={code}")}
@@ -156,6 +169,28 @@ def test_a_manager_who_changed_while_it_waited_is_the_one_asked(
     assert eventually(lambda: open_for(world, code) == asked), open_for(world, code)
 
 
+def test_who_was_told_saved_hears_that_the_manager_is_gone(
+    world: World,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue 747: the same words as the worker's, as sending it again won't help before that."""
+    code, sent = start(world, "priya"), tasks._sent
+    step = world.step("sam", code)
+
+    async def later(*args: Any) -> Any:
+        reports_to(world, "dev", None)
+        await asyncio.sleep(1)
+        return await sent(*args)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(tasks, "_sent", later)
+        mp.setattr(sending, "ANSWER_IN", 0.5)
+        assert send(world, "sam", step, values={"owner": world.ids["dev"]}) == 202
+        assert eventually(lambda: whys(world, code))
+    assert whys(world, code) == [(world.ids["sam"], NO_MANAGER)]
+    assert world.step("sam", code)["prefill"]["owner"] == world.ids["dev"]
+
+
 def test_a_manager_gone_meanwhile_gives_the_step_back_with_its_answers(
     world: World,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
@@ -173,13 +208,7 @@ def test_a_manager_gone_meanwhile_gives_the_step_back_with_its_answers(
     assert again["task"]["id"] == step["task"]["id"]
     assert "owner" in again["draft"]["fields"]
     assert again["prefill"]["owner"] == world.ids["dev"]
-    ((user, reason),) = vault_sql(
-        "pilot",
-        "select e.payload ->> 'user', e.payload ->> 'reason' from app.events e"
-        " join app.cases c on c.id = e.case_id where c.code = %s and e.kind = 'submission_failed'",
-        code,
-    )
-    assert (user, reason) == (world.ids["sam"], "Dev has no manager set; ask your client admin")
+    assert whys(world, code) == [(world.ids["sam"], NO_MANAGER)]
     reports_to(world, "dev", "ravi")  # mended: they send it again
     assert send(world, "sam", again, values={"owner": world.ids["dev"]}) == 200
     assert eventually(lambda: open_for(world, code) == {"ravi"})

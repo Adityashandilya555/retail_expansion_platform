@@ -3386,7 +3386,7 @@ async def submit(
         ctx, view.case.id, in_line=reassign.SUBMIT_IN_LINE, saving=True
     ) as held:
         sending.refuse_if_long(ctx)  # many may have asked at once
-        sub, sent = await _submit(
+        sub, new = await _submit(
             handovers.on(ctx, held),
             held,
             view,
@@ -3402,8 +3402,8 @@ async def submit(
             watched=watched,
             replace_reason=replace_reason,
         )
-    if sent is not None:
-        sending.put(ctx, sub, partial(_sent, ctx, view, sub, sent))
+    if new:
+        sending.put(ctx, sub, partial(_sent, ctx, view, sub))
     return _same_request(await sending.answer(ctx, sub, until), user_id, task_id)
 
 
@@ -3423,11 +3423,10 @@ async def _submit(
     seen: Mapping[str, int] | None,
     watched: Mapping[str, int | None] | None,
     replace_reason: str | None = None,
-) -> tuple[Submission, dict[str, Any] | None]:
-    """`submit` up to where it is saved, within `reassign.moving`, and the values to send, with the
-    groups of the people in them (None: the same request was saved before). `ctx` is `handovers.on`
-    its connection `held`: nothing here waits for another one, and no transaction is open while the
-    engine is called."""
+) -> tuple[Submission, bool]:
+    """`submit` up to where it is saved, within `reassign.moving`, and whether it is to be sent
+    (not when the same request was saved before). `ctx` is `handovers.on` its connection `held`:
+    nothing here waits for another one, and no transaction is open while the engine is called."""
     # they read this module
     from zm_api import handovers, missing_details, overwrite_reviews, rework, step_drafts
 
@@ -3435,7 +3434,7 @@ async def _submit(
     async with ctx.db.connect() as conn:
         prior = await _submission(conn, "idempotency_key = :v", idempotency_key)
     if prior is not None:  # sent twice at once: the other had the lock first
-        return _same_request(prior, user_id, task_id), None
+        return _same_request(prior, user_id, task_id), False
     await missing_details.refuse_if_missing(ctx, view.case, view.release.workflow, view.hidden)
     await handovers.landed(ctx, held, view.case.id)  # issue 506: its values come before these
     await refuse_if_unsaved(ctx, view.case.id, task_id)  # issue 446
@@ -3500,27 +3499,21 @@ async def _submit(
         async with ctx.db.connect() as conn:
             prior = await _submission(conn, "idempotency_key = :v", idempotency_key)
         if prior is not None:  # the same key raced us in: theirs is the first result
-            return _same_request(prior, user_id, task_id), None
+            return _same_request(prior, user_id, task_id), False
         # one live submission per task (submissions_one_per_task)
         raise Conflict("This task already has a submission being processed") from None
     except FileTaken:
         raise Conflict(FILE_GONE) from None
     sub = Submission(**row)
-    sent = dict(await groups_too(ctx, view.release.workflow, sub.values, (view.form_key, user_id)))
     tdk = view.task["taskDefinitionKey"]
     deciders = await _deciders(ctx, view.release.workflow, tdk, view.case)
     if deciders.get(user_id, 0) > 1:  # issue 218: two instances at once by one person
         await _set_status(ctx, sub.id, "failed", ALREADY_DECIDED)
         raise Forbidden(ALREADY_DECIDED)
-    return sub, sent
+    return sub, True
 
 
-async def _sent(
-    ctx: ClientContext,
-    view: TaskView,
-    sub: Submission,
-    sent: dict[str, Any],
-) -> Submission:
+async def _sent(ctx: ClientContext, view: TaskView, sub: Submission) -> Submission:
     """Send the saved `sub` and save its values, in its turn (`sending`). Still `pending` when the
     engine gave no clear answer: the reconciler settles it."""
     # they read this module
@@ -3537,7 +3530,7 @@ async def _sent(
             raise Conflict(HANDED_ON)
         if now.status != "pending" or now.last_error is not None:
             return now  # the worker sent it, or its sender took it back
-        sub = await _send_saved(ctx, held, view, sub, sent, told)
+        sub = await _send_saved(ctx, held, view, sub, told)
         if sub.status in ("completed", "committed"):
             # issue 844: it may be before a stage now that waited for an approval it has since
             await missing_approvals.after(ctx, view.case, held)
@@ -3549,7 +3542,6 @@ async def _send_saved(
     held: AsyncConnection,
     view: TaskView,
     sub: Submission,
-    sent: dict[str, Any],
     told: Callable[[], bool],
 ) -> Submission:
     """`_sent` within the lock; `ctx` is `handovers.on` its connection `held`. `told`: whether its
@@ -3559,15 +3551,19 @@ async def _send_saved(
     task_id = sub.operaton_task_id
     try:
         await refuse_if_overtaken(ctx, view, sub)
-        # their managers as they are now: one may have changed while it waited
-        flow = _flow(view.release.workflow, view.case.flow)
+        # people's managers and groups as they are now: one may have changed while it waited
+        workflow = view.release.workflow
+        flow = _flow(workflow, view.case.flow)
         bosses = await field_managers(ctx, flow, sub.values) if flow else {}
-        counted = _by_several(view.release.workflow, view.task["taskDefinitionKey"])
-        sent_as = replace(sub, values=sent)
+        counted = _by_several(workflow, view.task["taskDefinitionKey"])
+        by = (view.form_key, sub.submitted_by)
+        sent_as = replace(sub, values=dict(await groups_too(ctx, workflow, sub.values, by)))
         shared = await _send(ctx, held, view, sent_as, bosses, counted=counted)
     except handovers.HandedOn as e:
         async with ctx.db.begin() as conn:  # unless the hand-over did
-            await handovers.cancel(conn, [task_id], only=sub.id)
+            # who still waits for the answer has it from that
+            why = HANDED_ON if told() else None
+            await handovers.cancel(conn, [task_id], only=sub.id, why=why)
         raise Conflict(HANDED_ON) from e
     except ApiError as e:
         if not refused(e):
@@ -4138,7 +4134,8 @@ async def sent_back(
         ).one_or_none()
         if row is None:
             return
-        why = e.detail if isinstance(e, Conflict) else _in_words(row.last_error or "")
+        said = isinstance(e, Conflict | UnprocessableContent)  # ours, in words
+        why = e.detail if e and said else _in_words(row.last_error or "")
         if not await _tell_sender(conn, sub, row.task_def_key, why):
             return
         # handed on, its answers are the draft already, which may be the new holder's by now. Of a
@@ -4241,8 +4238,7 @@ async def _settle(ctx: ClientContext, held: AsyncConnection, sub: Submission) ->
         return await _give_back(ctx, sub, why)
     if done == "cancelled":
         async with ctx.db.begin() as conn:
-            for step in await handovers.cancel(conn, [sub.operaton_task_id], only=sub.id):
-                await _tell_sender(conn, sub, step, HANDED_ON)
+            await handovers.cancel(conn, [sub.operaton_task_id], only=sub.id)
     return done
 
 
