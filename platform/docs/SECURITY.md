@@ -143,7 +143,7 @@ Supabase backs up the database, not the uploaded files, and deletes a project's 
 |---|---|---|
 | each client's uploaded files, checked against their sha256 | `files/<id>/` | while the file has a record; then 30 days as an older version |
 | each client's whole database (`app`, `operaton`), of one moment | `databases/<id>/<day>.dump` and its row counts, `.json` | 30 days |
-| the codes of cases deleted for good | `deleted-cases/<id>` | the newest |
+| the codes of cases deleted for good | `deleted-cases/<id>/<day>` | 30 days |
 | our own database (clients, owners, sealed secrets) | `databases/platform/<day>.dump` | 30 days |
 
 Dumps and the list of codes are encrypted before they leave the worker, with a public key. **The private key is only in the password manager.** Keep `SECRETS_ENCRYPTION_KEY` there as well, or a restored client list can't be opened.
@@ -155,20 +155,20 @@ Dumps and the list of codes are encrypted before they leave the worker, with a p
 ### Set it up: HUMAN, once for test and once for production
 The permission names below are from AWS's documentation and haven't been tried on an account.
 1. Create a bucket in the clients' region: all public access blocked, versioning on, default encryption on.
-2. Lifecycle rules for the whole bucket: remove noncurrent versions after 30 days, and give up unfinished uploads after 2. For the prefix `databases/`: expire current objects after 30 days, and remove their noncurrent versions after 1.
+2. Lifecycle rules for the whole bucket: remove noncurrent versions after 30 days, and give up unfinished uploads after 2. For each of the prefixes `databases/` and `deleted-cases/`: expire current objects after 30 days, and remove their noncurrent versions after 1.
 3. A user of its own for the worker, with this policy and nothing else. It has no `s3:DeleteObjectVersion`, so a stolen key can't remove a copy for good:
    ```json
    {"Version": "2012-10-17", "Statement": [
-     {"Effect": "Allow", "Action": ["s3:ListBucket"], "Resource": "arn:aws:s3:::<bucket>"},
-     {"Effect": "Allow", "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload"],
+     {"Effect": "Allow", "Action": ["s3:ListBucket", "s3:ListBucketVersions"], "Resource": "arn:aws:s3:::<bucket>"},
+     {"Effect": "Allow", "Action": ["s3:GetObject", "s3:GetObjectVersion", "s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload"],
       "Resource": "arn:aws:s3:::<bucket>/*"}]}
    ```
 4. On your own computer: `zm-worker copy-key --out private.pem`. Put the file's text in the password manager, then delete the file.
 5. Railway → worker: `BACKUP_BUCKET`, `BACKUP_REGION`, `BACKUP_ACCESS_KEY_ID`, `BACKUP_SECRET_ACCESS_KEY`, `BACKUP_PUBLIC_KEY` (what `copy-key` printed). With some of them missing, none are made and the log says which.
 
 ### Bring something back
-- **Files missing from Storage:** `zm-worker restore-files <slug> --check` lists them, without `--check` it puts them back.
-- **A database restored in Supabase to an earlier moment:** the worker sees it within a minute and stops the daily cleanup for that client, since every file uploaded after that moment has no record any more. Bring back what is missing, delete again the cases in `deleted-cases` that came back, then press **Everything is back: allow the cleanup** above the clients.
+- **Files missing from Storage:** `zm-worker restore-files <slug> --check` lists them, without `--check` it puts them back. One that had left the copy comes from its older version, for 30 days.
+- **A database restored in Supabase to an earlier moment:** the worker sees it within a minute and stops the daily cleanup for that client, since every file uploaded after that moment has no record any more. Bring back what is missing, delete again the cases that came back (`open-copy <slug> --deleted-cases`, with the last day before the restore, lists those deleted for good), then press **Everything is back: allow the cleanup** above the clients.
 - **A dump:** `zm-worker open-copy <slug> --day YYYY-MM-DD --private-key private.pem --out client.dump` (`--platform` for ours, `--id` for a client that is gone).
 
 ### A client on a restored project: HUMAN

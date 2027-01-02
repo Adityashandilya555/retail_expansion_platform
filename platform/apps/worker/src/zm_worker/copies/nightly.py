@@ -80,6 +80,10 @@ def files_at(client_id: UUID) -> str:
     return f"files/{client_id}/"
 
 
+def deleted_at(client_id: UUID | str) -> str:
+    return f"deleted-cases/{client_id}"
+
+
 def dumps_at(whose: UUID | str) -> str:
     """Every dump is under `databases/`, so one rule of the bucket lets them go after 30 days."""
     return f"databases/{whose}"
@@ -209,7 +213,9 @@ async def _deleted_cases(ctx: ClientContext, to: Bucket, public: str) -> None:
         yield listed
 
     closed = b"".join([c async for c in box.close(whole(), public)])
-    await to.put(f"deleted-cases/{ctx.client.id}", closed)
+    # one a day: after a restore the database knows less, and the lists from before still have it
+    day = datetime.now(UTC).strftime("%Y-%m-%d")
+    await to.put(f"{deleted_at(ctx.client.id)}/{day}", closed)
 
 
 async def _write(platform: AsyncEngine, sql: str, **params: Any) -> None:
@@ -321,7 +327,7 @@ async def retire(platform: AsyncEngine, to: Bucket) -> int:
     deleted = 0
     for client_id in gone:
         try:
-            for folder in (files_at(client_id), f"deleted-cases/{client_id}"):
+            for folder in (files_at(client_id), deleted_at(client_id)):
                 for key in [key async for key, _ in to.keys(folder)]:
                     await to.delete(key)
                     deleted += 1
