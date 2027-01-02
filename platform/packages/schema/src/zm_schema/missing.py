@@ -31,6 +31,7 @@ from zm_schema.conditions import (
     leaves,
     today_in,
 )
+from zm_schema.connectors import CONNECTORS, placeholders
 from zm_schema.errors import Error, join
 from zm_schema.forms import limits_from
 from zm_schema.models import (
@@ -42,9 +43,11 @@ from zm_schema.models import (
     Condition,
     CountCondition,
     Decision,
+    DueField,
     FieldApprover,
     FieldCondition,
     FieldPerformer,
+    FieldRef,
     ForEachBlock,
     IntegrationStep,
     ManagerApprover,
@@ -53,6 +56,8 @@ from zm_schema.models import (
     OutcomeRule,
     Parallel,
     PeopleFromFieldPerformer,
+    PersonDid,
+    PersonRule,
     PriorityRule,
     RegionApprover,
     RejectTo,
@@ -92,6 +97,10 @@ MAY_BE_EMPTY = ", which may be empty"
 EMPTY_FIX = ". Say with `if_empty` what the rule answers then"
 SHOWN = 2
 """At most this many ways are named in a message."""
+AUTOMATIC = (IntegrationStep, RuleStep, StartCaseStep, WaitStep)
+"""The steps with no performer."""
+WENT_ON = "the case went on without the step that fills it"
+"""The way of a field of a step a case is to go on without (issue 775)."""
 CAME_WITHOUT = "the case came in without it"
 """The way of a field a case placed past its first stages doesn't hold (issue 530)."""
 ROUNDS = 50
@@ -343,6 +352,10 @@ class _Check:
         self.nobody: dict[str, dict[str, None]] = {}
         """`without_holder`: a field the case came without -> the names of the steps it leaves
         with nobody, in order."""
+        self.gone: tuple[str, dict[str, Ways]] | None = None
+        """`without_step`: the step the case goes on without, and what is empty from there on."""
+        self.needed: dict[str, list[str]] = {}
+        """`without_step`: each of those something can't do without -> where that is read."""
         self._pairs: dict[tuple[Fact, Fact], bool] = {}
         self._facts: dict[tuple[int, bool], list[Fact]] = {}
 
@@ -443,7 +456,30 @@ class _Check:
                 why += f" (and {len(whys) - SHOWN} more)"
         self.found[path] = (f"{reader} '{key}'{MAY_BE_EMPTY}: {why}{fix}", strict)
 
+    def _needs(self, st: State, key: str, path: str) -> None:
+        """Issue 775: whoever reads `key` at `path` needs it; a computed one's way names what it
+        is computed from."""
+        if self.reporting and st.live and any(WENT_ON in w for w in st.ways.get(key, {})):
+            self.needed.setdefault(key, []).append(path)
+
+    def _inputs(self, it: object) -> list[str]:
+        """Issue 775: the fields a step with no performer can't do without: a connector's texts (it
+        fails on every try), a wait's date (it waits for nothing) and what the start form of the
+        case it opens requires."""
+        if isinstance(it, IntegrationStep):
+            free = CONNECTORS[it.integration.connector].free  # a field of its own is sent as null
+            given = it.integration.inputs.values()
+            refs = [x.field for x in given if isinstance(x, FieldRef) and not free]
+            return refs + [k for x in given if isinstance(x, str) for k in placeholders(x)]
+        if isinstance(it, WaitStep):
+            return [it.wait.until] if it.wait.until is not None else []
+        if isinstance(it, StartCaseStep):
+            fields = self.doc.fields
+            return [v for k, v in it.start_case.map.items() if k in fields and fields[k].required]
+        return []
+
     def who(self, t: Task, st: State, key: str, path: str, reader: str, fix: str) -> None:
+        self._needs(st, key, path)
         if self.reporting and st.live and CAME_WITHOUT in st.ways.get(key, {}):
             self.nobody.setdefault(key, {})[t.name] = None
         self._say(st, key, path, reader, f". {fix}", True)
@@ -469,7 +505,12 @@ class _Check:
             and getattr(cond, "if_empty", None) is None  # issue 492: said what an empty one means
         ):
             for key in fields_of(cond):
+                self._needs(st, key, path)
                 self._say(st, key, path, f"{name} reads", EMPTY_FIX, False)
+            if isinstance(cond, OutcomeRule):
+                self._needs(st, f"outcome:{cond.outcome.task}", path)
+            elif isinstance(cond, PersonRule) and isinstance(cond.person, PersonDid):
+                self._needs(st, f"outcome:{cond.person.did}", path)
 
     # ── what fills one ──
 
@@ -484,8 +525,8 @@ class _Check:
                     todo += [read] if read in placed else []
         return sorted(k for k in found if k not in placed)
 
-    def fill(self, st: State, form_id: str | None, where: str) -> State:
-        """The case once `where`'s form is sent."""
+    def fill(self, st: State, form_id: str | None, where: str, path: str = "") -> State:
+        """The case once `where`'s form is sent (`path`: the step's)."""
         form = self.doc.forms.get(form_id or "")
         if form is None:
             return st
@@ -507,6 +548,7 @@ class _Check:
                     reads = self._read_before(ref, placed) if ref in self.doc.fields else []
                 for read in reads:
                     if st.ways.get(read) is not None:  # else already an error
+                        self._needs(st, read, path)
                         self._say(st, read, at, reader, f". {fix}", True)
         st = st.forget(asked)
         ways = dict(st.ways)
@@ -612,7 +654,9 @@ class _Check:
         """The case after a sequence of steps, in order."""
         for i, it in enumerate(items):
             p = join(base, i)
-            if isinstance(it, Task):
+            if isinstance(it, Task) and self.gone is not None and it.id == self.gone[0]:
+                st = replace(st, ways={**st.ways, **self.gone[1]})
+            elif isinstance(it, Task):
                 done = self.task(it, p, st, run)
                 if not it.holds_stage:  # issue 507
                     done = _either([(done, ""), (st, f"step '{it.id}' may still be open")])
@@ -623,6 +667,7 @@ class _Check:
             elif isinstance(it, Decision):
                 st = self.decision(it, p, st, run)
             elif isinstance(it, ForEachBlock):
+                self._needs(st, it.for_each, join(p, "for_each"))
                 done = self.walk(it.steps, join(p, "steps"), st, run)
                 for x, _, _ in stage_items(it.steps, "", Place(())):
                     if isinstance(x, Task):
@@ -634,6 +679,8 @@ class _Check:
                 st = _either([(done, ""), (none, f"'{it.for_each}' has no items")])
             else:
                 st = self._arrive(st, "in", it.id, run)
+                for key in self._inputs(it):
+                    self._needs(st, key, p)
                 if isinstance(it, RuleStep):
                     self.table(it, p, st)
                     st = self.collects(it, st.forget({f"rule:{it.rule}"}))
@@ -710,6 +757,7 @@ class _Check:
         table = self.doc.rules.get(it.rule)
         for i, key in enumerate(table.inputs if table else []):
             if any(len(r.when) > i and r.when[i].op != "any" for r in table.rows if table):
+                self._needs(st, key, join(p, "rule"))
                 self._say(st, key, join(p, "rule"), f"rule table '{it.rule}' reads", "", False)
 
     def jump(self, st: State, to: str, how: str, who: str, why: str, run: _Run) -> None:
@@ -742,6 +790,7 @@ class _Check:
                 self.who(t, st, getattr(t.performer, attr), at, f"{name} is assigned from", fix)
         if t.documents_from is not None:  # issue 557: empty, it asks for none
             at = join(p, "documents_from")
+            self._needs(st, t.documents_from, at)
             self._say(st, t.documents_from, at, f"{name} takes its documents from", "", False)
         if isinstance(t.priority, PriorityRule):
             at = join(p, "priority.when")
@@ -755,7 +804,11 @@ class _Check:
         skipped = self.assume(st, t.skip_if) if t.skip_if is not None else None
         st = self._arrive(self.assume(st, t.skip_if, False), "do", t.id, run)
         self.reads(t, p, st)
-        opened, st = st, self.fill(st, t.form, name).forget({f"outcome:{t.id}"})
+        slas = [t.sla, *(t.approval.sla_of(x) for x in t.approval.chain)] if t.approval else [t.sla]
+        for sla in slas:
+            if sla is not None and isinstance(sla.due, DueField):
+                self._needs(st, sla.due.field, join(p, "sla"))
+        opened, st = st, self.fill(st, t.form, name, p).forget({f"outcome:{t.id}"})
         if t.documents_from in self.types:  # issue 557: those the list names are required
             key, ways = t.documents_from, dict(st.ways)
             for o in self.doc.fields[key].options or []:
@@ -875,7 +928,7 @@ class _Check:
                 why = f"the approval of step '{t.id}' passes its deadline"
                 run.ends.append((self._ended(here, run.stage, "rejected"), why))
             if link.form is not None:  # issue 505: filled in with Approve, not by a deadline's
-                sent = self.fill(here, link.form, f"approval {i + 1} of step '{t.id}'")
+                sent = self.fill(here, link.form, f"approval {i + 1} of step '{t.id}'", p)
                 late = sla is not None and sla.on_breach is not None and sla.on_breach.do
                 why = f"approval {i + 1} of step '{t.id}' passes its deadline"
                 here = _either([(sent, ""), (here, why)]) if late == "approve" else sent
@@ -1167,17 +1220,64 @@ class Placed:
         or approve it -> those steps' names. `done`: the flow's stages behind the case. A step with
         a fallback, one its values skip and a field a later form asks for in time aren't named. A
         rule on today is read as of today, the only day known: the case may get there later."""
+        held, known = self._now(values)
+        lacks = self._counts - held.keys()
+        key = frozenset([("done", k) for k in done] + [("lacks", k) for k in lacks] + list(known))
+        if key not in self._found:  # rows alike to every rule are looked at once
+            self._found[key] = self._look(set(done), lacks, frozenset(known))
+        return self._found[key]
+
+    def _now(self, values: Mapping[str, Any]) -> tuple[dict[str, Any], set[Fact]]:
+        """What a case holds, and what each rule part of the document says of it."""
         held = {k: v for k, v in values.items() if v not in (None, "", [])}
         known = set()
         for f in self._rules:
             with suppress(TypeError, ValueError):  # a value of the wrong type says nothing
                 known.add(replace(f, holds=evaluate(f.cond, held, self._types, today=self._today)))
             known |= {is_empty(k) for k in f.reads if k not in held}
-        lacks = self._counts - held.keys()
-        key = frozenset([("done", k) for k in done] + [("lacks", k) for k in lacks] + list(known))
-        if key not in self._found:  # rows alike to every rule are looked at once
-            self._found[key] = self._look(set(done), lacks, frozenset(known))
-        return self._found[key]
+        return held, known
+
+    def without_step(
+        self, step: str, done: Collection[str], values: Mapping[str, Any]
+    ) -> dict[str, list[str]]:
+        """Issue 775: each field of the step that the case doesn't hold and something after it
+        can't do without (a rule, or who does or approves a step) -> the names of the steps and
+        stages that read it; `""`: the step's own button. As `without_holder` otherwise: `done`
+        are the stages behind the case, and one a later form asks for in time isn't named."""
+        held, known = self._now(values)
+        at = join("flows", self.doc.flows.index(self.flow))
+        ahead = [x for x in self.flow.stages if x.key not in done]
+        names: dict[str, str] = {}  # of the steps and stages to come, by the checker's path
+        subs = [(join("subflows", k), v.stages) for k, v in self.doc.subflows.items()]
+        for base, stages in [(at, ahead), *subs]:
+            for i, x in enumerate(stages):
+                if isinstance(x, Stage):
+                    here = join(base, "stages", i)
+                    names[here] = x.name
+                    names |= {p: t.name for t, p, _ in stage_tasks(x, here)}
+                    steps = stage_items(x.tasks, join(here, "tasks"), Place(()))
+                    names |= {p: t.name for t, p, _ in steps if isinstance(t, AUTOMATIC)}
+        gone = next(
+            t
+            for x in ahead
+            if isinstance(x, Stage)
+            for t, _, _ in stage_tasks(x, "")
+            if t.id == step
+        )
+        c = _Check(self.doc)
+        facts_now = frozenset(known)
+        empty: dict[str, Ways] = {
+            k: {WENT_ON: facts_now} for k in c.writes([gone]) if k not in held
+        }
+        c.reporting, c.flow, c.gone = True, self.flow.key, (step, empty)
+        start = State({k: {} for k in self._types if k not in empty}, facts_now)
+        c.flow_stages(ahead, at, start, self.flow.start_rules)
+        out: dict[str, list[str]] = {}
+        for key, paths in c.needed.items():
+            found = [max((n for n in names if p.startswith(n)), key=len) for p in paths]
+            field = "" if key.startswith("outcome:") else key
+            out[field] = list(dict.fromkeys(names[n] for n in found))
+        return out
 
     def _look(self, done: set[str], lacks: set[str], known: Facts) -> dict[str, list[str]]:
         c = _Check(self.doc)

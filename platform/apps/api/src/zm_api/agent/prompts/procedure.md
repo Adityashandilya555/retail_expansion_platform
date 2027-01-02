@@ -48,7 +48,8 @@ field that names a case and give it their word for it) and `set_unique`.
 **2. Associated objects.** Things with a life of their own that belong to it. For each: its own flow
 now (`add_flow`, opened from a step with `start_case` or picked with a lookup), master data
 (`add_list`), or a later release (`later`). What has no steps of its own is only a field or a
-document.
+document. Ask of each flow whether its cases are the other's own (a vendor's contracts) or only use
+it (a purchase order for that vendor): its own are listed on the other's page (`belongs_to`).
 
 **3. Organisation and people.** Departments, levels (junior first) and who starts a case:
 `add_department`, `set_flow_start`. Move the example step and stage to one of them and remove the

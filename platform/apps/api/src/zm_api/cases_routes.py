@@ -16,6 +16,7 @@ from zm_api import (
     corrections,
     endings,
     field_history,
+    go_on,
     holders,
     hooks,
     overwrite_reviews,
@@ -339,6 +340,13 @@ class AutoStart(_Model):
     """What the case header says: the rule key, or "Every <every>"."""
 
 
+class GoOnOffer(_Model):
+    step: str
+    name: str
+    team: str
+    """Who is late: the department, or the role, that does the step."""
+
+
 class CaseDetail(CaseRow):
     started_from: LinkedCase | None = None
     """The case whose step opened this one (issue 223), with the child's own result."""
@@ -349,6 +357,9 @@ class CaseDetail(CaseRow):
     can_repair: bool = False
     """The user may repair the case: move it to a stage, skip one, reopen it. `POST
     /app/cases/{code}/repair`."""
+    go_on: list[GoOnOffer] = []
+    """The late steps the user can let the case go on without now (issue 775): `POST
+    /app/cases/{code}/go-on`."""
     can_withdraw: bool = False
     """The user may withdraw the open case: `POST /app/cases/{code}/withdraw` (issue 220)."""
     withdraw_reason_required: bool = False
@@ -485,6 +496,7 @@ async def get_case(code: str, ctx: ClientCtx, uid: Viewer) -> CaseDetail:
         started_automatically=(
             None if detail.started_automatically is None else detail.started_automatically.__dict__
         ),
+        go_on=[g.__dict__ for g in detail.go_on],
         can_withdraw=detail.can_withdraw,
         can_set_priority=detail.can_set_priority,
         priority_by_hand=detail.priority_by_hand,
@@ -537,6 +549,15 @@ async def post_repair(
     with a reason that the case's activity shows. 422 with the engine's message when it refuses,
     and nothing is recorded."""
     return await repair.repair(ctx, uid, "client", code, body)
+
+
+@routes.post("/cases/{code}/go-on")
+async def post_go_on(code: str, body: go_on.GoOnIn, ctx: ClientCtx, uid: UserId) -> go_on.GoOnOut:
+    """Let the case go on without a step that is late (issue 775), with a reason its activity
+    shows; the step stays open for its team. 403 unless the step's `go_on_without` names the user,
+    409 when the case doesn't wait for the step, is on hold or has ended, or when a later rule,
+    assignee or approver needs what the step fills."""
+    return await go_on.go_on(ctx, uid, code, body)
 
 
 @routes.post("/cases/{code}/withdraw")

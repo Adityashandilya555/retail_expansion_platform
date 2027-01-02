@@ -227,6 +227,7 @@ export function sampleCase({ tasks = [LEGAL_TASK], ...over }: CaseOver = {}): Ca
     ...first,
     stages: first.stages.map((s) => (s.key === "design" ? { ...s, triggers: DESIGN.map((t, i) => ({ ...t, state: i === 0 ? ("met" as const) : ("open" as const) })) } : s)),
     can_repair: false,
+    go_on: [],
     can_withdraw: false,
     can_set_priority: false,
     priority_by_hand: false,

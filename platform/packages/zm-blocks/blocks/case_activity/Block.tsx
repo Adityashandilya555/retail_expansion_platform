@@ -122,6 +122,8 @@ export function CaseActivity({ ui, page }: BlockProps) {
       if (e.action === "too_late") return `${e.task_name}: more time came too late, it had ended`;
       return `${e.task_name}: due ${day(e.new)}, was ${day(e.old)}${why}`;
     }
+    // issue 775: who let the case go on is the line under it
+    if (e.kind === "went_on") return `Went on without ${e.label} (${e.task_name})${e.reason ? `: ${e.reason}` : ""}`;
     if (e.kind === "broadcast") return `${e.label ?? "A step"} sent to ${stageName(e.stage)}${e.by_name ? ` by ${e.by_name}` : ""}`;
     // issue 247: a finished stage's cleanup, run as the case closes
     if (e.kind === "cleanup_started" || e.kind === "cleanup_done") return `Cleanup of ${stageName(e.stage)} ${e.kind === "cleanup_done" ? "done" : "started"}`;

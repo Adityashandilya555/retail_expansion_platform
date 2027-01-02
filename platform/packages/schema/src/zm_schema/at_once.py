@@ -231,8 +231,9 @@ class _Pairs:
 
 
 def _side(item: Any) -> bool:
-    """A step nothing waits for (issue 507): what comes after it may find it open still."""
-    return isinstance(item, Task) and not item.holds_stage
+    """A step nothing waits for (issue 507), or the case may go on without (issue 775): what comes
+    after it may find it open still."""
+    return isinstance(item, Task) and item.beside
 
 
 def sure(at: str, path: str) -> bool:

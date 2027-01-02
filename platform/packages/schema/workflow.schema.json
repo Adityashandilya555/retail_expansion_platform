@@ -769,6 +769,21 @@
       "title": "Backdrop",
       "type": "object"
     },
+    "BelongsTo": {
+      "additionalProperties": false,
+      "description": "Each case of the flow belongs to one case of another flow (issue 728): a contract to its\nvendor. The owner's page lists them (the `owned_cases` block); it holds nothing up.",
+      "properties": {
+        "field": {
+          "description": "A required lookup on the flow's start form whose source is the owner's flow. Without this a\nlookup only says that the case uses what it picks.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "field"
+      ],
+      "title": "BelongsTo",
+      "type": "object"
+    },
     "BlockRef": {
       "additionalProperties": false,
       "properties": {
@@ -1784,6 +1799,21 @@
             "move_to_case"
           ],
           "type": "string"
+        },
+        "go_on_without": {
+          "default": [],
+          "description": "Who may let a case go on without this step when its team is late (issue 775): a user in the\ndepartment of a level entry at its level or above, or a role entry's holders. Empty: nobody.\nThe step stays open beside the case, and may still be done until the case ends. Only on the\none step of a parallel block's lane; it can't end or move its stage, or the case.",
+          "items": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/LevelPerformer"
+              },
+              {
+                "$ref": "#/$defs/RolePerformer"
+              }
+            ]
+          },
+          "type": "array"
         },
         "undoes": {
           "anyOf": [
@@ -3759,6 +3789,18 @@
           ],
           "default": null,
           "description": "How urgent its cases are (issue 558): lists show it, and a step that sets no `priority` of\nits own takes it. Unset: cases have no priority."
+        },
+        "belongs_to": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BelongsTo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The case of another flow each of its cases belongs to (issue 728). Unset: none."
         }
       },
       "required": [
@@ -8462,6 +8504,21 @@
             "move_to_case"
           ],
           "type": "string"
+        },
+        "go_on_without": {
+          "default": [],
+          "description": "Who may let a case go on without this step when its team is late (issue 775): a user in the\ndepartment of a level entry at its level or above, or a role entry's holders. Empty: nobody.\nThe step stays open beside the case, and may still be done until the case ends. Only on the\none step of a parallel block's lane; it can't end or move its stage, or the case.",
+          "items": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/LevelPerformer"
+              },
+              {
+                "$ref": "#/$defs/RolePerformer"
+              }
+            ]
+          },
+          "type": "array"
         }
       },
       "required": [

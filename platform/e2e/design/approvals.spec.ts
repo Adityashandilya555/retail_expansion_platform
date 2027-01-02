@@ -33,7 +33,7 @@ const ME = {
 const stage = (key: string, name: string, state: string) => ({ key, name, department: key, state, started_at: state === "queued" ? null : AT, ended_at: state === "done" ? AT : null, paused_seconds: 0 });
 const CASE = {
   id: "c1", code: CODE, title: "Indiranagar", flow: "launch", status: "open", created_at: AT, priority: null, fields: {}, hidden_fields: [], stages: [stage("legal", "Legal", "done"), stage("fitout", "Fit-out", "queued")],
-  can_repair: false, can_withdraw: false, can_set_priority: false, priority_by_hand: false, withdraw_reason_required: false, can_close: false, can_archive: false, can_restore: false, junked: false,
+  can_repair: false, go_on: [], can_withdraw: false, can_set_priority: false, priority_by_hand: false, withdraw_reason_required: false, can_close: false, can_archive: false, can_restore: false, junked: false,
   can_hold: false, on_hold: false, archived: null, start_rules: false, receivable: [], sections: [], tasks: [], open_steps: [], history: [], events: [], starting: [], started_from: null, linked: [], business_statuses: {},
 };
 const request = (n: number, over: object = {}) => ({

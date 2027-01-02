@@ -813,6 +813,20 @@ async def owed(
     return await _fill_first(ctx, case, release.workflow, hit, hidden) if hit else None
 
 
+async def owed_beside(
+    ctx: ClientContext,
+    case: tasks.Case,
+    workflow: Mapping[str, Any],
+    step: str,
+    hidden: Collection[str],
+) -> str | None:
+    """As `owed`, of every step but `step`, which the case is to go on without (issue 775)."""
+    async with ctx.db.connect() as conn:
+        rows = await _rows(conn, f"d.case_id = :c and {ASKS}", {"c": case.id})
+    hit = [(r, f) for r in rows for f in r.fields if r.step != step]
+    return await _fill_first(ctx, case, workflow, hit, hidden) if hit else None
+
+
 def fields_of(workflow: Mapping[str, Any], step: str) -> set[str]:
     """The fields of the step's form. A detail several steps ask for is kept under the first of them
     (`wanted`), so whose it is too is told by the field."""

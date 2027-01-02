@@ -1305,6 +1305,17 @@ class Task(_Model):
     """What happens to a side step still open when its stage ends: it may still be done until the
     case ends (`stay_open`), it is closed (`close`), or the case waits for it before it completes
     (`move_to_case`)."""
+    go_on_without: list[PolicyPerformer] = []
+    """Who may let a case go on without this step when its team is late (issue 775): a user in the
+    department of a level entry at its level or above, or a role entry's holders. Empty: nobody.
+    The step stays open beside the case, and may still be done until the case ends. Only on the
+    one step of a parallel block's lane; it can't end or move its stage, or the case."""
+
+    @property
+    def beside(self) -> bool:
+        """It runs in the case's main process, and may be open once its stage is over: a side
+        step (issue 507), or one the case may go on without (issue 775)."""
+        return not self.holds_stage or bool(self.go_on_without)
 
 
 class Parallel(_Model):
@@ -2116,6 +2127,15 @@ class UniqueRule(_Model):
     """Other flows whose cases share the rule: they are checked too, by the same fields."""
 
 
+class BelongsTo(_Model):
+    """Each case of the flow belongs to one case of another flow (issue 728): a contract to its
+    vendor. The owner's page lists them (the `owned_cases` block); it holds nothing up."""
+
+    field: str
+    """A required lookup on the flow's start form whose source is the owner's flow. Without this a
+    lookup only says that the case uses what it picks."""
+
+
 class Flow(_Model):
     key: Id
     name: Text
@@ -2184,6 +2204,8 @@ class Flow(_Model):
     priority: CasePriority | None = None
     """How urgent its cases are (issue 558): lists show it, and a step that sets no `priority` of
     its own takes it. Unset: cases have no priority."""
+    belongs_to: BelongsTo | None = None
+    """The case of another flow each of its cases belongs to (issue 728). Unset: none."""
 
 
 # ── fields and forms ────────────────────────────────────────────────────────

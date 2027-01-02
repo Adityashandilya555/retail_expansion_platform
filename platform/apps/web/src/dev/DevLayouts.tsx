@@ -58,14 +58,26 @@ const SHORT: Record<string, { short: string; icon: string }> = {
   legal: { short: "LEGAL", icon: "scale" },
   design: { short: "DESIGN", icon: "palette" },
 };
-const ui = { ...sampleUi, flows: sampleUi.flows.map((f) => ({ ...f, stages: f.stages.map((s) => ({ ...s, ...SHORT[s.key] })) })) };
+const flows = sampleUi.flows.map((f) => ({ ...f, stages: f.stages.map((s) => ({ ...s, ...SHORT[s.key] })) }));
+// the site's own contracts, for owned_cases
+const ui = { ...sampleUi, flows: [...flows, ...flows.map((f) => ({ ...f, key: "contract", case_label: "Contract", case_label_plural: "Contracts" }))] };
+const OWNED = [
+  {
+    flow: "contract",
+    truncated: false,
+    cases: [
+      { code: "CN-0002", title: "Fit-out works", status: "open", stages: ["Legal", "Finance"] },
+      { code: "CN-0001", title: "Security", status: "completed", stages: [] },
+    ],
+  },
+];
 const site: UiPage = {
   key: "site",
   layout: "case",
   flow: "store_launch",
   regions: {
     header: [{ block: "case_header", props: { title_field: "site_name", fields: ["city"] } }],
-    overview: [{ block: "case_fields", props: {} }, { block: "flow_map", props: {} }],
+    overview: [{ block: "case_fields", props: {} }, { block: "owned_cases", props: { flow: "contract" } }, { block: "flow_map", props: {} }],
     tasks: [{ block: "case_tasks", props: {} }],
     activity: [{ block: "case_activity", props: {} }],
     documents: [{ block: "document_checklist", props: {} }],
@@ -109,6 +121,7 @@ function demoApi() {
     "GET /app/activity": () => FEED,
     "GET /app/tasks": () => (mx1.tasks.length > 0 ? [sampleTask.task] : []),
     "GET /app/cases/MX-0001": () => mx1,
+    "GET /app/cases/MX-0001/owned": () => OWNED,
     // the signed LOI, for document_checklist (the DD report is still missing); a file slot asks
     // for its own field's versions only
     "GET /app/cases/MX-0001/files": (r: Request) => {

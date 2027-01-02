@@ -970,7 +970,7 @@ async def viewer(
     user_id: UUID,
     levels: Mapping[str, int],
     inbox: Iterable[tasks.TaskItem],
-    only: tasks.Case | None = None,
+    only: Collection[tasks.Case] | None = None,
     limit: int | None = None,
     flow: str | None = None,
     archived: bool | None = False,
@@ -981,7 +981,7 @@ async def viewer(
     a list that shows the newest `limit` cases, only that many of the reached ones are looked up
     (the newest of them, which is all the list can show); `flow` narrows them first, and so does
     `archived`: without the archived cases (issue 555), only those, or None for both (a KPI's); the
-    one case asked about is found either way."""
+    cases asked about are found either way."""
     if only is not None:
         archived = None
     async with ctx.db.connect() as conn:
@@ -995,7 +995,7 @@ async def viewer(
 async def _reached(
     ctx: ClientContext,
     departments: frozenset[str],
-    only: tasks.Case | None,
+    only: Collection[tasks.Case] | None,
     limit: int | None = None,
     flow: str | None = None,
     archived: bool | None = False,
@@ -1018,7 +1018,8 @@ async def _reached(
     if only is not None:
         async with ctx.db.connect() as conn:
             found = await conn.execute(
-                text(f"select {_COLUMNS} from app.cases where id = :only"), {"only": only.id}
+                text(f"select {_COLUMNS} from app.cases where id = any(:only)"),
+                {"only": [c.id for c in only]},
             )
             rows = list(found.mappings())
     else:
@@ -1416,13 +1417,23 @@ async def visible(
     ctx: ClientContext, user_id: UUID, case: tasks.Case, levels: Mapping[str, int]
 ) -> bool:
     """Whether one case is in the user's scope (#56), for routes that name it without reading it
-    whole (its files, a task). Only a restricted scope costs anything: `all` is told from the
-    user and the release alone, with no submissions or task queries."""
+    whole (its files, a task)."""
+    return case.code in await openable(ctx, user_id, [case], levels)
+
+
+async def openable(
+    ctx: ClientContext, user_id: UUID, found: Collection[tasks.Case], levels: Mapping[str, int]
+) -> set[str]:
+    """The codes of those of `found` in the user's scope (#56), asked about together: what it costs
+    follows these cases, not the client's. Only a restricted scope costs anything: `all` is told
+    from the user and the release alone, with no submissions or task queries."""
     async with ctx.db.connect() as conn:
         if (await scope.user_scope(conn, user_id, levels))[0] == "all":
-            return True
-    mine = await tasks.list_tasks(ctx, user_id, "mine", case=case.code, archived=True)
-    return (await viewer(ctx, user_id, levels, mine, case)).admits(case.code)
+            return {c.code for c in found}
+    one = next(iter(found)).code if len(found) == 1 else None
+    mine = await tasks.list_tasks(ctx, user_id, "mine", case=one, archived=True)
+    who = await viewer(ctx, user_id, levels, mine, found)
+    return {c.code for c in found if who.admits(c.code)}
 
 
 async def case_files(
@@ -1528,6 +1539,7 @@ EventKind = Literal[
     "help_answered",
     "priority",
     "more_time",
+    "went_on",
 ]
 
 
@@ -1595,6 +1607,8 @@ class Event:
     # of a step's own trigger (issue 548) name that step, with nobody in `by`
     # issue 720: `more_time`: `action` is `asked`, `given`, `refused` or `too_late`, the due dates
     # before and after in `old` and `new`, the reason in `reason`
+    # issue 775: `went_on`, the case went on without the step while it stayed open: who let it in
+    # `by`, why in `reason`
     # #367: `settled`, the owner's choice for a case moved with changed decisions: `action` keep or
     # reopen, `label` the release it moved to, `stage` the one reopened, `reason` how that went;
     # `ask` (issue 844): the approvals it passed without are asked for
@@ -1978,6 +1992,8 @@ class CaseDetail:
     started_from: LinkedCase | None = None
     linked: list[LinkedCase] = field(default_factory=list)
     started_automatically: AutoStart | None = None
+    go_on: list[Any] = field(default_factory=list)
+    """The steps the user can let the case go on without now (issue 775): `go_on.Offer`."""
     can_withdraw: bool = False
     """The user may withdraw the open case (issue 220): `case_controls.may`."""
     withdraw_reason_required: bool = False
@@ -2292,6 +2308,7 @@ async def get_case(
         case_priority,
         corrections,
         endings,
+        go_on,
         missing_details,
         repair,
         uniques,
@@ -2316,7 +2333,7 @@ async def get_case(
             raise NotFound(f"More than one case has that code: {names}")
     if case is None:
         raise NotFound("No such case")
-    if not (await viewer(ctx, user_id, me.levels, mine, case)).admits(case.code):
+    if not (await viewer(ctx, user_id, me.levels, mine, [case])).admits(case.code):
         raise NotFound("No such case")
     if case.archived_at is not None:  # they make it theirs, and aren't to be done
         mine = []
@@ -2401,6 +2418,7 @@ async def get_case(
         ).one()
         still = (await pauses.of_cases(conn, [case.id])).get(case.id, [])
         longer = await _more_time(conn, case.id)
+        went = await go_on.events(conn, case.id)
         targets = await Targets.read(conn, active.workflow if active is not None else {})
         latest = await uniques._current(conn, case.id)
         rated = {case.release_version: release.workflow}
@@ -2549,7 +2567,7 @@ async def get_case(
     marks = sorted({*marks, *triggers.marks(workflow, stored)})
     variables = _by_instance(
         await ctx.operaton.history_variables(
-            [case.process_instance_id], ["case_status", ON_HOLD, *marks]
+            [case.process_instance_id], ["case_status", ON_HOLD, *marks, *go_on.flags(stored)]
         )
     ).get(case.process_instance_id, {})
     activities = [a for i in ids for a in await ctx.operaton.history_activities(i)]
@@ -2729,6 +2747,18 @@ async def get_case(
     return CaseDetail(
         row=row,
         can_repair=live and repair.may_repair(workflow, case.flow, me.levels, me.roles),
+        go_on=go_on.offered(
+            workflow,
+            case,
+            [s.key for s in steps],
+            {s.key for s in row.stages if s.state == "open"},
+            variables,
+            {w.gate for w in went},
+            me.levels,
+            me.roles,
+        )
+        if live and row.status == "open" and not row.on_hold
+        else [],
         started_from=started_from,
         linked=linked,
         started_automatically=auto,
@@ -2829,6 +2859,20 @@ async def get_case(
             + trigger_rejection(workflow, case.flow, variables, activities)
             + await step_rejection(ctx, workflow, flow_def, variables, activities)
             + more_time_events(longer, workflow, flow_def, blind, told)
+            + [
+                Event(
+                    "went_on",
+                    w.at,
+                    stage=w.stage,
+                    task=w.task_key,
+                    task_name=task_name(workflow, w.task_key),
+                    by=w.actor,
+                    by_name=w.by_name,
+                    label=go_on.team_of(workflow, case.flow, w.task_key),
+                    reason=w.reason,
+                )
+                for w in went
+            ]
             + [hand_over_event(workflow, flow_def, m, hidden, told) for m in moves]
             + [
                 Event(

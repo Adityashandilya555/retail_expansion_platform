@@ -420,6 +420,12 @@ Engine history size (S3-60, #259): in its own thread (so it never holds up the r
 
 `GET /app/ui` stages carry `after`, and flows carry `document_fields`.
 
+## Cases that belong to a case (#728)
+A flow's `belongs_to: {field}` names the required lookup on its start form that picks the case its cases belong to (a contract's vendor); a lookup alone only uses the other case. The vendor's page lists its contracts with the `owned_cases` block (region `overview`, prop `flow`), which `add_object_views` places.
+- `GET /app/cases/{code}/owned` answers every such list of the page at once: for each flow the newest 500 cases the viewer may open, with code, title, stages and status; `truncated` says there are more. 404 for an owner they may not open. Never how many are hidden.
+- The latest pick in `app.case_values` is the only link, so a correction moves the case and cases started before the rule count (the live release's rule is read). Cases imported from a sheet hold no pick until their field is corrected. Archived and junked cases aren't listed.
+- It reads the client's database alone, the engine's tables included, over the partial index `case_values_pick` (vault migration `0087`): a query must repeat the index's `like 'flow:%'` or it reads every value.
+
 ## Files (#51)
 A `document` field is a slot with its own rule (`x-zm-document`: `accept` extensions, `max_mb` ≤ 100, `keep_versions`). Files go straight from the browser into the client's private bucket `files`; `app.files` (vault migration `0012`) keeps each object's key, size and sha256, never a URL.
 

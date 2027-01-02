@@ -76,6 +76,7 @@ from zm_compiler.compile import (
     step_go_flag,
     subflow_process_key,
     unruled_node,
+    went_on_flag,
 )
 from zm_schema import flat_stages
 from zm_schema.approvals import END, needed_by
@@ -156,7 +157,16 @@ def may_repair(
     flow: some entry of its `repair_by` is met (a level entry: same department, level at least the
     entry's, as `reassign.may_reassign`; a role entry: they hold the role). Unset, nobody: only
     platform owners, through the console (#511: no department name is special)."""
-    entries = (tasks._flow(workflow, flow_key) or {}).get("repair_by") or []
+    return admits(
+        (tasks._flow(workflow, flow_key) or {}).get("repair_by") or [], memberships, roles
+    )
+
+
+def admits(
+    entries: Iterable[Mapping[str, Any]], memberships: Mapping[str, int], roles: Iterable[str]
+) -> bool:
+    """Whether some entry of a policy names them: a department's level or one above it, or a role
+    they hold."""
     held = set(roles)
     return any(
         e["role"] in held if "role" in e else memberships.get(e["department"], 0) >= e["level"]
@@ -469,9 +479,16 @@ def _again(
 
 
 def _side_steps(stage: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """The steps the stage doesn't wait for (issue 507): they run in the case's main process."""
+    """The steps the stage doesn't wait for (issue 507), or the case may go on without (issue 775):
+    they run in the case's main process."""
     steps = tasks_in(tasks.stage_steps(stage)) if "tasks" in stage else []
-    return [t for t in steps if t.get("holds_stage") is False]
+    return [t for t in steps if t.get("holds_stage") is False or t.get("go_on_without")]
+
+
+def _closes(step: Mapping[str, Any]) -> bool:
+    """Whether a side step goes as its stage is cut short. One the case may go on without does
+    (issue 775), also once it did: it opens again with the stage."""
+    return step.get("at_stage_end") == "close" or bool(step.get("go_on_without"))
 
 
 def _with_sides(
@@ -481,11 +498,7 @@ def _with_sides(
     runs a stage's end listener, but the event it raises for them isn't seen."""
     keys = {k for _, k in cut}
     closing = {
-        side_node(t["id"])
-        for s in stages
-        if s["key"] in keys
-        for t in _side_steps(s)
-        if t.get("at_stage_end") == "close"
+        side_node(t["id"]) for s in stages if s["key"] in keys for t in _side_steps(s) if _closes(t)
     }
     return [
         _cancel(str(a["id"]), set())
@@ -501,7 +514,7 @@ def _by_stage(workflow: Mapping[str, Any], open_tasks: list[Json]) -> dict[str, 
     for t in open_tasks:
         found = tasks.stage_of(workflow, t["taskDefinitionKey"]) or {}
         own = t["taskDefinitionKey"].split("__appr_", 1)[0]
-        if any(s["id"] == own and s.get("at_stage_end") != "close" for s in _side_steps(found)):
+        if any(s["id"] == own and not _closes(s) for s in _side_steps(found)):
             continue
         out.setdefault(found.get("via") or found.get("key") or "", []).append(t)
     return out
@@ -715,9 +728,12 @@ async def _plan_step(
             "No such step", errors=[FieldError(path="/step", message="Not a step of this stage")]
         )
     if side := next((t for t in _side_steps(found) if t["id"] == step), None):
+        name = side["name"]
+        late = f"The case may go on without {name}"  # issue 775
+        why = late if side.get("go_on_without") else f"{name} doesn't hold its stage"
         raise Conflict(
-            f"{side['name']} doesn't hold its stage, so it can't be reopened on its own: move the"
-            " case back to its stage, and it opens again"
+            f"{why}, so it can't be reopened on its own: move the case back to its stage, and it"
+            " opens again"
         )
     if await cases.status_of(ctx, case) != "open":
         raise Conflict("Only an open case can have a step reopened")
@@ -943,10 +959,16 @@ async def _plan_reopen(
         if t.get("at_stage_end") != "close"
     ]
     if sides:
-        flags = [side_flag(t["id"]) for t in sides]
+        flags = [f(t["id"]) for t in sides for f in (side_flag, went_on_flag)]
         ran = await ctx.operaton.history_variables([case.process_instance_id], flags)
-        left = {v["name"] for v in ran if v["value"] == case.process_instance_id}
-        sides = [t for t in sides if side_flag(t["id"]) in left]
+        held = {v["name"]: v["value"] for v in ran}
+        sides = [
+            t
+            for t in sides
+            if held.get(side_flag(t["id"])) == case.process_instance_id
+            # issue 775: its stage waited for it still, and is behind the case now
+            and (held.get(went_on_flag(t["id"])) or not t.get("go_on_without"))
+        ]
     return Plan(
         "reopen",
         stage,

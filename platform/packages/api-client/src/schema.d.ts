@@ -1468,6 +1468,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/app/cases/{code}/go-on": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Go On
+         * @description Let the case go on without a step that is late (issue 775), with a reason its activity
+         *     shows; the step stays open for its team. 403 unless the step's `go_on_without` names the user,
+         *     409 when the case doesn't wait for the step, is on hold or has ended, or when a later rule,
+         *     assignee or approver needs what the step fills.
+         */
+        post: operations["post_go_on_app_cases__code__go_on_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/app/cases/{code}/history": {
         parameters: {
             query?: never;
@@ -1635,6 +1658,27 @@ export interface paths {
          *     409 when the value changed since they looked.
          */
         post: operations["accept_overwrite_app_cases__code__overwrites__review__accept_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/cases/{code}/owned": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Owned
+         * @description The cases that belong to this one (issue 728), a list for each flow whose cases can, each
+         *     the newest 500. Under a preview token: a few mock cases of each flow.
+         */
+        get: operations["get_owned_app_cases__code__owned_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -6020,6 +6064,13 @@ export interface components {
             /** Flow */
             flow: string;
             /**
+             * Go On
+             * @description The late steps the user can let the case go on without now (issue 775): `POST
+             *     /app/cases/{code}/go-on`.
+             * @default []
+             */
+            go_on: components["schemas"]["GoOnOffer"][];
+            /**
              * Hidden
              * @description The fields those pages name that the user may not see on this case, whether or not it has a
              *     value: show them as hidden, and never search, sort or filter by them.
@@ -7727,7 +7778,7 @@ export interface components {
              *     `deadline_notice` (issue 516): a deadline told `to_name` that `task_name` is still open.
              * @enum {string}
              */
-            kind: "created" | "stage_started" | "stage_done" | "stage_closed" | "cleanup_started" | "cleanup_done" | "submitted" | "reassigned" | "repaired" | "corrected" | "sla_breach" | "deadline_notice" | "rejected" | "withdrawn" | "closed" | "flow_changed" | "archived" | "restored" | "junked" | "unjunked" | "held" | "resumed" | "escalated" | "broadcast" | "settled" | "details" | "help_asked" | "help_answered" | "priority" | "more_time";
+            kind: "created" | "stage_started" | "stage_done" | "stage_closed" | "cleanup_started" | "cleanup_done" | "submitted" | "reassigned" | "repaired" | "corrected" | "sla_breach" | "deadline_notice" | "rejected" | "withdrawn" | "closed" | "flow_changed" | "archived" | "restored" | "junked" | "unjunked" | "held" | "resumed" | "escalated" | "broadcast" | "settled" | "details" | "help_asked" | "help_answered" | "priority" | "more_time" | "went_on";
             /** Label */
             label?: string | null;
             new?: components["schemas"]["JsonValue"] | null;
@@ -8124,6 +8175,32 @@ export interface components {
              * Format: uuid
              */
             user_id: string;
+        };
+        /** GoOnIn */
+        GoOnIn: {
+            /** Reason */
+            reason: string;
+            /** Step */
+            step: string;
+        };
+        /** GoOnOffer */
+        GoOnOffer: {
+            /** Name */
+            name: string;
+            /** Step */
+            step: string;
+            /**
+             * Team
+             * @description Who is late: the department, or the role, that does the step.
+             */
+            team: string;
+        };
+        /** GoOnOut */
+        GoOnOut: {
+            /** Code */
+            code: string;
+            /** Step */
+            step: string;
         };
         /**
          * GroupOut
@@ -10165,6 +10242,38 @@ export interface components {
             then_name: string;
             /** Times */
             times: number;
+        };
+        /** OwnedCase */
+        OwnedCase: {
+            /** Code */
+            code: string;
+            /**
+             * Stages
+             * @description The names of the stages it is in; of a case a stage closed or rejected, that stage.
+             */
+            stages: string[];
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "open" | "closing" | "completed" | "rejected" | "closed" | "withdrawn";
+            /** Title */
+            title: string;
+        };
+        /** OwnedCases */
+        OwnedCases: {
+            /**
+             * Cases
+             * @description Newest first, only those the viewer may open.
+             */
+            cases: components["schemas"]["OwnedCase"][];
+            /** Flow */
+            flow: string;
+            /**
+             * Truncated
+             * @description More than these belong to it: the newest are listed.
+             */
+            truncated: boolean;
         };
         /** OwnerLoginIn */
         OwnerLoginIn: {
@@ -15956,6 +16065,41 @@ export interface operations {
             };
         };
     };
+    post_go_on_app_cases__code__go_on_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                code: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GoOnIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GoOnOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     get_history_app_cases__code__history_get: {
         parameters: {
             query?: {
@@ -16248,6 +16392,37 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_owned_app_cases__code__owned_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                code: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OwnedCases"][];
+                };
             };
             /** @description Problem details (RFC 9457) */
             default: {

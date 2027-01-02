@@ -1032,6 +1032,28 @@ def test_whoever_lost_a_step_or_was_asked_or_answered_hears_by_default(
     ]
 
 
+def test_who_has_the_step_hears_that_the_case_went_on_without_it() -> None:
+    """Issue 775: in the app and by email, with why."""
+    db, engine = Db(), Engine()
+    engine.open["t1"] = {"id": "t1", "assignee": EXEC}
+    seed(db, "went_on", task_id="t1", task_key="check", actor=BEN, payload={"reason": "Too slow"})
+    cycle(db, engine)
+    title = "T-001 went on without Check, which you can still do: Too slow"
+    assert told(db) == [(EXEC, "in_app", title), (EXEC, "email", title)]
+
+
+def test_everyone_an_approval_of_several_is_asked_of_hears_it() -> None:
+    """Issue 775: a task for each of them."""
+    db, engine = Db(), Engine()
+    engine.open |= {"t1": {"id": "t1", "assignee": EXEC}, "t2": {"id": "t2", "assignee": CFO}}
+    why = {"reason": "Too slow", "tasks": ["t1", "t2"]}
+    seed(db, "went_on", task_id="t1", task_key="check", actor=BEN, payload=why)
+    cycle(db, engine)
+    assert {(who, how) for who, how, _ in told(db)} == {
+        (who, how) for who in (EXEC, CFO) for how in ("in_app", "email")
+    }
+
+
 def test_nobody_hears_of_their_own_act_or_of_a_step_nobody_held() -> None:
     db = Db()
     engine = Engine()

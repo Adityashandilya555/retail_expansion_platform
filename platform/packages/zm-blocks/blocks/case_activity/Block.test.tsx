@@ -263,6 +263,14 @@ test("issue 500: a question to a colleague says who was asked and whose was answ
   expect(lines[1]?.textContent).toContain("Bina · ");
 });
 
+test("issue 775: the case went on without a team: which, why, and by whom", async () => {
+  const events = [{ kind: "went_on" as const, at: "2026-10-19T09:00:00Z", stage: "nso", task: "cost", task_name: "Costing", label: "Finance", by: "u-a", by_name: "Asha", reason: "Opening on Monday" }];
+  drawPage(activityPage, { path: PATH, routes: { "GET /app/cases/MX-0001": () => sampleCase({ events }) } });
+  const lines = await items();
+  expect(titles(lines)).toEqual(["Went on without Finance (Costing): Opening on Monday"]);
+  expect(lines[0]?.textContent).toContain("Asha · ");
+});
+
 test("issue 463: an automatic escalation says to whom, unless the viewer may not know", async () => {
   const late = { kind: "escalated" as const, at: "2026-10-19T21:30:00Z", stage: "legal", task: "legal_dd_checklist", task_name: "Fill DD checklist" };
   const events = [{ ...late, to_name: "Legal · L2" }, { ...late, to_name: "Legal · L3", action: "handover" as const }, late];

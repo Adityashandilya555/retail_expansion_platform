@@ -50,7 +50,7 @@ def lock_free(monkeypatch: pytest.MonkeyPatch) -> None:
 # or a write that has to outlive what runs within it. By the function that holds the connection:
 # which functions may take another meanwhile (None: whatever it runs), and why.
 _CASE_START = {
-    "cases.visible",
+    "cases.openable",
     "imports.start_imported",
     "limits.at_start",
     "tasks._next_seq",

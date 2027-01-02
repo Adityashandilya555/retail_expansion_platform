@@ -145,6 +145,8 @@ from zm_schema.models import (
     after_keys,
     after_words,
 )
+from zm_schema.owned import BLOCK as OWNED_BLOCK
+from zm_schema.owned import owned_flows
 from zm_schema.semantics import reserved_names
 from zm_schema.session import object_unsettled, session
 from zm_schema.versioning import dated_slas, upgrade
@@ -1012,6 +1014,15 @@ class HoldsStage(_Edit):
     stays open and the case completes only once it is done."""
 
 
+class GoOnWithout(_Edit):
+    flow: str
+    task: str
+    """The only step of a lane of `add_parallel`, in one of the flow's own stages."""
+    who: list[LevelPerformer | RolePerformer]
+    """Who may let a case go on without it: a level (and those above it) or a role, replacing any
+    it has; empty: nobody, every lane is waited for."""
+
+
 class Statuses(_Edit):
     flow: str
     statuses: list[StatusDef]
@@ -1175,6 +1186,11 @@ class FlowChanges(_Edit):
     ("CA code"): it shows beside the case code once filled, and events and links find the case by
     it. It needs a `set_unique` rule on that field alone that refuses clashes. Null keeps it, "" is
     none."""
+    belongs_to: str | None = None
+    """The required lookup on its start form that picks the case this flow's cases belong to, e.g.
+    a contract's `vendor`. That case's page can then list them: call add_object_views on its flow
+    next. Only for what is the other's own, not for what merely uses it. Null keeps it, "" is none,
+    which also takes the list off the other's pages."""
 
 
 class FlowStart(_Edit):
@@ -2339,7 +2355,7 @@ def _flow_uses(doc: Doc, flow: str) -> list[str]:
         for r in f.get("unique") or []
         if flow in (r.get("across") or [])
     ]
-    return out
+    return out + [f"belongs_to of {o.flow}" for o in owned_flows(doc, flow)]
 
 
 def _field_uses(doc: Doc, field: str) -> list[str]:
@@ -2360,6 +2376,11 @@ def _field_uses(doc: Doc, field: str) -> list[str]:
         for f in doc["flows"]
         for r in f.get("unique") or []
         if field in r["fields"]
+    ]
+    out += [
+        f"belongs_to of {f['key']}"
+        for f in doc["flows"]
+        if (f.get("belongs_to") or {}).get("field") == field
     ]
     out += [
         f"field {k} (who it may pick)"
@@ -3096,7 +3117,23 @@ def update_flow(doc: Doc, a: FlowChanges) -> Patch:
     elif "case_label_plural" in flow:
         patch.append({"op": "remove", "path": f"{at}/case_label_plural"})
     patch.append({"op": "add", "path": f"{at}/icon", "value": a.icon})
+    if a.belongs_to is not None:
+        patch += _member(at, flow, "belongs_to", {"field": a.belongs_to} if a.belongs_to else None)
+        source = (doc["fields"].get(a.belongs_to) or {}).get("source") or {}
+        patch += _owned_going(doc, a.flow, source.get("flow"))
     return patch
+
+
+def _owned_going(doc: Doc, flow: str, owner: str | None = None) -> Patch:
+    """Takes the list of `flow`'s cases off every page it doesn't belong on: all but `owner`'s."""
+    return [
+        {"op": "remove", "path": _ptr("apps", "pages", p, "regions", region, n)}
+        for p, page in enumerate(doc.get("apps", {}).get("pages", []))
+        if page.get("flow") != owner
+        for region, blocks in (page.get("regions") or {}).items()
+        for n, b in reversed(list(enumerate(blocks)))
+        if b["block"] == OWNED_BLOCK and (b.get("props") or {}).get("flow") == flow
+    ]
 
 
 def _value(one: Doc) -> Doc:
@@ -3208,7 +3245,8 @@ def _kpis_going(doc: Doc, flow: str) -> list[tuple[int, Doc]]:
 
 def remove_flow(doc: Doc, a: FlowRef) -> Patch:
     """The flow, every page bound to it (case or standard; no `remove_page` could clear one left
-    behind) and their menu items; each list's removes run last index first so the pointers hold."""
+    behind), their menu items and the list of its cases on the page of the case they belong to; each
+    list's removes run last index first so the pointers hold."""
     i = _flow(doc, a.flow)
     apps = doc.get("apps", {})
     pages = [(n, p["key"]) for n, p in enumerate(apps.get("pages", [])) if p.get("flow") == a.flow]
@@ -3217,6 +3255,7 @@ def remove_flow(doc: Doc, a: FlowRef) -> Patch:
     kpis = _kpis_going(doc, a.flow)
     return [
         *({"op": "remove", "path": _ptr("kpis", n)} for n, _ in reversed(kpis)),
+        *_owned_going(doc, a.flow),
         *({"op": "remove", "path": _ptr("apps", "nav", n)} for n in reversed(nav)),
         *({"op": "remove", "path": _ptr("apps", "pages", n)} for n, _ in reversed(pages)),
         {"op": "remove", "path": _ptr("flows", i)},
@@ -3492,6 +3531,11 @@ def set_holds_stage(doc: Doc, a: HoldsStage) -> Patch:
         elif k in task:
             out.append({"op": "remove", "path": f"{at}/{k}"})
     return out
+
+
+def set_go_on_without(doc: Doc, a: GoOnWithout) -> Patch:
+    at, task = _task_of(doc, a.flow, a.task)
+    return _set(at, task, {"go_on_without": [w.model_dump(exclude_defaults=True) for w in a.who]})
 
 
 def _subflow(doc: Doc, key: str) -> str:
@@ -4993,8 +5037,9 @@ def object_views(doc: Doc, flow_key: str) -> Patch:
     """What `flow_key` lacks of its list page (a case_table of all its cases), the nav item to it
     and its case page. Its first case page (the one the app opens) is repaired: filled when it
     has no block, else given a case_header above its blocks and the steps, comments and
-    corrections it has no place for (issue 539). Other pages it has are kept as they are. Props as
-    matrix-retail's Sites and Site pages."""
+    corrections it has no place for (issue 539), and the list of each flow whose cases belong to it
+    (issue 728). Other pages it has are kept as they are. Props as matrix-retail's Sites and Site
+    pages."""
     fi = _flow(doc, flow_key)
     flow = doc["flows"][fi]
     apps = doc.get("apps", {})
@@ -5032,9 +5077,10 @@ def object_views(doc: Doc, flow_key: str) -> Patch:
     header: Doc = {"fields": others[:2]}
     if title is not None:
         header = {"title_field": title, **header}
+    owned = [{"block": OWNED_BLOCK, "props": {"flow": o.flow}} for o in owned_flows(doc, flow_key)]
     regions: Doc = {
         "header": [{"block": "case_header", "props": header}],
-        "overview": [{"block": "case_fields"}],
+        "overview": [{"block": "case_fields"}, *owned],
         "tasks": [{"block": "case_tasks"}],
         # every comment, step comments included, after the step is submitted too; a mention's
         # notice opens it (issue 470)
@@ -5059,13 +5105,18 @@ def object_views(doc: Doc, flow_key: str) -> Patch:
         if not _has_case_header(pages[at]):
             top = [*regions["header"], *(placed.get("header") or [])]
             patch.append({"op": "add", "path": f"{on}/header", "value": top})
-        has = {b["block"] for blocks in placed.values() for b in blocks}
-        wanted = {"tasks": "case_tasks", "activity": "case_comments"}
-        if flow.get("correct_by"):
-            wanted["overview"] = "case_fields"
-        for region, block in wanted.items():
-            if block not in has:
-                value = [*(placed.get(region) or []), {"block": block}]
+        there = [b for blocks in placed.values() for b in blocks]
+        has = {b["block"] for b in there}
+        wanted: dict[str, list[Doc]] = {
+            "tasks": [{"block": "case_tasks"}],
+            "activity": [{"block": "case_comments"}],
+            "overview": [{"block": "case_fields"}] if flow.get("correct_by") else [],
+        }
+        lacking = {k: [b for b in v if b["block"] not in has] for k, v in wanted.items()}
+        lacking["overview"] += [b for b in owned if b not in there]
+        for region, blocks in lacking.items():
+            if blocks:
+                value = [*(placed.get(region) or []), *blocks]
                 patch.append({"op": "add", "path": f"{on}/{region}", "value": value})
     return patch
 
@@ -5191,6 +5242,7 @@ def overview(doc: Doc) -> Doc:
                 "icon": flow_icon(f),
                 "case_code": f["case_code"]["pattern"],
                 **({"business_code": of} if (of := f["case_code"].get("field")) else {}),
+                **({"belongs_to": of["field"]} if (of := f.get("belongs_to")) else {}),
                 "starters": [
                     f"{p['department']} L{p['level']}{'+' if p.get('or_above') else ''}"
                     if "department" in p
@@ -5258,6 +5310,7 @@ def brief(t: Doc) -> Doc:
         "route" if t.get("route") else "",
         "sla" if t.get("sla") or any(x.get("sla") for x in _approval_holders(t)) else "",
         "" if t.get("holds_stage", True) else f"side:{t.get('at_stage_end', 'stay_open')}",
+        "may_go_on_without" if t.get("go_on_without") else "",
     ]
     waits = {k: t[k] for k in ("after", "if_not_met") if t.get(k)}  # issue 548
     flags = ",".join(p for p in parts if p)
@@ -6632,8 +6685,9 @@ TOOLS: dict[str, Tool] = {
         " Closed tabs; cards up to 8 stages), the menu item to it and the case page. It also"
         " repairs the case page the app opens: one with no block is filled (header, fields,"
         " tasks, comments), one without a case_header gets it above its blocks, and missing tasks,"
-        " comments or (when values may be corrected) fields are added. Other pages it has stay as"
-        " they are; adjust them with set_page and place_block.",
+        " comments or (when values may be corrected) fields are added, and an owned_cases list for"
+        " each flow whose cases belong to its own (`belongs_to`). Other pages it has stay as they"
+        " are; adjust them with set_page and place_block.",
         FlowRef,
         edit=add_object_views,
         summary=lambda a: f"Pages for flow {a.flow}",
@@ -6662,7 +6716,8 @@ TOOLS: dict[str, Tool] = {
     ),
     "update_flow": Tool(
         "Set a flow's name, case label and its plural, icon and case code, all of them (start"
-        " from get_overview), and the field that is its cases' business code.",
+        " from get_overview), the field that is its cases' business code and the one that picks the"
+        " case they belong to.",
         FlowChanges,
         edit=update_flow,
         summary=lambda a: (
@@ -6686,7 +6741,8 @@ TOOLS: dict[str, Tool] = {
     ),
     "remove_flow": Tool(
         "Remove a flow, its stages, tasks, every page bound to the flow (case or standard) and"
-        " their menu items, and the KPIs measuring its stages. Open cases don't stop it: Publish"
+        " their menu items, the lists of its cases on another flow's page, and the KPIs measuring"
+        " its stages. Open cases don't stop it: Publish"
         " then asks the owner what happens to them. Confirm with the owner first.",
         FlowRef,
         edit=remove_flow,
@@ -7030,6 +7086,16 @@ TOOLS: dict[str, Tool] = {
             f"Its stage waits for {a.task}"
             if a.holds_stage
             else f"{a.task} doesn't hold its stage; when it ends: {a.at_stage_end}"
+        ),
+        strict=False,
+    ),
+    "set_go_on_without": Tool(
+        "Set who may let a case go on without one task that works beside others, when its team is"
+        " late: a button on the case, with a reason. The task stays open and may still be done.",
+        GoOnWithout,
+        edit=set_go_on_without,
+        summary=lambda a: (
+            f"The case may go on without {a.task}" if a.who else f"The case waits for {a.task}"
         ),
         strict=False,
     ),

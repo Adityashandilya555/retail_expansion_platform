@@ -87,3 +87,40 @@ def test_what_a_stage_and_a_side_step_both_fill_goes_to_the_case_at_once() -> No
 def test_a_sub_flow_beside_it_drops_its_flag_too() -> None:
     out = built(sub_flow=True, holds_stage=False)
     assert "removeVariable('zm_side_photo')" in out["zm_t__sub__sub.bpmn"]
+
+
+# --- issue 775: a step the case may go on without -------------------------------------------------
+
+
+def lanes(**cost: Any) -> dict[str, str]:
+    doc = migrate(copy.deepcopy(TWO_STAGE)).model_dump(by_alias=True, exclude_unset=True)
+    doc["fields"]["cost"] = {"type": "number", "label": "Cost", "required": True}
+    rows = [[{"field": "cost"}]]
+    doc["forms"]["cost"] = {"sections": [{"key": "s", "title": "S", "rows": rows}]}
+    me = {"performer": {"initiator": True}}
+    late = {"id": "costing", "name": "Costing", "form": "cost", **me} | cost
+    big = {"field": "cost", "op": "gt", "value": 3}
+    doc["flows"][0]["stages"][0]["tasks"] += [
+        {"key": "both", "lanes": [[{"id": "plan", "name": "Plan", **me}], [late]]},
+        {"id": "sum", "name": "Sum", "skip_if": big, **me},
+    ]
+    return {k: unescape(v.decode()) for k, v in compile(migrate(doc), "t").bpmn.items()}
+
+
+def test_a_step_the_case_may_go_on_without_runs_beside_it_and_its_stage_waits() -> None:
+    who = [{"department": "bd", "level": 1}]
+    out = lanes(go_on_without=who)
+    assert '<bpmn:userTask id="costing"' in out[MAIN]
+    assert '<bpmn:userTask id="costing"' not in out[BD]
+    assert '<bpmn:intermediateCatchEvent id="costing__go_on"' in out[BD]
+    # done in time, the stage's rules read what it filled; the stage never gives that back
+    gate = out[BD].split('id="costing__go_on"')[1].split("</bpmn:extensionElements>")[0]
+    assert "execution.setVariable('cost', " in gate
+    for name in ("cost", "zm_side_costing", "zm_went_on_costing", "zm_open_costing"):
+        assert f"removeVariable('{name}')" in out[BD]
+    assert "zm_side__costing-close" in out[MAIN]  # unless somebody went on without it
+
+
+def test_a_lane_nobody_may_go_on_without_compiles_as_before() -> None:
+    assert lanes(go_on_without=[]) == lanes()
+    assert '<bpmn:userTask id="costing"' in lanes()[BD]

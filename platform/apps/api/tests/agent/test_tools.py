@@ -647,6 +647,16 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         [False, "close"],
     ),  # fmt: skip
     (
+        "set_go_on_without",
+        {
+            "flow": "store_launch",
+            "task": "nso_signoff",
+            "who": [{"department": "nso", "level": 2, "or_above": True}],
+        },
+        lambda d: task(d, "nso_signoff")["go_on_without"],
+        [{"department": "nso", "level": 2, "or_above": True}],
+    ),
+    (
         "set_statuses",
         {
             "flow": "store_launch",
@@ -4390,6 +4400,26 @@ def test_set_holds_stage(held: SimpleNamespace) -> None:
     assert call(held, "set_holds_stage", holds)["summary"] == "Nothing changed"
 
 
+def test_set_go_on_without(held: SimpleNamespace) -> None:
+    """Issue 775: only the one step of a lane takes it, and nobody named takes it away."""
+    who = {"department": "legal", "level": 1, "or_above": True}
+    args = {"flow": "store_launch", "who": [who]}
+    alone = next(
+        lane[0]["id"]
+        for s in held.doc["flows"][0]["stages"]
+        for b in s.get("tasks", [])
+        for lane in b.get("lanes", [])
+        if len(lane) == 1
+    )
+    given = call(held, "set_go_on_without", sent("set_go_on_without", {**args, "task": alone}))
+    assert given["ok"], given
+    assert task(held.doc, alone)["go_on_without"] == [who]
+    assert "may_go_on_without" in tools.brief(task(held.doc, alone))["flags"]
+    none = {"flow": "store_launch", "task": alone, "who": []}
+    assert call(held, "set_go_on_without", sent("set_go_on_without", none))["ok"]
+    assert "go_on_without" not in task(held.doc, alone)
+
+
 def two_flows_with_kyc(held: SimpleNamespace) -> None:
     """The draft with a `kyc` sub-flow (one stage) used by two flows, `site` and `vendor`."""
     doc = held.doc
@@ -7237,6 +7267,102 @@ def test_add_object_views_puts_case_comments_on_a_case_page_without_it(
     assert held.doc["apps"]["pages"][at]["regions"]["activity"] == [{"block": "case_comments"}]
     again = call(held, "add_object_views", sent("add_object_views", {"flow": "store_launch"}))
     assert again["summary"] == "Nothing changed"
+
+
+@pytest.fixture
+def vendors(held: SimpleNamespace) -> SimpleNamespace:
+    """A vendor flow beside Store launch, whose sites each pick one."""
+    args = ARGS["add_flow"] | {"key": "vendor", "name": "Vendor", "case_label": "Vendor"}
+    assert call(held, "add_flow", sent("add_flow", args | {"case_code": "V-{seq:4}"}))["ok"]
+    held.doc["fields"]["vendor"] = {
+        "type": "lookup", "label": "Vendor", "required": True,
+        "source": {"flow": "vendor"}, "show": ["code"],
+    }  # fmt: skip
+    form = held.doc["flows"][0]["start"]["form"]
+    held.doc["forms"][form]["sections"][0]["rows"].append([{"field": "vendor"}])
+    return held
+
+
+def owned_lists(doc: Doc) -> list[tuple[str, Any]]:
+    """(page flow, block) of every owned_cases block."""
+    return [
+        (p["flow"], b)
+        for p in doc["apps"]["pages"]
+        for blocks in p.get("regions", {}).values()
+        for b in blocks
+        if b["block"] == "owned_cases"
+    ]
+
+
+SITES = ("vendor", {"block": "owned_cases", "props": {"flow": "store_launch"}})
+
+
+def belongs(held: SimpleNamespace, field: str | None) -> Doc:
+    args = ARGS["update_flow"] | ({} if field is None else {"belongs_to": field})
+    return call(held, "update_flow", sent("update_flow", args))
+
+
+def test_a_flow_belongs_to_another_and_its_page_lists_it(vendors: SimpleNamespace) -> None:
+    """Issue 728: update_flow sets it and a rename keeps it; add_object_views places the list on the
+    owner's page once; clearing it takes the list away in the same change."""
+    assert belongs(vendors, "vendor")["ok"] and owned_lists(vendors.doc) == []
+    assert belongs(vendors, None)["ok"]
+    assert vendors.doc["flows"][0]["belongs_to"] == {"field": "vendor"}
+    assert tools.overview(vendors.doc)["flows"][0]["belongs_to"] == "vendor"
+    views = sent("add_object_views", {"flow": "vendor"})
+    assert call(vendors, "add_object_views", views)["ok"]
+    assert owned_lists(vendors.doc) == [SITES]
+    assert call(vendors, "add_object_views", views)["summary"] == "Nothing changed"
+    assert belongs(vendors, "vendor")["ok"] and owned_lists(vendors.doc) == [SITES]
+    assert belongs(vendors, "")["ok"]
+    assert "belongs_to" not in vendors.doc["flows"][0] and owned_lists(vendors.doc) == []
+
+
+def test_another_block_of_the_flow_isnt_taken_for_its_list(vendors: SimpleNamespace) -> None:
+    """A flow_map of the same flow has the same props as the list."""
+    assert belongs(vendors, "vendor")["ok"]
+    page = next(
+        p for p in vendors.doc["apps"]["pages"]
+        if p.get("flow") == "vendor" and p["layout"] == "case"
+    )  # fmt: skip
+    page["regions"]["overview"] = [{"block": "flow_map", "props": {"flow": "store_launch"}}]
+    views = sent("add_object_views", {"flow": "vendor"})
+    assert call(vendors, "add_object_views", views)["ok"]
+    assert owned_lists(vendors.doc) == [SITES]
+
+
+def test_an_empty_owner_page_is_filled_with_its_list(vendors: SimpleNamespace) -> None:
+    assert belongs(vendors, "vendor")["ok"]
+    page = next(
+        p for p in vendors.doc["apps"]["pages"]
+        if p.get("flow") == "vendor" and p["layout"] == "case"
+    )  # fmt: skip
+    page["regions"] = {}
+    views = sent("add_object_views", {"flow": "vendor"})
+    assert call(vendors, "add_object_views", views)["ok"]
+    assert owned_lists(vendors.doc) == [SITES]
+
+
+def test_what_belongs_to_needs_cant_go_and_its_lists_go_with_the_flow(
+    vendors: SimpleNamespace,
+) -> None:
+    """Issue 728: the field and the owner's flow are in use; removing the flow that belongs takes
+    its list off the owner's page."""
+    assert belongs(vendors, "vendor")["ok"]
+    views = sent("add_object_views", {"flow": "vendor"})
+    assert call(vendors, "add_object_views", views)["ok"]
+    field = call(vendors, "remove_field", sent("remove_field", {"key": "vendor"}))
+    owner = call(vendors, "remove_flow", sent("remove_flow", {"flow": "vendor"}))
+    for refused in (field, owner):
+        assert not refused["ok"] and "belongs_to of store_launch" in json.dumps(refused)
+    # the template's other pages and KPIs name its flow
+    apps = vendors.doc["apps"]
+    apps["pages"] = [p for p in apps["pages"] if p.get("flow") == "vendor"]
+    apps["nav"] = [n for n in apps["nav"] if n["page"] in [p["key"] for p in apps["pages"]]]
+    vendors.doc["kpis"] = []
+    assert call(vendors, "remove_flow", sent("remove_flow", {"flow": "store_launch"}))["ok"]
+    assert [f["key"] for f in vendors.doc["flows"]] == ["vendor"]
+    assert owned_lists(vendors.doc) == []
 
 
 def test_set_start_rules_refuses_a_rule_that_opens_both_or_neither() -> None:

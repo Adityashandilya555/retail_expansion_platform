@@ -220,7 +220,7 @@ async def history(ctx: ClientContext, uid: UUID, code: str, field: str | None) -
         case = (await tasks._cases_by_code(conn, [code])).get(code)
         if case is None:
             raise NotFound("No such case")
-    if not (await cases.viewer(ctx, uid, me.levels, mine, case)).admits(case.code):
+    if not (await cases.viewer(ctx, uid, me.levels, mine, [case])).admits(case.code):
         raise NotFound("No such case")
     async with ctx.db.connect() as conn:
         release = (

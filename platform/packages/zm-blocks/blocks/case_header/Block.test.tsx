@@ -682,3 +682,36 @@ test("issue 558: a level set by hand can go back to the rule; a refusal stays in
   const post = calls.find((c) => c.method === "POST");
   expect(await post?.clone().json()).toEqual({ level: null, reason: "As before" });
 });
+
+test("issue 775: the case goes on without a late team, with a reason, and a refusal stays in the dialog", async () => {
+  const user = userEvent.setup();
+  let refuse = true;
+  const calls = drawPage(header(), {
+    path: PATH,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase({ go_on: [{ step: "cost", name: "Costing", team: "Finance" }] }),
+      "POST /app/cases/MX-0001/go-on": () => {
+        if (refuse) return new Response(JSON.stringify({ detail: "Missing: Cost (needed by Sign-off)" }), { status: 409, headers: { "content-type": "application/problem+json" } });
+        return { code: "MX-0001", step: "cost" };
+      },
+    },
+  });
+  await user.click(await screen.findByRole("button", { name: "Go on without Finance" }));
+  const dialog = await screen.findByRole("dialog", { name: "Go on without Finance: MX-0001" });
+  const confirm = within(dialog).getByRole("button", { name: "Go on" });
+  expect(confirm.hasAttribute("disabled")).toBe(true); // no reason yet
+  await user.type(within(dialog).getByRole("textbox", { name: /Reason/ }), "Opening on Monday");
+  await user.click(confirm);
+  expect((await within(dialog).findByRole("alert")).textContent).toBe("Missing: Cost (needed by Sign-off)");
+  refuse = false;
+  await user.click(confirm);
+  await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  const post = calls.findLast((c) => c.method === "POST");
+  expect(await post?.clone().json()).toEqual({ step: "cost", reason: "Opening on Monday" });
+});
+
+test("issue 775: nobody is offered a button the API doesn't offer", async () => {
+  drawPage(header(), { path: PATH, routes: { "GET /app/cases/MX-0001": () => sampleCase() } });
+  await screen.findByText("MX-0001");
+  expect(screen.queryByRole("button", { name: /Go on without/ })).toBeNull();
+});

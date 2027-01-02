@@ -706,6 +706,10 @@ export interface Flow {
    * its own takes it. Unset: cases have no priority.
    */
   priority?: CasePriority | null;
+  /**
+   * The case of another flow each of its cases belongs to (issue 728). Unset: none.
+   */
+  belongs_to?: BelongsTo | null;
 }
 export interface CaseCode {
   /**
@@ -1141,6 +1145,13 @@ export interface Task {
    * (`move_to_case`).
    */
   at_stage_end?: "stay_open" | "close" | "move_to_case";
+  /**
+   * Who may let a case go on without this step when its team is late (issue 775): a user in the
+   * department of a level entry at its level or above, or a role entry's holders. Empty: nobody.
+   * The step stays open beside the case, and may still be done until the case ends. Only on the
+   * one step of a parallel block's lane; it can't end or move its stage, or the case.
+   */
+  go_on_without?: (LevelPerformer1 | RolePerformer)[];
 }
 export interface Outcome {
   id: string;
@@ -1939,6 +1950,13 @@ export interface CleanupTask {
    */
   at_stage_end?: "stay_open" | "close" | "move_to_case";
   /**
+   * Who may let a case go on without this step when its team is late (issue 775): a user in the
+   * department of a level entry at its level or above, or a role entry's holders. Empty: nobody.
+   * The step stays open beside the case, and may still be done until the case ends. Only on the
+   * one step of a parallel block's lane; it can't end or move its stage, or the case.
+   */
+  go_on_without?: (LevelPerformer1 | RolePerformer)[];
+  /**
    * The step of the stage it undoes, e.g. the payment its refund gives back (issue 525): it
    * opens if that step was done, whether or not the stage had finished. Done: it went its normal
    * way on (its approval passed); in a for-each, for any item. Null: it opens if the stage had
@@ -2486,6 +2504,13 @@ export interface Task1 {
    * (`move_to_case`).
    */
   at_stage_end?: "stay_open" | "close" | "move_to_case";
+  /**
+   * Who may let a case go on without this step when its team is late (issue 775): a user in the
+   * department of a level entry at its level or above, or a role entry's holders. Empty: nobody.
+   * The step stays open beside the case, and may still be done until the case ends. Only on the
+   * one step of a parallel block's lane; it can't end or move its stage, or the case.
+   */
+  go_on_without?: (LevelPerformer1 | RolePerformer)[];
 }
 /**
  * Who may start work out of the normal order on one case, and when (#394): an on-demand
@@ -2631,6 +2656,17 @@ export interface PriorityTable {
    * Its output that gives the level: `low`, `normal`, `high` or `urgent` in every row.
    */
   output: string;
+}
+/**
+ * Each case of the flow belongs to one case of another flow (issue 728): a contract to its
+ * vendor. The owner's page lists them (the `owned_cases` block); it holds nothing up.
+ */
+export interface BelongsTo {
+  /**
+   * A required lookup on the flow's start form whose source is the owner's flow. Without this a
+   * lookup only says that the case uses what it picks.
+   */
+  field: string;
 }
 /**
  * A set of stages several flows use (S3-54); one process, called by each user.

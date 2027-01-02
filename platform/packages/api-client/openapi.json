@@ -2258,6 +2258,15 @@
             "title": "Flow",
             "type": "string"
           },
+          "go_on": {
+            "default": [],
+            "description": "The late steps the user can let the case go on without now (issue 775): `POST\n/app/cases/{code}/go-on`.",
+            "items": {
+              "$ref": "#/components/schemas/GoOnOffer"
+            },
+            "title": "Go On",
+            "type": "array"
+          },
           "hidden": {
             "default": [],
             "description": "The fields those pages name that the user may not see on this case, whether or not it has a\nvalue: show them as hidden, and never search, sort or filter by them.",
@@ -6195,7 +6204,8 @@
               "help_asked",
               "help_answered",
               "priority",
-              "more_time"
+              "more_time",
+              "went_on"
             ],
             "title": "Kind",
             "type": "string"
@@ -7214,6 +7224,68 @@
           "reason"
         ],
         "title": "GiveIn",
+        "type": "object"
+      },
+      "GoOnIn": {
+        "properties": {
+          "reason": {
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          },
+          "step": {
+            "title": "Step",
+            "type": "string"
+          }
+        },
+        "required": [
+          "step",
+          "reason"
+        ],
+        "title": "GoOnIn",
+        "type": "object"
+      },
+      "GoOnOffer": {
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "step": {
+            "title": "Step",
+            "type": "string"
+          },
+          "team": {
+            "description": "Who is late: the department, or the role, that does the step.",
+            "title": "Team",
+            "type": "string"
+          }
+        },
+        "required": [
+          "step",
+          "name",
+          "team"
+        ],
+        "title": "GoOnOffer",
+        "type": "object"
+      },
+      "GoOnOut": {
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "step": {
+            "title": "Step",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "step"
+        ],
+        "title": "GoOnOut",
         "type": "object"
       },
       "GroupOut": {
@@ -11897,6 +11969,74 @@
           "rules"
         ],
         "title": "Overwritten",
+        "type": "object"
+      },
+      "OwnedCase": {
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "stages": {
+            "description": "The names of the stages it is in; of a case a stage closed or rejected, that stage.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Stages",
+            "type": "array"
+          },
+          "status": {
+            "enum": [
+              "open",
+              "closing",
+              "completed",
+              "rejected",
+              "closed",
+              "withdrawn"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "title",
+          "status",
+          "stages"
+        ],
+        "title": "OwnedCase",
+        "type": "object"
+      },
+      "OwnedCases": {
+        "properties": {
+          "cases": {
+            "description": "Newest first, only those the viewer may open.",
+            "items": {
+              "$ref": "#/components/schemas/OwnedCase"
+            },
+            "title": "Cases",
+            "type": "array"
+          },
+          "flow": {
+            "title": "Flow",
+            "type": "string"
+          },
+          "truncated": {
+            "description": "More than these belong to it: the newest are listed.",
+            "title": "Truncated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "flow",
+          "cases",
+          "truncated"
+        ],
+        "title": "OwnedCases",
         "type": "object"
       },
       "OwnerLoginIn": {
@@ -23164,6 +23304,59 @@
         ]
       }
     },
+    "/app/cases/{code}/go-on": {
+      "post": {
+        "description": "Let the case go on without a step that is late (issue 775), with a reason its activity\nshows; the step stays open for its team. 403 unless the step's `go_on_without` names the user,\n409 when the case doesn't wait for the step, is on hold or has ended, or when a later rule,\nassignee or approver needs what the step fills.",
+        "operationId": "post_go_on_app_cases__code__go_on_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GoOnIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GoOnOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Post Go On",
+        "tags": [
+          "app"
+        ]
+      }
+    },
     "/app/cases/{code}/history": {
       "get": {
         "description": "Who changed `field`, from what and when; without `field`, every field the user can see,\nmerged by time. 404 out of the user's scope, 403 for a field hidden from them, or on no form\nwhere the case page doesn't show it to them (`sections`).",
@@ -23626,6 +23819,53 @@
           }
         },
         "summary": "Accept Overwrite",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/cases/{code}/owned": {
+      "get": {
+        "description": "The cases that belong to this one (issue 728), a list for each flow whose cases can, each\nthe newest 500. Under a preview token: a few mock cases of each flow.",
+        "operationId": "get_owned_app_cases__code__owned_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/OwnedCases"
+                  },
+                  "title": "Response Get Owned App Cases  Code  Owned Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Owned",
         "tags": [
           "app"
         ]
