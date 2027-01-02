@@ -37,8 +37,10 @@ from zm_api import (
     case_controls,
     cases,
     endings,
+    handovers,
     hooks,
     more_time,
+    reassign,
     releases,
     start_rules,
     tasks,
@@ -335,9 +337,15 @@ async def restore_case(
     """Bring the case back as it was, if `by` may as it is now (None: the system). A failure after
     it was woken pauses it again."""
     woken: tasks.Case | None = None
-    await _write_down(ctx, code)
+    found = await _write_down(ctx, code)
     try:
-        async with uniques.said(ctx, by, (), "/code"), ctx.db.begin() as conn:
+        # nobody hands a step on while its due date is written (issue 858); this lock first, as
+        # more_time, and let go before what a failure does, which asks for a connection again
+        async with (
+            uniques.said(ctx, by, (), "/code"),
+            reassign.moving(ctx, found.id) as held,
+            handovers.on(ctx, held).db.begin() as conn,
+        ):
             case = await endings.locked(conn, code)
             if case.archived_at is None:
                 raise Conflict("The case isn't archived")
@@ -502,7 +510,7 @@ async def _wake(
         await more_time.settle(here, case)
 
 
-async def _write_down(ctx: ClientContext, code: str) -> None:
+async def _write_down(ctx: ClientContext, code: str) -> tasks.Case:
     """Where each date the restore moves starts from, saved before the first one moves: a date the
     archive couldn't write down (a timer made or first set since) is read from the engine only
     once, or a restore tried again would move it twice. A transaction of its own, over before the
@@ -510,7 +518,7 @@ async def _write_down(ctx: ClientContext, code: str) -> None:
     async with ctx.db.begin() as conn:
         case, state = await endings.locked(conn, code), await _state(conn, code)
         if case.archived_at is None or state is None:
-            return
+            return case
         now = datetime.now(UTC)
         jobs, dues, _, fixed = await _moves(ctx, conn, case, state, now)
         away = max(now - case.archived_at, timedelta(0))
@@ -525,6 +533,7 @@ async def _write_down(ctx: ClientContext, code: str) -> None:
             ),
             {"s": {**state, **starts}, "c": case.id},
         )
+    return case
 
 
 async def _state(conn: AsyncConnection, code: str) -> Mapping[str, Any] | None:

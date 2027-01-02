@@ -38,6 +38,7 @@ _TASK_FIELDS = (
     "owner",
     "delegationState",
     "due",
+    "followUp",
     "priority",
     "parentTaskId",
     "caseInstanceId",
@@ -278,7 +279,8 @@ class OperatonClient:
 
     async def set_task_due(self, task_id: str, at: datetime | None) -> None:
         """The task's due date (None clears it), by `PUT /task/{id}` sending the task back with
-        only `due` changed (see `set_follow_up`: there is no partial update)."""
+        only `due` changed. There is no partial update, so call it within `reassign.moving`, as
+        `set_follow_up`."""
         task = await self.get_task(task_id)
         body = {k: task.get(k) for k in _TASK_FIELDS}
         body["due"] = at.astimezone(UTC).strftime(_STAMP) if at else None
@@ -498,7 +500,7 @@ class OperatonClient:
         task = await self.get_task(task_id)
         if not task.get("owner") and not task.get("delegationState"):
             return await self.set_assignee(task_id, user_id)
-        body = {k: task.get(k) for k in _TASK_FIELDS} | {"followUp": task.get("followUp")}
+        body = {k: task.get(k) for k in _TASK_FIELDS}
         body |= {"assignee": user_id, "owner": None, "delegationState": None}
         await self._call("hand", "PUT", f"task/{_id(task_id)}", json=body)
 
@@ -508,7 +510,7 @@ class OperatonClient:
         if not task.get("owner") and not task.get("delegationState"):
             return await self.set_assignee(task["id"], task.get("assignee"))
         now = await self.get_task(task["id"])
-        body = {k: now.get(k) for k in _TASK_FIELDS} | {"followUp": now.get("followUp")}
+        body = {k: now.get(k) for k in _TASK_FIELDS}
         body |= {k: task.get(k) for k in ("assignee", "owner", "delegationState")}
         await self._call("restore_holder", "PUT", f"task/{_id(task['id'])}", json=body)
 
@@ -516,7 +518,7 @@ class OperatonClient:
         """Make `user_id` the task's owner (#553), before a `delegate`, so the colleague's
         `resolve` hands it back to them. `PUT /task/{id}`, read first, as `set_follow_up`."""
         task = await self.get_task(task_id)
-        body = {k: task.get(k) for k in _TASK_FIELDS} | {"followUp": task.get("followUp")}
+        body = {k: task.get(k) for k in _TASK_FIELDS}
         body["owner"] = user_id
         await self._call("set_owner", "PUT", f"task/{_id(task_id)}", json=body)
 
@@ -526,9 +528,9 @@ class OperatonClient:
         sent back with only `followUp` changed.
 
         Not atomic: Operaton's PUT replaces every updatable field from the DTO (there is no
-        partial update), so a reassignment or an escalation between our read and our PUT would be
-        reverted. The window is milliseconds and only the holder calls this; the holder's own
-        assignee is what we send back. Left as it is (#277 review)."""
+        partial update), so a reassignment between our read and our PUT would be reverted: call it
+        within `reassign.moving` (issue 858). That keeps people out, not the engine's own
+        escalation, which is still reverted if it comes in those milliseconds."""
         task = await self.get_task(task_id)
         body = {k: task.get(k) for k in _TASK_FIELDS}
         body["followUp"] = None if at is None else at.astimezone(UTC).strftime(_STAMP)
