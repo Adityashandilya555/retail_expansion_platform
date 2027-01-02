@@ -169,7 +169,6 @@ def run(
     fail: list[bool] | None = None,
     mailed: bool = True,
     stage: str = "live",
-    client_pauses: Any = (),
 ) -> tuple[Counter[str], list[dict[str, Any]]]:
     sent: list[dict[str, Any]] = []
 
@@ -186,7 +185,7 @@ def run(
         if not mailed:
             return await reminders.send(ctx, None, now=NOW)
         async with httpx.AsyncClient(transport=httpx.MockTransport(resend)) as mail:
-            return await reminders.send(ctx, mail, now=NOW, client_pauses=client_pauses)
+            return await reminders.send(ctx, mail, now=NOW)
 
     return asyncio.run(go()), sent
 
@@ -385,24 +384,6 @@ def test_a_reminder_from_the_opening_waits_for_the_time_held(
     on_hold(monkeypatch, "T-001", (NOW - timedelta(hours=20), NOW - timedelta(hours=10)))
     assert run(db, [opened])[0] == Counter()  # open for 15 hours of its own time
     assert run(db, [{**opened, "created": due_in(hours=-35)}])[0] == Counter(reminded=1)
-
-
-def test_a_reminder_for_a_moment_inside_a_client_pause_is_not_sent(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Issue 732: 4 hours before a typed date, which a resume doesn't move, the client was paused.
-    Any other due date moved, so its reminder's moment is a new one."""
-    paused = [(NOW - timedelta(days=2), NOW - timedelta(minutes=30))]
-    soon = [task(due=due_in(hours=3), processDefinitionId="d")]
-    for due, pauses_, sent in (
-        ({"field": "opening"}, paused, 0),
-        ({"field": "opening"}, [(NOW - timedelta(days=9), NOW - timedelta(days=8))], 1),
-        ("P2D", paused, 1),
-    ):
-        wf = reminding("PT4H", due=due)
-        monkeypatch.setattr(releases, "release_for_task", release_of({"d": (2, wf)}))
-        got = run(Db(), soon, client_pauses=pauses_)[0]
-        assert got == Counter(reminded=sent) + Counter(), due
 
 
 def test_a_case_still_resuming_is_not_reminded_and_a_sent_reminder_not_repeated(

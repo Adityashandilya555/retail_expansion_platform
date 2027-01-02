@@ -183,7 +183,9 @@ async def paused_clients(platform: AsyncEngine) -> list[registry.Client]:
                 "select c.* from platform.clients c"
                 " join platform.client_pauses p on p.client_id = c.id"
                 " where c.status = 'revoked' and p.ended_at is null"
-                # once all stand still nothing starts, but a request under way as it was paused may
+                # once all stand still nothing starts, but a request under way as it was paused may.
+                # shortcut: one saved after the last look is missed if the worker is then away till
+                # the 10 minutes end; count from the last look once the API runs several replicas
                 " and (p.resume_at is not null or p.error is not null"
                 " or p.done is distinct from p.total or p.at > now() - interval '10 minutes')"
                 " order by c.slug"
