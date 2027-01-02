@@ -14,7 +14,7 @@ from zm_schema.reach import CLOSE, END, Node, _Graph, _Reach, _Unit, _walk
 from zm_schema.semantics import stage_tasks
 
 Cause = tuple[Any, ...]
-"""`("buttons", step)`, `("rule", guard)` or `("stage", key)`."""
+"""`("buttons", step)`, `("rule", guard)`, `("stage", key)` or `("judged", step)`."""
 
 
 @dataclass(frozen=True)
@@ -44,6 +44,8 @@ def _of_stage(wf: WorkflowV1, reach: _Reach, u: _Unit) -> Iterator[Unreached]:
         return
     at = {t.id: path for t, path, _ in stage_tasks(u.stage, u.at)}
     runs, _ = reach._run(u)
+    if not runs and u.stage.if_not_met == "wait":
+        return  # a person may start it all the same, and then no value is ruled out
     if not runs:
         yield _said(wf, u, [(s, False) for s in steps], (("stage", u.stage.key),), at)
         return
@@ -59,6 +61,8 @@ def _of_stage(wf: WorkflowV1, reach: _Reach, u: _Unit) -> Iterator[Unreached]:
         approval = isinstance(s, Task) and s.approval is not None
         if node not in seen:
             groups.setdefault(_why(node, seen, into), []).append((s, False))
+        elif approval and ("judged", s.id) in (u.graph.never or ()):
+            groups[("judged", s.id),] = [(s, True)]  # it is come to, and every approver passed over
         elif approval and ("appr", s.id) not in seen:
             groups.setdefault(_why(("appr", s.id), seen, into), []).append((s, True))
     for causes, lost in groups.items():
@@ -130,6 +134,12 @@ def _cause(
     target = f"the approval of '{first.name}'" if approval else f"'{first.name}'"
     if cause[0] == "buttons":
         return _buttons(graph, graph.steps[cause[1]], target)
+    if cause[0] == "judged":
+        return (
+            "none of the rules of its approvers can ever hold",
+            f"When should {target} be asked for, and of whom?",
+            "set_approval_chain",
+        )
     if cause[0] == "stage":
         name = u.stage.name
         return (

@@ -7795,19 +7795,21 @@ async def _call(
         if tool.explain is not None and (found := tool.explain(doc, a)):
             summary = f"{summary} ({found})"
 
+        caused: list[str] = []
+
         def edit(doc: Doc) -> Patch:
             patch = _patch_of(tool, doc, a)
             if name not in KEEPS_NAMES:
                 _no_reserved(doc, drafts._apply(doc, patch))
+            if ctx.working is not None:  # a client admin's copy has no `check` (issue 751)
+                caused[:] = [one.message for one in new_ones(doc, drafts._apply(doc, patch))]
             return patch
 
         checked = [op for op in _ops_of(name, tool, a) if op.tool.check is not None]
         notes: list[str] = []
 
-        caused: list[str] = []
-
         async def check(conn: AsyncConnection, before: Doc, after: Doc) -> None:
-            caused.extend(one.message for one in new_ones(before, after))  # issue 751
+            caused[:] = [one.message for one in new_ones(before, after)]  # issue 751
             # a change request's flow was asked for by a client that has its cases
             if change_request_id is None and name != "load_template":
                 await _object_first(conn, before, after)
