@@ -62,6 +62,7 @@ function api(routes: Record<string, Handler>): string[] {
         { id: PILOT, slug: "matrix-retail", name: "Matrix Retail", workspace_code: "MR-1", template_key: "matrix-retail", status: "ready", created_at: AT, last_release: 1 },
         { id: QSR, slug: "qsr", name: "QSR", workspace_code: "QSR-1", template_key: "qsr", status: "ready", created_at: AT, last_release: 1 },
       ]),
+    [`GET /owner/change-requests/${CR}/messages`]: () => json([]),
     ...routes,
   };
   vi.stubGlobal(
@@ -296,4 +297,29 @@ test("issue 700: a reject takes its edits out, or names the edit in the way and 
     { note: "Not this year", keep_edits: false },
     { note: "Not this year", keep_edits: true },
   ]);
+});
+
+test("Ask the client sends a question, and the request waits for their answer", async () => {
+  let status: ReviewOut["status"] = "submitted";
+  const sent: unknown[] = [];
+  api({
+    [`GET /owner/change-requests/${CR}`]: () => json(detailOf({ status, submitted_name: "Asha" })),
+    [`POST /owner/change-requests/${CR}/messages`]: async (r) => {
+      sent.push(await r.json());
+      status = "waiting";
+      return json([{ id: 1, side: "us", author: "Adi", body: "Which state?", asks: true, created_at: AT }], 201);
+    },
+  });
+  render(
+    <MemoryRouter initialEntries={[`/change-requests/${CR}`]}>
+      <ConsoleApp />
+    </MemoryRouter>,
+  );
+  const user = userEvent.setup();
+  expect(await screen.findByText("From Asha")).toBeDefined();
+  await user.type(await screen.findByLabelText("Write to the client"), "Which state?");
+  await user.click(screen.getByRole("button", { name: "Ask the client" }));
+  expect(await screen.findByText("Which state?")).toBeDefined();
+  expect(await screen.findByText("Waiting for the client")).toBeDefined();
+  expect(sent).toEqual([{ body: "Which state?", ask: true }]);
 });

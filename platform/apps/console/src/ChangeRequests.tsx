@@ -24,11 +24,13 @@ type Status = ReviewOut["status"];
 export const REQUEST_STATUS: Record<Status, [StatusTone, string]> = {
   submitted: ["queued", "Submitted"],
   in_review: ["open", "In review"],
+  waiting: ["open", "Waiting for the client"],
   approved: ["done", "Approved"],
   rejected: ["closed", "Rejected"],
   shipped: ["done", "Shipped"],
+  withdrawn: ["closed", "Withdrawn"],
 };
-const OPEN: Status[] = ["submitted", "in_review"];
+const OPEN: Status[] = ["submitted", "in_review", "waiting"];
 const edits = (n: number) => `${n} ${n === 1 ? "edit" : "edits"}`;
 
 function Pill({ status }: { status: Status }) {
@@ -76,10 +78,68 @@ export function ReviewQueue() {
         columns={[
           { key: "summary", header: "Request", render: (r) => r.summary },
           { key: "client_name", header: "Client" },
+          { key: "submitted_name", header: "From", render: (r) => r.submitted_name ?? "—" },
           { key: "status", header: "Status", render: (r) => <Pill status={r.status} /> },
           { key: "created_at", header: "Sent", render: (r) => timeText(r.created_at) },
         ]}
       />
+    </Stack>
+  );
+}
+
+/** What was said on the request, by both sides, and a box to say more (issue 699). "Ask the client"
+ * makes the request wait for their answer, which puts it back at the top of our queue. */
+function Conversation({ id, open, onAsked }: { id: string; open: boolean; onAsked: () => void }) {
+  const queries = useQueryClient();
+  const path = { params: { path: { change_request_id: id } } };
+  const at = "/owner/change-requests/{change_request_id}/messages";
+  const key = ["request-messages", id];
+  const messages = useQuery({ queryKey: key, queryFn: () => must(api.GET(at, path)) });
+  const [body, setBody] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function send(ask: boolean) {
+    setBusy(true);
+    try {
+      queries.setQueryData(key, await must(api.POST(at, { ...path, body: { body: body.trim(), ask } })));
+      setBody("");
+      if (ask) onAsked();
+    } catch (e) {
+      notifyError(e instanceof Error && !(e instanceof TypeError) ? e.message : "Couldn't send that. Try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Stack gap="xs" component="section" aria-label="Conversation">
+      <Title order={2} size="h5">
+        Conversation
+      </Title>
+      {messages.isError && <Text size="sm">Couldn't load the conversation.</Text>}
+      {messages.data?.length === 0 && <Text size="sm">Nothing said yet.</Text>}
+      {messages.data?.map((m) => (
+        <Stack key={m.id} gap={2}>
+          <Text size="xs" c="dimmed">
+            {m.author}
+            {m.side === "client" ? ", client" : m.asks ? ", asked" : ""}, {timeText(m.created_at)}
+          </Text>
+          <Text size="sm" style={{ whiteSpace: "pre-wrap" }}>
+            {m.body}
+          </Text>
+        </Stack>
+      ))}
+      <Textarea label="Write to the client" value={body} onChange={(e) => setBody(e.currentTarget.value)} autosize minRows={2} maxRows={8} maxLength={4000} />
+      <Group gap="xs">
+        {open && (
+          <Button size="xs" variant="default" disabled={!body.trim()} loading={busy} onClick={() => void send(true)}>
+            Ask the client
+          </Button>
+        )}
+        <Button size="xs" variant="subtle" disabled={!body.trim()} loading={busy} onClick={() => void send(false)}>
+          Send without a question
+        </Button>
+      </Group>
     </Stack>
   );
 }
@@ -156,14 +216,28 @@ export function ReviewPage() {
     <Stack gap="lg" py="md">
       <Stack gap={4}>
         <Title order={2} size="h5">
-          From the client admin
+          From {r.submitted_name ?? "the client admin"}
         </Title>
+        {r.kind === "other" && (
+          <Text size="sm" style={{ whiteSpace: "pre-wrap" }}>
+            {String((r.payload as { text?: unknown }).text ?? "")}
+          </Text>
+        )}
         <Text size="sm">{r.note ?? "No note."}</Text>
         {r.review_note && <Text size="sm">Your note: {r.review_note}</Text>}
         {r.edits_kept && <Text size="sm">Its edits stayed. The client admin reads that part of it was used.</Text>}
         {r.status === "approved" && <Text size="sm">The next publish ships it.</Text>}
         {r.status === "shipped" && r.shipped_in_version !== null && <Text size="sm">Shipped in v{r.shipped_in_version}.</Text>}
+        {r.status === "withdrawn" && <Text size="sm">The client took it back.</Text>}
       </Stack>
+      <Conversation
+        id={id}
+        open={open}
+        onAsked={() => {
+          void queries.invalidateQueries({ queryKey: ["change-requests"] });
+          void queries.invalidateQueries({ queryKey: ["review", id] });
+        }}
+      />
       {r.before && after && (
         <Suspense>
           <Changes before={r.before} after={after} since="asked for" view={view} onView={(v) => (setShows("requested"), setView(v))} />
@@ -191,7 +265,7 @@ export function ReviewPage() {
               </List>
             </Notice>
           )}
-          {r.impact?.problems.length === 0 && <Text size="sm">No versioning problems: the draft would still publish.</Text>}
+          {r.impact?.problems.length === 0 && r.kind !== "other" && <Text size="sm">No versioning problems: the draft would still publish.</Text>}
           {!r.impact && !applied && <Text size="sm">The client has no draft yet, so there is nothing to check against.</Text>}
         </Stack>
       )}
@@ -211,7 +285,7 @@ export function ReviewPage() {
         </Button>
       ) : (
         <>
-          <Button loading={busy} disabled={r.status !== "in_review" || !applied} onClick={() => void act("approve")}>
+          <Button loading={busy} disabled={!applied} onClick={() => void act("approve")}>
             Approve
           </Button>
           {!applied && <Text size="sm">Apply it with the assistant first: no edit in the draft is linked to it yet.</Text>}

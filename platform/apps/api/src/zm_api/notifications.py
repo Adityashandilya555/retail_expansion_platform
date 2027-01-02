@@ -365,7 +365,19 @@ async def listed(ctx: ClientContext, user_id: UUID, unread: bool = False) -> lis
             ),
             {"u": user_id, "unread": unread, "n": BELL},
         )
-        return [Item(**r) for r in rows.mappings()]
+        found = [Item(**r) for r in rows.mappings()]
+        # about a change request (issue 699): no case, and numbered from the other side of 0
+        about = await conn.execute(
+            text(
+                "select -id as id, title, '/app/admin/change-requests/' || request_id as link,"
+                " '' as case_code, created_at as at, read_at is not null as read"
+                " from app.request_notices where user_id = :u and (not :unread or read_at is null)"
+                " order by request_notices.id desc limit :n"
+            ),
+            {"u": user_id, "unread": unread, "n": BELL},
+        )
+        found += [Item(**r) for r in about.mappings()]
+    return sorted(found, key=lambda i: i.at, reverse=True)[:BELL]
 
 
 async def unread_count(ctx: ClientContext, user_id: UUID) -> int:
@@ -373,9 +385,11 @@ async def unread_count(ctx: ClientContext, user_id: UUID) -> int:
         return (
             await conn.execute(
                 text(
-                    "select count(*) from app.notifications n join app.cases c on c.id = n.case_id"
-                    " where n.user_id = :u and n.channel = 'in_app' and n.read_at is null"
-                    " and c.archived_at is null"
+                    "select (select count(*) from app.notifications n join app.cases c"
+                    " on c.id = n.case_id where n.user_id = :u and n.channel = 'in_app'"
+                    " and n.read_at is null and c.archived_at is null)"
+                    " + (select count(*) from app.request_notices"
+                    " where user_id = :u and read_at is null)"
                 ),
                 {"u": user_id},
             )
@@ -390,6 +404,13 @@ async def mark_read(ctx: ClientContext, user_id: UUID, ids: list[int] | None) ->
                 "update app.notifications set read_at = now() where user_id = :u"
                 " and channel = 'in_app' and read_at is null"
                 " and (cast(:ids as bigint[]) is null or id = any(:ids))"
+            ).bindparams(bindparam("ids", type_=ARRAY(BIGINT))),
+            {"u": user_id, "ids": ids},
+        )
+        await conn.execute(
+            text(
+                "update app.request_notices set read_at = now() where user_id = :u"
+                " and read_at is null and (cast(:ids as bigint[]) is null or -id = any(:ids))"
             ).bindparams(bindparam("ids", type_=ARRAY(BIGINT))),
             {"u": user_id, "ids": ids},
         )

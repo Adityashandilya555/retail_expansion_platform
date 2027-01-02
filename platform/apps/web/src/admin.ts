@@ -4,7 +4,7 @@ export { Archive } from "./Archive"; // also for anyone else a flow lets archive
 export { Assistants } from "./Assistants";
 export { Attention } from "./Attention";
 export { Bulk } from "./Bulk";
-export { ChangeRequests } from "./ChangeRequests";
+export { ChangeRequests, RequestPage } from "./ChangeRequests";
 export { Holidays } from "./Holidays";
 export { Import } from "./Import";
 export { Limits } from "./Limits";

@@ -423,6 +423,52 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/app/admin/change-requests/{change_request_id}/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Messages
+         * @description Everything said on the request, oldest first.
+         */
+        get: operations["list_messages_app_admin_change_requests__change_request_id__messages_get"];
+        put?: never;
+        /**
+         * Send Message
+         * @description Says something to the Z-Matrix team; an answer to a question puts the request back in their
+         *     queue. Two at the same moment are both kept.
+         */
+        post: operations["send_message_app_admin_change_requests__change_request_id__messages_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/admin/change-requests/{change_request_id}/withdraw": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Withdraw
+         * @description Takes the request back, until it is approved. 409 once it is, or when something in the draft
+         *     builds on what was made for it.
+         */
+        post: operations["withdraw_app_admin_change_requests__change_request_id__withdraw_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/app/admin/change-requests/{change_request_id}/workflow": {
         parameters: {
             query?: never;
@@ -2706,8 +2752,8 @@ export interface paths {
         };
         /**
          * List Reviews
-         * @description Every client's requests, newest first, filtered by status and client; fewer than `limit`
-         *     is the end.
+         * @description Every client's requests, the last one something happened to first, filtered by status and
+         *     client; fewer than `limit` is the end.
          */
         get: operations["list_reviews_owner_change_requests_get"];
         put?: never;
@@ -2775,6 +2821,28 @@ export interface paths {
          *     if a release already carries the edits, it is shipped at once, in that release.
          */
         post: operations["approve_owner_change_requests__change_request_id__approve_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/change-requests/{change_request_id}/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Review Messages */
+        get: operations["list_review_messages_owner_change_requests__change_request_id__messages_get"];
+        put?: never;
+        /**
+         * Send Review Message
+         * @description Says something to the client's admins, who see it in their bell. With `ask` the request is
+         *     `waiting` until one of them answers; only an open one can be.
+         */
+        post: operations["send_review_message_owner_change_requests__change_request_id__messages_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -5962,7 +6030,7 @@ export interface components {
              */
             note?: string | null;
             /** Payload */
-            payload: components["schemas"]["AddField"] | components["schemas"]["RenameFieldLabel"] | components["schemas"]["AddDocumentType"] | components["schemas"]["SetRequired"] | components["schemas"]["AddSelectOption"];
+            payload: components["schemas"]["AddField"] | components["schemas"]["RenameFieldLabel"] | components["schemas"]["AddDocumentType"] | components["schemas"]["SetRequired"] | components["schemas"]["AddSelectOption"] | components["schemas"]["SomethingElse"];
         };
         /**
          * ChangeRequestOut
@@ -5990,7 +6058,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "add_field" | "rename_field_label" | "add_document_type" | "set_required" | "add_select_option" | "change_flow";
+            kind: "add_field" | "rename_field_label" | "add_document_type" | "set_required" | "add_select_option" | "change_flow" | "other";
             /** Note */
             note: string | null;
             /**
@@ -6015,7 +6083,12 @@ export interface components {
              * Status
              * @enum {string}
              */
-            status: "submitted" | "in_review" | "approved" | "rejected" | "shipped";
+            status: "submitted" | "in_review" | "waiting" | "approved" | "rejected" | "shipped" | "withdrawn";
+            /**
+             * Submitted Name
+             * @description Who sent it; null on one from before names were kept.
+             */
+            submitted_name?: string | null;
             /**
              * Updated At
              * Format: date-time
@@ -6941,7 +7014,7 @@ export interface components {
              * Status
              * @enum {string}
              */
-            status: "submitted" | "in_review" | "approved" | "rejected" | "shipped";
+            status: "submitted" | "in_review" | "waiting" | "approved" | "rejected" | "shipped" | "withdrawn";
             /** Summary */
             summary: string;
         };
@@ -10221,6 +10294,36 @@ export interface components {
             /** Step */
             step: string;
         };
+        /** RequestMessageIn */
+        RequestMessageIn: {
+            /** Body */
+            body: string;
+        };
+        /** RequestMessageOut */
+        RequestMessageOut: {
+            /**
+             * Asks
+             * @description A question of ours the client is to answer.
+             */
+            asks: boolean;
+            /** Author */
+            author: string;
+            /** Body */
+            body: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Id */
+            id: number;
+            /**
+             * Side
+             * @description `client`: one of its admins; `us`: the Z-Matrix team.
+             * @enum {string}
+             */
+            side: "client" | "us";
+        };
         /** RequestedFlow */
         RequestedFlow: {
             /** After */
@@ -10301,7 +10404,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "add_field" | "rename_field_label" | "add_document_type" | "set_required" | "add_select_option" | "change_flow";
+            kind: "add_field" | "rename_field_label" | "add_document_type" | "set_required" | "add_select_option" | "change_flow" | "other";
             /**
              * Linked Changes
              * @description Edits in the draft linked to this request (undone ones don't count).
@@ -10321,7 +10424,12 @@ export interface components {
              * Status
              * @enum {string}
              */
-            status: "submitted" | "in_review" | "approved" | "rejected" | "shipped";
+            status: "submitted" | "in_review" | "waiting" | "approved" | "rejected" | "shipped" | "withdrawn";
+            /**
+             * Submitted Name
+             * @description Who sent it; null on one from before names were kept.
+             */
+            submitted_name?: string | null;
             /** Summary */
             summary: string;
             /**
@@ -10329,6 +10437,16 @@ export interface components {
              * Format: date-time
              */
             updated_at: string;
+        };
+        /** ReviewMessageIn */
+        ReviewMessageIn: {
+            /**
+             * Ask
+             * @default false
+             */
+            ask: boolean;
+            /** Body */
+            body: string;
         };
         /**
          * ReviewOut
@@ -10364,7 +10482,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "add_field" | "rename_field_label" | "add_document_type" | "set_required" | "add_select_option" | "change_flow";
+            kind: "add_field" | "rename_field_label" | "add_document_type" | "set_required" | "add_select_option" | "change_flow" | "other";
             /** Note */
             note: string | null;
             /** Payload */
@@ -10379,7 +10497,12 @@ export interface components {
              * Status
              * @enum {string}
              */
-            status: "submitted" | "in_review" | "approved" | "rejected" | "shipped";
+            status: "submitted" | "in_review" | "waiting" | "approved" | "rejected" | "shipped" | "withdrawn";
+            /**
+             * Submitted Name
+             * @description Who sent it; null on one from before names were kept.
+             */
+            submitted_name?: string | null;
             /** Summary */
             summary: string;
             /**
@@ -10902,6 +11025,24 @@ export interface components {
              * @default true
              */
             would_run: boolean;
+        };
+        /** SomethingElse */
+        SomethingElse: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "other";
+            /**
+             * Text
+             * @description What they want, in their own words.
+             */
+            text: string;
+            /**
+             * Title
+             * @description In a few words, e.g. "A page for the finance team".
+             */
+            title: string;
         };
         /** StageDates */
         StageDates: {
@@ -12952,6 +13093,103 @@ export interface operations {
         };
     };
     get_change_request_app_admin_change_requests__change_request_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                change_request_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChangeRequestOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    list_messages_app_admin_change_requests__change_request_id__messages_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                change_request_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RequestMessageOut"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    send_message_app_admin_change_requests__change_request_id__messages_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                change_request_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RequestMessageIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RequestMessageOut"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    withdraw_app_admin_change_requests__change_request_id__withdraw_post: {
         parameters: {
             query?: never;
             header?: never;
@@ -16927,7 +17165,7 @@ export interface operations {
     list_reviews_owner_change_requests_get: {
         parameters: {
             query?: {
-                status?: ("submitted" | "in_review" | "approved" | "rejected" | "shipped") | null;
+                status?: ("submitted" | "in_review" | "waiting" | "approved" | "rejected" | "shipped" | "withdrawn") | null;
                 client_id?: string | null;
                 limit?: number;
                 offset?: number;
@@ -17042,6 +17280,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ReviewOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    list_review_messages_owner_change_requests__change_request_id__messages_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                change_request_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RequestMessageOut"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    send_review_message_owner_change_requests__change_request_id__messages_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                change_request_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReviewMessageIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RequestMessageOut"][];
                 };
             };
             /** @description Problem details (RFC 9457) */

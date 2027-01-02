@@ -1,12 +1,12 @@
 // `/app/admin/change-requests` (S2-24a): the client admin asks us for a field or document change and
 // follows its review. A fixed route of the shell for client admins, like People (D19).
-import { ActionIcon, Anchor, Button, Group, Loader, Modal, NativeSelect, Paper, SegmentedControl, Stack, Text, Textarea, TextInput } from "@mantine/core";
+import { ActionIcon, Anchor, Button, Group, Loader, Modal, NativeSelect, Paper, SegmentedControl, Stack, Text, Textarea, TextInput, Title } from "@mantine/core";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
-import { DataTable, dayText, notifyError, notifyInfo, PageHeader, StatusPill, type StatusTone } from "@zm/ui";
+import { DataTable, dayText, Notice, notifyError, notifyInfo, PageHeader, StatusPill, type StatusTone, timeText } from "@zm/ui";
 import { Plus, X } from "lucide-react";
 import { useState, type FormEvent } from "react";
-import { Link } from "react-router";
+import { Link, useNavigate } from "react-router";
 import { must, save, type Errors } from "./People";
 import { api } from "./session";
 
@@ -28,14 +28,19 @@ const KINDS: Record<Exclude<Kind, typeof FLOW>, string> = {
   rename_field_label: "Rename a field",
   set_required: "Make a field required or optional",
   add_select_option: "Add a choice to a list",
+  other: "Something else",
 };
 export const STATUS: Record<ChangeRequest["status"], [StatusTone, string]> = {
   submitted: ["queued", "Submitted"],
   in_review: ["open", "In review"],
+  waiting: ["warning", "Waiting for you"],
   approved: ["done", "Approved"],
   rejected: ["closed", "Rejected"],
   shipped: ["done", "Shipped"],
+  withdrawn: ["closed", "Withdrawn"],
 };
+/** Until we approve it, they may take a request back. */
+const OPEN: ChangeRequest["status"][] = ["submitted", "in_review", "waiting"];
 /** Its status in words: what we answered, and whether part of a rejected one was used all the same (issue 700). */
 export function statusText(r: ChangeRequest): string {
   if (r.status === "shipped" && r.shipped_in_version !== null) return `Shipped in v${r.shipped_in_version}`;
@@ -69,6 +74,8 @@ function describe(r: Pick<ChangeRequest, "kind" | "payload">, targets: Targets |
         return `Make ${field(p.field)} ${p.required ? "required" : "optional"}`;
       case "add_select_option":
         return `${field(p.field)}: add choice ${p.label}`;
+      case "other":
+        return p.title;
     }
   } catch {
     return KINDS[r.kind];
@@ -83,6 +90,7 @@ function RequestForm({ targets, onDone }: { targets: Targets; onDone: () => void
   const [required, setRequired] = useState("required");
   const [rows, setRows] = useState([NEW_ROW]);
   const [note, setNote] = useState("");
+  const [wish, setWish] = useState("");
   const [errors, setErrors] = useState<Errors>({});
   const [pending, setPending] = useState(false);
   const [sendKey] = useState(() => crypto.randomUUID()); // a resend after a lost answer stores nothing twice
@@ -106,6 +114,8 @@ function RequestForm({ targets, onDone }: { targets: Targets; onDone: () => void
       case "rename_field_label":
       case "add_select_option":
         return { kind, field, label };
+      case "other":
+        return { kind, title: label, text: wish };
     }
   }
 
@@ -151,7 +161,7 @@ function RequestForm({ targets, onDone }: { targets: Targets; onDone: () => void
             error={errors["/payload/form"]}
             data={targets.forms.map((f) => ({ value: f.id, label: f.title }))}
           />
-        ) : (
+        ) : kind === "other" ? null : (
           <NativeSelect
             label="Field"
             required
@@ -219,6 +229,21 @@ function RequestForm({ targets, onDone }: { targets: Targets; onDone: () => void
             value={label}
             onChange={(e) => setLabel(e.currentTarget.value)}
           />
+        )}
+        {kind === "other" && (
+          <>
+            <TextInput label="In a few words" placeholder="A page for the finance team" required maxLength={200} value={label} onChange={(e) => setLabel(e.currentTarget.value)} />
+            <Textarea
+              label="What do you want to happen?"
+              description="A page, a figure, a department, a notification, or something that looks wrong. Say who needs it and when."
+              required
+              autosize
+              minRows={4}
+              maxLength={8000}
+              value={wish}
+              onChange={(e) => setWish(e.currentTarget.value)}
+            />
+          </>
         )}
         <Textarea label="Note for the reviewer" autosize minRows={2} maxLength={2000} value={note} onChange={(e) => setNote(e.currentTarget.value)} />
         <Group justify="flex-end">
@@ -300,6 +325,11 @@ function Assistant({ targets, onSent }: { targets: Targets; onSent: () => void }
                   <Group justify="space-between" wrap="nowrap">
                     <Stack gap={2}>
                       <Text size="sm">{line}</Text>
+                      {d.draft.payload.kind === "other" && (
+                        <Text size="sm" style={{ whiteSpace: "pre-wrap" }}>
+                          {d.draft.payload.text}
+                        </Text>
+                      )}
                       {d.draft.note && (
                         <Text size="xs" c="dimmed">
                           {d.draft.note}
@@ -317,6 +347,146 @@ function Assistant({ targets, onSent }: { targets: Targets; onSent: () => void }
         </section>
       )}
     </Paper>
+  );
+}
+
+const AT = "/app/admin/change-requests/{change_request_id}";
+
+/** One request at its own address (issue 699): what was asked, by whom, and everything said on it. An answer to
+ * our question puts it back in our queue; until it is approved they may withdraw it. */
+export function RequestPage({ id }: { id: string }) {
+  const queries = useQueryClient();
+  const navigate = useNavigate();
+  const path = { params: { path: { change_request_id: id } } };
+  const request = useQuery({ queryKey: ["change-request", id], queryFn: () => must(api.GET(AT, path)) });
+  const messages = useQuery({ queryKey: ["change-request", id, "messages"], queryFn: () => must(api.GET(`${AT}/messages`, path)) });
+  const targets = useQuery({ queryKey: ["change-targets"], queryFn: () => must(api.GET("/app/admin/change-requests/targets")) });
+  const [body, setBody] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [withdrawing, setWithdrawing] = useState(false);
+
+  async function act(what: () => Promise<unknown>) {
+    setBusy(true);
+    try {
+      await what();
+      await Promise.all([queries.invalidateQueries({ queryKey: ["change-request", id] }), queries.invalidateQueries({ queryKey: ["change-requests"] })]);
+    } catch (e) {
+      notifyError(e instanceof Error && !(e instanceof TypeError) ? e.message : "Couldn't save that. Try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  const send = (e: FormEvent) => {
+    e.preventDefault();
+    void act(async () => {
+      await must(api.POST(`${AT}/messages`, { ...path, body: { body: body.trim() } }));
+      setBody("");
+    });
+  };
+  const withdraw = () =>
+    void act(async () => {
+      setWithdrawing(false);
+      await must(api.POST(`${AT}/withdraw`, path));
+      notifyInfo("Request withdrawn", "We stop working on it.");
+    });
+
+  if (request.isPending) return <Loader aria-label="Loading the request" />;
+  const back = { onBack: () => void navigate("/app/admin/change-requests"), backLabel: "Back to change requests" };
+  if (!request.data) {
+    return (
+      <>
+        <PageHeader title="Change request" {...back} />
+        <Notice tone="warning" title="Couldn't load this request." />
+      </>
+    );
+  }
+  const r = request.data;
+  const waiting = r.status === "waiting";
+  const closed = ["rejected", "shipped", "withdrawn"].includes(r.status);
+  return (
+    <Stack gap="lg" maw={720}>
+      <PageHeader
+        title={describe(r, targets.data)}
+        description={`Sent ${r.submitted_name ? `by ${r.submitted_name}, ` : ""}${timeText(r.created_at)}`}
+        actions={<StatusPill tone={STATUS[r.status][0]}>{statusText(r)}</StatusPill>}
+        {...back}
+      />
+      {r.kind === FLOW && (
+        <Anchor component={Link} to={`/app/admin/workflow?request=${r.id}`} size="sm">
+          See it drawn
+        </Anchor>
+      )}
+      {r.kind === "other" && (
+        <Text size="sm" style={{ whiteSpace: "pre-wrap" }}>
+          {(r.payload as { text?: string }).text}
+        </Text>
+      )}
+      {[
+        ["Your note", r.note],
+        ["Our answer", r.review_note],
+      ].map(
+        ([title, said]) =>
+          said && (
+            <Stack key={title} gap={4}>
+              <Title order={2} size="h5">
+                {title}
+              </Title>
+              <Text size="sm" style={{ whiteSpace: "pre-wrap" }}>
+                {said}
+              </Text>
+            </Stack>
+          ),
+      )}
+      <Stack component="section" aria-label="Conversation" gap="sm">
+        <Title order={2} size="h5">
+          Conversation
+        </Title>
+        {waiting && <Notice tone="warning" title="We asked you something. We go on once you answer." />}
+        {messages.isError && <Text size="sm">Couldn't load the conversation.</Text>}
+        {messages.data?.length === 0 && <Text size="sm">Nothing said yet.</Text>}
+        {messages.data?.map((m) => (
+          <Paper key={m.id} withBorder p="sm">
+            <Text size="xs" c="dimmed">
+              {m.author}
+              {m.side === "us" && ", Z-Matrix"}, {timeText(m.created_at)}
+            </Text>
+            <Text size="sm" style={{ whiteSpace: "pre-wrap" }}>
+              {m.body}
+            </Text>
+          </Paper>
+        ))}
+        {!closed && (
+          <form onSubmit={send}>
+            <Stack gap="xs">
+              <Textarea label={waiting ? "Your answer" : "Write to us"} required autosize minRows={2} maxLength={4000} value={body} onChange={(e) => setBody(e.currentTarget.value)} />
+              <Group justify="space-between">
+                {OPEN.includes(r.status) ? (
+                  <Button variant="default" disabled={busy} onClick={() => setWithdrawing(true)}>
+                    Withdraw the request
+                  </Button>
+                ) : (
+                  <span />
+                )}
+                <Button type="submit" loading={busy} disabled={!body.trim()}>
+                  Send
+                </Button>
+              </Group>
+            </Stack>
+          </form>
+        )}
+      </Stack>
+      <Modal opened={withdrawing} onClose={() => setWithdrawing(false)} title="Withdraw this request?">
+        <Stack>
+          <Text size="sm">We stop working on it. To ask again, send a new request.</Text>
+          <Group justify="flex-end">
+            <Button variant="default" onClick={() => setWithdrawing(false)}>
+              Keep it
+            </Button>
+            <Button onClick={withdraw}>Withdraw</Button>
+          </Group>
+        </Stack>
+      </Modal>
+    </Stack>
   );
 }
 
@@ -345,7 +515,7 @@ export function ChangeRequests() {
         title="Change requests"
         description={
           <>
-            Ask for new fields, document types and choices. To change steps, stages or approvals, use{" "}
+            Ask for anything you need changed or added. To change steps, stages or approvals, use{" "}
             <Anchor component={Link} to="/app/admin/workflow" size="sm" underline="always">
               Workflow
             </Anchor>
@@ -367,14 +537,11 @@ export function ChangeRequests() {
           {
             key: "payload",
             header: "Request",
-            render: (r) =>
-              r.kind === FLOW ? (
-                <Anchor component={Link} to={`/app/admin/workflow?request=${r.id}`} size="sm">
-                  {describe(r, targets.data)}
-                </Anchor>
-              ) : (
-                describe(r, targets.data)
-              ),
+            render: (r) => (
+              <Anchor component={Link} to={`/app/admin/change-requests/${r.id}`} size="sm">
+                {describe(r, targets.data)}
+              </Anchor>
+            ),
           },
           {
             key: "status",
@@ -386,6 +553,7 @@ export function ChangeRequests() {
             ),
           },
           { key: "review_note", header: "Review note", render: (r) => r.review_note ?? "—" },
+          { key: "submitted_name", header: "Sent by", render: (r) => r.submitted_name ?? "—" },
           { key: "created_at", header: "Sent", render: (r) => dayText(r.created_at), sortValue: (r) => r.created_at },
         ]}
       />

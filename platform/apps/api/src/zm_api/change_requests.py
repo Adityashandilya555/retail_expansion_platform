@@ -27,6 +27,7 @@ from zm_api import releases
 from zm_api.context import ClientContext, ClientCtx, UserId, client_context
 from zm_api.errors import Conflict, FieldError, NotFound, UnprocessableContent
 from zm_api.people import client_admin
+from zm_api.request_notices import name_of
 from zm_api.ui import UiField, form_fields
 from zm_schema import WorkflowV1
 from zm_schema.models import FieldType
@@ -41,8 +42,12 @@ Kind = Literal[
     "set_required",
     "add_select_option",
     "change_flow",  # a whole changed workflow, drawn and sent by `zm_api.flow_requests`
+    "other",  # anything else, in the client's own words (issue 699)
 ]
-Status = Literal["submitted", "in_review", "approved", "rejected", "shipped"]
+Status = Literal[
+    "submitted", "in_review", "waiting", "approved", "rejected", "shipped", "withdrawn"
+]
+"""`waiting`: we asked the client something. `withdrawn`: they took it back (issue 699)."""
 LISTS = ("select", "multi_select")  # the field types with options
 MAX_PAYLOAD = 16_000  # characters of JSON: one request in the table every client shares
 
@@ -100,8 +105,16 @@ class AddSelectOption(_In):
     label: Label
 
 
+class SomethingElse(_In):
+    kind: Literal["other"]
+    title: Label
+    """In a few words, e.g. "A page for the finance team"."""
+    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=8000)]
+    """What they want, in their own words."""
+
+
 Payload = Annotated[
-    AddField | RenameFieldLabel | AddDocumentType | SetRequired | AddSelectOption,
+    AddField | RenameFieldLabel | AddDocumentType | SetRequired | AddSelectOption | SomethingElse,
     Field(discriminator="kind"),
 ]
 
@@ -132,6 +145,8 @@ class ChangeRequestOut(BaseModel):
     patch is left out: GET …/{id}/workflow draws it)."""
     note: str | None
     status: Status
+    submitted_name: str | None = None
+    """Who sent it; null on one from before names were kept."""
     review_note: str | None
     """Our answer, once reviewed."""
     shipped_in_version: int | None
@@ -182,7 +197,7 @@ def target_error(wf: WorkflowV1 | None, payload: Payload) -> FieldError | None:
 
 _COLUMNS = (
     "id, kind, payload - 'patch' as payload, note, status, review_note, shipped_in_version,"
-    " edits_kept, created_at, updated_at"
+    " submitted_name, edits_kept, created_at, updated_at"
 )
 
 
@@ -246,16 +261,19 @@ async def submit_change_request(
         raise UnprocessableContent(
             "The request names something the published release doesn't have", errors=[error]
         )
+    name = await name_of(ctx, uid)
     async with request.app.state.platform.engine().begin() as conn:
         row = await conn.execute(
             text(
-                "insert into platform.change_requests (client_id, submitted_by, kind, payload,"
-                " note, idempotency_key) values (:c, :by, :kind, cast(:payload as jsonb), :note,"
-                f" :key) on conflict (client_id, idempotency_key) do nothing returning {_COLUMNS}"
+                "insert into platform.change_requests (client_id, submitted_by, submitted_name,"
+                " kind, payload, note, idempotency_key) values (:c, :by, :name, :kind,"
+                " cast(:payload as jsonb), :note, :key)"
+                f" on conflict (client_id, idempotency_key) do nothing returning {_COLUMNS}"
             ),
             {
                 "c": ctx.client.id,
                 "by": uid,
+                "name": name,
                 "kind": body.payload.kind,
                 "payload": body.payload.model_dump_json(),
                 "note": note,

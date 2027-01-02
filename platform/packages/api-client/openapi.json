@@ -2666,6 +2666,7 @@
                 "add_document_type": "#/components/schemas/AddDocumentType",
                 "add_field": "#/components/schemas/AddField",
                 "add_select_option": "#/components/schemas/AddSelectOption",
+                "other": "#/components/schemas/SomethingElse",
                 "rename_field_label": "#/components/schemas/RenameFieldLabel",
                 "set_required": "#/components/schemas/SetRequired"
               },
@@ -2686,6 +2687,9 @@
               },
               {
                 "$ref": "#/components/schemas/AddSelectOption"
+              },
+              {
+                "$ref": "#/components/schemas/SomethingElse"
               }
             ],
             "title": "Payload"
@@ -2723,7 +2727,8 @@
               "add_document_type",
               "set_required",
               "add_select_option",
-              "change_flow"
+              "change_flow",
+              "other"
             ],
             "title": "Kind",
             "type": "string"
@@ -2773,12 +2778,26 @@
             "enum": [
               "submitted",
               "in_review",
+              "waiting",
               "approved",
               "rejected",
-              "shipped"
+              "shipped",
+              "withdrawn"
             ],
             "title": "Status",
             "type": "string"
+          },
+          "submitted_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who sent it; null on one from before names were kept.",
+            "title": "Submitted Name"
           },
           "updated_at": {
             "format": "date-time",
@@ -4984,9 +5003,11 @@
             "enum": [
               "submitted",
               "in_review",
+              "waiting",
               "approved",
               "rejected",
-              "shipped"
+              "shipped",
+              "withdrawn"
             ],
             "title": "Status",
             "type": "string"
@@ -12844,6 +12865,67 @@
         "title": "RepairStepOut",
         "type": "object"
       },
+      "RequestMessageIn": {
+        "additionalProperties": false,
+        "properties": {
+          "body": {
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Body",
+            "type": "string"
+          }
+        },
+        "required": [
+          "body"
+        ],
+        "title": "RequestMessageIn",
+        "type": "object"
+      },
+      "RequestMessageOut": {
+        "properties": {
+          "asks": {
+            "description": "A question of ours the client is to answer.",
+            "title": "Asks",
+            "type": "boolean"
+          },
+          "author": {
+            "title": "Author",
+            "type": "string"
+          },
+          "body": {
+            "title": "Body",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "side": {
+            "description": "`client`: one of its admins; `us`: the Z-Matrix team.",
+            "enum": [
+              "client",
+              "us"
+            ],
+            "title": "Side",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "side",
+          "author",
+          "body",
+          "asks",
+          "created_at"
+        ],
+        "title": "RequestMessageOut",
+        "type": "object"
+      },
       "RequestedFlow": {
         "properties": {
           "after": {
@@ -12995,7 +13077,8 @@
               "add_document_type",
               "set_required",
               "add_select_option",
-              "change_flow"
+              "change_flow",
+              "other"
             ],
             "title": "Kind",
             "type": "string"
@@ -13047,12 +13130,26 @@
             "enum": [
               "submitted",
               "in_review",
+              "waiting",
               "approved",
               "rejected",
-              "shipped"
+              "shipped",
+              "withdrawn"
             ],
             "title": "Status",
             "type": "string"
+          },
+          "submitted_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who sent it; null on one from before names were kept.",
+            "title": "Submitted Name"
           },
           "summary": {
             "title": "Summary",
@@ -13082,6 +13179,27 @@
           "linked_changes"
         ],
         "title": "ReviewDetail",
+        "type": "object"
+      },
+      "ReviewMessageIn": {
+        "additionalProperties": false,
+        "properties": {
+          "ask": {
+            "default": false,
+            "title": "Ask",
+            "type": "boolean"
+          },
+          "body": {
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Body",
+            "type": "string"
+          }
+        },
+        "required": [
+          "body"
+        ],
+        "title": "ReviewMessageIn",
         "type": "object"
       },
       "ReviewOut": {
@@ -13123,7 +13241,8 @@
               "add_document_type",
               "set_required",
               "add_select_option",
-              "change_flow"
+              "change_flow",
+              "other"
             ],
             "title": "Kind",
             "type": "string"
@@ -13170,12 +13289,26 @@
             "enum": [
               "submitted",
               "in_review",
+              "waiting",
               "approved",
               "rejected",
-              "shipped"
+              "shipped",
+              "withdrawn"
             ],
             "title": "Status",
             "type": "string"
+          },
+          "submitted_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who sent it; null on one from before names were kept.",
+            "title": "Submitted Name"
           },
           "summary": {
             "title": "Summary",
@@ -14379,6 +14512,37 @@
           "name"
         ],
         "title": "SkippedStepOut",
+        "type": "object"
+      },
+      "SomethingElse": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "other",
+            "title": "Kind",
+            "type": "string"
+          },
+          "text": {
+            "description": "What they want, in their own words.",
+            "maxLength": 8000,
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          },
+          "title": {
+            "description": "In a few words, e.g. \"A page for the finance team\".",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "title",
+          "text"
+        ],
+        "title": "SomethingElse",
         "type": "object"
       },
       "StageDates": {
@@ -18585,6 +18749,154 @@
           }
         },
         "summary": "Get Change Request",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/admin/change-requests/{change_request_id}/messages": {
+      "get": {
+        "description": "Everything said on the request, oldest first.",
+        "operationId": "list_messages_app_admin_change_requests__change_request_id__messages_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "change_request_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Change Request Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/RequestMessageOut"
+                  },
+                  "title": "Response List Messages App Admin Change Requests  Change Request Id  Messages Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "List Messages",
+        "tags": [
+          "app"
+        ]
+      },
+      "post": {
+        "description": "Says something to the Z-Matrix team; an answer to a question puts the request back in their\nqueue. Two at the same moment are both kept.",
+        "operationId": "send_message_app_admin_change_requests__change_request_id__messages_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "change_request_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Change Request Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RequestMessageIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/RequestMessageOut"
+                  },
+                  "title": "Response Send Message App Admin Change Requests  Change Request Id  Messages Post",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Send Message",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/admin/change-requests/{change_request_id}/withdraw": {
+      "post": {
+        "description": "Takes the request back, until it is approved. 409 once it is, or when something in the draft\nbuilds on what was made for it.",
+        "operationId": "withdraw_app_admin_change_requests__change_request_id__withdraw_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "change_request_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Change Request Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangeRequestOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Withdraw",
         "tags": [
           "app"
         ]
@@ -24588,7 +24900,7 @@
     },
     "/owner/change-requests": {
       "get": {
-        "description": "Every client's requests, newest first, filtered by status and client; fewer than `limit`\nis the end.",
+        "description": "Every client's requests, the last one something happened to first, filtered by status and\nclient; fewer than `limit` is the end.",
         "operationId": "list_reviews_owner_change_requests_get",
         "parameters": [
           {
@@ -24601,9 +24913,11 @@
                   "enum": [
                     "submitted",
                     "in_review",
+                    "waiting",
                     "approved",
                     "rejected",
-                    "shipped"
+                    "shipped",
+                    "withdrawn"
                   ],
                   "type": "string"
                 },
@@ -24831,6 +25145,109 @@
           }
         },
         "summary": "Approve",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/change-requests/{change_request_id}/messages": {
+      "get": {
+        "operationId": "list_review_messages_owner_change_requests__change_request_id__messages_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "change_request_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Change Request Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/RequestMessageOut"
+                  },
+                  "title": "Response List Review Messages Owner Change Requests  Change Request Id  Messages Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "List Review Messages",
+        "tags": [
+          "owner"
+        ]
+      },
+      "post": {
+        "description": "Says something to the client's admins, who see it in their bell. With `ask` the request is\n`waiting` until one of them answers; only an open one can be.",
+        "operationId": "send_review_message_owner_change_requests__change_request_id__messages_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "change_request_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Change Request Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewMessageIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/RequestMessageOut"
+                  },
+                  "title": "Response Send Review Message Owner Change Requests  Change Request Id  Messages Post",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Send Review Message",
         "tags": [
           "owner"
         ]
