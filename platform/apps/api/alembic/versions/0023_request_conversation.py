@@ -1,6 +1,7 @@
 """A change request is a conversation, about anything (issue 699): messages from both sides, a
 question that waits for the client, a withdrawal, a kind for what the others don't cover, and the
-name of who sent it. 0016 to 0022 are in other open changes: whichever merges later is chained after.
+name of who sent it. 0016 to 0022 are in other open changes: whichever merges later is chained
+after.
 
 Revision ID: 0023
 Revises: 0017
