@@ -89,6 +89,19 @@ class UploadFailed extends Error {}
 
 const messageOf = (e: unknown) => (e instanceof FileApiError || e instanceof UploadFailed ? e.message : AGAIN);
 
+/** Downloads a stored file, the one way every page does (issue 804); `say` gets why it can't, in words. Storage answers
+ * with `Content-Disposition: attachment`, so the page stays. */
+export async function downloadFile(files: Pick<FileApi, "url">, fileId: string, say: (problem: string) => void): Promise<void> {
+  try {
+    const a = document.createElement("a");
+    a.href = await files.url(fileId, true);
+    a.rel = "noopener";
+    a.click();
+  } catch (e) {
+    say(messageOf(e));
+  }
+}
+
 /** Why a file breaks the slot's rule, or null; the API checks the same (`zm_api.files.rule_error`). */
 export function ruleError(rule: DocumentRule, file: File): string | null {
   const accept = accepted(rule);
@@ -157,28 +170,26 @@ export function FileVersions({ name, label, files, uploads = 0, onUnavailable }:
     };
   }, [files, name, uploads, onUnavailable]);
 
-  async function open(v: FileVersion, attachment: boolean) {
+  async function show(v: FileVersion) {
+    const type = v.content_type ?? "";
+    const kind = PREVIEWS[type];
+    if (!kind) return;
     setProblem(null);
     try {
-      const url = await files.url(v.id, attachment);
-      const type = v.content_type ?? "";
-      const kind = PREVIEWS[type];
-      if (!attachment && kind) {
-        // a local copy typed as the file's own type: the browser renders it only as a PDF or an image, whatever Storage
-        // answers, and it keeps working after the 60-second URL ends (an iframe `sandbox` would block Chrome's PDF viewer)
-        const got = await fetch(url);
-        if (!got.ok) throw new UploadFailed("Couldn't load the preview; try again");
-        const blob = new Blob([await got.arrayBuffer()], { type });
-        return setPreview({ id: v.id, url: URL.createObjectURL(blob), name: v.name, kind });
-      }
-      // Storage answers with `Content-Disposition: attachment`, so this downloads and the page stays
-      const a = document.createElement("a");
-      a.href = url;
-      a.rel = "noopener";
-      a.click();
+      // a local copy typed as the file's own type: the browser renders it only as a PDF or an image, whatever Storage
+      // answers, and it keeps working after the 60-second URL ends (an iframe `sandbox` would block Chrome's PDF viewer)
+      const got = await fetch(await files.url(v.id, false));
+      if (!got.ok) throw new UploadFailed("Couldn't load the preview; try again");
+      const blob = new Blob([await got.arrayBuffer()], { type });
+      setPreview({ id: v.id, url: URL.createObjectURL(blob), name: v.name, kind });
     } catch (e) {
       setProblem(messageOf(e));
     }
+  }
+
+  function download(v: FileVersion) {
+    setProblem(null);
+    void downloadFile(files, v.id, setProblem);
   }
 
   return (
@@ -196,11 +207,11 @@ export function FileVersions({ name, label, files, uploads = 0, onUnavailable }:
                 {v.uploaded_by_name ? ` · ${v.uploaded_by_name}` : ""}
               </Text>
               {PREVIEWS[v.content_type ?? ""] && (
-                <Button variant="subtle" size="compact-xs" aria-label={`Preview ${v.name} v${v.version}`} onClick={() => void open(v, false)}>
+                <Button variant="subtle" size="compact-xs" aria-label={`Preview ${v.name} v${v.version}`} onClick={() => void show(v)}>
                   Preview
                 </Button>
               )}
-              <Button variant="subtle" size="compact-xs" aria-label={`Download ${v.name} v${v.version}`} onClick={() => void open(v, true)}>
+              <Button variant="subtle" size="compact-xs" aria-label={`Download ${v.name} v${v.version}`} onClick={() => download(v)}>
                 Download
               </Button>
             </Group>

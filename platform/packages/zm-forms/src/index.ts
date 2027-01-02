@@ -2,7 +2,7 @@
 export { ZmForm } from "./LazyZmForm";
 export type { FormHandle, People, Person, UniqueClash, ZmFormProps } from "./ZmForm";
 export { ajv, fillTargets, formErrors, type FieldError, type FieldSchema, type FormSchema } from "./validate";
-export { FileApiError, put as putFile, type FileApi } from "./FileSlot";
+export { downloadFile, FileApiError, put as putFile, type FileApi } from "./FileSlot";
 export { ApprovalBar, type ApprovalBarProps, type ApprovalChoices } from "./ApprovalBar";
 export { addressText, amountOf, amountWords, composeAddress, currencyText, dateText, percentText, rangeLength, rangeText, ratingText, typedText, unitText, unitWord, type Address } from "./format";
 export { Guidance } from "./Guidance";

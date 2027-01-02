@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from zm_api import cases, lists, lookups, tasks
+from zm_api import cases, field_history, lists, lookups, tasks
 from zm_api.errors import Forbidden, FormInvalid, NotFound
 
 ROW, OLD = str(uuid.uuid4()), str(uuid.uuid4())
@@ -296,7 +296,10 @@ def _current_world(monkeypatch: pytest.MonkeyPatch, *, hidden: set[str], visible
     async def workflows(conn: Any, versions: Any) -> dict[int, Any]:
         return {3: WORKFLOW}
 
-    async def hidden_now(conn: Any, wf: Any, levels: Any) -> set[str]:
+    async def starts(*_: Any) -> dict[Any, Any]:
+        return {}
+
+    async def hidden_for(*_: Any) -> set[str]:
         return hidden
 
     async def latest(conn: Any, ids: list[Any]) -> dict[Any, dict[str, Any]]:
@@ -309,7 +312,8 @@ def _current_world(monkeypatch: pytest.MonkeyPatch, *, hidden: set[str], visible
 
     monkeypatch.setattr(tasks, "_cases_by_code", by_code)
     monkeypatch.setattr(tasks, "_workflows", workflows)
-    monkeypatch.setattr(tasks, "hidden_now", hidden_now)
+    monkeypatch.setattr(cases, "_start_forms", starts)
+    monkeypatch.setattr(field_history, "hidden_for", hidden_for)
     monkeypatch.setattr(lookups, "_latest", latest)
     monkeypatch.setattr(cases, "visible", sees)
 

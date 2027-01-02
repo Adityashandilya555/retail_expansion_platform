@@ -1,7 +1,8 @@
 import { Button, Group, Stack, Text } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
+import { downloadFile } from "@zm/forms";
 import { dayText, notifyError, StatusPill } from "@zm/ui";
-import { useBlocksApi } from "../../src/api";
+import { fileApi, useBlocksApi } from "../../src/api";
 import { Failed, flowOf, Loading, useCase } from "../../src/cases";
 import type { BlockProps } from "../../src/registry";
 
@@ -37,15 +38,6 @@ export function DocumentChecklist({ props, ui, page }: BlockProps) {
   // newest version first per field (the API's order): the first is the latest
   const latest = (field: string) => files.data.rows.find((f) => f.field === field);
 
-  async function download(id: string) {
-    const { data } = await api.GET("/app/files/{file_id}/download", { params: { path: { file_id: id }, query: { attachment: true } } });
-    if (!data) return notifyError("Couldn't download the file. Try again.");
-    const a = document.createElement("a");
-    a.href = data.url;
-    a.rel = "noopener";
-    a.click();
-  }
-
   if (slots.length === 0) {
     return (
       <Text size="sm" c="dimmed">
@@ -76,7 +68,7 @@ export function DocumentChecklist({ props, ui, page }: BlockProps) {
                     {file.name} · v{file.version}
                     {file.uploaded_by_name ? ` · ${file.uploaded_by_name}` : ""} · {dayText(file.uploaded_at)}
                   </Text>
-                  <Button variant="subtle" size="compact-xs" aria-label={`Download ${s.label}`} onClick={() => void download(file.id)}>
+                  <Button variant="subtle" size="compact-xs" aria-label={`Download ${s.label}`} onClick={() => void downloadFile(fileApi(api, { case: found.data.code }), file.id, notifyError)}>
                     Download
                   </Button>
                 </Group>

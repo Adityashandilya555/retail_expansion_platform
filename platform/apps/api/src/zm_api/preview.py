@@ -469,10 +469,8 @@ def _seen(view: View) -> list[_Seen]:
         start = view.release.forms.get(f"start:{case.flow}")
         paged = cases.page_fields(view.release.ui, view.workflow, case.flow)
         searched = cases.unique_fields(view.workflow, case.flow)
-        may_see, hidden = cases.row_fields(
-            start, view.workflow, view.levels, paged, searched=searched
-        )
-        unseen = cases.unseen_fields(start, view.workflow, view.levels)
+        unseen = cases.unseen_fields(case.flow, start, view.workflow, None, view.levels)
+        may_see, hidden = cases.row_fields(start, unseen, paged, searched)
         later = _not_yet(view, flow, case)
         may_see -= later
         rule = case_priority.rating(view.workflow, case.flow)
@@ -617,7 +615,7 @@ def get_case(view: View, code: str) -> cases.CaseDetail:
     defs = view.workflow.get("fields", {})
     visible = tasks.visible_form(start, view.levels) if start else None
     flow = _flows(view)[found.row.flow]
-    unseen = cases.unseen_fields(start, view.workflow, view.levels)
+    unseen = cases.unseen_fields(found.row.flow, start, view.workflow, None, view.levels)
     asked = _asked(view, flow, found.case) - unseen
     filled = {k: v for k, v in found.case.values.items() if k in asked}
     done = {e.task for e in found.case.events if e.kind == "submitted"}

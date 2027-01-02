@@ -264,7 +264,7 @@ async def shown(
         starts = await cases._start_forms(conn, sorted(releases))
         hidden = {
             (v, flow): await field_history.hidden_for(
-                conn, releases[v].workflow, starts.get((v, flow)), levels
+                conn, flow, starts.get((v, flow)), releases[v].workflow, levels
             )
             for v, flow in {(r.version, r.flow) for r in rows}
         }

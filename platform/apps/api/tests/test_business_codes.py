@@ -33,7 +33,7 @@ class World:
         self.cases: dict[str, tuple[tasks.Case, dict[str, Any]]] = {}
 
         async def active(_: Any) -> Any:
-            return SimpleNamespace(workflow=self.wf)
+            return SimpleNamespace(workflow=self.wf, forms={})
 
         async def by_code(_: Any, codes: Any) -> dict[str, tasks.Case]:
             return {c: self.cases[c][0] for c in codes if c in self.cases}

@@ -310,14 +310,14 @@ def world(monkeypatch: pytest.MonkeyPatch, *, found: bool = True, admits: bool =
     async def viewer(*a: object) -> SimpleNamespace:
         return SimpleNamespace(admits=lambda code: admits)
 
-    async def hidden_now(conn: object, workflow: object, levels: object) -> set[str]:
+    async def hidden_for(*_: object) -> set[str]:
         return {"secret"}
 
     monkeypatch.setattr(tasks, "list_tasks", list_tasks)
     monkeypatch.setattr(tasks, "person", person)
     monkeypatch.setattr(tasks, "_cases_by_code", by_code)
     monkeypatch.setattr(cases, "viewer", viewer)
-    monkeypatch.setattr(tasks, "hidden_now", hidden_now)
+    monkeypatch.setattr(field_history, "hidden_for", hidden_for)
     return ctx
 
 
@@ -473,7 +473,7 @@ def _loose(
     """The world, with `rent` on no form of its release and the case page drawing `blocks`."""
     ctx = world(monkeypatch)
     page = {"key": "c", "layout": "case", "flow": "launch", "regions": {"overview": blocks or []}}
-    active = SimpleNamespace(workflow=WORKFLOW, ui={"pages": [page]})
+    active = SimpleNamespace(workflow=WORKFLOW, forms={}, ui={"pages": [page]})
 
     class Admin(_Rows):
         def scalar_one_or_none(self) -> bool:

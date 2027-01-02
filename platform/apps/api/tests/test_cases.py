@@ -603,11 +603,16 @@ def test_a_field_hidden_on_the_start_form_is_hidden_on_the_row() -> None:
     spec = compile(migrate(doc), "pilot-local").forms["start:store_launch"]
     form = {"schema": spec.schema, "layout": spec.layout}
     start = cases.start_props(form)
-    seen, hidden = cases.row_fields(form, doc, {"legal": 1}, [])
+
+    def row(form: Any, levels: dict[str, int], paged: list[str]) -> tuple[set[str], list[str]]:
+        unseen = cases.unseen_fields("store_launch", form, doc, None, levels)
+        return cases.row_fields(form, unseen, paged)
+
+    seen, hidden = row(form, {"legal": 1}, [])
     assert seen == start - {"deal_notes"} and hidden == []  # no page names it: nothing to mark
-    assert cases.row_fields(form, doc, {"legal": 1}, ["deal_notes"])[1] == ["deal_notes"]
-    assert cases.row_fields(form, doc, {"bd": 2}, ["deal_notes"]) == (start, [])
-    assert cases.row_fields(None, doc, {"bd": 2}, []) == (set(), [])
+    assert row(form, {"legal": 1}, ["deal_notes"])[1] == ["deal_notes"]
+    assert row(form, {"bd": 2}, ["deal_notes"]) == (start, [])
+    assert row(None, {"bd": 2}, []) == (set(), [])
 
 
 class FakeEngine:

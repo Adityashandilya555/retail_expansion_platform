@@ -102,7 +102,7 @@ test("S3-52: an attachment downloads through the file route", async () => {
       return json({ type: "about:blank", title: "x", status: 404, detail: "x", request_id: "r", errors: null }, 404);
     }),
   );
-  const open = vi.spyOn(window, "open").mockReturnValue(null);
+  const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
   renderWithZm(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
       <BlocksApi value={createApiClient("http://api.test")}>
@@ -110,7 +110,14 @@ test("S3-52: an attachment downloads through the file route", async () => {
       </BlocksApi>
     </QueryClientProvider>,
   );
-  await userEvent.setup().click(await screen.findByRole("button", { name: "Download note.pdf" }));
-  await vi.waitFor(() => expect(open).toHaveBeenCalledWith("http://storage.test/signed?token=t", "_blank", "noopener"));
+  const user = userEvent.setup();
+  const button = await screen.findByRole("button", { name: "Download note.pdf" });
+  await user.click(button);
+  await vi.waitFor(() => expect(click).toHaveBeenCalledOnce());
+  expect((click.mock.contexts[0] as HTMLAnchorElement).href).toBe("http://storage.test/signed?token=t");
   expect(asked).toEqual(["?attachment=true"]);
+
+  vi.stubGlobal("fetch", vi.fn(() => Promise.reject(new TypeError("Failed to fetch")))); // issue 804: no network
+  await user.click(button);
+  expect(await screen.findByText("Something went wrong. Check your connection and try again.")).toBeDefined();
 });

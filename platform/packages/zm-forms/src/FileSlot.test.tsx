@@ -258,6 +258,15 @@ test("versions list newest first; each downloads, and previews from a blob of it
   expect(objectUrls.revoked).toEqual(["blob:preview-1", "blob:preview-2"]);
 });
 
+test("issue 804: a version that can't be opened says why", async () => {
+  const refused = [new FileApiError(404, "No such file"), new TypeError("Failed to fetch")];
+  const { user } = renderSlot({ files: api({ versions: async () => [V1], url: () => Promise.reject(refused.shift()) }) });
+  await user.click(await screen.findByRole("button", { name: "Download dd-v1.pdf v1" }));
+  expect((await screen.findByRole("alert")).textContent).toBe("No such file");
+  await user.click(screen.getByRole("button", { name: "Preview dd-v1.pdf v1" }));
+  expect(await screen.findByText("Something went wrong. Check your connection and try again.")).toBeDefined();
+});
+
 test("read-only: the versions show, nothing can be uploaded", async () => {
   renderSlot({ readOnly: true, files: api({ versions: async () => [V1] }) });
   expect(await screen.findByRole("button", { name: "Download dd-v1.pdf v1" })).toBeDefined();

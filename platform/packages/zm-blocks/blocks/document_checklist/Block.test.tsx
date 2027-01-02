@@ -34,6 +34,18 @@ test("each slot says uploaded with its latest file, or missing; Download opens a
   await waitFor(() => expect(click).toHaveBeenCalled());
 });
 
+test("issue 804: a download that can't be made says why", async () => {
+  const gone = { type: "about:blank", title: "x", status: 404, detail: "No such file", request_id: "r", errors: null, code: null };
+  const answers = [() => Response.json(gone, { status: 404 }), () => Promise.reject(new TypeError("Failed to fetch"))];
+  drawPage(page(), { path: PATH, routes: { ...routes, "GET /app/files/f1/download": () => answers.shift()?.() } });
+  const user = userEvent.setup();
+  const button = await screen.findByRole("button", { name: "Download Signed LOI" });
+  await user.click(button);
+  expect(await screen.findByText("No such file")).toBeDefined();
+  await user.click(button);
+  expect(await screen.findByText("Something went wrong. Check your connection and try again.")).toBeDefined();
+});
+
 test("`fields` picks and orders the slots", async () => {
   drawPage(page({ fields: ["dd_report"] }), { path: PATH, routes });
   const shown = await items();

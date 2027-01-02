@@ -171,16 +171,16 @@ async def _instances(conn: AsyncConnection, case: tasks.Case) -> list[str]:
 
 async def hidden_for(
     conn: AsyncConnection,
-    workflow: Mapping[str, Any],
+    flow_key: str,
     start_form: Mapping[str, Any] | None,
+    workflow: Mapping[str, Any],
     levels: Mapping[str, int],
 ) -> set[str]:
     """The fields hidden from a viewer, as `cases.get_case` hides values: those the start form
     (the one `get_case` uses) hides, and those every form of the case's release or the active
     one hides from them (`tasks.hidden_now`)."""
-    return cases.hidden_start_fields(start_form, levels) | await tasks.hidden_now(
-        conn, workflow, levels
-    )
+    active = await releases.active_release(conn)
+    return cases.unseen_fields(flow_key, start_form, workflow, active, levels)
 
 
 async def unseen(
@@ -194,7 +194,8 @@ async def unseen(
     """`hidden_for`, and the fields on no form that `cases.get_case` keeps from the user: all of
     them, but for a client admin, where the case page names Other details, and those a page names
     itself. `release`: the case's own, with its `workflow` and `forms`."""
-    hidden = await hidden_for(conn, release.workflow, start_form, me.levels)
+    own = release.forms.get(f"start:{flow_key}")
+    hidden = await hidden_for(conn, flow_key, own, release.workflow, me.levels)
     loose = cases.formless(release.workflow, release.forms, start_form) - hidden
     if not loose:
         return hidden

@@ -1075,7 +1075,7 @@ async def look(ctx: ClientContext, user_id: UUID, task_id: str) -> Open:
         start = (await cases._start_forms(conn, [case.release_version])).get(
             (case.release_version, case.flow)
         )
-        hidden = await field_history.hidden_for(conn, workflow, start, me.levels)
+        hidden = await field_history.hidden_for(conn, case.flow, start, workflow, me.levels)
     # no connection is held while the engine answers: a slow one must not stop everybody else
     step = await read_step(ctx, case, task_id)
     steps = await ladder(ctx, workflow, step)

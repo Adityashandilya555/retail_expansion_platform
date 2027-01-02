@@ -37,7 +37,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from sqlalchemy import text
 
-from zm_api import cases, step_drafts, tasks
+from zm_api import cases, field_history, step_drafts, tasks
 from zm_api.context import ClientContext, ClientCtx, UserId, client_router
 from zm_api.errors import (
     BadRequest,
@@ -378,11 +378,12 @@ async def confirm(ctx: ClientContext, user_id: UUID, file_id: UUID) -> dict[str,
 
 
 async def download(
-    ctx: ClientContext, user_id: UUID, file_id: UUID, attachment: bool
+    ctx: ClientContext, user_id: UUID, file_id: UUID, attachment: bool, task_id: str | None = None
 ) -> tuple[str, datetime]:
     """A signed URL for a confirmed file, if the user may see its case (its scope, #56) and its
-    field: a field every section of which is hidden from the user is 404. A file nothing has
-    committed yet (no version) is its uploader's, and theirs who see the draft it is saved in.
+    field: a hidden one is 404, but from a step that shows it to them (`cases.step_shows`). A file
+    nothing has committed yet (no version) is its uploader's, whatever its field, and theirs who
+    see the draft it is saved in.
     Only a pdf / png / jpg is served inline; anything else always downloads."""
     async with ctx.db.connect() as conn:
         me = await tasks.person(conn, user_id)
@@ -390,7 +391,8 @@ async def download(
             await conn.execute(
                 text(
                     "select f.key, f.name, f.field, f.task_def_key, f.case_id, f.version,"
-                    " f.uploaded_by, c.code, r.workflow,"
+                    " f.uploaded_by, c.code, c.flow_key, r.workflow,"
+                    " r.forms -> ('start:' || c.flow_key) as start_form,"
                     " exists (select 1 from app.comments cm where f.id = any(cm.file_ids))"
                     " as attached"
                     " from app.files f"
@@ -401,24 +403,29 @@ async def download(
                 {"id": file_id},
             )
         ).one_or_none()
-        hidden = await tasks.hidden_now(conn, row.workflow if row else None, me.levels)
+        hidden: set[str] = set()
+        # a comment's attachment is under no field of the client's
+        if row is not None and row.case_id is not None and row.task_def_key != COMMENT:
+            hidden = await field_history.hidden_for(
+                conn, row.flow_key, row.start_form, row.workflow, me.levels
+            )
     # a comment's attachment is the case's once a comment lists it; before that, its uploader's
     shared = row is not None and row.task_def_key == COMMENT and row.attached
     loose = row is not None and row.version is None and row.task_def_key != COMMENT
     if loose and row.case_id is not None and row.uploaded_by != user_id:
         # issue 478: saved in an open step's draft, it is also whoever's sees that draft
         shared = await step_drafts.may_read_file(ctx, user_id, row.key)
-    if (
-        row is None
-        or (row.version is None and not shared and row.uploaded_by != user_id)
-        or (row.case_id is not None and row.field in hidden)
-    ):
+    if row is None or (row.version is None and not shared and row.uploaded_by != user_id):
         raise NotFound("No such file")
     if row.case_id is not None:  # a case outside the user's scope (#56) has no files for them
         async with ctx.db.connect() as conn:
             case = (await tasks._cases_by_code(conn, [row.code])).get(row.code)
         if case is None or not await cases.visible(ctx, user_id, case, me.levels):
             raise NotFound("No such file")
+        unsent = row.version is None and row.uploaded_by == user_id
+        if row.field in hidden and not unsent:
+            if not await cases.step_shows(ctx, user_id, row.code, row.field, task_id):
+                raise NotFound("No such file")
     inline = not attachment and extension(row.name) in INLINE
     return await storage_of(ctx).signed_download(row.key, None if inline else row.name)
 
@@ -511,19 +518,27 @@ async def confirm_file(file_id: UUID, ctx: ClientCtx, uid: UserId) -> DocumentVa
 
 @routes.get("/files/{file_id}/download")
 async def download_file(
-    file_id: UUID, ctx: ClientCtx, uid: UserId, attachment: bool = False
+    file_id: UUID,
+    ctx: ClientCtx,
+    uid: UserId,
+    attachment: bool = False,
+    task_id: str | None = None,
 ) -> SignedUrl:
     """A signed URL for the file that works for 60 seconds: inline (a preview) or, with
     `attachment=true`, as a download under the file's name."""
-    url, expires = await download(ctx, uid, file_id, attachment)
+    url, expires = await download(ctx, uid, file_id, attachment, task_id)
     return SignedUrl(url=url, expires_at=expires)
 
 
 @routes.get("/cases/{code}/files")
 async def list_case_files(
-    code: str, ctx: ClientCtx, uid: UserId, field: str | None = None
+    code: str,
+    ctx: ClientCtx,
+    uid: UserId,
+    field: str | None = None,
+    task_id: str | None = None,
 ) -> list[FileOut]:
     """The case's confirmed files by field, newest version first; a field whose rule doesn't
     keep versions lists only its latest. Fields hidden from the user's level are left out."""
     storage_of(ctx)
-    return [FileOut(**f.__dict__) for f in await cases.case_files(ctx, uid, code, field)]
+    return [FileOut(**f.__dict__) for f in await cases.case_files(ctx, uid, code, field, task_id)]

@@ -15927,6 +15927,7 @@ export interface operations {
         parameters: {
             query?: {
                 field?: string | null;
+                task_id?: string | null;
             };
             header?: never;
             path: {
@@ -16670,6 +16671,7 @@ export interface operations {
         parameters: {
             query?: {
                 attachment?: boolean;
+                task_id?: string | null;
             };
             header?: never;
             path: {

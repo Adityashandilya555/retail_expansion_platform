@@ -658,6 +658,8 @@ def stored(name: str, **changes: Any) -> SimpleNamespace:
         "version": 1,
         "uploaded_by": uuid.uuid4(),
         "workflow": matrix_retail(),
+        "start_form": None,
+        "flow_key": "store_launch",
     }
     return SimpleNamespace(**{**row, **changes})
 
