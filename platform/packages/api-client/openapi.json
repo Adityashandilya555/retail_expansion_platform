@@ -17816,6 +17816,12 @@
             "title": "Entries",
             "type": "array"
           },
+          "read_back": {
+            "default": false,
+            "description": "The last reply read answers back and waits for a yes to them (issue 689).",
+            "title": "Read Back",
+            "type": "boolean"
+          },
           "running": {
             "description": "Whether a turn is running in it: what it stores until it ends isn't here yet.",
             "title": "Running",

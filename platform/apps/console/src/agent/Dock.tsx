@@ -231,7 +231,7 @@ export function Dock({
     const conversation = { params: { path: { client_id: clientId, conversation_id: id } } };
     const { data: stored, error, response } = await api.GET("/owner/clients/{client_id}/agent/conversations/{conversation_id}", conversation);
     if (!stored) throw new ReadFailed(error?.detail ?? "Request failed", response.status);
-    return { chat: { ...EMPTY, entries: stored.entries, usage: stored.usage }, running: stored.running };
+    return { chat: { ...EMPTY, entries: stored.entries, usage: stored.usage, readBack: stored.read_back }, running: stored.running };
   };
   /** The conversation once no turn runs in it: what a dropped turn kept, all stored. Null if the dock
    * went away; rejects on an error reading again won't fix. */
@@ -294,7 +294,7 @@ export function Dock({
         setSaid("");
         setMentions([]);
       }
-      add({ kind: "owner", text, unanswered: false });
+      setChat((c) => ({ ...c, open: false, readBack: false, entries: [...c.entries, { kind: "owner", text, unanswered: false }] }));
       let done = false;
       await readEvents(data, (event) => {
         done ||= event.event === "done";
@@ -368,8 +368,8 @@ export function Dock({
   }
 
   const rounds = mode === "configure" ? (setup.data ?? []) : [];
-  // words noted and not agreed: what the assistant said last is its read-back of them (issue 689)
-  const readBack = running === null && chat.entries.at(-1)?.kind === "agent" && rounds.some((r) => r.state === "open" && r.said.length > 0);
+  // the assistant says when it reads answers back (`read_back`): only then is a button a yes to them (issue 689)
+  const readBack = running === null && chat.readBack && chat.entries.at(-1)?.kind === "agent";
   const first = problems.data?.[0];
   const unchecked = problems.isError ? reason(problems.error, OFFLINE) : null;
   const diff = changes.data?.find((c) => c.id === shown);
@@ -447,7 +447,16 @@ export function Dock({
             ...(conversations.data ?? []).map((c) => ({ value: c.id, label: `${timeText(c.started_at)} · ${MODES[c.mode]}` })),
           ]}
         />
-        {rounds.length > 0 && <Rounds rounds={rounds} />}
+        {mode === "configure" && setup.isError ? (
+          <Group gap="xs" role="alert">
+            <Text size="sm">Couldn't read where the setup is.</Text>
+            <Button size="compact-sm" variant="default" loading={setup.isFetching} onClick={() => void setup.refetch()}>
+              Retry
+            </Button>
+          </Group>
+        ) : (
+          rounds.length > 0 && <Rounds rounds={rounds} />
+        )}
       </Stack>
       <ScrollArea flex={1} mih={160} type="auto" scrollbars="y" px="md" viewportRef={end} viewportProps={{ tabIndex: 0, role: "region", "aria-label": "Conversation and changes" }}>
         <Stack gap="md" py="md">

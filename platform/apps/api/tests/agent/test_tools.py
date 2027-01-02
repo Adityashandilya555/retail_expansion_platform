@@ -1571,6 +1571,7 @@ ARGS["undo_change"] = {}
 ARGS |= {  # #352: test_set_brief_* runs them
     "set_brief": sent("set_brief", {"items": []}),
     "get_brief": {},
+    "read_back": {"items": ["central_name"]},
 }
 ARGS |= {  # #351: test_add_object_views_* and test_add_department_page_* run them
     "add_object_views": sent("add_object_views", {"flow": "store_launch"}),
@@ -7775,3 +7776,17 @@ def test_a_limit_takes_the_name_a_case_keeps_it_under() -> None:
     after = {**before, "limits": {"cfo": {"label": "CFO above", "value": 1}}}
     with pytest.raises(drafts.Conflict, match="key of a limit.*e.g. 'cfo_limit'"):
         tools._no_reserved(before, after)
+
+
+def test_what_is_read_back_was_said_before(held: SimpleNamespace) -> None:
+    """Issue 689: the console offers the yes as a button after it, so nothing half said goes in."""
+    held.doc = blank()
+    noted = {
+        "id": "central_name", "part": "central_object", "ask": "What is one case?",
+        "state": "open", "answer": "A Site", "refs": [], "people": None,
+    }  # fmt: skip
+    assert call(held, "set_brief", sent("set_brief", {"items": [noted]}))["ok"]
+    read = call(held, "read_back", {"items": ["central_name"]})
+    assert read["ok"] and read["data"][0]["answer"] == "A Site"
+    refused_ = call(held, "read_back", {"items": ["central_name", "org_people"]})
+    assert not refused_["ok"] and "org_people" in refused_["summary"]

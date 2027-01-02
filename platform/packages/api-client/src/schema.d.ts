@@ -12748,6 +12748,12 @@ export interface components {
              */
             entries: (components["schemas"]["Asked"] | components["schemas"]["Said-Output"] | components["schemas"]["Chip"] | components["schemas"]["Refused"])[];
             /**
+             * Read Back
+             * @description The last reply read answers back and waits for a yes to them (issue 689).
+             * @default false
+             */
+            read_back: boolean;
+            /**
              * Running
              * @description Whether a turn is running in it: what it stores until it ends isn't here yet.
              */

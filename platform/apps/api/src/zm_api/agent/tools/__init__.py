@@ -1228,6 +1228,11 @@ class BriefItems(_Edit):
     """Items to add or replace, by id; items not named stay as they are."""
 
 
+class ReadBack(_Args):
+    items: Annotated[list[str], Field(min_length=1, max_length=100)]
+    """The ids of the brief's items you read back."""
+
+
 class FlowRef(_Edit):
     flow: str
 
@@ -3067,6 +3072,18 @@ def set_brief(doc: Doc, a: BriefItems) -> Patch:
             at[item.id] = len(items)
             items.append(value)
     return [{"op": "add", "path": "/brief", "value": {**doc.get("brief", {}), "items": items}}]
+
+
+async def read_back(ctx: ClientContext, a: ReadBack) -> Result:
+    """Issue 689: the words the owner is about to be asked a yes to. The console then offers the yes
+    as a button, and only then."""
+    doc = (await _draft(ctx))[0]
+    items = {i["id"]: i for i in doc.get("brief", {}).get("items", [])}
+    missing = [i for i in a.items if not str(items.get(i, {}).get("answer") or "").strip()]
+    if missing:
+        raise UnprocessableContent(f"Nobody said anything to these yet: {', '.join(missing)}")
+    said = [{k: items[i].get(k) for k in ("id", "ask", "answer", "state")} for i in a.items]
+    return _ok("Now read these back in plain words, and ask for a yes to all of it", said)
 
 
 async def get_brief(ctx: ClientContext, _: NoArgs) -> Result:
@@ -6259,6 +6276,13 @@ TOOLS: dict[str, Tool] = {
     ),
     "get_task": Tool(
         "One task (or a rule or start-case step) as the draft holds it.", TaskRef, read=get_task
+    ),
+    "read_back": Tool(
+        "Call it right before the message that reads answers back whole and asks for a yes to"
+        " them. The console shows the owner a button for that yes, so never call it when you still"
+        " ask for something that is missing.",
+        ReadBack,
+        read=read_back,
     ),
     "get_brief": Tool(
         "The brief (#352): what you asked the owner about their process and the answers, by"

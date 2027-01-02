@@ -97,7 +97,7 @@ MANY_CALLS = (
     f"The assistant has worked through {MAX_CALLS} steps on this message and stopped to check with"
     " you. The draft keeps every change; go on if it should continue."
 )
-CORE = {"next_steps", "set_brief", "apply_batch", "get_overview", "undo_change"}
+CORE = {"next_steps", "set_brief", "read_back", "apply_batch", "get_overview", "undo_change"}
 SEARCH = {"type": "tool_search_tool_regex_20251119", "name": "tool_search_tool_regex"}
 FIND_TOOLS = """## Finding tools
 
@@ -960,6 +960,8 @@ class Transcript(BaseModel):
     """The conversation's sums, as `done {usage}` gives a turn's."""
     running: bool
     """Whether a turn is running in it: what it stores until it ends isn't here yet."""
+    read_back: bool = False
+    """The last reply read answers back and waits for a yes to them (issue 689)."""
 
 
 def transcript(rows: list[Doc], changes: list[Doc], running: bool = False) -> Transcript:
@@ -1015,7 +1017,15 @@ def transcript(rows: list[Doc], changes: list[Doc], running: bool = False) -> Tr
         elif usage.get("stop_reason") == "refusal":
             entries.append(Refused(kind="refusal", category=usage["category"]))
     entries += [chip for _, chip in lost]
-    return Transcript(entries=entries, usage=Usage(**total), running=running)
+    last = rows[opens[-1] :] if opens else []
+    used = [b["name"] for r in last if r["role"] == "assistant" for b in r["content"] or []
+            if b["type"] == "tool_use"]  # fmt: skip
+    return Transcript(
+        entries=entries,
+        usage=Usage(**total),
+        running=running,
+        read_back=used[-1:] == ["read_back"],
+    )
 
 
 NO_KEY = (

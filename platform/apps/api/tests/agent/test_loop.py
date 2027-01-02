@@ -863,6 +863,22 @@ def test_an_api_error_says_whether_sending_again_can_help(
     assert all(s.startswith("The model is unavailable") and "Try again" in s for s in said[1:])
 
 
+def test_a_read_back_waits_for_its_yes_until_the_owner_says_something() -> None:
+    """Issue 689: the console's "Yes, save it" is for this, and for no other question."""
+    rows = [
+        {"at": 1, "role": "user", "content": [text("The CFO approves")]},
+        {"at": 2, "role": "system", "content": "state"},
+        {"at": 3, "role": "assistant", "content": [tool_use("read_back", {"items": ["a"]})]},
+        {"at": 4, "role": "assistant", "content": [text("The CFO approves. Right?")]},
+    ]
+    assert loop.transcript(rows, []).read_back is True
+    rows[2]["content"].append(tool_use("set_brief", {}))  # something was done after it
+    assert loop.transcript(rows, []).read_back is False
+    rows[2]["content"].pop()
+    rows.append({"at": 5, "role": "user", "content": [text("No")]})
+    assert loop.transcript(rows, []).read_back is False
+
+
 def test_a_message_nothing_answered_reads_back_unanswered_unless_it_was_refused(
     held: SimpleNamespace,  # noqa: F811
     chats: dict[uuid.UUID, Doc],
