@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 
 from zm_api import delegation, handovers, reassign, releases, scope, tasks
 from zm_api.errors import (
@@ -315,6 +316,25 @@ def test_claim_takes_an_unassigned_step_and_records_it(
     assert row["k"] == "claim" and row["to"] == ASHA and row["by"] == ASHA
 
 
+def test_taking_and_asking_read_nothing_from_the_pool_once_done(
+    monkeypatch: pytest.MonkeyPatch, people: dict
+) -> None:
+    """#749: a full pool then would say "Busy, try again" about a step that did change hands."""
+    engine, name = Engine(), delegation._name
+
+    async def reading(ctx: Any, user_id: uuid.UUID) -> str:
+        if engine.calls:
+            raise PoolTimeout("QueuePool limit of size 5")
+        return await name(ctx, user_id)
+
+    monkeypatch.setattr(delegation, "_name", reading)
+    ctx = ctx_of(Db(), engine)
+    opens(monkeypatch, view())
+    assert run(delegation.claim(ctx, ASHA, "t1")).assignee_name == "Asha"
+    opens(monkeypatch, view(assignee=ASHA))
+    assert run(delegation.delegate(ctx, ASHA, "t1", BOB)).assignee_name == "Bob"
+
+
 def test_claim_is_409_with_another_403_when_unable_and_a_no_op_for_the_holder(
     monkeypatch: pytest.MonkeyPatch, people: dict
 ) -> None:
@@ -512,11 +532,12 @@ def test_delegate_submit_resolves_and_owner_submit_completes(
 
     monkeypatch.setattr(tasks, "check", check)
     opens(monkeypatch, view(assignee=BOB, me=BOB, name="Bob"))
-    done = run(delegation.submit_as_delegate(ctx, BOB, "t1", {"note": "ok"}))
+    done = run(delegation.submit_as_delegate(ctx, BOB, "t1", {"note": "ok"}, key="k1"))
     assert done == delegation.Resolved("t1")
     assert engine.calls[-1] == ("resolve", "t1") and ("complete", "t1") not in engine.calls
     assert db.ran("update app.task_delegations set values")[0] == {
         "v": {"note": "ok"},  # what is Bob's: a computed value is the API's, again on the submit
+        "key": "k1",
         "id": 7,
     }
     assert db.ran("set resolved_at = now()") == [{"id": 7}]
@@ -550,18 +571,15 @@ def test_a_submit_that_is_not_a_delegates_is_left_to_the_normal_one(
 def test_an_away_covers_submit_completes_the_step_as_a_normal_submit(
     monkeypatch: pytest.MonkeyPatch, people: dict
 ) -> None:
-    """The cover is doing the step, not answering the absent owner: the row is closed, the
-    engine's `resolve` is not called and the normal submit (None) books the values."""
+    """The cover is doing the step, not answering the absent owner: the engine's `resolve` is not
+    called, the normal submit (None) books the values, and only after it the row is closed."""
     db, engine = Db(), Engine()
     db.answer("resolved_at is null order by id", [waiting(kind="away")])
-
-    async def check(*_: Any) -> tuple:
-        return {"note": "ok"}, None, None, []
-
-    monkeypatch.setattr(tasks, "check", check)
     opens(monkeypatch, view(assignee=BOB, me=BOB))
     assert run(delegation.submit_as_delegate(ctx_of(db, engine), BOB, "t1", {})) is None
-    assert db.ran("set resolved_at = now()") == [{"id": 7}]
+    assert not db.ran("set resolved_at = now()")
+    run(delegation.covered(ctx_of(db, engine), BOB, "t1"))
+    assert db.ran("set resolved_at = now()") == [{"t": "t1", "me": BOB}]
     assert engine.calls == []
     assert not db.ran("update app.task_delegations set values")
 

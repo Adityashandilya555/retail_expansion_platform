@@ -2548,7 +2548,17 @@
               "props": {
                 "scope": "team"
               }
-            },
+            }
+          ],
+          "aside": [
+            {
+              "block": "stage_pipeline",
+              "props": {
+                "flow": "store_launch"
+              }
+            }
+          ],
+          "below": [
             {
               "block": "case_table",
               "props": {
@@ -2558,14 +2568,6 @@
                   "bd_loi",
                   "finance"
                 ]
-              }
-            }
-          ],
-          "aside": [
-            {
-              "block": "stage_pipeline",
-              "props": {
-                "flow": "store_launch"
               }
             }
           ]
@@ -2602,15 +2604,6 @@
               "props": {
                 "scope": "team"
               }
-            },
-            {
-              "block": "case_table",
-              "props": {
-                "flow": "store_launch",
-                "stages": [
-                  "legal"
-                ]
-              }
             }
           ],
           "aside": [
@@ -2618,6 +2611,17 @@
               "block": "stage_pipeline",
               "props": {
                 "flow": "store_launch"
+              }
+            }
+          ],
+          "below": [
+            {
+              "block": "case_table",
+              "props": {
+                "flow": "store_launch",
+                "stages": [
+                  "legal"
+                ]
               }
             }
           ]
@@ -2654,15 +2658,6 @@
               "props": {
                 "scope": "team"
               }
-            },
-            {
-              "block": "case_table",
-              "props": {
-                "flow": "store_launch",
-                "stages": [
-                  "design"
-                ]
-              }
             }
           ],
           "aside": [
@@ -2670,6 +2665,17 @@
               "block": "stage_pipeline",
               "props": {
                 "flow": "store_launch"
+              }
+            }
+          ],
+          "below": [
+            {
+              "block": "case_table",
+              "props": {
+                "flow": "store_launch",
+                "stages": [
+                  "design"
+                ]
               }
             }
           ]
@@ -2706,15 +2712,6 @@
               "props": {
                 "scope": "team"
               }
-            },
-            {
-              "block": "case_table",
-              "props": {
-                "flow": "store_launch",
-                "stages": [
-                  "pe_budget"
-                ]
-              }
             }
           ],
           "aside": [
@@ -2722,6 +2719,17 @@
               "block": "stage_pipeline",
               "props": {
                 "flow": "store_launch"
+              }
+            }
+          ],
+          "below": [
+            {
+              "block": "case_table",
+              "props": {
+                "flow": "store_launch",
+                "stages": [
+                  "pe_budget"
+                ]
               }
             }
           ]
@@ -2758,15 +2766,6 @@
               "props": {
                 "scope": "team"
               }
-            },
-            {
-              "block": "case_table",
-              "props": {
-                "flow": "store_launch",
-                "stages": [
-                  "project"
-                ]
-              }
             }
           ],
           "aside": [
@@ -2774,6 +2773,17 @@
               "block": "stage_pipeline",
               "props": {
                 "flow": "store_launch"
+              }
+            }
+          ],
+          "below": [
+            {
+              "block": "case_table",
+              "props": {
+                "flow": "store_launch",
+                "stages": [
+                  "project"
+                ]
               }
             }
           ]
@@ -2810,15 +2820,6 @@
               "props": {
                 "scope": "team"
               }
-            },
-            {
-              "block": "case_table",
-              "props": {
-                "flow": "store_launch",
-                "stages": [
-                  "nso"
-                ]
-              }
             }
           ],
           "aside": [
@@ -2826,6 +2827,17 @@
               "block": "stage_pipeline",
               "props": {
                 "flow": "store_launch"
+              }
+            }
+          ],
+          "below": [
+            {
+              "block": "case_table",
+              "props": {
+                "flow": "store_launch",
+                "stages": [
+                  "nso"
+                ]
               }
             }
           ]
@@ -2863,7 +2875,17 @@
               "props": {
                 "scope": "team"
               }
-            },
+            }
+          ],
+          "aside": [
+            {
+              "block": "stage_pipeline",
+              "props": {
+                "flow": "store_launch"
+              }
+            }
+          ],
+          "below": [
             {
               "block": "case_table",
               "props": {
@@ -2872,14 +2894,6 @@
                   "launch",
                   "closure"
                 ]
-              }
-            }
-          ],
-          "aside": [
-            {
-              "block": "stage_pipeline",
-              "props": {
-                "flow": "store_launch"
               }
             }
           ]

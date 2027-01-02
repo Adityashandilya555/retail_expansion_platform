@@ -1,17 +1,21 @@
 """Archive and restore (#555): who may, how a due date moves on, and the time KPIs leave out.
 `test_archive_integration.py` runs it against a real engine."""
 
+import asyncio
+import logging
 import uuid
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from zm_api import approvals, kpis, tasks, uniques
+from zm_api import approvals, archives, kpis, releases, tasks, uniques
 from zm_api.archives import Actor, dated, ever, may, moved
 from zm_api.errors import Conflict
 from zm_api.kpis import CaseSpan, Facts, Run
+from zm_api.operaton import OperatonError
 from zm_api.pauses import Pause, paused
 from zm_schema.uniques import Rule
 
@@ -173,3 +177,69 @@ def test_a_flow_can_leave_archived_cases_out_of_every_figure() -> None:
     assert facts.kept(doc()) is facts
     kept = facts.kept(doc(archive={"in_kpis": False}))
     assert [c.case for c in kept.cases] == ["y"] == [r.case for r in kept.runs]
+
+
+AWAY = OperatonError("find_instances", 500, None)
+REOPENED = Conflict("The case is closing")
+
+
+def swept(
+    monkeypatch: pytest.MonkeyPatch, ended: dict[str, list[str]], fails: dict[str, Exception]
+) -> tuple[int, list[str]]:
+    """One automatic pass over the `ended` cases of each flow: how many it archived, and every one
+    it tried. Those in `fails` raise (issue 801)."""
+    tried: list[str] = []
+    rule = {"controls": {"archive": {"after_days": 1}}}
+    live = SimpleNamespace(workflow={"flows": [{"key": f, **rule} for f in ended]})
+
+    async def active(_conn: object) -> Any:
+        return live
+
+    async def found(_ctx: object, flow: str, *_: object) -> dict[str, dict[str, Any]]:
+        return {code: {} for code in ended[flow]}
+
+    async def archive(_ctx: object, code: str, *_: object, **__: object) -> None:
+        tried.append(code)
+        if code in fails:
+            raise fails[code]
+
+    @asynccontextmanager
+    async def connect() -> Any:
+        yield None
+
+    monkeypatch.setattr(releases, "active_release", active)
+    monkeypatch.setattr(archives, "_ended", found)
+    monkeypatch.setattr(archives, "archive_case", archive)
+    ctx: Any = SimpleNamespace(db=SimpleNamespace(connect=connect))
+    return asyncio.run(archives.sweep(ctx, NOW)), tried
+
+
+def test_the_automatic_archive_goes_past_a_case_that_fails(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.ERROR, "zm_api.archives"):
+        done, tried = swept(monkeypatch, {"f": ["A1", "A2"], "g": ["B1"]}, {"A1": AWAY})
+    assert (done, tried) == (2, ["A1", "A2", "B1"])
+    [line] = caplog.records
+    assert "A1" in line.getMessage() and line.exc_info
+
+
+def test_the_automatic_archive_stops_after_three_errors_in_a_row_over_all_flows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ended = {"f": ["A1", "A2"], "g": ["B1", "B2"], "h": ["C1"]}
+    everyone = dict.fromkeys(["A1", "A2", "B1", "B2", "C1"], AWAY)
+    assert swept(monkeypatch, ended, everyone) == (0, ["A1", "A2", "B1"])
+
+
+def test_only_a_case_archived_starts_the_count_of_errors_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    codes = ["1", "2", "3", "4", "5", "6"]
+    bad = dict.fromkeys(["1", "2", "4", "5"], AWAY)
+    assert swept(monkeypatch, {"f": codes}, bad) == (2, codes)
+    # a case reopened meanwhile is no error, nor a sign that the engine is back
+    skipped: dict[str, Exception] = {"1": AWAY, "2": REOPENED, "3": AWAY, "4": AWAY}
+    assert swept(monkeypatch, {"f": codes}, skipped) == (0, codes[:4])
+    only: dict[str, Exception] = dict.fromkeys(codes[:5], REOPENED)
+    assert swept(monkeypatch, {"f": codes}, only) == (1, codes)

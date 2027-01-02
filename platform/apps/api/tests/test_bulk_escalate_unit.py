@@ -25,6 +25,8 @@ from zm_api import (
 from zm_api.errors import ApiError, Conflict, Forbidden, UnprocessableContent
 from zm_compiler import ESCALATE_MESSAGE, ESCALATION_TASK, GRANT, broadcast_message
 
+from .conftest import lock_free
+
 ASHA = uuid.uuid4()
 ORG = {
     "departments": [
@@ -39,7 +41,7 @@ STAGES = [
         "key": "legal",
         "name": "Legal",
         "department": "legal",
-        "tasks": [{"id": "legal_l1", "name": "Legal L1 review"}],
+        "tasks": [{"id": "legal_l1", "name": "Legal L1 review", "performer": {}}],
     },
 ]
 RECHECK = {
@@ -165,6 +167,7 @@ def esc_world(
         case=c,
         release=SimpleNamespace(workflow=wf),
         form_key=form_key,
+        hidden=frozenset(),
     )
 
     async def open_task(ctx: Any, uid: Any, task_id: str) -> Any:
@@ -932,3 +935,4 @@ def unlocked(monkeypatch: pytest.MonkeyPatch) -> None:
         return SimpleNamespace(code=code, archived_at=None)
 
     monkeypatch.setattr(endings, "locked", locked)
+    lock_free(monkeypatch)

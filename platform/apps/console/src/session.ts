@@ -11,6 +11,8 @@ let timer: ReturnType<typeof setTimeout> | undefined;
 let inflight: Promise<boolean> | null = null;
 // Bumped by forget(): a refresh started before a sign-out must not bring the session back.
 let generation = 0;
+const BUSY_RETRY_MS = 15_000;
+let busy = false; // the last renewal got a 503: it says nothing about the session (#749)
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000";
 export const api = createApiClient(API_BASE, () => token);
@@ -58,11 +60,17 @@ export async function signIn(email: string, password: string): Promise<string | 
 export function refresh(): Promise<boolean> {
   const started = generation;
   inflight ??= (async () => {
+    busy = false;
     try {
-      const { data } = await api.POST("/owner/auth/refresh");
+      const { data, response } = await api.POST("/owner/auth/refresh");
       if (started !== generation) return false; // signed out meanwhile: drop the new token
+      busy = response.status === 503;
       if (data) keep(data);
-      else forget();
+      else if (!busy) forget();
+      else if (token) {
+        clearTimeout(timer);
+        timer = setTimeout(() => void refresh(), BUSY_RETRY_MS);
+      }
       return data !== undefined;
     } catch {
       return false;
@@ -83,13 +91,17 @@ export async function signOut() {
 }
 
 export async function loadMe(): Promise<OwnerMe | null> {
-  const { data } = await api.GET("/owner/me");
+  const { data, response } = await api.GET("/owner/me");
+  if (response.status === 503) throw new Error("GET /owner/me answered 503"); // busy, not signed out
   return data ?? null;
 }
 
 /** The signed-in owner, signing in silently from the refresh cookie after a reload; null = signed out. */
 export async function currentOwner(): Promise<OwnerMe | null> {
-  if (!signedIn()) return (await refresh()) ? loadMe() : null;
   // A stale token (its timed refresh lost to a network blip, say) gets one refresh first.
-  return (await loadMe()) ?? ((await refresh()) ? loadMe() : null);
+  const owner = signedIn() ? await loadMe() : null;
+  if (owner) return owner;
+  if (await refresh()) return loadMe();
+  if (busy) throw new Error("POST /owner/auth/refresh answered 503"); // Retry, not the sign-in page
+  return null;
 }

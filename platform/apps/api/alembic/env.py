@@ -5,7 +5,8 @@ import os
 
 from alembic import context
 from sqlalchemy import Connection, pool, text
-from sqlalchemy.ext.asyncio import create_async_engine
+
+from zm_api import db_tls
 
 # -x db=<name> → (env var with the URL, schema holding the tables and alembic_version)
 TARGETS = {"platform": ("PLATFORM_DATABASE_URL", "platform")}
@@ -32,7 +33,7 @@ def run(connection: Connection, schema: str) -> None:
 
 async def main() -> None:
     url, schema = target()
-    engine = create_async_engine(url, poolclass=pool.NullPool)
+    engine = db_tls.engine(url, poolclass=pool.NullPool)
     async with engine.connect() as connection:
         await connection.run_sync(run, schema)
         await connection.commit()

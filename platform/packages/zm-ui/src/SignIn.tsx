@@ -95,8 +95,8 @@ export function SignInForm({
 const DISMISS = { "aria-label": "Dismiss" };
 
 /** An error the person can act on, as a Mantine notification (inside ZmProvider). */
-export function notifyError(message: string) {
-  notifications.show({ color: TONE_COLORS.error, title: "Couldn't continue", message, closeButtonProps: DISMISS });
+export function notifyError(message: string, id?: string) {
+  notifications.show({ id, color: TONE_COLORS.error, title: "Couldn't continue", message, closeButtonProps: DISMISS });
 }
 
 /** News that isn't a failure, e.g. "nothing to publish", as a Mantine notification. */

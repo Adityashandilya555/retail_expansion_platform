@@ -437,11 +437,13 @@ async def load(ctx: ClientContext, task: Mapping[str, Any]) -> tuple[Step, conne
     definition has no boundary for would end the branch silently (#364). A definition that isn't
     a known release is an incident."""
     code, step_id = str(task.get("businessKey") or ""), str(task["activityId"])
-    workflow = (await releases.release_for_task(ctx, str(task["processDefinitionId"]))).workflow
+    release = await releases.release_for_task(ctx, str(task["processDefinitionId"]))
+    workflow = release.workflow
     async with ctx.db.connect() as conn:
         case = (await tasks._cases_by_code(conn, [code])).get(code)
         if case is None:
             raise Refused("The case this step belongs to was not found")
+        case = tasks.at_least(case, release.version)  # what it saves goes by that release too
         it = connections.integration_of(workflow, case.flow, step_id)
         if it is None:
             raise Refused(f"The step '{step_id}' is not in the case's release")

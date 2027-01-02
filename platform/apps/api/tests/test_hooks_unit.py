@@ -140,7 +140,8 @@ class FakeDb:
                     db.locked = True
                     return Res(1)
                 if "from app.case_controls" in sql:
-                    return Res(db.control)
+                    held = SimpleNamespace(case_id=CASE.id, action=db.control)
+                    return Res(rows=[held] if db.control else [])
                 if "from app.events_inbox" in sql:
                     return Res(rows=list(db.inbox.values()))
                 if "insert into app.events_inbox" in sql:

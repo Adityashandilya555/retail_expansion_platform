@@ -16,9 +16,10 @@ from typing import Any, Literal, Protocol
 
 from pydantic import ValidationError
 
-from zm_schema import uploads
+from zm_schema import process, uploads
 from zm_schema.errors import join
 from zm_schema.models import FieldDef, RuleCell, WorkflowV1
+from zm_schema.overwrite import overwrites
 from zm_schema.paths import paths
 from zm_schema.rules import CELL_OPS, _cell_problem
 from zm_schema.semantics import filled_before
@@ -96,6 +97,8 @@ RULES: dict[str, Rule] = {
     "feature_place": Rule(6, "Features with no place on a page", "publish"),
     "department_page": Rule(6, "Department pages"),
     "home_hero": Rule(6, "Home and KPI tiles"),
+    # issue 644: one a rule may go by and nobody is asked about; the others only advise
+    "value_overwrite": Rule(7, "Answers one step replaces for another", "release"),
     "paths_proved": Rule(7, "Paths not proved", "release"),
     # made by the API: the engine that proves a draft, and the client's own database
     "sandbox_engine": Rule(7, "The engine check can't run", "live"),
@@ -158,12 +161,17 @@ class Gap:
     """A short name for a list of many (a path's id); empty: the message."""
     about: str = ""
     """A fingerprint of what the message doesn't say but the gap depends on."""
+    advice: bool = False
+    """It stops nothing, whatever its rule does (issue 644)."""
 
     @property
     def id(self) -> str:
         """Names exactly this problem: an owner who passed it (issue 539) is asked again once it
         reads or means something else, but not because a list position moved."""
-        body = json.dumps([self.rule, self.message, self.about])
+        # a path is its id, since a label may be in its message; elsewhere the message says how bad
+        # it is, e.g. how many people are left
+        said = (self.rule == "paths_proved" and self.name) or self.message
+        body = json.dumps([self.rule, said, self.about])
         return hashlib.sha256(body.encode()).hexdigest()
 
     @property
@@ -172,7 +180,7 @@ class Gap:
         return RULE_PHASE.get(self.rule, BEFORE_PUBLISH)
 
     def as_dict(self) -> dict[str, Any]:
-        own = {k: v for k, v in asdict(self).items() if k not in ("name", "about")}
+        own = {k: v for k, v in asdict(self).items() if k not in ("name", "about", "advice")}
         return {**own, "phase": self.phase}
 
 
@@ -206,7 +214,7 @@ def current_phase(gaps: Sequence[Found]) -> int | None:
 
 def coverage(doc: WorkflowV1 | Doc, proved: Collection[str] | None = None) -> list[Gap]:
     """Every gap in `doc`, errors first (each in the rules' order). `proved`: the path ids the
-    sandbox runs recorded on this draft took (#354); None leaves `paths_proved` out."""
+    sandbox runs recorded on its process took (#354, issue 735); None leaves `paths_proved` out."""
     if isinstance(doc, WorkflowV1):
         doc = doc.model_dump(mode="json", by_alias=True, exclude_none=True)
     if not isinstance(doc, Mapping):
@@ -226,6 +234,7 @@ def coverage(doc: WorkflowV1 | Doc, proved: Collection[str] | None = None) -> li
         *_holders(doc),
         *_condition_matrix(doc),
         *_slot_sizes(doc),
+        *_value_overwrites(doc),
         *_brief(doc),
         *(_paths_proved(doc, proved) if proved is not None else ()),
     ]
@@ -590,6 +599,21 @@ def _slot_sizes(doc: Doc) -> Iterator[Gap]:
             )
 
 
+def _value_overwrites(doc: Doc) -> Iterator[Gap]:
+    """`value_overwrite` (issue 644, `zm_schema.overwrite`); nothing for a draft that isn't valid:
+    its errors come first."""
+    try:
+        wf = WorkflowV1.model_validate(doc, context={"draft": True})
+        found = overwrites(wf)
+    except (ValueError, TypeError, KeyError, AttributeError, IndexError, RecursionError):
+        return
+    for one in found:
+        yield Gap(
+            "value_overwrite", "warning", one.path, one.message, "add_field",
+            advice=not one.silent,
+        )  # fmt: skip
+
+
 def _brief(doc: Doc) -> Iterator[Gap]:
     """`brief_empty` (issue 539): nobody said what the client needs. `brief_open` (#352): an item
     still `open`. `brief_example`: items that are still the template's own words."""
@@ -623,31 +647,14 @@ def _brief(doc: Doc) -> Iterator[Gap]:
         )
 
 
-NOT_PROCESS = ("apps", "brief", "checks", "kpis", "kpi_scope", "schema_version")
-"""The parts of a document that change nothing about how a case moves."""
-
-
-def _process(doc: Doc) -> str:
-    """A fingerprint of all that decides how cases move: a path passed unproved is asked about
-    again once any of it changes, as its proof would be. Publish's own stamps on fields and the
-    org moves it carries out are left out, so a release reads as the draft it came from."""
-    kept = {k: v for k, v in doc.items() if k not in NOT_PROCESS and v not in ({}, [], None)}
-    kept["org"] = {k: v for k, v in _dict(doc.get("org")).items() if k != "moves"}
-    kept["fields"] = {
-        k: {n: v for n, v in _dict(f).items() if n not in ("since", "required_from_version")}
-        for k, f in _dict(doc.get("fields")).items()
-    }
-    return hashlib.sha256(json.dumps(kept, sort_keys=True, default=str).encode()).hexdigest()
-
-
 def _paths_proved(doc: Doc, proved: Collection[str]) -> Iterator[Gap]:
-    """`paths_proved` (#354): each path no sandbox run recorded on this draft took, a rule
+    """`paths_proved` (#354): each path no sandbox run recorded on this process took, a rule
     table's row (#389) included. Its tool is the one that proves the path."""
     try:
         found = paths(doc)
     except (AttributeError, KeyError, TypeError, ValueError):
         return
-    process = _process(doc)
+    now = process.digest(doc)
     for p in found:
         if p.id not in proved:
             yield Gap(
@@ -658,7 +665,7 @@ def _paths_proved(doc: Doc, proved: Collection[str]) -> Iterator[Gap]:
                 " on this draft",
                 p.tool,
                 name=p.id,
-                about=process,
+                about=now,
             )
 
 

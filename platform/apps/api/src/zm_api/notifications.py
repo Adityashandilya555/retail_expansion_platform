@@ -28,12 +28,22 @@ from zm_api.context import ClientContext
 from zm_compiler.compile import ENDINGS, route_end
 from zm_schema import approvals as policy
 
+NOT_TAKEN = "not_taken"
+"""Nobody of the several people a supervisor gave a step to took it within a working day (#712)."""
 STEP_MOVED = ("step_taken", "step_released", "step_reassigned")
 """A step changed hands (issue 500): `payload.user` lost it (null: nobody held it), `payload.to` has
 it now."""
 STEP_REOPENED = "step_reopened"
 """A repair reopened what a step's stage started on (issue 550): `payload.of` names it, `how` is
 what became of the stage (`rework.How`), `reason` why; `user` held the step (null: nobody)."""
+NOT_SENT = "submission_failed"
+"""A saved submission turned out later not to be sendable (issue 739): `payload.user` sent it,
+`payload.reason` says why, in words for them. Their answers are the open step's draft."""
+TIME_ASKED, TIME_GIVEN = "more_time_asked", "more_time_given"
+TIME_REFUSED, TIME_TOO_LATE = "more_time_refused", "more_time_too_late"
+MORE_TIME = (TIME_ASKED, TIME_GIVEN, TIME_REFUSED, TIME_TOO_LATE)
+"""More time for a step (issue 720): `payload.tell` names who hears of it, whatever the flow's
+rules, and `performer` adds whoever may do the step, when nobody holds it."""
 HELP = ("help_asked", "help_answered")
 """A colleague was asked, or answered (issue 500): `payload.user` is the one to tell."""
 

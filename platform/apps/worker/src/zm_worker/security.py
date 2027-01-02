@@ -2,6 +2,7 @@
 cloud client's Data API, and move the sealed registry to a new key. Runbook: docs/SECURITY.md.
 
     zm-worker rotate-service-account <slug> | --all
+    zm-worker engine-tls <slug> | --all      (issue 678)
     zm-worker check-exposure [--quiet]
     zm-worker reseal      (also each ready client's webhook secrets, issue 244)
 """
@@ -18,6 +19,7 @@ import httpx
 import psycopg
 from cryptography.fernet import InvalidToken
 
+from zm_api import quiet
 from zm_api import secrets as sealed
 from zm_api.context import SERVICE_ACCOUNT
 from zm_worker.dsn import libpq
@@ -109,20 +111,33 @@ def rotate(ctx: Context, engine: str) -> None:
     _until_signed_in(ctx, engine, new)  # ends the login delay that refusal started
 
 
-def rotate_service_accounts(
-    platform_dsn: str, slugs: list[str] | None, settings: Settings
+def _each_ready(
+    platform_dsn: str,
+    slugs: list[str] | None,
+    settings: Settings,
+    act: Callable[[Context, str], str],
+    what: str,
+    *,
+    stop: bool = False,
+    paused: bool = False,
 ) -> list[str]:
-    """Rotate each client in `slugs`, or every ready one (None); the slugs that failed. One
-    failing doesn't stop the others."""
+    """`act` on each client in `slugs`, or every ready one (None), and with `paused` the revoked
+    ones, whose engines run too: it says what it did, for the log. The slugs that failed; one
+    failing doesn't stop the others, unless `stop`."""
     failed: list[str] = []
     with (
         psycopg.connect(libpq(platform_dsn), autocommit=True) as conn,
         httpx.Client(timeout=30) as http,
     ):
         rows = conn.execute(
-            "select id, slug, operaton_url from platform.clients where status = 'ready'"
+            "select id, slug, operaton_url from platform.clients"
+            " where status::text = any(%(status)s::text[])"  # an enum
             " and (%(all)s or slug = any(%(slugs)s::text[])) order by slug",
-            {"all": slugs is None, "slugs": slugs or []},
+            {
+                "all": slugs is None,
+                "slugs": slugs or [],
+                "status": ["ready", "revoked"] if paused else ["ready"],
+            },
         ).fetchall()
         for slug in sorted(set(slugs or []) - {row[1] for row in rows}):
             log.error("no ready client with this slug", extra={"client": slug})
@@ -140,17 +155,50 @@ def rotate_service_accounts(
                     (client_id,),
                 ).fetchone()
                 if busy:
-                    raise RuntimeError(f"step {busy[0]} is {busy[1]}: rotate once it is done")
+                    raise RuntimeError(f"step {busy[0]} is {busy[1]}: try again once it is done")
                 ctx = open_context(conn, client_id, settings, http, http)
-                secrets = ctx.secrets  # the same dict rotate() seals into: redacts old and new
-                rotate(ctx, engine.rstrip("/"))
+                secrets = ctx.secrets  # the same dict `act` seals into: redacts old and new
+                said = act(ctx, engine.rstrip("/"))
             except Exception as exc:
-                message = redact(str(exc) or type(exc).__name__, secrets)
-                log.error("rotation failed: %s", message, extra={"client": slug})
+                message = redact(quiet.text_of(exc) or type(exc).__name__, secrets)
+                log.error("%s failed: %s", what, message, extra={"client": slug})
                 failed.append(slug)
+                if stop:
+                    break
             else:
-                log.info("service account rotated", extra={"client": slug})
+                log.info(said, extra={"client": slug})
     return failed
+
+
+def rotate_service_accounts(
+    platform_dsn: str, slugs: list[str] | None, settings: Settings
+) -> list[str]:
+    """Rotate each client in `slugs`, or every ready one (None); the slugs that failed."""
+
+    def act(ctx: Context, engine: str) -> str:
+        rotate(ctx, engine)
+        return "service account rotated"
+
+    return _each_ready(platform_dsn, slugs, settings, act, "rotation")
+
+
+# --- engine-tls -------------------------------------------------------------------------------
+
+
+def engines_tls(platform_dsn: str, slugs: list[str] | None, settings: Settings) -> list[str]:
+    """Have each client's running engine check its database's certificate (issue 678), a paused
+    client's too, since Resume starts nothing anew. One client after another: it restarts the
+    engine. It stops at the first that fails, since what is wrong there (the certificate, most
+    likely) is wrong for the next one too."""
+
+    def act(ctx: Context, _: str) -> str:
+        if "supabase_ref" not in ctx.secrets:
+            return "a local client: nothing to change"
+        if railway.engine_tls(ctx):
+            return "the engine restarted, and verifies its database"
+        return "the engine verifies its database already"
+
+    return _each_ready(platform_dsn, slugs, settings, act, "engine-tls", stop=True, paused=True)
 
 
 # --- check-exposure ---------------------------------------------------------------------------
@@ -168,8 +216,6 @@ def check_exposure(
     Retry runs the step (switch off, probe) again. Needs no sealed secret: only the plain
     supabase_ref column and the Management API. `quiet` (public CI logs: the fork is public)
     logs only the counts; the details stay in provisioning_steps."""
-    if quiet:  # httpx logs each request's URL at INFO: a project ref, the probe that answered
-        logging.getLogger("httpx").setLevel(logging.WARNING)
     rows = conn.execute(
         "select id, slug, supabase_ref from platform.clients"
         " where status = 'ready' and supabase_ref is not null order by slug"
@@ -270,15 +316,16 @@ def _need(parser: argparse.ArgumentParser, *names: str) -> None:
 
 
 def cli(command: str, argv: list[str]) -> None:
-    """`zm-worker <command> …` for the three commands above; exits 1 when any client failed."""
+    """`zm-worker <command> …` for the commands above; exits 1 when any client failed."""
     parser = argparse.ArgumentParser(prog=f"zm-worker {command}")
-    if command == "rotate-service-account":
+    if command in ("rotate-service-account", "engine-tls"):
         target = parser.add_mutually_exclusive_group(required=True)
-        target.add_argument("slug", nargs="?", help="the client to rotate")
+        target.add_argument("slug", nargs="?", help="the client")
         target.add_argument("--all", action="store_true", help="every ready client")
         args = parser.parse_args(argv)
         _need(parser, "PLATFORM_DATABASE_URL", "SECRETS_ENCRYPTION_KEY")
-        failed = rotate_service_accounts(
+        run = rotate_service_accounts if command == "rotate-service-account" else engines_tls
+        failed = run(
             os.environ["PLATFORM_DATABASE_URL"],
             None if args.all else [args.slug],
             Settings.railway_from_env(),  # a local client needs none of them

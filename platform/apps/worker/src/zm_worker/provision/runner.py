@@ -16,7 +16,6 @@ import secrets as random
 import string
 import threading
 import time
-import traceback
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, replace
@@ -29,6 +28,7 @@ import sentry_sdk
 from psycopg import sql
 from psycopg.rows import dict_row, tuple_row
 
+from zm_api import quiet
 from zm_api import secrets as sealed
 from zm_api.registry import Client, from_row
 
@@ -228,14 +228,14 @@ def _describe(exc: Exception) -> str:
     if isinstance(exc, httpx.HTTPStatusError):  # status and body; never the request headers
         request, body = exc.request, exc.response.text[:500]
         return f"{exc.response.status_code} from {request.method} {request.url.path}: {body}"
-    return str(exc) or type(exc).__name__
+    return quiet.text_of(exc) or type(exc).__name__  # a database's quotes its values (issue 703)
 
 
 def failure(
     exc: Exception, attempts: int, secrets: Mapping[str, Any], slug: str
 ) -> tuple[str, str, int]:
     """(status, last_error, attempts) after a failed attempt; secrets never reach either."""
-    log.error("step failed: %s", redact(traceback.format_exc(), secrets), extra={"client": slug})
+    log.error("step failed: %s", redact(quiet.formatted(exc), secrets), extra={"client": slug})
     attempts += 1
     status = "failed" if attempts >= MAX_ATTEMPTS else "pending"
     return status, redact(_describe(exc), secrets)[:1000], attempts

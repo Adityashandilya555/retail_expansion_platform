@@ -367,6 +367,22 @@ def test_a_closed_case_reopens_and_closes_again(world: World) -> None:
     assert world.detail(code)["status"] == "closed"
 
 
+def test_a_case_moved_back_and_then_closed_stopped_where_it_was(world: World) -> None:
+    """Issue 731: a stage the move took back wasn't running when a person closed the case; the list
+    and the case's page agree."""
+    code = in_legal(world)
+    body = {"action": "move", "stage": "bd", "reason": "Visit it again"}
+    world.call("owner", "POST", f"/cases/{code}/repair", json=body)
+    assert eventually(lambda: world.names(code) == ["Visit"]), world.names(code)
+    world.close(code)
+    [row] = world.call("asha", "GET", "/app/cases")
+    assert row["status"] == "closing"  # its clean-up is due
+    for stages in (row["stages"], world.detail(code)["stages"]):
+        assert {s["state"] for s in stages} == {"closed"}
+        assert [s["key"] for s in stages if s["started_at"]] == ["bd"]
+        assert not [s for s in stages if s["ended_case"]]  # no stage did: a person closed it
+
+
 def test_a_kpi_counts_the_cases_rejected_for_a_reason_and_names_them(world: World) -> None:
     """Issue 458: 2 sites rejected for Legal this month are 2, and the tile's list has them. One
     reopened and closed by a person isn't rejected for it any more."""

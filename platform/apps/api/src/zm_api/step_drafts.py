@@ -51,9 +51,9 @@ from zm_schema import forms as form_rules
 
 _log = logging.getLogger("zm_api.step_drafts")
 
-CHANGED = "Someone else saved this step's answers since you opened it. Reload to see them."
+CHANGED = "Someone else saved this step's answers since you opened it. Sync to see them."
 CHANGED_CODE = "draft_changed"
-"""Tells this 409 from the others ("With <name>"): the form offers Reload."""
+"""Tells this 409 from the others ("With <name>"): the form offers Sync."""
 MAX_BYTES = 512 * 1024
 """A draft's values as JSON: far above any form, below what would hurt the vault."""
 
@@ -198,6 +198,19 @@ async def _write(
     return Row(row.version, merged, saved, files, at, user_id)
 
 
+def _is_repeat(now: Row, user_id: UUID, values: Mapping[str, Any], version: int) -> bool:
+    """Whether the draft's last save was this very one, whose answer never reached the sender: over
+    the same version, by them, and of these fields and values alone. Then there is nothing to write
+    and nobody else's answer to lose sight of."""
+    last = {k for k, s in now.saved.items() if datetime.fromisoformat(s["at"]) == now.updated_at}
+    return (
+        now.version == version + 1
+        and now.updated_by == user_id
+        and last <= values.keys()
+        and all(k in now.values and now.values[k] == v for k, v in values.items())
+    )
+
+
 async def save(
     ctx: ClientContext,
     user_id: UUID,
@@ -207,7 +220,8 @@ async def save(
     seen: Mapping[str, int] | None = None,
 ) -> "Shown":
     """Save the changed fields of the step I hold over version `version` of its draft (0: none
-    yet). 409 when nobody holds it, someone else does, or the draft is at another version; 422 for
+    yet); the same save sent again, as its answer was lost, changes nothing. 409 when nobody holds
+    it, someone else does, or the draft is at another version; 422 for
     a field the form doesn't have or a file that isn't this step's. The values aren't checked
     otherwise: a draft may be half an answer, and the submit checks everything."""
     view = await tasks.open_task(ctx, user_id, task_id)
@@ -236,10 +250,11 @@ async def save(
             found = await _read(conn, task_id, " for update")
             if found is not None and found.ended_at is not None:
                 raise Conflict("This step isn't open any more")
-            if (found.version if found is not None else 0) != version:
-                raise Conflict(CHANGED, code=CHANGED_CODE)
             if (asked := await _asked_for(conn, task_id, user_id)) is not None:
                 kept = {k: v for k, v in kept.items() if k in (*asked, f"{view.form_key}_comment")}
+            if (found.version if found is not None else 0) != version:
+                if found is None or not _is_repeat(_row(found), user_id, kept, version):
+                    raise Conflict(CHANGED, code=CHANGED_CODE)
             row = await _write(conn, view, user_id, _row(found) if found else None, kept, seen)
     except tasks.FileTaken:
         raise Conflict(tasks.FILE_GONE) from None
@@ -293,9 +308,8 @@ async def add_answer(
     seen: Mapping[str, int] | None = None,
 ) -> dict[str, Any]:
     """A colleague's checked answer, over the draft, in the transaction that stores it with their
-    question: they hold the step, so there is no version to compare. It may be part of the form
-    (issue 554), so a field left out keeps what was saved: their form clears one by saving it empty.
-    Returns the fields of the draft that are theirs."""
+    question. It may be part of the form (issue 554), so a field left out keeps what was saved:
+    their form clears one by saving it empty. Returns the fields of the draft that are theirs."""
     found = await _read(conn, view.task["id"], " for update")
     if found is not None and found.ended_at is not None:
         return dict(values)
@@ -410,8 +424,8 @@ async def may_see(ctx: ClientContext, user_id: UUID, view: tasks.TaskView) -> bo
 
 @dataclass(frozen=True)
 class SavedField:
-    by: UUID
-    by_name: str
+    by: UUID | None
+    by_name: str | None
     at: datetime
     seen: int | None = None
     """What `tasks.known` said of the case's value as the form was opened, null without one
@@ -430,7 +444,7 @@ class DraftFile:
     id: UUID
     field: str
     name: str
-    uploaded_by_name: str
+    uploaded_by_name: str | None
 
 
 @dataclass(frozen=True)
@@ -471,6 +485,20 @@ def _theirs(view: tasks.TaskView, row: Row, user_id: UUID, field: str) -> bool:
 
 
 async def _shown(ctx: ClientContext, user_id: UUID, view: tasks.TaskView, row: Row) -> Shown:
+    from zm_api import holders  # it reads `reassign`, which reads this module
+
+    key, workflow = view.task["taskDefinitionKey"], view.release.workflow
+    flow = tasks._flow(workflow, view.case.flow)
+    # whoever saved it has the step, or had it: told to whoever may reassign it
+    unnamed = (
+        flow is not None
+        and holders.decided_by(workflow, flow, key, view.hidden)
+        and not await reassign.supervises(ctx, view)
+    )
+
+    def known(who: UUID | str | None) -> bool:
+        return not unnamed or str(who) == str(user_id)
+
     def theirs(field: str) -> bool:
         return _theirs(view, row, user_id, field)
 
@@ -486,7 +514,8 @@ async def _shown(ctx: ClientContext, user_id: UUID, view: tasks.TaskView, row: R
             (
                 await conn.execute(
                     text(
-                        "select f.id, f.field, f.name, u.name as by_name from app.files f"
+                        "select f.id, f.field, f.name, f.uploaded_by, u.name as by_name"
+                        " from app.files f"
                         " left join app.users u on u.id = f.uploaded_by"
                         " where f.key = any(:k) and f.version is null order by f.field, f.name"
                     ),
@@ -504,11 +533,11 @@ async def _shown(ctx: ClientContext, user_id: UUID, view: tasks.TaskView, row: R
         visible=True,
         values=values,
         saved_at=row.updated_at,
-        saved_by_name=names.get(str(row.updated_by), unknown),
+        saved_by_name=names.get(str(row.updated_by), unknown) if known(row.updated_by) else None,
         fields={
             k: SavedField(
-                UUID(s["by"]),
-                names.get(s["by"], unknown),
+                UUID(s["by"]) if known(s["by"]) else None,
+                names.get(s["by"], unknown) if known(s["by"]) else None,
                 datetime.fromisoformat(s["at"]),
                 s.get("seen"),
                 "seen" in s,
@@ -516,7 +545,14 @@ async def _shown(ctx: ClientContext, user_id: UUID, view: tasks.TaskView, row: R
             for k, s in saved.items()
         },
         files=tuple(
-            DraftFile(f.id, f.field, f.name, f.by_name or unknown) for f in files if theirs(f.field)
+            DraftFile(
+                f.id,
+                f.field,
+                f.name,
+                (f.by_name or unknown) if known(f.uploaded_by) else None,
+            )
+            for f in files
+            if theirs(f.field)
         ),
     )
 

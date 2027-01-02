@@ -61,7 +61,8 @@ async def gaps(
     *,
     strict: bool,
 ) -> list[Gap]:
-    """`doc`: the live release's workflow, as the checks read it."""
+    """`doc`: the live release's workflow, as the checks read it. The caller adds `nobody`, which
+    takes connections of its own, once it has given `conn` back (#749)."""
     if live is None:
         return [
             _gap("not_published", "", "Nothing is published yet, so the client would have no app")
@@ -83,7 +84,6 @@ async def gaps(
                 " imported, repaired, closed and withdrawn cases don't count",
             )
         )
-    found += await _nobody(ctx, strict=strict)
     found += needs(doc, await real_people(conn))
     for event in doc.get("events") or []:
         if await hooks._sealed(conn, event["key"]) is None:
@@ -99,7 +99,7 @@ async def gaps(
     return found
 
 
-async def _nobody(ctx: ClientContext, *, strict: bool) -> list[Gap]:
+async def nobody(ctx: ClientContext, *, strict: bool) -> list[Gap]:
     """`step_nobody`: the open steps no active person can act on, by cause (issue 530)."""
     try:
         causes = await unreachable.causes(ctx)

@@ -32,17 +32,30 @@ only one assigned from a field: a group's or role's step goes to a person who co
 (`set_assignee`), or back to its group (`set_assignee(null)`). So does a field's step with a
 `fallback` when the field was empty: the fallback's group has it (issue 488). Takes, releases and
 a leaver's steps are recorded in the same table (`kind`).
+
+A step may go to several people (issue 712): nobody holds it, only they are offered it, by name,
+and the first to take it has it. Who it was offered to before is noted on the task
+(`handovers.GIVEN`), so a supervisor can open it to its group again.
 """
 
 import asyncio
 import logging
 import time
-from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
+from collections import Counter
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Iterable,
+    Mapping,
+    Sequence,
+)
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
-from datetime import UTC, datetime
-from typing import Any, Literal
+from datetime import UTC, date, datetime
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID
 
 from sqlalchemy import bindparam, text
@@ -62,8 +75,13 @@ from zm_api.errors import (
 from zm_schema import approvals as policy
 from zm_schema import group_id, role_group
 
+if TYPE_CHECKING:
+    from zm_api.handovers import Offer  # it reads this module
+
 _log = logging.getLogger(__name__)
 NO_GROUP = "This step is assigned from a person field, so it has no group"
+NOBODY_ELSE = "Nobody else is offered this step, so releasing it would leave it with no one"
+ONE_FIELD = "The later steps can go to one person only"
 GONE = "One of the picked steps isn't there any more. Nothing was moved."
 NOT_LATER = "You can't change who gets the later steps from this person field"
 ONE_EACH = "One person can decide only one of this step's approvals"
@@ -76,7 +94,9 @@ class Busy(Conflict):
     """Someone else held the case's lock for all of `LOCK_WAIT`: nothing was changed."""
 
     def __init__(self) -> None:
-        super().__init__("Someone else is changing this case right now. Try again in a moment")
+        super().__init__(
+            "Someone else is changing this case right now. Try again in a moment", code="case_busy"
+        )
 
 
 def assigned_from(flow: Mapping[str, Any], task_def_key: str) -> str | None:
@@ -189,6 +209,15 @@ def policy_of(flow: Mapping[str, Any] | None) -> tuple[Any, bool]:
 
 def reason_required(flow: Mapping[str, Any] | None) -> bool:
     return policy_of(flow)[1]
+
+
+def holder_gives(
+    workflow: Mapping[str, Any], flow: Mapping[str, Any] | None, task_def_key: str
+) -> bool:
+    """Whether the flow lets whoever holds the step give it away (issue 712). A step outside every
+    stage (an escalation) has no policy."""
+    policy = (flow or {}).get("reassign") or {}
+    return bool(policy.get("holder")) and tasks.stage_of(workflow, task_def_key) is not None
 
 
 def may_reassign(
@@ -322,6 +351,57 @@ async def groups_of(ctx: ClientContext, task_id: str) -> list[str]:
     return sorted({link["groupId"] for link in links if link.get("groupId")})
 
 
+async def own_groups(ctx: ClientContext, task_id: str) -> list[str]:
+    """`groups_of`, with those the step had before it was given to several people (issue 712)."""
+    from zm_api import handovers  # it reads this module
+
+    links = await handovers.links_of(ctx, task_id)
+    first = await handovers.first_of(ctx, task_id) if links["userId"] else None
+    return sorted(links["groupId"] | (first.links["groupId"] if first else set()))
+
+
+async def _named_before(ctx: ClientContext, task_id: str) -> list[str]:
+    """The active people a step without a group was offered to by name, before a supervisor gave it
+    to several others (issue 712)."""
+    from zm_api import handovers  # it reads this module
+
+    first = await handovers.first_of(ctx, task_id)
+    if first is None:
+        return []
+    return sorted(first.links["userId"] & {str(uid) for uid in await people(ctx)})
+
+
+async def kept_from(ctx: ClientContext, view: tasks.TaskView) -> set[UUID]:
+    """Who may not do the open step: separation of duties, and whoever decided another of its
+    approvals."""
+    key = view.task["taskDefinitionKey"]
+    decided = await tasks._deciders(ctx, view.release.workflow, key, view.case)
+    return await tasks.barred_approvers(ctx, view) | set(decided)
+
+
+async def goes_back_to(
+    ctx: ClientContext, task_id: str, but: Callable[[], Awaitable[Collection[UUID]]]
+) -> tuple[str, bool] | None:
+    """Who may take the step once it is released: its groups, else the active people it is offered
+    to by name (issue 712), comma-joined for `record`; None: nobody. `but`: who can't do it,
+    read only for a step offered by name.
+    True: none of the several it was given to can, so it is to be offered as before
+    (`handovers.offer_as_before`)."""
+    from zm_api import handovers  # it reads this module
+
+    links = await handovers.links_of(ctx, task_id)
+    if links["groupId"] or not links["userId"]:
+        found = ",".join(sorted(links["groupId"]))
+        return (found, False) if found else None
+    kept = await but()
+    able = {str(uid) for uid in await people(ctx) if uid not in kept}
+    if named := links["userId"] & able:
+        return ",".join(sorted(named)), False
+    first = await handovers.first_of(ctx, task_id)
+    before = first and (first.links["groupId"] or first.links["userId"] & able)
+    return (",".join(sorted(before)), True) if before else None
+
+
 Everyone = dict[UUID, tuple[tasks.Candidate, dict[str, int], set[str], dict[str, str]]]
 """Each active person: who, their levels, their roles and their regions by department."""
 
@@ -364,7 +444,7 @@ async def eligible(
     """Who could do an open step that isn't assigned from a field: the active people in one of
     its candidate groups, or, for a step with none (the initiator's), the members of its stage's
     department. By name."""
-    groups = set(await groups_of(ctx, task_id))
+    groups = set(await own_groups(ctx, task_id))
     return [
         who
         for uid, (who, levels, roles, regions) in (await people(ctx)).items()
@@ -382,6 +462,10 @@ class Reassignable:
     taking: str | None = None
     """The viewer's own id, when they may be picked only because the policy names them (issue
     501): the step alone becomes theirs, never the field's value."""
+    holding: bool = False
+    """They may give it away only because they hold it (issue 712): to people, and it alone."""
+    settled: bool = False
+    """It is `to`'s already and the viewer doesn't supervise it: who else may take it stays."""
 
 
 async def _with_me(
@@ -410,15 +494,20 @@ async def reassignable(
     ctx: ClientContext, user_id: UUID, task_id: str, to: UUID | None = None
 ) -> Reassignable:
     """The open step and who it may go to. 404 if the user can't see it (as opening it would
-    be), 403 unless the flow's policy lets them reassign it. `to` is who it is being handed to:
-    a step the engine already moved there (a retry of a cut-short reassignment) needs no check
-    of the new holder's level."""
+    be), 403 unless the flow's policy lets them reassign it, or give away what they hold. `to` is
+    who it is being handed to: a step the engine already moved there (a retry of a cut-short
+    reassignment) is no error, and only for a supervisor does it change anything."""
     view = await tasks.open_task(ctx, user_id, task_id)
     workflow = view.release.workflow
     flow = tasks._flow(workflow, view.case.flow)
     key = view.task["taskDefinitionKey"]
-    already = to is not None and view.task.get("assignee") == str(to)
-    if flow is None or not (already or await supervises(ctx, view)):
+    supervising = await supervises(ctx, view)
+    # `_holder`: a colleague only asked to help doesn't have it
+    settled = not supervising and to is not None and _holder(view.task) == str(to)
+    holding = (
+        not supervising and _holder(view.task) == str(user_id) and holder_gives(workflow, flow, key)
+    )
+    if flow is None or not (supervising or settled or holding):
         raise Forbidden("You can't reassign this step")
     field = assigned_from(flow, key)
     stage = tasks.stage_of(workflow, key) or {}
@@ -427,10 +516,12 @@ async def reassignable(
     if (
         field is not None and field in view.hidden
     ):  # who holds it is that field's value (this release's rules or the active one's)
-        raise Forbidden("You can't see who this step is for, so you can't reassign it")
+        raise Forbidden(
+            "A field you can't see decides who does this step, so you can't reassign it"
+        )
     if field is not None and (back := step_settings(flow, key)["performer"].get("fallback")):
         # the field was empty, so its fallback's group has the step (issue 488)
-        if _group(back) in await groups_of(ctx, task_id):
+        if _group(back) in await own_groups(ctx, task_id):
             field = None
     if field is None:
         names = {d["key"]: d["name"] for d in workflow["org"]["departments"]}
@@ -438,7 +529,12 @@ async def reassignable(
         able = [p for p in await eligible(ctx, task_id, department) if p.id not in barred]
         able, taking = await _with_me(ctx, view, able, barred)
         return Reassignable(
-            view, None, tasks.Pickable(names.get(department or "", department), able), taking
+            view,
+            None,
+            tasks.Pickable(names.get(department or "", department), able),
+            taking,
+            holding,
+            settled,
         )
     # by the field's own limit (issue 508): the step goes to whom the field could have named
     limit = workflow.get("fields", {}).get(field, {}).get("pick_from")
@@ -448,7 +544,7 @@ async def reassignable(
     able, taking = await _with_me(
         ctx, view, [p for p in listed.people if p.id not in barred], barred
     )
-    return Reassignable(view, field, replace(listed, people=able), taking)
+    return Reassignable(view, field, replace(listed, people=able), taking, holding, settled)
 
 
 @dataclass(frozen=True)
@@ -470,6 +566,8 @@ class Reassigned:
     moved: list[str] = dataclass_field(default_factory=list)
     """Every picked step that is now theirs, the opened one first."""
     not_moved: list[NotMoved] = dataclass_field(default_factory=list)
+    offered_to: list[str] = dataclass_field(default_factory=list)
+    """The names of the several people it was given to (issue 712)."""
 
 
 @dataclass(frozen=True)
@@ -480,10 +578,15 @@ class _Move:
     field: str | None
     """The person field it is assigned from."""
     picked: tasks.Candidate | None
+    """None: it goes to its group, or to `several`."""
+    several: tuple[tasks.Candidate, ...] = ()
     group: str | None = None
     """The group it goes back to (comma-joined)."""
     later: bool = False
     """The field changes too, so the later steps follow."""
+    holding: bool = False
+    settled: bool = False
+    """Both as `Reassignable` has them."""
 
 
 async def reassign(
@@ -496,15 +599,22 @@ async def reassign(
     reason: str | None = None,
     others: Sequence[str] = (),
     later_steps: bool = False,
+    several: Sequence[UUID] = (),
 ) -> Reassigned:
     """Hand the open step, and the `others` picked with it, to `to`, who must be someone who could
     do each (else 422), or, with `to_group`, back to their groups (a step assigned from a field has
     none: 409). Only these steps move; `later_steps` also changes the person fields they are
-    assigned from. The reason is required unless every flow's policy says otherwise (422)."""
+    assigned from. The reason is required unless every flow's policy says otherwise (422).
+    `several`, instead of `to`: whoever of them takes it first has it (issue 712)."""
     if later_steps and to_group:
         raise _invalid("/later_steps", "Later steps go to a person, not to a group")
+    them = list(dict.fromkeys(several))
+    if len(them) == 1:
+        to, them = them[0], []
+    if later_steps and them:
+        raise _invalid("/later_steps", ONE_FIELD)
     moves = await _checked(
-        ctx, by, list(dict.fromkeys([task_id, *others])), to, to_group, later_steps
+        ctx, by, list(dict.fromkeys([task_id, *others])), to, to_group, later_steps, them
     )
     why = (reason or "").strip() or None
     if why is None and any(
@@ -540,7 +650,12 @@ async def reassign(
             moved += [m.view.task["id"] for m in group]
     picked = moves[0].picked
     return Reassigned(
-        task_id, picked.id if picked else None, picked.name if picked else None, moved, left
+        task_id,
+        picked.id if picked else None,
+        picked.name if picked else None,
+        moved,
+        left,
+        [p.name for p in moves[0].several],
     )
 
 
@@ -567,6 +682,7 @@ async def _checked(
     to: UUID | None,
     to_group: bool,
     later_steps: bool,
+    several: Sequence[UUID] = (),
 ) -> list[_Move]:
     """Every picked step, each checked against its own case's release and policy before any moves
     (issue 499). One alone answers as it is refused. Of several, one the person can't see is a 404
@@ -576,7 +692,7 @@ async def _checked(
     once: set[tuple[UUID, str]] = set()
     for i, task_id in enumerate(ids):
         try:
-            move = await _check(ctx, by, task_id, to, to_group, later_steps)
+            move = await _check(ctx, by, task_id, to, to_group, later_steps, several)
             key = move.view.task["taskDefinitionKey"]
             if to is not None and _counted(move.view.release.workflow, key):
                 if (move.view.case.id, key) in once:
@@ -601,6 +717,16 @@ async def _checked(
         raise UnprocessableContent(
             "Nothing was moved. " + ". ".join(r.message for r in refused) + ".", errors=refused
         )
+    if len(moves) > 1 and any(m.holding for m in moves):
+        raise Forbidden("You can give away only one step at a time")
+    counted = Counter(
+        (m.view.case.id, key)
+        for m in moves
+        for key in [m.view.task["taskDefinitionKey"]]
+        if m.several and _counted(m.view.release.workflow, key)
+    )
+    if any(n > len(several) for n in counted.values()):  # one of them would be nobody's
+        raise _invalid("/user_ids", ONE_EACH)
     if later_steps and all(m.field is None for m in moves):
         raise _invalid("/later_steps", "No picked step is assigned from a person field")
     return moves
@@ -612,6 +738,22 @@ def _counted(workflow: Mapping[str, Any], key: str) -> bool:
     return step is not None and policy.mode(step.approval["chain"][step.ids.index(key)]) != "one"
 
 
+async def _refuse_kept(
+    ctx: ClientContext, view: tasks.TaskView, chosen: Sequence[UUID], several: bool
+) -> None:
+    """422 when separation of duties keeps one of `chosen` from the step, or they decided another
+    of its approvals."""
+    workflow, key = view.release.workflow, view.task["taskDefinitionKey"]
+    barred = await tasks.barred_approvers(ctx, view)
+    decided = await tasks._deciders(ctx, workflow, key, view.case)
+    for i, who in enumerate(chosen):
+        path = f"/user_ids/{i}" if several else "/user_id"
+        if who in barred:
+            raise _invalid(path, tasks.bar_reason(workflow, key))
+        if who in decided:
+            raise _invalid(path, ONE_EACH)
+
+
 async def _check(
     ctx: ClientContext,
     by: UUID,
@@ -619,36 +761,43 @@ async def _check(
     to: UUID | None,
     to_group: bool,
     later_steps: bool,
+    several: Sequence[UUID] = (),
 ) -> _Move:
-    """One picked step: the policy, separation of duties and whether `to` could do it."""
+    """One picked step: the policy, separation of duties and whether `to`, or each of `several`,
+    could do it."""
     found = await reassignable(ctx, by, task_id, None if to_group else to)
     view, name = found.view, found.field
+    if to_group and found.holding:
+        raise Forbidden("Only a supervisor can send this step to its group. You can release it")
     if to_group:
         if name is not None:
             raise Conflict(NO_GROUP)
-        group = ",".join(await groups_of(ctx, task_id)) or None
+        group = (
+            ",".join(await own_groups(ctx, task_id) or await _named_before(ctx, task_id)) or None
+        )
         if group is None:  # an approver from a field (#217) has none either
             raise Conflict(NO_GROUP)
-        return _Move(view, None, None, group)
-    if to is not None and to in await tasks.barred_approvers(ctx, view):
-        why = tasks.bar_reason(view.release.workflow, view.task["taskDefinitionKey"])
-        raise UnprocessableContent(why, errors=[FieldError(path="/user_id", message=why)])
-    picked = {p.id: p for p in found.pickable.people}.get(str(to))
-    if picked is None:
-        raise UnprocessableContent(
-            "This person can't take this step",
-            errors=[
-                FieldError(path="/user_id", message="Not someone this step can be assigned to")
-            ],
-        )
-    workflow, key = view.release.workflow, view.task["taskDefinitionKey"]
-    if to in await tasks._deciders(ctx, workflow, key, view.case):
-        raise _invalid("/user_id", ONE_EACH)
+        return _Move(view, None, None, group=group)
+    able = {p.id: p for p in found.pickable.people}
+    await _refuse_kept(ctx, view, several or [to] if to or several else [], bool(several))
+    chosen: list[tasks.Candidate] = []
+    for i, who in enumerate(several or [to]):
+        path = f"/user_ids/{i}" if several else "/user_id"
+        if (picked := able.get(str(who))) is None:
+            raise UnprocessableContent(
+                "This person can't take this step",
+                errors=[FieldError(path=path, message="Not someone this step can be assigned to")],
+            )
+        chosen.append(picked)
+    if several:
+        return _Move(view, name, None, tuple(chosen), holding=found.holding)
     # someone picked only because the policy names them (issue 501) is no value of the field
     later = later_steps and name is not None
-    if later and (found.taking == str(to) or not await _may_change(ctx, view, name or "")):
+    if later and (
+        found.holding or found.taking == str(to) or not await _may_change(ctx, view, name or "")
+    ):
         raise Forbidden(NOT_LATER)
-    return _Move(view, name, picked, later=later)
+    return _Move(view, name, chosen[0], later=later, holding=found.holding, settled=found.settled)
 
 
 async def _move_case(
@@ -668,35 +817,80 @@ async def _move_case(
 
 
 @asynccontextmanager
-async def moving(ctx: ClientContext, case_id: UUID) -> AsyncIterator[AsyncConnection]:
+async def moving(
+    ctx: ClientContext,
+    case_id: UUID,
+    up_to: float | None = None,
+    *,
+    on: AsyncConnection | None = None,
+) -> AsyncIterator[AsyncConnection]:
     """One change of who holds a case's steps, or submission of one, at a time: two at once would
     split its steps between people, or submit one just handed on (issue 506). Whoever waits holds no
     connection meanwhile, or a few on one slow case would starve the client's pool. A session-level
     lock on a connection of its own, which also reads and writes the rows (a second
     pooled connection could starve the pool), so no transaction is open while the engine is called
     (a transaction-scoped lock would hold one across every HTTP call). `Busy` (409) after
-    `LOCK_WAIT`: the lock is held across engine calls, and an engine that hangs would hang everyone
-    else on the case too."""
+    `LOCK_WAIT`, or `up_to` seconds: the lock is held across engine calls, and an engine that hangs
+    would hang everyone else on the case too. `on`: the connection the caller holds already, for
+    another lock: this one is taken on it too, and not on a second (#749), and its open transaction
+    goes on."""
     lock = f"zm_reassign:{case_id}"
-    wait, until = 0.02, time.monotonic() + LOCK_WAIT
+    wait, until = 0.02, time.monotonic() + (LOCK_WAIT if up_to is None else up_to)
+    while on is not None:
+        if await _try_lock(on, lock):
+            try:
+                async with on.begin_nested():  # a statement that fails leaves the unlock possible
+                    yield on
+            finally:
+                await _unlock(on, lock)
+            return
+        if time.monotonic() >= until:
+            raise Busy
+        await asyncio.sleep(wait)
+        wait = min(wait * 2, 0.25)
     while True:
         async with ctx.db.connect() as held:
-            got = (
-                await held.execute(text("select pg_try_advisory_lock(hashtext(:k))"), {"k": lock})
-            ).scalar_one()
+            got = await _try_lock(held, lock)
             await held.commit()  # the lock outlives the transaction that took it
             if got:
                 try:
                     yield held
                 finally:
                     await held.rollback()  # whatever a failed statement left open first
-                    await held.execute(text("select pg_advisory_unlock(hashtext(:k))"), {"k": lock})
+                    await _unlock(held, lock)
                     await held.commit()
                 return
         if time.monotonic() >= until:
             raise Busy
         await asyncio.sleep(wait)
         wait = min(wait * 2, 0.25)
+
+
+async def _try_lock(conn: AsyncConnection, lock: str) -> bool:
+    found = await conn.execute(text("select pg_try_advisory_lock(hashtext(:k))"), {"k": lock})
+    return bool(found.scalar_one())
+
+
+async def _unlock(conn: AsyncConnection, lock: str) -> None:
+    await conn.execute(text("select pg_advisory_unlock(hashtext(:k))"), {"k": lock})
+
+
+async def hold(conn: AsyncConnection, case_ids: Collection[UUID]) -> None:
+    """`moving` for many cases at once, until the transaction of `conn` ends: for one that is
+    nearly over, as everyone at those cases waits for it."""
+    # ponytail: an entry each in Postgres' lock table, which has room for some thousands
+    left, until = list(case_ids), time.monotonic() + LOCK_WAIT
+    while left:
+        rows = await conn.execute(
+            text(
+                "select id from unnest(cast(:ids as uuid[])) as id"
+                " where not pg_try_advisory_xact_lock(hashtext('zm_reassign:' || id))"
+            ),
+            {"ids": left},
+        )
+        if (left := list(rows.scalars())) and time.monotonic() >= until:
+            raise Busy
+        await asyncio.sleep(0.05 if left else 0)
 
 
 async def take(ctx: ClientContext, view: tasks.TaskView, user_id: UUID) -> None:
@@ -716,8 +910,8 @@ class _Done:
 
     moved: list[Mapping[str, Any]] = dataclass_field(default_factory=list)
     """Each task handed on, as it was read before."""
-    granted: list[tuple[str, str]] = dataclass_field(default_factory=list)
-    """Each task given by hand to others before, and to whom (`handovers.granted`)."""
+    offers: list[tuple[str, "Offer"]] = dataclass_field(default_factory=list)
+    """Each task whose offer changes, and who was offered it before."""
     changed: list[tuple[str, str, Any]] = dataclass_field(default_factory=list)
     """Each instance and field set, with the instance's own value before (the root's can be null
     while a stage's names someone)."""
@@ -742,11 +936,12 @@ async def _undo(ctx: ClientContext, done: _Done) -> None:
             await ctx.operaton.restore_holder(task)
         except Exception:
             _log.exception("reassign: couldn't give task %s back", task["id"])
-    for task_id, granted in done.granted:
+    for task_id, offer in done.offers:
         try:
-            await handovers.grant(ctx, task_id, granted)
+            now = await handovers.offer_of(ctx, task_id)
+            await handovers.change_offer(ctx, task_id, now, offer)
         except Exception:
-            _log.exception("reassign: couldn't note whose task %s was again", task_id)
+            _log.exception("reassign: couldn't offer task %s as before", task_id)
     for instance_id, name, before in done.changed:
         try:
             await ctx.operaton.set_variables(instance_id, {name: before})
@@ -768,7 +963,7 @@ async def _reassign(
     every Operaton call runs with no transaction open (steps first: one completed meanwhile fails
     there, before anything changed; then the fields' variables); one short transaction then writes
     the rows. An engine failure writes nothing."""
-    from zm_api import handovers  # it reads this module
+    from zm_api import handovers, migration  # they read this module
 
     case, new = moves[0].view.case, str(to) if to else None
     latest: dict[str, Any] = {}
@@ -793,44 +988,70 @@ async def _reassign(
         raise Conflict(f"No longer open: {names}. Nothing on {case.code} was moved.")
     # each step as it is now; one that is theirs already is done, except that a colleague who was
     # only asked, handed the step, makes it theirs: the question ends (#553)
-    held = [
-        (m, t)
-        for m in moves
-        for t in [open_now[m.view.task["id"]]]
-        if t.get("assignee") != new or _asked(t)
-    ]
-    if new is not None and any(
+    held: list[tuple[_Move, dict[str, Any]]] = []
+    offers: dict[str, tuple[Offer, Offer]] = {}  # each step's now and as it is to be
+    theirs: set[str] = set()  # held by `new` already: only who else may take it changes
+    for m in moves:
+        t = open_now[m.view.task["id"]]
+        if m.settled and _holder(t) == new:
+            continue
+        moving_on = t.get("assignee") != new or _asked(t)
+        now = await handovers.offer_of(ctx, t["id"])
+        want = now.to_several(p.id for p in m.several) if m.several else now.back()
+        if new is not None and (moving_on or now.first is not None):
+            want = replace(want, granted=None)
+        if new is not None and not moving_on:
+            theirs.add(t["id"])
+        if moving_on or want != now:
+            held.append((m, t))
+            offers[t["id"]] = now, want
+    them = {p.id for p in moves[0].several} | ({new} if new else set())
+    if them and any(
         _counted(m.view.release.workflow, t["taskDefinitionKey"])
         and any(
             o["taskDefinitionKey"] == t["taskDefinitionKey"]
             and o["id"] != t["id"]
-            and new in (_holder(o), o.get("assignee"))
+            and not (m.several and o["id"] in offers)  # let go with this one
+            and them & {_holder(o), o.get("assignee")}
             for o in open_now.values()
         )
         for m, t in held
     ):
-        raise _invalid("/user_id", ONE_EACH)  # they hold another of its approvals, undecided
+        path = "/user_ids" if moves[0].several else "/user_id"
+        raise _invalid(path, ONE_EACH)  # they hold another of its approvals, undecided
     fields = [name for name, value in latest.items() if value != new]
     if not held and not fields:
         return  # done already
+    within = handovers.on(ctx, conn)
     for m, t in held:
         await handovers.refuse_if_moved(ctx, m.view.task, m.view.offered, t)
+        # again: one of them may have decided another of its approvals while this waited
+        if chosen := [UUID(p.id) for p in m.several] or ([to] if to else []):
+            await _refuse_kept(within, m.view, chosen, bool(m.several))
     if fields:  # these steps' own unsettled submissions are cancelled with the hand-over
         await tasks.refuse_if_on_the_way(conn, case.id, fields, [t["id"] for _, t in held])
         await conn.rollback()
     for _, t in held:
+        now, want = offers[t["id"]]
+        if now != want and new is None:  # before it is let go: nobody else can take it then
+            done.offers.append((t["id"], now))
+            await handovers.change_offer(ctx, t["id"], now, want)
         await ctx.operaton.hand(t["id"], new)
         done.moved.append(t)
-        if new is not None and (granted := await handovers.granted(ctx, t["id"])):
-            await handovers.grant(ctx, t["id"], None)
-            done.granted.append((t["id"], granted))
+        if now != want and new is not None:  # after: whoever has it keeps the others off it
+            done.offers.append((t["id"], now))
+            await handovers.change_offer(ctx, t["id"], now, want)
     if fields:
         # every running instance of the case holds its own copy of a field (`operaton:in
         # variables="all"`), and a stage copies all of its variables back to the root when it
         # ends: each one gets the new value, or a parallel stage ending later would bring the
         # old person back; so do their groups, for the rule tables that read them (issue 498)
         workflow = moves[0].view.release.workflow
-        sent = await tasks.groups_too(ctx, workflow, dict.fromkeys(fields, new))
+        given = dict.fromkeys(fields, new)
+        sent = {
+            **await tasks.groups_too(within, workflow, given),
+            **await migration.read_ahead(within, case.id, case.release_version, given),
+        }
         for instance in await ctx.operaton.find_instances({"businessKey": case.code}):
             for name, value in sent.items():
                 before = await ctx.operaton.variable(instance["id"], name)
@@ -854,7 +1075,7 @@ async def _reassign(
             if all(m.field != name for m, _ in held):
                 m = next(m for m in moves if m.field == name)
                 rows.append((m, open_now[m.view.task["id"]], latest[name]))
-        moved = {t["id"] for _, t in held}
+        moved = {t["id"] for _, t in held} - theirs
         for m, t, was in rows:
             await record(
                 conn,
@@ -868,6 +1089,7 @@ async def _reassign(
                 reason=reason,
                 to_group=m.group,
                 moved=t["id"] in moved,
+                several=[p.id for p in m.several],
             )
 
 
@@ -886,10 +1108,12 @@ async def record(
     to_group: str | None = None,
     by_kind: Literal["client", "owner"] = "client",
     moved: bool = True,
+    several: Sequence[str] = (),
 ) -> None:
     """One row of `app.task_reassignments`, in the caller's transaction, after the engine took
     the change. `field` is empty for a step not assigned from a field. `moved` False: only the
-    field changed, the step was already theirs, so nobody lost it."""
+    field changed, the step was already theirs, so nobody lost it. `to_group` holds whoever may take
+    it now, comma-joined: groups, or the ids of the people it is offered to (`several`)."""
     await conn.execute(
         text(
             "insert into app.task_reassignments (case_id, task_def_key, operaton_task_id, field,"
@@ -906,7 +1130,7 @@ async def record(
             "by": by,
             "k": kind,
             "r": reason,
-            "g": to_group,
+            "g": ",".join(several) or to_group,
             "bk": by_kind,
         },
     )
@@ -917,8 +1141,18 @@ async def record(
 
         await handovers.cancel(conn, [task_id])
     if moved:  # issue 500: a leaver has no one to tell
-        await _tell_moved(
-            conn, view, task_def_key, task_id, by, None if kind == "leave" else from_user, to_user
+        lost = None if kind == "leave" or str(from_user) in several else from_user
+        await _tell_moved(conn, view, task_def_key, task_id, by, lost, to_user, bool(several))
+    if several:  # issue 712: one event for all of them, so each is told once
+        await notifications.emit(
+            conn,
+            "task_assigned",
+            view.case.id,
+            f"task_assigned:{task_id}:several:{int(datetime.now(UTC).timestamp() * 1000)}",
+            task_id=task_id,
+            task_key=task_def_key,
+            actor=by,
+            payload={"users": list(several)},
         )
     # #231; #423: a step the client admin gave someone, or a leaver's, is news to them too
     if kind in ("reassign", "admin", "leave") and to_user is not None and to_user != by:
@@ -942,10 +1176,20 @@ async def _tell_moved(
     by: UUID,
     lost: UUID | None,
     to: UUID | None,
+    several: bool = False,
 ) -> None:
     """The one event of a step changing hands (issue 500): released when nobody has it now, taken
-    when `by` has it, else reassigned. Its new holder hears by `task_assigned`."""
-    kind = "step_released" if to is None else "step_taken" if to == by else "step_reassigned"
+    when `by` has it, else reassigned, also to `several`. Its new holder hears by
+    `task_assigned`."""
+    kind = (
+        "step_reassigned"
+        if several
+        else "step_released"
+        if to is None
+        else "step_taken"
+        if to == by
+        else "step_reassigned"
+    )
     await notifications.emit(
         conn,
         kind,
@@ -972,15 +1216,15 @@ async def end_questions(
     """Close the open Ask a colleague and away delegations of `task_ids`, in the caller's
     transaction, once the engine handed the steps on (#553): the new holder may ask again, the
     worker's away sweep never hands them back, and whatever the colleague answered stays in
-    `values`. Each colleague asked is told, unless they did it themselves or the step is now theirs
-    (`to`)."""
+    `values`, without the key it was sent with: it did not go back to whoever asked. Each
+    colleague asked is told, unless they did it themselves or the step is now theirs (`to`)."""
     ids = list(task_ids)
     if not ids:
         return
     ended = (
         await conn.execute(
             text(
-                "update app.task_delegations set resolved_at = now()"
+                "update app.task_delegations set resolved_at = now(), answer_key = null"
                 " where operaton_task_id = any(:ids) and resolved_at is null"
                 " returning operaton_task_id, task_def_key, delegate, kind"
             ),
@@ -1023,20 +1267,40 @@ class Candidates:
     """The flow's policy asks for a reason."""
     has_group: bool = False
     """True for a step not assigned from a field: it can go back to its group."""
+    away: dict[str, date] = dataclass_field(default_factory=dict)
+    """Whoever of them is away today, and their last day (issue 712)."""
+    offered_to: list[str] = dataclass_field(default_factory=list)
+    """Nobody holds it: the names of the several people it was given to (issue 712)."""
+    holding: bool = False
+    """The viewer may give it away only because they hold it."""
 
 
 async def candidates(ctx: ClientContext, user_id: UUID, task_id: str) -> Candidates:
-    found = await reassignable(ctx, user_id, task_id)
+    from zm_api import handovers  # it reads this module
+
+    found = await reassignable(ctx, user_id, task_id)  # so they know who has it (issue 712)
     view = found.view
-    holder = _uuid(view.task.get("assignee"))
-    async with ctx.db.connect() as conn:
-        names = await tasks.names_of(conn, [holder] if holder else [])
     workflow = view.release.workflow
     flow = tasks._flow(workflow, view.case.flow) or {"stages": []}
+    holder = _uuid(view.task.get("assignee"))
+    given = {} if holder else await handovers.given_to(ctx, [task_id])
+    async with ctx.db.connect() as conn:
+        names = await tasks.names_of(conn, [holder] if holder else [])
+        away = await conn.execute(
+            text(
+                "select user_id::text, max(ends_on) from app.away where user_id::text = any(:ids)"
+                " and current_date between starts_on and ends_on group by user_id"
+            ),
+            {"ids": [p.id for p in found.pickable.people]},
+        )
+        until = {uid: last for uid, last in away.all()}
     return Candidates(
         found.pickable,
         names.get(str(holder), tasks.UNKNOWN_PERSON) if holder else None,
-        found.field is not None and await _may_change(ctx, view, found.field),
+        found.field is not None and not found.holding and await _may_change(ctx, view, found.field),
         reason_required(flow),
-        found.field is None,
+        found.field is None and not found.holding,
+        until,
+        given.get(task_id, []),
+        found.holding,
     )

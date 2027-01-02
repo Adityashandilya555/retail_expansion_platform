@@ -132,6 +132,9 @@ class Engine:
         # as Operaton's `active=true`: no suspended task (a held case's, issue 220)
         return [t for t in self.tasks if not (query.get("active") and t.get("suspended"))]
 
+    async def get_task(self, task_id: str) -> dict[str, Any]:
+        return next(t for t in self.tasks if t["id"] == task_id)
+
     async def identity_links(self, task_id: str) -> list[dict[str, Any]]:
         return [{"groupId": "bd__L1", "type": "candidate"}]
 

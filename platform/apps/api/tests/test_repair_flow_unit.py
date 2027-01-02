@@ -1,12 +1,14 @@
 """#243 repair.plan and repair.repair against a fake database and a fake engine."""
 
 import asyncio
+import json
 import uuid
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 
 from zm_api import cases, repair, tasks
 from zm_api.errors import Conflict, Forbidden, NotFound, UnprocessableContent
@@ -46,6 +48,12 @@ class Result:
 class FakeConn:
     def __init__(self, repairs: list[Any], log: list[str]) -> None:
         self.repairs, self.log = repairs, log
+
+    @asynccontextmanager
+    async def begin(self) -> Any:
+        yield self
+
+    async def rollback(self) -> None: ...
 
     async def execute(self, stmt: Any, params: dict[str, Any] | None = None) -> Result:
         sql = str(stmt)
@@ -113,6 +121,9 @@ class Engine:
 
     async def history_activities(self, pid: str) -> list[dict]:
         return self.history
+
+    async def history_instance(self, pid: str) -> dict:
+        return {"id": pid, "processDefinitionId": "def-1"}
 
     async def modify(self, pid: str, instructions: list, annotation: str) -> None:
         self.calls.append(("modify", pid, instructions, annotation))
@@ -252,7 +263,7 @@ def call(stage: str, i: str, canceled: bool = True) -> dict:
         "id": i,
         "activityId": f"call_{stage}",
         "canceled": canceled,
-        "processDefinitionId": "def-1",
+        "processDefinitionId": "def-0",  # the release it ran on, before the case moved
     }
 
 
@@ -516,6 +527,59 @@ def test_the_relink_is_written_before_the_variables_are_set() -> None:
     assert not any("insert into app.case_repairs" in line for line in c.db.log)
 
 
+class FullPool(FakeDb):
+    """One connection is free, and none once a repair is saved (#749)."""
+
+    held = 0
+
+    @asynccontextmanager
+    async def connect(self) -> Any:
+        if self.held or any("insert into app.case_repairs" in line for line in self.log):
+            raise PoolTimeout("QueuePool limit")
+        self.held += 1
+        try:
+            yield FakeConn(self.repairs, self.log)
+        finally:
+            self.held -= 1
+
+    begin = connect
+
+
+def test_a_reopen_without_a_second_connection_changes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#749: else the engine runs a process the case doesn't point at, and a retry is refused."""
+
+    async def take_back(ctx: Any, case: Any, names: Any, had: dict[str, Any]) -> None:
+        had["pi-1"] = {"m_legal": "done"}
+
+    monkeypatch.setattr(repair, "_take_back", take_back)
+    engine = Engine(status="closed:legal", history=CLOSED)
+    c = ctx(engine)
+    c.db = FullPool()
+    with pytest.raises(PoolTimeout):
+        run(repair.repair(c, uuid.uuid4(), "client", "MX-0001", body("reopen", "legal")))
+    assert "restart" not in [x[0] for x in engine.calls]
+    assert ("vars", "pi-1", {"m_legal": "done"}) in engine.calls  # its marks are back
+    c.db = FakeDb()
+    out = run(repair.repair(c, uuid.uuid4(), "client", "MX-0001", body("reopen", "legal")))
+    assert out.process_instance_id == "pi-2"
+
+
+def test_a_saved_repair_needs_no_connection_to_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#749: the waiting steps are woken with what was read before; a full pool can't say 503."""
+    woken: list[Any] = []
+
+    async def wake(operaton: Any, workflow: Any, *_: Any) -> None:
+        woken.append(workflow)
+
+    monkeypatch.setattr(repair.step_gates, "wake", wake)
+    c = ctx(Engine())
+    c.db = FullPool()
+    assert run(repair.repair(c, uuid.uuid4(), "client", "MX-0001", body("skip", "legal"))).id == 7
+    assert woken == [DOC]
+
+
 def test_a_blank_reason_is_refused() -> None:
     for reason in ("", "   \n"):
         with pytest.raises(ValueError):
@@ -660,3 +724,80 @@ def test_a_move_to_a_stage_waiting_at_its_gate_leaves_no_gate_behind(
     assert {"type": "cancel", "activityInstanceId": "after_design:1"} in found.instructions
     found = asyncio.run(repair.plan(ctx(Waiting()), CASE, "move", "pe_budget"))
     assert "after_design:1" not in str(found.instructions)
+
+
+# --- issue 844: a case that waits for an approval it missed ---------------------------------------
+
+
+class Waiting(Engine):
+    """The case waits at these points, and the stages `running` run beside them."""
+
+    def __init__(self, *points: str, **kw: Any) -> None:
+        super().__init__(**{"running": (), **kw})
+        self.points = points
+
+    async def activity_instances(self, pid: str) -> dict:
+        found = await super().activity_instances(pid)
+        kids = found["childActivityInstances"][0]["childActivityInstances"]
+        return {
+            "childActivityInstances": kids
+            + [{"id": f"{p}:1", "activityId": p} for p in self.points]
+        }
+
+
+@pytest.fixture
+def design_needs_it(monkeypatch: pytest.MonkeyPatch) -> dict:
+    """Design needs the approval of Legal's step."""
+    doc = json.loads(json.dumps(DOC))
+    stage = next(s for s in doc["flows"][0]["stages"] if s["key"] == "legal")
+    step = next(t for t in tasks.tasks_in(stage["tasks"]))
+    step["approval"] = {
+        "chain": [{"approver": {"department": "legal", "level": 1}, "needed_by": ["design"]}]
+    }
+
+    async def workflows(*_: Any) -> dict:
+        return {1: doc}
+
+    monkeypatch.setattr(tasks, "_workflows", workflows)
+    return doc
+
+
+def test_a_case_waiting_before_a_stage_can_be_moved_back(design_needs_it: dict) -> None:
+    history = [done("bd_loi", "h0"), done("legal", "h1"), done("finance", "h2")]
+    found = plan(Waiting("hold_design", history=history), "move", "legal")
+    assert found.instructions == [
+        {"type": "startBeforeActivity", "activityId": "call_legal"},
+        {"type": "cancel", "activityInstanceId": "hold_design:1"},
+        start_join(),
+    ]
+
+
+def test_a_move_to_a_stage_stops_at_its_waiting_point(design_needs_it: dict) -> None:
+    found = plan(Engine(), "move", "design")
+    assert found.instructions[0] == {"type": "startBeforeActivity", "activityId": "hold_design"}
+    assert found.starts == ["design"]
+
+
+def test_a_case_waiting_at_its_end_can_be_moved_back(design_needs_it: dict) -> None:
+    found = plan(Waiting("hold__end"), "move", "legal")
+    assert found.instructions == [
+        {"type": "startBeforeActivity", "activityId": "call_legal"},
+        {"type": "cancel", "activityInstanceId": "hold__end:1"},
+    ]
+    assert found.cancelled == []  # no run of a stage ended
+
+
+def test_a_stage_that_waits_is_skipped_as_a_running_one(design_needs_it: dict) -> None:
+    found = plan(Waiting("hold_design"), "skip", "design")
+    assert found.instructions[1:] == [{"type": "cancel", "activityInstanceId": "hold_design:1"}]
+
+
+def test_a_branch_that_waited_when_the_case_was_closed_waits_again(design_needs_it: dict) -> None:
+    wait = call("x", "a4") | {"activityId": "hold_design"}
+    history = [*CLOSED[:2], done("legal", "a2"), done("finance", "a3"), wait]
+    found = plan(Engine(status="closed:legal", history=history), "reopen", "design")
+    assert found.instructions == [{"type": "startBeforeActivity", "activityId": "hold_design"}]
+    # closed as it waited for its end: that is no stage
+    end = [*CLOSED[:2], call("x", "a4") | {"activityId": "hold__end"}]
+    again = plan(Engine(status="closed:legal", history=end), "reopen", "legal")
+    assert (again.starts, again.cancelled) == (["legal"], [])

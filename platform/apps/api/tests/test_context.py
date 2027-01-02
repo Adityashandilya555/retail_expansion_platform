@@ -265,6 +265,7 @@ def test_pilot_resolves_to_pilot_operaton_and_database(registry: FakeRegistry) -
         "postgres",
     )
     assert ctx.db.pool.size() == 5
+    assert ctx.db.pool.timeout() == 5  # seconds a request waits for one of them (#749)
     assert ctx.bucket == "files"
     qsr = resolve(resolver, "qsr-local")
     assert qsr.db.url.host == "qsr-db" and str(qsr.operaton.base_url).startswith(

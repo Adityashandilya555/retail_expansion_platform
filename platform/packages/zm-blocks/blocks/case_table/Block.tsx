@@ -1,6 +1,6 @@
-import { Chip, Group, MultiSelect, ScrollArea, Select, Stack, Tabs, Text, TextInput, VisuallyHidden } from "@mantine/core";
+import { Chip, Group, MultiSelect, ScrollArea, SegmentedControl, Select, Stack, Tabs, Text, TextInput, VisuallyHidden } from "@mantine/core";
 import { CountPill, DataTable, Num, StageTracker, StatusPill, type Column } from "@zm/ui";
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, useState } from "react";
 import { useNavigate } from "react-router";
 import {
   filterParam,
@@ -46,14 +46,41 @@ import { StartCase } from "../../src/StartCase";
 // the cards view (S3-40) loads only when a page asks for it
 const CaseCards = lazy(() => import("./CaseCards").then((m) => ({ default: m.CaseCards })));
 
-/** `props` as manifest.v6.json allows them (v1 has no `tabs`, v2 no `view` or `subtitle_fields`, v3 no
- * `filters`, v4 no `status_of`, v5 no `case_priority` column; the renderer has already validated them). */
+type View = "table" | "cards";
+const VIEWS: Record<View, string> = { cards: "Cards", table: "Table" };
+
+/** What the person picked last for a list, on this browser. Storage a browser refuses only forgets it. */
+const keptView = (key: string) => {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+};
+function useChosenView(key: string): [string | null, (view: string) => void] {
+  const [now, setNow] = useState<{ key: string; view: string } | null>(null); // by its key: one page's list may be drawn as the next one's
+  return [
+    now?.key === key ? now.view : keptView(key),
+    (view) => {
+      setNow({ key, view });
+      try {
+        localStorage.setItem(key, view);
+      } catch {
+        // for this visit only
+      }
+    },
+  ];
+}
+
+/** `props` as manifest.v7.json allows them (v1 has no `tabs`, v2 no `view` or `subtitle_fields`, v3 no
+ * `filters`, v4 no `status_of`, v5 no `case_priority` column, v6 no `views`; the renderer has already validated them). */
 type Props = {
   flow?: string;
   columns?: string[];
   stages?: string[];
   tabs?: Tab[];
-  view?: "table" | "cards";
+  view?: View;
+  views?: View[];
   subtitle_fields?: string[];
   filters?: string[];
   status_of?: string;
@@ -108,7 +135,8 @@ export function CaseTable({ props, ui, page }: BlockProps) {
     columns: chosen,
     stages: only,
     tabs = DEFAULT_TABS,
-    view = "table",
+    views = [],
+    view: first = views[0] ?? "table",
     subtitle_fields: subtitleFields = [],
     filters = [],
     status_of: statusOf,
@@ -118,6 +146,9 @@ export function CaseTable({ props, ui, page }: BlockProps) {
   const picks = usePicks();
   const own = prefixOf(page, ui, props); // this list's names, another list on the page has others (issue 750)
   const params = picks.of(own);
+  // issue 731: the person's own choice, where the page offers one; on this browser, for this list
+  const [chose, choose] = useChosenView(`zm:list-view:${page.key}:${own}${flow?.key ?? ""}`);
+  const view = views.find((v) => v === chose) ?? first;
   const change = (edit: (p: Picks) => void) => picks.change([{ list: own, edit }]);
   const [{ words: search }, setKept, keep] = useKept(own, WORDS); // `?q=`, so Back from a case has it (issue 750)
   const cases = useCases(flow?.key, params.get("status"), true, statusOf ?? (flow?.status_from === "per_department" ? "*" : undefined));
@@ -536,6 +567,7 @@ export function CaseTable({ props, ui, page }: BlockProps) {
               }}
               w={240}
             />
+            {views.length > 1 && <SegmentedControl aria-label={`Show the ${plural} as`} size="sm" data={views.map((v) => ({ value: v, label: VIEWS[v] }))} value={view} onChange={choose} />}
             <StartCase flow={flow} />
           </Group>
         </Group>

@@ -19,6 +19,7 @@ from zm_api.errors import ServiceUnavailable
 from zm_api.main import create_app
 from zm_api.releases import cache_clear
 from zm_api.templates import load_templates
+from zm_schema import process
 from zm_schema.paths import paths
 
 from .conftest import bearer, token
@@ -96,7 +97,7 @@ class Site:
                     _, release = publish._compile(self.slug, draft, [], {})
                     await drafts.record_check(
                         conn, sha, "simulate", "store_launch", {}, took, True, None,
-                        release.digest(),
+                        release.digest(), process.digest(draft),
                     )  # fmt: skip
 
         asyncio.run(go())
@@ -161,9 +162,19 @@ def test_one_unproved_reject_path_stops_a_live_client_until_the_owner_says_why(
     s.call("POST", "/publish")  # nothing changed: the same record, once
     assert len(s.log()[0]) == 1
 
-    # the process changed: the path is asked about again
-    s.doc["flows"][0]["stages"][0]["tasks"][0]["name"] = "Another step"
+    # a new name changes nothing about the process: what was proved and passed holds (issue 735)
+    task = s.doc["flows"][0]["stages"][0]["tasks"][0]
+    task["name"] = "Another step"
+    s.doc["kpis"][0]["label"] = "Another figure"
     s.save()
+    s.call("POST", "/publish")
+    assert [entry[1] for entry in s.log()[0]] == ["paths_proved"]
+
+    # the process changed: every path is asked about again
+    task["delegable"] = False
+    s.save()
+    [error] = s.call("POST", "/publish", 422)["errors"]
+    assert error["path"] == "checks.paths_proved"
     s.prove(but=REJECT)
     s.call("POST", "/publish", 422)
     s.prove()  # and once it is proved, the pass goes
@@ -369,3 +380,35 @@ def test_a_live_clients_publish_waits_for_a_tested_connection(
     assert [e["path"] for e in refused["errors"]] == ["checks.connection_unset"]
     s.pass_("connection_unset", "Set up next week")
     s.call("POST", "/publish")
+
+
+def test_a_silent_overwrite_a_rule_reads_stops_release_until_it_is_passed_or_fixed(
+    make: Callable[..., Site],
+) -> None:
+    """Issue 644: two steps at once fill the area, the last one wins, and a rule goes by it."""
+    s = make("rehearsal")
+    [stage, *_] = s.doc["flows"][0]["stages"]
+    fields = s.doc["fields"]
+    fields["area_2"] = {"type": "number", "label": "Area", "on_conflict": "last_wins"}
+    fields["area_ok"] = {"type": "text", "label": "Checked"}
+    row = [[{"field": "area_2"}]]
+    s.doc["forms"]["area"] = {"sections": [{"key": "a", "title": "Area", "rows": row}]}
+    who = {"department": stage["department"], "level": 1}
+    two = [{"id": k, "name": k.title(), "performer": who, "form": "area"} for k in ("one", "two")]
+    last = {"id": "three", "name": "Three", "performer": who,
+            "skip_if": {"field": "area_2", "op": "gt", "value": 5}}  # fmt: skip
+    stage["tasks"] = [{"key": "both", "lanes": [[t] for t in two]}, *stage["tasks"], last]
+    s.save()
+    assert "value_overwrite" not in s.stopping()
+    s.call("POST", "/publish")  # it may be tried
+    [problem] = s.stopping("release")["value_overwrite"]["problems"]
+    for words in ("'one' and 'two'", "'area_2'", "the skip rule of 'Three'", "update_field"):
+        assert words.lower() in problem.lower()
+    s.pass_("value_overwrite", "They fill it together", "release")
+    assert "value_overwrite" not in s.stopping("release")
+    fields["area_2"]["on_conflict"] = "refuse"
+    s.save()
+    s.call("POST", "/publish")
+    found = s.call("GET", "/checks?step=release")["checks"]
+    [now] = [c for c in found if c["rule"] == "value_overwrite"]
+    assert not now["stops"]  # asked first: only advice
