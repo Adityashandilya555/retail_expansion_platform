@@ -9487,7 +9487,8 @@
               "delete_asked",
               "delete_cancelled",
               "deleted",
-              "cleanup_allowed"
+              "cleanup_allowed",
+              "restored"
             ],
             "title": "What",
             "type": "string"

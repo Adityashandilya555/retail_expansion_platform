@@ -9449,7 +9449,7 @@ export interface components {
              * What
              * @enum {string}
              */
-            what: "created" | "paused" | "resumed" | "released" | "published" | "delete_asked" | "delete_cancelled" | "deleted" | "cleanup_allowed";
+            what: "created" | "paused" | "resumed" | "released" | "published" | "delete_asked" | "delete_cancelled" | "deleted" | "cleanup_allowed" | "restored";
         };
         /** LoginIn */
         LoginIn: {

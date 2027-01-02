@@ -54,12 +54,14 @@ class Client:
     stage: Stage = "live"
     """issue 358: `rehearsal` (test users, no invite links), `releasing` (the purge runs; the worker
     skips it), `live`."""
+    sessions_from: datetime | None = None
+    """A token made before this is refused (issue 701): the client's database was restored since."""
 
 
 def from_row(row: Mapping[str, Any]) -> "Client":
     """A Client from a `select *` row, ignoring columns it doesn't know: a migration that adds one
     runs while the previous release still serves (Railway preDeploy)."""
-    return Client(**{f.name: row[f.name] for f in fields(Client)})
+    return Client(**{f.name: row[f.name] for f in fields(Client) if f.name in row})
 
 
 async def get_client(

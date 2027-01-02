@@ -403,6 +403,14 @@ async def _owner(request: Request, claims: dict[str, Any]) -> UUID:
     return owner_id
 
 
+def _before(claims: dict[str, Any], since: datetime | None) -> bool:
+    """Whether the token was made before `since`; one that doesn't say when counts as old."""
+    made = claims.get("made")
+    return since is not None and (
+        not isinstance(made, int | float) or datetime.fromtimestamp(made, UTC) < since
+    )
+
+
 async def client_context(request: Request) -> ClientContext:
     claims = _claims(request, "client")
     if claims["kind"] == "preview":  # it ends with the owner who opened it
@@ -413,6 +421,8 @@ async def client_context(request: Request) -> ClientContext:
     resolver: Resolver = request.app.state.resolver
     ctx = await resolver.resolve(slug)
     if ctx is None:  # the client was removed after the token was issued
+        raise Unauthorized()
+    if claims["kind"] == "client" and _before(claims, ctx.client.sessions_from):
         raise Unauthorized()
     request.state.client = slug  # for the request log line
     client_var.set(slug)  # for anything else this request logs

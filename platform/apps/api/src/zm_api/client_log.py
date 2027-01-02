@@ -23,6 +23,7 @@ What = Literal[
     "delete_cancelled",
     "deleted",
     "cleanup_allowed",
+    "restored",
 ]
 
 ADD = (
