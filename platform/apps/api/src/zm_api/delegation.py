@@ -162,10 +162,13 @@ class Pending:
     kind: str
     fields: list[str] | None = None
     """The fields the colleague was asked for (issue 554); None: any."""
+    answer_key: str | None = None
+    """The Idempotency-Key of the answer they sent, which the engine may have taken or not."""
 
 
 _PENDING = (
-    "select id, case_id, task_def_key, owner, delegate, kind, fields from app.task_delegations"
+    "select id, case_id, task_def_key, owner, delegate, kind, fields, answer_key"
+    " from app.task_delegations"
     " where operaton_task_id = :t and resolved_at is null order by id desc limit 1"
 )
 
@@ -400,6 +403,8 @@ async def submit_as_delegate(
         waiting = await pending(conn, task_id)
         if waiting is None or waiting.delegate != user_id:
             return None
+    if key is not None and waiting.answer_key == key and await _took_back(ctx, waiting, task_id):
+        return Resolved(task_id)
     view = await tasks.open_task(ctx, user_id, task_id)
     if view.task.get("assignee") != str(user_id):
         return None
@@ -458,19 +463,40 @@ async def submit_as_delegate(
         except tasks.FileTaken:
             raise Conflict(tasks.FILE_GONE) from None
         await ctx.operaton.resolve(task_id)
-        async with db.begin() as conn:
-            await _resolved(conn, waiting.id)
-            await notifications.emit(  # issue 500: whoever asked hears that the answer is in
-                conn,
-                "help_answered",
-                waiting.case_id,
-                f"help_answered:{waiting.id}",
-                task_id=task_id,
-                task_key=waiting.task_def_key,
-                actor=user_id,
-                payload={"user": str(waiting.owner)},
-            )
+        await _went_back(db, waiting, task_id)
     return Resolved(task_id)
+
+
+async def _took_back(ctx: ClientContext, asked: Pending, task_id: str) -> bool:
+    """Whether the engine gave the step back to its owner with the answer saved on `asked`, though
+    its reply was lost: then the rest is done here."""
+    async with reassign.moving(ctx, asked.case_id) as held:
+        db = handovers.on(ctx, held).db
+        if not await _open(db, task_id, asked.id):
+            async with db.connect() as conn:  # the first was still at it, or the step moved on
+                return await _answered(conn, task_id, asked.delegate, asked.answer_key)
+        try:
+            if (await ctx.operaton.get_task(task_id)).get("assignee") == str(asked.delegate):
+                return False  # it never did
+        except NotFound:
+            pass  # and its owner has submitted it since
+        await _went_back(db, asked, task_id)
+    return True
+
+
+async def _went_back(db: Any, asked: Pending, task_id: str) -> None:
+    async with db.begin() as conn:
+        await _resolved(conn, asked.id)
+        await notifications.emit(  # issue 500: whoever asked hears that the answer is in
+            conn,
+            "help_answered",
+            asked.case_id,
+            f"help_answered:{asked.id}",
+            task_id=task_id,
+            task_key=asked.task_def_key,
+            actor=asked.delegate,
+            payload={"user": str(asked.owner)},
+        )
 
 
 async def _answered(conn: AsyncConnection, task_id: str, user_id: UUID, key: str | None) -> bool:

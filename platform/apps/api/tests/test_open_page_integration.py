@@ -28,6 +28,7 @@ __all__ = ["env"]
 @pytest.fixture(scope="module")
 def world() -> Iterator[World]:
     doc = workflow()
+    doc["flows"][0]["reassign"] = {"by": [{"department": "legal", "level": 3}]}
     lanes = doc["flows"][0]["stages"][0]["tasks"][0]["lanes"]
     lanes[0][0]["approval"] = {"chain": [{"approver": {"department": "legal", "level": 3}}]}
     # and Legal decides once more, on a step of its own with buttons
@@ -174,6 +175,30 @@ def test_a_repeat_after_the_engine_gave_no_answer_says_it_is_saved(
     assert decided(code) == 1
 
 
+def test_a_repeat_hears_what_the_engine_says_to_the_first(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Not "Saved" while the first is still asking: this one the engine refuses, for a reason the
+    person can't mend (issue 756), and that is what a lost reply would have said."""
+    code, page = to_approve(world)
+    key = str(uuid.uuid4())
+
+    async def refuses(*_: Any, **__: Any) -> None:
+        await asyncio.sleep(1.5)
+        raise OperatonError("complete", 500, "ProcessEngineException")
+
+    with monkeypatch.context() as mp, ThreadPoolExecutor(1) as pool:
+        mp.setattr(OperatonClient, "complete", refuses)
+        first = pool.submit(send, world, "sup", page, key, outcome="approve")
+        eventually(lambda: decided(code) == 1)
+        again = send(world, "sup", page, key, outcome="approve")
+        assert (first.result().status_code, first.result().json()["detail"]) == (
+            502,
+            tasks.CANT_GO_ON,
+        )
+    assert (again.status_code, again.json()["detail"]) == (409, tasks.CANT_GO_ON)
+
+
 def test_a_save_repeated_after_a_lost_reply(world: World) -> None:
     code = world.start()
     step = world.step("asha", code)
@@ -223,6 +248,58 @@ def test_a_colleagues_answer_repeated_once_they_were_asked_again(world: World) -
     again = send(world, "dia", step, key, values={"area": 640})
     assert (again.status_code, again.json()["status"]) == (200, "resolved"), again.text
     assert world.get("dia", path)["delegation"]["resolved_at"] is None  # still asked
+
+
+def asked_dia(world: World) -> tuple[Any, str]:
+    step = world.step("asha", world.start())
+    path = f"/app/tasks/{step['task']['id']}"
+    assert world.http.post(f"{path}/claim", headers=world.auth("asha")).status_code == 200
+    ask = world.http.post(
+        f"{path}/delegate", json={"to": world.ids["dia"]}, headers=world.auth("asha")
+    )
+    assert ask.status_code == 200, ask.text
+    return step, path
+
+
+def test_a_colleagues_answer_the_engine_took_without_saying_so(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    step, path = asked_dia(world)
+    key, real = str(uuid.uuid4()), OperatonClient.resolve
+
+    async def silent(self: OperatonClient, task_id: str) -> None:
+        await real(self, task_id)
+        raise OperatonError("resolve", None, None)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(OperatonClient, "resolve", silent)
+        assert send(world, "dia", step, key, values={"area": 640}).status_code == 502
+    again = send(world, "dia", step, key, values={"area": 640})
+    assert (again.status_code, again.json()["status"]) == (200, "resolved"), again.text
+    back = world.get("asha", path)
+    assert back["delegation"]["resolved_at"] is not None
+    assert back["delegation"]["values"] == {"area": 640}
+    told = "select count(*) from app.events where kind = 'help_answered' and task_id = %s"
+    assert vault_sql("pilot", told, step["task"]["id"]) == [(1,)]
+
+
+def test_a_colleagues_answer_to_a_question_taken_back(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It never went back to whoever asked: a repeat may not say it did."""
+    step, path = asked_dia(world)
+    key = str(uuid.uuid4())
+
+    async def down(*_: Any) -> None:
+        raise OperatonError("resolve", None, None)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(OperatonClient, "resolve", down)
+        assert send(world, "dia", step, key, values={"area": 640}).status_code == 502
+    moved = world.http.post(f"{path}/unclaim", headers=world.auth("sup"))
+    assert moved.status_code == 200, moved.text
+    again = send(world, "dia", step, key, values={"area": 640})
+    assert again.json().get("status") != "resolved", again.text
 
 
 def test_a_save_that_lands_after_the_step_changed_hands(

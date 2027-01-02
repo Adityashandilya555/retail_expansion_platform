@@ -2807,6 +2807,7 @@ class Submission:
     """Whose the step was when it was sent (`assigned`, issue 506); None for one from before."""
     created_at: datetime | None = None
     """When it was sent: its form's rules on today's date are read as they were then (497)."""
+    last_error: str | None = None
 
     def engine_values(
         self, names: Iterable[str], *, encode: bool = True, counts: Collection[str] = ()
@@ -2834,7 +2835,7 @@ class Submission:
 
 _SUB_COLUMNS = (
     "id, case_id, operaton_task_id, form_key, release_version, values, outcome, comment, status,"
-    " attempts, submitted_by, idempotency_key, assignment, created_at"
+    " attempts, submitted_by, idempotency_key, assignment, created_at, last_error"
 )
 
 
@@ -3032,6 +3033,8 @@ def _same_request(prior: Submission, user_id: UUID, task_id: str) -> Submission:
     if prior.submitted_by != user_id or prior.operaton_task_id != task_id:
         raise Conflict("This Idempotency-Key was used for another submission")
     if prior.status == "failed":
+        if (prior.last_error or "").startswith(REFUSED):  # issue 756: as the first reply said
+            raise Conflict(CANT_GO_ON)
         raise Conflict("This wasn't accepted. Open the step again to see where it stands")
     return prior
 
@@ -3276,7 +3279,8 @@ async def submit(
     a case that has one. `draft_version`: the saved answers the form showed (issue 478); 409
     when newer ones exist. `seen`: the case's values it was opened with (`refuse_if_replacing`).
     `watched`: those it showed (`refuse_if_outdated`)."""
-    from zm_api import approval_requests  # it reads this module
+    # they read this module
+    from zm_api import approval_requests, handovers, missing_approvals, reassign
 
     if approval_requests.is_one(task_id):  # issue 844: a missing approval
         return await approval_requests.submit(
@@ -3294,6 +3298,12 @@ async def submit(
     async with ctx.db.connect() as conn:
         prior = await _submission(conn, "idempotency_key = :v", idempotency_key)
     if prior is not None:
+        prior = _same_request(prior, user_id, task_id)
+        if prior.status != "pending":
+            return prior
+        # the first may be on its way still, and refused yet: it has the case until it knows
+        async with reassign.moving(ctx, prior.case_id) as held:
+            prior = await _submission(held, "idempotency_key = :v", idempotency_key) or prior
         return _same_request(prior, user_id, task_id)
 
     view = await open_task(ctx, user_id, task_id)
@@ -3304,7 +3314,6 @@ async def submit(
         raise Forbidden(view.read_only_reason)
     if not view.editable:
         raise NotFound("No such task")
-    from zm_api import handovers, missing_approvals, reassign  # they read this module
 
     # one change of the case at a time, from reading what it holds until its new values are saved
     # (issue 477): a correction, a hand-over or another submission waits, or has been (issue 506)
