@@ -18,6 +18,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.exc import TimeoutError as PoolTimeout
+from starlette.background import BackgroundTask
 from starlette.exceptions import HTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -115,6 +116,8 @@ class ApiError(Exception):
         self.headers = headers
         self.errors = errors  # e.g. a 409 on one field of a form
         self.code = code  # Problem.code
+        self.later: BackgroundTask | None = None
+        """What is done once the answer is sent, so nobody can tell from how long it took."""
 
 
 class BadRequest(ApiError):
@@ -197,9 +200,11 @@ def _pointer(loc: tuple[int | str, ...]) -> str:
 
 async def _api_error(_: Request, exc: Exception) -> JSONResponse:
     assert isinstance(exc, ApiError)
-    return problem(
+    answer = problem(
         exc.status, exc.detail, exc.headers, exc.errors, exc.code, exc.engine, exc.changed
     )
+    answer.background = exc.later
+    return answer
 
 
 async def _busy(request: Request, exc: Exception) -> JSONResponse:

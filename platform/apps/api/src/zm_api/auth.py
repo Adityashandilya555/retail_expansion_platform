@@ -33,6 +33,7 @@ from fastapi import APIRouter, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
+from starlette.background import BackgroundTask
 
 from zm_api import releases, settings, visitor
 from zm_api.brand import WORKSPACE_TTL, BrandOut, brand_out
@@ -302,7 +303,8 @@ def access_token(
     sub: UUID, kind: Literal["client", "owner"], client: str | None = None
 ) -> TokenOut:
     ttl = settings.jwt_access_ttl_min() * 60
-    claims: dict[str, object] = {"sub": str(sub), "kind": kind, "exp": int(time.time()) + ttl}
+    now = time.time()
+    claims: dict[str, object] = {"sub": str(sub), "kind": kind, "exp": int(now) + ttl, "made": now}
     if client is not None:
         claims["client"] = client
     return TokenOut(access_token=jwt.encode(claims, settings.jwt_secret(), "HS256"), expires_in=ttl)
@@ -321,6 +323,7 @@ def preview_token(owner: UUID, client: str, role: Preview) -> TokenOut:
         "as": persona_claim(role),
         "label": role.label,
         "exp": int(time.time()) + PREVIEW_TTL,
+        "made": time.time(),
     }
     return TokenOut(
         access_token=jwt.encode(claims, settings.jwt_secret(), "HS256"), expires_in=PREVIEW_TTL
@@ -485,6 +488,10 @@ def _admit(request: Request, t: _Tokens, account: str) -> None:
     """Counts a sign-in, or 429. Before any lookup, so the answer is the same for an account that
     doesn't exist."""
     _count(request.app.state.sign_in_address_limit, visitor.address(request))
+    _count_account(request, t, account)
+
+
+def _count_account(request: Request, t: _Tokens, account: str) -> None:
     device = _devices(request, t).get(account)
     _count(request.app.state.sign_in_limit, f"device {device}" if device else f"account {account}")
 
@@ -760,8 +767,17 @@ owner_auth = APIRouter(prefix="/owner/auth", tags=["owner"])
 @owner_auth.post("/login")
 async def owner_login(body: OwnerLoginIn, request: Request, response: Response) -> TokenOut:
     account = _account("owner", body.email)
-    _admit(request, OWNER, account)
     engine = request.app.state.platform.engine()
+    _count(request.app.state.sign_in_address_limit, visitor.address(request))
+    try:
+        _count_account(request, OWNER, account)
+    except TooManyRequests as refused:
+        from zm_api import owner_team  # it imports this module
+
+        # once a window, and after the answer, which is the same for an address nobody has
+        if request.app.state.limit_told.allow(account):
+            refused.later = BackgroundTask(owner_team.tell_limit, engine, body.email)
+        raise
     async with engine.connect() as conn:
         owner = await _one(conn, _OWNER + "email = :e", e=body.email)
     right = await _off_loop(_verify, owner and owner["password_hash"], body.password)
@@ -776,6 +792,10 @@ async def owner_login(body: OwnerLoginIn, request: Request, response: Response) 
         ):
             raise Unauthorized(WRONG_OWNER)
         raw = await _issue(conn, OWNER, owner["id"])
+        await conn.execute(
+            text("update platform.owners set last_sign_in_at = now() where id = :id"),
+            {"id": owner["id"]},
+        )
     _set_cookie(response, OWNER, raw)
     _know(request, response, OWNER, account)
     return access_token(owner["id"], "owner")

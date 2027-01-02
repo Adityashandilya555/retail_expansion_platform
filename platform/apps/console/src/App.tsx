@@ -1,15 +1,16 @@
-import { Button, Center, Loader, Menu, Stack, Text } from "@mantine/core";
+import { Anchor, Button, Center, Loader, Menu, Stack, Text } from "@mantine/core";
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AppFrame, AuthCard, notifyError, SignInForm, ZmProvider } from "@zm/ui";
-import { Bot, Building2, FilePen, UserPlus } from "lucide-react";
+import { Bot, Building2, FilePen, UserPlus, Users } from "lucide-react";
 import { useState } from "react";
-import { BrowserRouter, Navigate, Outlet, Route, Routes, useLocation, useNavigate, useSearchParams } from "react-router";
+import { BrowserRouter, Link, Navigate, Outlet, Route, Routes, useLocation, useNavigate, useSearchParams } from "react-router";
 import { AssistantsPage } from "./Assistants";
 import { AuthorizeAssistant } from "./AuthorizeAssistant";
 import { ReviewPage, ReviewQueue } from "./ChangeRequests";
 import { ClientPage, ClientsList, NewClient } from "./Clients";
 import { api, currentOwner, must, signIn, signOut } from "./session";
 import { SignupLists, SignupPreview } from "./SignupPage";
+import { ForgotPassword, OwnPassword, TeamPage, Welcome } from "./Team";
 
 /** Where sign-in returns to: a path in the console only, never another site. */
 const inside = (next: string | null) => (next?.startsWith("/") && !next.startsWith("//") && !next.startsWith("/\\") ? next : "/");
@@ -33,6 +34,9 @@ function Login() {
           navigate(inside(search.get("next")));
         }}
       />
+      <Anchor component={Link} to="/forgot" size="sm" mt="md" display="block">
+        Forgot your password?
+      </Anchor>
     </AuthCard>
   );
 }
@@ -42,6 +46,7 @@ const NAV = [
   { key: "clients", label: "Clients", to: "/", icon: Building2 },
   { key: "change-requests", label: "Change requests", to: "/change-requests", icon: FilePen },
   { key: "assistants", label: "AI assistants", to: "/assistants", icon: Bot },
+  { key: "team", label: "Our team", to: "/team", icon: Users },
   { key: "signup-page", label: "Sign-up page", to: "/signup-page", icon: UserPlus },
 ];
 
@@ -50,6 +55,7 @@ function SignedIn({ framed = true }: { framed?: boolean }) {
   const { pathname, search } = useLocation();
   const queries = useQueryClient();
   const owner = useQuery({ queryKey: ["owner"], queryFn: currentOwner });
+  const [changing, setChanging] = useState(false); // their own password (issue 727)
   // requests nobody has opened yet: the same read as the queue filtered by "Submitted"
   const waiting = useQuery({
     queryKey: ["change-requests", "submitted", ""],
@@ -80,18 +86,22 @@ function SignedIn({ framed = true }: { framed?: boolean }) {
       onNavigate={(key) => navigate(NAV.find((n) => n.key === key)?.to ?? "/")}
       user={{ name: owner.data.name, email: owner.data.email }}
       userMenu={
-        <Menu.Item
-          onClick={async () => {
-            await signOut();
-            queries.clear();
-            navigate("/login");
-          }}
-        >
-          Sign out
-        </Menu.Item>
+        <>
+          <Menu.Item onClick={() => setChanging(true)}>Change password</Menu.Item>
+          <Menu.Item
+            onClick={async () => {
+              await signOut();
+              queries.clear();
+              navigate("/login");
+            }}
+          >
+            Sign out
+          </Menu.Item>
+        </>
       }
     >
       <Outlet />
+      <OwnPassword opened={changing} onClose={() => setChanging(false)} />
     </AppFrame>
   );
 }
@@ -104,6 +114,8 @@ export function ConsoleApp() {
       <ZmProvider>
         <Routes>
           <Route path="/login" element={<Login />} />
+          <Route path="/forgot" element={<ForgotPassword />} />
+          <Route path="/welcome" element={<Welcome />} />
           <Route element={<SignedIn framed={false} />}>
             <Route path="/assistants/authorize" element={<AuthorizeAssistant />} />
             <Route path="/signup-page/preview" element={<SignupPreview />} />
@@ -115,6 +127,7 @@ export function ConsoleApp() {
             <Route path="/change-requests" element={<ReviewQueue />} />
             <Route path="/change-requests/:id" element={<ReviewPage />} />
             <Route path="/assistants" element={<AssistantsPage />} />
+            <Route path="/team" element={<TeamPage />} />
             <Route path="/signup-page" element={<SignupLists />} />
           </Route>
           <Route path="*" element={<Navigate to="/" replace />} />

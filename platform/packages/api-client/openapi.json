@@ -6973,6 +6973,22 @@
         "title": "FollowUpIn",
         "type": "object"
       },
+      "ForgotOwnerIn": {
+        "additionalProperties": false,
+        "properties": {
+          "email": {
+            "maxLength": 320,
+            "minLength": 3,
+            "title": "Email",
+            "type": "string"
+          }
+        },
+        "required": [
+          "email"
+        ],
+        "title": "ForgotOwnerIn",
+        "type": "object"
+      },
       "FormOut": {
         "properties": {
           "layout": {
@@ -8999,6 +9015,25 @@
           "changes"
         ],
         "title": "LimitsOut",
+        "type": "object"
+      },
+      "LinkOut": {
+        "properties": {
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url",
+          "expires_at"
+        ],
+        "title": "LinkOut",
         "type": "object"
       },
       "LinkedCase": {
@@ -11043,6 +11078,29 @@
         "title": "NewField",
         "type": "object"
       },
+      "NewOwnerIn": {
+        "additionalProperties": false,
+        "properties": {
+          "email": {
+            "maxLength": 320,
+            "pattern": "^[^@\\s]+@[^@\\s]+$",
+            "title": "Email",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "email",
+          "name"
+        ],
+        "title": "NewOwnerIn",
+        "type": "object"
+      },
       "NewOwnerToken": {
         "properties": {
           "created_at": {
@@ -11897,6 +11955,52 @@
           "rules"
         ],
         "title": "Overwritten",
+        "type": "object"
+      },
+      "OwnPasswordIn": {
+        "additionalProperties": false,
+        "properties": {
+          "current": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Current",
+            "type": "string"
+          },
+          "password": {
+            "maxLength": 256,
+            "minLength": 12,
+            "title": "Password",
+            "type": "string"
+          }
+        },
+        "required": [
+          "current",
+          "password"
+        ],
+        "title": "OwnPasswordIn",
+        "type": "object"
+      },
+      "OwnerLinkIn": {
+        "additionalProperties": false,
+        "properties": {
+          "password": {
+            "maxLength": 256,
+            "minLength": 12,
+            "title": "Password",
+            "type": "string"
+          },
+          "token": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "token",
+          "password"
+        ],
+        "title": "OwnerLinkIn",
         "type": "object"
       },
       "OwnerLoginIn": {
@@ -17333,6 +17437,71 @@
           "form_key"
         ],
         "title": "TaskItem",
+        "type": "object"
+      },
+      "TeamOut": {
+        "properties": {
+          "assistants": {
+            "description": "Live tokens and signed-in assistants.",
+            "title": "Assistants",
+            "type": "integer"
+          },
+          "email": {
+            "title": "Email",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "last_sign_in_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null: not since this is kept (January 2027), or never.",
+            "title": "Last Sign In At"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "sessions": {
+            "description": "Browsers that are signed in.",
+            "title": "Sessions",
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "active",
+              "invited",
+              "suspended"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "you": {
+            "title": "You",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "email",
+          "name",
+          "status",
+          "last_sign_in_at",
+          "sessions",
+          "assistants",
+          "you"
+        ],
+        "title": "TeamOut",
         "type": "object"
       },
       "TeamTaskOut": {
@@ -27018,6 +27187,88 @@
         ]
       }
     },
+    "/owner/auth/forgot": {
+      "post": {
+        "description": "Mails a link to the address if an active owner has it. The answer never says whether one\ndoes, and the looking up comes after it.",
+        "operationId": "forgot_owner_password_owner_auth_forgot_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ForgotOwnerIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Forgot Owner Password",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/auth/link": {
+      "post": {
+        "description": "Sets a password by an invite or a password link, once, and signs in.",
+        "operationId": "take_link_owner_auth_link_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OwnerLinkIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Take Link",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
     "/owner/auth/login": {
       "post": {
         "operationId": "owner_login_owner_auth_login_post",
@@ -32416,6 +32667,48 @@
         ]
       }
     },
+    "/owner/me/password": {
+      "post": {
+        "description": "A new password for the one they have. Every other browser is signed out.",
+        "operationId": "change_own_password_owner_me_password_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OwnPasswordIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Change Own Password",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
     "/owner/oauth/authorize": {
       "post": {
         "description": "The owner's answer: approving makes (or keeps) the grant and a code for it, single use\nfor CODE_TTL seconds.",
@@ -32752,6 +33045,237 @@
           }
         },
         "summary": "Remove Signup Logo",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/team": {
+      "get": {
+        "description": "Every owner account, switched off ones too.",
+        "operationId": "list_team_owner_team_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/TeamOut"
+                  },
+                  "title": "Response List Team Owner Team Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "List Team",
+        "tags": [
+          "owner"
+        ]
+      },
+      "post": {
+        "description": "A colleague's account, which opens once they set a password by the link. 409 for an address\nthat has one.",
+        "operationId": "invite_owner_owner_team_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewOwnerIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinkOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Invite Owner",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/team/{owner_id}/link": {
+      "post": {
+        "description": "A new link for a colleague: to join, or to set a new password when they can't get their\nmail. Their password stays until the link is used, and then they are told who made it.",
+        "operationId": "owner_link_owner_team__owner_id__link_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "owner_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Owner Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinkOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Owner Link",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/team/{owner_id}/off": {
+      "post": {
+        "description": "Ends everything of the account at once; what it did keeps its name. 409 for the last active\none. An invite not taken is off as well: its link stops working.",
+        "operationId": "switch_off_owner_team__owner_id__off_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "owner_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Owner Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Switch Off",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/team/{owner_id}/on": {
+      "post": {
+        "description": "The account again, with the password it had; one that never had any is invited again.",
+        "operationId": "switch_on_owner_team__owner_id__on_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "owner_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Owner Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Switch On",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/team/{owner_id}/sign-out": {
+      "post": {
+        "description": "Every browser the account is signed in with; its assistants stay, each on its own page.",
+        "operationId": "sign_out_everywhere_owner_team__owner_id__sign_out_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "owner_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Owner Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Sign Out Everywhere",
         "tags": [
           "owner"
         ]

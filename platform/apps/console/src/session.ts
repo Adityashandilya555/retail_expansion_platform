@@ -57,6 +57,23 @@ export async function signIn(email: string, password: string): Promise<string | 
   }
 }
 
+/** A new password, and the session that comes with it; an error's words, or null. */
+async function renew(call: Promise<{ data?: TokenOut; error?: { detail?: string | null }; response: Response }>): Promise<string | null> {
+  try {
+    const { data, error, response } = await call;
+    if (!data) return wait(response.status) ?? error?.detail ?? "Couldn't set the password. Try again.";
+    generation += 1; // a refresh under way holds a cookie that no longer counts
+    inflight = null;
+    keep(data);
+    return null;
+  } catch {
+    return "Can't reach Z-Matrix right now. Check your connection and try again.";
+  }
+}
+
+export const changePassword = (current: string, password: string) => renew(api.POST("/owner/me/password", { body: { current, password } }));
+export const takeLink = (token: string, password: string) => renew(api.POST("/owner/auth/link", { body: { token, password } }));
+
 export function refresh(): Promise<boolean> {
   const started = generation;
   inflight ??= (async () => {

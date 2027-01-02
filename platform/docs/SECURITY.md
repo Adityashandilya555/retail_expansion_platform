@@ -121,7 +121,8 @@ Provisioning turns each client project's Data API off and probes it once (`data_
 | What | Limit | Past it |
 |---|---|---|
 | Sign-ins and accepted invites from one address | 60 a minute | 429 until the minute has passed |
-| Sign-ins to one account, client user or owner, right or wrong | 10 in 15 minutes | 429 until the oldest is 15 minutes old |
+| Sign-ins to one account, client user or owner, right or wrong | 10 in 15 minutes | 429 until the oldest is 15 minutes old; an owner gets one mail about it (#727) |
+| Password mails to one owner | 3 an hour | the same answer, and no mail |
 | The same, from a browser that signed in to the account before | its own 10 in 15 minutes | the same |
 | Refreshes and sign-outs from one address | 300 a minute | 429; a sign-out still clears the browser's cookie |
 | Webhook deliveries from one address, to any client | 600 a minute | 429 until the minute has passed |

@@ -48,7 +48,7 @@ Railway `sandbox-operaton` (#531) is the engine drafts are proved on (`check_pub
 The worker sends invites, notices and e-mail steps through Resend. Until this is done, the console says "Email isn't set up" on every client page (#472). HUMAN, once per environment:
 1. resend.com → Domains → Add Domain: the domain that sends, e.g. `mail.retailexpansion.in`. Add the DNS records it lists at the DNS host, then Verify.
 2. resend.com → API Keys → Create API Key: permission "Sending access", limited to that domain.
-3. Railway → `zm-platform` → the environment → `worker` → Variables: set `RESEND_API_KEY` to the key and `EMAIL_FROM` to e.g. `Z-Matrix <noreply@mail.retailexpansion.in>`, then deploy. `CLIENT_APP_BASE_URL` must be set there too.
+3. Railway → `zm-platform` → the environment → `worker` → Variables: set `RESEND_API_KEY` to the key and `EMAIL_FROM` to e.g. `Z-Matrix <noreply@mail.retailexpansion.in>`, then deploy. `CLIENT_APP_BASE_URL` must be set there too, and `CONSOLE_BASE_URL` for mail to our own people (a new password, issue 727).
 4. The notice goes away within a pass or two of the worker (a minute each). What was waiting on live clients is sent then, so read "Unsent mail" first. Check with a real address: invite someone to a live client. A client in rehearsal never emails anyone.
 
 ## Promotion: test → production

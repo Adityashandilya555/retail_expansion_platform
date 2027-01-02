@@ -24,6 +24,7 @@ import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from typing import Annotated, Any, Protocol
 from uuid import UUID
 
@@ -374,13 +375,17 @@ def _claims(request: Request, kind: str) -> dict[str, Any]:
     return claims
 
 
-async def owner_active(platform: PlatformRegistry, owner_id: UUID) -> bool:
+async def owner_active(platform: PlatformRegistry, owner_id: UUID, made: float = 0) -> bool:
     """Whether the owner may still use the console, read on every request: a suspension counts at
-    once (issue 679). The connection is back in the pool before the route runs."""
+    once (issue 679), and so does a sign-out everywhere or a new password, for a token made before
+    it (issue 727). The connection is back in the pool before the route runs."""
     async with platform.engine().connect() as conn:
         found = await conn.execute(
-            text("select 1 from platform.owners where id = :id and status = 'active'"),
-            {"id": owner_id},
+            text(
+                "select 1 from platform.owners where id = :id and status = 'active'"
+                " and (sessions_from is null or sessions_from <= :made)"
+            ),
+            {"id": owner_id, "made": datetime.fromtimestamp(made, UTC)},
         )
         return found.first() is not None
 
@@ -391,7 +396,9 @@ async def _owner(request: Request, claims: dict[str, Any]) -> UUID:
         owner_id = UUID(claims["sub"])
     except ValueError:
         raise Unauthorized() from None
-    if not await owner_active(request.app.state.platform, owner_id):
+    made = claims.get("made")  # a token from before this was kept counts as an old one
+    made = made if isinstance(made, int | float) else 0
+    if not await owner_active(request.app.state.platform, owner_id, made):
         raise Unauthorized()
     return owner_id
 
