@@ -504,16 +504,24 @@ async def _steps(
     return out
 
 
-async def endings_by(
-    conn: AsyncConnection, ids: Collection[str], by: datetime
-) -> dict[str, datetime]:
-    """Task -> when its `on_breach` happens, of those that do by `by` and aren't suspended."""
-    return {
+async def endings_by(ctx: ClientContext, ids: Collection[str], by: datetime) -> dict[str, datetime]:
+    """Task -> when its `on_breach` happens, of those that do by `by` and aren't suspended. While a
+    request holds it back, not when the engine's timer says: as if nobody gives more time."""
+    async with ctx.db.connect() as conn:
+        timers = await _timers(conn, ids)
+        rows = await open_rows(conn, asked=True)
+    ends = {
         task: t.due
-        for task, timers in (await _timers(conn, ids)).items()
-        for t in timers.values()
-        if t.ends and not t.suspended and t.due <= by
+        for task, found in timers.items()
+        for t in found.values()
+        if t.ends and not t.suspended
     }
+    if waits := [x for x in rows if x.waits and ends.keys() & set(x.task_ids)]:
+        for step in (await steps_of(ctx, waits)).values():
+            if (at := await step.ending()) is not None:
+                at = max(at, step.answer_by() or at)
+                ends |= {t: at for t in step.ids if t in ends}
+    return {t: at for t, at in ends.items() if at <= by}
 
 
 _TOGETHER = """

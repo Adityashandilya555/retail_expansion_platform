@@ -26,7 +26,7 @@ const said = (i: Item) => {
   const ends = i.ending ? `. Without more time it ends by itself${new Date(i.ending) > new Date() ? ` ${timeText(i.ending)}` : ""}` : "";
   if (i.kind === "decide") return `${i.request?.by_name ?? "Someone"} asks for more time, until ${until}: ${i.request?.reason}${waits}${ends}`;
   if (i.kind === "asked") return `You asked for more time, until ${until}. Nobody has answered yet${waits}${ends}`;
-  if (i.kind === "ending") return i.ending ? `Ends by itself ${timeText(i.ending)}` : "Ends by itself soon";
+  if (i.kind === "ending") return i.ending && new Date(i.ending) > new Date() ? `Ends by itself ${timeText(i.ending)}` : "Ends by itself soon";
   return i.kind === "late" ? "Late" : "Nobody has taken it for a working day";
 };
 

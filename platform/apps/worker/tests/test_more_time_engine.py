@@ -537,8 +537,7 @@ def test_an_approval_by_two_people_moves_for_both() -> None:
         assert all(abs(_at(t["due"]) - row.new_due) < SAME for t in await step())
         (breach,) = [v for k, v in (await w.dues()).items() if "_breach/" in k and "appr" in k]
         assert abs(breach - row.new_due - DAY) < SAME
-        async with w.ctx.db.connect() as conn:  # both end then
-            both = await more_time.endings_by(conn, row.task_ids, breach + DAY)
+        both = await more_time.endings_by(w.ctx, row.task_ids, breach + DAY)
         assert both.keys() == {one["id"], other["id"]}
         await w.op.complete(one["id"], {f"{one['taskDefinitionKey']}_outcome": "approve"})
         assert await more_time.follow(w.ctx) == {}  # the other half still has it
@@ -1373,6 +1372,34 @@ def test_no_screen_shows_how_long_the_ending_waits_for_the_worker() -> None:
             assert abs(item.ending - ending) < SAME and item.ending_does == "close_case"
         would = await routes.preview_more_time(w.ctx, p.meena, t["id"], days=3)
         assert abs(would.ending - would.due - DAY / 24) < SAME
+
+    run(flow(extend=LIMITS, plain=ENDS), check)
+
+
+@pytest.mark.parametrize("hours", [3, -3])
+def test_whoever_holds_the_step_still_sees_it_is_about_to_end(hours: int) -> None:
+    """Somebody else asked, and somebody else decides. `hours`: to its ending, without the wait."""
+
+    async def check(w: World, p: People) -> None:
+        t, ending = await task(w, "plain"), (await w.dues())["plain_breach/DURATION"]
+        await w.op.set_assignee(t["id"], str(p.omar))
+
+        async def seen() -> list[Any]:
+            return [i for i in await routes.my_needs_attention(w.ctx, p.omar) if i.kind == "ending"]
+
+        assert await seen() == []  # a day and an hour away
+        row, given = await more_time.give(w.ctx, p.meena, t["id"], Ask(False, days=9), WHY)
+        assert not given and await seen() == []
+        days_pass(w, ending - datetime.now(UTC) - timedelta(hours=hours))
+        by = datetime.now(UTC) + timedelta(hours=2)
+        w.vault.execute(
+            "update app.deadline_extensions set answer_by = %s where id = %s", [by, row.id]
+        )
+        # never before the answer is waited for
+        (item,) = await seen()
+        real = datetime.now(UTC) + timedelta(hours=hours)
+        assert item.mine and item.ending_does == "close_case"
+        assert abs(item.ending - max(real, by)) < SAME
 
     run(flow(extend=LIMITS, plain=ENDS), check)
 

@@ -172,8 +172,8 @@ async def _steps(ctx: ClientContext, user_id: UUID, now: datetime) -> list[Item]
     running = {t.id: t for t in found.values() if not t.on_hold}
     if not running:
         return []
+    endings = await more_time.endings_by(ctx, running, now + NEAR)
     async with ctx.db.connect() as conn:
-        endings = await more_time.endings_by(conn, running, now + NEAR)
         shown = {
             t.id
             for t in running.values()
