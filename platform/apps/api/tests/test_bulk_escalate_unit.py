@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 
 from zm_api import (
     bulk,
@@ -22,7 +23,7 @@ from zm_api import (
     tasks,
     uniques,
 )
-from zm_api.errors import ApiError, Conflict, Forbidden, UnprocessableContent
+from zm_api.errors import BUSY, ApiError, Conflict, Forbidden, UnprocessableContent
 from zm_compiler import ESCALATE_MESSAGE, ESCALATION_TASK, GRANT, broadcast_message
 
 from .conftest import lock_free
@@ -816,6 +817,52 @@ def test_a_case_the_engine_refuses_is_put_back_and_reported_not_held(
         ("vars", "main-2", {case_controls.ON_HOLD: False}),
     ]
     assert [row["c"] for _, row in ctx.db.writes] == [one.id]
+
+
+def test_a_bulk_hold_leaves_a_turn_for_someone_elses_submit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue 747: it takes its cases' turns in the client's line, and never all of them."""
+    found = [case(n) for n in range(1, 7)]
+    ctx = bulk_world(monkeypatch, found, BulkEngine())
+    hold, at_work, most = case_controls.hold_case, 0, 0
+
+    async def slow(*args: Any) -> Any:
+        nonlocal at_work, most
+        at_work += 1
+        most = max(most, at_work)
+        line = reassign._line(ctx.db)
+        assert line._value == reassign.AT_ONCE - at_work and not reassign.full(ctx)
+        await asyncio.sleep(0)
+        at_work -= 1
+        return await hold(*args)
+
+    monkeypatch.setattr(case_controls, "hold_case", slow)
+    body = bulk.BulkIn(filter=bulk.CaseFilter(flow="launch"), reason="x")
+    out = asyncio.run(bulk.bulk_hold(ctx, ASHA, body, True))
+    assert len(out.cases) == 6 and most == bulk.AT_ONCE < reassign.AT_ONCE
+
+
+@pytest.mark.parametrize("hold", [True, False])
+def test_a_bulk_hold_that_finds_it_busy_says_what_it_did(
+    monkeypatch: pytest.MonkeyPatch, hold: bool
+) -> None:
+    """Issue 747: no connection came free. What changed is reported, and the rest isn't tried."""
+    found, tried = [case(n) for n in range(1, 7)], []
+    ctx = bulk_world(monkeypatch, found, BulkEngine())
+
+    async def act(_ctx: Any, c: tasks.Case, *_: Any) -> None:
+        tried.append(c.code)
+        if len(tried) > 2:
+            raise PoolTimeout("QueuePool limit of size 5")
+
+    monkeypatch.setattr(case_controls, "hold_case" if hold else "resume_case", act)
+    body = bulk.BulkIn(filter=bulk.CaseFilter(flow="launch"), reason="x")
+    out = asyncio.run(bulk.bulk_hold(ctx, ASHA, body, hold))
+    codes = [c.code for c in found]
+    assert out.cases == codes[:2]
+    assert [(s.code, s.why) for s in out.skipped] == [(c, BUSY) for c in codes[2:]]
+    assert len(tried) <= 4  # the third, and at most the one beside it
 
 
 def test_bulk_filter_values_take_their_fields_types() -> None:

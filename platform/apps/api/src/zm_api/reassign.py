@@ -51,7 +51,7 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
-from contextlib import asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from datetime import UTC, date, datetime
@@ -904,6 +904,11 @@ def _line(db: AsyncEngine, saving: bool = False) -> asyncio.Semaphore:
 def full(ctx: ClientContext) -> bool:
     """Whether a change of a case would wait in line now."""
     return _line(ctx.db).locked()
+
+
+def turn(ctx: ClientContext) -> AbstractAsyncContextManager[None]:
+    """A turn for a change of a case that takes another lock than `moving`'s."""
+    return _turn(ctx.db, TURN_WAIT, False)
 
 
 @asynccontextmanager

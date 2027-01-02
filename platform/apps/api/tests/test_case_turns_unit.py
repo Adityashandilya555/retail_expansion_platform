@@ -15,6 +15,7 @@ from sqlalchemy.exc import TimeoutError as PoolTimeout
 
 from zm_api import approval_requests, handovers, missing_approvals, reassign, tasks
 from zm_api.context import POOL_WAIT, VAULT_POOL
+from zm_api.errors import BUSY
 
 
 class Vault:
@@ -309,3 +310,37 @@ def test_each_client_has_its_own() -> None:
         await other.end(0)
 
     run(work())
+
+
+def test_sites_answered_before_it_got_busy_are_reported(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Issue 747: asking for or waiving approvals of many sites at once. No connection came free
+    for the second site: the first one's answer counts, and the third isn't tried."""
+    ids = [uuid.uuid4() for _ in range(3)]
+    cases = {i: SimpleNamespace(id=uuid.uuid4(), code=f"S-{n}") for n, i in enumerate(ids)}
+    tried: list[Any] = []
+
+    async def each(*_: Any) -> Any:
+        return [(SimpleNamespace(row=SimpleNamespace(id=i)), c) for i, c in cases.items()]
+
+    @asynccontextmanager
+    async def moving(_ctx: Any, case_id: Any) -> Any:
+        tried.append(case_id)
+        if len(tried) == 2:
+            raise PoolTimeout("QueuePool limit of size 5")
+        yield None
+
+    async def nothing(*_: Any) -> None:
+        return None
+
+    monkeypatch.setattr(approval_requests, "_each", each)
+    monkeypatch.setattr(approval_requests, "_one", nothing)
+    monkeypatch.setattr(reassign, "moving", moving)
+    monkeypatch.setattr(handovers, "on", lambda ctx, held: ctx)
+    monkeypatch.setattr(missing_approvals, "after", nothing)
+    out = asyncio.run(approval_requests._for_each(SimpleNamespace(db=Vault()), ids, nothing))
+    assert [(a.id, a.case_code, a.problem) for a in out] == [
+        (ids[0], "S-0", None),
+        (ids[1], "S-1", BUSY),
+        (ids[2], "S-2", BUSY),
+    ]
+    assert len(tried) == 2

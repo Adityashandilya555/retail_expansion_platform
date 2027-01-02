@@ -8,10 +8,11 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 
-from zm_api import attention, notifications, people, reassign, releases, tasks
+from zm_api import attention, handovers, notifications, people, reassign, releases, tasks
 from zm_api import unreachable as u
-from zm_api.errors import NotFound, UnprocessableContent
+from zm_api.errors import BUSY, NotFound, UnprocessableContent
 
 from .test_delegation_unit import Conn, Db
 
@@ -327,6 +328,37 @@ def test_a_step_offered_to_others_meanwhile_is_left_to_them(
     for done in (given, offered):
         assert done.done == [] and "changed hands" in done.refused[0].reason
     assert engine.calls == [] and recorded == []
+
+
+@pytest.mark.parametrize("giving", [True, False])
+def test_what_moved_before_it_got_busy_is_reported(
+    live: None, recorded: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch, giving: bool
+) -> None:
+    """Issue 747: no connection came free for the second step, and the third isn't tried."""
+
+    async def nobody(*_: Any) -> Counter[Any]:
+        return Counter()
+
+    monkeypatch.setattr(tasks, "_barred", nobody)
+    monkeypatch.setattr(tasks, "_deciders", nobody)
+    handing, tried = handovers.handing, []
+
+    def one(ctx: Any, case_id: Any, task_ids: list[str]) -> Any:
+        tried.extend(task_ids)
+        if len(tried) == 2:
+            raise PoolTimeout("QueuePool limit of size 5")
+        return handing(ctx, case_id, task_ids)
+
+    monkeypatch.setattr(handovers, "handing", one)
+    ctx, by = ctx_of(people_db(**{"select name from app.users": ["Cat"]}), world()), uuid.uuid4()
+    ids = ["a1", "a2", "held"]
+    if giving:
+        done = run(u.give(ctx, ids, uuid.UUID(CAT), "cover", by, "client"))
+    else:
+        done = run(u.offer(ctx, ids, "compliance", 1, by, "client"))
+    assert done.done == ["a1"] and [r["task"] for r in recorded] == ["a1"]
+    assert [(r.task_id, r.reason) for r in done.refused] == [("a2", BUSY), ("held", BUSY)]
+    assert tried == ["a1", "a2"]
 
 
 @pytest.mark.parametrize(

@@ -28,6 +28,7 @@ import asyncio
 import logging
 import math
 from collections.abc import Mapping
+from contextlib import nullcontext
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
@@ -35,12 +36,13 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, StrictStr
 from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import case_controls, releases, tasks
+from zm_api import case_controls, reassign, releases, tasks
 from zm_api.context import ClientContext, ClientCtx, client_context, owner_router
 from zm_api.drafts import OwnedClient
-from zm_api.errors import ApiError, Conflict, FieldError, NotFound, UnprocessableContent
+from zm_api.errors import BUSY, ApiError, Conflict, FieldError, NotFound, UnprocessableContent
 from zm_api.people import client_admin
 from zm_compiler import broadcast_message, process_key
 
@@ -48,9 +50,9 @@ _log = logging.getLogger("zm_api.bulk")
 
 MAX_CASES = 500
 """Cases one bulk action selects at most (shortcut, as the case list's 500)."""
-AT_ONCE = 4
-"""Cases a bulk hold or resume works on at the same time: below `VAULT_POOL`, since each keeps a
-connection, so other requests of the client get one."""
+AT_ONCE = 2
+"""Cases a bulk hold or resume works on at the same time: below `reassign.AT_ONCE`, whose turns
+they take, so someone else's submit gets one meanwhile (issue 747)."""
 
 Value = StrictStr | StrictInt | StrictFloat | StrictBool
 
@@ -230,10 +232,13 @@ async def bulk_hold(ctx: ClientContext, user_id: UUID, body: BulkIn, hold: bool)
     other selected case is in `skipped` with why."""
     action: Literal["hold", "resume"] = "hold" if hold else "resume"
     found = await selected(ctx, body.filter)
-    gate = asyncio.Semaphore(AT_ONCE)
+    gate, busy = asyncio.Semaphore(AT_ONCE), False
 
     async def one(case: tasks.Case) -> str | Skipped | None:
+        nonlocal busy
         async with gate:
+            if busy:  # it would wait as long as the one before it
+                return Skipped(code=case.code, why=BUSY)
             if body.filter.stage:
                 try:
                     instances = await case_controls._running(ctx, case)
@@ -243,9 +248,14 @@ async def bulk_hold(ctx: ClientContext, user_id: UUID, body: BulkIn, hold: bool)
                     return None  # not in the stage: not selected
             act = case_controls.hold_case if hold else case_controls.resume_case
             try:
-                await act(ctx, case, body.reason, user_id)
+                # a resume takes its turn itself (`reassign.moving`)
+                async with reassign.turn(ctx) if hold else nullcontext():
+                    await act(ctx, case, body.reason, user_id)
             except Conflict as e:  # ended, closing, already held, not held
                 return Skipped(code=case.code, why=e.detail or "Not changed")
+            except PoolTimeout:  # what is done counts
+                busy = True
+                return Skipped(code=case.code, why=BUSY)
             except ApiError:  # the engine refused: the case was put back as it was
                 _log.exception("bulk %s: case %s not changed", action, case.code)
                 return Skipped(code=case.code, why="The engine refused: try again")

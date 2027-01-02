@@ -30,6 +30,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_vali
 from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.engine import Row
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from zm_api import (
@@ -56,6 +57,7 @@ from zm_api import (
 )
 from zm_api.context import ClientContext, ClientCtx, UserId, client_context
 from zm_api.errors import (
+    BUSY,
     ApiError,
     Conflict,
     Forbidden,
@@ -1327,7 +1329,8 @@ async def _for_each(
     doesn't stop the others."""
     found = {f.row.id: (f, case) for f, case in await _each(ctx, ids)}
     out = []
-    for i in dict.fromkeys(ids):
+    todo = iter(dict.fromkeys(ids))
+    for i in todo:
         if i not in found:
             out.append(ApprovalAnsweredOut(id=i, case_code=None, problem="No such request"))
             continue
@@ -1341,6 +1344,11 @@ async def _for_each(
         except ApiError as e:
             out.append(ApprovalAnsweredOut(id=i, case_code=case.code, problem=_problem(e)))
             continue
+        except PoolTimeout:  # the rest would wait as long; what is done counts
+            for left in (i, *todo):
+                code = found[left][1].code if left in found else None
+                out.append(ApprovalAnsweredOut(id=left, case_code=code, problem=BUSY))
+            break
         await missing_approvals.after(ctx, case)
         out.append(ApprovalAnsweredOut(id=i, case_code=case.code, problem=None))
     return out
