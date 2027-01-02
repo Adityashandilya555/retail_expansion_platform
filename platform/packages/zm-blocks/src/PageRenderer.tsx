@@ -134,9 +134,12 @@ export function PageRenderer({ page, ui, registry = blocks }: { page: UiPage; ui
       const slots = refs.map((at, i) => (
         <div key={`${i}:${at.block}`} className="zm-enter" style={{ "--i": order++, ...(point && { position: "relative" }) } as CSSProperties}>
           {point && <Point at={{ page: page.key, region: region.key, index: i, block: at.block, title: titleOf(at) }} onPick={point} />}
-          <Boundary name={at.block}>
-            <Slot at={at} region={region} index={i} page={page} ui={ui} registry={registry} />
-          </Boundary>
+          {/* covered: nothing in it takes a key either, and the page stays the same page when it is uncovered */}
+          <div inert={point !== null} style={{ display: "contents" }}>
+            <Boundary name={at.block}>
+              <Slot at={at} region={region} index={i} page={page} ui={ui} registry={registry} />
+            </Boundary>
+          </div>
         </div>
       ));
       return [[region.key, slots]];
