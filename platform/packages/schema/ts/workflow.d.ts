@@ -3710,6 +3710,11 @@ export interface BriefItem {
    */
   refs?: string[];
   /**
+   * The process a yes was given to, by its fingerprint (`zm_schema.process`): the told case is
+   * asked again once how a case moves has changed (issue 742). The tool writes it.
+   */
+  process?: string | null;
+  /**
    * People the answer says hold several department levels or roles at once (#528): only those
    * the owner stated, never guessed.
    */

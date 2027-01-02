@@ -615,10 +615,11 @@ def _figures(doc: Doc) -> Iterator[Gap]:
 
 
 def _case_told(doc: Doc) -> Iterator[Gap]:
-    """`case_told` (issue 742): once every round is settled, the owner hears one case from start to
-    end and says yes; again when what moves a case changes, not for a word."""
+    """`case_told` (issue 742): a guided client isn't released before its owner heard one case from
+    start to end, once every round is settled, and said yes; again when what moves a case changes,
+    not for a word."""
     found = session(doc)
-    if not found.guided or found.part is not None:
+    if not found.guided:
         return
     item = items_of(doc).get(TOLD, {})
     agreed = item.get("state") == "answered"
@@ -631,6 +632,10 @@ def _case_told(doc: Doc) -> Iterator[Gap]:
         "how a case moves has changed since the owner agreed to it: tell them one case again, what"
         f" changed first, and save their yes as `{TOLD}`"
         if agreed
+        else "the setup's questions aren't all settled, so the owner hasn't heard one case from"
+        " start to end: settle them first (`session.ask`), then tell it and save their yes as"
+        f" `{TOLD}`"
+        if found.part is not None
         else "the owner hasn't heard one case from start to end: tell them a normal one and one"
         f" with a no, from `explain_flow`, and save their yes as `{TOLD}`",
         "set_brief",

@@ -46,7 +46,7 @@ from zm_schema.models import (
     after_triggers,
 )
 from zm_schema.reach import CLOSE, END, Guard, Node, _Graph, _Reach, _Sets, _walk
-from zm_schema.semantics import breaches
+from zm_schema.semantics import breaches, filled_in
 from zm_schema.subflows import flat_stage_models
 
 Doc = Mapping[str, Any]
@@ -399,28 +399,27 @@ def none_said(doc: Doc, rule: str) -> bool:
 
 def figures(doc: Doc) -> Iterator[str]:
     """Each figure the owner wants whose number nothing in the draft collects."""
-    kept = [doc.get(k) for k in ("forms", "flows", "subflows", "events", "rules")]
-    fields = doc.get("fields")
-    for key, item in items_of(doc).items():
-        if not key.startswith(FIGURE) or item.get("state") in ("not_needed", "later"):
-            continue
+    wanted = [
+        (key, item)
+        for key, item in items_of(doc).items()
+        if key.startswith(FIGURE) and item.get("state") not in ("not_needed", "later")
+    ]
+    if not wanted:
+        return
+    try:
+        wf = WorkflowV1.model_validate(doc, context={"structural_only": True})
+        filled = set().union(*(filled_in(wf, flow) for flow in wf.flows))
+    except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        return  # nothing can be said of a draft that can't be read
+    fields = wf.fields
+    for key, item in wanted:
         refs = item.get("refs")
         found = (re.match(r"/?fields[./](\w+)", str(r)) for r in (refs or []))
         for name in dict.fromkeys(m[1] for m in found if m):
-            field = fields.get(name) if isinstance(fields, Mapping) else None
-            if field is None or not (_computed(field) or _mentions(kept, name)):
+            computed = name in fields and fields[name].type == "computed"
+            if not computed and name not in filled:
                 said = " ".join(str(item.get("answer") or item.get("ask") or key).split())[:120]
                 yield f"The figure '{said}' needs '{name}', which no form asks for"
-
-
-def _computed(field: Any) -> bool:
-    return isinstance(field, Mapping) and field.get("type") == "computed"
-
-
-def _mentions(value: Any, name: str) -> bool:
-    if isinstance(value, Mapping):
-        return name in value or any(_mentions(v, name) for v in value.values())
-    return any(_mentions(v, name) for v in value) if isinstance(value, list) else value == name
 
 
 def _answered(q: Question, item: Mapping[str, Any] | None) -> bool:
@@ -576,17 +575,20 @@ def _stopped(wf: WorkflowV1, flow: Flow) -> dict[_Ended, list[str]]:
     """Each step whose no ends the case, with the other departments that may be at work then."""
     found = _Beside(wf)
     found.stages(flow.stages, "flows", _early(flow))
+    of = {
+        s.id: _department(stage, s)
+        for stage in flat_stage_models(wf, flow)
+        for s in _walk(stage.tasks)
+        if isinstance(s, Task)
+    }
     out: dict[str, tuple[_Ended, dict[str, None]]] = {}
     for a, b in found.beside:
         for (mine, _, _), (other, _, _) in ((a, b), (b, a)):
             if not isinstance(mine, Task) or not isinstance(other, Task) or not _ends_case(mine):
                 continue
-            own, theirs = mine.performer, other.performer
-            if not isinstance(own, LevelPerformer) or not isinstance(theirs, LevelPerformer):
-                continue
-            if own.department != theirs.department:
-                one = out.setdefault(mine.id, (_Ended(mine), {}))
-                one[1][theirs.department] = None
+            own, theirs = of.get(mine.id), of.get(other.id)  # a broadcast's step is in no stage
+            if own is not None and theirs is not None and own != theirs:
+                out.setdefault(mine.id, (_Ended(mine), {}))[1][theirs] = None
     return {task: list(others) for task, others in out.values()}
 
 
@@ -748,10 +750,11 @@ class _Around:
         row |= {"who": step_table.who(doc, plain.get("performer"))}
         row |= {"fills_in": fills} if fills else {}
         row |= {"uploads": uploads} if uploads else {}
-        due = step.sla.due if step.sla else None
+        asked = step_table.approvers_ask(doc, plain.get("approval"))
+        row |= {"approvers_fill_in": asked} if asked else {}
         return row | {
             "approval": step_table.approvals(doc, plain.get("approval")),
-            "time": "no limit" if due is None else _time(due) if isinstance(due, str) else "set",
+            "time": _allowed(step),
             "a_no": _fails(step, leaving),
         }
 
@@ -949,6 +952,21 @@ def _time(iso: str) -> str:
     """`P2DT4H` as "2 days and 4 hours"."""
     found = re.findall(r"(\d+)([WDHMS])", iso)
     return " and ".join(f"{n} {_UNITS[u]}{'' if n == '1' else 's'}" for n, u in found) or iso
+
+
+def _allowed(task: Task) -> str:
+    """The step's own time and its approvals', each that has one."""
+
+    def said(sla: Any) -> str | None:
+        due = sla.due if sla is not None else None
+        return None if due is None else _time(due) if isinstance(due, str) else "until a date"
+
+    found = [said(task.sla)]
+    if (approval := task.approval) is not None:
+        for n, link in enumerate(approval.chain, 1):
+            if (due := said(approval.sla_of(link))) is not None:
+                found.append(f"approval {n}: {due}")
+    return "; ".join(x for x in found if x) or "no limit"
 
 
 _LATE = {

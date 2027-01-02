@@ -43,7 +43,9 @@ def who(doc: Doc, performer: Any) -> str:
     if p.get("initiator"):
         return "whoever started the case"
     if key := p.get("from_field") or p.get("people_from_field"):
-        return f"whoever '{_label(doc, key)}' names"
+        named = f"whoever '{_label(doc, key)}' names"
+        other = p.get("fallback")
+        return f"{named}, or {who(doc, other)} when it is empty" if other else named
     org = doc.get("org") or {}
     if key := p.get("role"):
         return next((r["name"] for r in org.get("roles") or [] if r.get("key") == key), str(key))
@@ -60,12 +62,19 @@ def rule(doc: Doc, when: Any) -> str:
         return "a rule holds"
     for key, word in (("all", " and "), ("any", " or ")):
         if isinstance(parts := when.get(key), list) and parts:
-            return word.join(rule(doc, x) for x in parts)
+            said = [rule(doc, x) for x in parts]
+            # a group inside another keeps its brackets: what it means depends on them
+            grouped = [isinstance(x, Mapping) and bool(x.get("all") or x.get("any")) for x in parts]
+            both = zip(said, grouped, strict=True)
+            return word.join(f"({x})" if g and len(parts) > 1 else x for x, g in both)
     op, field = when.get("op"), when.get("field")
     if not isinstance(field, str) or op not in _OPS:
         return "a rule holds"
     value = when.get("value")
-    if isinstance(value, Mapping):
+    if isinstance(value, Mapping) and (key := value.get("limit")):  # issue 494
+        limit = (doc.get("limits") or {}).get(key) or {}
+        value = f"'{limit.get('label') or key}' (now {limit.get('value')})"
+    elif isinstance(value, Mapping):
         value = f"'{_label(doc, value.get('field'))}'"
     options = ((doc.get("fields") or {}).get(field) or {}).get("options") or []
     named = {o.get("id"): o.get("label") for o in options if isinstance(o, Mapping)}
@@ -89,14 +98,29 @@ def asks(doc: Doc, form: str | None) -> tuple[list[str], list[str]]:
     return fills, uploads
 
 
+def _approver(doc: Doc, link: Mapping[str, Any]) -> str:
+    try:
+        return step_name(doc, "", link).removeprefix(": ").removesuffix(" approval")
+    except (KeyError, StopIteration, TypeError):
+        return "someone"
+
+
+def approvers_ask(doc: Doc, approval: Any) -> list[str]:
+    """What each approver fills in or uploads, on a form of their own."""
+    chain = approval.get("chain") if isinstance(approval, Mapping) else None
+    said = []
+    for link in chain or []:
+        fills, uploads = asks(doc, link.get("form"))
+        if fills or uploads:
+            said.append(f"{_approver(doc, link)}: {', '.join([*fills, *uploads])}")
+    return said
+
+
 def approvals(doc: Doc, approval: Any) -> str:
     """Who approves it, in order, and from when."""
     chain = approval.get("chain") if isinstance(approval, Mapping) else None
     said = []
     for link in chain or []:
-        try:
-            one = step_name(doc, "", link).removeprefix(": ").removesuffix(" approval")
-        except (KeyError, StopIteration, TypeError):
-            one = "someone"
+        one = _approver(doc, link)
         said.append(f"{one} when {rule(doc, link['when'])}" if link.get("when") else one)
     return ", then ".join(said) or "nobody"

@@ -454,6 +454,41 @@ def test_a_row_says_who_what_from_when_and_what_a_no_does() -> None:
     ]
 
 
+def test_a_row_keeps_what_changes_its_meaning() -> None:
+    """Review of #875: brackets, limits, who steps in, approvers' forms and their deadlines."""
+    from zm_schema.step_table import rule, who
+
+    doc = offices()
+    doc["fields"] |= {k: {"type": "number", "label": k.upper()} for k in ("aa", "bb", "cc")}
+    doc["fields"]["buyer"] = {"type": "user", "label": "Buyer"}
+    a, b, c = ({"field": k, "op": "gt", "value": 1} for k in ("aa", "bb", "cc"))
+    assert rule(doc, {"all": [{"any": [a, b]}, c]}) == (
+        "('AA' is above 1 or 'BB' is above 1) and 'CC' is above 1"
+    )
+    assert rule(doc, {"any": [a, {"all": [b, c]}]}) == (
+        "'AA' is above 1 or ('BB' is above 1 and 'CC' is above 1)"
+    )
+    doc["limits"] = {"cfo_above": {"label": "CFO approves above", "value": 1000000}}
+    limited = {"field": "aa", "op": "gt", "value": {"limit": "cfo_above"}}
+    assert rule(doc, limited) == "'AA' is above 'CFO approves above' (now 1000000)"
+    assert who(doc, {"from_field": "buyer", "fallback": {"role": "cfo"}}) == (
+        "whoever 'Buyer' names, or CFO when it is empty"
+    )
+    doc["forms"]["sign"] = {
+        "sections": [{"key": "s", "title": "Sign", "rows": [[{"field": "cc"}]]}]
+    }
+    title = doc["flows"][0]["stages"][0]["tasks"][0]
+    title["approval"] = {
+        "chain": [{"approver": {"role": "cfo"}, "form": "sign"}],
+        "sla": {"due": "P2D"},
+        "on_reject": "end_stage",
+    }
+    assert validate(doc) == []
+    settle(doc, "tasks_admin")
+    [row] = session(doc).ask[0].rows
+    assert row["approvers_fill_in"] == ["CFO: CC"] and row["time"] == "approval 1: 2 days"
+
+
 def test_words_are_asked_for_only_where_the_draft_cant_decide() -> None:
     doc = offices()
     settle(doc, "tasks_admin", "tasks_legal")
@@ -477,7 +512,11 @@ def test_a_no_that_stops_another_departments_work_is_asked_about(on_reject: str)
         assert list(found) == ["tasks_legal"]
         return
     assert list(found) == ["tasks_legal", "step_title"]
-    assert "ends the whole case, also while Projects still works on it" in found["step_title"].ask
+    says = "ends the whole case, also while Projects still works on it"
+    assert says in found["step_title"].ask
+    title = doc["flows"][0]["stages"][0]["tasks"][0]
+    title["performer"] = {"role": "cfo"}  # by position: its stage says whose work it is
+    assert says in {q.id: q for q in session(doc).ask}["step_title"].ask
 
 
 def test_a_figure_no_form_collects_is_said_before_the_forms_are_settled() -> None:
@@ -493,6 +532,11 @@ def test_a_figure_no_form_collects_is_said_before_the_forms_are_settled() -> Non
     start = doc["forms"][doc["flows"][0]["start"]["form"]]
     start["sections"][0]["rows"].append([{"field": "rent"}])
     assert session(doc).figures == ()
+    start["sections"][0]["rows"].pop()
+    first = doc["flows"][0]["stages"][0]["tasks"][0]
+    first["skip_if"] = {"field": "rent", "op": "gt", "value": 5}  # a rule reads it, no form asks
+    assert session(doc).figures == says
+    del first["skip_if"]
     rent["refs"] = []  # a count of cases
     assert session(doc).figures == ()
 
@@ -530,7 +574,8 @@ def test_the_told_case_is_asked_again_only_when_a_case_moves_otherwise() -> None
     def told() -> list[str]:
         return [g.message for g in coverage(doc) if g.rule == "case_told"]
 
-    assert told() == []  # not before the rounds are over
+    # before the rounds are over it isn't asked for, and Release waits all the same
+    assert len(told()) == 1 and "aren't all settled" in told()[0]
     while session(doc).part is not None:
         settle(doc, state="default")
     assert "hasn't heard one case" in told()[0]
