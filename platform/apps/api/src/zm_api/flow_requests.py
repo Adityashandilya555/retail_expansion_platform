@@ -29,7 +29,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
-from zm_api import drafts, releases, settings
+from zm_api import drafts, releases, request_notices, settings
 from zm_api.agent import tools
 from zm_api.agent.loop import BETAS, PROMPTS, admin_client
 from zm_api.change_requests import _COLUMNS, ChangeRequestOut
@@ -241,6 +241,7 @@ class FlowCopy:
         """The copy as a change request, and the copy gone: 409 with nothing changed, 422 when the
         live release has made a change invalid since it was drawn."""
         now = await live(self._ctx)
+        name = await request_notices.name_of(self._ctx, self._key["u"])
         async with self._platform.begin() as conn:
             state = await self._on(now, *await self._stored(conn, lock=True))
             if not state.edits:
@@ -256,11 +257,12 @@ class FlowCopy:
             }
             row = await conn.execute(
                 text(
-                    "insert into platform.change_requests (client_id, submitted_by, kind, payload,"
-                    f" note) values (:c, :u, '{KIND}', cast(:payload as jsonb), :note)"
+                    "insert into platform.change_requests (client_id, submitted_by, submitted_name,"
+                    f" kind, payload, note) values (:c, :u, :name, '{KIND}',"
+                    " cast(:payload as jsonb), :note)"
                     f" returning {_COLUMNS}"
                 ),
-                {**self._key, "payload": json.dumps(payload), "note": note},
+                {**self._key, "name": name, "payload": json.dumps(payload), "note": note},
             )
             stored = ChangeRequestOut(**row.mappings().one())
             await self.discard(conn)

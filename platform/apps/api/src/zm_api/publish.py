@@ -67,6 +67,7 @@ from zm_api import (
     org_moves,
     release_change,
     releases,
+    request_notices,
     sandbox,
     uniques,
     users,
@@ -452,11 +453,12 @@ async def publish(
                 await checks.log(log, ctx.client.id, row.version, "publish", checked)
 
         async with platform.begin() as conn:
-            await cr_review.ship(conn, ctx.client.id, shipping)
+            shipped = await cr_review.ship(conn, ctx.client.id, shipping)
             await cr_review.used(conn, ctx.client.id, asked.rejected)
     except (SQLAlchemyError, OSError) as e:
         # Operaton may already hold the deployment; publishing again is safe and completes it.
         raise ServiceUnavailable("Couldn't record the release; publish again to retry") from e
+    await request_notices.tell(ctx, shipped)  # issue 699
     warnings += tuple(f"Rejected, but its edits went live: {r.summary}" for r in asked.rejected)
     reopened = await cr_review.reopen_undone(ctx, platform)
     warnings += tuple(cr_review.BACK.format(r) for r in reopened)

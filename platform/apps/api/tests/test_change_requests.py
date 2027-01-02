@@ -281,6 +281,12 @@ def test_a_normal_user_gets_403_and_another_clients_request_404(world: World) ->
     )[0]["id"]
     path = f"/app/admin/change-requests/{theirs}"
     assert world.http.get(path, headers=world.auth("admin")).status_code == 404
+    for method, more in (("GET", "messages"), ("POST", "messages"), ("POST", "withdraw")):
+        for user, code in (("admin", 404), ("priya", 403)):  # issue 699
+            got = world.http.request(
+                method, f"{path}/{more}", json={"body": "Hello"}, headers=world.auth(user)
+            )
+            assert got.status_code == code, (method, more, user, got.text)
     listed = world.http.get("/app/admin/change-requests", headers=world.auth("admin")).json()
     assert str(theirs) not in {r["id"] for r in listed}
 

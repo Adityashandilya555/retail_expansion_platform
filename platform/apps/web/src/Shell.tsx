@@ -32,6 +32,7 @@ const Assistants = adminPage((pages) => pages.Assistants);
 const Attention = adminPage((pages) => pages.Attention);
 const Bulk = adminPage((pages) => pages.Bulk);
 const ChangeRequests = adminPage((pages) => pages.ChangeRequests);
+const RequestPage = adminPage((pages) => pages.RequestPage);
 const Holidays = adminPage((pages) => pages.Holidays);
 const Limits = adminPage((pages) => pages.Limits);
 const Import = adminPage((pages) => pages.Import);
@@ -352,6 +353,8 @@ export function Shell({ workspace }: { workspace: Workspace | null }) {
           <Workflow />
         ) : admin && path === CHANGES ? (
           <ChangeRequests />
+        ) : admin && path.startsWith(`${CHANGES}/`) ? (
+          <RequestPage key={path} id={path.slice(CHANGES.length + 1)} />
         ) : admin && path === ASSISTANTS ? (
           <Assistants client={me.data.client.slug} />
         ) : me.data.access_pending && !admin && !me.data.preview ? (

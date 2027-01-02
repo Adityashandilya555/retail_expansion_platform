@@ -421,6 +421,11 @@ async def load(
     mode, rows = await _stored(ctx, conversation_id, owner)
     request = await _request(ctx, conversation_id)
     status = await _status(platform, ctx.client.id, UUID(request["id"])) if request else None
+    if request and platform is not None and status in cr_review.OPEN:
+        async with (
+            platform.engine().connect() as conn
+        ):  # what the client has said since (issue 699)
+            request["said"] = await cr_review.said(conn, UUID(request["id"]))
     async with ctx.db.connect() as conn:
         doc, sha = await drafts.read(conn)
     state = _state(doc, sha, rows, mode, request, status)

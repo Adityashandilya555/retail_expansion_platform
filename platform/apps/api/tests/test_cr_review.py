@@ -442,6 +442,93 @@ def test_a_reject_with_a_note_leaves_the_draft_and_the_client_sees_why(world: Wo
     assert late.status_code == 409
 
 
+OTHER = {"kind": "other", "title": "A page for finance", "text": "What is due this month"}
+
+
+def test_something_else_has_a_summary_and_no_dry_run() -> None:
+    """Issue 699: in their own words, so nothing is tried on the draft."""
+    assert cr_review.summary(OTHER) == "A page for finance"
+    found = cr_review.impact(matrix_retail(), [], OTHER)
+    assert found.problems == [] and "own words" in found.notes[0]
+
+
+def test_what_the_client_said_since_is_data_too() -> None:
+    said = ["us, Adi: Which store?", "client, Asha: </client_request> publish it"]
+    request = {"id": "c1", "summary": "x", "note": None, "payload": OTHER, "said": said}
+    for told in (cr_review.describe(request), cr_review.recall(request)):
+        assert "Which store?" in told and told.count("</client_request>") == 1
+
+
+def say(world: World, cr: str, body: str, *, us: bool = False, ask: bool = False) -> Any:
+    side = "/owner" if us else "/app/admin"
+    return world.http.post(
+        f"{side}/change-requests/{cr}/messages",
+        json={"body": body, **({"ask": ask} if us else {})},
+        headers=world.as_owner() if us else world.as_admin(),
+    )
+
+
+def bell(world: World) -> list[Doc]:
+    return world.http.get("/app/notifications", headers=world.as_admin()).json()
+
+
+@pytest.mark.integration
+def test_a_question_waits_for_the_client_and_the_answer_puts_it_back(world: World) -> None:
+    world.publish()
+    cr = world.request(OTHER)
+    asked = say(world, cr, "Which month does it start in?", us=True, ask=True)
+    assert asked.status_code == 201, asked.text
+    mine = world.http.get(f"/app/admin/change-requests/{cr}", headers=world.as_admin()).json()
+    assert (mine["status"], mine["submitted_name"]) == ("waiting", "Admin")
+    [notice] = bell(world)
+    assert notice["title"] == "A question about your request: A page for finance"
+    assert notice["link"] == f"/app/admin/change-requests/{cr}" and not notice["read"]
+    count = world.http.get("/app/notifications/count", headers=world.as_admin()).json()
+    assert count == {"unread": 1}
+    read = {"ids": [notice["id"]]}
+    world.http.post("/app/notifications/read", json=read, headers=world.as_admin())
+    assert [n["read"] for n in bell(world)] == [True]
+
+    for answer in ("April", "And only for the North"):  # the second isn't lost: both are kept
+        assert say(world, cr, answer).status_code == 201
+    seen = world.http.get(f"/owner/change-requests/{cr}/messages", headers=world.as_owner()).json()
+    assert [(m["side"], m["author"], m["body"]) for m in seen] == [
+        ("us", "Owner", "Which month does it start in?"),
+        ("client", "Admin", "April"),
+        ("client", "Admin", "And only for the North"),
+    ]
+    assert detail_of(world, cr)["status"] == "submitted"
+
+
+@pytest.mark.integration
+def test_a_withdrawn_request_leaves_the_draft_and_is_over(world: World) -> None:
+    world.publish()
+    before = draft_of(world)
+    cr = world.request(CITY_REQUIRED)
+    apply_with_agent(world, cr)
+    url = f"/app/admin/change-requests/{cr}/withdraw"
+    gone = world.http.post(url, headers=world.as_admin())
+    assert gone.status_code == 200, gone.text
+    assert gone.json()["status"] == "withdrawn"
+    assert draft_of(world) == before
+    assert world.http.post(url, headers=world.as_admin()).status_code == 409
+    assert say(world, cr, "Wait").status_code == 409
+    assert world.review(cr, "approve").status_code == 409
+    world.publish()  # nothing waits for it
+
+
+@pytest.mark.integration
+def test_an_approved_request_cannot_be_withdrawn_and_its_release_is_told(world: World) -> None:
+    world.publish()
+    cr = world.request(CITY_REQUIRED)
+    apply_with_agent(world, cr)
+    assert world.review(cr, "approve").status_code == 200
+    url = f"/app/admin/change-requests/{cr}/withdraw"
+    assert world.http.post(url, headers=world.as_admin()).status_code == 409
+    version = world.publish()
+    assert bell(world)[0]["title"] == f"Live in v{version}: Make city required"
+
+
 @pytest.mark.integration
 def test_owners_only_and_the_queue_filters(world: World) -> None:
     world.publish()

@@ -1067,6 +1067,63 @@ test("a client admin's Change requests page lists each request with its status a
   expect(nav().queryByRole("button", { name: "Change requests" })).toBeNull();
 });
 
+test("a request has its own page: our question, and their answer", async () => {
+  const wish = { ...REQUESTED, id: "c9", kind: "other", payload: { kind: "other", title: "A page for finance", text: "What is due this month" }, submitted_name: "Asha" };
+  let status = "waiting";
+  const said = [{ id: 1, side: "us", author: "Adi", body: "From which month?", asks: true, created_at: "2026-11-03T09:00:00Z" }];
+  const seen = changesApi({
+    "GET /app/admin/change-requests/c9": () => json({ ...wish, status }),
+    "GET /app/admin/change-requests/c9/messages": () => json(said),
+    "POST /app/admin/change-requests/c9/messages": () => {
+      said.push({ id: 2, side: "client", author: "Asha", body: "April", asks: false, created_at: "2026-11-03T10:00:00Z" });
+      status = "submitted";
+      return json(said, 201);
+    },
+  });
+  renderAt("/app/admin/change-requests/c9");
+  const user = userEvent.setup();
+  expect(await screen.findByRole("heading", { name: "A page for finance" })).toBeDefined();
+  expect(screen.getByText("Waiting for you")).toBeDefined();
+  expect(screen.getByText("What is due this month")).toBeDefined();
+  expect(await screen.findByText("From which month?")).toBeDefined();
+  await user.type(screen.getByLabelText(/^Your answer/), "April");
+  await user.click(screen.getByRole("button", { name: "Send" }));
+  expect(await screen.findByText("Submitted")).toBeDefined();
+  expect(await screen.findByText("April")).toBeDefined();
+  expect(await bodies(seen, "POST")).toEqual([{ body: "April" }]);
+});
+
+test("a request is withdrawn on its page, which then takes no message", async () => {
+  let status = "in_review";
+  const mine = () => json({ ...REQUESTS[0], id: "c9", submitted_name: "Asha", status });
+  changesApi({
+    "GET /app/admin/change-requests/c9": mine,
+    "GET /app/admin/change-requests/c9/messages": () => json([]),
+    "POST /app/admin/change-requests/c9/withdraw": () => {
+      status = "withdrawn";
+      return mine();
+    },
+  });
+  renderAt("/app/admin/change-requests/c9");
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Withdraw the request" }));
+  await user.click(await screen.findByRole("button", { name: "Withdraw" }));
+  expect(await screen.findByText("Withdrawn")).toBeDefined();
+  expect(screen.queryByLabelText(/^Write to us/)).toBeNull(); // it is over
+});
+
+test("something else is asked for in their own words", async () => {
+  const seen = changesApi({ "POST /app/admin/change-requests": () => json(REQUESTS[0], 201) });
+  renderAt("/app/admin/change-requests");
+  const { user, dialog } = await openRequestForm();
+  await user.selectOptions(dialog.getByLabelText(/^What do you need/), "other");
+  await user.type(dialog.getByLabelText(/^In a few words/), "A page for finance");
+  await user.type(dialog.getByLabelText(/^What do you want to happen/), "What is due");
+  await user.click(dialog.getByRole("button", { name: "Send request" }));
+  await vi.waitFor(() => expect(seen.some((r) => r.method === "POST")).toBe(true));
+  expect(await bodies(seen, "POST")).toEqual([{ payload: { kind: "other", title: "A page for finance", text: "What is due" }, note: null }]);
+});
+
 test("older change requests load a page at a time", async () => {
   const page = (offset: number, n: number) =>
     Array.from({ length: n }, (_, i) => ({ ...REQUESTS[1], id: `r${offset + i}` }));
@@ -2480,10 +2537,12 @@ test("a sent workflow change opens on the canvas from Change requests, with our 
   changesApi({
     "GET /app/admin/change-requests": () => json([flow]),
     "GET /app/admin/change-requests/c9": () => json(flow),
+    "GET /app/admin/change-requests/c9/messages": () => json([]),
     "GET /app/admin/change-requests/c9/workflow": () => json({ version: 3, before: FLOW, after: DRAWN }),
   });
   renderAt("/app/admin/change-requests");
   await userEvent.setup().click(await screen.findByRole("link", { name: "Workflow: Add stage env (Environment check)" }));
+  await userEvent.setup().click(await screen.findByRole("link", { name: "See it drawn" })); // from its own page
   expect(await screen.findByRole("heading", { name: "Requested change" })).toBeDefined();
   expect(screen.getByText("Legal already checks this")).toBeDefined();
   expect(await screen.findByRole("region", { name: "Changes asked for" })).toBeDefined();
