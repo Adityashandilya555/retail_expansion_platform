@@ -29,6 +29,7 @@ test.each(["light", "dark"] as const)("issue 539: Build checks shows what was pa
           { ...base, rule: "paths_proved", title: "Paths not proved", stops: false, problems: [], passed },
         ],
         settings: [{ rule: "paths_proved", title: "Paths not proved", phase: 7, phase_name: "Proof", mode, default: "stop" }],
+        notes: ['"Paths not proved" was set to only warn. It stops again'],
       });
     }),
   );
@@ -40,6 +41,7 @@ test.each(["light", "dark"] as const)("issue 539: Build checks shows what was pa
   );
   expect(await screen.findByText("Publish is stopped by: The brief is empty.")).toBeDefined();
   expect(within(screen.getByRole("list", { name: "Passed checks" })).getByText(/Passed by Asha: Tried by hand/)).toBeDefined();
+  expect(screen.getByText(/was set to only warn. It stops again/)).toBeDefined(); // issue 697
   const user = userEvent.setup();
   await user.click(screen.getByRole("button", { name: "Choose what stops" }));
   const select = screen.getByRole("combobox", { name: "Paths not proved: when it finds something" }) as HTMLSelectElement;

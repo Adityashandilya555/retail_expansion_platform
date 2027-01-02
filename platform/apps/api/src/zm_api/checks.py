@@ -42,6 +42,7 @@ from zm_schema import PHASES, Gap, SchemaVersionError, WorkflowV1, connectors, c
 from zm_schema.coverage import RULES
 from zm_schema.semantics import roles_used
 from zm_schema.versioning import upgrade
+from zm_schema.ways import names_of
 
 Step = Literal["publish", "release"]
 Mode = Literal["stop", "warn"]
@@ -119,7 +120,7 @@ def default_mode(rule: str) -> Mode:
 
 
 def mode_of(rule: str, kept: Kept) -> Mode:
-    if not RULES[rule].passable:
+    if not RULES[rule].passable or RULES[rule].firm:
         return "stop"
     return "warn" if kept.modes.get(rule, default_mode(rule)) == "warn" else "stop"
 
@@ -384,15 +385,41 @@ async def _look(
     proved: Collection[str],
     live: Mapping[str, Any] | None,
     kept: Kept,
+    broken: Sequence[Mapping[str, str]],
 ) -> list[Gap]:
     doc, wf = _read(doc)
     if kept.modes.get("condition_matrix") == "stop" and isinstance(doc, dict):
         doc = {k: v for k, v in doc.items() if k != "checks"}  # the draft can't turn it down
-    found = coverage(doc, proved)
+    found = [*coverage(doc, proved), *_broken(doc, broken)]
     if wf is not None:
         for source in SOURCES:
             found += await source(conn, Subject(ctx, wf, doc, live))
     return found
+
+
+def _broken(doc: Any, runs: Sequence[Mapping[str, str]]) -> list[Gap]:
+    """`path_broken` (issue 697): where a run failed on the draft itself."""
+    names = {k: v["name"] for k, v in names_of(doc).items()} if runs else {}
+    out = []
+    for run in runs:
+        step = run["step"]
+        if not step:
+            where = "The process engine refuses this draft"
+        elif step.startswith("start:"):
+            where = f"A case of '{step.removeprefix('start:')}' fails as it starts"
+        else:
+            where = f"A case fails after '{names.get(step, step)}'"
+        out.append(
+            Gap(
+                "path_broken",
+                "warning",
+                f"steps.{step}" if step else "flows",
+                f"{where}: {run['why']}. Mend it and run that path again",
+                "simulate_case",
+                about=run["at"],
+            )
+        )
+    return out
 
 
 def _invalid(found: drafts.Findings) -> list[Gap]:
@@ -423,7 +450,8 @@ async def of_draft(ctx: ClientContext, doc: Any, sha: str) -> list[Check]:
         live = await releases.active_release(conn)
         proved = await drafts.proved(conn, doc, sha)
         kept = await load(conn)
-        found += await _look(conn, ctx, doc, proved, live.workflow if live else None, kept)
+        broken = await drafts.broken(conn, doc)
+        found += await _look(conn, ctx, doc, proved, live.workflow if live else None, kept, broken)
         found += await _going_live(conn, ctx, live, doc, strict=False)
     if live and stage == "rehearsal":
         found += await ready.nobody(ctx, strict=False)
@@ -459,7 +487,8 @@ async def _of_release(
     brief = draft.get("brief") if isinstance(draft, dict) else None
     doc = {**live.workflow, "brief": brief or {}}
     proved = await drafts.proved_release(conn, live.workflow, live.sha256)
-    gaps = await _look(conn, ctx, doc, proved, live.workflow, kept)
+    broken = await drafts.broken(conn, live.workflow, release_sha256=live.sha256)
+    gaps = await _look(conn, ctx, doc, proved, live.workflow, kept, broken)
     return live, gaps + going, kept
 
 
@@ -489,7 +518,8 @@ async def at_publish(
     waits for the engine check. `reason` (the command line's) passes whatever stops it."""
     kept = await load(conn)
     proved = await drafts.proved(conn, draft)
-    gaps = await _look(conn, ctx, draft, proved, live.workflow if live else None, kept)
+    broken = await drafts.broken(conn, draft)
+    gaps = await _look(conn, ctx, draft, proved, live.workflow if live else None, kept, broken)
     found = decide(gaps, kept, ctx.client.stage)
     if reason:
         by = Pass(reason, None, "the command line", datetime.now(UTC))
@@ -669,6 +699,8 @@ class ChecksOut(BaseModel):
     """Each check that found something, those stopping this step first."""
     settings: list[SettingOut]
     """Every check that can be set, in the build phases' order."""
+    notes: list[str] = []
+    """What an owner set here that no longer holds, e.g. a check that always stops now."""
 
 
 def _seen(checks: Sequence[Check]) -> str:
@@ -730,7 +762,13 @@ async def listed(ctx: ClientContext, step: Step) -> ChecksOut:
                 else None,
             )
             for key, rule in sorted(RULES.items(), key=lambda x: x[1].phase)
-            if rule.passable
+            if rule.passable and not rule.firm
+        ],
+        notes=[
+            f'"{RULES[key].title}" was set to only warn. It stops again: each release\'s own'
+            " problems are fixed, or passed with a reason"
+            for key, mode in kept.modes.items()
+            if mode == "warn" and key in RULES and RULES[key].firm
         ],
     )
 
@@ -821,6 +859,8 @@ async def set_check(
         raise NotFound("No such check")
     if not RULES[rule].passable:
         raise UnprocessableContent("This check always stops")
+    if RULES[rule].firm and body.mode == "warn":
+        raise UnprocessableContent("This can't only warn: pass each release's problems instead")
     down = body.mode == "warn" and default_mode(rule) == "stop"
     if down and body.reason is None:
         raise UnprocessableContent("Say why this check may only warn")

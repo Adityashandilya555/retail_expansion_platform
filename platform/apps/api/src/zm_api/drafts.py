@@ -30,7 +30,7 @@ import copy
 import json
 import re
 from collections import Counter
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
@@ -452,15 +452,20 @@ async def record_check(
     created_by: UUID | None,
     release_sha256: str,
     process_sha256: str,
+    *,
+    broken: Mapping[str, str] | None = None,
+    passed: Sequence[str] = (),
 ) -> None:
-    """A sandbox run on the draft (#354): what it ran and the path ids it took.
+    """A sandbox run on the draft (#354): what it ran and the path ids it took. `broken`: where the
+    engine failed on the draft itself (issue 697), `passed` the moves it got past.
     `release_sha256`: the digest of the draft as compiled, which its release keeps.
     `process_sha256`: its `process.digest`, by which the proof outlives a renamed label."""
     await conn.execute(
         text(
             "insert into app.draft_checks (draft_sha256, kind, flow_key, script, paths, ok,"
-            " created_by, release_sha256, process_sha256) values (:sha, :kind, :flow,"
-            " cast(:script as jsonb), :paths, :ok, :by, :release, :process)"
+            " created_by, release_sha256, process_sha256, broken, passed) values (:sha, :kind,"
+            " :flow, cast(:script as jsonb), :paths, :ok, :by, :release, :process,"
+            " cast(:broken as jsonb), :passed)"
         ),
         {
             "sha": draft_sha256,
@@ -472,8 +477,36 @@ async def record_check(
             "by": created_by,
             "release": release_sha256,
             "process": process_sha256,
+            "broken": None if broken is None else json.dumps(broken),
+            "passed": list(passed),
         },
     )
+
+
+def still_broken(runs: Iterable[tuple[Mapping[str, str] | None, Sequence[str]]]) -> list[Any]:
+    """Of runs in the order they were made, each `(broken, passed)`: where the engine failed and no
+    later run made the same move with the same values and got past it."""
+    left: dict[str, Mapping[str, str]] = {}
+    for broken, passed in runs:
+        for mark in passed:
+            left.pop(mark, None)
+        if broken is not None:
+            left[broken["at"]] = broken
+    return list(left.values())
+
+
+async def broken(
+    conn: AsyncConnection, doc: Any, *, release_sha256: str | None = None
+) -> list[Mapping[str, str]]:
+    """What is broken on a draft with `doc`'s process, or on the release compiled from it."""
+    rows = await conn.execute(
+        text(
+            "select broken, passed from app.draft_checks where process_sha256 = :process"
+            " or release_sha256 = cast(:release as text) order by created_at, id"
+        ),
+        {"process": process.digest(doc), "release": release_sha256},
+    )
+    return still_broken([(r.broken, r.passed) for r in rows])
 
 
 async def proved(conn: AsyncConnection, doc: Any, draft_sha256: str | None = None) -> set[str]:

@@ -19,7 +19,7 @@ def ways(doc: Mapping[str, Any], flow: str | None = None) -> list[str]:
     except (AttributeError, KeyError, TypeError, ValueError):
         return []
     flows = doc.get("flows") if isinstance(doc.get("flows"), list) else []
-    names = _names(doc)
+    names = names_of(doc)
     out = list(dict.fromkeys(_words(p, names) for p in found))
     more = len(out) - MOST
     out = [*out[:MOST], *([f"and {more} more"] if more > 0 else [])]
@@ -36,7 +36,7 @@ def _get(value: Any, key: str) -> Any:
     return value.get(key) if isinstance(value, Mapping) else None
 
 
-def _names(doc: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:
+def names_of(doc: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:
     """Every step, stage and block by its id or key."""
 
     def walk(value: Any) -> Iterator[Mapping[str, Any]]:

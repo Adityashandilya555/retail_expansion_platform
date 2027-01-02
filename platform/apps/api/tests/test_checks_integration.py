@@ -375,7 +375,45 @@ def test_a_live_clients_publish_waits_for_a_tested_connection(
     s.prove()
     refused = s.call("POST", "/publish", 422)
     assert [e["path"] for e in refused["errors"]] == ["checks.connection_unset"]
-    s.pass_("connection_unset", "Set up next week")
+    s.pass_("connection_unset", "Set up next week", status=422)  # issue 697: it can't work
+    assert "connection_unset" in s.stopping()
+
+
+def test_a_broken_path_cant_be_passed_and_goes_once_it_runs(make: Callable[..., Site]) -> None:
+    """Issue 697: a run failed on the draft itself; an untested path still takes a reason."""
+    s = make("live")
+    s.prove()
+
+    def ran(broken: dict[str, str] | None, passed: list[str]) -> None:
+        async def go() -> None:
+            async with Stack() as stack:
+                ctx = await stack.ctx(s.slug)
+                async with ctx.db.begin() as conn:
+                    draft, sha = await drafts.read(conn)
+                    await drafts.record_check(
+                        conn, sha, "simulate", "store_launch", {}, [], broken is None, None,
+                        "r", process.digest(draft), broken=broken, passed=passed,
+                    )  # fmt: skip
+
+        asyncio.run(go())
+
+    ran({"at": "x:1", "step": "qsr_licences", "why": "No outgoing sequence flow"}, ["release"])
+    refused = s.call("POST", "/publish", 422)
+    assert [e["path"] for e in refused["errors"]] == ["checks.path_broken"]
+    assert "No outgoing sequence flow" in refused["errors"][0]["message"]
+    s.pass_("path_broken", "We will see", status=422)
+    ran(None, ["release", "another:2"])
+    assert "path_broken" in s.stopping()
+    ran(None, ["release", "x:1"])
+    assert "path_broken" not in s.stopping()
+    s.call("PUT", "/checks/paths_proved/setting", 422, json={"mode": "warn", "reason": "Trust me"})
+    vault_sql(
+        "qsr",
+        "insert into app.check_settings (rule, mode, reason) values ('paths_proved', 'warn', 'x')",
+    )
+    found = s.call("GET", "/checks")
+    assert "stops again" in found["notes"][0]  # set before this
+    assert "paths_proved" not in {x["rule"] for x in found["settings"]}
     s.call("POST", "/publish")
 
 

@@ -6604,6 +6604,12 @@ export interface components {
              */
             checks: components["schemas"]["CheckOut"][];
             /**
+             * Notes
+             * @description What an owner set here that no longer holds, e.g. a check that always stops now.
+             * @default []
+             */
+            notes: string[];
+            /**
              * Settings
              * @description Every check that can be set, in the build phases' order.
              */
