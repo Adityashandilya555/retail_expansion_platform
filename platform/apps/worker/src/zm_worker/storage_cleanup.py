@@ -142,16 +142,16 @@ async def clean_all(only: str | None = None, now: datetime | None = None) -> dic
         for slug, ctx in opened.items():
             if only not in (None, slug):
                 continue
-            # asked once more, now: it may have been restored since the last pass noticed anything
-            if slug in waits or await _went_back(ctx, registry):
-                log.warning(
-                    "storage cleanup held: its database was restored", extra={"client": slug}
-                )
-                out[slug] = Counter(held=1)
-                continue
             if ctx.storage is None:
                 log.info("storage cleanup skipped: no Storage", extra={"client": slug})
                 out[slug] = Counter()
+                continue
+            # asked once more, now: it may have been restored since the last pass noticed anything
+            if slug in waits or await _went_back(ctx, registry):
+                log.warning(
+                    "storage cleanup held: restored, or nobody can say", extra={"client": slug}
+                )
+                out[slug] = Counter(held=1)
                 continue
             sweep = all(users[p] == 1 for p in _places(ctx.storage))
             if not sweep:

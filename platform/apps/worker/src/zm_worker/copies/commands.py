@@ -65,7 +65,7 @@ async def restore_files(slug: str, keys: list[str], check: bool) -> tuple[int, l
                 bucket = nightly.bucket(http)
                 for key in wanted:
                     try:
-                        at = f"{nightly.folder(row.id)}/files/{key}"
+                        at = nightly.files_at(row.id) + key
                         async with bucket.read(at) as chunks:
                             data = b"".join([c async for c in chunks])
                         if hashlib.sha256(data).hexdigest() != known[key]:
@@ -83,7 +83,7 @@ async def restore_files(slug: str, keys: list[str], check: bool) -> tuple[int, l
 
 async def _folder(slug: str | None) -> str:
     if slug is None:
-        return "platform"
+        return nightly.dumps_at("platform")
     registry = PlatformRegistry()
     try:
         async with registry.engine().connect() as conn:
@@ -92,7 +92,7 @@ async def _folder(slug: str | None) -> str:
         await registry.aclose()
     if row is None:  # gone from the registry: its folder is named by the id, in the log
         sys.exit(f"no client {slug!r}: give its id from What was done to clients, with --id")
-    return f"{nightly.folder(row.id)}/database"
+    return nightly.dumps_at(row.id)
 
 
 async def open_copy(at: str, day: str, private: str, out: Path) -> None:
@@ -173,7 +173,7 @@ def main(command: str, argv: list[str]) -> None:
         parser.add_argument("--out", type=Path, required=True)
         args = parser.parse_args(argv)
         _need(parser, *nightly.ENV[:4], *(registry_env if args.slug else ()))
-        at = f"clients/{args.id}/database" if args.id else asyncio.run(_folder(args.slug))
+        at = nightly.dumps_at(args.id) if args.id else asyncio.run(_folder(args.slug))
         try:
             asyncio.run(open_copy(at, args.day, args.private_key.read_text(), args.out))
         except (CopyFailed, box.CantOpen) as e:

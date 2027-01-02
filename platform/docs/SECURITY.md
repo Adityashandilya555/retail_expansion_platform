@@ -136,6 +136,44 @@ Provisioning turns each client project's Data API off and probes it once (`data_
 - The limits are in the API's memory (one replica), so a restart clears them. Constants: `zm_api/auth.py`.
 - The address is Railway's `X-Real-IP` (`zm_api/visitor.py`). HUMAN: after the deploy to test, check before promoting that two networks have separate limits, and that a request which brings its own `X-Real-IP` still counts under the address Railway sees: the limits are only as good as that.
 
+## Copies: every client's files and database, outside Supabase (#701)
+Supabase backs up the database, not the uploaded files, and deletes a project's backups with the project. So each night the worker (`zm_worker/copies`) copies to one private S3 bucket per environment:
+
+| What | Where | Kept |
+|---|---|---|
+| each client's uploaded files, checked against their sha256 | `clients/<id>/files/` | while the file has a record; then 30 days as an older version |
+| each client's whole database (`app`, `operaton`), of one moment | `clients/<id>/database/<day>.dump` and its row counts, `.json` | 30 days |
+| the codes of cases deleted for good | `clients/<id>/deleted-cases` | the newest |
+| our own database (clients, owners, sealed secrets) | `platform/<day>.dump` | 30 days |
+
+Dumps and the list of codes are encrypted before they leave the worker, with a public key. **The private key is only in the password manager.** Keep `SECRETS_ENCRYPTION_KEY` there as well, or a restored client list can't be opened.
+
+- **The brake:** when more than 5% of a client's copied files, and more than 20, lost their record in a night, nothing is deleted from the copy and every owner gets a mail.
+- **A bad copy** is named in the console above the clients, and mailed after two days. It is tried again every hour.
+- **A case deleted for good** stays in older dumps and as an older version of its files for up to 30 days.
+
+### Set it up: HUMAN, once for test and once for production
+The permission names below are from AWS's documentation and haven't been tried on an account.
+1. Create a bucket in the clients' region: all public access blocked, versioning on, default encryption on.
+2. Lifecycle rules: under `clients/` and `platform/`, remove noncurrent versions after 30 days and give up unfinished uploads after 2. Under `platform/`, also expire current objects after 30 days. S3 rules go by prefix and can't name `clients/*/database/`, so tag-free expiry there needs one rule per client, or a second bucket: **until one is chosen, client dumps are kept longer than 30 days.**
+3. A user of its own for the worker, with this policy and nothing else. It has no `s3:DeleteObjectVersion`, so a stolen key can't remove a copy for good:
+   ```json
+   {"Version": "2012-10-17", "Statement": [
+     {"Effect": "Allow", "Action": ["s3:ListBucket"], "Resource": "arn:aws:s3:::<bucket>"},
+     {"Effect": "Allow", "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload"],
+      "Resource": "arn:aws:s3:::<bucket>/*"}]}
+   ```
+4. On your own computer: `zm-worker copy-key --out private.pem`. Put the file's text in the password manager, then delete the file.
+5. Railway → worker: `BACKUP_BUCKET`, `BACKUP_REGION`, `BACKUP_ACCESS_KEY_ID`, `BACKUP_SECRET_ACCESS_KEY`, `BACKUP_PUBLIC_KEY` (what `copy-key` printed). With some of them missing, none are made and the log says which.
+
+### Bring something back
+- **Files missing from Storage:** `zm-worker restore-files <slug> --check` lists them, without `--check` it puts them back.
+- **A database restored in Supabase to an earlier moment:** the worker sees it within a minute and stops the daily cleanup for that client, since every file uploaded after that moment has no record any more. Bring back what is missing, delete again the cases in `deleted-cases` that came back, then press **Everything is back: allow the cleanup** above the clients.
+- **A dump:** `zm-worker open-copy <slug> --day YYYY-MM-DD --private-key private.pem --out client.dump` (`--platform` for ours, `--id` for a client that is gone).
+
+### Monthly check: HUMAN
+Open one dump, then `zm-worker check-copy client.dump --counts client.json --dsn <an empty database of the same Postgres version>`. It restores the dump and compares the rows. Delete the database and both files afterwards.
+
 ## Backups and point-in-time recovery: HUMAN
 1. **Enable PITR** on each client project, and on `zm-platform`: Supabase Dashboard → project → Database → Backups → Point in time (a billed add-on; it may need a larger compute size first). Record the retention chosen.
 2. **Drill:** restore one client project to a point in time into a **scratch project** (Database → Backups → restore to a new project), never over the live one. Check rows in `app.releases`, `app.cases`, `app.submissions` and `operaton.act_ru_task` against the source at that time. Delete the scratch project afterwards.

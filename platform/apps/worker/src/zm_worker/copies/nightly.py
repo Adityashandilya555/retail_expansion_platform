@@ -75,9 +75,14 @@ def bucket(http: httpx.AsyncClient) -> Bucket:
     return Bucket(name, region, access, secret, http)
 
 
-def folder(client_id: UUID) -> str:
+def files_at(client_id: UUID) -> str:
     """By id: a slug can be given to another client one day."""
-    return f"clients/{client_id}"
+    return f"files/{client_id}/"
+
+
+def dumps_at(whose: UUID | str) -> str:
+    """Every dump is under `databases/`, so one rule of the bucket lets them go after 30 days."""
+    return f"databases/{whose}"
 
 
 class Braked(Exception):
@@ -96,7 +101,7 @@ async def copy_files(ctx: ClientContext, to: Bucket) -> tuple[int, int]:
     """(copied, deleted). `Braked` once the rest is done."""
     if ctx.storage is None:
         raise CopyFailed("The client has no file storage set up")
-    storage, at = ctx.storage, f"{folder(ctx.client.id)}/files/"
+    storage, at = ctx.storage, files_at(ctx.client.id)
     held = {key.removeprefix(at) async for key, _ in to.keys(at)}
     async with ctx.db.connect() as conn:
         rows = (
@@ -204,7 +209,7 @@ async def _deleted_cases(ctx: ClientContext, to: Bucket, public: str) -> None:
         yield listed
 
     closed = b"".join([c async for c in box.close(whole(), public)])
-    await to.put(f"{folder(ctx.client.id)}/deleted-cases", closed)
+    await to.put(f"deleted-cases/{ctx.client.id}", closed)
 
 
 async def _write(platform: AsyncEngine, sql: str, **params: Any) -> None:
@@ -251,7 +256,7 @@ async def copy_client(
                 sealed = secrets.unseal(row.secrets or b"")
                 await copy_database(
                     vault_dsn(sealed), ("app", "operaton"), COUNTED, to,
-                    f"{folder(row.id)}/database", public,
+                    dumps_at(row.id), public,
                 )  # fmt: skip
                 await _deleted_cases(ctx, to, public)
                 await _write(platform, _DONE.format(at="dump_at"), c=row.id)
@@ -285,7 +290,7 @@ async def _copy_platform(platform: AsyncEngine, to: Bucket, public: str) -> None
     try:
         dsn = libpq(os.environ["PLATFORM_DATABASE_URL"])
         await copy_database(
-            dsn, ("platform", "wh"), ("platform.clients", "platform.owners"), to, "platform",
+            dsn, ("platform", "wh"), ("platform.clients", "platform.owners"), to, dumps_at("platform"),
             public,
         )  # fmt: skip
     except Exception as e:

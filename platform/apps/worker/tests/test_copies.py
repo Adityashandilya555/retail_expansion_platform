@@ -17,7 +17,7 @@ from zm_worker.copies import box, commands, nightly
 from zm_worker.copies.s3 import CopyFailed
 
 ID = uuid.uuid4()
-AT = f"clients/{ID}/files/"
+AT = f"files/{ID}/"
 
 
 class S3:
@@ -76,12 +76,12 @@ def copy(ctx: Any, to: S3) -> tuple[int, int]:
 def test_new_files_are_copied_once_and_one_whose_record_is_gone_is_deleted() -> None:
     files = {"cases/1/a": b"a", "cases/1/b": b"b", "start/c": b"c"}
     rows = [row(k, v) for k, v in files.items()] + [row("cases/1/half", b"", "pending")]
-    to = S3({AT + "cases/1/a": b"a", AT + "cases/0/old": b"old", "clients/other/files/x": b"x"})
+    to = S3({AT + "cases/1/a": b"a", AT + "cases/0/old": b"old", "files/other/x": b"x"})
     assert copy(client(rows, files), to) == (2, 1)
     assert {k: v for k, v in to.held.items() if k.startswith(AT)} == {
         AT + k: v for k, v in files.items()
     }
-    assert "clients/other/files/x" in to.held
+    assert "files/other/x" in to.held
     assert copy(client(rows, files), to) == (0, 0)
 
 
