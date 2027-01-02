@@ -110,7 +110,7 @@ export function StepForm({ detail: t, onSubmit, saverRef, onReload, files, ...fo
             </Button>
           )}
           <Text size="sm" c="dimmed" role="status">
-            {state || saidOf(draft, t.editable, holds)}
+            {state || saidOf(draft, t.editable && t.task.kind !== "missing_approval", holds)}
           </Text>
         </Group>
       )}
@@ -148,7 +148,7 @@ export function StepForm({ detail: t, onSubmit, saverRef, onReload, files, ...fo
 
 function saidOf(draft: Draft | null, editable: boolean, holds: boolean): string {
   if (draft && !draft.visible) return "Take this step to open its saved answers";
-  if (draft?.saved_at) return `Last saved by ${draft.saved_by_name}, ${timeText(draft.saved_at)}`;
+  if (draft?.saved_at) return `Last saved${draft.saved_by_name ? ` by ${draft.saved_by_name},` : ""} ${timeText(draft.saved_at)}`;
   return holds ? "Saved as you go" : editable ? "Take this step to save as you go" : "";
 }
 
@@ -161,7 +161,7 @@ function DraftFiles({ draft, schema, files }: { draft: Draft; schema: FormSchema
     <Group gap="xs">
       {draft.files.map((f) => (
         <Button key={f.id} variant="subtle" size="compact-xs" onClick={() => void open(f.id)}>
-          Download {f.name} ({schema.properties[f.field]?.title ?? f.field}, {f.uploaded_by_name})
+          Download {f.name} ({[schema.properties[f.field]?.title ?? f.field, f.uploaded_by_name].filter(Boolean).join(", ")})
         </Button>
       ))}
     </Group>

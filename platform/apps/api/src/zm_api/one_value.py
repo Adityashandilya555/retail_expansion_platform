@@ -92,6 +92,22 @@ async def _set(engine: OperatonClient, instance: str, values: Mapping[str, Any])
     raise AssertionError("unreachable")
 
 
+async def seed(engine: OperatonClient, instance: str, values: Mapping[str, Any]) -> None:
+    """Before a move: the instance gets those of `values` it doesn't have, one it has no such
+    variable for too (a rule that reads it would fail)."""
+    for attempt in range(TRIES):
+        has = await engine.values(instance)
+        new = {k: v for k, v in values.items() if k not in has or has[k] != v}
+        try:
+            if new:
+                await engine.set_variables(instance, new)
+            return
+        except OperatonError as e:
+            if not e.locked or attempt == TRIES - 1:
+                raise
+            await asyncio.sleep(0.05 * (attempt + 1))
+
+
 async def tell_case(
     engine: OperatonClient,
     root: str,
@@ -144,6 +160,15 @@ async def _tell(
             await _tell(engine, code, instance, {name: value})
 
 
+async def unlike(
+    engine: OperatonClient, instances: Collection[str], values: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Those of `values` that one of `instances` doesn't have: setting one it has would open a
+    watch's step again."""
+    has = [await engine.values(i) for i in instances] if values else []
+    return {k: v for k, v in values.items() if any(k not in h or h[k] != v for h in has)}
+
+
 async def tell_others(engine: OperatonClient, code: str, values: Mapping[str, Any]) -> None:
     """Once the engine completed the step: every running instance of the case (a held one too) that
     has other values gets these. One that ended meanwhile is skipped: what an earlier one was told
@@ -184,8 +209,13 @@ async def everywhere(
     table's, an event's), whose values are saved: it sends `Told.values`, what the case has now of
     `values`, as a retry may come after someone saved a newer one. `own`: the instances the step is
     in. When the call is refused the case's process has its own values back."""
+    from zm_api import migration  # it reads this module
+
     told = Told(values=await current(ctx, case.id, case.release_version, values))
     both, nested = await shared_of(ctx, case.release_version, told.values)
+    more = await migration.on_the_way(ctx, case.id, case.release_version, {})
+    both |= more
+    told.values |= await unlike(ctx.operaton, own, more)
     try:
         for instance in own:
             root = case.process_instance_id
@@ -229,18 +259,27 @@ async def current(
 async def as_saved(ctx: ClientContext, sub: "tasks.Submission") -> None:
     """A submission the engine never took, after no clear answer: whatever the case was told of it
     goes back to the values it has."""
+    from zm_api import migration  # it reads this module
+
     case, sent = await of_submission(ctx, sub, await tasks._engine_values(ctx, sub))
     back = await current(ctx, sub.case_id, sub.release_version, sent)
+    back |= await migration.as_it_is(ctx, sub.case_id, sub.release_version, sent)
     await tell_others(ctx.operaton, case[0], back)
 
 
-async def take_back(ctx: ClientContext, case: "tasks.Case", values: Mapping[str, Any]) -> None:
-    """`values` are off the case again: their step was never sent, but its process may have been
-    told of them, with no clear answer. It gets what the case has. Logged when that fails too: the
-    next step or correction that saves the field tells it."""
+async def take_back(
+    ctx: ClientContext, case: "tasks.Case", values: Mapping[str, Any], own: Mapping[str, Any]
+) -> None:
+    """`values`, of the answers `own`, are off the case again: their step was never sent, but its
+    process may have been told of them, with no clear answer. It gets what the case has. Logged when
+    that fails too: the next step or correction that saves the field tells it."""
+    from zm_api import migration  # it reads this module
+
     try:
         both, _ = await shared_of(ctx, case.release_version, values)
         back = await current(ctx, case.id, case.release_version, both)
+        ahead = await migration.read_ahead(ctx, case.id, case.release_version, own)
+        back |= await migration.as_it_is(ctx, case.id, case.release_version, ahead)
         await tell_others(ctx.operaton, case.code, back)
     except Exception:
         _log.exception(
@@ -253,8 +292,10 @@ async def take_back(ctx: ClientContext, case: "tasks.Case", values: Mapping[str,
 async def of_submission(
     ctx: ClientContext, sub: "tasks.Submission", values: Mapping[str, Any]
 ) -> tuple[tuple[str, str], dict[str, Any]]:
-    """The submission's case (its code and main process), and what others must be told of it."""
+    """The submission's case (its code and main process), and what others must be told of it, and
+    with it (`Submission.more`)."""
     both, _ = await shared_of(ctx, sub.release_version, values)
+    both |= await sub.more(ctx)
     return await _case(ctx, sub.case_id) if both else ("", ""), both
 
 

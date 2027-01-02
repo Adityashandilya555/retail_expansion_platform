@@ -93,6 +93,8 @@ function sortFor(body: ChangeIn, canReopen = false): PreviewOut {
         choice: group,
         set_by: null,
         can_reopen: canReopen,
+        can_ask: false,
+        imported: false,
       },
     ],
     sites,
@@ -443,6 +445,7 @@ test("#367: a finished move says how each site's changed decisions were settled"
           rechecks: {
             "MX-0011": { choice: "reopen", stage: "legal", stage_name: "Legal", rechecks: [finance], outcome: "Reopened" },
             "MX-0014": { choice: "keep", stage: "legal", stage_name: "Legal", rechecks: [finance], outcome: null },
+            "MX-0015": { choice: "ask", stage: "legal", stage_name: "Legal", rechecks: [finance], outcome: null },
           },
         },
       ]),
@@ -450,6 +453,7 @@ test("#367: a finished move says how each site's changed decisions were settled"
   const list = await screen.findByRole("list", { name: "Changed decisions settled" });
   expect(within(list).getByText("MX-0011: Reopened")).toBeDefined();
   expect(within(list).getByText("MX-0014: kept (Decision changed: was Finance L3, now Otherwise)")).toBeDefined();
+  expect(within(list).getByText("MX-0015: moved, and what it missed is asked for")).toBeDefined();
   await expectNoAxeViolations(document.body);
 });
 
@@ -474,4 +478,32 @@ test("issue 526: an owner closes any case by its code, with a reason, skipping i
   await user.click(confirm);
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(sent.find((r) => r.method === "POST")?.body).toEqual({ reason: "Landlord backed out", skip_cleanup: true });
+});
+
+test("issue 844: sites that miss an added approval are asked for it by default, per rule and per site", async () => {
+  const MISSED = "approval:legal:check_ok";
+  const asking = (body: unknown): PreviewOut => {
+    const was = sortFor(body as ChangeIn, true);
+    const choice = (body as ChangeIn).changed[MISSED] ?? "ask";
+    const [group] = was.groups;
+    return {
+      ...was,
+      counts: { ...was.counts, stays: 0, moves_asking: 2 },
+      groups: group ? [{ ...group, key: MISSED, kind: "approval", rule_name: "Agreement check: Legal L3 approval", choice, can_ask: true }] : [],
+      sites: was.sites.map((s) => (s.groups.length > 0 ? { ...s, groups: [MISSED], outcome: "moves_asking", reason: "moves, and is asked for what it misses" } : s)),
+    };
+  };
+  const { sent, user } = draw({ "GET /release-change": () => json(overview), "POST /release-change/preview": (_r, body) => json(asking(body)) });
+  const card = await screen.findByRole("group", { name: "Approval missing: Agreement check: Legal L3 approval in Legal" });
+  expect(within(card).getByRole("radio", { name: "Move, ask for it" })).toHaveProperty("checked", true);
+  expect(screen.getByRole("button", { name: "2 moves, asked for an approval" })).toBeDefined();
+  await user.click(screen.getByRole("button", { name: "Show all 4 sites" }));
+  const table = screen.getByRole("table", { name: "Sites on older releases" });
+  await user.click(within(table).getByRole("button", { name: "Choice for MX-0011" }));
+  await user.click(screen.getByRole("menuitem", { name: "Ask" }));
+  await user.click(within(card).getByRole("radio", { name: "Move, only from now on" }));
+  await waitFor(() => expect(previews(sent).at(-1)).toEqual({ changed: { [MISSED]: "keep" }, sites: { "MX-0011": "ask" } }));
+  await user.click(screen.getByRole("button", { name: "Start moving" }));
+  const dialog = await screen.findByRole("dialog", { name: "Start moving to v5?" });
+  expect(within(dialog).getByText("2 moves, asked for an approval")).toBeDefined();
 });

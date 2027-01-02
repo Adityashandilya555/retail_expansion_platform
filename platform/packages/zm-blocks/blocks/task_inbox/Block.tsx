@@ -7,10 +7,23 @@ import { tasksQuery, useBlocksApi } from "../../src/api";
 import { CaseCode, Failed, LEVELS, Loading, PRIORITY } from "../../src/cases";
 import type { BlockProps } from "../../src/registry";
 import { TakenSteps } from "../../src/Taken";
-import { byUrgency, levelOf, missing, priorityOf, taskName, taskPath, type TaskItem } from "./order";
+import { askedApart, byUrgency, levelOf, priorityOf, taskName, taskPath, type TaskItem } from "./order";
 
 // drawn with the design library: loads only for a page that asks for the cards
 const WorkCards = lazy(() => import("./Cards"));
+const WaitingSteps = lazy(() => import("../../src/onDemand").then((m) => ({ default: m.WaitingSteps })));
+
+/** Below the user's own work: what would be theirs next, in cases that wait for an approval (issue 844), and what others took. */
+function Below({ flow, ui }: { flow?: string; ui: BlockProps["ui"] }) {
+  return (
+    <>
+      <Suspense fallback={null}>
+        <WaitingSteps flow={flow} ui={ui} />
+      </Suspense>
+      <TakenSteps flow={flow} />
+    </>
+  );
+}
 
 type ColumnKey = "case" | "task" | "stage" | "created" | "due" | "assignee" | "priority";
 /** `props` as manifest.json allows them (the renderer has already validated them). */
@@ -26,7 +39,7 @@ export function TaskInbox(block: BlockProps) {
       <Suspense fallback={<Loading />}>
         <WorkCards scope={scope} flow={flow} ui={block.ui} />
       </Suspense>
-      {scope === "mine" && <TakenSteps flow={flow} />}
+      {scope === "mine" && <Below flow={flow} ui={block.ui} />}
     </Stack>
   );
 }
@@ -63,9 +76,9 @@ function TaskList({ props, ui }: BlockProps) {
   const mine = (tasks.data?.scope ?? scope) === "mine";
 
   const asked = (t: TaskItem) =>
-    missing(t) ? (
+    askedApart(t) ? (
       <Group component="span" gap={4} wrap="nowrap">
-        <StatusPill tone="warning">Missing details</StatusPill>
+        <StatusPill tone="warning">{askedApart(t)}</StatusPill>
         {t.release_version != null && (
           <Text span size="xs" c="dimmed">
             Asked by release v{t.release_version}
@@ -82,7 +95,7 @@ function TaskList({ props, ui }: BlockProps) {
       key: "task",
       header: "Task",
       render: (t) =>
-        missing(t) ? (
+        askedApart(t) ? (
           <Stack gap={2}>
             {asked(t)}
             {taskName(t)}
@@ -108,7 +121,7 @@ function TaskList({ props, ui }: BlockProps) {
         ),
       sortValue: (t) => (t.due ? Date.parse(t.due) : Infinity),
     },
-    assignee: { key: "assignee", header: "Assignee", render: (t) => (t.assignee ? "Assigned" : "Unassigned") },
+    assignee: { key: "assignee", header: "Assignee", render: (t) => (t.assignee || t.held ? "Assigned" : "Unassigned") },
     priority: {
       key: "priority",
       header: "Priority",
@@ -278,7 +291,7 @@ function TaskList({ props, ui }: BlockProps) {
         </Stack>
       </Modal>
       {view === "panel" ? panel() : table}
-      {scope === "mine" && <TakenSteps flow={flow} />}
+      {scope === "mine" && <Below flow={flow} ui={ui} />}
     </Stack>
   );
 }

@@ -789,6 +789,8 @@ class ReassignPolicy(_Model):
 
     by: PolicyBy = "level_above"
     reason_required: bool = True
+    holder: bool = False
+    """Whoever holds a step may give it to others who could do it (issue 712), and nothing else."""
     exceptions: list[PolicyException] = []
 
 
@@ -1148,6 +1150,10 @@ class ApprovalStep(_Model):
     form: str | None = None
     """What the approver fills in (issue 505), e.g. the date of the approval: asked for and saved
     only with Approve. Mode `one` only: several people would write over each other's answers."""
+    needed_by: list[str] = []
+    """The later stages of the same flow that need this approval (issue 844), by key. When a new
+    release adds the approval, a running site already past its step is asked for it and goes on; it
+    waits only before these stages, and at its end. None: it waits only at its end."""
 
 
 class RejectTo(_Model):

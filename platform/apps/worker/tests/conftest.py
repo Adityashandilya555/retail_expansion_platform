@@ -36,6 +36,20 @@ def no_external(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def no_moves(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """No case of the fake databases is on its way to another release (issue 844)."""
+    if request.node.get_closest_marker("integration"):
+        return
+    from zm_api import migration
+
+    async def nothing(*_: object) -> dict[str, object]:
+        return {}
+
+    for name in ("on_the_way", "read_ahead", "as_it_is"):
+        monkeypatch.setattr(migration, name, nothing)
+
+
+@pytest.fixture(autouse=True)
 def no_archives(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
     """The fake databases hold no case that was archived (#555)."""
     if request.node.get_closest_marker("integration"):

@@ -1261,6 +1261,12 @@ export interface ApprovalStep {
    * only with Approve. Mode `one` only: several people would write over each other's answers.
    */
   form?: string | null;
+  /**
+   * The later stages of the same flow that need this approval (issue 844), by key. When a new
+   * release adds the approval, a running site already past its step is asked for it and goes on; it
+   * waits only before these stages, and at its end. None: it waits only at its end.
+   */
+  needed_by?: string[];
 }
 export interface LevelApprover {
   department: string;
@@ -1960,6 +1966,10 @@ export interface SubflowUse {
 export interface ReassignPolicy {
   by?: ("level_above" | "same_or_above") | (PolicyLevel | PolicyRole)[];
   reason_required?: boolean;
+  /**
+   * Whoever holds a step may give it to others who could do it (issue 712), and nothing else.
+   */
+  holder?: boolean;
   exceptions?: PolicyException[];
 }
 /**

@@ -17,6 +17,7 @@ const CloseCase = lazy(() => import("../../src/onDemand").then((m) => ({ default
 const ArchiveCase = lazy(() => import("../../src/onDemand").then((m) => ({ default: m.ArchiveCase })));
 const SetPriority = lazy(() => import("../../src/onDemand").then((m) => ({ default: m.SetPriority })));
 const Archived = lazy(() => import("../../src/onDemand").then((m) => ({ default: m.Archived })));
+const CaseApprovals = lazy(() => import("../../src/onDemand").then((m) => ({ default: m.CaseApprovals })));
 
 /** `props` as manifest.json allows them (the renderer has already validated them). */
 type Props = { title_field?: string; fields?: string[] };
@@ -392,6 +393,10 @@ export function CaseHeader({ props, ui, page }: BlockProps) {
                 <Archived c={c} />
               </Suspense>
             )}
+            {/* issue 844: approvals a newer release added to a step this case had done */}
+            <Suspense fallback={null}>
+              <CaseApprovals code={c.code} label={label} />
+            </Suspense>
             {fields.length > 0 && (
               <Group component="dl" gap="lg" m={0}>
                 {fields.map((key) => {
