@@ -26,6 +26,7 @@ import { Dock } from "./agent/Dock";
 import { Brand } from "./Brand";
 import { BuildChecks, type Place } from "./Checks";
 import { Overwritten } from "./Overwritten";
+import { CopiesNotice } from "./Copies";
 import { ClientCards } from "./ClientCards";
 import { EngineHistory } from "./EngineHistory";
 import { Attention } from "./Attention";
@@ -89,6 +90,7 @@ export function ClientsList() {
   return (
     <>
       <PageHeader title="Clients" actions={<Button onClick={() => navigate("/clients/new")}>New client</Button>} />
+      <CopiesNotice />
       <Suspense fallback={null}>
         <ProposedClients />
       </Suspense>

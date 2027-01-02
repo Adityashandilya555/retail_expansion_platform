@@ -1,0 +1,65 @@
+// The nightly copies (issue 701), above the clients: only what somebody has to look at. A client with no good copy
+// for two days and why, and one whose database was restored, whose cleanup waits until a person allows it.
+import { Button, Group, List, Stack, Text } from "@mantine/core";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { dayText, Notice, notifyError, notifyInfo } from "@zm/ui";
+import { useState } from "react";
+import { api, must } from "./session";
+
+export function CopiesNotice() {
+  const queries = useQueryClient();
+  const copies = useQuery({ queryKey: ["copies"], queryFn: () => must(api.GET("/owner/copies")) });
+  const [busy, setBusy] = useState(false);
+  if (!copies.data) return null; // the clients below say it when the API is down
+  const { made, clients, platform_late, platform_error } = copies.data;
+  const held = clients.filter((c) => c.held_since);
+  const late = clients.filter((c) => c.late);
+
+  async function allow(id: string, name: string) {
+    setBusy(true);
+    try {
+      const { error } = await api.POST("/owner/clients/{client_id}/allow-cleanup", { params: { path: { client_id: id } } });
+      if (error) throw new Error(error.detail ?? "Request failed");
+      notifyInfo(`${name} is cleaned up again`, "Files with no record are deleted from tomorrow on.");
+      await queries.invalidateQueries({ queryKey: ["copies"] });
+    } catch (e) {
+      notifyError(e instanceof Error && !(e instanceof TypeError) && e.message !== "Request failed" ? e.message : "Couldn't allow it. Try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Stack gap="sm" mb={held.length > 0 || late.length > 0 ? "md" : undefined}>
+      {held.map((c) => (
+        <Notice key={c.client_id} tone="warning" title={`${c.name}'s database was restored to an earlier moment`}>
+          <Text size="sm">
+            Seen on {dayText(c.held_since ?? "")}. Nothing of theirs is cleaned up, since every file uploaded after that moment has no record now. Bring back what is missing first.
+          </Text>
+          <Group mt="sm">
+            <Button size="xs" variant="default" loading={busy} onClick={() => void allow(c.client_id, c.name)}>
+              Everything is back: allow the cleanup
+            </Button>
+          </Group>
+        </Notice>
+      ))}
+      {late.length > 0 && (
+        <Notice tone={made ? "error" : "warning"} title={made ? "No good copy for two days" : "Clients' files and databases aren't copied yet"}>
+          {made ? (
+            <List size="sm" aria-label="Clients with no good copy">
+              {platform_late && <List.Item>Our own database{platform_error && `: ${platform_error}`}</List.Item>}
+              {late.map((c) => (
+                <List.Item key={c.client_id}>
+                  {c.name}
+                  {c.error ? `: ${c.error}` : ""}
+                </List.Item>
+              ))}
+            </List>
+          ) : (
+            <Text size="sm">{`Live without one: ${late.map((c) => c.name).join(", ")}. docs/SECURITY.md, Copies, says how to set them up.`}</Text>
+          )}
+        </Notice>
+      )}
+    </Stack>
+  );
+}

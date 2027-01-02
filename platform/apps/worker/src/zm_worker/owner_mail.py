@@ -23,7 +23,25 @@ _KEPT = (
     " Until then nothing of theirs is lost, and any of you can cancel it on the client's page: it"
     " then goes on as it was.\n"
 )
-CLIENT = {  # issue 704: every owner hears of each step
+CLIENT = {
+    # issue 701: the nightly copies, and a database that was restored
+    "copy_braked": (
+        "Many files of {client} are gone",
+        "{why}.\n\nThe copies we hold are untouched. See docs/SECURITY.md, Copies, for the way"
+        " back.\n",
+    ),
+    "copy_late": (
+        "{client} has had no good copy for two days",
+        "The nightly copy of {client}'s files or database hasn't worked for two days. The console"
+        " says why, on the page Clients. It is tried again every hour.\n",
+    ),
+    "client_went_back": (
+        "{client}'s database was restored to an earlier moment",
+        "So the daily cleanup of its files is stopped: every file uploaded since then would look"
+        " like rubbish. Bring back what is missing first (docs/SECURITY.md, Copies), then allow the"
+        " cleanup on the page Clients.\n\nIf none of us restored it, find out who did.\n",
+    ),
+    # issue 704: every owner hears of each step
     "client_delete_asked": (
         "{client} is going to be deleted on {due}",
         "{by} asked to delete {client}, with the reason: {reason}\n\nNobody there can sign in now,"

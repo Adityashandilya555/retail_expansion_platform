@@ -17,6 +17,7 @@ const WHAT: Record<Line["what"], string> = {
   delete_asked: "Asked to delete it",
   delete_cancelled: "Cancelled its deletion",
   deleted: "Deleted for good",
+  cleanup_allowed: "Allowed its cleanup again",
 };
 
 export function ClientLog() {

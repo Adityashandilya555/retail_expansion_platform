@@ -706,9 +706,12 @@ def test_a_slug_used_in_another_environment_needs_a_person(fake: FakeRailway) ->
     assert fake.ops("environment") == [{"e": "env"}]
 
 
-def test_deprovision_cli_needs_yes(monkeypatch, capsys) -> None:
+def test_deprovision_asks_for_the_full_name_and_says_what_goes_with_it(monkeypatch, capsys) -> None:
+    """Issue 701: Supabase deletes a project's backups with it."""
     calls: list[str] = []
     monkeypatch.setattr(provision, "deprovision", lambda dsn, s, slug: calls.append(slug) or [])
+    named = ("Pilot Stores", "2027-01-02 21:10 UTC")
+    monkeypatch.setattr(provision, "named", lambda dsn, slug: named)
     for var, value in {
         "PLATFORM_DATABASE_URL": "postgresql://unused/postgres",
         "SUPABASE_ACCESS_TOKEN": "t",
@@ -717,12 +720,14 @@ def test_deprovision_cli_needs_yes(monkeypatch, capsys) -> None:
     }.items():
         monkeypatch.setenv(var, value)
 
-    with pytest.raises(SystemExit):
-        worker_main.main(["deprovision", "pilot"])
-    assert "add --yes" in capsys.readouterr().err
+    for typed in ([], ["--name", "pilot"]):
+        with pytest.raises(SystemExit):
+            worker_main.main(["deprovision", "pilot", *typed])
+        said = capsys.readouterr().err
+        assert "every backup Supabase has" in said and "last copy: 2027-01-02" in said
     assert calls == []
 
-    worker_main.main(["deprovision", "pilot", "--yes"])
+    worker_main.main(["deprovision", "pilot", "--name", "Pilot Stores"])
     assert calls == ["pilot"]
 
 
