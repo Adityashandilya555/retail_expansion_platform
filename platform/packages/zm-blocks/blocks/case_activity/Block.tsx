@@ -4,7 +4,7 @@ import { useFieldHistory } from "../../src/FieldHistory";
 import { Failed, flowOf, Loading, PRIORITY, rejectedText, startFieldText, WithCase, type CaseDetail, type PriorityLevel } from "../../src/cases";
 import type { BlockProps } from "../../src/registry";
 import type { FieldSchema } from "@zm/forms";
-import { timeText } from "@zm/ui";
+import { dateFormat, timeText } from "@zm/ui";
 
 type CaseEvent = CaseDetail["events"][number];
 const ENDS = { stage_started: "started", stage_done: "done", stage_closed: "closed" } as const;
@@ -103,15 +103,25 @@ export function CaseActivity({ ui, page }: BlockProps) {
     // says so (`reason`): before, or when it failed, as asked
     if (e.kind === "settled") {
       const moved = `Moved to ${e.label ?? "a new release"}`;
+      if (e.action === "ask") return `${moved}: the approvals it was done without are asked for`; // issue 844
       if (e.action !== "reopen") return `${moved}: its changed decisions kept as they were`;
       if (e.reason === "Reopened") return `${moved}: ${stageName(e.stage)} reopened for its changed decisions`;
       return `${moved}: reopening ${stageName(e.stage)} asked for its changed decisions${e.reason ? ` (${e.reason})` : ""}`;
     }
-    // issue 424: details a newer release required of the moved case, filled in or waived
+    // issue 424: details a newer release required of the moved case, filled in or waived; issue 844: an approval, refused or waived
     if (e.kind === "details")
-      return e.action === "waived"
-        ? `${e.label ?? "Missing details"} waived${e.by_name ? ` by ${e.by_name}` : ""}${e.reason ? `: ${e.reason}` : ""}`
+      return e.action === "waived" || e.action === "refused"
+        ? `${e.label ?? "Missing details"} ${e.action}${e.by_name ? ` by ${e.by_name}` : ""}${e.reason ? `: ${e.reason}` : ""}`
         : `Missing details filled in: ${e.label ?? ""}`;
+    // issue 720: more time for a step, its due dates before and after
+    if (e.kind === "more_time") {
+      const day = (at: unknown) => dateFormat({ day: "numeric", month: "short" }).format(new Date(String(at)));
+      const why = e.reason ? `: ${e.reason}` : "";
+      if (e.action === "asked") return `${e.task_name}: more time asked, until ${day(e.new)}${why}`;
+      if (e.action === "refused") return `${e.task_name}: no more time${why}`;
+      if (e.action === "too_late") return `${e.task_name}: more time came too late, it had ended`;
+      return `${e.task_name}: due ${day(e.new)}, was ${day(e.old)}${why}`;
+    }
     if (e.kind === "broadcast") return `${e.label ?? "A step"} sent to ${stageName(e.stage)}${e.by_name ? ` by ${e.by_name}` : ""}`;
     // issue 247: a finished stage's cleanup, run as the case closes
     if (e.kind === "cleanup_started" || e.kind === "cleanup_done") return `Cleanup of ${stageName(e.stage)} ${e.kind === "cleanup_done" ? "done" : "started"}`;

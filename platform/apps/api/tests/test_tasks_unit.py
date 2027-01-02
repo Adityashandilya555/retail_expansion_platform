@@ -21,6 +21,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.exc import IntegrityError
 
 from zm_api import (
+    approval_requests,
     approvals,
     errors,
     handovers,
@@ -942,13 +943,19 @@ def _submit_world(monkeypatch: pytest.MonkeyPatch, *, stuck: bool) -> tuple[Any,
         offered=frozenset(),
         item=SimpleNamespace(item_key=None),
         case=SimpleNamespace(
-            id=sub.case_id, flow="launch", code="MX-0054", process_instance_id="pi-1"
+            id=sub.case_id,
+            flow="launch",
+            code="MX-0054",
+            process_instance_id="pi-1",
+            started_version=1,
+            release_version=1,
         ),
         release=SimpleNamespace(workflow={"flows": []}, forms={}, version=1, routing_vars={}),
         form={"schema": {}},
         read_only_reason=None,
         editable=True,
         form_key="fin_supervisor",
+        hidden=frozenset(),
         assignee_name=None,
     )
 
@@ -1923,6 +1930,7 @@ def inbox(
     monkeypatch.setattr(tasks, "person", person)
     monkeypatch.setattr(tasks, "names_of", names_of)
     monkeypatch.setattr(missing_details, "items", no_requests)
+    monkeypatch.setattr(approval_requests, "items", no_requests)
     return SimpleNamespace(operaton=engine, db=_Db())
 
 
@@ -2068,8 +2076,8 @@ def test_a_multiple_user_field_is_sent_to_the_engine_as_a_comma_list() -> None:
 
 
 def test_a_lead_sees_named_candidate_tasks_under_team(monkeypatch: pytest.MonkeyPatch) -> None:
-    """#250: `team` also asks Operaton for each team member's `candidateUser` tasks, so a step
-    naming people (not a group) shows to the lead."""
+    """#250: `team` also has the tasks offered to a team member by name, so a step naming people
+    (not a group) shows to the lead: in one query, however many they are (issue 720)."""
     lead = tasks.Person(uuid.uuid4(), {"bd": 2})
     ana, raj = uuid.uuid4(), uuid.uuid4()
     t = op_task("review", candidates=[str(ana)])
@@ -2091,11 +2099,17 @@ def test_a_lead_sees_named_candidate_tasks_under_team(monkeypatch: pytest.Monkey
 
     monkeypatch.setattr(tasks.releases, "active_release", active)
     monkeypatch.setattr(tasks, "team_members", members)
+
+    async def named(conn: Any, people: Any, groups: Any, case: Any) -> list[str]:
+        assert set(people) == {ana, raj} and set(groups) == {"bd__L1", "bd__L2"} and case is None
+        return [t["id"]]
+
+    monkeypatch.setattr(team, "_offered_by_name", named)
     monkeypatch.setattr(team, "_policies", none)
     monkeypatch.setattr(scope, "viewer", everything)
     asyncio.run(tasks.list_tasks(ctx, lead.id, "team"))
-    asked = {q.get("candidateUser") for q in engine.queries}
-    assert {str(ana), str(raj)} <= asked
+    assert [q["taskIdIn"] for q in engine.queries if "taskIdIn" in q] == [[t["id"]]]
+    assert not any("candidateUser" in q for q in engine.queries[:2])
 
 
 class _Created:

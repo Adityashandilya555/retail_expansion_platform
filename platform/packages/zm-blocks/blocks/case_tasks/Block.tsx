@@ -18,6 +18,11 @@ const forms = () => import("../../src/onDemand");
 const EscalateForm = lazy(() => forms().then((m) => ({ default: m.EscalateForm })));
 const ReassignForm = lazy(() => forms().then((m) => ({ default: m.ReassignForm })));
 const EscalationNote = lazy(() => forms().then((m) => ({ default: m.EscalationNote })));
+const MoreTimeForm = lazy(() => forms().then((m) => ({ default: m.MoreTimeForm })));
+const AnswerForm = lazy(() => forms().then((m) => ({ default: m.AnswerForm })));
+const TimeLine = lazy(() => forms().then((m) => ({ default: m.TimeLine })));
+const MissedApproval = lazy(() => forms().then((m) => ({ default: m.MissedApproval })));
+const WaitsAfter = lazy(() => forms().then((m) => ({ default: m.WaitsAfter })));
 
 type Decision = CaseDetail["history"][number];
 type OpenStep = CaseDetail["open_steps"][number];
@@ -40,18 +45,18 @@ export interface StepDialogForm {
 }
 type BeforeMove = (ids: string[]) => Promise<boolean>;
 
-function StepDialog({ verb, task, form: Form, beforeMove }: { verb: string; task: Step; form: ComponentType<StepDialogForm>; beforeMove?: BeforeMove }) {
+function StepDialog({ verb, name = verb, task, form: Form, beforeMove }: { verb: string; name?: string; task: Step; form: ComponentType<StepDialogForm>; beforeMove?: BeforeMove }) {
   const queries = useQueryClient();
   const [opened, setOpened] = useState(false);
   const [busy, setBusy] = useState(false);
   const done = () => {
     setOpened(false);
     // "task" too: whoever took the step may have it open, still drawn as the old holder's
-    return Promise.all(["task", "case", "tasks", "team"].map((k) => queries.invalidateQueries({ queryKey: ["app", k] })));
+    return Promise.all(["task", "case", "tasks", "team", "attention"].map((k) => queries.invalidateQueries({ queryKey: ["app", k] })));
   };
   return (
     <>
-      <Button variant="default" size="compact-sm" onClick={() => setOpened(true)} aria-label={`${verb} ${task.name}`}>
+      <Button variant="default" size="compact-sm" onClick={() => setOpened(true)} aria-label={`${name} ${task.name}`}>
         {verb}
       </Button>
       <Modal
@@ -59,7 +64,7 @@ function StepDialog({ verb, task, form: Form, beforeMove }: { verb: string; task
         onClose={() => !busy && setOpened(false)} // never mid-request: its answer would land unseen
         closeOnEscape={!busy}
         closeOnClickOutside={!busy}
-        title={`${verb} ${task.name}`}
+        title={`${name} ${task.name}`}
         closeButtonProps={{ "aria-label": "Close", disabled: busy }}
       >
         <Stack gap="sm">
@@ -74,8 +79,12 @@ function StepDialog({ verb, task, form: Form, beforeMove }: { verb: string; task
 
 /** Offered to whoever the flow's policy lets move the step (`can_reassign`). */
 export const Reassign = ({ task, beforeMove }: { task: Step; beforeMove?: BeforeMove }) => (
-  <StepDialog verb="Reassign" task={task} form={ReassignForm} beforeMove={beforeMove} />
+  <StepDialog verb="Give to" name="Give to someone:" task={task} form={ReassignForm} beforeMove={beforeMove} />
 );
+
+/** Issue 720: offered where the API says so (`more_time`); what sending it does, the dialog says. */
+export const MoreTime = ({ task }: { task: Step }) => <StepDialog verb="More time" name="More time for" task={task} form={MoreTimeForm} />;
+export const AnswerMoreTime = ({ task }: { task: Step }) => <StepDialog verb="Answer" name="Answer about more time for" task={task} form={AnswerForm} />;
 
 type TaskDetail = components["schemas"]["TaskDetail"];
 
@@ -127,6 +136,7 @@ function TaskActions({ detail, beforeMove }: { detail: TaskDetail; beforeMove: (
   return (
     <Stack gap="xs">
       {!detail.editable && detail.task.assignee_name && <Text size="sm">With {detail.task.assignee_name}</Text>}
+      {!detail.editable && detail.task.held && <Text size="sm">Someone has this step</Text>}
       {detail.read_only_reason && <Text size="sm">{detail.read_only_reason}</Text>}
       {asked && (
         <Text size="sm">
@@ -141,7 +151,7 @@ function TaskActions({ detail, beforeMove }: { detail: TaskDetail; beforeMove: (
         </Text>
       )}
       <Group gap="xs">
-        {detail.editable && detail.task.assignee === null && (
+        {detail.editable && detail.task.assignee === null && detail.task.kind !== "missing_approval" && (
           <Button size="compact-sm" variant="default" loading={busy} onClick={() => void run(() => api.POST("/app/tasks/{task_id}/claim", path), "Taken")}>
             Take
           </Button>
@@ -501,6 +511,7 @@ export function CaseTasks({ props, ui, page }: BlockProps) {
                         <Group gap="sm">
                           <Text>{named(t)}</Text>
                           {t.stage && <StatusPill tone="open">{stageName(t.stage)}</StatusPill>}
+                          {t.kind === "missing_approval" && <StatusPill tone="warning">Approval missing</StatusPill>}
                           {!t.can_act && <StatusPill tone="queued">View only</StatusPill>}
                         </Group>
                       </Accordion.Control>
@@ -508,6 +519,7 @@ export function CaseTasks({ props, ui, page }: BlockProps) {
                         {open === t.id && (
                           <Stack gap="lg">
                             <Suspense fallback={null}>
+                              {openSteps.find((s) => s.task === t.id)?.more_time && <TimeLine task={t.id} give={<MoreTime task={t} />} answer={<AnswerMoreTime task={t} />} />}
                               {t.name.startsWith("Escalation:") && <EscalationNote taskId={t.id} />}
                               {t.can_escalate && (
                                 <Group justify="flex-end">
@@ -516,8 +528,19 @@ export function CaseTasks({ props, ui, page }: BlockProps) {
                               )}
                             </Suspense>
                             {/* above the form: its Submit stays the panel's last button */}
-                            <CommentThread code={c.code} taskId={t.id} title="Task comments" />
-                            <TaskForm id={t.id} caseLabel={label} saver={saver} />
+                            {t.kind !== "missing_approval" && <CommentThread code={c.code} taskId={t.id} title="Task comments" />}
+                            {t.kind === "missing_approval" ? (
+                              <Suspense fallback={<Loading />}>
+                                <MissedApproval id={t.id}>
+                                  <TaskForm id={t.id} caseLabel={label} saver={saver} />
+                                </MissedApproval>
+                              </Suspense>
+                            ) : (
+                              <>
+                                <Suspense fallback={null}>{t.can_act && <WaitsAfter code={c.code} stage={t.stage} />}</Suspense>
+                                <TaskForm id={t.id} caseLabel={label} saver={saver} />
+                              </>
+                            )}
                           </Stack>
                         )}
                       </Accordion.Panel>
@@ -545,7 +568,10 @@ export function CaseTasks({ props, ui, page }: BlockProps) {
                           </Text>
                         )}
                       </Group>
-                      <Reassign task={t} beforeMove={async (ids) => !open || !ids.includes(open) || saved(saver)} />
+                      <Group gap="sm">
+                        {step?.more_time && <MoreTime task={t} />}
+                        <Reassign task={t} beforeMove={async (ids) => !open || !ids.includes(open) || saved(saver)} />
+                      </Group>
                     </Group>
                   );
                 })}
@@ -561,6 +587,8 @@ export function CaseTasks({ props, ui, page }: BlockProps) {
                   { key: "department", header: "Department", render: (s) => s.holder.departments.map((d) => d.name).join(", ") || "—" },
                   { key: "with", header: "With", render: (s) => <With step={s} /> },
                   { key: "due", header: "Due", render: (s) => <Due step={s} /> },
+                  // issue 720: whoever decides on its time, e.g. a client admin, may not have the step itself
+                  ...(others.some((s) => s.more_time) ? [{ key: "time", header: "Action", render: (s: OpenStep) => s.more_time && <MoreTime task={{ id: s.more_time, name: named(s) }} /> }] : []),
                 ]}
               />
             )}

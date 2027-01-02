@@ -10,7 +10,16 @@ from typing import Any
 
 import pytest
 
-from zm_api import corrections, migration, notifications, recheck, releases, tasks, unreachable
+from zm_api import (
+    corrections,
+    migration,
+    missing_approvals,
+    notifications,
+    recheck,
+    releases,
+    tasks,
+    unreachable,
+)
 from zm_api import missing_details as md
 from zm_api.errors import Conflict, FormInvalid
 
@@ -536,7 +545,9 @@ def loaded(monkeypatch: pytest.MonkeyPatch, row: Any) -> list[bool]:
 def filling(monkeypatch: pytest.MonkeyPatch, row: Any, status: str = "open") -> Any:
     loaded(monkeypatch, row)
     lock_free(monkeypatch)
-    case = SimpleNamespace(id=row.case_id, release_version=2, flow="site", archived_at=None)
+    case = SimpleNamespace(
+        id=row.case_id, started_version=2, release_version=2, flow="site", archived_at=None
+    )
 
     async def by_code(conn: Any, codes: Any) -> dict[str, Any]:
         return {"MX-1": case}
@@ -725,11 +736,22 @@ def test_waiving_is_the_admins_with_a_reason_and_only_while_open(
 ) -> None:
     row = request()
     flags = loaded(monkeypatch, row)
+    went_on: list[Any] = []
+
+    async def by_code(conn: Any, codes: Any) -> dict[str, Any]:
+        return dict.fromkeys(codes, "the case")
+
+    async def after(ctx: Any, case: Any) -> None:
+        went_on.append(case)
+
+    monkeypatch.setattr(md.tasks, "_cases_by_code", by_code)
+    monkeypatch.setattr(missing_approvals, "after", after)
     db = Store({"set status = 'waived'": ["waived"]})
     asyncio.run(md.waive(SimpleNamespace(db=db), ASHA, row.id, "No NOC needed here"))  # type: ignore[arg-type]
     assert flags == [True]
     [waived] = db.ran("set status = 'waived'")
     assert (waived["r"], waived["u"]) == ("No NOC needed here", ASHA)
+    assert went_on == ["the case"]  # issue 844: an approval it waits for may not need it now
     with pytest.raises(Conflict):
         asyncio.run(md.waive(SimpleNamespace(db=Store({})), ASHA, row.id, "again"))  # type: ignore[arg-type]
 

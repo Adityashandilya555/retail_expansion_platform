@@ -81,7 +81,14 @@ export default defineRailway((ctx) => {
     build: {
       builder: "DOCKERFILE",
       dockerfilePath: "apps/worker/Dockerfile",
-      watchPatterns: ["/platform/apps/worker/**", "/platform/infra/supabase/**", ...shared],
+      // it runs the API's code too; of that, the databases' certificate must never stay an old one (issue 678)
+      watchPatterns: [
+        "/platform/apps/worker/**",
+        "/platform/infra/supabase/**",
+        "/platform/apps/api/src/zm_api/db_tls.py",
+        "/platform/apps/api/src/zm_api/certs/**",
+        ...shared,
+      ],
     },
     replicas: { [REGION]: 1 },
     env: {

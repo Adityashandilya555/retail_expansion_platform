@@ -295,7 +295,7 @@ export const sampleTask: TaskDetail = {
     priority: 50,
     assignee: null,
     form_key: "zm:legal_dd_checklist",
-    kind: "step", decision: false, on_hold: false,
+    kind: "step", decision: false, on_hold: false, held: false,
   },
   case: {
     id: "c-1",

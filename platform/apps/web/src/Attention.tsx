@@ -11,7 +11,9 @@ import { useState } from "react";
 import { Link } from "react-router";
 import { must } from "./People";
 import { api } from "./session";
+import { MissingApprovals } from "./MissingApprovals";
 import { MissingDetails } from "./MissingDetails";
+import { MyAttentionList } from "./MyAttention";
 import { ReleaseChange } from "./ReleaseChange";
 import { Unreachable } from "./Unreachable";
 
@@ -81,7 +83,7 @@ function AnswerReplaced({ item, o }: { item: Item; o: Overwrite }) {
   const queries = useQueryClient();
   const accept = async () => {
     try {
-      const { error, response } = await api.POST("/app/cases/{code}/overwrites/{review}/accept", { params: { path: { code: item.case_code, review: o.id } } });
+      const { error, response } = await api.POST("/app/cases/{code}/overwrites/{review}/accept", { params: { path: { code: item.case_code, review: o.id } }, body: { seen: o.seen } });
       if (response.ok) notifyInfo("Accepted", `${o.label} of ${item.case_code} stays as it is.`);
       else notifyError(error?.detail ?? "Couldn't accept it.");
       await queries.invalidateQueries({ queryKey: KEY });
@@ -167,9 +169,16 @@ export function Attention() {
     queryFn: () => must(api.GET("/app/admin/attention")),
     refetchInterval: POLL_MS,
   });
+  const extended = useQuery({ queryKey: [...KEY, "more-time"], queryFn: () => must(api.GET("/app/admin/attention/more-time")) });
   return (
     <Stack gap="lg">
-      <PageHeader title="Needs attention" description="Cases that can't move because an automatic step failed, or what a stage waits for can't happen any more, and answers one person replaced for another, the longest wait first." />
+      <PageHeader title="Needs attention" description="What waits for you, then cases that can't move because an automatic step failed, or what a stage waits for can't happen any more, and answers one person replaced for another, the longest wait first." />
+      <MyAttentionList />
+      {extended.data && extended.data.open + extended.data.month > 0 && (
+        <Text size="sm" c="dimmed">
+          Given more time: {extended.data.month} {extended.data.month === 1 ? "step" : "steps"} in the last 30 days, {extended.data.open} open now.
+        </Text>
+      )}
       <DataTable
         caption="Stuck cases"
         rows={found.data ?? []}
@@ -220,6 +229,7 @@ export function Attention() {
       />
       <Unreachable />
       <ReleaseChange />
+      <MissingApprovals />
       <MissingDetails />
     </Stack>
   );

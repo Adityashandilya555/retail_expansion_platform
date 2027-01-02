@@ -8,6 +8,7 @@ import os
 import uuid
 from collections import Counter
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -669,15 +670,12 @@ def test_what_a_rule_table_collected_goes_in_its_field(monkeypatch: pytest.Monke
         "rules": {"risk": {"hit": "sum", "into": "score", "rows": then}},
     }
     saved: list[tuple[Any, ...]] = []
-    cases: dict[str, Any] = {
-        "MX-1": SimpleNamespace(
-            id=uuid.uuid4(), code="MX-1", release_version=1, process_instance_id="pi-1"
-        )
-    }
+    case = ext.tasks.Case(uuid.uuid4(), "MX-1", "f", 1, "pi-1", datetime.now(UTC))
+    cases: dict[str, Any] = {"MX-1": case}
     by = uuid.uuid4()
 
     async def release(ctx: Any, definition: str) -> Any:
-        return SimpleNamespace(workflow=workflow)
+        return SimpleNamespace(version=1, workflow=workflow)
 
     async def by_code(conn: Any, codes: list[str]) -> dict[str, Any]:
         return {c: cases[c] for c in codes if c in cases}

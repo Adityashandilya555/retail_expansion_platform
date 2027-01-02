@@ -2,8 +2,8 @@
 // release's page from them.
 export { BlocksApi, caseQuery, fileApi, peopleLoader, tasksQuery, uniqueChecker, useBlocksApi } from "./api";
 export { BrandImages, useBrandImage, type BrandImageResolver } from "./brand";
-export { CaseCode } from "./cases";
-export { Reassign } from "../blocks/case_tasks/Block";
+export { CaseCode, heldBy } from "./cases";
+export { AnswerMoreTime, MoreTime, Reassign } from "../blocks/case_tasks/Block";
 export { PlainInput } from "./PlainInput";
 export { PageRenderer, casePageFor, defaultCasePage } from "./PageRenderer";
 export {

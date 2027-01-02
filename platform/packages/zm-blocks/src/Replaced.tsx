@@ -1,5 +1,5 @@
 // An answer one person replaced although another saved it while both had the step open, and a rule reads it (issue 644):
-// both answers, both people and why, with Accept. Drawn on the case's page and under Needs attention.
+// both answers, both people and why, and what the case says now if that is something else, with Accept. Drawn on the case's page and under Needs attention.
 import { Button, Group, Stack, Text } from "@mantine/core";
 import type { components } from "@zm/api-client";
 import type { FieldSchema } from "@zm/forms";
@@ -29,6 +29,11 @@ export function Replaced({ o, accept, more }: { o: Overwrite; accept: () => Prom
       <Text size="sm">
         {o.by_name ?? "Someone"}, {timeText(o.at)}: {value(o.value)}
       </Text>
+      {o.changed && (
+        <Text size="sm" fw={600}>
+          Now{o.now_by_name ? `, ${o.now_by_name}` : ""}: {value(o.now)}
+        </Text>
+      )}
       {o.reason && <Text size="sm">{`Why: ${o.reason}`}</Text>}
       {o.rules.length > 0 && <Text size="sm">{`Read by ${o.rules.join(", ")}`}</Text>}
       <Group gap="xs">

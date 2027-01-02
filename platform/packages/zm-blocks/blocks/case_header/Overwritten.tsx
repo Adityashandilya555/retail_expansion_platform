@@ -6,15 +6,15 @@ import { useBlocksApi } from "../../src/api";
 import { flowOf, type CaseDetail } from "../../src/cases";
 import { CorrectValue } from "../../src/CorrectValue";
 import type { BlockProps } from "../../src/registry";
-import { Replaced } from "../../src/Replaced";
+import { Replaced, type Overwrite } from "../../src/Replaced";
 
 export function Overwritten({ c, ui }: { c: CaseDetail; ui: BlockProps["ui"] }) {
   const api = useBlocksApi();
   const queries = useQueryClient();
   const fields = c.sections.flatMap((s) => s.fields);
-  const accept = async (id: number, label: string) => {
+  const accept = async ({ id, label, seen }: Overwrite) => {
     try {
-      const { error, response } = await api.POST("/app/cases/{code}/overwrites/{review}/accept", { params: { path: { code: c.code, review: id } } });
+      const { error, response } = await api.POST("/app/cases/{code}/overwrites/{review}/accept", { params: { path: { code: c.code, review: id } }, body: { seen } });
       if (response.ok) notifyInfo("Accepted", `${label} stays as it is.`);
       else notifyError(error?.detail ?? "Couldn't accept it.");
       await queries.invalidateQueries({ queryKey: ["app"] });
@@ -33,7 +33,7 @@ export function Overwritten({ c, ui }: { c: CaseDetail; ui: BlockProps["ui"] }) 
               <Text size="sm" fw={600}>
                 {o.label}
               </Text>
-              <Replaced o={o} accept={() => accept(o.id, o.label)} more={field && <CorrectValue code={c.code} field={field} flow={flowOf(ui, c.flow)} />} />
+              <Replaced o={o} accept={() => accept(o)} more={field && <CorrectValue code={c.code} field={field} flow={flowOf(ui, c.flow)} />} />
             </Stack>
           );
         })}

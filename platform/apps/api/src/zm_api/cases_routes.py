@@ -187,9 +187,9 @@ class OpenTaskOut(_Model):
     """The item the task is for inside a for-each block (a store, a vendor); null outside one."""
     can_escalate: bool = False
     """The user may escalate it by hand (issue 248): `POST /app/tasks/{id}/escalate`."""
-    kind: Literal["step", "missing_details"] = "step"
+    kind: Literal["step", "missing_details", "missing_approval"] = "step"
     """`missing_details`: not a step but a request with its own page,
-    `/app/missing-details/{id}` (issue 718)."""
+    `/app/missing-details/{id}` (issue 718). `missing_approval` (issue 844) opens as a task."""
 
 
 class OpenStepOut(_Model):
@@ -208,6 +208,8 @@ class OpenStepOut(_Model):
     """Its deadline; null without one, or when `due_hidden`."""
     due_hidden: bool = False
     """The deadline is a date field the user may not see."""
+    more_time: str | None = None
+    """Its task id when the user may give it more time, or ask for it (issue 720)."""
 
 
 class DecisionOut(_Model):
@@ -252,27 +254,34 @@ class EventOut(_Model):
             "reopen",
             "step",
             "keep",
+            "ask",
             "filled",
             "waived",
+            "refused",
             "later_steps",
             "handover",
             "by_rule",
+            "asked",
+            "given",
+            "too_late",
         ]
         | None
     ) = None
     """`repaired`: what was done; `stage` is its target. `settled` (issue 367): the owner's choice
-    on a move with changed decisions, `keep` or `reopen` (of `stage`). `details` (issue 424):
-    missing details `filled` in or `waived` (with its `reason`), `label` their fields.
+    on a move with changed decisions, `keep`, `reopen` (of `stage`) or `ask` for the approvals it
+    lacks (issue 844). `details` (issue 424): missing details `filled` in or `waived` (with its
+    `reason`), `label` their fields; or a missing approval `refused` or `waived`, `label` its name.
     `reassigned` (issue 499): `later_steps`, its person field changed too. `escalated`: `handover`
     when the SLA, or a person by hand (issue 506), gave the step to `to_name` alone. `priority`:
-    `by_rule` when someone gave the case back to its flow's rule."""
+    `by_rule` when someone gave the case back to its flow's rule. `more_time` (issue 720): `asked`,
+    `given`, `refused`, or `too_late` when the step had ended."""
     reason: str | None = None
     """`repaired`, `corrected`: why. `settled`: how the reopen went, once the worker ran it; its
     `label` is the release it moved to."""
     field: str | None = None
     """`corrected`: the field's key and label, and its values (null when hidden from the user).
     `priority` (issue 558): the levels in `old` and `new`; nobody in `by`: a new value changed
-    it."""
+    it. `more_time`: the due dates before and after."""
     label: str | None = None
     old: JsonValue | None = None
     new: JsonValue | None = None
@@ -406,7 +415,8 @@ def _steps(detail: cases.CaseDetail) -> list[dict[str, Any]]:
     for s in detail.open_steps:
         line = asdict(s)
         task = line.pop("id")
-        out.append({**line, "task": task if task in listed else None})
+        line |= {"task": task if task in listed else None}
+        out.append({**line, "more_time": task if s.more_time else None})
     return out
 
 
@@ -621,16 +631,26 @@ async def preview_correction(
     )
 
 
+class AcceptIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", use_attribute_docstrings=True)
+
+    seen: int
+    """The review's `seen`: what the case said when the user looked."""
+
+
 @routes.post("/cases/{code}/overwrites/{review}/accept", status_code=204)
-async def accept_overwrite(code: str, review: int, ctx: ClientCtx, uid: UserId) -> None:
-    """The answer that replaced another person's may stand (issue 644). 404 for a case out of the
-    user's scope, a review that isn't theirs to close, or one that is closed."""
+async def accept_overwrite(
+    code: str, review: int, body: AcceptIn, ctx: ClientCtx, uid: UserId
+) -> None:
+    """What the case says may stand, though one person's answer replaced another's (issue 644). 404
+    for a case out of the user's scope, a review that isn't theirs to close, or one that is closed;
+    409 when the value changed since they looked."""
     detail = await cases.get_case(ctx, uid, code)
     if all(o.id != review for o in detail.overwrites):
         raise NotFound("Nobody has to look at this any more")
     async with ctx.db.connect() as conn:
         case = (await cases.tasks._cases_by_code(conn, [detail.row.code]))[detail.row.code]
-    await overwrite_reviews.accept(ctx, uid, case.id, review)
+    await overwrite_reviews.accept(ctx, uid, case.id, review, body.seen)
 
 
 @routes.post("/cases/{code}/fields/{field}/correct")

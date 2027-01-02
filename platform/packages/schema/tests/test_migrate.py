@@ -93,7 +93,7 @@ def test_the_v2_to_v3_step_keeps_every_other_construct_and_the_old_behaviour() -
     assert approvals
     for a in approvals:
         assert a["allow_self"] is True
-        keys = {"approver", "when", "mode", "of", "k", "sla", "name", "form"}
+        keys = {"approver", "when", "mode", "of", "k", "sla", "name", "form", "needed_by"}
         assert all(set(step) == keys and step["sla"] is None for step in a["chain"])
         assert all(step["mode"] == "one" for step in a["chain"])  # issue 218's default
     assert any(a.get("sla") and a["sla"]["due"] == "P2D" for a in approvals)

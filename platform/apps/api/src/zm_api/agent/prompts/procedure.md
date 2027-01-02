@@ -80,6 +80,10 @@ the batch that adds the first real one.
 
 **5. Conditional approvals.** Who approves which step, in which order, from which amount or for
 which kind, and what a no does: `set_approval_chain`; several fields together are one rule table.
+Ask as well which later stages can't start without the approval ("May Fit-out begin before Legal
+approves the agreement?"), and name them in the chain step's `needed_by`. When a release adds an
+approval to a step that running sites have already done, they keep working and its approver is asked
+for just what they missed; they wait for it only before those stages, and at their very end.
 
 **6. Managerial roles.** Positions that act by name (`add_role`), and who may withdraw, hold, close,
 reassign or repair (`set_flow_controls`, `set_flow_policy`).
@@ -87,7 +91,9 @@ reassign or repair (`set_flow_controls`, `set_flow_policy`).
 **7. Deadlines.** Reminders, who takes over and when (`set_sla`), and who else is told
 (`set_notifications`). Where the level above takes over, ask who does when the step is with a
 department's highest level already (`top_level_to`: a role, a level, the holder's manager), and
-whether an approver of a chain has a time of their own (`approval_step`).
+whether an approver of a chain has a time of their own (`approval_step`). Who may give a step more
+time, and up to how many days, is `set_flow_policy`'s `extend_by`; while a case is on hold, the
+hold's `extend_by` in `set_flow_controls`.
 
 **8. Pages.** `add_object_views`, `add_department_page`, Home (its recipe comes with `list_blocks`),
 business statuses.

@@ -1,6 +1,7 @@
 """Issue 644, part B, through real submits on a real database and engine (`-m integration`): two
 people with a step open at once fill the area, which a later rule reads."""
 
+import dataclasses
 import time
 import uuid
 from collections.abc import Callable, Iterator
@@ -74,8 +75,15 @@ def world(make: Callable[..., Site]) -> Iterator[Callable[..., World]]:  # noqa:
             uid, department, level,
         )  # fmt: skip
 
-    def go(reads: bool = True, start: str | None = None, **area: Any) -> World:
-        """`start`: the area is on the start form too, for Legal alone."""
+    def go(
+        reads: bool = True,
+        start: str | None = None,
+        last: bool = False,
+        cleanup: bool = False,
+        **area: Any,
+    ) -> World:
+        """`start`: the area is on the start form too, for Legal alone; `last`: a step comes after
+        the one that reads it; `cleanup`: closing the case leaves one to do."""
         s = make("rehearsal")
         flow = s.doc["flows"][0]
         s.doc["fields"]["area_2"] = {"type": "number", "label": "Area", **area}
@@ -95,8 +103,11 @@ def world(make: Callable[..., Site]) -> Iterator[Callable[..., World]]:  # noqa:
         both = {"key": "both", "lanes": [[step("one", "legal")], [step("two", "design")]]}
         flow["stages"] = [
             {"key": "survey", "name": "Survey", "department": "bd", "icon": "flag",
-             "tasks": [both, step("confirm", "bd", **rule)]},
+             "tasks": [both, step("confirm", "bd", **rule)] + [step("after", "bd")] * last},
         ]  # fmt: skip
+        if cleanup:
+            back = step("hand_back", "bd", name="Hand back", undoes="one")
+            flow["stages"][0]["cleanup"] = [back]
         s.doc["apps"]["pages"] = [p for p in s.doc["apps"]["pages"] if p.get("department") is None]
         kept = {p["key"] for p in s.doc["apps"]["pages"]}
         s.doc["apps"]["nav"] = [n for n in s.doc["apps"]["nav"] if n["page"] in kept]
@@ -150,7 +161,8 @@ def test_replacing_anothers_answer_takes_a_reason_and_is_looked_at(
     # the platform's own list and the two who answered don't see it
     assert all(i["kind"] != "replaced" for i in w.s.call("GET", "/attention"))
     assert w.call("asha", "GET", f"/app/cases/{code}")["overwrites"] == []
-    w.call("asha", "POST", f"/app/cases/{code}/overwrites/{seen['id']}/accept", 404)
+    mine = {"seen": seen["seen"]}
+    w.call("asha", "POST", f"/app/cases/{code}/overwrites/{seen['id']}/accept", 404, json=mine)
 
     # a step that opens after both changes it freely
     sup = w.open("sup", code)
@@ -189,8 +201,63 @@ def test_accepting_closes_it_once(world: Callable[..., World]) -> None:
     w.submit("finn", finn, 5, replace_reason="Mine is newer")
     [item] = eventually(w.attention)
     path = f"/app/cases/{code}/overwrites/{item['id']}/accept"
-    w.call("boss", "POST", path, 204)
-    w.call("boss", "POST", path, 404)
+    body = {"seen": item["overwrite"]["seen"]}
+    w.call("boss", "POST", path, 204, json=body)
+    w.call("boss", "POST", path, 404, json=body)
+    assert w.attention() == []
+
+
+def test_it_says_what_the_case_says_now_and_accepting_means_that(
+    world: Callable[..., World],
+) -> None:
+    """A step that opened later changed the answer again: nobody accepts what isn't there."""
+    w = world(last=True)
+    code = reviewed(w)
+    [before] = w.attention()
+    assert (before["overwrite"]["changed"], before["overwrite"]["now"]) == (False, None)
+    w.submit("sup", w.open("sup", code), 7)
+    [item] = w.attention()
+    seen = item["overwrite"]
+    assert (seen["had"], seen["value"]) == (1, 5)
+    assert (seen["changed"], seen["now"], seen["now_by_name"]) == (True, 7, "Sup")
+    assert w.call("boss", "GET", f"/app/cases/{code}")["overwrites"] == [seen]
+    path = f"/app/cases/{code}/overwrites/{seen['id']}/accept"
+    w.call("boss", "POST", path, 409, json={"seen": before["overwrite"]["seen"]})
+    assert w.attention() == [item]
+    w.call("boss", "POST", path, 204, json={"seen": seen["seen"]})
+    assert w.attention() == []
+
+
+def test_looking_asks_operaton_nothing_and_leaves_ended_cases_in_the_database(
+    world: Callable[..., World], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = world()
+    ended, runs = reviewed(w), reviewed(w)
+    w.s.call("POST", f"/cases/{ended}/close", json={"reason": "The landlord left"})
+    rows: list[int] = []
+    real = overwrite_reviews.still_open
+
+    async def counted(ctx: Any, case_id: Any = None) -> Any:
+        class Nobody:
+            def __getattr__(self, name: str) -> Any:
+                raise AssertionError(f"asked Operaton: {name}")
+
+        found = await real(dataclasses.replace(ctx, operaton=Nobody()), case_id)
+        rows.append(len(found))
+        return found
+
+    monkeypatch.setattr(overwrite_reviews, "still_open", counted)
+    assert [i["case_code"] for i in w.attention()] == [runs]
+    assert rows == [1]
+
+
+def test_a_closed_case_in_its_clean_up_isnt_listed(world: Callable[..., World]) -> None:
+    """Its process runs on, and nobody could accept it there."""
+    w = world(cleanup=True)
+    code = reviewed(w)
+    w.s.call("POST", f"/cases/{code}/close", json={"reason": "The landlord left"})
+    left = eventually(lambda: w.call("sup", "GET", f"/app/tasks?case={code}"))
+    assert [t["name"] for t in left] == ["Hand back"]
     assert w.attention() == []
 
 
@@ -235,7 +302,8 @@ def test_an_answer_the_start_form_hides_is_told_to_no_admin_below_it(
         assert seen["hidden"] is True
         assert (seen["had"], seen["value"], seen["reason"]) == (None, None, "")
     assert w.attention()[0]["message"] is None
-    w.call("boss", "POST", f"/app/cases/{code}/overwrites/{on_case[0]['id']}/accept", 204)
+    path = f"/app/cases/{code}/overwrites/{on_case[0]['id']}/accept"
+    w.call("boss", "POST", path, 204, json={"seen": on_case[0]["seen"]})
 
 
 def test_a_case_that_ended_and_is_opened_again_doesnt_bring_it_back(

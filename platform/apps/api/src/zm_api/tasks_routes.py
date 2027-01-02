@@ -1,12 +1,12 @@
 """`/app/cases` and `/app/tasks` (#26): the HTTP side of `zm_api.tasks`."""
 
 from collections.abc import Mapping
-from datetime import datetime
+from datetime import date, datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import Header, Query, Response
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from zm_api import (
     approvals,
@@ -71,9 +71,10 @@ class TaskItem(_Model):
     """Until when the holder put it aside; null: no follow-up."""
     item: str | None = None
     """The item the task is for inside a for-each block (a store, a vendor); null outside one."""
-    kind: Literal["step", "missing_details"] = "step"
+    kind: Literal["step", "missing_details", "missing_approval"] = "step"
     """`missing_details` (issue 424): a request for details a release requires of a moved case; `id`
-    is the request's (`GET /app/missing-details/{id}`), not a task's."""
+    is the request's (`GET /app/missing-details/{id}`), not a task's. `missing_approval` (issue
+    844): an approval the case's step was done without; opened and sent as a task, by its `id`."""
     release_version: int | None = None
     """A missing-details request's: the release that asked for them."""
     business_code: str | None = None
@@ -83,6 +84,8 @@ class TaskItem(_Model):
     """It is a decision: an approval, or a step with two buttons or more to pick from."""
     on_hold: bool = False
     """Its case is on hold: the step can't be submitted until it resumes."""
+    held: bool = False
+    """Someone has it whom I may not know (issue 712): no `assignee` then."""
 
 
 class FormOut(_Model):
@@ -257,8 +260,9 @@ class ReturnedOut(_Model):
 
 
 class SavedFieldOut(_Model):
-    by: UUID
-    by_name: str
+    by: UUID | None
+    """Null, as every name here, when I may not know who has the step (issue 712)."""
+    by_name: str | None
     at: datetime
 
 
@@ -267,7 +271,7 @@ class DraftFileOut(_Model):
     """For `GET /app/files/{id}/download`."""
     field: str
     name: str
-    uploaded_by_name: str
+    uploaded_by_name: str | None
 
 
 class StepDraftOut(_Model):
@@ -553,7 +557,8 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
         # one assigned from a field has no group to go back to
         can_release=kept_from
         and view.task.get("assignee") == str(uid)
-        and bool(await reassign.groups_of(ctx, view.task["id"])),
+        and await reassign.goes_back_to(ctx, view.task["id"], lambda: reassign.kept_from(ctx, view))
+        is not None,
         form=FormOut(**(uniques.marked(form, view.unique) if editable else form)),
         show=show,
         show_labels=tasks.field_labels(view.release.workflow, fields),
@@ -689,6 +694,9 @@ async def submit_task(
 class ReassignIn(_Model):
     user_id: UUID | None = None
     """Who takes the step: someone who could do it. Leave out with `to_group`."""
+    user_ids: list[UUID] | None = Field(default=None, max_length=20)
+    """Instead of `user_id`: several people who could do it, only they may take it, and the first
+    to take it has it (issue 712). One alone is as `user_id`."""
     to_group: bool | None = None
     """Send the step back to its group (not for a step assigned from a person field)."""
     reason: str | None = None
@@ -699,6 +707,12 @@ class ReassignIn(_Model):
     later_steps: bool | None = None
     """Also change the person field the steps are assigned from, so the later steps it assigns go
     to them too. Off, the field stays as it is."""
+
+    @model_validator(mode="after")
+    def _one_way(self) -> "ReassignIn":
+        if self.user_ids and (self.user_id or self.to_group):
+            raise ValueError("Give the step to `user_ids`, to `user_id` or `to_group`: only one")
+        return self
 
 
 class NotMovedOut(_Model):
@@ -711,8 +725,10 @@ class NotMovedOut(_Model):
 class ReassignOut(_Model):
     task_id: str
     assignee: UUID | None
-    """Null: it went back to its group."""
+    """Null: it went back to its group, or to several people (`offered_to`)."""
     assignee_name: str | None
+    offered_to: list[str] = []
+    """The names of the several people who may take it now."""
     moved: list[str]
     """Every step that moved, this one first."""
     not_moved: list[NotMovedOut]
@@ -728,6 +744,12 @@ class CandidatesOut(PeopleOut):
     """The flow's policy asks for a reason."""
     has_group: bool = False
     """True: the step can go back to its group."""
+    away: dict[UUID, date] = {}
+    """Whoever of `people` is away today, and their last day."""
+    offered_to: list[str] = []
+    """The names of the several people it was given to, while nobody has taken it."""
+    holding: bool = False
+    """True: I may give it away only because I hold it, so no other step moves with it."""
 
 
 @routes.get("/tasks/{task_id}/assignee/candidates")
@@ -746,12 +768,16 @@ async def reassign_candidates(task_id: str, ctx: ClientCtx, uid: UserId) -> Cand
         reason_required=found.reason_required,
         has_group=found.has_group,
         waits_for=found.pickable.waits_for,
+        away={UUID(k): v for k, v in found.away.items()},
+        offered_to=found.offered_to,
+        holding=found.holding,
     )
 
 
 @routes.post("/tasks/{task_id}/assignee")
 async def reassign_task(task_id: str, body: ReassignIn, ctx: ClientCtx, uid: UserId) -> ReassignOut:
-    """Hand an open step to someone else, or back to its group (`to_group`): it leaves the
+    """Hand an open step to someone else, to several people of whom the first to take it has it
+    (`user_ids`), or back to its group (`to_group`): it leaves the
     current person's inbox and the case's activity records who did it and why. Only this step
     moves, and the steps in `task_ids`; `later_steps` also changes the person field it comes from.
     Someone who couldn't do it is 422; access as for the candidates. Each step is checked on its
@@ -767,11 +793,13 @@ async def reassign_task(task_id: str, body: ReassignIn, ctx: ClientCtx, uid: Use
         reason=body.reason,
         others=body.task_ids or [],
         later_steps=bool(body.later_steps),
+        several=body.user_ids or [],
     )
     return ReassignOut(
         task_id=done.task_id,
         assignee=UUID(done.assignee) if done.assignee else None,
         assignee_name=done.assignee_name,
+        offered_to=done.offered_to,
         moved=done.moved,
         not_moved=[NotMovedOut(**n.__dict__) for n in done.not_moved],
     )
@@ -843,6 +871,8 @@ class TeamTaskOut(TaskItem):
     """How long the step has been open."""
     can_take: bool = False
     """Nobody holds it and the flow's policy lets me take it (issue 501)."""
+    offered_to: list[str] = []
+    """Nobody holds it: the names of the several people it was given to (issue 712)."""
 
 
 @routes.get("/team/tasks")
@@ -852,6 +882,11 @@ async def team_tasks(ctx: ClientCtx, uid: UserId) -> list[TeamTaskOut]:
     found = await delegation.team_tasks(ctx, uid)
     items = await business_codes.on_tasks(ctx, uid, [t.item for t in found])
     return [
-        TeamTaskOut(**item.__dict__, age_hours=t.age_hours, can_take=t.can_take)
+        TeamTaskOut(
+            **item.__dict__,
+            age_hours=t.age_hours,
+            can_take=t.can_take,
+            offered_to=list(t.offered_to),
+        )
         for t, item in zip(found, items, strict=True)
     ]
