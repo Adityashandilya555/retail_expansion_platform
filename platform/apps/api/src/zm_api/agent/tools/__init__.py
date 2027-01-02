@@ -5120,9 +5120,10 @@ def add_department_page(doc: Doc, a: DepartmentRef) -> Patch:
                 "hero": [{"block": "kpi_strip", "props": {"flow": flow, "tiles": tiles}}],
                 "main": [
                     {"block": "task_inbox", "props": {"scope": "team"}},
-                    {"block": "case_table", "props": {"flow": flow, "stages": stages}},
                 ],
                 "aside": [{"block": "stage_pipeline", "props": {"flow": flow}}],
+                # across the page: beside the aside its columns are squeezed (issue 731)
+                "below": [{"block": "case_table", "props": {"flow": flow, "stages": stages}}],
             },
         }
         patch.append({"op": "add", "path": "/apps/pages/-", "value": page})

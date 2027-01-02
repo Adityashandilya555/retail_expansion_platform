@@ -16036,6 +16036,18 @@
             ],
             "title": "Ended At"
           },
+          "ended_case": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "True: the case was closed or rejected by this stage (issue 731). No stage has it when a\nperson closed or withdrew the case: it stopped in each `closed` stage that had started.",
+            "title": "Ended Case"
+          },
           "key": {
             "title": "Key",
             "type": "string"

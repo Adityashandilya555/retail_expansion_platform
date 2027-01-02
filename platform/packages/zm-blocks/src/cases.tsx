@@ -93,20 +93,42 @@ type Placed = { stages: StageOut[]; status: CaseRow["status"] };
 const lastRejected = (stages: StageOut[]): StageOut | undefined =>
   stages.filter((s) => s.state === "rejected").sort((a, b) => Date.parse(a.ended_at ?? "0") - Date.parse(b.ended_at ?? "0")).at(-1);
 
-/** The stage a case is in: its open one, else the one that rejected the case (issue 552: the stages beside it closed
- * with it), else the last one that ran (a skipped stage never ran). Of several open ones the first, or the first of
- * `of`: a list of one department's stages names its own (issue 716). */
-export const currentStage = ({ stages, status }: Placed, of?: readonly string[]): StageOut | undefined =>
-  stages.find((s) => s.state === "open" && of?.includes(s.key)) ??
-  stages.find((s) => s.state === "open") ??
-  (status === "rejected" ? lastRejected(stages) : undefined) ?? stages.findLast((s) => s.state !== "queued" && s.state !== "skipped");
+/** Where a case closed or withdrawn stopped (issue 731): the stage that closed it; when a person did, those running then;
+ * when none was, the last one that began. The stages it never reached are `closed` too, and never started. */
+function stoppedIn(stages: StageOut[]): StageOut[] {
+  const cause = stages.filter((s) => s.ended_case);
+  if (cause.length > 0) return cause;
+  const begun = stages.filter((s) => s.started_at && s.state !== "skipped");
+  const cut = begun.filter((s) => s.state === "closed");
+  return cut.length > 0 ? cut : begun.sort((a, b) => Date.parse(a.started_at ?? "0") - Date.parse(b.started_at ?? "0")).slice(-1);
+}
+/** `closing`: ended, with its clean-up still to do. */
+const endedEarly = (status: Placed["status"]) => ["closed", "closing", "withdrawn"].includes(status);
 
-/** The stages the case is in: every open one (parallel lanes too), else its current stage (where
- * it last ran). case_table's stage counts and stage filter read these, so a case open in two lanes
+/** "At Legal", of a case that ended before its end "Stopped at Legal". */
+export const placeText = (flow: NonNullable<FlowOf>, status: CaseRow["status"], at: StageOut | undefined) =>
+  !at ? "Not started" : `${endedEarly(status) || status === "rejected" ? "Stopped at" : "At"} ${shortName(flow, at.key)}`;
+
+/** The stage a case is in: its open one, else the one that rejected the case (issue 552: the stages beside it closed
+ * with it), else, of a case closed or withdrawn, where it stopped (`stoppedIn`), else the last one that ran (a skipped
+ * stage never ran). Of several the first, or the first of `of`: a list of one department's stages names its own (issue 716). */
+export const currentStage = ({ stages, status }: Placed, of?: readonly string[]): StageOut | undefined => {
+  const stopped = endedEarly(status) ? stoppedIn(stages) : [];
+  return (
+    stages.find((s) => s.state === "open" && of?.includes(s.key)) ??
+    stages.find((s) => s.state === "open") ??
+    (status === "rejected" ? lastRejected(stages) : (stopped.find((s) => of?.includes(s.key)) ?? stopped[0])) ?? stages.findLast((s) => s.state !== "queued" && s.state !== "skipped")
+  );
+};
+
+/** The stages the case is in: every open one (parallel lanes too), else those it stopped in, else its current stage
+ * (where it last ran). case_table's stage counts and stage filter read these, so a case open in two lanes
  * counts under both. */
 export function stagesOf(c: Placed): string[] {
   const open = c.stages.filter((s) => s.state === "open").map((s) => s.key);
-  return open.length > 0 ? open : [currentStage(c)?.key ?? ""];
+  if (open.length > 0) return open;
+  const stopped = endedEarly(c.status) ? stoppedIn(c.stages).map((s) => s.key) : [];
+  return stopped.length > 0 ? stopped : [currentStage(c)?.key ?? ""];
 }
 
 /** What a `filters` dropdown (v4, issue 256) matches a case's field by: a lookup's pick by its id,

@@ -1038,8 +1038,11 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
     ),
     (
         "remove_block",
-        {"page": "management", "region": "main", "index": 1},
-        lambda d: page(d, "management")["regions"]["main"],
+        {"page": "management", "region": "below", "index": 0},
+        lambda d: (
+            page(d, "management")["regions"]["main"]
+            + page(d, "management")["regions"].get("below", [])
+        ),
         [{"block": "task_inbox", "props": {"scope": "team"}}],
     ),
     (
@@ -1289,8 +1292,8 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
 GOES_IN = {
     "case_header": {"case": ["header"]},
     "case_activity": {"case": ["activity"]},
-    "kpi_strip": {"standard": ["hero", "main"]},
-    "activity_feed": {"standard": ["main", "aside"]},
+    "kpi_strip": {"standard": ["hero", "main", "below"]},
+    "activity_feed": {"standard": ["main", "aside", "below"]},
 }
 
 # (tool, arguments, where to look in the result, what is there)
@@ -1413,7 +1416,7 @@ READS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         "get_block_manifest",
         {"block": "task_inbox"},
         lambda r: (r["data"]["goes_in"], r["data"]["props"]["properties"]["scope"]["enum"]),
-        ({"standard": ["main", "aside"]}, ["mine", "team"]),
+        ({"standard": ["main", "aside", "below"]}, ["mine", "team"]),
     ),
     (
         "list_brand_assets",  # S3-39: what a block's `image` can name; nothing uploaded yet
@@ -1427,7 +1430,7 @@ READS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         lambda r: {la["name"]: [g["key"] for g in la["regions"]] for la in r["data"]},
         {
             "case": ["header", "overview", "tasks", "activity", "documents"],
-            "standard": ["hero", "main", "aside"],
+            "standard": ["hero", "main", "aside", "below"],
         },
     ),
 ]
@@ -6852,9 +6855,11 @@ def test_add_department_page_twice_adds_one_page_and_one_menu_item(held: SimpleN
             ],
             "main": [
                 {"block": "task_inbox", "props": {"scope": "team"}},
-                {"block": "case_table", "props": {"flow": "store_launch", "stages": ["legal"]}},
             ],
             "aside": [{"block": "stage_pipeline", "props": {"flow": "store_launch"}}],
+            "below": [  # across the page (issue 731)
+                {"block": "case_table", "props": {"flow": "store_launch", "stages": ["legal"]}},
+            ],
         },
     }
     assert [n for n in apps["nav"] if n["page"] == "legal"] == [

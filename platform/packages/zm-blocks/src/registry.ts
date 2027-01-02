@@ -23,6 +23,7 @@ import caseTableManifestV3 from "../blocks/case_table/manifest.v3.json";
 import caseTableManifestV4 from "../blocks/case_table/manifest.v4.json";
 import caseTableManifestV5 from "../blocks/case_table/manifest.v5.json";
 import caseTableManifestV6 from "../blocks/case_table/manifest.v6.json";
+import caseTableManifestV7 from "../blocks/case_table/manifest.v7.json";
 import { CaseTasks } from "../blocks/case_tasks/Block";
 import caseTasksManifest from "../blocks/case_tasks/manifest.json";
 import caseTasksManifestV2 from "../blocks/case_tasks/manifest.v2.json";
@@ -80,9 +81,12 @@ export type LayoutManifest = {
   description: string;
   /** Page properties the layout needs, e.g. `flow` for `case`. */
   requires?: string[];
-  /** A region takes the blocks whose manifest lists it (catalogue.json shows them as `allowed_blocks`). */
-  regions: { key: string; description: string; max?: number }[];
+  /** A region takes the blocks whose manifest lists it, or the region it `takes` the blocks of (catalogue.json shows
+   * them as `allowed_blocks`). */
+  regions: { key: string; description: string; max?: number; takes?: string }[];
 };
+/** Whether a block may go in a region. */
+export const fits = (block: BlockManifest, region: LayoutManifest["regions"][number]) => block.regions.includes(region.takes ?? region.key);
 /** Only non-empty regions are passed. */
 /** `regions`: each non-empty region drawn; `placed`: the names of the blocks in each, in order (the case layout opens
  * the tab holding `case_comments` when a link names a comment); `tabs`: the page's own order and names of its tabs. */
@@ -94,7 +98,7 @@ export const blocks: BlockRegistry = {
   // v2 adds `view: panel` (S3-40)
   task_inbox: { 1: { manifest: taskInboxManifest, Block: TaskInbox }, 2: { manifest: taskInboxManifestV2, Block: TaskInbox }, 3: { manifest: taskInboxManifestV3, Block: TaskInbox } },
   // v2 adds `tabs` (S3-36), v3 `view: cards` and `subtitle_fields` (S3-40), v4 `filters` (issue 256), v5
-  // `status_of` (issue 465), v6 the `case_priority` column (issue 558); older versions stay for releases placed on
+  // `status_of` (issue 465), v6 the `case_priority` column (issue 558), v7 `views` (issue 731); older versions stay for releases placed on
   // them (D14), drawn by the same block
   case_table: {
     1: { manifest: caseTableManifest, Block: CaseTable },
@@ -103,6 +107,7 @@ export const blocks: BlockRegistry = {
     4: { manifest: caseTableManifestV4, Block: CaseTable },
     5: { manifest: caseTableManifestV5, Block: CaseTable },
     6: { manifest: caseTableManifestV6, Block: CaseTable },
+    7: { manifest: caseTableManifestV7, Block: CaseTable },
   },
   case_header: { 1: { manifest: caseHeaderManifest, Block: CaseHeader } },
   case_fields: { 1: { manifest: caseFieldsManifest, Block: CaseFields } },

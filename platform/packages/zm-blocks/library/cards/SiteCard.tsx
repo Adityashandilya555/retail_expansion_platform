@@ -5,7 +5,7 @@ import { StageTracker } from "@zm/ui";
 import { KitButton, Lit } from "@zm/ui/kit";
 import { useState, type CSSProperties } from "react";
 import { Link } from "react-router";
-import { CaseStatus, currentStage, fieldOf, isHidden, PriorityMark, shortName, startFieldText, trackerStages, type CaseRow, type FlowOf } from "../../src/cases";
+import { CaseStatus, currentStage, fieldOf, isHidden, placeText, PriorityMark, startFieldText, trackerStages, type CaseRow, type FlowOf } from "../../src/cases";
 import { CityPhoto, cityOf } from "../photos/photos";
 import type { SiteCardSettings } from "../settings";
 import { mainAction, TaskButton, type Task } from "./tasks";
@@ -50,7 +50,7 @@ export function SiteCard({ row: c, flow, settings, photo, task }: { row: CaseRow
         {stages && (
           <div>
             <p className="zl-between">
-              <span>{at ? `At ${shortName(flow, at.key)}` : "Not started"}</span>
+              <span>{placeText(flow, c.status, at)}</span>
               {n > 0 && <span className="zl-quiet">{`${n} of ${flow.stages.length}`}</span>}
             </p>
             <StageTracker compact stages={trackerStages(c.stages, flow)} label={`${c.code} stages`} />
