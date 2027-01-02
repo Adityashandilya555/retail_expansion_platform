@@ -41,13 +41,13 @@ from zm_api import (
     escalate,
     handovers,
     holders,
+    hooks,
     migration,
     missing_approvals,
     missing_details,
     notifications,
     org_moves,
     overwrite_reviews,
-    pauses,
     reassign,
     releases,
     tasks,
@@ -205,12 +205,12 @@ async def _as_items(conn: AsyncConnection, found: list[Found]) -> list[tasks.Tas
     cases = await tasks._cases_by_code(conn, {f.row.code for f in found})
     workflows = {f.release.version: f.release.workflow for f in found}
     levels = await case_priority.levels(conn, cases.values(), workflows)
-    held = await pauses.holds(conn, [c.id for c in cases.values()])
+    held = await hooks.held(conn, [c.id for c in cases.values()])
     return [
         _item(
             f,
             case_priority.for_step(levels.get(f.row.case_id), 50, sets_own=False),
-            f.row.code in held,
+            f.row.case_id in held,
         )
         for f in found
     ]
@@ -842,9 +842,12 @@ async def _stands_at(
 
 
 async def _out(
-    conn: AsyncConnection, found: list[Found], hidden: Mapping[int, set[str]]
+    conn: AsyncConnection,
+    found: list[Found],
+    hidden: Mapping[int, set[str]],
+    answers: bool = True,
 ) -> list[MissingApprovalOut]:
-    """`hidden`: by release, the fields the reader may not see."""
+    """`hidden`: by release, the fields the reader may not see. `answers`: with those given."""
     subs = {r["submission"] for f in found for r in f.row.runs if r["submission"]}
     sent = {
         str(r.id): r
@@ -870,7 +873,7 @@ async def _out(
             kept = {
                 k: values[k]
                 for k in shows
-                if k in values and k not in hidden.get(f.release.version, ())
+                if answers and k in values and k not in hidden.get(f.release.version, ())
             }
             shown[f.row.id, run["item"]] = kept
             ids |= tasks.person_ids(defs, kept)
@@ -905,7 +908,7 @@ async def _out(
                 why=r.why,
                 release_version=r.release_version,
                 status=r.status,
-                asked=_asked_words(f, names),
+                asked=_asked_words(f, names, hidden.get(f.release.version, ())),
                 chosen=r.chosen,
                 waits_before=[b.name for b in _waits_before(f)],
                 since=r.opened_at,
@@ -1103,7 +1106,7 @@ async def _is_admin(conn: AsyncConnection, user_id: UUID) -> bool:
 
 
 async def attention(
-    ctx: ClientContext, now: datetime | None = None
+    ctx: ClientContext, now: datetime | None = None, reader: UUID | None = None
 ) -> list[MissingApprovalAttention]:
     """What a client admin has to do something about: whom to ask, what was refused, what nobody
     may decide, and what waits for more than five working days. The oldest first."""
@@ -1121,8 +1124,8 @@ async def attention(
         }
         cases = await tasks._cases_by_code(conn, {f.row.code for f in found})
         # whose answers they are is for the request's own page: none are listed
-        every = {f.release.version: set(f.release.workflow.get("fields", {})) for f in found}
-        said = await _out(conn, found, every)
+        unseen = await _unseen(conn, found, await tasks.person(conn, reader)) if reader else {}
+        said = await _out(conn, found, unseen, answers=False)
         runs = await _stands_at(conn, set(cases), "call")
     past = await missing_approvals.pasts(ctx, {f.row.case_id for f in found})
     workflow = live.workflow if live is not None else found[0].release.workflow
@@ -1411,7 +1414,7 @@ async def get_missing_approval(request: UUID, ctx: ClientCtx, uid: UserId) -> Mi
 @routes.get("/admin/attention/missing-approvals", dependencies=[Depends(client_admin)])
 async def get_attention(ctx: ClientCtx, uid: UserId) -> list[MissingApprovalAttention]:
     """Missing approvals a client admin has to do something about."""
-    found = await attention(ctx)
+    found = await attention(ctx, reader=uid)
     pairs = {(a.request.case_code, a.request.flow) for a in found}
     codes = await business_codes.seen_by(ctx, uid, pairs)
     return [

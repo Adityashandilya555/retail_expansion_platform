@@ -39,6 +39,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from zm_api import (
     cases,
     endings,
+    holders,
     hooks,
     notifications,
     pauses,
@@ -1030,6 +1031,8 @@ class Open:
     may_ask: bool = False
     rungs: list[int] = field(default_factory=list)
     """Those the person is on."""
+    unnamed: bool = False
+    """A field hidden from the person may say who holds the step, and they don't look after it."""
 
     @property
     def left(self) -> int | None:
@@ -1077,15 +1080,11 @@ async def look(ctx: ClientContext, user_id: UUID, task_id: str) -> Open:
     offered |= {x.get("userId") for x in links} & {str(user_id)}
     flow = tasks._flow(workflow, case.flow)
     known = await reassign.facts(ctx, user_id, workflow, flow, case.id)
-    out.may_ask = (
-        user_id in step.holders
-        or bool(offered)
-        or bool(out.rungs)
-        or me.admin
-        or reassign.may_reassign(
-            workflow, flow, step.key, me.levels, me.roles, steps.holder_levels, known
-        )
+    leads = bool(out.rungs) or reassign.may_reassign(
+        workflow, flow, step.key, me.levels, me.roles, steps.holder_levels, known
     )
+    out.may_ask = user_id in step.holders or bool(offered) or me.admin or leads
+    out.unnamed = not leads and holders.is_secret(workflow, flow or {}, step.key, hidden)
     return out
 
 

@@ -18,7 +18,7 @@ activity (S2-29, which carries no values); field values hide what the user's lev
 import asyncio
 import logging
 from collections import Counter
-from collections.abc import Collection, Container, Iterable, Mapping
+from collections.abc import Collection, Container, Iterable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -1627,12 +1627,8 @@ def settled_events(moves: Iterable[Any]) -> list[Event]:
     ]
 
 
-async def more_time_events(
-    conn: AsyncConnection, case_id: UUID, workflow: Mapping[str, Any], hidden: Collection[str]
-) -> list[Event]:
-    """Issue 720: who asked for more time for which step, and what came of it; no item of a field
-    the viewer may not see (`hidden`)."""
-    rows = await conn.execute(
+async def _more_time(conn: AsyncConnection, case_id: UUID) -> Sequence[Any]:
+    found = await conn.execute(
         text(
             "select x.*, a.name as asker, d.name as decider from app.deadline_extensions x"
             " left join app.users a on a.id = x.asked_by"
@@ -1640,16 +1636,34 @@ async def more_time_events(
         ),
         {"c": case_id},
     )
+    return found.all()
+
+
+def more_time_events(
+    rows: Iterable[Any],
+    workflow: Mapping[str, Any],
+    flow: Mapping[str, Any],
+    hidden: Collection[str],
+    known: Collection[str] = (),
+) -> list[Event]:
+    """Issue 720: who asked for more time for which step, and what came of it; no item of a field
+    the viewer may not see (`hidden`). Whoever asked may hold the step: unnamed as in
+    `question_events`."""
     out: list[Event] = []
     for x in rows:
+        secret = (
+            bool(hidden)
+            and x.task_key not in known
+            and holders.is_secret(workflow, flow, x.task_key, hidden)
+        )
         shown = x.item and tasks.for_each_field(workflow, x.task_key) not in hidden
         every = Event(
             "more_time",
             x.asked_at,
             task=x.task_ids[0],
             task_name=f"{x.step_name} ({x.item})" if shown else x.step_name,
-            by=x.asked_by,
-            by_name=x.asker,
+            by=None if secret else x.asked_by,
+            by_name=None if secret else x.asker,
             action="asked",
             reason=x.reason,
             old=x.old_due.isoformat(),
@@ -1661,8 +1675,9 @@ async def more_time_events(
             out.append(every)
         if x.decided_at is not None:
             action = "refused" if x.state == "refused" else "given"
-            by = {"at": x.decided_at, "by": x.decided_by, "by_name": x.decider, "action": action}
-            out.append(replace(given, **by, reason=x.reason if direct else x.answer))
+            said = {"at": x.decided_at, "action": action, "reason": x.answer}
+            by = {"reason": x.reason} if direct else {"by": x.decided_by, "by_name": x.decider}
+            out.append(replace(given, **said | by))
         if x.state == "too_late" and x.closed_at is not None:
             ended = {"at": x.closed_at, "by": None, "by_name": None, "reason": None}
             out.append(replace(given, **ended, action="too_late"))
@@ -2346,8 +2361,7 @@ async def get_case(
             )
         ).one()
         still = (await pauses.of_cases(conn, [case.id])).get(case.id, [])
-        unseen_now = tasks.hidden_fields(release.workflow, me.levels) | newly
-        longer = await more_time_events(conn, case.id, release.workflow, unseen_now)
+        longer = await _more_time(conn, case.id)
         targets = await Targets.read(conn, active.workflow if active is not None else {})
         latest = await uniques._current(conn, case.id)
         rated = {case.release_version: release.workflow}
@@ -2645,6 +2659,7 @@ async def get_case(
     for key_, *people in [
         *((m.task_def_key, m.from_user, m.to_user) for m in moves),
         *((q.task_def_key, q.owner) for q in asked),
+        *((x.task_key, x.asked_by) for x in longer),
         *((e.task_key, e.to_user) for e in automatic),
     ]:
         had.setdefault(key_, set()).update(str(p) for p in people if p)
@@ -2774,7 +2789,7 @@ async def get_case(
             + raised
             + trigger_rejection(workflow, case.flow, variables, activities)
             + await step_rejection(ctx, workflow, flow_def, variables, activities)
-            + longer
+            + more_time_events(longer, workflow, flow_def, blind, told)
             + [hand_over_event(workflow, flow_def, m, hidden, told) for m in moves]
             + [
                 Event(

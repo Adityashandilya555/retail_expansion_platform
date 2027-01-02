@@ -600,6 +600,45 @@ def test_given_as_someone_reassigns_it_both_stand() -> None:
     run(flow(), check)
 
 
+def test_who_asked_isnt_told_when_a_hidden_field_says_who_holds_the_step() -> None:
+    """The step's own dialog; the activity: `test_taken_unit`."""
+    raw = flow(plain={"due": "P2D"}, extend=LIMITS)
+    raw["fields"]["payer"] = {"type": "user", "label": "Payer", "required": True}
+    raw["forms"]["start"]["sections"].append(
+        {
+            "key": "who",
+            "title": "Who",
+            "rows": [[{"field": "payer"}]],
+            "hidden_below_level": {"department": "bd", "level": 2},
+        }
+    )
+    (plain,) = [
+        s for (s,) in raw["flows"][0]["stages"][0]["tasks"][0]["lanes"] if s["id"] == "plain"
+    ]
+    plain["performer"] = {"from_field": "payer"}
+
+    async def check(w: World, p: People) -> None:
+        t = await task(w, "plain")
+        await w.op.set_assignee(t["id"], str(p.omar))
+        (bina,) = w.vault.execute(
+            "insert into app.users (email, name, status) values (%s, 'Bina', 'active')"
+            " returning id",
+            [f"bina-{uuid.uuid4().hex[:8]}@example.test"],
+        ).fetchone()
+        p.ids["bina"] = bina
+        w.vault.execute(
+            "insert into app.memberships (user_id, department, level) values (%s, 'bd', 1)", [bina]
+        )
+        await more_time.give(w.ctx, p.omar, t["id"], Ask(False, days=9), WHY)
+        for who, name in ((bina, None), (p.omar, "Omar"), (p.meena, "Omar"), (p.ravi, "Omar")):
+            request = (await routes.get_more_time(w.ctx, who, t["id"])).request
+            assert request and request.by_name == name, who
+
+    for level in raw["org"]["departments"][0]["levels"]:
+        level["scope"] = "department"
+    run(raw, check, payer=str(uuid.uuid4()))
+
+
 def test_what_each_person_is_shown() -> None:
     """The dialog's reads, the history and Needs attention; nothing of a site one may not see."""
     sla = {"due": "P1D", "on_breach": {"after": "PT1H", "from": "due", "do": "close_case"}}
@@ -639,7 +678,8 @@ def test_what_each_person_is_shown() -> None:
         assert ("ending", "plain") in await attention(p.omar, line.due + DAY)
         assert ("not_taken", "worked") in await attention(p.meena, datetime.now(UTC) + 9 * DAY)
         async with w.ctx.db.connect() as conn:
-            events = await cases.more_time_events(conn, w.case.id, flow(), ())
+            rows = await cases._more_time(conn, w.case.id)
+        events = cases.more_time_events(rows, flow(), flow()["flows"][0], ())
         assert [(e.action, e.by_name) for e in events] == [("asked", "Omar"), ("given", "Meena")]
         dates = [datetime.fromisoformat(e.new) for e in events]
         assert dates == [ends(today() + 3 * DAY, w), line.due]  # what was asked for, and given
