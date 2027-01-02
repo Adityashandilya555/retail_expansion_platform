@@ -2944,6 +2944,47 @@ export interface paths {
         patch: operations["set_assistant_right_owner_assistants__grant_id__patch"];
         trace?: never;
     };
+    "/owner/auth/forgot": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Forgot Owner Password
+         * @description Mails a link to the address if an active owner has it. The answer never says whether one
+         *     does, and the looking up comes after it.
+         */
+        post: operations["forgot_owner_password_owner_auth_forgot_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/auth/link": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Take Link
+         * @description Sets a password by an invite or a password link, once, and signs in.
+         */
+        post: operations["take_link_owner_auth_link_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/owner/auth/login": {
         parameters: {
             query?: never;
@@ -4879,6 +4920,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/owner/me/password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Change Own Password
+         * @description A new password for the one they have. Every other browser is signed out.
+         */
+        post: operations["change_own_password_owner_me_password_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/owner/oauth/authorize": {
         parameters: {
             query?: never;
@@ -4956,6 +5017,113 @@ export interface paths {
          * @description Take a brand or a technology off the page.
          */
         delete: operations["remove_signup_logo_owner_signup_page__kind___logo_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/team": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Team
+         * @description Every owner account, switched off ones too.
+         */
+        get: operations["list_team_owner_team_get"];
+        put?: never;
+        /**
+         * Invite Owner
+         * @description A colleague's account, which opens once they set a password by the link. 409 for an address
+         *     that has one.
+         */
+        post: operations["invite_owner_owner_team_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/team/{owner_id}/link": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Owner Link
+         * @description A new link for a colleague: to join, or to set a new password when they can't get their
+         *     mail. Their password stays until the link is used, and then they are told who made it.
+         */
+        post: operations["owner_link_owner_team__owner_id__link_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/team/{owner_id}/off": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Switch Off
+         * @description Ends everything of the account at once; what it did keeps its name. 409 for the last active
+         *     one. An invite not taken is off as well: its link stops working.
+         */
+        post: operations["switch_off_owner_team__owner_id__off_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/team/{owner_id}/on": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Switch On
+         * @description The account again, with the password it had; one that never had any is invited again.
+         */
+        post: operations["switch_on_owner_team__owner_id__on_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/team/{owner_id}/sign-out": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Sign Out Everywhere
+         * @description Every browser the account is signed in with; its assistants stay, each on its own page.
+         */
+        post: operations["sign_out_everywhere_owner_team__owner_id__sign_out_post"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -8009,6 +8177,11 @@ export interface components {
              */
             at: string | null;
         };
+        /** ForgotOwnerIn */
+        ForgotOwnerIn: {
+            /** Email */
+            email: string;
+        };
         /** FormOut */
         FormOut: {
             /** Layout */
@@ -8900,6 +9073,16 @@ export interface components {
             /** Limits */
             limits: components["schemas"]["LimitOut"][];
         };
+        /** LinkOut */
+        LinkOut: {
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+            /** Url */
+            url: string;
+        };
         /** LinkedCase */
         LinkedCase: {
             /**
@@ -9788,6 +9971,13 @@ export interface components {
              */
             type: "text" | "textarea" | "number" | "currency" | "percent" | "date" | "date_range" | "select" | "multi_select" | "yes_no" | "rating" | "user" | "address" | "checklist" | "line_items" | "computed" | "document" | "info" | "lookup";
         };
+        /** NewOwnerIn */
+        NewOwnerIn: {
+            /** Email */
+            email: string;
+            /** Name */
+            name: string;
+        };
         /** NewOwnerToken */
         NewOwnerToken: {
             /**
@@ -10165,6 +10355,20 @@ export interface components {
             then_name: string;
             /** Times */
             times: number;
+        };
+        /** OwnPasswordIn */
+        OwnPasswordIn: {
+            /** Current */
+            current: string;
+            /** Password */
+            password: string;
+        };
+        /** OwnerLinkIn */
+        OwnerLinkIn: {
+            /** Password */
+            password: string;
+            /** Token */
+            token: string;
         };
         /** OwnerLoginIn */
         OwnerLoginIn: {
@@ -12501,6 +12705,40 @@ export interface components {
              * @description Key of the stage the task belongs to.
              */
             stage: string | null;
+        };
+        /** TeamOut */
+        TeamOut: {
+            /**
+             * Assistants
+             * @description Live tokens and signed-in assistants.
+             */
+            assistants: number;
+            /** Email */
+            email: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Last Sign In At
+             * @description Null: not since this is kept (January 2027), or never.
+             */
+            last_sign_in_at: string | null;
+            /** Name */
+            name: string;
+            /**
+             * Sessions
+             * @description Browsers that are signed in.
+             */
+            sessions: number;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "active" | "invited" | "suspended";
+            /** You */
+            you: boolean;
         };
         /** TeamTaskOut */
         TeamTaskOut: {
@@ -18415,6 +18653,72 @@ export interface operations {
             };
         };
     };
+    forgot_owner_password_owner_auth_forgot_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ForgotOwnerIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    take_link_owner_auth_link_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OwnerLinkIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TokenOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     owner_login_owner_auth_login_post: {
         parameters: {
             query?: never;
@@ -21757,6 +22061,39 @@ export interface operations {
             };
         };
     };
+    change_own_password_owner_me_password_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OwnPasswordIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TokenOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     decide_owner_oauth_authorize_post: {
         parameters: {
             query?: never;
@@ -21888,6 +22225,186 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["SignupPageOut"];
                 };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    list_team_owner_team_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TeamOut"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    invite_owner_owner_team_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewOwnerIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LinkOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    owner_link_owner_team__owner_id__link_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                owner_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LinkOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    switch_off_owner_team__owner_id__off_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                owner_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    switch_on_owner_team__owner_id__on_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                owner_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    sign_out_everywhere_owner_team__owner_id__sign_out_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                owner_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Problem details (RFC 9457) */
             default: {

@@ -49,6 +49,7 @@ from zm_api import (
     org_moves,
     outbox,
     overwritten,
+    owner_team,
     owner_tokens,
     people,
     preview,
@@ -86,6 +87,8 @@ def create_app(resolver: Resolver | None = None) -> FastAPI:
     # sign-ins and accepted invites (issue 673), per address; sign-ins per account
     app.state.sign_in_address_limit = auth.RateLimit(*auth.SIGN_IN_ADDRESS)
     app.state.sign_in_limit = auth.RateLimit(*auth.SIGN_IN_ACCOUNT)
+    app.state.forgot_limit = auth.RateLimit(3, 3600.0)  # password mails per owner (issue 727)
+    app.state.limit_told = auth.RateLimit(1, auth.SIGN_IN_ACCOUNT[1])  # "sign-ins used up" mails
     app.state.session_limit = auth.RateLimit(*auth.SESSIONS)  # refresh and sign-out, per address
     app.state.hook_ip_limit = auth.RateLimit(*hooks.RATE_IP)  # before the client is looked up
     # POST /app/admin/change-requests/draft: 20 Claude calls an hour per client admin
@@ -156,6 +159,8 @@ def create_app(resolver: Resolver | None = None) -> FastAPI:
         rehearsal.routes,
         outbox.owner_routes,
         owner_tokens.routes,
+        owner_team.routes,
+        owner_team.public,
         mcp_oauth.public,
         mcp_oauth.routes,
         change_requests.routes,

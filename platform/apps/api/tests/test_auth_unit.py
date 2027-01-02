@@ -281,15 +281,28 @@ def test_the_system_user_cannot_sign_in(signs: SignIn) -> None:
 
 
 @pytest.mark.parametrize("kind", ["client", "owner"])
-def test_an_accounts_attempts_are_limited_on_both_sign_ins(signs: SignIn, kind: str) -> None:
+def test_an_accounts_attempts_are_limited_on_both_sign_ins(
+    signs: SignIn, kind: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Issue 673: from any address, right or wrong, before anything is looked up or hashed."""
     tries = [signs.send(kind, ip=f"10.0.1.{n}", password="no").status_code for n in range(10)]
     assert tries == [401] * 10
     signs.asked.clear()
     signs.now = 300.0
+    from zm_api import owner_team
+
+    told: list[str] = []
+
+    async def tell(_engine: object, email: str) -> None:
+        told.append(email)
+
+    monkeypatch.setattr(owner_team, "tell_limit", tell)
     refused = signs.send(kind, ip="10.0.2.1", email=" A@zm.demo")  # the same account
     assert (refused.status_code, refused.headers["retry-after"]) == (429, "600")
     assert signs.asked == []
+    # issue 727: the owner is told of it once, after the answer
+    signs.send(kind, ip="10.0.2.1", email=" A@zm.demo")
+    assert told == ([" A@zm.demo"] if kind == "owner" else [])
     # another account, and the same email on the other sign-in, have their own
     assert signs.send(kind, ip="10.0.2.1", email="b@zm.demo").status_code == 401
     assert signs.send("owner" if kind == "client" else "client").status_code == 200
