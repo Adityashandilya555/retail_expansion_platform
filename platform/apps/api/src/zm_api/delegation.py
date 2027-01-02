@@ -449,7 +449,7 @@ async def submit_as_delegate(
         "update app.task_delegations set values = :v, answer_key = :key where id = :id"
     ).bindparams(bindparam("v", type_=JSONB))
     # `resolve` gives the step to its owner whoever has it by then, so not once it was handed on
-    async with reassign.moving(ctx, waiting.case_id) as held:
+    async with reassign.moving(ctx, waiting.case_id, in_line=reassign.SUBMIT_IN_LINE) as held:
         db = handovers.on(ctx, held).db
         async with db.connect() as conn:  # sent twice at once: the other had the lock first
             if await _answered(conn, task_id, user_id, key):
@@ -496,7 +496,7 @@ async def _took_back(ctx: ClientContext, asked: Pending, task_id: str, key: str 
     `key`, though its reply was lost: then the rest is done here."""
     if key is None:
         return False
-    async with reassign.moving(ctx, asked.case_id) as held:
+    async with reassign.moving(ctx, asked.case_id, in_line=reassign.SUBMIT_IN_LINE) as held:
         db = handovers.on(ctx, held).db
         async with db.connect() as conn:
             now = await pending(conn, task_id)

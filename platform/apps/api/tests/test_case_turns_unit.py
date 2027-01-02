@@ -2,6 +2,7 @@
 process, so that a slow engine leaves connections of its vault to everyone else."""
 
 import asyncio
+import inspect
 import re
 import uuid
 from contextlib import asynccontextmanager
@@ -12,7 +13,7 @@ from typing import Any
 import pytest
 from sqlalchemy.exc import TimeoutError as PoolTimeout
 
-from zm_api import handovers, missing_approvals, reassign
+from zm_api import approval_requests, delegation, handovers, missing_approvals, reassign, tasks
 from zm_api.context import POOL_WAIT, VAULT_POOL
 
 
@@ -105,6 +106,21 @@ def test_a_submit_leaves_the_line_before_its_page_stops_waiting() -> None:
     sender = Path(__file__).parents[3] / "packages/zm-blocks/src/untilAnswered.ts"
     found = re.search(r"ANSWER_MS = ([\d_]+)", sender.read_text())
     assert found and reassign.SUBMIT_IN_LINE + POOL_WAIT < int(found[1]) / 1000
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        tasks.submit,
+        approval_requests.submit,
+        delegation.submit_as_delegate,
+        delegation._took_back,
+    ],
+)
+def test_every_way_a_submit_goes_leaves_the_line_in_time(path: Any) -> None:
+    code = inspect.getsource(path)
+    waits = code.count("reassign.moving(")
+    assert waits and waits == code.count("in_line=reassign.SUBMIT_IN_LINE")
 
 
 def test_at_most_three_at_once_and_in_the_order_they_came() -> None:
