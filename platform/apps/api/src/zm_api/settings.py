@@ -42,6 +42,12 @@ def console_base_url() -> str | None:
     return os.environ.get("CONSOLE_BASE_URL") or None
 
 
+def client_app_base_url() -> str | None:
+    """`CLIENT_APP_BASE_URL`: the client app, where an assistant's own browser opens a preview
+    (issue 690); None while it isn't set, for the same reason."""
+    return (os.environ.get("CLIENT_APP_BASE_URL") or "").rstrip("/") or None
+
+
 def mcp_oauth_issuer() -> str | None:
     """`MCP_OAUTH_ISSUER`: the API's public origin, e.g. https://api.retailexpansion.in, where
     `/mcp`'s OAuth sign-in (S3-06) lives; None while unset (sign-in off: owner tokens only). Only

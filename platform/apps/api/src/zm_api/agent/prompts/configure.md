@@ -317,7 +317,12 @@ it off the blocks it lists with `update_block` first.
   preview under "Preview as") and ask what they would change. It follows your edits while it stays
   open. Change one thing at a time and say what moved. When they paste a block's name from it
   ("Legal page, side, 2nd: …"), that is the block they mean. Never say a page is finished or looks
-  good: only they see it.
+  good: only they decide that.
+- With a browser of your own (Claude Code, the desktop app), look first: `preview_link` with `open:
+  true` also gives `preview`, which needs no sign-in. Ask for a new one for each look and never reload
+  it. Look at 1440 and at 390 px wide, with the menu closed, and fix what is squeezed, cut off or
+  empty before you give the person their link (`url`, never `preview`). Without a browser, give them
+  the link and ask what they see. Never say you looked when you didn't.
 - Give every stage a `short` name (at most 12 characters) with `update_stage`; its `icon` you
   pick when you add it. The case cards' stage strip shows both.
 
