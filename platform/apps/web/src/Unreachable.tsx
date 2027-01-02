@@ -60,7 +60,10 @@ function Act({ cause, kind }: { cause: Cause; kind: "give" | "offer" }) {
       const name = options.find((o) => o.value === to)?.label ?? "";
       if (data.done.length > 0) notifyInfo(kind === "give" ? `Given to ${name}` : `Offered to ${name}`, count(data.done.length, "step"));
       if (data.refused.length === 0) close();
-      else setRefused(data.refused);
+      else {
+        setRefused(data.refused);
+        setPicked(data.refused.map((r) => r.task_id)); // "Busy, try again": only what is left
+      }
     } catch {
       setFailed("Couldn't do it."); // the network
     } finally {
