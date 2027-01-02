@@ -56,8 +56,13 @@ const whose = (t: string | null) => {
 };
 
 function keep(t: TokenOut) {
-  // the tabs share one cookie: someone else signed in from another one (issue 693)
-  if (token && whose(token) !== whose(t.access_token)) stopSending(api);
+  // the tabs share one cookie: someone else signed in from another one (issue 693). This page, its forms too, is the first one's
+  if (token && whose(token) !== whose(t.access_token)) {
+    stopSending(api);
+    token = null;
+    window.location.reload();
+    return;
+  }
   token = t.access_token;
   clearTimeout(timer);
   timer = setTimeout(() => void refresh(), Math.max(t.expires_in - 60, 5) * 1000);

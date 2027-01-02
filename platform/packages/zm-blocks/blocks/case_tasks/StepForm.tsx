@@ -8,7 +8,7 @@ import { useBlocksApi } from "../../src/api";
 import { GONE } from "../../src/cases";
 import { senderOf } from "../../src/sender";
 import { ANSWER_MS } from "../../src/untilAnswered";
-import { CONFLICT, DraftSaver, SAVING, WEAK, type SaveResult } from "./draftSaver";
+import { CONFLICT, DraftSaver, SAVING, type SaveResult } from "./draftSaver";
 import { asked as unwrapped, changedOn, merged, SyncBar, type Choice, type News } from "./Sync";
 
 /** How often an open form asks whether what it shows is still so. */
@@ -24,9 +24,10 @@ export type StepFormProps = Pick<ZmFormProps, "caseLabel" | "files" | "loadPeopl
   detail: TaskDetail;
   /** Reading the step again found it isn't theirs any more. */
   gone: boolean;
-  /** `seen`: what the case held as the form was opened; `watched`: the rows of what the page shows, none from an API that tells none; `saver`: this form's.
+  /** `seen`: what the case held as the form was opened; `watched`: the rows of what the page shows, none from an API that tells none; `saver`: this form's;
+   * `ready`: what stops it before it is sent; `version`: of the saved answers, once all of them are saved.
    * Resolves with the API's 422 errors; false when the step wasn't submitted for another reason. */
-  onSubmit: (over: { seen: TaskDetail["seen"]; watched?: Record<string, number | null>; saver: DraftSaver }, ...args: Parameters<ZmFormProps["onSubmit"]>) => Promise<Exclude<Awaited<ReturnType<ZmFormProps["onSubmit"]>>, void> | false | undefined>;
+  onSubmit: (over: { ready: () => Promise<{ path: string; message: string }[] | undefined>; version: () => Promise<number>; seen: TaskDetail["seen"]; watched?: Record<string, number | null>; saver: DraftSaver }, ...args: Parameters<ZmFormProps["onSubmit"]>) => Promise<Exclude<Awaited<ReturnType<ZmFormProps["onSubmit"]>>, void> | false | undefined>;
   /** The open form's saver, for the actions that hand the step on. */
   saverRef: RefObject<DraftSaver | null>;
 };
@@ -39,7 +40,7 @@ export function StepForm({ detail: t, gone, onSubmit, saverRef, files, ...form }
   const id = t.task.id;
   const sender = senderOf(api);
   const props = (t.form.schema as FormSchema).properties;
-  const [closed] = useState(() => sender.get(id)?.closed ?? null); // this form as it was closed, with answers that are nowhere else
+  const [closed] = useState(() => (t.editable && sender.get(id)?.closed) || null); // this form as it was closed, with answers that are nowhere else
   const [every] = useState(() => LOOK_MS * (0.85 + Math.random() * 0.3)); // open pages don't all ask at once
   const draft = t.draft ?? null;
   const holds = t.editable && t.task.assignee !== null;
@@ -122,18 +123,23 @@ export function StepForm({ detail: t, gone, onSubmit, saverRef, files, ...form }
     };
   }, [saver, saverRef, sender, id]);
 
-  const submit: ZmFormProps["onSubmit"] = async (values, extra) => {
-    // a colleague's answer leaves out what is empty (issue 554): what they cleared is saved as cleared first
-    // without a reply it goes with the answer, which is sent until it has one
-    if (asked && !(await saver.flush()) && saver.state !== WEAK) return [{ path: "", message: saver.conflicted ? "These answers changed elsewhere. Sync, then submit." : saver.state }];
+  /** Before it is sent: why it can't be. */
+  const ready = async () => {
     await saver.pause(true);
-    const failed = () => void saver.pause(false); // still open: what they type next is saved again
+    // a colleague's answer leaves out what is empty (issue 554): what they cleared is saved as cleared first
+    if (asked) await saver.settle(true).catch(() => {}); // without a reply it goes with the answer, which is sent until it has one
     // submitting would put these older answers over the ones saved elsewhere
-    if (saver.conflicted || choices.length > 0) {
-      failed();
-      return saver.conflicted ? [{ path: "", message: "These answers changed elsewhere. Sync, then submit." }] : choices.map((c) => ({ path: `/${c.field}`, message: "Choose which value to keep" }));
-    }
-    const errors = await onSubmit({ saver, seen: saver.over, watched: page.watched && Object.fromEntries(Object.entries(page.watched).map(([k, w]) => [k, w?.id ?? null] as const)) }, values, extra).catch((e: unknown) => {
+    if (saver.conflicted) return [{ path: "", message: "These answers changed elsewhere. Sync, then submit." }];
+    if (asked && saver.stuck) return [{ path: "", message: saver.state }];
+    return choices.length > 0 ? choices.map((c) => ({ path: `/${c.field}`, message: "Choose which value to keep" })) : undefined;
+  };
+  const submit: ZmFormProps["onSubmit"] = async (values, extra) => {
+    const failed = () => void saver.pause(false); // still open: what they type next is saved again
+    const version = async () => {
+      await saver.settle(asked !== null);
+      return saver.version;
+    };
+    const errors = await onSubmit({ ready, version, saver, seen: saver.over, watched: page.watched && Object.fromEntries(Object.entries(page.watched).map(([k, w]) => [k, w?.id ?? null] as const)) }, values, extra).catch((e: unknown) => {
       failed();
       throw e;
     });

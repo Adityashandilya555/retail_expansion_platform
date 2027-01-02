@@ -595,6 +595,7 @@ test("issue 693: signed in as someone else from another tab, nothing of this per
   vi.stubGlobal("fetch", async () => json({ access_token: as("u-2"), token_type: "bearer", expires_in: 900 }));
   await refresh();
   expect(sender.ended.aborted).toBe(true);
+  expect(signedIn()).toBe(false); // and the page is loaded anew, as the other person's
 });
 
 test.each(["no answer", "502"])("issue 693: the app stays when only reading it again fails: %s", async (how) => {

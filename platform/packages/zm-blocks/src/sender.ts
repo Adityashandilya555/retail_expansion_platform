@@ -1,6 +1,7 @@
 // The steps' submits on their way, apart from the pages that sent them: closing a form neither loses its answers nor their
 // Idempotency-Key, and opening the step again finds both.
 import type { ApiClient, components, paths } from "@zm/api-client";
+import { notifyError } from "@zm/ui";
 import type { Choice } from "../blocks/case_tasks/Sync";
 import type { DraftSaver } from "../blocks/case_tasks/draftSaver";
 import { untilAnswered, type Waiting } from "./untilAnswered";
@@ -87,7 +88,11 @@ class Sender {
     const { saver } = closed;
     if (!this.get(id) && !saver.owed) return;
     this.set(id, { closed });
-    saver.tellTo(() => this.tidy(id));
+    saver.tellTo(() => {
+      this.tidy(id);
+      // while it is being sent, whoever pressed hears why it wasn't
+      if (saver.stuck && this.get(id) && !this.get(id)?.busy) notifyError(`${closed.page.task.name}: what you typed last isn't saved. ${saver.stuck} Open it again to see it.`);
+    });
     void saver.flush().then(() => this.tidy(id));
   }
 

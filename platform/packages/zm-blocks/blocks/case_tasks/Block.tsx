@@ -332,22 +332,19 @@ function TaskForm({ id, caseLabel, saver }: { id: string; caseLabel: string; sav
       why.current?.focus();
       return false;
     }
-    const said = await sender.press(id, () => deliver(over, values, extra, approving ? reason : ""));
+    const said = await sender.press(id, async () => (await over.ready()) ?? deliver(over, values, extra, approving ? reason : ""));
     if (lost.current) sender.forget(id);
     // the form is gone, and with it where it would say why
     if (said !== undefined && !here.current && !sender.ended.aborted) notifyError(`${name} wasn't submitted. ${lost.current ? GONE : "Open it again: your answers are still there."}`);
     return said;
   };
-  const deliver = async ({ seen: opened, watched, saver: own }: Parameters<StepFormProps["onSubmit"]>[0], values: Record<string, unknown>, extra: { reason?: string } | undefined, reason: string) => {
+  const deliver = async ({ seen: opened, watched, version, saver: own }: Parameters<StepFormProps["onSubmit"]>[0], values: Record<string, unknown>, extra: { reason?: string } | undefined, reason: string) => {
     let seen = opened;
     const send = () =>
       sender.send(
         id,
         { values, seen, watched, ...(extra?.reason !== undefined && { reason: extra.reason }), ...(clashing && reason && { clash_reason: reason }) },
-        async () => {
-          await own.settle();
-          return own.version;
-        },
+        version,
       );
     let { sent, earlier } = await send();
     // issue 477: someone saved another value meanwhile; asked again when a newer one still comes in

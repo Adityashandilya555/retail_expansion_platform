@@ -293,3 +293,50 @@ test("a page that was told no rows, from an API older than this app, names none"
   await waitFor(() => expect(asks()).toBe(false));
   expect(sent[0]?.body).not.toHaveProperty("watched"); // `{}` would say that the page showed nothing
 });
+
+test("what a colleague cleared goes before their answer, which leaves out what is empty", async () => {
+  const saver = await import("./draftSaver");
+  const over: unknown[] = [];
+  let down = true;
+  const one = new saver.DraftSaver(1, async (changes) => {
+    if (down) throw lost;
+    over.push(changes);
+    return { version: 1 + over.length };
+  }, () => {});
+  one.allow(true);
+  one.change({ f: "new", g: "old" }, { f: "", g: "old" });
+  await one.flush();
+  one.change({ f: "new", g: "" }, { f: "new", g: "old" });
+  await one.pause(true);
+  await expect(one.settle(true)).rejects.toThrow();
+  down = false;
+  await one.settle(true);
+  expect(over).toEqual([{ f: "new" }, { g: null }]);
+  expect(one.unsaved).toBe(false);
+});
+
+test("pressed while an earlier save is slow, then left: what stopped it is told", async () => {
+  let answerSave: (r: unknown) => void = () => {};
+  const { sent } = draw({ "GET /app/tasks/t-dd": () => held(), "PATCH /app/tasks/t-dd/draft": () => new Promise((done) => (answerSave = done)) });
+  await user.click(await yes());
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await user.click(screen.getByRole("button", { name: "Submit" }));
+  follow("/app/other");
+  await act(async () => answerSave(problem(409, null, "draft_changed")));
+  expect(await screen.findByText(/^Fill DD checklist wasn't submitted/)).toBeDefined();
+  expect(sent).toHaveLength(0);
+  expect(screen.queryByText(/what you typed last isn't saved/)).toBeNull(); // told once
+});
+
+test("a form closed before its save was refused says so, and someone else's step never shows that text", async () => {
+  let theirs = false;
+  draw({ "GET /app/tasks/t-dd": () => held(theirs ? { editable: false, draft: { version: 4, visible: true, saved_at: null, saved_by_name: null, fields: {}, files: [] } } : {}), "PATCH /app/tasks/t-dd/draft": () => problem(409) });
+  await user.click(await yes());
+  theirs = true;
+  follow("/app/other");
+  expect(await screen.findByText(/^Fill DD checklist: what you typed last isn't saved/)).toBeDefined();
+  follow(path);
+  await screen.findByText("Title document clear");
+  await waitFor(() => expect(asks()).toBe(false));
+  expect(document.querySelector("input:checked")).toBeNull();
+});

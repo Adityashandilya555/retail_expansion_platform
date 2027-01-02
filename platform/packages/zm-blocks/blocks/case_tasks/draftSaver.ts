@@ -13,6 +13,7 @@ export type SaveState = string;
 export const CHANGED = "Not saved yet";
 export const SAVING = "Saving…";
 export const WEAK = "Weak connection. Not saved yet, trying again…";
+const REFUSED = "Not saved: ";
 export const CONFLICT = "conflict"; // drawn as an alert with Sync
 
 /** What a save came to: the draft's new version, a conflict (someone else saved in between), or why it failed. */
@@ -93,13 +94,28 @@ export class DraftSaver {
     this.schedule();
   }
 
-  /** Before a submit names the version: a save nobody knows the end of is sent again. Throws while there is no reply. */
-  async settle() {
-    if (!this.unanswered || this.conflict) return;
-    const result = await this.send(this.unanswered, this.version, this.over);
-    if ("version" in result) this.took(this.unanswered, result.version);
-    else if ("conflict" in result) this.lost();
-    else this.unanswered = null; // refused: it wasn't saved
+  /** Before a submit names the version: a save nobody knows the end of is sent again, and what was typed since when the
+   * submit leaves something out (`all`). Throws while there is no reply. */
+  async settle(all = false) {
+    while (!this.conflict) {
+      const changes = this.unanswered ?? (all ? this.changes() : {});
+      if (Object.keys(changes).length === 0) return;
+      this.unanswered = changes;
+      const result = await this.send(changes, this.version, this.over);
+      if (!("version" in result)) return this.refused(result);
+      this.took(changes, result.version);
+    }
+  }
+
+  private refused(result: Exclude<SaveResult, { version: number }>) {
+    this.unanswered = null; // it wasn't saved
+    if ("conflict" in result) this.lost();
+    else this.tell(`${REFUSED}${result.message}`); // the next change, or Save, tries again
+  }
+
+  /** Why what was typed won't be saved by itself. */
+  get stuck() {
+    return this.conflict ? "These answers changed elsewhere." : this.state.startsWith(REFUSED) ? this.state.slice(REFUSED.length) : "";
   }
 
   private took(changes: Values, version: number) {
@@ -196,9 +212,7 @@ export class DraftSaver {
       this.schedule(); // typed while it was on its way
       return true;
     }
-    this.unanswered = null; // refused: it wasn't saved
-    if ("conflict" in result) this.lost();
-    else this.tell(`Not saved: ${result.message}`); // the next change, or Save, tries again
+    this.refused(result);
     return false;
   }
 }
