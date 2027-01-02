@@ -482,7 +482,7 @@ def test_the_second_turn_reads_the_first_from_the_cache(
     assert search == {"type": "tool_search_tool_regex_20251119", "name": "tool_search_tool_regex"}
     core = [t for t in sent if not t.get("defer_loading")]
     assert [t["name"] for t in core] == [
-        "apply_batch", "get_overview", "next_steps", "set_brief", "undo_change"
+        "apply_batch", "get_overview", "next_steps", "read_back", "set_brief", "undo_change"
     ]  # fmt: skip
     # the API refuses a deferred tool with a breakpoint
     assert [t["name"] for t in sent if "cache_control" in t] == ["undo_change"]
