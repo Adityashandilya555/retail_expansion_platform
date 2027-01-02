@@ -531,3 +531,22 @@ def test_a_case_that_changed_flow_while_paused_goes_on(world: World) -> None:  #
     worker(w)
     opened(w)
     assert look(code)[1] == {False}
+
+
+def test_a_hold_cut_short_right_after_a_resume_is_still_a_hold(world: World) -> None:  # noqa: F811
+    """The engine's clock and the database's differ a little: by them the resume came last."""
+    w = world
+    code = w.start("stops")
+    pause(w)
+    worker(w, DIES_BEFORE="_record")
+    vault_sql(
+        "qsr",
+        "insert into app.case_controls (case_id, action, by_kind)"
+        " select id, 'resume', 'client' from app.cases where code = %s",
+        code,
+    )
+    worker(w)
+    resume(w)
+    worker(w)
+    opened(w)
+    assert look(code)[1] == {False}

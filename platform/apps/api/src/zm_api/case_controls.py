@@ -479,15 +479,18 @@ async def _recorded(conn: AsyncConnection, case: tasks.Case) -> bool:
 
 async def _stopped_at(conn: AsyncConnection, case: tasks.Case) -> datetime | None:
     """When a hold that was never written down stopped the case, as the engine remembers it:
-    `suspend_case` sets the flag first, and so does each retry. None when that hold was undone."""
+    `suspend_case` sets the flag first, and so does each retry. None when that hold was undone.
+    Never before the last resume, which the database's clock dated: the hold came after it."""
     first = await conn.execute(
         text(
             "with d as (select long_, time_ from operaton.act_hi_detail"
             " where proc_inst_id_ = :i and name_ = :n)"
-            " select min(time_) at time zone 'UTC' from d where long_ = 1"
+            " select case when min(time_) is not null then greatest(min(time_) at time zone 'UTC',"
+            " (select max(at) + interval '1 microsecond' from app.case_controls"
+            " where case_id = :c and action = 'resume')) end from d where long_ = 1"
             " and time_ > coalesce((select max(time_) from d where long_ = 0), '-infinity')"
         ),
-        {"i": case.process_instance_id, "n": ON_HOLD},
+        {"i": case.process_instance_id, "n": ON_HOLD, "c": case.id},
     )
     return first.scalar_one()
 

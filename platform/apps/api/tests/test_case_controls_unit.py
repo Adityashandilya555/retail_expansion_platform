@@ -68,6 +68,8 @@ class FakeDb:
         class Conn:
             async def execute(self, stmt: Any, params: dict[str, Any]) -> Result:
                 sql = str(stmt)
+                if "from operaton.act_hi_detail" in sql:
+                    return Result(STOPPED)
                 if "from app.releases" in sql:
                     return Result(db.workflow)
                 if "from app.cases" in sql:
@@ -82,8 +84,6 @@ class FakeDb:
                     return Result(db.writes[-1]["a"] if db.writes else None)
                 if "from app.case_controls" in sql:
                     return Result(db.holds)
-                if "from operaton.act_hi_detail" in sql:
-                    return Result(STOPPED)
                 if "insert into app.case_controls" in sql:
                     db.log.append(("recorded", params["a"]))
                     db.writes.append(params)
