@@ -337,7 +337,43 @@ def view_of(slug: str, release: ReleaseRow, who: Preview, now: datetime | None =
     """The preview of `release` as `who` (checked, `persona`), over its mock data of the day."""
     day = (now or datetime.now(UTC)).date()
     data = preview_mock.dataset(slug, release.workflow, who.seed, day)
-    return View(slug, release, persona(release.workflow, who), data)
+    view = View(slug, release, persona(release.workflow, who), data)
+    if who.step and (case := _opened_at(view, who.step)) is not None:
+        return replace(view, data=replace(data, cases=[case, *data.cases]))
+    return view
+
+
+TRIES = 12
+"""Made-up cases looked at for one whose step is the persona's: a region or the person who started
+it may decide whose it is."""
+
+
+def _opened_at(view: View, step: str) -> preview_mock.MockCase | None:
+    """A made-up case with `step` open (issue 740): held by the persona when it can be theirs, else
+    one they see as their team's; None when they never see that step."""
+    seen = None
+    for n in range(TRIES):
+        case = preview_mock.with_step(view.slug, view.workflow, view.who.seed, view.data, step, n)
+        if case is None:
+            return None
+        flow = _flows(view)[case.flow]
+        task = next(t for t in case.open if t.step["id"] == step)
+        does = task.step.get("performer") or task.step["approver"]
+        home = [(s.department, s.level) for s in view.who.seats]
+        started = does.get("initiator") and set(home) & set(
+            preview_mock._starter_groups(view.workflow, flow)
+        )
+        if started:
+            case.initiator = view.me
+        # named by a field or by who is whose manager: it can be them
+        picked = not task.groups and {"from_field", "people_from_field", "manager_of"} & does.keys()
+        if started or (not view.who.initiator and (picked or task.groups & view.person.groups)):
+            mine = replace(task, assignee=view.me)
+            case.open = [mine if t is task else t for t in case.open]
+            return case
+        if seen is None and _how(view, flow, case, task) is not None:
+            seen = case
+    return seen
 
 
 async def open_view(ctx: ClientContext, who: Preview, now: datetime | None = None) -> View:

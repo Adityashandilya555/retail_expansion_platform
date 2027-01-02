@@ -239,6 +239,8 @@ async def test_preview_link_refuses_what_the_draft_doesnt_have(app, monkeypatch)
         assert "step:" not in said  # only its own kind
         assert "nobody who is 'legal:9'" in await refused(screen="legal", **{"as": "legal:9"})
         assert "`as` is" in await refused(**{"as": "Legal L1"})
+        said = await refused(screen="start:store_launch", **{"as": "legal:1"})
+        assert said == "Legal L1 doesn't see New Site form. 'bd:1' does"
         assert "page" in await refused(page="legal")  # an argument it doesn't know
 
 

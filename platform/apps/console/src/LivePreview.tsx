@@ -11,8 +11,11 @@ import { api } from "./session";
 
 const TOKEN_MESSAGE = "zm:preview-token";
 const ENDED_MESSAGE = "zm:preview-ended";
+const TAKEN_MESSAGE = "zm:preview-token-taken";
 const EARLY_S = 120; // a new token this long before the old one ends
 const AGAIN_MS = 5000; // after one that couldn't be had
+const ANSWER_MS = 10_000; // how long the frame has to say it took one
+const NOT_TAKEN = `The client app doesn't take this preview's next token, so it ends within minutes. Its setting VITE_CONSOLE_URL has to be ${window.location.origin}, and the app built again after that.`;
 
 type Width = "fit" | Device;
 
@@ -28,6 +31,7 @@ export function LivePreview() {
   const [{ w, h }, setRoom] = useState({ w: 0, h: 0 });
   const frame = useRef<HTMLIFrameElement>(null);
   const renewNow = useRef<() => void>(() => undefined);
+  const unanswered = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   const chosen = useRef<{ token: string; shows: string } | null>(null);
 
@@ -59,8 +63,11 @@ export function LivePreview() {
         if (!open) return;
         if (!data) throw new Error(error?.detail ?? "Couldn't open the preview.");
         setProblem(null);
-        if (started) frame.current?.contentWindow?.postMessage({ type: TOKEN_MESSAGE, token: data.access_token }, new URL(onWeb("/")).origin);
-        else {
+        if (started) {
+          frame.current?.contentWindow?.postMessage({ type: TOKEN_MESSAGE, token: data.access_token }, new URL(onWeb("/")).origin);
+          clearTimeout(unanswered.current);
+          unanswered.current = setTimeout(() => setProblem(NOT_TAKEN), ANSWER_MS);
+        } else {
           started = true;
           const q = new URLSearchParams({ as: shows, ...(asked.open ? { open: asked.open } : {}) });
           setSrc(onWeb(`/preview?${q.toString()}#${data.access_token}`));
@@ -78,6 +85,7 @@ export function LivePreview() {
     return () => {
       open = false; // closed or signed out: nothing renews it any more, and its last token ends by itself
       clearTimeout(timer);
+      clearTimeout(unanswered.current);
     };
   }, [asked, id, who]);
 
@@ -91,7 +99,12 @@ export function LivePreview() {
   useEffect(() => {
     function hear(e: MessageEvent<unknown>) {
       if (e.origin !== new URL(onWeb("/")).origin || e.source !== frame.current?.contentWindow) return;
-      if ((e.data as { type?: unknown } | null)?.type === ENDED_MESSAGE) renewNow.current();
+      const type = (e.data as { type?: unknown } | null)?.type;
+      if (type === ENDED_MESSAGE) renewNow.current();
+      if (type === TAKEN_MESSAGE) {
+        clearTimeout(unanswered.current);
+        setProblem((was) => (was === NOT_TAKEN ? null : was)); // a slow one
+      }
     }
     window.addEventListener("message", hear);
     return () => window.removeEventListener("message", hear);

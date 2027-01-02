@@ -94,6 +94,22 @@ def _sees(doc: Doc, screen: Screen, who: Preview) -> bool:
     )
 
 
+def sees(doc: Doc, screen: Screen, role: str) -> bool:
+    """Whether the persona named `role` has this page in its menu, or may start the flow. True for
+    a case's page and a step: which cases and steps someone has is up to the cases."""
+    kind, _, key = screen.key.partition(":")
+    who = next((p for p in preview.people_of(doc) if preview.key(p) == role), None)
+    if who is None:
+        who = preview.persona(doc, Preview((), "", initiator=True))
+    if kind == "page":
+        return _sees(doc, screen, who)
+    if kind == "start":
+        flow = next(f for f in _flows(doc) if f["key"] == key)
+        named = flow["start"].get("performers") or []
+        return any(e.get("initiator") or _meets(who, e) for e in named)
+    return True
+
+
 def _performer(step: Doc) -> Mapping[str, Any]:
     return step.get("performer") or {}
 

@@ -1609,17 +1609,17 @@ describe("issue 740: a live preview", () => {
 
 test("issue 740: a link opens a step's form on a sample case where it is open, and a start form", async () => {
   const task = { ...sampleTask.task, id: "dd~MX-0001", case_code: "MX-0001" };
-  const seeds: (string | null)[] = [];
+  const steps: (string | null)[] = [];
   const { calls } = drafted(() => digested("d1"), {
     "GET /app/tasks": (r) => {
-      seeds.push(r.headers.get("x-preview-seed"));
-      return json(r.headers.get("x-preview-seed") === "2" ? [task] : []); // not open in the first sample data
+      steps.push(r.headers.get("x-preview-step"));
+      return json(r.headers.get("x-preview-step") === "dd" ? [task] : []); // the sample data has one case for it
     },
     "GET /app/tasks/dd~MX-0001": () => json(sampleTask),
   });
   renderAt("/preview?as=legal:1&open=step:dd#p1");
   await waitFor(() => expect(calls).toContain("GET /app/cases/MX-0001"));
-  expect(seeds).toContain("2");
+  expect(steps.at(-1)).toBe("dd"); // and every later read, the case's page too, has that case
   cleanup();
   drafted(() => digested("d1", { flows: startableUi.flows }));
   renderAt("/preview?open=start:store_launch#p1");
@@ -1627,6 +1627,12 @@ test("issue 740: a link opens a step's form on a sample case where it is open, a
   cleanup();
   const { screenPath } = await import("./screens");
   expect(["page:legal", "case:a", "//evil.example", "page:../x", null].map(screenPath)).toEqual(["/app/legal", "/app/open/case/a", "/app", "/app", "/app"]);
+});
+
+test("issue 740: a mistyped console address is no address, and the app starts all the same", async () => {
+  const { originOf } = await import("./session");
+  expect(["console.example.com", "", " ", "localhost:5174", "ftp://x.example"].map(originOf)).toEqual([null, null, null, null, null]);
+  expect(originOf(" https://console.example.com/clients ")).toBe("https://console.example.com");
 });
 
 test("issue 740: a live client's page asks no more often than before", async () => {

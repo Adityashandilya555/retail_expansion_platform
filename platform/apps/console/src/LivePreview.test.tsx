@@ -82,6 +82,22 @@ test("a frame whose preview ended gets a token at once; a message from anywhere 
   await waitFor(() => expect(handed).toHaveBeenCalledWith({ type: "zm:preview-token", token: "t2" }, WEB));
 });
 
+test("a client app that never takes a token is set up wrong: says what to set", async () => {
+  open("?as=legal:1");
+  const shown = await frame();
+  await lettime(785_000); // the next token is sent
+  expect(screen.queryByText(/VITE_CONSOLE_URL/)).toBeNull();
+  await lettime(11_000);
+  expect(screen.getByRole("alert").textContent).toContain(`VITE_CONSOLE_URL has to be ${window.location.origin}`);
+  const taken = () => act(() => void window.dispatchEvent(new MessageEvent("message", { data: { type: "zm:preview-token-taken" }, origin: WEB, source: shown.contentWindow })));
+  await taken();
+  expect(screen.queryByRole("alert")).toBeNull();
+  await lettime(780_000);
+  await taken(); // answered in time: nothing is said
+  await lettime(20_000);
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
 test("says why while there is nothing to show, and opens by itself once there is", async () => {
   open("?as=legal:1", (n) => (n === 1 ? problem(422, "The draft has no flow yet") : json({ access_token: "ok", token_type: "bearer", expires_in: 900 })));
   expect(await screen.findByText(/The draft has no flow yet/)).toBeDefined();

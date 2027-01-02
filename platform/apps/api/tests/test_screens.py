@@ -1,11 +1,14 @@
 """Issue 740: the screens of a draft, and the role each is opened as."""
 
 import copy
+from dataclasses import replace
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 
 from zm_api import preview, screens
+from zm_api.context import Preview, parse_persona
 from zm_api.errors import NotFound
 from zm_api.templates import load_templates
 
@@ -32,6 +35,63 @@ def test_every_screen_of_a_template_opens_as_someone_the_draft_has(template: Any
     people = {p.key for p in preview.personas(doc)}
     for screen in screens.screens(doc):
         assert screens.persona_for(doc, screen) in people, screen
+
+
+def persona_of(doc: Any, key: str) -> Preview:
+    found = parse_persona(key)
+    assert found is not None
+    return preview.persona(doc, found)
+
+
+@pytest.mark.parametrize("template", load_templates(), ids=lambda t: t.key)
+def test_every_step_opens_as_the_role_its_link_names_on_any_day(template: Any) -> None:
+    """The sample cases are at random points: none may have the step open. One made for it does."""
+    release = preview.build("t", copy.deepcopy(template.workflow))
+    doc = release.workflow
+    steps = [s for s in screens.screens(doc) if s.key.startswith("step:")]
+    for slug, day in (("t", 1), ("shop", 2), ("shop", 17)):
+        now = datetime(2027, 1, day, tzinfo=UTC)
+        for screen in steps:
+            step = screen.key.partition(":")[2]
+            who = persona_of(doc, screens.persona_for(doc, screen))
+            view = preview.view_of(slug, release, replace(who, step=step), now)
+            code = view.data.cases[0].code  # the one made for it; a parallel stage may be open too
+            tasks = [t for t in preview.list_tasks(view, "mine", None, None) if t.case_code == code]
+            task = next((t for t in tasks if t.id == f"{step}~{code}"), None)
+            assert task is not None, (slug, day, step, who.label)
+            assert preview.open_task(view, task.id)[0].item == task
+            assert preview.get_case(view, task.case_code).row.status == "open"
+            codes = [c.code for c in view.data.cases]
+            assert len(codes) == len(set(codes))  # a number of its own
+
+
+def test_a_step_link_adds_a_case_only_for_who_meets_the_step() -> None:
+    release = preview.build("t", matrix_retail())
+    doc, now = release.workflow, datetime(2027, 1, 1, tzinfo=UTC)
+
+    def first(role: str, step: str | None) -> tuple[int, set[str]]:
+        who = replace(persona_of(doc, role), step=step)
+        view = preview.view_of("t", release, who, now)
+        newest = view.data.cases[0]
+        return len(view.data.cases), {t.step["id"] for t in newest.open}
+
+    plain = first("legal:1", None)[0]
+    count, open_there = first("legal:1", "legal_dd_checklist")
+    assert count == plain + 1 and "legal_dd_checklist" in open_there
+    assert first("legal:2", "legal_dd_checklist")[0] == plain + 1  # their team's
+    assert first("design:1", "legal_dd_checklist")[0] == plain
+    assert first("legal:1", "no_such_step")[0] == plain
+
+
+def test_who_sees_a_screen() -> None:
+    doc = matrix_retail()
+    page = next(p for p in doc["apps"]["pages"] if p["key"] == "legal")
+    page["visible_to"] = ["legal"]
+    legal, start = screens.find(doc, "legal"), screens.find(doc, "start:store_launch")
+    assert screens.sees(doc, legal, "legal:1") and not screens.sees(doc, legal, "design:1")
+    assert not screens.sees(doc, legal, "initiator")
+    assert screens.sees(doc, start, "bd:1") and screens.sees(doc, start, "initiator")
+    assert not screens.sees(doc, start, "legal:1")
 
 
 def test_a_page_opens_as_someone_who_sees_it() -> None:

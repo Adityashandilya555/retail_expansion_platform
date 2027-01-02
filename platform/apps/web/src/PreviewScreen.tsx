@@ -5,22 +5,17 @@ import { useQuery } from "@tanstack/react-query";
 import { StartCase } from "@zm/blocks";
 import { Notice } from "@zm/ui";
 import { Navigate, useParams } from "react-router";
-import { api, askPreview, previewAsked, type AppUi } from "./session";
+import { api, askPreview, type AppUi } from "./session";
 
-const TRIES = 8; // sets of sample data looked through for a case where the step is open
-
-/** The address of a sample case where the persona has the step open, and the sample data it is in. */
+/** The address of a sample case where the persona has the step open. The sample data gets one more case, which has it open
+ * (`X-Preview-Step`): the others are at points of their own. */
 async function stepAddress(step: string): Promise<string | null> {
-  const first = previewAsked().seed ?? 0;
-  for (let n = 0; n < TRIES; n++) {
-    if (n > 0) askPreview({ seed: first + n });
-    for (const scope of ["mine", "team"] as const) {
-      const { data } = await api.GET("/app/tasks", { params: { query: { scope } } });
-      const found = data?.find((t) => t.id.split("~")[0] === step);
-      if (found) return `/app/cases/${encodeURIComponent(found.case_code)}?tab=tasks&task=${encodeURIComponent(found.id)}`;
-    }
+  askPreview({ step });
+  for (const scope of ["mine", "team"] as const) {
+    const { data } = await api.GET("/app/tasks", { params: { query: { scope } } });
+    const found = data?.find((t) => t.id.split("~")[0] === step);
+    if (found) return `/app/cases/${encodeURIComponent(found.case_code)}?tab=tasks&task=${encodeURIComponent(found.id)}`;
   }
-  askPreview({ seed: first });
   return null;
 }
 
@@ -51,8 +46,8 @@ export default function PreviewScreen({ ui }: { ui: AppUi }) {
   if (at.isPending) return <Loader aria-label="Finding a sample to open" />;
   if (at.data) return <Navigate to={at.data} replace />;
   return (
-    <Notice tone="warning" title={kind === "step" ? "No sample case has this step open for this role" : "This role sees no sample case of this kind"}>
-      <Text size="sm">Pick another persona above, or other sample data, and open the link again.</Text>
+    <Notice tone="warning" title={kind === "step" ? "This role doesn't do this step" : "This role sees no sample case of this kind"}>
+      <Text size="sm">{`Pick another persona above${kind === "step" ? "" : ", or other sample data,"} and open the link again.`}</Text>
     </Notice>
   );
 }
