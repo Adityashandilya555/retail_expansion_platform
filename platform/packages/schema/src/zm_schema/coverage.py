@@ -85,6 +85,8 @@ RULES: dict[str, Rule] = {
     "step_holder": Rule(3, "Steps that may reach nobody", "publish"),
     # a rehearsal may try it; a live client's next Publish isn't held up by it (issue 752)
     "slot_size": Rule(3, "Upload sizes nobody confirmed", "release", release_only=True),
+    # made by the API, from what the client's storage was last found to take
+    "storage_limit": Rule(3, "Uploads bigger than storage takes", "publish", passable=False),
     "list_sources": Rule(3, "Lists that don't exist", "publish"),
     "approver_holder": Rule(4, "Approvals that may reach nobody", "publish"),
     "condition_matrix": Rule(4, "Conditions a rule table should hold"),

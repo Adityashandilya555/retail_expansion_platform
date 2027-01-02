@@ -48,7 +48,7 @@ import json
 import logging
 from collections import Counter
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Annotated, Any
 from uuid import UUID
 
@@ -68,6 +68,7 @@ from zm_api import (
     release_change,
     releases,
     sandbox,
+    storage_limits,
     uniques,
     users,
     versioning,
@@ -352,6 +353,10 @@ async def publish(
 
     slug = ctx.client.slug
     try:
+        if ctx.client.supabase_ref is not None:  # issue 752: before the lock, it may take a while
+            async with ctx.db.connect() as conn:
+                draft = await releases.get_draft(conn)
+            await storage_limits.ensure(platform, ctx.client, draft or {})
         # One transaction holds the per-client lock from reading the draft to recording the
         # release, so concurrent publishes deploy and number their versions in the same order.
         async with ctx.db.begin() as conn:
@@ -363,6 +368,9 @@ async def publish(
                 raise Conflict("This client has no draft to publish yet")
             if draft_sha256 and draft_sha256 != (await drafts.read(conn))[1]:
                 raise Conflict(drafts.STALE)
+            if ctx.client.supabase_ref is not None:
+                client = await storage_limits.settled(platform, ctx.client, draft)
+                ctx = replace(ctx, client=client)
             published = await releases.published_fields(conn)
             decided = await decisions.load(conn)
             wf, release = _compile(slug, draft, published, decided)

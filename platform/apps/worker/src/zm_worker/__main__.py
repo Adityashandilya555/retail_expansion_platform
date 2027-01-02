@@ -25,6 +25,7 @@ CLEANUP_EVERY = 24 * 3600.0  # seconds between storage cleanup passes (#178); th
 CLEANUP_RETRY = 3600.0  # seconds before a client whose cleanup failed is tried again, on its own
 _next_cleanup: float | None = None
 _retry: dict[str, float] = {}  # client slug → when its failed cleanup is tried again
+STORAGE_EVERY = 5.0  # seconds between looks for an upload limit a Publish waits for (issue 752)
 HISTORY_EVERY = 3600.0  # seconds between checks for clients due an engine history reading (S3-60)
 
 
@@ -188,6 +189,40 @@ def start_history(stop: threading.Event) -> threading.Thread | None:
     return thread
 
 
+def storage_pass(measure: bool) -> None:
+    """Upload limits a Publish waits for, or the daily reading of the files (issue 752); a failure
+    is logged and waits for the next look."""
+    try:
+        from zm_worker import storage_limits  # imports zm_api, like the reconciler
+
+        storage_limits.measure_once() if measure else storage_limits.answer_once()
+    except Exception:
+        log.exception("storage limits pass failed")
+
+
+def storage_loop(stop: threading.Event, every: float, measure: bool) -> None:
+    while not stop.is_set():
+        storage_pass(measure)
+        stop.wait(every)
+
+
+def start_storage(stop: threading.Event) -> list[threading.Thread]:
+    """Two threads: whoever pressed Publish doesn't wait for a slow client's files to be summed.
+    None until PLATFORM_DATABASE_URL and SECRETS_ENCRYPTION_KEY are set (as the reconciler)."""
+    if not all(os.environ.get(v) for v in RECONCILE_ENV):
+        return []
+    threads = [
+        threading.Thread(target=storage_loop, args=(stop, every, measure), name=name, daemon=True)
+        for name, every, measure in (
+            ("storage-limits", STORAGE_EVERY, False),
+            ("storage-use", HISTORY_EVERY, True),
+        )
+    ]
+    for thread in threads:
+        thread.start()
+    return threads
+
+
 def external_pass() -> None:
     """One pass over the engines' external tasks (#223); a failure is logged and waits."""
     try:
@@ -220,11 +255,12 @@ def run(stop: threading.Event, interval: float) -> None:
     relay = start_relay(stop)
     external = start_external(stop)
     history = start_history(stop)
+    storage = start_storage(stop)
     while not stop.is_set():
         tick()
         stop.wait(interval)
     # each hands itself back at its next wait or call
-    for thread in (provisioner, relay, external, history):
+    for thread in (provisioner, relay, external, history, *storage):
         if thread is not None:
             thread.join(timeout=30)
     log.info("worker stopped")

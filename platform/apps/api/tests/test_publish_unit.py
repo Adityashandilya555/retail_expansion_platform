@@ -339,7 +339,7 @@ def test_a_database_failure_is_503_with_a_retry_hint() -> None:
         def begin(self):  # noqa: ANN202
             raise OSError("connection refused")
 
-    client = type("C", (), {"slug": "pilot-local", "id": uuid.uuid4()})()
+    client = type("C", (), {"slug": "pilot-local", "id": uuid.uuid4(), "supabase_ref": None})()
     ctx = type("Ctx", (), {"db": Db(), "client": client})()
     with pytest.raises(ServiceUnavailable, match="publish again"):
         asyncio.run(publish.publish(ctx, None, None))  # type: ignore[arg-type]

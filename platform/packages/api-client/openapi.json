@@ -3629,6 +3629,16 @@
             "title": "Steps",
             "type": "array"
           },
+          "storage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ClientStorage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "template_key": {
             "title": "Template Key",
             "type": "string"
@@ -3947,6 +3957,89 @@
           "created_at"
         ],
         "title": "ClientProposal",
+        "type": "object"
+      },
+      "ClientStorage": {
+        "description": "What the client's files take (issue 752), as the worker measured it, once a day.",
+        "properties": {
+          "all_used_bytes": {
+            "title": "All Used Bytes",
+            "type": "integer"
+          },
+          "growth_bytes_30d": {
+            "title": "Growth Bytes 30D",
+            "type": "integer"
+          },
+          "included_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Included Bytes"
+          },
+          "measured_at": {
+            "format": "date-time",
+            "title": "Measured At",
+            "type": "string"
+          },
+          "plan": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Plan"
+          },
+          "share": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Share"
+          },
+          "upload_limit_mb": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Upload Limit Mb"
+          },
+          "used_bytes": {
+            "title": "Used Bytes",
+            "type": "integer"
+          },
+          "warning": {
+            "title": "Warning",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "measured_at",
+          "used_bytes",
+          "growth_bytes_30d",
+          "upload_limit_mb",
+          "plan",
+          "all_used_bytes",
+          "included_bytes",
+          "share",
+          "warning"
+        ],
+        "title": "ClientStorage",
         "type": "object"
       },
       "ClientTokenIn": {

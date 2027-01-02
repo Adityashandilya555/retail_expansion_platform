@@ -8,7 +8,15 @@ import pytest
 
 import zm_worker.__main__ as worker_main
 from zm_api import archives, junk, pauses, reassign
-from zm_worker import away, external_tasks, history_size, relay, schedules, working_days
+from zm_worker import (
+    away,
+    external_tasks,
+    history_size,
+    relay,
+    schedules,
+    storage_limits,
+    working_days,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -16,6 +24,13 @@ def no_history_size(monkeypatch: pytest.MonkeyPatch) -> None:
     """The worker starts the engine history reading (S3-60): never against a real registry in
     these tests (test_history_size.py calls `measure` and `measure_all` itself)."""
     monkeypatch.setattr(history_size, "run_once", lambda only=None, due_only=False: {})
+
+
+@pytest.fixture(autouse=True)
+def no_storage_limits(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Likewise the upload limits (issue 752; test_storage_limits.py calls the functions itself)."""
+    monkeypatch.setattr(storage_limits, "answer_once", lambda: 0)
+    monkeypatch.setattr(storage_limits, "measure_once", lambda: 0)
 
 
 @pytest.fixture(autouse=True)
