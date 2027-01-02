@@ -91,16 +91,18 @@ class UploadFailed extends Error {}
 
 const messageOf = (e: unknown) => (e instanceof FileApiError || e instanceof UploadFailed ? e.message : AGAIN);
 
-/** Downloads a stored file, the one way every page does (issue 804); `say` gets why it can't, in words. Storage answers
- * with `Content-Disposition: attachment`, so the page stays. */
-export async function downloadFile(files: Pick<FileApi, "url">, fileId: string, say: (problem: string) => void): Promise<void> {
+/** Downloads a stored file, the one way every page does (issue 804); `say` gets why it can't, in words, and the
+ * answer is whether it could. Storage answers with `Content-Disposition: attachment`, so the page stays. */
+export async function downloadFile(files: Pick<FileApi, "url">, fileId: string, say: (problem: string) => void): Promise<boolean> {
   try {
     const a = document.createElement("a");
     a.href = await files.url(fileId, true);
     a.rel = "noopener";
     a.click();
+    return true;
   } catch (e) {
     say(messageOf(e));
+    return false;
   }
 }
 
@@ -212,7 +214,7 @@ export function FileVersions({ name, label, files, uploads = 0, onUnavailable }:
 
   function download(v: FileVersion) {
     setProblem(null);
-    void downloadFile(files, v.id, setProblem).then(() => v.opens && setOpened((n) => n + 1));
+    void downloadFile(files, v.id, setProblem).then((ok) => ok && v.opens && setOpened((n) => n + 1));
   }
 
   return (

@@ -284,11 +284,13 @@ test("issue 804: whoever is told who opened a version sees their own open at onc
 
 test("issue 804: a version that can't be opened says why", async () => {
   const refused = [new FileApiError(404, "No such file"), new TypeError("Failed to fetch")];
-  const { user } = renderSlot({ files: api({ versions: async () => [V1], url: () => Promise.reject(refused.shift()) }) });
+  const versions = vi.fn(async () => [{ ...V1, opens: [] }]);
+  const { user } = renderSlot({ files: api({ versions, url: () => Promise.reject(refused.shift()) }) });
   await user.click(await screen.findByRole("button", { name: "Download dd-v1.pdf v1" }));
   expect((await screen.findByRole("alert")).textContent).toBe("No such file");
   await user.click(screen.getByRole("button", { name: "Preview dd-v1.pdf v1" }));
   expect(await screen.findByText("Something went wrong. Check your connection and try again.")).toBeDefined();
+  expect(versions).toHaveBeenCalledOnce(); // nothing was opened: not listed again
 });
 
 test("issue 804: who opened a version, where the API says", async () => {

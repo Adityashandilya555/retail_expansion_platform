@@ -68,7 +68,7 @@ export function DocumentChecklist({ props, ui, page }: BlockProps) {
                     {file.name} · v{file.version}
                     {file.uploaded_by_name ? ` · ${file.uploaded_by_name}` : ""} · {dayText(file.uploaded_at)}
                   </Text>
-                  <Button variant="subtle" size="compact-xs" aria-label={`Download ${s.label}`} onClick={() => void downloadFile(fileApi(api, { case: found.data.code }), file.id, notifyError).then(() => file.opens && files.refetch())}>
+                  <Button variant="subtle" size="compact-xs" aria-label={`Download ${s.label}`} onClick={() => void downloadFile(fileApi(api, { case: found.data.code }), file.id, notifyError).then((ok) => ok && file.opens && files.refetch())}>
                     Download
                   </Button>
                 </Group>
